@@ -190,6 +190,54 @@ fn every_provenance_form_displays() {
 }
 
 #[test]
+fn clear_scoped_removes_what_set_scoped_put_and_tells_the_watchers() {
+    let s = settings();
+    let key = "editor.tab-width";
+    let rx = s.watch();
+    let stream = |id: &str| Scope {
+        stream: Some(id.into()),
+        ..Scope::default()
+    };
+    let read = |id: &str| s.snapshot().get_in::<i64>(key, &stream(id)).expect("get");
+    s.set_scoped(key, json!(4), Level::Stream, "task-7")
+        .expect("stream");
+    s.set_scoped(key, json!(5), Level::Stream, "task-8")
+        .expect("stream");
+    s.set_by_extension("ext", key, json!(6), Level::Stream, "task-9")
+        .expect("extension");
+    assert_eq!((read("task-7"), read("task-8"), read("task-9")), (4, 5, 6));
+    while rx.try_recv().is_ok() {}
+
+    s.clear_scoped(key, Level::Stream, "task-7").expect("clear");
+    assert_eq!(read("task-7"), 8, "the value falls back to the default");
+    assert_eq!(
+        s.snapshot()
+            .provenance_in(key, &stream("task-7"))
+            .expect("provenance")
+            .level,
+        Level::BuiltIn
+    );
+    assert_eq!(read("task-8"), 5, "another scope's value stays");
+    assert_eq!(rx.try_recv().expect("the watcher hears of it").key, key);
+
+    // nothing to clear, or not the caller's to clear: no change and no announcement
+    s.clear_scoped(key, Level::Stream, "task-7").expect("again");
+    s.clear_scoped(key, Level::Stream, "task-9")
+        .expect("an extension's value");
+    assert_eq!(read("task-9"), 6, "an extension's value stays");
+    assert!(rx.try_recv().is_err(), "no announcement for no change");
+
+    // a level that is not scoped is refused
+    for level in [Level::User, Level::Project, Level::Override, Level::BuiltIn] {
+        assert_eq!(
+            s.clear_scoped(key, level, "x").expect_err("refused").kind(),
+            villa::Kind::Invalid,
+            "{level}"
+        );
+    }
+}
+
+#[test]
 fn the_levels_stack_most_specific_last() {
     let s = settings();
     let key = "editor.tab-width";

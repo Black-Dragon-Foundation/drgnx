@@ -40,6 +40,10 @@ settings.set_scoped("editor.tab-width", json!(2), skipan::Level::Language, "rust
 | `override` | memory (the editor's session) | project id, or every project (`GLOBAL`, `*`) | `set_override` |
 | `stream`, `language`, `document`, `pane` | memory | their id | `set_scoped`, extensions |
 
+- `clear_scoped(key, level, scope_id)` removes what `set_scoped` put at a stream, language, document or pane level, and
+  watchers hear of the key. An owner that reloads its data (a stream's settings from a newer version) calls it for a key
+  the new version no longer lists. A value an extension set stays, and nothing changes (and nothing is announced) for a
+  key that is not set there.
 - `project-local` wins over `project`: it is where a user's private "not for this project" choices go, so they never
   land in a commit.
 - The project, project-local and override levels are scoped by project id (`Scope::project`), so one hub serves many
