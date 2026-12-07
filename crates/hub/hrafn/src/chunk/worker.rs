@@ -1824,19 +1824,16 @@ mod tests {
             w.ensure().expect("a worker that says ready starts");
             w.fail_with(FailWhy::Unasked)
         };
-        for _ in 0..50 {
-            for _ in 0..MAX_FAILURES - 1 {
-                assert!(matches!(strike(&mut w), WorkerError::File(_)));
-            }
-            w.ensure().expect("starts");
-            w.transition(Event::Answered);
-        }
+        // each failure is a crash for the supervisor, which allows 3 restarts in 60 s: one run of failures, an answer, and
+        // one more failure stay inside it (a third in a row would be the pack's, `three_failures_make_the_pack_text…`)
         for _ in 0..MAX_FAILURES - 1 {
             assert!(matches!(strike(&mut w), WorkerError::File(_)));
         }
+        w.ensure().expect("starts");
+        w.transition(Event::Answered);
         assert!(
-            matches!(strike(&mut w), WorkerError::Dead(_)),
-            "the last failure of a run is the one the pack takes"
+            matches!(strike(&mut w), WorkerError::File(_)),
+            "an answer ended the run: this is the first failure of a new one"
         );
     }
 
