@@ -84,6 +84,10 @@ const SHORT: Duration = Duration::from_secs(120);
 const LONG: Duration = Duration::from_secs(900);
 /// How long `serve` may take to answer a `probe` (its contract tools may take 30 s each).
 const PROBE: Duration = Duration::from_secs(150);
+/// How many times in a row one file of a bundle copy is tried, each from where the last stopped.
+const BUNDLE_TRIES: u32 = 3;
+/// How often a runner whose bundle copy failed is given the hub's bundle again ([`Registry::retry_stale`]).
+const STALE_RETRY: Duration = Duration::from_secs(600);
 
 /// The marker the last line of a command's output carries: its exit code.
 const EXIT: &str = "drgnx-exit:";
@@ -466,9 +470,12 @@ fn serve_flags(r: &Record) -> Vec<String> {
     if let Some(cpus) = &r.island {
         f.extend(["--island".to_string(), cpus.clone()]);
     }
-    // a `mine` Linux runner's `kvm` is a probe fact offered to every project: its serve gets it for all (`*`)
+    // a `mine` Linux runner's `kvm` is a probe fact offered to every project: its serve gets it for all (`*`); so is
+    // `build-net`, whose consent is the hub's to check (the project's `build-net mine`, placement spec decision 2): the
+    // hub sends an image build from the tree only where it is given, and the runner's own conf may still say off
     if r.trust == Trust::Mine && !r.os.starts_with("macos") {
         f.extend(["--feature".to_string(), "*:kvm".to_string()]);
+        f.extend(["--feature".to_string(), "*:build-net".to_string()]);
     }
     for (feature, project) in &r.enabled {
         f.extend([
@@ -947,19 +954,68 @@ impl Registry {
                     Err(_) => continue,
                 }
             };
-            let sha = hex(&Sha256::digest(&bytes));
-            let script = format!(
-                "set -e; {made}d={d}; mkdir -p \"$d\"; head -c {len} > \"$d/{file}.part\"; \
-                 echo '{sha}  '\"$d/{file}.part\" | {sum} >/dev/null; chmod 755 \"$d/{file}.part\"; \
-                 mv \"$d/{file}.part\" \"$d/{file}\"",
-                d = quote(&format!("{root}/bin/{bundle}")),
-                len = bytes.len()
-            );
-            // exactly LEN bytes are read, so the copy never waits for the end of the input
-            self.sh_ok(cfg, &script, &bytes, LONG).await?;
+            let d = quote(&format!("{root}/bin/{bundle}"));
+            // a few tries in a row, each from where the last one stopped (a lost link, a closed session); a refused
+            // open is the link's own answer and ends the copy at once
+            let mut tries = 0;
+            loop {
+                tries += 1;
+                match self.send_file(cfg, &d, &made, sum, file, &bytes).await {
+                    Ok(()) => break,
+                    Err(e @ RegError::Refused(_)) => return Err(e),
+                    Err(e) if tries >= BUNDLE_TRIES => return Err(e),
+                    Err(e) => tracing::info!(
+                        "runners: {}: the copy of {file} stopped ({e}); it goes on from its part",
+                        cfg.name
+                    ),
+                }
+            }
             sent += size;
         }
         Ok(bundle)
+    }
+
+    /// FILE's BYTES into the folder D (quoted; MADE makes the root first) on the runner CFG names, resumed: the runner
+    /// says how much of `FILE.part` it holds, only the rest is sent and appended, and the whole part is checked against
+    /// the sum (SUM is the checking command) before it takes its name. A part that fails the check is removed, so the
+    /// next try starts from nothing.
+    async fn send_file(
+        &self,
+        cfg: &RunnerCfg,
+        d: &str,
+        made: &str,
+        sum: &str,
+        file: &str,
+        bytes: &[u8],
+    ) -> Result<(), RegError> {
+        let have = self
+            .sh_ok(
+                cfg,
+                &format!(
+                    "f={d}/{file}.part; if [ -f \"$f\" ]; then wc -c < \"$f\"; else echo 0; fi"
+                ),
+                &[],
+                SHORT,
+            )
+            .await?;
+        // a part longer than the file is no part of it
+        let from = have
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n <= bytes.len())
+            .unwrap_or(0);
+        let start = if from == 0 { ": > \"$f\"; " } else { "" };
+        let sha = hex(&Sha256::digest(bytes));
+        let script = format!(
+            "set -e; {made}d={d}; mkdir -p \"$d\"; f=\"$d/{file}.part\"; {start}head -c {rest} >> \"$f\"; \
+             if echo '{sha}  '\"$f\" | {sum} >/dev/null; then chmod 755 \"$f\"; mv \"$f\" \"$d/{file}\"; \
+             else rm -f \"$f\"; echo 'the copy of {file} does not match its sum' >&2; exit 1; fi",
+            rest = bytes.len() - from
+        );
+        // exactly REST bytes are read, so the copy never waits for the end of the input
+        self.sh_ok(cfg, &script, &bytes[from..], LONG).await?;
+        Ok(())
     }
 
     /// RECORD with the hub's own bundle, when it runs another: copied to the runner and recorded (its features, profile
@@ -1006,8 +1062,27 @@ impl Registry {
 
     /// Each runner whose last bundle copy failed (its row's stale mark) given the hub's bundle again, one at a time: the
     /// copy resumes from its parts, and a runner it reached is linked again from the new bundle (placement spec §11 M8).
-    /// [`Registry::redial_lost`] runs it every ten minutes; `runner upgrade` stays the override.
-    pub async fn retry_stale(&self) {}
+    /// [`Registry::redial_lost`] runs it every [`STALE_RETRY`]; `runner upgrade` stays the override.
+    pub async fn retry_stale(&self) {
+        let names: Vec<String> = saman::lock(&self.stale).keys().cloned().collect();
+        for name in names {
+            let _g = self.busy.lock().await;
+            // another change (an upgrade, a remove) may have ended the mark meanwhile
+            if self.stale_bundle(&name).is_none() {
+                continue;
+            }
+            let Ok(rec) = self.record(&name).await else {
+                continue;
+            };
+            // `connect` copies the bundle (a failure keeps the mark and the old bundle) and links it again
+            match self.connect(&rec).await {
+                Ok(_) => tracing::info!("runners: {name}: the hub's bundle was given again"),
+                Err(e) => {
+                    tracing::info!("runners: {name}: the bundle copy is tried again later: {e}")
+                }
+            }
+        }
+    }
 
     /// NAME given the hub's bundle now. It drains first: no new job goes there, and the upgrade waits for its jobs to
     /// end, at most [`forseti::drain::DRAIN_ABANDON_S`] (the whole-machine drain's limit); past it the upgrade is refused
@@ -1402,9 +1477,15 @@ impl Registry {
             "lost runners are dialled on their own backoff",
             std::time::Duration::from_secs(1),
         );
+        // a failed bundle copy is tried again on its own, every STALE_RETRY (placement spec §11 M8)
+        let mut next_retry = crate::clock::wall_secs() as u64 + STALE_RETRY.as_secs();
         loop {
             every_second.next().await;
             let now = crate::clock::wall_secs() as u64;
+            if now >= next_retry {
+                next_retry = now + STALE_RETRY.as_secs();
+                self.retry_stale().await;
+            }
             let Ok(recs) = self.cfg.store.list().await else {
                 continue;
             };
@@ -1905,8 +1986,11 @@ mod tests {
         assert!(!serve_flags(&r).contains(&"*:kvm".to_string()));
         r.os = "fedora 45".into();
         assert!(serve_flags(&r).contains(&"*:kvm".to_string()));
+        // so is build-net, whose consent the hub checks (placement spec decision 2)
+        assert!(serve_flags(&r).contains(&"*:build-net".to_string()));
         r.trust = Trust::MyCloud;
         assert!(!serve_flags(&r).contains(&"*:kvm".to_string()));
+        assert!(!serve_flags(&r).contains(&"*:build-net".to_string()));
     }
 
     // [D] pure (Task 23): `runners/set` with an IO limit changes it; without one the kept limit stays
