@@ -37,6 +37,56 @@ pub struct Watch {
     holder_tid: AtomicU32,
     held_since_ms: AtomicU64,
     frames: Mutex<VecDeque<String>>,
+    /// The test seam that counts ticks and holds one at its start.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) gate: TickGate,
+}
+
+/// A test seam: it counts the queue's ticks, and holds the next tick at its start (the tick has the queue's state by
+/// then) until [`TickGate::release`]: a long tick that a test can fill the queue's inbox behind. It changes nothing
+/// while it is not held.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Default)]
+pub struct TickGate(std::sync::Arc<GateState>);
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+struct GateState {
+    ticks: AtomicU64,
+    held: Mutex<bool>,
+    freed: std::sync::Condvar,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl TickGate {
+    /// The next tick waits at its start until [`TickGate::release`].
+    pub fn hold(&self) {
+        *lock(&self.0.held) = true;
+    }
+
+    /// The held tick goes on, and no tick is held from now.
+    pub fn release(&self) {
+        *lock(&self.0.held) = false;
+        self.0.freed.notify_all();
+    }
+
+    /// How many ticks have started, held ones too.
+    pub fn ticks(&self) -> u64 {
+        self.0.ticks.load(Ordering::SeqCst)
+    }
+
+    /// A tick starts: counted, and held while the gate is.
+    pub(super) fn enter(&self) {
+        self.0.ticks.fetch_add(1, Ordering::SeqCst);
+        let mut held = lock(&self.0.held);
+        while *held {
+            held = self
+                .0
+                .freed
+                .wait(held)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
 }
 
 /// The system's time of day in milliseconds, whatever clock is installed: the dump reads how long ago a thread took the

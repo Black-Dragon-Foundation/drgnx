@@ -3,6 +3,7 @@ use super::*;
 mod cross_path;
 mod local_runner;
 mod old_protocol;
+mod owner_tests;
 mod probe_hold;
 mod pure;
 mod sizing;

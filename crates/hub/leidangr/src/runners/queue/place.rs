@@ -8,11 +8,34 @@ impl Queue {
         t
     }
 
+    /// The test seam that counts this queue's ticks and holds one.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn tick_gate(&self) -> watch::TickGate {
+        self.watch.gate.clone()
+    }
+
+    /// The link events BATCH at NOW as the job layer handles them today: each one applied ([`Queue::on_link`]), then a
+    /// tick for it. A test seam (the owner thread makes it one tick for the batch).
+    #[cfg(test)]
+    pub(super) fn link_batch(&self, batch: Vec<LinkEvent>, now: u64) -> Ticked {
+        let mut all = Ticked::default();
+        for ev in batch {
+            all.outcomes.append(&mut self.on_link(ev, now));
+            let mut t = self.tick(now);
+            all.starts.append(&mut t.starts);
+            all.outcomes.append(&mut t.outcomes);
+            all.evict.append(&mut t.evict);
+        }
+        all
+    }
+
     /// One tick at NOW: graces that ended, then every queued job in the queue's order, placed or told why it waits.
     fn tick_jobs(&self, now: u64) -> Ticked {
         // the checks that ended since the last call are told before this one's own work
         self.take_check_ends();
         let mut st = self.lock();
+        #[cfg(any(test, feature = "test-support"))]
+        self.watch.gate.enter();
         let mut t = Ticked::default();
         // what the jobs here use now, from their slices: admission's budget and eviction read it
         self.count_local_use(&mut st);

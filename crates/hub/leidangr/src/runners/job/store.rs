@@ -12,6 +12,8 @@ use forseti::Role;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
 use std::path::Path;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// An artifact's row, one per project, key and role (one key in two projects is two artifacts): what it is, the job that
 /// builds it, its pins and when it was last used. Where it is comes from the runners' presence and its builder's phase
@@ -110,6 +112,29 @@ pub struct Store {
     /// The transactions since the last [`Store::take_writes`] (the tests read what one transaction held).
     #[cfg(test)]
     writes: Vec<Write>,
+    /// How often each read ran ([`Store::reads`]).
+    #[cfg(any(test, feature = "test-support"))]
+    reads: ReadCount,
+}
+
+/// How many times each read of the store ran: a test reads it before and after a tick.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StoreReads {
+    /// Calls of [`Store::live_all`] itself.
+    pub live_all: u64,
+    /// Calls of [`Store::live`].
+    pub live: u64,
+    /// Calls of [`Store::input`].
+    pub input: u64,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+struct ReadCount {
+    live_all: AtomicU64,
+    live: AtomicU64,
+    input: AtomicU64,
 }
 
 pub(super) fn db(e: impl std::fmt::Display) -> villa::Error {
@@ -237,7 +262,19 @@ impl Store {
             found: Some(found),
             #[cfg(test)]
             writes: vec![],
+            #[cfg(any(test, feature = "test-support"))]
+            reads: ReadCount::default(),
         })
+    }
+
+    /// How often the store's reads ran since it opened.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reads(&self) -> StoreReads {
+        StoreReads {
+            live_all: self.reads.live_all.load(Ordering::Relaxed),
+            live: self.reads.live.load(Ordering::Relaxed),
+            input: self.reads.input.load(Ordering::Relaxed),
+        }
     }
 
     fn query(&self, sql: &str, arg: Option<&str>) -> villa::Result<Vec<Job>> {
@@ -272,7 +309,9 @@ impl Store {
     /// The jobs that have not ended, by id, but a runner's canary: that is its health check's, never placed, counted or
     /// shown with the user's jobs ([`Store::live_all`] has it).
     pub fn live(&self) -> Vec<Job> {
-        self.live_all()
+        #[cfg(any(test, feature = "test-support"))]
+        self.reads.live.fetch_add(1, Ordering::Relaxed);
+        self.read_live()
             .into_iter()
             .filter(|j| j.kind != Kind::Canary)
             .collect()
@@ -280,6 +319,13 @@ impl Store {
 
     /// Every job that has not ended, by id: a canary too.
     pub fn live_all(&self) -> Vec<Job> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.reads.live_all.fetch_add(1, Ordering::Relaxed);
+        self.read_live()
+    }
+
+    /// The query behind [`Store::live`] and [`Store::live_all`].
+    fn read_live(&self) -> Vec<Job> {
         self.query(
             "select body from job where phase != 'ended' order by id",
             None,
@@ -530,6 +576,8 @@ impl Store {
 
     /// Job ID's frozen inputs.
     pub fn input(&self, id: &str) -> Option<Frozen> {
+        #[cfg(any(test, feature = "test-support"))]
+        self.reads.input.fetch_add(1, Ordering::Relaxed);
         let body: String = self
             .c
             .query_row("select body from job_input where job = ?1", [id], |r| {
