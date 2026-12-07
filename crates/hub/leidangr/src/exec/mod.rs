@@ -1125,9 +1125,16 @@ impl Runner {
 
     /// How job ID ended, as `jobs/why` gives it: the typed reason, when, and the last lines of its log; none while it
     /// waits or runs, and for a job the store does not hold.
-    pub async fn job_end(&self, _id: &str) -> Option<runstav::methods::runners::JobEnd> {
-        // stub: the real end comes with the code
-        None
+    pub async fn job_end(&self, id: &str) -> Option<runstav::methods::runners::JobEnd> {
+        let j = self.inner.get()?.queue.job(id).await.ok()??;
+        let end = j.phase.ended()?;
+        // the log's last bytes, cut to the last lines that fit: the tail is the words the job left
+        let lines = self.log_tail(id, 2 * crate::runners::job::phase::TAIL_BYTES as u64);
+        Some(runstav::methods::runners::JobEnd {
+            reason: crate::runners::job::end_reason(end),
+            at: end.at,
+            log_tail: crate::runners::job::tail_of(&lines),
+        })
     }
 
     pub async fn get(&self, id: &str) -> Option<ExecRow> {

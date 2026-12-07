@@ -77,6 +77,9 @@ pub async fn check_state(f: &Front, _: &Caller, p: CheckRef) -> Result<CheckStat
 /// `jobs/status`: the jobs waiting or running, and the machines.
 pub async fn status(f: &Front, c: &Caller, _: Empty) -> Result<JobsStatus, Error> {
     let q = crate::exec::queue(f)?;
+    // the cursor is read before the rows: a client that applies the store's changes above it, over rows read after it,
+    // re-applies at worst a change the rows already hold, and never misses one
+    let at = q.jobs_cursor().await.map_err(owner_error)?;
     // the user sees every job; a session only its own (the others hold the user's argv and folders)
     let jobs: Vec<_> = f
         .core
@@ -100,8 +103,7 @@ pub async fn status(f: &Front, c: &Caller, _: Empty) -> Result<JobsStatus, Error
         jobs,
         machines: q.machine_block(now).await.map_err(owner_error)?,
         waiters,
-        // stub: the real cursor comes with the code
-        at: straumr::Cursor::start(straumr::StoreId::from("")),
+        at,
     })
 }
 
@@ -110,7 +112,7 @@ pub async fn why(f: &Front, _: &Caller, p: ById) -> Result<Why, Error> {
     let q = crate::exec::queue(f)?;
     Ok(Why {
         steps: q.why(p.id.as_str()).await.map_err(owner_error)?,
-        end: None,
+        end: f.core.exec.job_end(p.id.as_str()).await,
     })
 }
 
