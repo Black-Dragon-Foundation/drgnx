@@ -292,6 +292,7 @@ impl Inner {
         let log_len = tokio::fs::metadata(dir.join("log"))
             .await
             .map_or(0, |m| m.len());
+        saman::lock(&self.log_watches).remove(id);
         self.queue
             .feed()
             .ended(id, &dir.join("log"), log_len, status);

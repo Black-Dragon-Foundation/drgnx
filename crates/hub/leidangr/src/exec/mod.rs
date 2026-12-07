@@ -344,6 +344,9 @@ pub struct Hooks {
     pub wait_limit: Option<queue::WaitLimit>,
     /// `jobs.sizing` as the settings say now, read at each sizing; none: the defaults.
     pub sizing: Option<queue::SizingRead>,
+    /// The OS's word that a file grew ([`LogWatcher`]): a plain local job's log is written by its process, so the feed
+    /// hears of it through this; none: such a log is pushed at the job's end only.
+    pub log_watch: Option<LogWatcher>,
     /// The hub's built runner bundles (`<bundles>/<arch>/sleipnir`): the local runner's `sleipnir serve` process is
     /// installed from there ([`crate::runners::here`]); none: no process (tests, which have a `platform`).
     pub bundles: Option<PathBuf>,
@@ -359,6 +362,11 @@ pub struct Hooks {
     #[cfg(any(test, feature = "test-support"))]
     pub freezer: Option<Freezer>,
 }
+
+/// [`Hooks::log_watch`]: watches the file at PATH and calls TELL at once (the file may have grown before the watch) and
+/// at each change of it; the answer is the watch, which ends when it is dropped. None: the file cannot be watched.
+pub type LogWatcher =
+    Arc<dyn Fn(&Path, Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Send>> + Send + Sync>;
 
 /// [`Hooks::freezer`]: the tree's freeze, as `sync::freeze` makes it.
 #[cfg(any(test, feature = "test-support"))]
@@ -423,6 +431,7 @@ impl Default for Hooks {
             history: None,
             wait_limit: None,
             sizing: None,
+            log_watch: None,
             bundles: None,
             // tests (this crate's and the ones that enable `test-support`) never start the machine's own platform: the
             // double of the OS, with podman
@@ -477,6 +486,9 @@ pub struct Inner {
     nets: Mutex<std::collections::HashMap<String, NetStop>>,
     /// The running jobs that write a progress file (`--progress FILE`): the file and what the editors were sent of it.
     progress: Mutex<std::collections::HashMap<String, (PathBuf, progress::Watch)>>,
+    /// The OS watch on the log of each running plain local job that a connection follows, by job id (dropped at the
+    /// job's end).
+    log_watches: Mutex<std::collections::HashMap<String, Box<dyn Send>>>,
     unsettled: Arc<Unsettled>,
     /// The project registry: norn's project table through its door, made at its first use ([`Inner::projects`]).
     projects: tokio::sync::OnceCell<Projects>,
@@ -999,6 +1011,7 @@ impl Runner {
                 finishing: Mutex::new(HashSet::new()),
                 nets: Mutex::default(),
                 progress: Mutex::default(),
+                log_watches: Mutex::default(),
                 events: self.events.clone(),
                 unsettled: self.unsettled.clone(),
                 projects: tokio::sync::OnceCell::new(),
@@ -1448,11 +1461,23 @@ impl Runner {
         let subscribed = feed
             .subscribe(conn, id, &path, at, status, sink)
             .map_err(|e| error(ErrorCode::Internal, e.message()))?;
+        // a running job's process writes its log itself: the OS tells the feed when it grew
+        if status.is_none()
+            && let Some(watch) = i.hooks.log_watch.clone()
+        {
+            let mut watches = saman::lock(&i.log_watches);
+            if !watches.contains_key(id)
+                && let Some(guard) = watch(&path, log_tell(i.queue.clone(), id, path.clone()))
+            {
+                watches.insert(id.to_string(), guard);
+            }
+        }
         // the job may have ended between the row and the registration: its end was told to no one then
         if status.is_none()
             && let Some(now) = self.get(id).await
             && ended(now.status)
         {
+            saman::lock(&i.log_watches).remove(id);
             let len = tokio::fs::metadata(&path).await.map_or(0, |m| m.len());
             feed.ended(id, &path, len, now.status);
         }
@@ -1477,6 +1502,17 @@ impl Runner {
             .map(String::from)
             .collect()
     }
+}
+
+/// What a watch of job ID's log at LOG calls when the file may have grown: the feed hears the log's new end.
+fn log_tell(queue: Arc<Queue>, id: &str, log: PathBuf) -> Box<dyn Fn() + Send + Sync> {
+    let job = id.to_string();
+    Box::new(move || {
+        let len = std::fs::metadata(&log).map_or(0, |m| m.len());
+        queue
+            .feed()
+            .wrote(&job, 1, &log, len, crate::runners::link::wall_ms());
+    })
 }
 
 /// Wait until the process PID that started at START_TIME is gone: on Linux for the pidfd's event (no polling), else (or

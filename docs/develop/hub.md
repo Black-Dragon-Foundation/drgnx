@@ -4506,8 +4506,10 @@ connection a subscriber (`exec::feed::LogFeed`, one per hub, owned by the `Queue
   job that ran here).
 - **Writers.** A runner's `log` frame (`QRoute::write_log`), a keyed local job's pump (`keys::pump`, after the
   redactor) and the job's end (`Inner::finish` → `LogFeed::ended`) tell the feed. A plain local job's log is written by
-  its process, so it is pushed at the job's end (no file watcher is a dependency of the hub). A late attempt's log
-  (`log.N`) is followed by no one.
+  its process, so the OS tells the feed: when a connection follows a running job, `Runner::follow_log` makes one
+  `notify` watch of the log's folder (`Hooks::log_watch`, `ratatoskr::exec::log_watch`; no timer), which calls
+  `LogFeed::wrote` at each change of the file and is dropped at the job's end. A late attempt's log (`log.N`) is
+  followed by no one.
 - **Slow clients.** A subscriber has a queue of at most 256 events and its events go through `send_to_lossy`. When the
   queue is full the feed drops it for one `exec/log-resync {id, end}`: the client reads the gap with `exec/log` (`at`,
   `max_bytes`) and the next chunk starts at `end`. An end the connection could not take is lost with the subscription;
@@ -4517,7 +4519,8 @@ connection a subscriber (`exec::feed::LogFeed`, one per hub, owned by the `Queue
   start, from `log.at`: one 16-byte `(to, at_ms)` record per appended chunk, written only by `link::note_time`).
 - **Close.** `Front::gone` calls `LogFeed::closed`, so no subscription outlives its connection.
 
-Tests: `exec::feed::tests::`, `exec::logbytes::tests::`, `exec::tests::log_push::`, `runners::link::tests::`
+Tests: `exec::feed::tests::`, `exec::logbytes::tests::`, `exec::tests::log_push::`, `exec::log_watch::tests::` (`a_plain_local_jobs_chunk_arrives_before_the_job_ends`,
+`a_subscription_ends_when_its_connection_closes`), `runners::link::tests::`
 `the_hubs_copy_keeps_a_time_for_each_chunk`, `runners::queue::tests::link_health::a_runner_jobs_log_is_pushed`,
 `jobs_log::tests::`, conformance `exec/log-subscribe-*`.
 

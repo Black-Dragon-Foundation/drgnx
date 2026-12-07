@@ -7,6 +7,7 @@ pub use leidangr::exec::*;
 
 pub mod check;
 pub(crate) mod hostgrants;
+pub(crate) mod log_watch;
 
 use crate::dispatch::Caller;
 use crate::front::Front;
@@ -133,6 +134,7 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
             }),
             // the in-process runner's `serve` is installed from the hub's built bundles
             bundles: Some(crate::runners::methods::bundles()),
+            log_watch: Some(Arc::new(log_watch::watch)),
             ..Hooks::default()
         };
         if let Some((serde_json::Value::String(m), _)) =
