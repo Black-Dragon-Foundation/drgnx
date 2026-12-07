@@ -55,13 +55,16 @@ fn version_at_a_list_prefix_is_the_maximal_events_of_it() {
         st.version_at(s, 0).expect("the empty prefix"),
         Version::default()
     );
+    // the list is the create, the first insert and the second insert
+    let all = st.version_at(s, 3).expect("three events");
+    assert_eq!(all, st.stream_version(s).expect("the version"));
     let two = st.version_at(s, 2).expect("two events");
-    assert_eq!(two, st.stream_version(s).expect("the version"));
+    assert_eq!(two, Version::of(vec![evs[0].id, evs[1].id]));
     let one = st.version_at(s, 1).expect("one event");
     assert_eq!(one, Version::of(vec![evs[0].id]));
     assert_eq!(
         st.version_at(s, 99).expect("past the end"),
-        two,
+        all,
         "a length past the end is the whole list"
     );
 }
