@@ -64,7 +64,7 @@ impl Run {
             };
             let link = here::link(&cfg, &platform()).unwrap();
             let session = Session::start(name, link.channels, q.route(), q.link_events());
-            q.add_runner(remote(name, 600), session);
+            q.add_runner_on_owner(remote(name, 600), session);
             // the serve thread ends with the test: its end is no event this test waits for
             drop(link.ended);
         }
@@ -102,19 +102,23 @@ impl Run {
                 .is_some_and(|r| r.ready.is_some() && matches!(r.state, RunnerState::Ready))
         })
         .await;
-        self.q.submit(
+        self.q.submit_on_owner(
             unit_job_as("x1", forseti::Role::Gate),
             crate::clock::wall_secs() as u64,
         );
         self.until("the job to end", |q| {
-            q.job("x1").is_some_and(|j| j.phase.ended().is_some())
+            q.job_on_owner("x1")
+                .is_some_and(|j| j.phase.ended().is_some())
         })
         .await;
     }
 
     /// The job's end without the site it ran on: its verdict, and that it ran to it.
     fn end(&self) -> (forseti::Verdict, bool) {
-        let end = self.q.job("x1").and_then(|j| j.phase.ended().cloned());
+        let end = self
+            .q
+            .job_on_owner("x1")
+            .and_then(|j| j.phase.ended().cloned());
         let end = end.expect("the job ended");
         (end.verdict, matches!(end.how, jb::How::Ran(_)))
     }

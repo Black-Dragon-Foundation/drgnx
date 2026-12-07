@@ -377,10 +377,10 @@ fn queue_on(
         db: None,
         store: dir.join("runtime.db"),
     });
-    q.adopt("xbusy", Priority::P1, now());
+    q.adopt_on_owner("xbusy", Priority::P1, now());
     let (channels, child) = serve("r1", root, prefix, hub);
     let session = Session::start("r1", channels, q.route(), q.link_events());
-    q.add_runner(
+    q.add_runner_on_owner(
         RemoteRunner {
             os: Default::default(),
             name: "r1".into(),
@@ -454,7 +454,9 @@ fn job(id: &str, script: &str, frozen: Frozen, image: &str) -> Submit {
 /// Waits until r1 is in rotation (its `hello-ok`).
 async fn ready(q: &Queue, events: &mut UnboundedReceiver<LinkEvent>, outcomes: &mut Vec<Outcome>) {
     drive(q, events, outcomes, "r1 ready", |q, _| {
-        q.runner("r1").filter(|r| r.state == "ready").map(|_| ())
+        q.runner_on_owner("r1")
+            .filter(|r| r.state == "ready")
+            .map(|_| ())
     })
     .await;
 }
@@ -463,7 +465,7 @@ async fn ready(q: &Queue, events: &mut UnboundedReceiver<LinkEvent>, outcomes: &
 fn stays_here(q: &Queue, id: &str, why: &str) {
     for _ in 0..5 {
         q.tick(now());
-        let row = q.row(id).expect("the row");
+        let row = q.row_on_owner(id).expect("the row");
         assert_eq!(
             (row.machine.as_deref(), row.attempt),
             (None, None),
@@ -511,16 +513,16 @@ mod sync_rows {
             ready(&q, &mut events, &mut outcomes).await;
             let ahead = p.freeze(false);
             assert_eq!(ahead.trust(&[]), forseti::JobTrust::Private);
-            q.submit(job("xahead", "true", ahead, &img), now());
+            q.submit_on_owner(job("xahead", "true", ahead, &img), now());
             stays_here(
                 &q,
                 "xahead",
                 "r1: 1 commit not on origin; runner r1 is shared",
             );
             p.push();
-            q.submit(job("xpushed", "true", p.freeze(false), &img), now());
+            q.submit_on_owner(job("xpushed", "true", p.freeze(false), &img), now());
             let row = drive(&q, &mut events, &mut outcomes, "xpushed offered", |q, _| {
-                q.row("xpushed").filter(|r| r.machine.is_some())
+                q.row_on_owner("xpushed").filter(|r| r.machine.is_some())
             })
             .await;
             assert_eq!((row.machine.as_deref(), row.attempt), (Some("r1"), Some(1)));
@@ -548,7 +550,7 @@ mod sync_rows {
             ready(&q, &mut events, &mut outcomes).await;
             let f = p.freeze(false);
             let repo = f.repo.clone();
-            q.submit(job("xorigin", "cat hello.txt", f, &img), now());
+            q.submit_on_owner(job("xorigin", "cat hello.txt", f, &img), now());
             let r = result(&q, &mut events, &mut outcomes, "xorigin").await;
             assert_eq!(r["verdict"], "Pass", "{r}");
             let log =
@@ -582,7 +584,7 @@ mod sync_rows {
             let (q, mut events, _child) = queue_shared(dir.path(), &root, prefix, hub, &img);
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
-            q.submit(job("xoff", "cat note.txt", p.freeze(false), &img), now());
+            q.submit_on_owner(job("xoff", "cat note.txt", p.freeze(false), &img), now());
             stays_here(&q, "xoff", "runners.shared-overlay");
             // split, so the repository's own secret check passes this file
             let key = concat!("AKIA", "IOSFODNN7EXAMPLE");
@@ -591,10 +593,10 @@ mod sync_rows {
                 format!("aws_access_key_id = {key}\n"),
             )
             .unwrap();
-            q.submit(job("xleak", "cat note.txt", p.freeze(true), &img), now());
+            q.submit_on_owner(job("xleak", "cat note.txt", p.freeze(true), &img), now());
             stays_here(&q, "xleak", "leak.txt");
             std::fs::remove_file(p.work.join("leak.txt")).unwrap();
-            q.submit(job("xon", "cat note.txt", p.freeze(true), &img), now());
+            q.submit_on_owner(job("xon", "cat note.txt", p.freeze(true), &img), now());
             let r = result(&q, &mut events, &mut outcomes, "xon").await;
             assert_eq!(r["verdict"], "Pass", "{r}");
             // a shared runner's result comes back named as the shared runner's, so it is labelled and never counts for a
@@ -632,7 +634,7 @@ mod sync_rows {
             let mut s = job("xret", script, p.freeze(false), &img);
             s.place.writes = vec!["hello.txt".into()];
             s.spec.outputs = vec!["dist/**".into()];
-            q.submit(s, now());
+            q.submit_on_owner(s, now());
             let done = drive(&q, &mut events, &mut outcomes, "xret's result", |_, o| {
                 o.iter().find_map(|o| match o {
                     Outcome::Done { id, .. } if id == "xret" => Some(o.clone()),
@@ -715,7 +717,7 @@ mod pool_rows {
         s: Submit,
     ) -> String {
         let id = s.id.clone();
-        q.submit(s, now());
+        q.submit_on_owner(s, now());
         let done = drive(q, events, outcomes, &format!("{id}'s result"), |_, o| {
             o.iter().find_map(|o| match o {
                 Outcome::Done { id: i, result, .. } if *i == id => Some(result.clone()),
@@ -1075,7 +1077,7 @@ mod telemetry_rows {
                 q.telemetry_watch_on_owner("r1", Level::Runner, vec![], 50, machine),
             ]
             .map(|w| w.expect("watch"));
-            q.submit(job("xtop", "sleep 20", p.freeze(false), &img), now());
+            q.submit_on_owner(job("xtop", "sleep 20", p.freeze(false), &img), now());
             drive(
                 &q,
                 &mut events,

@@ -165,7 +165,7 @@ async fn listing(
     let wt = listing_tree(dir, commit);
     let running = saman::lock(&front.groups().running).get(tree).cloned();
     if let Some(id) = running {
-        let Some(done) = front.exec().done(&id) else {
+        let Some(done) = front.exec().done(&id).await else {
             return Ok(Err(Gate::Wait(
                 "the batch's groups are being listed".into(),
             )));

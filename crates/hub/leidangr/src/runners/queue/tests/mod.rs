@@ -36,7 +36,7 @@ fn test_queue(
         store: dir.join("runtime.db"),
     });
     if busy {
-        q.adopt("xbusy", Priority::P1, 100);
+        q.adopt_on_owner("xbusy", Priority::P1, 100);
     }
     (q, rx)
 }
@@ -77,7 +77,7 @@ fn prove(q: &Queue, name: &str) {
 
 /// [`add`] for a runner whose bundle no check has proven (none passed since its add or its upgrade).
 fn add_unproven(q: &Arc<Queue>, name: &str, grace_s: u64) {
-    q.add_runner(
+    q.add_runner_on_owner(
         remote(name, grace_s),
         Session::start(name, idle(), q.route(), q.link_events()),
     );
@@ -89,7 +89,7 @@ fn local_runner(q: &Arc<Queue>, features: &[&str]) {
     add(q, LOCAL, 600);
     hello(q, LOCAL, true, 100);
     ready(q, LOCAL, 8000, &[], &[], 100);
-    q.set_features(LOCAL, features.iter().map(|f| f.to_string()).collect());
+    q.set_features_on_owner(LOCAL, features.iter().map(|f| f.to_string()).collect());
 }
 
 /// Job ID, offered to runner RUNNER, ended with VERDICT at NOW as that runner's `finished` frame says.
@@ -290,15 +290,15 @@ fn an_added_runner_gets_no_job_before_its_canary_passes() {
         add_unproven(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
-        q.submit(job("x1", Priority::P3, 64), 100);
+        q.submit_on_owner(job("x1", Priority::P3, 64), 100);
         assert_eq!(placed(&q, 100), None, "no job before the check");
-        let waiting = q.row("x1").unwrap().waiting.unwrap_or_default();
+        let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
         assert!(
             waiting.contains("r1: its runner's health check has not passed yet"),
             "{waiting}"
         );
         assert_eq!(
-            q.runner("r1").unwrap().state,
+            q.runner_on_owner("r1").unwrap().state,
             "unproven: its health check runs"
         );
         check_answered(&q, "r1", "Pass", 101);
@@ -323,7 +323,7 @@ fn an_unproven_runner_that_fails_its_check_stays_out_across_a_restart() {
             hello(&q, "r1", true, 100);
             q.tick(100);
             check_answered(&q, "r1", "Red", 101);
-            let r1 = q.runner("r1").unwrap();
+            let r1 = q.runner_on_owner("r1").unwrap();
             assert_eq!(r1.strikes, 0, "{r1:?}");
             assert!(
                 r1.state.starts_with("unproven: its health check failed: "),
@@ -334,7 +334,7 @@ fn an_unproven_runner_that_fails_its_check_stays_out_across_a_restart() {
         add_unproven(&q, "r1", 600);
         hello(&q, "r1", true, 200);
         ready(&q, "r1", 8000, &[], &[], 200);
-        q.submit(job("x1", Priority::P3, 64), 200);
+        q.submit_on_owner(job("x1", Priority::P3, 64), 200);
         assert_eq!(placed(&q, 200), None, "still unproven after the restart");
         assert!(canary_of(&q, "r1").is_some(), "its check is due at once");
     })
@@ -350,16 +350,16 @@ fn an_upgrade_drain_waits_for_the_running_attempt() {
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
-        q.submit(job("x1", Priority::P3, 64), 100);
+        q.submit_on_owner(job("x1", Priority::P3, 64), 100);
         assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
         let a = current(&q, "x1");
         admitted(&q, "r1", &a, 256, 101);
         started(&q, "r1", &a, 101);
-        let mut told = q.upgrade_drain("r1");
-        q.submit(job("x2", Priority::P3, 64), 102);
+        let mut told = q.upgrade_drain_on_owner("r1");
+        q.submit_on_owner(job("x2", Priority::P3, 64), 102);
         q.tick(102);
         assert_eq!(
-            q.row("x2").unwrap().machine,
+            q.row_on_owner("x2").unwrap().machine,
             None,
             "no new job while it drains"
         );
@@ -375,9 +375,9 @@ fn an_upgrade_drain_waits_for_the_running_attempt() {
         );
         q.tick(104);
         assert_eq!(told.try_recv(), Ok(Ok(())), "drained");
-        q.upgrade_done("r1");
+        q.upgrade_done_on_owner("r1");
         q.tick(105);
-        assert_eq!(q.row("x2").unwrap().machine.as_deref(), Some("r1"));
+        assert_eq!(q.row_on_owner("x2").unwrap().machine.as_deref(), Some("r1"));
     })
 }
 
@@ -391,12 +391,12 @@ fn an_upgrade_drain_past_its_limit_names_the_attempts_and_ends() {
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
-        q.submit(job("x1", Priority::P3, 64), 100);
+        q.submit_on_owner(job("x1", Priority::P3, 64), 100);
         assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
         let a = current(&q, "x1");
         admitted(&q, "r1", &a, 256, 101);
         started(&q, "r1", &a, 101);
-        let mut told = q.upgrade_drain("r1");
+        let mut told = q.upgrade_drain_on_owner("r1");
         q.tick(102);
         q.tick(102 + forseti::drain::DRAIN_ABANDON_S);
         assert_eq!(
@@ -405,14 +405,14 @@ fn an_upgrade_drain_past_its_limit_names_the_attempts_and_ends() {
             "the attempts still running"
         );
         assert_eq!(
-            q.runner("r1").unwrap().state,
+            q.runner_on_owner("r1").unwrap().state,
             "ready",
             "it takes jobs again"
         );
-        drop(q.upgrade_drain("r1"));
+        drop(q.upgrade_drain_on_owner("r1"));
         q.tick(103 + forseti::drain::DRAIN_ABANDON_S);
         assert_eq!(
-            q.runner("r1").unwrap().state,
+            q.runner_on_owner("r1").unwrap().state,
             "ready",
             "a stopped upgrade ends its drain"
         );
@@ -430,7 +430,7 @@ fn a_link_lost_during_the_check_abandons_it_and_the_next_passes() {
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
-        q.check_now("r1");
+        q.check_now_on_owner("r1");
         q.tick(100);
         let first = canary_of(&q, "r1").expect("the check's canary is offered");
         let a = current(&q, &first);
@@ -480,7 +480,7 @@ fn a_link_lost_during_the_check_abandons_it_and_the_next_passes() {
         }
         // judged by now, the old check too had it stayed (its wait is over)
         q.tick(112 + health::CHECK_WAIT_S);
-        let r1 = q.runner("r1").unwrap();
+        let r1 = q.runner_on_owner("r1").unwrap();
         assert_eq!((r1.strikes, r1.state.as_str()), (0, "ready"), "{r1:?}");
         assert!(
             r1.checked.is_some(),
@@ -499,7 +499,7 @@ fn a_started_attempt_is_kept_running_in_runtime_db() {
         let (q, _rx) = test_queue(dir.path(), Some(db.clone()), true);
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
-        q.submit(job("x1", Priority::P3, 64), 100);
+        q.submit_on_owner(job("x1", Priority::P3, 64), 100);
         q.tick(100);
         let r = current(&q, "x1");
         admitted(&q, "r1", &r, 64, 101);
@@ -529,18 +529,18 @@ fn a_hello_without_linger_ends_its_attempts_with_the_link() {
         let (q, _rx) = test_queue(dir.path(), None, true);
         add(&q, "r1", 600);
         hello(&q, "r1", false, 100);
-        q.submit(job("x1", Priority::P3, 64), 100);
+        q.submit_on_owner(job("x1", Priority::P3, 64), 100);
         q.tick(100);
         let r = current(&q, "x1");
         started(&q, "r1", &r, 101);
         lost(&q, "r1", 110);
-        let row = q.row("x1").unwrap();
+        let row = q.row_on_owner("x1").unwrap();
         assert_eq!(row.machine, None, "{row:?}");
         assert_eq!(
             row.waiting.as_deref(),
             Some("back in the queue: its runner was lost")
         );
-        assert!(q.set_session(
+        assert!(q.set_session_on_owner(
             "r1",
             Session::start("r1", idle(), q.route(), q.link_events())
         ));
@@ -550,7 +550,7 @@ fn a_hello_without_linger_ends_its_attempts_with_the_link() {
         assert_eq!(r.attempt, 2);
         started(&q, "r1", &r, 121);
         lost(&q, "r1", 130);
-        let row = q.row("x1").unwrap();
+        let row = q.row_on_owner("x1").unwrap();
         assert_eq!(
             (row.machine.as_deref(), row.attempt),
             (Some("r1"), Some(2)),
@@ -570,7 +570,7 @@ fn mac_goes_quiet(on_battery: bool) -> (tempfile::TempDir, Arc<Queue>) {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, true);
     prove(&q, "m1");
-    q.add_runner(
+    q.add_runner_on_owner(
         RemoteRunner {
             os: Os::Macos,
             image: None,
@@ -593,7 +593,7 @@ fn mac_goes_quiet(on_battery: bool) -> (tempfile::TempDir, Arc<Queue>) {
     let mut s = job("x1", Priority::P3, 64);
     s.spec.os = Os::Macos;
     s.place.image = None;
-    q.submit(s, 100);
+    q.submit_on_owner(s, 100);
     q.tick(100);
     let r = current(&q, "x1");
     started(&q, "m1", &r, 101);
@@ -609,7 +609,7 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
         prove(&q, "m1");
-        q.add_runner(
+        q.add_runner_on_owner(
             RemoteRunner {
                 os: Os::Macos,
                 image: None,
@@ -618,19 +618,19 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
             Session::start("m1", idle(), q.route(), q.link_events()),
         );
         hello(&q, "m1", true, 100);
-        assert_eq!(q.available_mib("m1"), None);
+        assert_eq!(q.available_mib_on_owner("m1"), None);
         ready(&q, "m1", 8192, &[], &[], 100);
         // what the runner list counts the room for jobs from
-        assert_eq!(q.available_mib("m1"), Some(7000));
+        assert_eq!(q.available_mib_on_owner("m1"), Some(7000));
         let mut s = job("x1", Priority::P3, 64);
         s.spec.os = Os::Macos;
         s.spec.features = vec!["brew:cmake@3.31".into(), "tool:rust@1.95".into()];
         s.place.image = None;
-        q.submit(s, 100);
+        q.submit_on_owner(s, 100);
         // only the user's install can place it (the Mac lacks the package, this machine is no Mac): it ends at once,
         // its end naming the lines to run
         let t = q.tick(100);
-        assert!(q.row("x1").is_none());
+        assert!(q.row_on_owner("x1").is_none());
         let why = end_of(&t, "x1").unwrap_or_default();
         assert!(why.contains("brew install cmake"), "{why}");
         assert!(
@@ -645,7 +645,7 @@ fn container_job_without_local_podman(dir: &std::path::Path) -> Arc<Queue> {
     let (q, _rx) = test_queue(dir, None, false);
     let mut s = job("x1", Priority::P3, 64);
     s.spec.derived.container = true;
-    q.submit(s, 100);
+    q.submit_on_owner(s, 100);
     q
 }
 
@@ -658,7 +658,7 @@ fn a_container_job_no_machine_has_podman_for_ends_naming_drgnx_doctor() {
         let dir = tempfile::tempdir().unwrap();
         let q = container_job_without_local_podman(dir.path());
         let t = q.tick(100);
-        assert!(q.row("x1").is_none(), "{:?}", q.row("x1"));
+        assert!(q.row_on_owner("x1").is_none(), "{:?}", q.row_on_owner("x1"));
         let why = end_of(&t, "x1").unwrap_or_default();
         assert!(
             why.contains("local: container jobs need podman, none here (`drgnx doctor`)"),
@@ -693,9 +693,9 @@ fn a_job_pinned_to_an_unproven_runner_waits_for_it_and_never_runs_here() {
         ready(&q, "r1", 8000, &[], &[], 100);
         let mut s = job("x1", Priority::P3, 64);
         s.place.machine = Machine::Runner("r1".into());
-        q.submit(s, 100);
+        q.submit_on_owner(s, 100);
         assert_eq!(placed(&q, 100), None, "not here, not yet there");
-        let waiting = q.row("x1").unwrap().waiting.unwrap_or_default();
+        let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
         assert!(
             waiting.contains("r1: its runner's health check has not passed yet"),
             "{waiting}"
@@ -726,13 +726,13 @@ fn a_linux_runner_has_only_its_probes_features() {
             frame(&q, "r1", probe(&["podman"]), 100);
             let mut s = job("x1", Priority::P3, 64);
             s.spec.features = vec![feature.into()];
-            q.submit(s, 100);
+            q.submit_on_owner(s, 100);
             q.tick(100);
-            let row = q.row("x1").unwrap();
+            let row = q.row_on_owner("x1").unwrap();
             assert_eq!(row.machine, None, "{feature}: {row:?}");
             frame(&q, "r1", probe(&["podman", feature]), 101);
             q.tick(101);
-            let row = q.row("x1").unwrap();
+            let row = q.row_on_owner("x1").unwrap();
             assert_eq!(row.machine.as_deref(), Some("r1"), "{feature}: {row:?}");
         }
     })
@@ -760,7 +760,7 @@ fn feature_queue(
     let mut s = job("x1", Priority::P3, 64);
     s.spec.features = features.iter().map(|f| f.to_string()).collect();
     s.spec.project = ProjectId::from(project);
-    q.submit(s, 100);
+    q.submit_on_owner(s, 100);
     (dir, q)
 }
 
@@ -770,13 +770,13 @@ fn a_job_waits_naming_the_missing_device_per_runner() {
     saman::block_on_current(async move {
         let (_d, q) = feature_queue(&["podman"], &["kvm"], "drgnx");
         q.tick(100);
-        let waiting = q.row("x1").unwrap().waiting.unwrap_or_default();
+        let waiting = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
         assert!(waiting.contains("r1: no /dev/kvm"), "{waiting}");
     })
 }
 
 fn enable(q: &Queue, rows: &[(Feature, &str)]) {
-    q.set_enabled(
+    q.set_enabled_on_owner(
         "r1",
         rows.iter()
             .map(|(f, p)| (*f, ProjectId::from(*p)))
@@ -786,7 +786,7 @@ fn enable(q: &Queue, rows: &[(Feature, &str)]) {
 
 fn placed(q: &Queue, now: u64) -> Option<String> {
     q.tick(now);
-    q.row("x1").unwrap().machine
+    q.row_on_owner("x1").unwrap().machine
 }
 
 // [D] pure: a runner that refuses an offer for the gap between starts (`Gap { secs }`) is a timed wait on that
@@ -800,7 +800,7 @@ fn a_gap_refusal_holds_the_runner_until_the_gap_is_over() {
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
-        q.submit(job("x1", Priority::P3, 64), 100);
+        q.submit_on_owner(job("x1", Priority::P3, 64), 100);
         assert_eq!(placed(&q, 100).as_deref(), Some("r1"));
         let r = current(&q, "x1");
         frame(
@@ -817,7 +817,7 @@ fn a_gap_refusal_holds_the_runner_until_the_gap_is_over() {
             ready(&q, "r1", 8000, &[], &[], now);
             assert_eq!(placed(&q, now), None, "{now}: no offer inside the gap");
         }
-        let why = q.row("x1").unwrap().waiting.unwrap();
+        let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
         assert!(why.contains("the next start is in"), "{why}");
         ready(&q, "r1", 8000, &[], &[], 111);
         assert_eq!(
@@ -839,20 +839,20 @@ fn an_unregistered_job_waits_as_not_registered() {
         hello(&q, "r1", true, 100);
         let mut s = job("x1", Priority::P3, 64);
         s.place.unregistered = Some("its tree is in no registered project".into());
-        q.submit(s, 100);
+        q.submit_on_owner(s, 100);
         assert_eq!(placed(&q, 100), None);
         // the wait names every machine with its refusal (this one busy, the runner refusing the unregistered tree)
         assert_eq!(
-            q.row("x1").unwrap().waiting.as_deref(),
+            q.row_on_owner("x1").unwrap().waiting.as_deref(),
             Some(
                 "local: every job slot of the machine is in use; r1: its tree is in no registered project"
             )
         );
         let mut s = job("x2", Priority::P3, 64);
         s.spec.project = ProjectId::from("p1");
-        q.submit(s, 101);
+        q.submit_on_owner(s, 101);
         q.tick(101);
-        assert_eq!(q.row("x2").unwrap().machine.as_deref(), Some("r1"));
+        assert_eq!(q.row_on_owner("x2").unwrap().machine.as_deref(), Some("r1"));
     });
 }
 
@@ -865,10 +865,10 @@ fn a_feature_is_offered_only_when_enabled_on_a_mine_runner() {
         assert_eq!(placed(&q, 100), None, "nothing enabled");
         enable(&q, &[(Feature::Render, "drgnx")]);
         for trust in [RunnerTrust::MyCloud, RunnerTrust::Shared] {
-            q.set_runner("r1", trust, Accept::All);
+            q.set_runner_on_owner("r1", trust, Accept::All);
             assert_eq!(placed(&q, 101), None, "{trust:?}");
         }
-        q.set_runner("r1", RunnerTrust::Mine, Accept::All);
+        q.set_runner_on_owner("r1", RunnerTrust::Mine, Accept::All);
         assert_eq!(placed(&q, 102).as_deref(), Some("r1"));
     })
 }
@@ -891,16 +891,16 @@ fn kvm_on_a_shared_runner_needs_both_opt_ins() {
     saman::block_on_current(async move {
         // the hub's opt-in only
         let (_d, q) = feature_queue(&["podman", "kvm"], &["kvm"], "drgnx");
-        q.set_runner("r1", RunnerTrust::MyCloud, Accept::All);
+        q.set_runner_on_owner("r1", RunnerTrust::MyCloud, Accept::All);
         enable(&q, &[(Feature::Kvm, "drgnx")]);
         assert_eq!(placed(&q, 100), None, "hub only");
         // the runner's only
         let (_d, q) = feature_queue(&["podman", "kvm", "kvm-for:drgnx"], &["kvm"], "drgnx");
-        q.set_runner("r1", RunnerTrust::MyCloud, Accept::All);
+        q.set_runner_on_owner("r1", RunnerTrust::MyCloud, Accept::All);
         assert_eq!(placed(&q, 100), None, "runner only");
         // the runner's names another project
         let (_d, q) = feature_queue(&["podman", "kvm", "kvm-for:other"], &["kvm"], "drgnx");
-        q.set_runner("r1", RunnerTrust::MyCloud, Accept::All);
+        q.set_runner_on_owner("r1", RunnerTrust::MyCloud, Accept::All);
         enable(&q, &[(Feature::Kvm, "drgnx")]);
         assert_eq!(
             placed(&q, 100),
@@ -909,7 +909,7 @@ fn kvm_on_a_shared_runner_needs_both_opt_ins() {
         );
         // both
         let (_d, q) = feature_queue(&["podman", "kvm", "kvm-for:drgnx"], &["kvm"], "drgnx");
-        q.set_runner("r1", RunnerTrust::MyCloud, Accept::All);
+        q.set_runner_on_owner("r1", RunnerTrust::MyCloud, Accept::All);
         enable(&q, &[(Feature::Kvm, "drgnx")]);
         assert_eq!(placed(&q, 100).as_deref(), Some("r1"), "both");
     })
@@ -966,9 +966,9 @@ fn an_image_not_on_the_list_waits_not_allowed_with_a_card() {
                 allow: vec![],
             }),
         });
-        q.submit(s, 100);
+        q.submit_on_owner(s, 100);
         assert_eq!(placed(&q, 100), None);
-        let why = q.row("x1").unwrap().waiting.unwrap();
+        let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
         assert!(
             why.contains(&plat) && why.contains(&format!("drgnx jobs allow drgnx image {plat}")),
             "{why}"
@@ -1002,9 +1002,9 @@ fn a_host_stage_without_the_allow_waits_not_allowed() {
         // the allow names the stage as it is now (its command and environment), not the bare name
         let value = host_value(&s.spec);
         assert!(value.starts_with("bench@"), "{value}");
-        q.submit(s, 100);
+        q.submit_on_owner(s, 100);
         assert_eq!(placed(&q, 100), None);
-        let why = q.row("x1").unwrap().waiting.unwrap();
+        let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
         assert!(
             why.contains(&format!("drgnx jobs allow drgnx host {value}")),
             "{why}"
@@ -1017,11 +1017,11 @@ fn a_host_stage_without_the_allow_waits_not_allowed() {
         assert_eq!(placed(&q, 101), None, "another project's list");
         q.set_allow_on_owner(&ProjectId::from("drgnx"), "host", &value, true)
             .unwrap();
-        q.set_runner("r1", RunnerTrust::MyCloud, Accept::All);
+        q.set_runner_on_owner("r1", RunnerTrust::MyCloud, Accept::All);
         assert_eq!(placed(&q, 102), None, "not a `mine` runner");
-        let why = q.row("x1").unwrap().waiting.unwrap();
+        let why = q.row_on_owner("x1").unwrap().waiting.unwrap();
         assert!(why.contains("your own runners"), "{why}");
-        q.set_runner("r1", RunnerTrust::Mine, Accept::All);
+        q.set_runner_on_owner("r1", RunnerTrust::Mine, Accept::All);
         assert_eq!(placed(&q, 103).as_deref(), Some("r1"));
     })
 }
@@ -1051,34 +1051,40 @@ fn a_locked_cache_makes_the_second_job_wait_as_state() {
             s.spec.derived.caches = vec![cache(sharing)];
             s
         };
-        q.submit(
+        q.submit_on_owner(
             with("x1", forseti::Sharing::Locked, forseti::Role::Gate),
             100,
         );
         q.tick(100);
-        assert!(q.row("x1").unwrap().machine.is_some());
-        q.submit(
+        assert!(q.row_on_owner("x1").unwrap().machine.is_some());
+        q.submit_on_owner(
             with("x2", forseti::Sharing::Locked, forseti::Role::Gate),
             101,
         );
-        q.submit(
+        q.submit_on_owner(
             with("x3", forseti::Sharing::Shared, forseti::Role::Gate),
             101,
         );
-        q.submit(
+        q.submit_on_owner(
             with("x4", forseti::Sharing::Locked, forseti::Role::Author),
             101,
         );
         q.tick(101);
-        let why = q.row("x2").unwrap().waiting.unwrap_or_default();
+        let why = q.row_on_owner("x2").unwrap().waiting.unwrap_or_default();
         assert!(
-            q.row("x2").unwrap().machine.is_none()
+            q.row_on_owner("x2").unwrap().machine.is_none()
                 && why.contains("cache/p1/gate/cc")
                 && why.contains("waits for job x1, which holds"),
             "{why}"
         );
-        assert!(q.row("x3").unwrap().machine.is_some(), "shared never waits");
-        assert!(q.row("x4").unwrap().machine.is_some(), "another role");
+        assert!(
+            q.row_on_owner("x3").unwrap().machine.is_some(),
+            "shared never waits"
+        );
+        assert!(
+            q.row_on_owner("x4").unwrap().machine.is_some(),
+            "another role"
+        );
     })
 }
 
@@ -1095,7 +1101,7 @@ fn ptrace_is_offered_only_on_mine_for_its_project() {
         assert_eq!(placed(&q, 102).as_deref(), Some("r1"));
         for t in [RunnerTrust::MyCloud, RunnerTrust::Shared] {
             let (_d, q) = feature_queue(&["podman"], &["ptrace"], "drgnx");
-            q.set_runner("r1", t, Accept::All);
+            q.set_runner_on_owner("r1", t, Accept::All);
             enable(&q, &[(Feature::Ptrace, "drgnx")]);
             assert_eq!(placed(&q, 100), None, "{t:?}");
         }
@@ -1108,7 +1114,7 @@ fn ptrace_is_offered_only_on_mine_for_its_project() {
 fn a_mac_on_battery_that_goes_quiet_is_sleeping() {
     saman::block_on_current(async move {
         let (_dir, q) = mac_goes_quiet(true);
-        let row = q.runner("m1").unwrap();
+        let row = q.runner_on_owner("m1").unwrap();
         assert_eq!(
             (row.state.as_str(), row.strikes),
             ("sleeping", 0),
@@ -1128,7 +1134,7 @@ fn a_mac_on_battery_that_goes_quiet_is_sleeping() {
 fn a_mac_on_mains_that_goes_quiet_is_unreachable() {
     saman::block_on_current(async move {
         let (_dir, q) = mac_goes_quiet(false);
-        let row = q.runner("m1").unwrap();
+        let row = q.runner_on_owner("m1").unwrap();
         assert_eq!(row.state, "unreachable", "{row:?}");
     })
 }
@@ -1143,7 +1149,7 @@ fn a_runner_job_gets_its_grants_hosts() {
         hello(&q, "r1", true, 100);
         let mut s = job("x1", Priority::P3, 64);
         s.place.net_hosts = vec!["crates.io:443".into()];
-        q.submit(s, 100);
+        q.submit_on_owner(s, 100);
         q.tick(100);
         let r = current(&q, "x1");
         let st = q.lock();
@@ -1206,22 +1212,22 @@ fn a_changed_host_key_puts_the_runner_in_needs_login() {
                 Err(e.clone())
             );
             assert_eq!(
-                q.runner("r1").unwrap().state,
+                q.runner_on_owner("r1").unwrap().state,
                 "needs a login: ssh r1.example true",
                 "{e}"
             );
         }
-        q.submit(job("x1", Priority::P3, 64), 100);
+        q.submit_on_owner(job("x1", Priority::P3, 64), 100);
         q.tick(100);
-        assert_eq!(q.row("x1").unwrap().machine, None);
+        assert_eq!(q.row_on_owner("x1").unwrap().machine, None);
         hello(&q, "r1", true, 110);
-        assert_eq!(q.runner("r1").unwrap().state, "ready");
+        assert_eq!(q.runner_on_owner("r1").unwrap().state, "ready");
         assert_eq!(
             q.dial(&Refusing(LinkError::Lost), &cfg, remote("r1", 600))
                 .await,
             Err(LinkError::Lost)
         );
-        assert_eq!(q.runner("r1").unwrap().state, "ready");
+        assert_eq!(q.runner_on_owner("r1").unwrap().state, "ready");
     })
 }
 
@@ -1236,7 +1242,7 @@ fn the_head_reserves_a_runner_and_a_short_job_backfills_it() {
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
-        q.submit(job("xa", Priority::P4, 3000), 100);
+        q.submit_on_owner(job("xa", Priority::P4, 3000), 100);
         q.tick(100);
         let a = current(&q, "xa");
         admitted(&q, "r1", &a, 3000, 100);
@@ -1248,13 +1254,13 @@ fn the_head_reserves_a_runner_and_a_short_job_backfills_it() {
             let ran = json!({"verdict": "Pass", "wall_s": 100.0});
             q.record_run(&mut st, &short.spec, "r1", &ran, 50);
         }
-        q.submit(job("xh", Priority::P1, 3500), 400);
+        q.submit_on_owner(job("xh", Priority::P1, 3500), 400);
         // the order reads history, so xs2 (100 s) is placed before xs; xs is small enough to fit after it, so only
         // the head's room keeps it waiting
-        q.submit(job("xs", Priority::P4, 256), 400);
-        q.submit(short, 400);
+        q.submit_on_owner(job("xs", Priority::P4, 256), 400);
+        q.submit_on_owner(short, 400);
         q.tick(400);
-        let row = |id: &str| q.row(id).unwrap();
+        let row = |id: &str| q.row_on_owner(id).unwrap();
         assert_eq!(row("xh").machine, None, "{:?}", row("xh"));
         assert_eq!(row("xs").machine, None, "{:?}", row("xs"));
         assert_eq!(
@@ -1282,7 +1288,7 @@ fn add_heard(
         bulk_out: c(),
     };
     prove(q, name);
-    q.add_runner(
+    q.add_runner_on_owner(
         remote(name, 600),
         Session::start(name, channels, q.route(), q.link_events()),
     );
@@ -1305,7 +1311,7 @@ fn a_hello_ok_eight_seconds_after_the_dial_still_settles_the_link() {
             let q = q.clone();
             async move {
                 q.settled("r1", HELLO_SETTLE).await;
-                q.runner("r1").unwrap().state
+                q.runner_on_owner("r1").unwrap().state
             }
         });
         let feeder = crate::clock::spawn("test:hello", {
@@ -1361,13 +1367,13 @@ fn the_heads_runner_hears_its_reservation() {
         let (mut heard, _answer) = add_heard(&q, "r1");
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
-        q.submit(job("xa", Priority::P4, 3000), 100);
+        q.submit_on_owner(job("xa", Priority::P4, 3000), 100);
         q.tick(100);
         let a = current(&q, "xa");
         admitted(&q, "r1", &a, 3000, 100);
         started(&q, "r1", &a, 100);
         ready(&q, "r1", 1000, &[], &[], 400);
-        q.submit(job("xh", Priority::P1, 3500), 400);
+        q.submit_on_owner(job("xh", Priority::P1, 3500), 400);
         q.tick(400);
         let at = |f: &Value| f["at"].as_u64().unwrap();
         let hs = heads_heard(&q, "r1", &mut heard, 1).await;
@@ -1382,7 +1388,7 @@ fn the_heads_runner_hears_its_reservation() {
         // r1's job is gone: the head fits now and is offered there
         ready(&q, "r1", 8000, &[], &[], 402);
         q.tick(402);
-        assert_eq!(q.row("xh").unwrap().machine.as_deref(), Some("r1"));
+        assert_eq!(q.row_on_owner("xh").unwrap().machine.as_deref(), Some("r1"));
         let hs = heads_heard(&q, "r1", &mut heard, 3).await;
         assert_eq!(hs.iter().map(at).collect::<Vec<_>>(), vec![0], "{hs:?}");
     })
@@ -1513,7 +1519,7 @@ async fn listed_plan_on(
 ) -> (JobRef, Value) {
     let id = s.id.clone();
     let id = id.as_str();
-    q.submit(s, 100);
+    q.submit_on_owner(s, 100);
     q.tick(100);
     let r = current(q, id);
     admitted(q, runner, &r, 64, 100);
@@ -1946,7 +1952,7 @@ fn a_timed_bundle_teaches_the_link_and_placement_counts_the_transfer() {
         let mut j0 = job("x0", Priority::P3, 64);
         j0.place.machine = Machine::Runner("r2".into());
         j0.inputs = Some(frozen("K", 600 << 20));
-        q.submit(j0, 100);
+        q.submit_on_owner(j0, 100);
         q.tick(100);
         let r0 = current(&q, "x0");
         admitted(&q, "r2", &r0, 64, 100);
@@ -1954,7 +1960,7 @@ fn a_timed_bundle_teaches_the_link_and_placement_counts_the_transfer() {
         let mut j1 = job("x1", Priority::P3, 64);
         j1.place.machine = Machine::Runner("r1".into());
         j1.inputs = Some(frozen("K1", 0));
-        q.submit(j1, 102);
+        q.submit_on_owner(j1, 102);
         q.tick(102);
         let r1 = current(&q, "x1");
         admitted(&q, "r1", &r1, 64, 102);
@@ -1975,9 +1981,9 @@ fn a_timed_bundle_teaches_the_link_and_placement_counts_the_transfer() {
         );
         let mut j2 = job("x2", Priority::P3, 64);
         j2.inputs = Some(frozen("K", 600 << 20));
-        q.submit(j2, 130);
+        q.submit_on_owner(j2, 130);
         q.tick(130);
-        assert_eq!(q.row("x2").unwrap().machine.as_deref(), Some("r2"));
+        assert_eq!(q.row_on_owner("x2").unwrap().machine.as_deref(), Some("r2"));
     })
 }
 
@@ -1996,9 +2002,9 @@ fn a_runner_with_the_jobs_slot_and_image_wins_a_tie() {
         }
         ready(&q, "r1", 8000, &[], &[], 100);
         ready(&q, "r2", 8000, &[slot], &[IMG], 100);
-        q.submit(j, 100);
+        q.submit_on_owner(j, 100);
         q.tick(100);
-        assert_eq!(q.row("x1").unwrap().machine.as_deref(), Some("r2"));
+        assert_eq!(q.row_on_owner("x1").unwrap().machine.as_deref(), Some("r2"));
     })
 }
 
@@ -2014,21 +2020,21 @@ fn a_job_for_an_arch_is_placed_only_on_a_runner_of_that_arch() {
         q.lock().runners.get_mut("r2").unwrap().r.arch = "aarch64".into();
         let mut j = job("x1", Priority::P3, 64);
         j.place.arch = Some("aarch64".into());
-        q.submit(j, 100);
+        q.submit_on_owner(j, 100);
         q.tick(100);
         // by name alone it would be r1
-        assert_eq!(q.row("x1").unwrap().machine.as_deref(), Some("r2"));
+        assert_eq!(q.row_on_owner("x1").unwrap().machine.as_deref(), Some("r2"));
         let mut k = job("x2", Priority::P3, 64);
         k.place.arch = Some("x86_64".into());
-        q.submit(k, 101);
+        q.submit_on_owner(k, 101);
         q.tick(101);
-        assert_eq!(q.row("x2").unwrap().machine.as_deref(), Some("r1"));
+        assert_eq!(q.row_on_owner("x2").unwrap().machine.as_deref(), Some("r1"));
         // an arch no machine has: it waits, and says why
         let mut n = job("x3", Priority::P3, 64);
         n.place.arch = Some("riscv64".into());
-        q.submit(n, 102);
+        q.submit_on_owner(n, 102);
         q.tick(102);
-        let row = q.row("x3").unwrap();
+        let row = q.row_on_owner("x3").unwrap();
         assert_eq!(row.machine, None, "{row:?}");
         assert!(
             row.waiting
@@ -2103,9 +2109,9 @@ fn a_run_here_is_this_machines_history() {
         let (q, _rx) = test_queue(dir.path(), None, false);
         let j = here_job("x1", Priority::P3, 64);
         let key = forseti::history_key(&j.spec);
-        q.submit(j, 100);
+        q.submit_on_owner(j, 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
-        q.ended("x1", Exited::new(forseti::Verdict::Pass, 42.0), 150);
+        q.ended_on_owner("x1", Exited::new(forseti::Verdict::Pass, 42.0), 150);
         let st = q.lock();
         let rows = st.history_of(&key);
         assert_eq!(rows.len(), 1, "{rows:?}");
@@ -2127,18 +2133,21 @@ fn a_keyed_job_runs_here_only() {
         };
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
-        q.submit(keyed("x1"), 100);
+        q.submit_on_owner(keyed("x1"), 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
-        assert_eq!(q.row("x1").unwrap().machine.as_deref(), Some(LOCAL));
+        assert_eq!(
+            q.row_on_owner("x1").unwrap().machine.as_deref(),
+            Some(LOCAL)
+        );
         // busy here: a runner of the user's own never takes it
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
-        q.submit(keyed("x2"), 100);
+        q.submit_on_owner(keyed("x2"), 100);
         assert!(q.tick(100).starts.is_empty());
-        assert_eq!(q.row("x2").unwrap().machine, None);
+        assert_eq!(q.row_on_owner("x2").unwrap().machine, None);
         assert!(q.lock().attempts.current("x2").is_none());
     })
 }
@@ -2162,9 +2171,9 @@ fn a_placed_row_records_why_here() {
         add(&q, "r1", 600);
         hello(&q, "r1", false, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
-        q.submit(job("x1", Priority::P3, 64), 100);
+        q.submit_on_owner(job("x1", Priority::P3, 64), 100);
         q.tick(100);
-        let row = q.row("x1").unwrap();
+        let row = q.row_on_owner("x1").unwrap();
         assert_eq!(row.machine.as_deref(), Some("r1"), "{row:?}");
         let why = row.placed_why.expect("a placed row says why");
         assert!(why.starts_with("r1: "), "{why}");
@@ -2174,7 +2183,7 @@ fn a_placed_row_records_why_here() {
         );
         // a job back in the queue (its runner's link lost, with no linger) says why it waits, not where it was placed
         lost(&q, "r1", 110);
-        assert_eq!(q.row("x1").unwrap().placed_why, None);
+        assert_eq!(q.row_on_owner("x1").unwrap().placed_why, None);
     })
 }
 
@@ -2189,9 +2198,9 @@ fn a_pinned_row_says_pinned_by_you() {
         s.session = None;
         s.place.machine = Machine::Runner("r2".into());
         s.place.by_user = true;
-        q.submit(s, 100);
+        q.submit_on_owner(s, 100);
         q.tick(100);
-        let row = q.row("x1").unwrap();
+        let row = q.row_on_owner("x1").unwrap();
         assert_eq!(row.machine.as_deref(), Some("r2"), "{row:?}");
         assert_eq!(row.placed_why.as_deref(), Some("pinned by you"));
     })
@@ -2203,16 +2212,16 @@ fn move_requeues_a_queued_job_on_the_target() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
-        q.submit(job("x1", Priority::P3, 64), 100);
+        q.submit_on_owner(job("x1", Priority::P3, 64), 100);
         q.tick(100);
-        assert_eq!(q.row("x1").unwrap().machine, None);
+        assert_eq!(q.row_on_owner("x1").unwrap().machine, None);
         two_runners(&q, 101);
         assert_eq!(
-            q.move_job("x1", Machine::Runner("r2".into())),
+            q.move_job_on_owner("x1", Machine::Runner("r2".into())),
             Ok(Moved::Requeued)
         );
         q.tick(102);
-        let row = q.row("x1").unwrap();
+        let row = q.row_on_owner("x1").unwrap();
         assert_eq!(row.machine.as_deref(), Some("r2"), "{row:?}");
         assert_eq!(row.placed_why.as_deref(), Some("pinned by you"));
     })
@@ -2226,27 +2235,27 @@ fn move_on_a_running_job_opens_a_card_and_stops_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
         two_runners(&q, 100);
-        q.submit(job("x1", Priority::P3, 64), 100);
+        q.submit_on_owner(job("x1", Priority::P3, 64), 100);
         q.tick(100);
         let r = current(&q, "x1");
         started(&q, "r1", &r, 101);
-        let before = q.row("x1").unwrap();
+        let before = q.row_on_owner("x1").unwrap();
         assert_eq!(
-            q.move_job("x1", Machine::Runner("r2".into())),
+            q.move_job_on_owner("x1", Machine::Runner("r2".into())),
             Ok(Moved::Running("r1".into()))
         );
-        assert_eq!(q.row("x1").unwrap(), before);
+        assert_eq!(q.row_on_owner("x1").unwrap(), before);
         let st = q.lock();
         let (n, a) = st.attempts.current("x1").unwrap();
         assert_eq!((n, a.state), (1, attempts::AttemptState::Running));
         drop(st);
         assert_eq!(
-            q.move_job("x1", Machine::Runner("r1".into())),
+            q.move_job_on_owner("x1", Machine::Runner("r1".into())),
             Ok(Moved::Same)
         );
         // (the card it opens: `ratatoskr::work::machines`' row `the_move_card_asks_restart_or_keep`)
         // only the card's Restart requeues: the attempt on r1 is cancelled there, and the job goes to r2
-        q.restart_on("x1", Machine::Runner("r2".into()), 102)
+        q.restart_on_on_owner("x1", Machine::Runner("r2".into()), 102)
             .unwrap();
         let st = q.lock();
         assert_eq!(
@@ -2255,7 +2264,7 @@ fn move_on_a_running_job_opens_a_card_and_stops_nothing() {
         );
         drop(st);
         q.tick(103);
-        assert_eq!(q.row("x1").unwrap().machine.as_deref(), Some("r2"));
+        assert_eq!(q.row_on_owner("x1").unwrap().machine.as_deref(), Some("r2"));
     })
 }
 
@@ -2266,14 +2275,15 @@ fn move_on_a_session_sets_its_next_jobs_machine() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
         two_runners(&q, 100);
-        q.prefer("s1", Machine::Runner("r2".into())).unwrap();
-        q.submit(job("x1", Priority::P3, 64), 100);
+        q.prefer_on_owner("s1", Machine::Runner("r2".into()))
+            .unwrap();
+        q.submit_on_owner(job("x1", Priority::P3, 64), 100);
         let mut other = job("x2", Priority::P3, 64);
         other.session = Some("s2".into());
-        q.submit(other, 100);
+        q.submit_on_owner(other, 100);
         q.tick(100);
-        assert_eq!(q.row("x1").unwrap().machine.as_deref(), Some("r2"));
-        assert_eq!(q.row("x2").unwrap().machine.as_deref(), Some("r1"));
+        assert_eq!(q.row_on_owner("x1").unwrap().machine.as_deref(), Some("r2"));
+        assert_eq!(q.row_on_owner("x2").unwrap().machine.as_deref(), Some("r1"));
     })
 }
 
@@ -2300,7 +2310,8 @@ fn a_sessions_machine_comes_back_after_a_restart() {
         q.keep_machines_with(Arc::new(move |sid, machine| {
             saman::lock(&sink).push((sid.to_owned(), machine.to_owned()));
         }));
-        q.prefer("s1", Machine::Runner("r2".into())).unwrap();
+        q.prefer_on_owner("s1", Machine::Runner("r2".into()))
+            .unwrap();
         let word = saman::lock(&told).clone();
         for (sid, machine) in word {
             db.write(move |c| {
@@ -2314,11 +2325,11 @@ fn a_sessions_machine_comes_back_after_a_restart() {
         }
         q.flush().await;
         let (again, _rx2) = test_queue(dir.path(), None, true);
-        again.restore_kept(kept(&db).await);
+        again.restore_kept_on_owner(kept(&db).await);
         two_runners(&again, 200);
-        again.submit(job("x1", Priority::P3, 64), 200);
+        again.submit_on_owner(job("x1", Priority::P3, 64), 200);
         again.tick(200);
-        let row = again.row("x1").unwrap();
+        let row = again.row_on_owner("x1").unwrap();
         assert_eq!(row.machine.as_deref(), Some("r2"), "{row:?}");
     })
 }
@@ -2329,14 +2340,16 @@ fn move_to_an_unknown_machine_is_refused() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
-        q.submit(job("x1", Priority::P3, 64), 100);
+        q.submit_on_owner(job("x1", Priority::P3, 64), 100);
         let e = q
-            .move_job("x1", Machine::Runner("nope".into()))
+            .move_job_on_owner("x1", Machine::Runner("nope".into()))
             .unwrap_err();
         assert!(e.message().contains("no runner nope"), "{e}");
-        let e = q.prefer("s1", Machine::Runner("nope".into())).unwrap_err();
+        let e = q
+            .prefer_on_owner("s1", Machine::Runner("nope".into()))
+            .unwrap_err();
         assert!(e.message().contains("no runner nope"), "{e}");
-        assert_eq!(q.job("x1").unwrap().place.machine, Machine::Auto);
+        assert_eq!(q.job_on_owner("x1").unwrap().place.machine, Machine::Auto);
     })
 }
 
@@ -2499,7 +2512,7 @@ fn on_r1_with_caches(q: &Arc<Queue>) -> JobRef {
         cache("cargo-home", forseti::Sharing::Shared),
         cache("dnf", forseti::Sharing::Private),
     ];
-    q.submit(s, 100);
+    q.submit_on_owner(s, 100);
     q.tick(100);
     let r = current(q, "x1");
     admitted(q, "r1", &r, 64, 100);
@@ -2514,7 +2527,7 @@ fn the_pins_keep_the_caches_of_a_running_job() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
         let r = on_r1_with_caches(&q);
-        let spec = q.job("x1").unwrap().spec;
+        let spec = q.job_on_owner("x1").unwrap().spec;
         let want = sleipnir::sync::cache::item_ids(
             spec.project.as_str(),
             spec.trust,
@@ -2804,7 +2817,7 @@ fn graph_nodes_body(dir: tempfile::TempDir) {
         env: vec![],
         readonly_env: vec![],
     }];
-    q.submit(s, 100);
+    q.submit_on_owner(s, 100);
     q.tick(100);
     let r = current(&q, "x1");
     admitted(&q, "r1", &r, 64, 100);

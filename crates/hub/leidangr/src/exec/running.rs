@@ -268,10 +268,15 @@ impl Inner {
         // it cancelled, with no cause)
         if let Err(e) = &launched {
             let why = format!("could not start: {}", e.message);
-            self.queue.ended(
-                id,
-                queue::Exited::new(forseti::Verdict::Infra(why), 0.0),
-                now() as u64,
+            annall::done(
+                self.queue
+                    .ended(
+                        id,
+                        queue::Exited::new(forseti::Verdict::Infra(why), 0.0),
+                        now() as u64,
+                    )
+                    .await,
+                "exec",
             );
         }
         launched
@@ -511,7 +516,7 @@ impl Inner {
             entity: None,
             at: started,
         };
-        if let Err(e) = self.queue.launched(id, proc.clone()) {
+        if let Err(e) = self.queue.launched(id, proc.clone()).await {
             let _group_ended =
                 draugr::kill_group(pid, Duration::from_secs(1), &draugr::RealSignaller).await;
             return Err(setup(format!(
@@ -522,7 +527,7 @@ impl Inner {
         meta.entity = self.record_start(&meta).await;
         if meta.entity.is_some() {
             proc.entity = meta.entity.clone();
-            if let Err(e) = self.queue.launched(id, proc) {
+            if let Err(e) = self.queue.launched(id, proc).await {
                 tracing::warn!("job {id}: its graph entity is not kept: {}", e.message());
             }
         }
@@ -550,7 +555,7 @@ impl Inner {
             // an advance does not wait for it (the job's time box may be what ends it)
             crate::clock::real_long(me.clone().watch(&id, Some(child), relay, keyed, guard)).await;
             if held {
-                me.queue.release(&id);
+                annall::done(me.queue.release(&id).await, "exec");
             }
             me.pump();
         });
@@ -572,7 +577,7 @@ impl Inner {
         crate::clock::spawn("exec:progress", async move {
             // a job's progress file is another program's: nothing announces a write to it
             let mut due = stund::Schedule::every("a job's progress file", progress::EVERY);
-            while me.end(&id).is_none() && me.look_progress(&id, false) {
+            while me.end(&id).await.is_none() && me.look_progress(&id, false) {
                 due.next().await;
             }
             // a job that left the table without its end (lost) takes its watch with it

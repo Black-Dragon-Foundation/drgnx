@@ -115,6 +115,11 @@ fn failed(s: impl Into<String>) -> RegError {
     RegError::Failed(s.into())
 }
 
+/// A queue ask that failed: the queue's owner thread is gone or never answered.
+fn owner(e: villa::Error) -> RegError {
+    failed(e.message())
+}
+
 impl From<LinkError> for RegError {
     fn from(e: LinkError) -> RegError {
         match e {
@@ -981,7 +986,11 @@ impl Registry {
         new.bundle = bundle;
         self.cfg.store.put(&new).await.map_err(failed)?;
         // a new bundle has passed no check: no job goes there until its canary passes
-        self.cfg.queue.set_unproven(&rec.name);
+        self.cfg
+            .queue
+            .set_unproven(&rec.name)
+            .await
+            .map_err(owner)?;
         Ok(Some(new))
     }
 
@@ -1008,7 +1017,8 @@ impl Registry {
             q: &self.cfg.queue,
             name,
         };
-        match self.cfg.queue.upgrade_drain(name).await {
+        let answer = self.cfg.queue.upgrade_drain(name).await.map_err(owner)?;
+        match answer.await {
             Ok(Ok(())) => {}
             Ok(Err(left)) => {
                 return Err(refused(format!(
@@ -1245,10 +1255,14 @@ impl Registry {
         }
         self.cfg.store.put(rec).await.map_err(failed)?;
         // its bundle has passed no health check: no job goes there until its canary, due at its link, passes
-        self.cfg.queue.set_unproven(&rec.name);
+        self.cfg
+            .queue
+            .set_unproven(&rec.name)
+            .await
+            .map_err(owner)?;
         if let Err(e) = self.connect(rec).await {
             annall::done(self.cfg.store.remove(&rec.name).await, "registry");
-            self.cfg.queue.forget_health(&rec.name);
+            annall::done(self.cfg.queue.forget_health(&rec.name).await, "registry");
             return Err(e);
         }
         Ok(())
@@ -1278,7 +1292,7 @@ impl Registry {
     /// recorded bundle is not the hub's gets the hub's first ([`Registry::upgrade_bundle`]), so `serve` starts from
     /// it; a failed copy is said in its row and it starts from the one it has. The record it was linked with.
     pub async fn connect(&self, rec: &Record) -> Result<Record, RegError> {
-        if let Some(old) = self.cfg.queue.session(&rec.name) {
+        if let Some(old) = self.cfg.queue.session(&rec.name).await.map_err(owner)? {
             old.close().await;
         }
         let rec = match self.upgrade_bundle(rec).await {
@@ -1319,8 +1333,16 @@ impl Registry {
             .dial(&*self.cfg.transport, &cfg, self.remote(rec, &cfg))
             .await?;
         // what it offered at its last probe, until its next health check reads them again
-        self.cfg.queue.set_features(&rec.name, rec.features.clone());
-        self.cfg.queue.set_enabled(&rec.name, rec.enabled.clone());
+        self.cfg
+            .queue
+            .set_features(&rec.name, rec.features.clone())
+            .await
+            .map_err(owner)?;
+        self.cfg
+            .queue
+            .set_enabled(&rec.name, rec.enabled.clone())
+            .await
+            .map_err(owner)?;
         // the caller's list shows the link's state, not the `unreachable` of a dial not yet answered
         self.cfg
             .queue
@@ -1383,7 +1405,12 @@ impl Registry {
             };
             clocks.retain(|n, _| recs.iter().any(|r| &r.name == n));
             for rec in recs {
-                let out = self.cfg.queue.needs_redial(&rec.name);
+                let out = self
+                    .cfg
+                    .queue
+                    .needs_redial(&rec.name)
+                    .await
+                    .unwrap_or(false);
                 if !clocks.entry(rec.name.clone()).or_default().tick(out, now) {
                     continue;
                 }
@@ -1410,8 +1437,9 @@ impl Registry {
     /// This machine as the runner `local`, in the record every runner has: a machine, with its opt-ins as
     /// `PROJECT:FEATURE`. It is never stored (the queue holds its opt-ins in `runtime.db`) and never dialled; the list
     /// shows it through [`Self::view`], so its row is built as any runner's is.
-    fn local_record(&self) -> Record {
-        Record {
+    async fn local_record(&self) -> Result<Record, RegError> {
+        let features = self.cfg.queue.local_features().await.map_err(owner)?;
+        Ok(Record {
             name: super::queue::LOCAL.into(),
             host: super::queue::LOCAL.into(),
             trust: Trust::Mine,
@@ -1428,10 +1456,7 @@ impl Registry {
             podman: String::new(),
             linger: false,
             landlock_abi: 0,
-            features: self
-                .cfg
-                .queue
-                .local_features()
+            features: features
                 .iter()
                 .map(|(f, p)| format!("{p}:{}", f.name()))
                 .collect(),
@@ -1444,12 +1469,12 @@ impl Registry {
             island: None,
             enabled: BTreeSet::new(),
             mem_available_mib: None,
-        }
+        })
     }
 
     /// The runner as the list shows it.
     async fn view(&self, r: &Record) -> Result<wire::Runner, RegError> {
-        let row = self.cfg.queue.runner(&r.name);
+        let row = self.cfg.queue.runner(&r.name).await.map_err(owner)?;
         let (state, strikes, last_strike, passed) = match row {
             Some(row) => (row.state, row.strikes, row.last, row.checked),
             None => ("not connected".to_string(), 0, None, None),
@@ -1458,7 +1483,8 @@ impl Registry {
         let state = self.copy_state(&r.name).unwrap_or(state);
         // the last passing health check, as the job store keeps the runner's health
         let checked = passed.map(|t| t as f64);
-        let jobs = self.cfg.queue.runner_jobs(&r.name);
+        let jobs = self.cfg.queue.runner_jobs(&r.name).await.map_err(owner)?;
+        let available = self.cfg.queue.available_mib(&r.name).await.map_err(owner)?;
         Ok(wire::Runner {
             name: r.name.clone(),
             host: r.host.clone(),
@@ -1485,11 +1511,7 @@ impl Registry {
             reserve_mib: r.reserve_mib,
             no_room: (jobs == 0)
                 .then(|| {
-                    let available = self
-                        .cfg
-                        .queue
-                        .available_mib(&r.name)
-                        .or(r.mem_available_mib)?;
+                    let available = available.or(r.mem_available_mib)?;
                     no_room(&r.name, r.profile, r.reserve_mib, available)
                 })
                 .flatten(),
@@ -1523,7 +1545,7 @@ impl Registry {
         // the link); the probe at the new link reads the toolchains
         let tools = rec.os.starts_with("macos") && !(self.cfg.toolchains)().is_empty();
         if tools {
-            if let Some(old) = self.cfg.queue.session(name) {
+            if let Some(old) = self.cfg.queue.session(name).await.map_err(owner)? {
                 old.close().await;
             }
             let cfg = self.base_cfg(&rec.name, &rec.host);
@@ -1533,11 +1555,13 @@ impl Registry {
             .cfg
             .queue
             .runner(name)
+            .await
+            .map_err(owner)?
             .is_some_and(|r| r.state != "unreachable" && r.state != "sleeping");
         if tools || !linked {
             self.connect(&rec).await?;
         }
-        self.cfg.queue.check_now(name);
+        self.cfg.queue.check_now(name).await.map_err(owner)?;
         self.view(&rec).await
     }
 
@@ -1551,7 +1575,7 @@ impl Registry {
             ))
         })?;
         // the sessions are free for one command only while serve isn't running on them
-        if let Some(old) = self.cfg.queue.session(name) {
+        if let Some(old) = self.cfg.queue.session(name).await.map_err(owner)? {
             old.close().await;
         }
         let speed = self.bench_run(&rec, &img).await;
@@ -1596,11 +1620,15 @@ impl Registry {
         rec.island = island;
         rec.accept = p.accept.unwrap_or(rec.accept);
         self.cfg.store.put(&rec).await.map_err(failed)?;
-        self.cfg.queue.set_runner(
-            &rec.name,
-            forseti_trust(rec.trust),
-            forseti_accept(rec.accept),
-        );
+        self.cfg
+            .queue
+            .set_runner(
+                &rec.name,
+                forseti_trust(rec.trust),
+                forseti_accept(rec.accept),
+            )
+            .await
+            .map_err(owner)?;
         if new_profile {
             self.connect(&rec).await?;
         }
@@ -1611,7 +1639,7 @@ impl Registry {
     pub async fn feature(&self, p: wire::FeatureParams) -> Result<wire::Runner, RegError> {
         // this machine is the runner `local`: its opt-ins are the queue's, kept in `runtime.db`, with no record
         if p.name.as_str() == super::queue::LOCAL {
-            let mut enabled = self.cfg.queue.local_features();
+            let mut enabled = self.cfg.queue.local_features().await.map_err(owner)?;
             set_feature(
                 &mut enabled,
                 Trust::Mine,
@@ -1622,9 +1650,11 @@ impl Registry {
             if let Some(f) = Feature::parse(p.feature.as_str()) {
                 self.cfg
                     .queue
-                    .set_local_feature(&ProjectId::from(p.project.as_str()), f, p.on);
+                    .set_local_feature(&ProjectId::from(p.project.as_str()), f, p.on)
+                    .await
+                    .map_err(owner)?;
             }
-            return self.view(&self.local_record()).await;
+            return self.view(&self.local_record().await?).await;
         }
         let _g = self.busy.lock().await;
         let mut rec = self.record(p.name.as_str()).await?;
@@ -1644,7 +1674,7 @@ impl Registry {
     pub async fn unbench(&self, name: &str) -> Result<wire::Runner, RegError> {
         let _g = self.busy.lock().await;
         let rec = self.record(name).await?;
-        self.cfg.queue.unbench(name);
+        self.cfg.queue.unbench(name).await.map_err(owner)?;
         self.view(&rec).await
     }
 
@@ -1653,10 +1683,11 @@ impl Registry {
     pub async fn remove(&self, name: &str) -> Result<(), RegError> {
         let _g = self.busy.lock().await;
         let rec = self.record(name).await?;
-        let session = self.cfg.queue.session(name);
+        let session = self.cfg.queue.session(name).await.map_err(owner)?;
         self.cfg
             .queue
             .remove_runner(name)
+            .await
             .map_err(|e| refused(e.message()))?;
         if let Some(s) = session {
             s.close().await;
@@ -1677,7 +1708,7 @@ impl Registry {
         let gone = self.sh_ok(&cfg, &script, &[], LONG).await;
         self.cfg.transport.stop(name).await;
         gone?;
-        self.cfg.queue.forget_health(name);
+        self.cfg.queue.forget_health(name).await.map_err(owner)?;
         self.cfg.store.remove(name).await.map_err(failed)
     }
 }
@@ -1690,7 +1721,8 @@ struct UpgradeEnds<'a> {
 
 impl Drop for UpgradeEnds<'_> {
     fn drop(&mut self) {
-        self.q.upgrade_done(self.name);
+        let name = self.name.to_string();
+        self.q.tell_owner(move |q| q.upgrade_done_on_owner(&name));
     }
 }
 
@@ -2161,6 +2193,10 @@ mod tests {
             db: None,
             store: dir.path().join("runtime.db"),
         });
+        // the registry asks the owner thread, which holds every message until its restore has run
+        q.restore_owned(crate::runners::queue::Kept::default(), Default::default())
+            .await
+            .unwrap();
         let fed = q.clone();
         let pump = crate::clock::spawn("test:links", async move {
             while let Some(ev) = links.recv().await {
@@ -2478,7 +2514,7 @@ mod tests {
                 "the new bundle's check runs: {state}"
             );
             assert!(
-                !matches!(r.q.runner("r1").map(|w| w.checked), Some(Some(5))),
+                !matches!(r.q.runner_on_owner("r1").map(|w| w.checked), Some(Some(5))),
                 "the old bundle's check no longer proves it"
             );
             until_ready(&r.q).await;
@@ -2499,13 +2535,13 @@ mod tests {
     /// runs on those ticks; a bound, never a wait on time).
     async fn until_ready(q: &Queue) {
         for _ in 0..10_000 {
-            if q.runner("r1").is_some_and(|r| r.state == "ready") {
+            if q.runner_on_owner("r1").is_some_and(|r| r.state == "ready") {
                 return;
             }
             q.tick(NOW);
             tokio::task::yield_now().await;
         }
-        panic!("r1 is not ready: {:?}", q.runner("r1"));
+        panic!("r1 is not ready: {:?}", q.runner_on_owner("r1"));
     }
 
     /// The queue ticking at NOW as the hub's does, until the handle drops.
@@ -2568,15 +2604,15 @@ mod tests {
                 "{row:?}"
             );
             let drgnx = ProjectId::from("drgnx");
-            assert!(r.q.local_feature(&drgnx, Feature::BuildNet));
-            assert!(!r.q.local_feature(&ProjectId::from("other"), Feature::BuildNet));
+            assert!(r.q.local_feature_on_owner(&drgnx, Feature::BuildNet));
+            assert!(!r.q.local_feature_on_owner(&ProjectId::from("other"), Feature::BuildNet));
             assert_eq!(
                 r.store.list().await.unwrap().len(),
                 1,
                 "no record for local"
             );
             r.reg.feature(p(false)).await.unwrap();
-            assert!(!r.q.local_feature(&drgnx, Feature::BuildNet));
+            assert!(!r.q.local_feature_on_owner(&drgnx, Feature::BuildNet));
         })
     }
 
@@ -2600,7 +2636,7 @@ mod tests {
             r.reg.connect(&r.rec).await.unwrap();
             until_ready(&r.q).await;
             assert_eq!(r.reg.list().await.unwrap()[0].checked, Some(5.0));
-            r.q.check_now("r1");
+            r.q.check_now("r1").await.unwrap();
             r.q.tick(NOW);
             for _ in 0..10_000 {
                 // the probe's answer, the clock and the canary's pass come back through the pump; the next tick judges

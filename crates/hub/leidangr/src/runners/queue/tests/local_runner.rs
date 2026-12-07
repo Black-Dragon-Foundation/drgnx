@@ -41,15 +41,18 @@ fn a_stage_is_never_placed_in_place() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         local_runner(&q, &[]);
-        q.submit(stage_job("x1", Priority::P3, 64), 100);
+        q.submit_on_owner(stage_job("x1", Priority::P3, 64), 100);
         assert!(
             q.tick(100).starts.is_empty(),
             "a stage was started in place"
         );
-        assert_eq!(q.row("x1").unwrap().machine.as_deref(), Some(LOCAL));
+        assert_eq!(
+            q.row_on_owner("x1").unwrap().machine.as_deref(),
+            Some(LOCAL)
+        );
         assert!(
             matches!(
-                q.job("x1").and_then(|j| j.phase.site()),
+                q.job_on_owner("x1").and_then(|j| j.phase.site()),
                 Some(Site::Runner(ref name)) if name == LOCAL
             ),
             "its site is the runner, never `Site::Local`"
@@ -79,21 +82,24 @@ fn an_in_place_kind_is_never_offered_to_a_runner() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         fleet(&q);
-        q.submit(pinned("x1"), 100);
+        q.submit_on_owner(pinned("x1"), 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
         assert!(
-            matches!(q.job("x1").and_then(|j| j.phase.site()), Some(Site::Local)),
+            matches!(
+                q.job_on_owner("x1").and_then(|j| j.phase.site()),
+                Some(Site::Local)
+            ),
             "{:?}",
-            q.job("x1")
+            q.job_on_owner("x1")
         );
         assert!(q.lock().attempts.current("x1").is_none(), "offered");
         // no room here, a runner free: it waits for this machine
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
         fleet(&q);
-        q.submit(pinned("x2"), 100);
+        q.submit_on_owner(pinned("x2"), 100);
         assert!(q.tick(100).starts.is_empty());
-        assert_eq!(q.row("x2").unwrap().machine, None);
+        assert_eq!(q.row_on_owner("x2").unwrap().machine, None);
         assert!(
             q.lock().attempts.current("x2").is_none(),
             "offered to a runner while this machine was full"
@@ -138,14 +144,14 @@ fn a_restart_reattaches_a_running_stage_through_hello() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         local_runner(&q, &[]);
-        q.submit(stage_job("x1", Priority::P3, 64), 100);
+        q.submit_on_owner(stage_job("x1", Priority::P3, 64), 100);
         q.tick(100);
         let r = current(&q, "x1");
         admitted(&q, LOCAL, &r, 64, 101);
         started(&q, LOCAL, &r, 102);
         // the link goes (the hub restarts, or its serve thread was restarted by the supervisor)
         lost(&q, LOCAL, 110);
-        assert!(q.set_session(
+        assert!(q.set_session_on_owner(
             LOCAL,
             Session::start(LOCAL, idle(), q.route(), q.link_events())
         ));
@@ -168,7 +174,7 @@ fn a_restart_reattaches_a_running_stage_through_hello() {
             },
             120,
         );
-        let row = q.row("x1").unwrap();
+        let row = q.row_on_owner("x1").unwrap();
         assert_eq!(
             (row.machine.as_deref(), row.attempt),
             (Some(LOCAL), Some(r.attempt)),

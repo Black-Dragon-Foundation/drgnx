@@ -82,7 +82,7 @@ fn a_tick_reads_the_store_once() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
         for n in 1..=5 {
-            q.submit(job(&format!("x{n}"), Priority::P3, 64), 100);
+            q.submit_on_owner(job(&format!("x{n}"), Priority::P3, 64), 100);
         }
         q.tick(100);
         let before = q.lock().store.reads();
@@ -165,7 +165,7 @@ fn link_frames_apply_in_order_across_a_batch() {
     ready(&q, "r1", 8000, &[], &[], t0);
     let mut s = job("x1", Priority::P3, 64);
     s.place.machine = Machine::Runner("r1".into());
-    q.submit(s, t0);
+    q.submit_on_owner(s, t0);
     assert_eq!(placed(&q, t0).as_deref(), Some("r1"), "offered to r1");
     let r = current(&q, "x1");
     let gate = q.tick_gate();
@@ -345,7 +345,7 @@ fn write_log_never_waits_on_the_owner() {
     ready(&q, "r1", 8000, &[], &[], t0);
     let mut s = job("x1", Priority::P3, 64);
     s.place.machine = Machine::Runner("r1".into());
-    q.submit(s, t0);
+    q.submit_on_owner(s, t0);
     assert_eq!(placed(&q, t0).as_deref(), Some("r1"), "offered to r1");
     let r = current(&q, "x1");
     let gate = q.tick_gate();
@@ -542,7 +542,7 @@ fn a_dropped_submit_reply_launches_once() {
         "launched exactly once: {:?}",
         got.starts
     );
-    assert!(q.job("x1").is_some(), "the job was not given back");
+    assert!(q.job_on_owner("x1").is_some(), "the job was not given back");
 }
 
 // the owner holds every message until the restore has run: a `hello` that comes first waits for it. Green with B3.
@@ -620,10 +620,10 @@ fn tick_view_equals_live_after_each_tick() {
         let (q, _rx) = test_queue(dir.path(), None, false);
         q.tick(99);
         assert_eq!(view_matched(&q), Some(true), "a tick over no job");
-        q.submit(here_job("a", Priority::P3, 64), 100);
-        q.submit(needing("b", &["a"]), 100);
-        q.submit(needing("c", &["b"]), 100);
-        q.submit(here_job("d", Priority::P2, 64), 100);
+        q.submit_on_owner(here_job("a", Priority::P3, 64), 100);
+        q.submit_on_owner(needing("b", &["a"]), 100);
+        q.submit_on_owner(needing("c", &["b"]), 100);
+        q.submit_on_owner(here_job("d", Priority::P2, 64), 100);
         q.tick(100);
         assert_eq!(view_matched(&q), Some(true), "the first tick places d");
         q.tick(101);
@@ -649,8 +649,8 @@ fn tick_view_equals_live_after_each_tick() {
         }
         q.tick(103);
         assert_eq!(view_matched(&q), Some(true), "the tick after the cascade");
-        q.ended("d", Exited::new(forseti::Verdict::Pass, 5.0), 110);
-        q.release("d");
+        q.ended_on_owner("d", Exited::new(forseti::Verdict::Pass, 5.0), 110);
+        q.release_on_owner("d");
         q.tick(111);
         assert_eq!(view_matched(&q), Some(true), "the tick after d ends");
     })
@@ -669,10 +669,10 @@ fn a_resubmitted_id_with_new_inputs_reads_them_again() {
             s
         };
         let key_of = |q: &Queue| {
-            let j = q.job("x1").expect("x1 is in the store");
+            let j = q.job_on_owner("x1").expect("x1 is in the store");
             q.lock().frozen(&j).map(|f| f.input_key.clone())
         };
-        q.submit(with("K1"), 100);
+        q.submit_on_owner(with("K1"), 100);
         assert_eq!(key_of(&q), Some("K1".to_string()), "the first inputs");
         let before = q.lock().store.reads().input;
         assert_eq!(key_of(&q), Some("K1".to_string()));
@@ -681,13 +681,13 @@ fn a_resubmitted_id_with_new_inputs_reads_them_again() {
             before,
             "the inputs of a job are read once"
         );
-        q.stop("x1", "t", 101).expect("x1 stops");
+        q.stop_on_owner("x1", "t", 101).expect("x1 stops");
         q.tick(102);
         assert!(
             !q.lock().inputs.contains_key("K1"),
             "no live job uses K1: its entry goes"
         );
-        q.submit(with("K2"), 103);
+        q.submit_on_owner(with("K2"), 103);
         assert_eq!(key_of(&q), Some("K2".to_string()), "the new inputs");
         q.tick(104);
         let st = q.lock();

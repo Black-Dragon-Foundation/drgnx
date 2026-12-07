@@ -348,11 +348,11 @@ impl Jobs {
                 Ok(JobEvent::Done(d)) if d.id == id => break Ok(d.exit),
                 Ok(_) => {}
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    let ended = self
-                        .front
-                        .upgrade()
-                        .and_then(|f| f.core.exec.get(&id))
-                        .is_none_or(|r| r.ended.is_some());
+                    let row = match self.front.upgrade() {
+                        Some(f) => f.core.exec.get(&id).await,
+                        None => None,
+                    };
+                    let ended = row.is_none_or(|r| r.ended.is_some());
                     if ended {
                         break Err(villa::Error::invalid("its end was missed"));
                     }

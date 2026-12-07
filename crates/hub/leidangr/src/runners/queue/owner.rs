@@ -21,6 +21,9 @@ pub struct Out {
     pub fx: Ticked,
     pub ends: Vec<runstav::methods::runners::CheckEnded>,
     pub holds: Vec<Hold>,
+    /// What each job of `fx.starts` and `fx.evict` starts from (its `Pending`), read by the owner with the batch: the job
+    /// layer never asks the queue for it.
+    pub pending: HashMap<String, Value>,
 }
 
 /// Whether event EV changes a state a tick must look at: a log position and a clock reading never do.
@@ -138,13 +141,13 @@ fn run(
                 fx.outcomes.append(&mut got.outcomes);
                 q.heard.notify_waiters();
             }
-            Msg::Submit { s, reply } => match q.check_needs(&s.spec) {
+            Msg::Submit { s, reply } => match q.check_needs_on_owner(&s.spec) {
                 Err(e) => {
                     saman::delivered(reply.send(Err(e.message().to_string())), "submit refusal");
                 }
                 Ok(()) => {
                     let id = s.id.clone();
-                    q.enter(*s, now);
+                    q.enter_on_owner(*s, now);
                     waiting.push((id, reply));
                     tick = true;
                     woken = true;
@@ -163,9 +166,9 @@ fn run(
                 }
             }
             Msg::Restore { kept, alive, reply } => {
-                q.restore_kept(*kept);
+                q.restore_kept_on_owner(*kept);
                 fx.outcomes
-                    .append(&mut q.restart(&|id| alive.contains(id), now));
+                    .append(&mut q.restart_on_owner(&|id| alive.contains(id), now));
                 restores.push(reply);
                 tick = true;
             }
@@ -206,7 +209,21 @@ fn run(
     if !(fx.starts.is_empty() && fx.outcomes.is_empty() && fx.evict.is_empty() && ends.is_empty())
         || !holds.is_empty()
     {
-        saman::delivered(out.send(Out { fx, ends, holds }), "the queue's output");
+        let pending = fx
+            .starts
+            .iter()
+            .chain(fx.evict.iter())
+            .filter_map(|id| Some((id.clone(), q.pending_on_owner(id)?)))
+            .collect();
+        saman::delivered(
+            out.send(Out {
+                fx,
+                ends,
+                holds,
+                pending,
+            }),
+            "the queue's output",
+        );
     }
     for r in restores {
         saman::delivered(r.send(()), "restore reply");

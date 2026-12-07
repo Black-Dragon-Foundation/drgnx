@@ -418,7 +418,8 @@ impl Queue {
 
     /// The progress guard stopped job ID (WHY: `stuck (stall)`) and kept its report at REPORT: one hub notice says so
     /// (the shell's `__DRGNX_NOTIFY__` of slot-guard stops), taken with the wait notices ([`Queue::wait_notices`]).
-    pub fn guard_stop(&self, id: &str, why: &str, report: &std::path::Path) {
+    #[doc(hidden)]
+    pub fn guard_stop_on_owner(&self, id: &str, why: &str, report: &std::path::Path) {
         self.lock().stops.push(super::checks::Notice {
             job: id.to_string(),
             text: format!(
@@ -430,7 +431,8 @@ impl Queue {
 
     /// The progress guard's reading of local job ID (none: it is no longer under the guard): `jobs --once` shows it
     /// under the local machine.
-    pub fn set_guard_line(&self, id: &str, line: Option<String>) {
+    #[doc(hidden)]
+    pub fn set_guard_line_on_owner(&self, id: &str, line: Option<String>) {
         let mut st = self.lock();
         match line {
             Some(l) => st.guards.insert(id.to_string(), l),

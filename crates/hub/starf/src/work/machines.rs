@@ -168,8 +168,8 @@ impl Machines {
 }
 
 /// The local pool as slots: one per agent-job slot, the busy ones held by "a job" (the pool does not say which).
-fn local_slots(f: &dyn Host) -> Vec<Slot> {
-    let Some((total, free)) = f.exec().slot_counts() else {
+async fn local_slots(f: &dyn Host) -> Vec<Slot> {
+    let Some((total, free)) = f.exec().slot_counts().await else {
         return Vec::new();
     };
     (0..total)
@@ -182,8 +182,8 @@ fn local_slots(f: &dyn Host) -> Vec<Slot> {
 }
 
 /// Bring the registry up to date (the local pool, expiries) and tell the subscribers when the list changed.
-fn refresh(f: &dyn Host) -> Vec<Machine> {
-    let local = local_slots(f);
+async fn refresh(f: &dyn Host) -> Vec<Machine> {
+    let local = local_slots(f).await;
     let (list, changed) = {
         let mut g = f.machines().lock();
         let before = g.list();
@@ -201,8 +201,9 @@ fn refresh(f: &dyn Host) -> Vec<Machine> {
 
 /// The local slots the hub starts with, read once the job pool is open and before anything is served: they are the
 /// list's first state, not a change, so the first sweep publishes no change.
-pub fn seed(f: &dyn Host) {
-    f.machines().lock().set_local(local_slots(f));
+pub async fn seed(f: &dyn Host) {
+    let local = local_slots(f).await;
+    f.machines().lock().set_local(local);
 }
 
 /// The hub's runners are these (`runners/*`): they join the list after `local`, and the subscribers hear of a change.
@@ -224,7 +225,7 @@ pub fn set_runners(f: &dyn Host, runners: Vec<(String, RunnerFact, u32)>) {
 /// `machines/report`. The caller is a user connection (the registry's class table).
 pub async fn report(f: &dyn Host, _: &Caller, p: MachineReport) -> Result<Machine, Error> {
     let name = p.machine.clone();
-    refresh(f);
+    refresh(f).await;
     let (list, changed) = {
         let mut g = f.machines().lock();
         let before = g.list();
@@ -245,7 +246,7 @@ pub async fn report(f: &dyn Host, _: &Caller, p: MachineReport) -> Result<Machin
 /// `machines/list`.
 pub async fn list(f: &dyn Host, _: &Caller, _: Empty) -> Result<MachinesList, Error> {
     Ok(MachinesList {
-        machines: refresh(f),
+        machines: refresh(f).await,
     })
 }
 
@@ -257,7 +258,7 @@ pub async fn run(f: Arc<dyn Host>) {
     let mut sweep = stund::Schedule::every("expired machine reports and the local slots", SWEEP);
     loop {
         sweep.next().await;
-        refresh(&f);
+        refresh(&f).await;
     }
 }
 
@@ -285,7 +286,9 @@ pub async fn move_to(f: &dyn Host, _: &Caller, p: MoveParams) -> Result<MoveResu
         f.agents()
             .find(sid)
             .map_err(|_| invalid("target", format!("no session {sid}")))?;
-        exec.prefer(sid, to).map_err(|e| invalid("machine", e))?;
+        exec.prefer(sid, to)
+            .await
+            .map_err(|e| invalid("machine", e))?;
         return Ok(MoveResult {
             moved: true,
             card: None,
@@ -295,8 +298,9 @@ pub async fn move_to(f: &dyn Host, _: &Caller, p: MoveParams) -> Result<MoveResu
     let id = p.target.strip_prefix("job:").unwrap_or(&p.target);
     let row = exec
         .get(id)
+        .await
         .ok_or_else(|| invalid("target", format!("no job {id}")))?;
-    let moved = exec.move_job(id, to).map_err(|e| {
+    let moved = exec.move_job(id, to).await.map_err(|e| {
         let at = if e.message().starts_with("no job") {
             "target"
         } else {

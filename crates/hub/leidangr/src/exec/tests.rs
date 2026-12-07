@@ -4,6 +4,7 @@ use super::*;
 use runstav::methods::exec::{ExecKind, StartParams};
 
 mod freeze;
+mod guard_job;
 mod start_params;
 
 fn hooks() -> Hooks {
@@ -125,7 +126,7 @@ async fn ended(r: &Runner, id: &str) -> ExecRow {
     let mut events = r.subscribe();
     stund::real::timeout(Duration::from_secs(30), async {
         loop {
-            let row = r.get(id).expect("the job");
+            let row = r.get(id).await.expect("the job");
             if !matches!(row.status, ExecStatus::Running | ExecStatus::Queued) {
                 return row;
             }
@@ -140,11 +141,13 @@ async fn ended(r: &Runner, id: &str) -> ExecRow {
 }
 
 /// Job `id`'s end as the job store keeps it and `jobs why` renders it.
-fn end_text(r: &Runner, id: &str) -> String {
+async fn end_text(r: &Runner, id: &str) -> String {
     let kept = r
         .queue()
         .unwrap()
         .job(id)
+        .await
+        .unwrap()
         .expect("the store keeps the ended job");
     crate::runners::job::render::phase(&kept.phase)
 }
@@ -181,9 +184,9 @@ fn a_job_runs_logs_and_summarises() {
         assert_eq!(sum.exit, Some(3));
         assert_eq!(sum.lines, vec!["one".to_string(), "two".to_string()]);
         assert_eq!(r.log_slice(&id, 1, 5), vec!["two".to_string()]);
-        assert_eq!(r.list(None, false).len(), 1);
-        assert!(r.list(None, true).is_empty());
-        assert!(r.list(Some("nobody"), false).is_empty());
+        assert_eq!(r.list(None, false).await.len(), 1);
+        assert!(r.list(None, true).await.is_empty());
+        assert!(r.list(Some("nobody"), false).await.is_empty());
     })
 }
 
@@ -250,10 +253,10 @@ fn a_stop_on_the_test_clock_answers_an_end_recorded_after_its_first_look() {
         // the store holds the stop (its phase is Stopping) once the stop has looked: other timers of the hub may
         // already sleep on the test clock, so a sleeper alone does not say the stop got that far
         skuld::wait_until_async("the stop looked and waits", 30, || async {
-            let stopping = inner
-                .queue
-                .job(&id)
-                .is_some_and(|j| matches!(j.phase, crate::runners::job::Phase::Stopping { .. }));
+            let stopping =
+                inner.queue.job(&id).await.unwrap().is_some_and(|j| {
+                    matches!(j.phase, crate::runners::job::Phase::Stopping { .. })
+                });
             (stopping && crate::clock::sleepers() > 0).then_some(())
         })
         .await;
@@ -309,7 +312,7 @@ fn bad_jobs_are_refused() {
             .is_err()
         );
         assert!(
-            r.list(None, false).is_empty(),
+            r.list(None, false).await.is_empty(),
             "a refused job leaves no folder"
         );
     })
@@ -356,15 +359,15 @@ fn exec_survives_a_hub_restart() {
     second.block_on(async {
         let r = open(d.path());
         r.restored().await;
-        assert_eq!(r.get(&id).unwrap().status, ExecStatus::Running);
+        assert_eq!(r.get(&id).await.unwrap().status, ExecStatus::Running);
         // the job store still holds it running here, its process adopted
         let i = r.inner.get().unwrap();
-        let m = i.meta(&id).unwrap();
+        let m = i.meta(&id).await.unwrap();
         assert_eq!(
             (
-                i.queue.job(&id).map(|j| j.phase.word()),
+                i.queue.job(&id).await.unwrap().map(|j| j.phase.word()),
                 matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(p, t)),
-                i.end(&id).is_some()
+                i.end(&id).await.is_some()
             ),
             (Some("running"), true, false)
         );
@@ -392,7 +395,7 @@ fn a_job_whose_process_is_gone_is_lost() {
             ))
             .await
             .unwrap();
-        let pid = r.inner.get().unwrap().meta(&id).unwrap().pid.unwrap();
+        let pid = r.inner.get().unwrap().meta(&id).await.unwrap().pid.unwrap();
         // SAFETY: kill(2) of the job's own process group, which its unit made.
         assert_eq!(unsafe { libc::kill(-pid, libc::SIGKILL) }, 0);
         let row = ended(&r, &id).await;
@@ -417,16 +420,21 @@ fn a_machine_the_hub_does_not_know_is_refused() {
         let d = tempfile::tempdir().unwrap();
         let r = open(d.path());
         let q = &r.inner.get().unwrap().queue;
-        assert_eq!(machine(&start_params(None), q).unwrap(), Machine::Auto);
         assert_eq!(
-            machine(&start_params(Some("auto")), q).unwrap(),
+            machine(&start_params(None), q).await.unwrap(),
             Machine::Auto
         );
         assert_eq!(
-            machine(&start_params(Some("local")), q).unwrap(),
+            machine(&start_params(Some("auto")), q).await.unwrap(),
+            Machine::Auto
+        );
+        assert_eq!(
+            machine(&start_params(Some("local")), q).await.unwrap(),
             Machine::Local
         );
-        let e = machine(&start_params(Some("desktop")), q).unwrap_err();
+        let e = machine(&start_params(Some("desktop")), q)
+            .await
+            .unwrap_err();
         assert_eq!(e.code, ErrorCode::InvalidParams);
         assert!(e.message.contains("no runner desktop"), "{}", e.message);
     })
@@ -635,9 +643,12 @@ fn a_user_job_without_a_time_box_is_recorded_without_one_and_stop_ends_it() {
         );
         s.user.no_timebox = true;
         let id = r.start(s).await.unwrap();
-        let row = r.get(&id).unwrap();
+        let row = r.get(&id).await.unwrap();
         assert_eq!(row.timebox_s, None);
-        assert_eq!(r.inner.get().unwrap().meta(&id).unwrap().deadline, None);
+        assert_eq!(
+            r.inner.get().unwrap().meta(&id).await.unwrap().deadline,
+            None
+        );
         // a server is the job store's: it runs here, waiting on the user
         assert_eq!(
             (row.status, row.machine.as_deref(), row.waiting.as_deref()),
@@ -647,7 +658,7 @@ fn a_user_job_without_a_time_box_is_recorded_without_one_and_stop_ends_it() {
                 Some("the user stops it")
             )
         );
-        assert!(!r.is_queued(&id));
+        assert!(!r.is_queued(&id).await);
         assert_eq!(r.stop(&id).await.unwrap().status, ExecStatus::Stopped);
         assert_eq!(ended(&r, &id).await.status, ExecStatus::Stopped);
     })
@@ -739,7 +750,10 @@ fn a_user_job_gets_its_name_env_and_nice() {
                 (base + 7).min(19).to_string()
             ]
         );
-        assert_eq!(r.list(None, false)[0].name.as_deref(), Some("grammars"));
+        assert_eq!(
+            r.list(None, false).await[0].name.as_deref(),
+            Some("grammars")
+        );
     })
 }
 
@@ -941,6 +955,8 @@ fn a_container_job_on_a_hub_without_podman_ends_at_placement_with_a_doctor_hint(
             .queue()
             .unwrap()
             .job(&id)
+            .await
+            .unwrap()
             .expect("the store keeps the ended job");
         let end = crate::runners::job::render::phase(&kept.phase);
         assert!(end.contains("drgnx doctor"), "{end}");
@@ -981,7 +997,7 @@ fn a_container_job_whose_caps_podman_cannot_enforce_is_refused() {
         let id = r.start(container_spec(d.path())).await.unwrap();
         let row = ended(&r, &id).await;
         assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
-        let end = end_text(&r, &id);
+        let end = end_text(&r, &id).await;
         assert!(end.contains("cgroupfs"), "{end}");
         assert!(!ran.exists(), "podman was asked to pull or run");
     })
@@ -1019,7 +1035,7 @@ fn a_launch_refused_in_the_start_itself_ends_the_job_the_same() {
         let id = r.start(container_spec(d.path())).await.unwrap();
         let row = ended(&r, &id).await;
         assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
-        let end = end_text(&r, &id);
+        let end = end_text(&r, &id).await;
         assert!(end.contains("cgroupfs"), "{end}");
         assert!(!ran.exists(), "podman was asked to pull or run");
     })
@@ -1105,17 +1121,27 @@ fn a_toolchain_stage_and_its_image_job_run_through_this_machines_own_runner() {
         assert_eq!(row.status, ExecStatus::Done, "{row:?}");
         // the image's job and the stage both ran through the runner `local`, as any runner's do
         let q = r.queue().unwrap();
-        let project = q.job(&id).unwrap().spec.project;
+        let project = q.job(&id).await.unwrap().unwrap().spec.project;
         let art = crate::runners::artifacts::job_id(&project, &key, role).0;
-        let ran_on = |job: &str| {
+        let ran_on = async |job: &str| {
             q.job(job)
+                .await
+                .unwrap()
                 .and_then(|j| j.phase.site())
                 .map(|s| s.name().to_string())
         };
-        assert_eq!(ran_on(&id).as_deref(), Some(queue::LOCAL), "the stage");
-        assert_eq!(ran_on(&art).as_deref(), Some(queue::LOCAL), "its image");
+        assert_eq!(
+            ran_on(&id).await.as_deref(),
+            Some(queue::LOCAL),
+            "the stage"
+        );
+        assert_eq!(
+            ran_on(&art).await.as_deref(),
+            Some(queue::LOCAL),
+            "its image"
+        );
         assert!(
-            q.job(&id).is_some_and(|j| matches!(
+            q.job(&id).await.unwrap().is_some_and(|j| matches!(
                 j.phase.site(),
                 Some(crate::runners::job::Site::Runner(_))
             )),
@@ -1141,7 +1167,7 @@ fn a_queued_artifact_build_is_stopped_by_its_id() {
                 Box::new(tokio::io::empty()),
             )
         };
-        q.add_runner(
+        q.add_runner_on_owner(
             queue::RemoteRunner {
                 os: Default::default(),
                 arch: "x86_64".into(),
@@ -1193,7 +1219,7 @@ fn a_queued_artifact_build_is_stopped_by_its_id() {
             build: Some(Box::new(bspec)),
         }];
         let art = crate::runners::artifacts::job_id(&stage.project, &key, stage.role).0;
-        q.submit(
+        q.submit_on_owner(
             queue::Submit {
                 id: "xuse".into(),
                 session: None,
@@ -1207,12 +1233,18 @@ fn a_queued_artifact_build_is_stopped_by_its_id() {
         );
         q.tick(now() as u64);
         assert!(
-            q.row(&art).is_some_and(|w| w.waiting.is_some()),
+            q.row(&art)
+                .await
+                .unwrap()
+                .is_some_and(|w| w.waiting.is_some()),
             "the build waits for the runner"
         );
         let row = r.stop(&art).await.unwrap();
         assert_eq!(row.status, ExecStatus::Stopped);
-        assert!(q.row(&art).is_none(), "the build left the queue");
+        assert!(
+            q.row(&art).await.unwrap().is_none(),
+            "the build left the queue"
+        );
     })
 }
 
@@ -1261,12 +1293,12 @@ fn the_users_servers_leave_the_agents_slots_free() {
             );
             s.user.no_timebox = true;
             let id = r.start(s).await.unwrap();
-            assert!(!r.is_queued(&id));
+            assert!(!r.is_queued(&id).await);
             servers.push(id);
         }
         let agent = r.start(agents(d.path(), "echo agent")).await.unwrap();
         assert!(
-            !r.is_queued(&agent),
+            !r.is_queued(&agent).await,
             "the agent's job waits behind the user's servers"
         );
         let fifth = r
@@ -1278,7 +1310,7 @@ fn the_users_servers_leave_the_agents_slots_free() {
             ))
             .await
             .unwrap();
-        assert!(!r.is_queued(&fifth));
+        assert!(!r.is_queued(&fifth).await);
         assert_eq!(ended(&r, &agent).await.status, ExecStatus::Done);
         assert_eq!(ended(&r, &fifth).await.status, ExecStatus::Done);
         for id in servers {
@@ -1348,7 +1380,7 @@ fn a_session_job_outside_its_worktree_is_refused() {
                 .contains("needs its worktree")
         );
         assert!(
-            r.list(None, false).is_empty(),
+            r.list(None, false).await.is_empty(),
             "a refused job leaves nothing"
         );
     })
@@ -1419,17 +1451,17 @@ fn a_job_on_a_full_machine_is_queued_and_starts_when_a_slot_frees() {
         .await
         .expect("the start blocked")
         .unwrap();
-        assert!(r.is_queued(&second) && !r.is_queued(&first));
-        assert_eq!(r.get(&second).unwrap().status, ExecStatus::Queued);
-        assert_eq!(r.get(&first).unwrap().status, ExecStatus::Running);
-        assert_eq!(r.list(None, true).len(), 2, "queued counts as live");
+        assert!(r.is_queued(&second).await && !r.is_queued(&first).await);
+        assert_eq!(r.get(&second).await.unwrap().status, ExecStatus::Queued);
+        assert_eq!(r.get(&first).await.unwrap().status, ExecStatus::Running);
+        assert_eq!(r.list(None, true).await.len(), 2, "queued counts as live");
         assert_eq!(r.live().ids("S1").len(), 2);
         eitri::fs::write(&gate, "").unwrap();
         assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);
         let row = ended(&r, &second).await;
         assert_eq!(row.status, ExecStatus::Done);
         assert_eq!(row.summary.unwrap().lines, vec!["second".to_string()]);
-        assert!(!r.is_queued(&second));
+        assert!(!r.is_queued(&second).await);
     })
 }
 
@@ -1450,7 +1482,7 @@ fn a_queued_job_is_listed_once_as_queued() {
             .await
             .unwrap();
         let second = r.start(agents(d.path(), "echo second")).await.unwrap();
-        assert!(r.is_queued(&second));
+        assert!(r.is_queued(&second).await);
         let mut want = vec![
             (first.clone(), "here".to_string()),
             (second.clone(), "queued".to_string()),
@@ -1494,8 +1526,8 @@ fn a_queued_job_can_be_stopped_and_survives_a_restart() {
         let e = tempfile::tempdir().unwrap();
         let gone = plain(e.path(), 0);
         let late = gone.start(agents(e.path(), "echo late")).await.unwrap();
-        assert_eq!(gone.get(&late).unwrap().status, ExecStatus::Queued);
-        assert_eq!(gone.get(&late).unwrap().priority, Some(3));
+        assert_eq!(gone.get(&late).await.unwrap().status, ExecStatus::Queued);
+        assert_eq!(gone.get(&late).await.unwrap().priority, Some(3));
         drop(gone);
         let next = one_slot(e.path());
         let row = ended(&next, &late).await;
@@ -1514,7 +1546,7 @@ fn a_shared_runners_result_is_labelled_and_never_counts_for_a_gate() {
         let r = plain(d.path(), 0);
         let shared = r.start(agents(d.path(), "true")).await.unwrap();
         let mine = r.start(agents(d.path(), "true")).await.unwrap();
-        assert_eq!(r.get(&shared).unwrap().status, ExecStatus::Queued);
+        assert_eq!(r.get(&shared).await.unwrap().status, ExecStatus::Queued);
         let done = |id: &str, shared: Option<&str>| Outcome::Done {
             id: id.into(),
             attempt: 1,
@@ -1536,9 +1568,9 @@ fn a_shared_runners_result_is_labelled_and_never_counts_for_a_gate() {
         assert_eq!(row.status, ExecStatus::Done);
         let lines = row.summary.unwrap().lines;
         assert_eq!(lines.first().map(String::as_str), Some(label), "{lines:?}");
-        let wake = super::ends::wake_text(&r.done(&shared).unwrap());
+        let wake = super::ends::wake_text(&r.done(&shared).await.unwrap());
         assert!(wake.contains(label), "{wake}");
-        assert!(!r.counts_for_gates(&shared));
+        assert!(!r.counts_for_gates(&shared).await);
         let row = ended(&r, &mine).await;
         assert_eq!(row.status, ExecStatus::Done);
         assert!(
@@ -1548,8 +1580,8 @@ fn a_shared_runners_result_is_labelled_and_never_counts_for_a_gate() {
                 .iter()
                 .any(|l| l.contains("(shared)"))
         );
-        assert!(r.counts_for_gates(&mine));
-        assert!(!r.counts_for_gates("xunknown"));
+        assert!(r.counts_for_gates(&mine).await);
+        assert!(!r.counts_for_gates("xunknown").await);
     })
 }
 
@@ -1583,7 +1615,7 @@ fn finished_job_folders_past_the_retention_are_pruned() {
             .set_modified(skuld::host_now() - Duration::from_secs(7200))
             .unwrap();
         let running = r.start(agents(d.path(), "true")).await.unwrap();
-        r.inner.get().unwrap().prune();
+        r.inner.get().unwrap().prune().await;
         let left: Vec<String> = std::fs::read_dir(&root)
             .unwrap()
             .flatten()
@@ -1756,21 +1788,34 @@ fn a_graceful_stop_ends_networked_jobs() {
         let plain = r.start(container_spec(d.path())).await.unwrap();
         // both launch after the starts answer (the queue starts each once this machine's probe is in): the networked
         // job's meta names its sidecar, the plain job's has a process and no sidecar
-        let sidecar = skuld::wait_until_async("the networked job's sidecar", 30, || {
-            std::future::ready(
-                r.inner
-                    .get()
-                    .unwrap()
-                    .meta(&networked)
-                    .and_then(|m| m.relay),
-            )
+        let sidecar = skuld::wait_until_async("the networked job's sidecar", 30, || async {
+            r.inner
+                .get()
+                .unwrap()
+                .meta(&networked)
+                .await
+                .and_then(|m| m.relay)
         })
         .await;
-        skuld::wait_until_async("the plain job's process", 30, || {
-            std::future::ready(r.inner.get().unwrap().meta(&plain).and_then(|m| m.pid))
+        skuld::wait_until_async("the plain job's process", 30, || async {
+            r.inner
+                .get()
+                .unwrap()
+                .meta(&plain)
+                .await
+                .and_then(|m| m.pid)
         })
         .await;
-        assert!(r.inner.get().unwrap().meta(&plain).unwrap().relay.is_none());
+        assert!(
+            r.inner
+                .get()
+                .unwrap()
+                .meta(&plain)
+                .await
+                .unwrap()
+                .relay
+                .is_none()
+        );
         r.end_networked().await;
         let row = ended(&r, &networked).await;
         assert_eq!(row.status, ExecStatus::Infra);
@@ -1787,7 +1832,7 @@ fn a_graceful_stop_ends_networked_jobs() {
             j.is_some() && s.is_some() && j < s,
             "the job's container goes first: {rm:?}"
         );
-        assert_eq!(r.get(&plain).unwrap().status, ExecStatus::Running);
+        assert_eq!(r.get(&plain).await.unwrap().status, ExecStatus::Running);
         assert!(!rm.iter().any(|l| l.ends_with(&plain)), "{rm:?}");
         r.stop(&plain).await.unwrap();
     })
@@ -1830,7 +1875,7 @@ fn a_refused_check_names_the_fix() {
             let id = r.start(net_spec(d.path())).await.unwrap();
             let row = ended(&r, &id).await;
             assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
-            let end = end_text(&r, &id);
+            let end = end_text(&r, &id).await;
             assert!(end.contains(want), "{end}");
         }
     })
@@ -1861,7 +1906,7 @@ fn left_running(
         "make",
         Duration::from_secs(60),
     );
-    q.serve(
+    q.serve_on_owner(
         Submit {
             id: id.into(),
             session: None,
@@ -1874,7 +1919,7 @@ fn left_running(
         now() as u64,
     )
     .unwrap();
-    q.launched(
+    q.launched_on_owner(
         id,
         crate::runners::job::Proc {
             pid,
@@ -1927,7 +1972,7 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
         let r = open(d.path());
         assert_eq!(ended(&r, "xdead").await.status, ExecStatus::Infra);
         assert_eq!(ended(&r, "xkeyed").await.status, ExecStatus::Infra);
-        assert_eq!(r.get("xalive").unwrap().status, ExecStatus::Running);
+        assert_eq!(r.get("xalive").await.unwrap().status, ExecStatus::Running);
     });
     annall::done(alive.kill(), "tests");
     annall::done(alive.wait(), "tests");
@@ -1973,7 +2018,7 @@ fn reattach_ends_a_networked_job() {
             "{:?}",
             ran(d.path())
         );
-        assert_eq!(r.get("xplain").unwrap().status, ExecStatus::Running);
+        assert_eq!(r.get("xplain").await.unwrap().status, ExecStatus::Running);
     });
     annall::done(adopted.kill(), "tests");
     annall::done(adopted.wait(), "tests");
@@ -1993,10 +2038,10 @@ fn a_read_after_a_restart_waits_for_the_queue_to_be_put_back() {
     first.shutdown_background();
     saman::block_on_current(async move {
         let r = plain(d.path(), 0);
-        let row = r.get(&id).expect("its folder and its store row");
+        let row = r.get(&id).await.expect("its folder and its store row");
         assert_eq!((row.status, row.priority), (ExecStatus::Queued, Some(3)));
         r.restored().await;
-        let row = r.get(&id).unwrap();
+        let row = r.get(&id).await.unwrap();
         assert_eq!(row.status, ExecStatus::Queued);
         assert!(row.waiting.is_some(), "{row:?}");
         assert_eq!(r.stop(&id).await.unwrap().status, ExecStatus::Stopped);
@@ -2138,7 +2183,7 @@ fn a_job_whose_tree_moved_under_it_keeps_no_facts() {
         let a = r.start(moved.clone()).await.unwrap();
         let row = ended(&r, &a).await;
         assert_eq!(row.status, ExecStatus::Done);
-        assert_eq!(r.facts(&a), None, "the tree moved: no facts");
+        assert_eq!(r.facts(&a).await, None, "the tree moved: no facts");
         let b = r.start(moved).await.unwrap();
         assert!(b != a);
         ended(&r, &b).await;
@@ -2162,7 +2207,7 @@ fn an_edit_left_uncommitted_while_a_job_ran_moves_its_tree() {
         let row = ended(&r, &a).await;
         assert_eq!(row.status, ExecStatus::Done);
         assert_eq!(
-            r.facts(&a),
+            r.facts(&a).await,
             None,
             "a tracked file changed while it ran: no facts"
         );
@@ -2187,7 +2232,7 @@ fn a_moved_job_names_the_files_that_changed() {
         );
         let a = r.start(writes).await.unwrap();
         ended(&r, &a).await;
-        assert_eq!(r.facts(&a), None);
+        assert_eq!(r.facts(&a).await, None);
         let (files, facts) = r.moved(&a).expect("its tree moved");
         assert_eq!(
             files,
@@ -2198,7 +2243,7 @@ fn a_moved_job_names_the_files_that_changed() {
         assert!(facts.tree_key.contains('+'), "{}", facts.tree_key);
         let line = "its tree moved while it ran (a.txt, out1.log, out2.log, out3.log, out4.log and 2 more): no facts \
                 kept; a file a run writes belongs in .gitignore";
-        let lines = r.done(&a).expect("ended").summary.lines;
+        let lines = r.done(&a).await.expect("ended").summary.lines;
         assert!(lines.iter().any(|l| l == line), "{lines:?}");
     })
 }
@@ -2251,7 +2296,7 @@ fn a_job_records_what_it_ran_on() {
         );
         let a = r.start(green.clone()).await.unwrap();
         ended(&r, &a).await;
-        let f = r.facts(&a).expect("the job's facts");
+        let f = r.facts(&a).await.expect("the job's facts");
         assert_eq!(f.tree_key, tree);
         assert!(
             f.platform.starts_with(std::env::consts::OS),
@@ -2272,6 +2317,7 @@ fn a_job_records_what_it_ran_on() {
         ended(&r, &c).await;
         assert!(
             r.facts(&c)
+                .await
                 .unwrap()
                 .tree_key
                 .starts_with(&format!("{tree}+"))
@@ -2296,7 +2342,9 @@ fn a_tasks_jobs_are_its_evidence() {
         );
         let id = r.start(red).await.unwrap();
         ended(&r, &id).await;
-        let ev = super::ends::of_job(&r, &id, "task:J#1").expect("evidence");
+        let ev = super::ends::of_job(&r, &id, "task:J#1")
+            .await
+            .expect("evidence");
         assert_eq!(
             (ev.kind.as_str(), ev.task.as_str(), ev.job.as_str()),
             ("red", "task:J#1", id.as_str())
@@ -2318,7 +2366,7 @@ fn a_tasks_jobs_are_its_evidence() {
         );
         let gid = r.start(green).await.unwrap();
         ended(&r, &gid).await;
-        let gev = super::ends::of_job(&r, &gid, "task:J#1").unwrap();
+        let gev = super::ends::of_job(&r, &gid, "task:J#1").await.unwrap();
         assert_eq!(gev.kind, "green");
 
         // written and read back by task
@@ -2347,7 +2395,7 @@ fn a_tasks_jobs_are_its_evidence() {
         let off = spec(Starter::User, d.path(), "true", Duration::from_secs(30));
         let oid = r.start(off).await.unwrap();
         ended(&r, &oid).await;
-        assert!(super::ends::of_job(&r, &oid, "task:J#1").is_none());
+        assert!(super::ends::of_job(&r, &oid, "task:J#1").await.is_none());
     })
 }
 
@@ -2407,9 +2455,9 @@ fn a_keyed_jobs_output_reaches_its_log_only_redacted() {
         }
         assert!(log.ends_with("end\n"), "{log}");
         // the job's result is the store's (the folder holds outputs only): the row's summary and rows
-        let row = r.get(&id).unwrap();
-        let result =
-            serde_json::to_string(&(&row.summary, r.rows(&id))).expect("the result serialises");
+        let row = r.get(&id).await.unwrap();
+        let result = serde_json::to_string(&(&row.summary, r.rows(&id).await))
+            .expect("the result serialises");
         assert!(
             !result.contains(value) && result.contains(&mask),
             "{result}"
@@ -2477,7 +2525,7 @@ fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
         let refused = r.start(keyed()).await.unwrap();
         let row = ended(&r, &refused).await;
         assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
-        let end = end_text(&r, &refused);
+        let end = end_text(&r, &refused).await;
         assert!(end.contains("static drgnx-key"), "{end}");
         for arch in ["amd64", "arm64"] {
             eitri::fs::write(px.join(keys::static_key_name(arch)), b"key").unwrap();
@@ -2514,7 +2562,7 @@ fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
             "{job}"
         );
         assert!(!job.contains("PROXY"), "{job}");
-        assert!(r.inner.get().unwrap().meta(&id).unwrap().keyed);
+        assert!(r.inner.get().unwrap().meta(&id).await.unwrap().keyed);
         r.stop(&id).await.unwrap();
     })
 }
@@ -2537,7 +2585,7 @@ fn a_job_admitted_at_once_is_launched_before_start_answers() {
                 ))
                 .await
                 .unwrap();
-            let m = r.inner.get().unwrap().meta(&id).unwrap();
+            let m = r.inner.get().unwrap().meta(&id).await.unwrap();
             assert!(
                 m.pid.is_some(),
                 "start {i} answered before its launch: {m:?}"
@@ -2564,7 +2612,7 @@ fn a_job_the_queues_tick_takes_first_is_still_launched_before_start_answers() {
                 )
                 .await
                 .unwrap();
-            let m = i.meta(&id).unwrap();
+            let m = i.meta(&id).await.unwrap();
             assert!(m.pid.is_some(), "answered before its launch: {m:?}");
         }
     })
@@ -2654,7 +2702,7 @@ fn without_a_reader_an_ended_job_is_busy_nowhere() {
         let d = tempfile::tempdir().unwrap();
         let r = open(d.path());
         run_to_done(&r, d.path(), "exit 0").await;
-        assert!(!r.busy_in(d.path()));
+        assert!(!r.busy_in(d.path()).await);
     })
 }
 
@@ -2851,137 +2899,5 @@ fn the_guard_line_shows_while_a_local_job_runs_and_goes_at_its_end() {
             "gone at the end: {:?}",
             local.notes
         );
-    })
-}
-
-/// How many dots the printing job below prints, each one released by a reading of the guard.
-const DOTS: u32 = 4;
-
-/// [D] A job that prints in every reading window is never stopped: the tracker's rule, over readings whose log grew each
-/// time (stall 2 s, silent 4 s, a reading every second), however long it goes on. An idle one stops at its stall.
-#[test]
-fn a_tracker_never_stops_a_job_whose_every_window_grew() {
-    let l = GuardLimits {
-        stall_s: 2,
-        silent_s: 4,
-        ..GuardLimits::defaults(3600)
-    };
-    let at = |s: u64, bytes: u64| pguard::Reading {
-        at: Duration::from_secs(s),
-        log_bytes: bytes,
-        ..Default::default()
-    };
-    let mut t = pguard::Tracker::new(at(0, 0));
-    for s in 1..=600 {
-        assert_eq!(t.see(at(s, s), &l), None, "a reading at {s} s");
-    }
-    let stop = t.see(at(602, 600), &l).expect("two windows without output");
-    assert_eq!(stop.rule, pguard::Rule::Stall);
-}
-
-/// [I] A job that prints is not stopped, ends through the job store's one end, and sees `DRGNX_JOB_DEADLINE` (epoch
-/// seconds: its start plus its time box). A job with no limits named, no container and no test suite is not guarded.
-/// Nothing here waits on a clock of the job's: it blocks on a pipe the guard's hook feeds, one dot for each reading, and
-/// the hook waits until the dot shows in the log (or the job has ended), so every reading window holds output however
-/// slow the machine is.
-#[test]
-fn a_printing_local_job_is_not_stopped_and_ends() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let go = d.path().join("go");
-        fifo(&go);
-        let slice = idle_slice(d.path());
-        let exec = d.path().join("exec");
-        let released = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let (hook_go, hook_exec) = (go.clone(), exec.clone());
-        let r = Runner::default();
-        r.open(
-            exec.clone(),
-            Hooks {
-                guard_slice: Some(Arc::new(move |_| Some(slice.clone()))),
-                guard_read: Some(Arc::new(move |id| {
-                    let (go, log, exit) = (
-                        hook_go.clone(),
-                        hook_exec.join(id).join("log"),
-                        hook_exec.join(id).join("exit"),
-                    );
-                    let n = released.fetch_add(1, Ordering::SeqCst);
-                    Box::pin(async move {
-                        if n >= DOTS {
-                            return;
-                        }
-                        let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-                        let at = len(&log);
-                        annall::done(
-                            crate::clock::blocking(move || {
-                                annall::done(
-                                    eitri::fs::write_pipe(&go, "go\n"),
-                                    "the job reads the pipe",
-                                );
-                                // the last dot ends the job: its end is what the last reading waits for
-                                skuld::wait_until("the job's next output", 60, || {
-                                    ((n + 1 < DOTS && len(&log) > at) || exit.exists())
-                                        .then_some(())
-                                })
-                            })
-                            .await,
-                            "the guard's wait",
-                        );
-                    })
-                })),
-                ..hooks()
-            },
-        );
-        let start = now();
-        let script = format!(
-            "echo deadline=$DRGNX_JOB_DEADLINE; i=0; while [ $i -lt {DOTS} ]; do read x < {}; echo .; i=$((i+1)); done",
-            go.display()
-        );
-        let id = r.start(guarded_spec(d.path(), &script)).await.unwrap();
-        let row = ended(&r, &id).await;
-        assert_eq!(row.status, ExecStatus::Done, "{row:?}");
-        assert_eq!(row.summary.unwrap().exit, Some(0));
-        // its end is the job store's, through the one end
-        let stored = r.inner.get().unwrap().queue.job(&id).unwrap();
-        assert!(matches!(
-            stored.phase.ended().map(|e| &e.verdict),
-            Some(forseti::Verdict::Pass)
-        ));
-        assert_eq!(stored.exit, Some(0));
-        let dir = exec.join(&id);
-        assert!(!dir.join("stuck.txt").exists());
-        let log = eitri::fs::read_to_string(dir.join("log")).unwrap();
-        let deadline: f64 = log
-            .lines()
-            .find_map(|l| l.strip_prefix("deadline="))
-            .and_then(|v| v.parse().ok())
-            .unwrap_or_else(|| panic!("no deadline: {log}"));
-        assert!(
-            (start + 59.0..=start + 62.0).contains(&deadline),
-            "{deadline} vs {start}"
-        );
-        // a job that names no limits has no guard
-        let mut plain = spec(Starter::User, d.path(), "true", Duration::from_secs(60));
-        plain.user.stall_s = None;
-        assert!(guard_of(&plain).is_none());
-    })
-}
-
-/// [I] The order the flake had, forced: the guard's second reading comes before the job prints again, so two readings
-/// in a row see no output and the stall rule stops the job (`infra`, never a red).  The same job passes the test above
-/// when the readings wait for its output.
-#[test]
-fn two_readings_without_output_stop_a_printing_job_at_stall() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        // never held: the guard reads again at once, whatever the job has printed
-        let r = paced_guard(d.path(), false);
-        // one dot, then nothing for as long as the job lives
-        let id = r
-            .start(guarded_spec(d.path(), "echo .; sleep 30"))
-            .await
-            .unwrap();
-        let row = ended(&r, &id).await;
-        local_stuck(d.path(), &row, &id, "stall");
     })
 }

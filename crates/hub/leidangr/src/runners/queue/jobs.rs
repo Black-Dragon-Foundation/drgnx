@@ -125,7 +125,8 @@ impl Queue {
     /// attempts the store kept, every one still open detached until its runner's `hello`; every live job takes the
     /// store's restart (ALIVE says which jobs here still run, adopted by their units: the rest end). What ended goes to
     /// the job layer. A second call changes nothing.
-    pub fn restart(&self, alive: &dyn Fn(&str) -> bool, now: u64) -> Vec<Outcome> {
+    #[doc(hidden)]
+    pub fn restart_on_owner(&self, alive: &dyn Fn(&str) -> bool, now: u64) -> Vec<Outcome> {
         let mut st = self.lock();
         let mut out = vec![];
         if st.attempts.attempts().next().is_none() {
@@ -176,7 +177,8 @@ impl Queue {
     /// A job that runs here since before a hub restart (its unit adopted): it counts against this machine's room until
     /// it ends, with the room its placing kept on the store. One the store doesn't hold as running here (it never knew
     /// it) enters as running here, holding a small room (512 MiB, one core) from NOW.
-    pub fn adopt(&self, id: &str, own: Priority, now: u64) {
+    #[doc(hidden)]
+    pub fn adopt_on_owner(&self, id: &str, own: Priority, now: u64) {
         let mut st = self.lock();
         if st.job(id).is_some_and(|j| j.phase.here()) {
             return;
@@ -216,7 +218,8 @@ impl Queue {
     /// The user's server S enters the job store running here at NOW ([`jb::Store::serve`]): it takes no room and is
     /// never placed; a stop, its end and a restart are the store's, as any job's. A container server on a machine
     /// without podman is refused, by placement's rule ([`Self::no_podman_here`]).
-    pub fn serve(&self, s: Submit, now: u64) -> villa::Result<()> {
+    #[doc(hidden)]
+    pub fn serve_on_owner(&self, s: Submit, now: u64) -> villa::Result<()> {
         let mut st = self.lock();
         if let Some((why, class)) = Self::no_podman_here(&st, &s.spec) {
             return Err(villa::Error::invalid(jb::render::refusal(&refusal(
@@ -236,7 +239,8 @@ impl Queue {
     /// passed, its history row (a pass or a red is this machine's history, as a runner's is) and, for the job layer, the
     /// effect that tells it. Call it before [`Queue::release`]. The job's end as the store keeps it, which the job
     /// layer's row says (a stopped job's verdict is its stop's); none for a job the store doesn't hold.
-    pub fn ended(&self, id: &str, e: Exited, now: u64) -> Option<End> {
+    #[doc(hidden)]
+    pub fn ended_on_owner(&self, id: &str, e: Exited, now: u64) -> Option<End> {
         let mut st = self.lock();
         if let Some(j) = st.job(id).filter(|j| j.phase.here()) {
             let result = e.result();
@@ -283,7 +287,8 @@ impl Queue {
 
     /// Job ID's process started here (P: what the hub finds it by after a restart, and stops it by): the store's, beside
     /// its phase, so no folder keeps it.
-    pub fn launched(&self, id: &str, p: jb::Proc) -> villa::Result<()> {
+    #[doc(hidden)]
+    pub fn launched_on_owner(&self, id: &str, p: jb::Proc) -> villa::Result<()> {
         let mut st = self.lock();
         let ctx = st.ctx(crate::clock::wall_secs() as u64);
         st.store.apply(id, jb::Event::Launched(p), &ctx).map(|_| ())
@@ -293,7 +298,8 @@ impl Queue {
     /// that left without a verdict ([`Queue::ran_here`]: stopped, timed out, never started) ends cancelled for the
     /// jobs that need it; one still queued is stopped. Its reservation file, what other schedulers read of it, goes
     /// too.
-    pub fn release(&self, id: &str) {
+    #[doc(hidden)]
+    pub fn release_on_owner(&self, id: &str) {
         let now = crate::clock::wall_secs() as u64;
         let mut st = self.lock();
         // a start that went no further (the launch failed) is carried out too: nothing to call lost at a restart
@@ -322,7 +328,8 @@ impl Queue {
     /// The user's (BY's) stop of job ID at NOW, wherever it is: its phase after (ended cancelled when it was queued,
     /// stopping where an attempt runs: its runner is told, and a unit here is the job layer's to stop). A job the store
     /// doesn't hold, or that has ended, is refused, saying so. What ended goes to the job layer at the next tick.
-    pub fn stop(&self, id: &str, by: &str, now: u64) -> villa::Result<Phase> {
+    #[doc(hidden)]
+    pub fn stop_on_owner(&self, id: &str, by: &str, now: u64) -> villa::Result<Phase> {
         let mut st = self.lock();
         let j = st
             .store
@@ -355,7 +362,8 @@ impl Queue {
 
     /// The cloud machine of RUNNER is gone (the sweeper ended it, or the cap did): its open attempts requeue at once,
     /// or end lost when they can't be restarted.
-    pub fn cloud_gone(&self, runner: &str, now: u64) -> Vec<Outcome> {
+    #[doc(hidden)]
+    pub fn cloud_gone_on_owner(&self, runner: &str, now: u64) -> Vec<Outcome> {
         let mut st = self.lock();
         let effects = st.attempts.step(
             now,
@@ -369,7 +377,8 @@ impl Queue {
     }
 
     /// Job ID is bumped to priority 1 (the user's `exec/bump`); false when the queue doesn't hold it.
-    pub fn bump(&self, id: &str) -> bool {
+    #[doc(hidden)]
+    pub fn bump_on_owner(&self, id: &str) -> bool {
         let mut st = self.lock();
         if st.job(id).is_none() {
             return false;
@@ -378,7 +387,8 @@ impl Queue {
     }
 
     /// What job ID starts from (its `Pending`).
-    pub fn pending(&self, id: &str) -> Option<Value> {
+    #[doc(hidden)]
+    pub fn pending_on_owner(&self, id: &str) -> Option<Value> {
         self.lock()
             .job(id)
             .map(|j| j.pending)
@@ -386,7 +396,8 @@ impl Queue {
     }
 
     /// Every job the job store holds, ended or not (LIVE: only those that have not ended, a canary left out), by id.
-    pub fn jobs(&self, live: bool) -> Vec<QJob> {
+    #[doc(hidden)]
+    pub fn jobs_on_owner(&self, live: bool) -> Vec<QJob> {
         let st = self.lock();
         if live {
             st.store.live()
@@ -396,13 +407,15 @@ impl Queue {
     }
 
     /// Job ID as the job store holds it, ended or not.
-    pub fn job(&self, id: &str) -> Option<QJob> {
+    #[doc(hidden)]
+    pub fn job_on_owner(&self, id: &str) -> Option<QJob> {
         self.lock().store.get(id)
     }
 
     /// Job ID's row as the job store has it, while it is live: where its attempt is (none while it waits), the
     /// attempt's number on a runner, and why it waits, rendered from its phase.
-    pub fn row(&self, id: &str) -> Option<Row> {
+    #[doc(hidden)]
+    pub fn row_on_owner(&self, id: &str) -> Option<Row> {
         let j = self.lock().job(id)?;
         let site = j.phase.site();
         Some(Row {
@@ -476,7 +489,8 @@ impl Queue {
     /// The user moves job ID to TO: one that waits is pinned there and the tick woken ([`Moved::Requeued`]); one that
     /// runs is left running ([`Moved::Running`], where); one already there is left alone. A machine that can't take it
     /// is refused with why ([`Queue::refusal_on`]).
-    pub fn move_job(&self, id: &str, to: Machine) -> villa::Result<Moved> {
+    #[doc(hidden)]
+    pub fn move_job_on_owner(&self, id: &str, to: Machine) -> villa::Result<Moved> {
         let mut st = self.lock();
         let q = st
             .job(id)
@@ -505,7 +519,8 @@ impl Queue {
     }
 
     /// Why TO can't take job ID ([`Queue::refusal_on`]); a job the queue doesn't hold, saying so.
-    pub fn refusal(&self, id: &str, to: &Machine) -> Option<String> {
+    #[doc(hidden)]
+    pub fn refusal_on_owner(&self, id: &str, to: &Machine) -> Option<String> {
         let st = self.lock();
         match st.job(id) {
             Some(q) => Self::refusal_on(&st, &q, to),
@@ -516,7 +531,13 @@ impl Queue {
     /// The user's Restart of job ID, which runs on a runner, on TO: its attempt there is cancelled and the job goes
     /// back to the queue pinned to TO (`Effect::Requeue`); what ended comes back as outcomes. A job that runs here is
     /// the job layer's to stop and start again.
-    pub fn restart_on(&self, id: &str, to: Machine, now: u64) -> villa::Result<Vec<Outcome>> {
+    #[doc(hidden)]
+    pub fn restart_on_on_owner(
+        &self,
+        id: &str,
+        to: Machine,
+        now: u64,
+    ) -> villa::Result<Vec<Outcome>> {
         let mut st = self.lock();
         let q = st
             .job(id)
@@ -549,7 +570,10 @@ impl Queue {
 
     /// The user moves session SESSION: its next jobs go to TO (those started without a machine of their own), kept in
     /// `runtime.db` with the session's row. A machine the queue doesn't know is refused.
-    pub fn prefer(&self, session: &str, to: Machine) -> villa::Result<()> {
+    /// The machine's word (`local` or a runner's name), which [`Queue::prefer`] gives the keeper once the owner has
+    /// answered: the callback is the caller's, never run on the owner thread.
+    #[doc(hidden)]
+    pub fn prefer_on_owner(&self, session: &str, to: Machine) -> villa::Result<String> {
         let mut st = self.lock();
         if let Machine::Runner(n) = &to
             && !st.runners.contains_key(n)
@@ -564,13 +588,7 @@ impl Queue {
             Machine::Runner(n) => n.clone(),
         };
         st.prefs.insert(session.to_owned(), to);
-        drop(st);
-        // kept with the session's recorded row, so a hub restart brings it back (`kept`); a session with no row is
-        // not restored after a restart, and neither is its preference
-        if let Some(keep) = saman::lock(&self.keep_machine).clone() {
-            keep(session, &word);
-        }
-        Ok(())
+        Ok(word)
     }
 
     pub(super) fn forseti_job(j: &QJob) -> Job {

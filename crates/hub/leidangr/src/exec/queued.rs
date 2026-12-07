@@ -7,27 +7,52 @@ impl Inner {
 
     /// What job ID is, from the job store: its `pending` (what it starts from) and its process; none for a job the store
     /// doesn't hold, or that has no start request (an artifact's build).
-    pub(super) fn meta(&self, id: &str) -> Option<Meta> {
-        let j = self.queue.job(id)?;
+    pub(super) async fn meta(&self, id: &str) -> Option<Meta> {
+        Self::meta_from(&self.queue.job(id).await.ok()??)
+    }
+
+    /// [`Inner::meta`] of job J, as the store holds it.
+    pub(super) fn meta_from(j: &crate::runners::job::Job) -> Option<Meta> {
         let p = serde_json::from_value::<Pending>(j.pending.clone()).ok()?;
-        Some(meta_of(&j, &p))
+        Some(meta_of(j, &p))
     }
 
     /// How job ID ended, once the job layer recorded it: the job store's end (its status, its exit, when), and the
     /// summary and rows of its log that [`Inner::finish`] wrote beside it ([`Recorded`], an output). None while it runs,
     /// and between the store's end and that record, so a reader never sees an end without its summary.
-    pub(super) fn end(&self, id: &str) -> Option<End> {
-        let text = eitri::fs::read_to_string(self.dir(id).join(RECORDED)).ok()?;
+    pub(super) async fn end(&self, id: &str) -> Option<End> {
+        let j = self.queue.job(id).await.ok()??;
+        self.end_from(&j)
+    }
+
+    /// [`Inner::end`] of job J, as the store holds it.
+    pub(super) fn end_from(&self, j: &crate::runners::job::Job) -> Option<End> {
+        let text = eitri::fs::read_to_string(self.dir(&j.id).join(RECORDED)).ok()?;
         let rec: Recorded = serde_json::from_str(&text).ok()?;
-        let j = self.queue.job(id)?;
         let e = j.phase.ended()?;
         Some(End {
             status: status_of(e),
-            exit: exit_of(&j),
+            exit: exit_of(j),
             ended: rec.ended,
             summary: rec.summary,
             rows: rec.rows,
         })
+    }
+
+    /// The jobs SESSION started that run or wait, with what each is, read straight from the job store with no ask (the
+    /// session code reads them where it holds a lock and cannot wait): a job is one of them until its end is recorded.
+    /// The same set as [`Inner::list`] with RUNNING; B5 reads it from the store's published view, not the mutex.
+    pub(super) fn live_of(&self, session: &str) -> Vec<(crate::runners::job::Job, Meta)> {
+        self.queue
+            .jobs_on_owner(false)
+            .into_iter()
+            .filter_map(|j| {
+                let m = Self::meta_from(&j)?;
+                (m.session.as_deref() == Some(session)
+                    && !(j.phase.ended().is_some() && self.dir(&j.id).join(RECORDED).exists()))
+                .then_some((j, m))
+            })
+            .collect()
     }
 
     /// The files [`MOVED`] names, when job ID's tree moved while it ran.
@@ -38,10 +63,14 @@ impl Inner {
 
     /// Job ID's facts, with the machine it ran on: only while the job store holds the job (an older job's machine is
     /// not known, so it is no one's evidence).
-    pub(super) fn facts(&self, id: &str) -> Option<vordr::facts::Facts> {
-        let text = std::fs::read(self.dir(id).join(FACTS)).ok()?;
+    pub(super) async fn facts(&self, id: &str) -> Option<vordr::facts::Facts> {
+        let path = self.dir(id).join(FACTS);
+        let text = crate::clock::blocking(move || std::fs::read(path))
+            .await
+            .ok()?
+            .ok()?;
         let mut f: vordr::facts::Facts = serde_json::from_slice(&text).ok()?;
-        let job = self.queue.job(id)?;
+        let job = self.queue.job(id).await.ok()??;
         if let Some(m) = job.phase.site().map(|s| s.name().to_string())
             && m != queue::LOCAL
         {
@@ -53,20 +82,20 @@ impl Inner {
 
     /// Job ID's row: what it is, where it is, its priority and why it waits, all from the job store, and its end once the
     /// job layer recorded it ([`Inner::end`]). Until then it runs, or is queued while the store holds it unplaced.
-    pub(super) fn row(&self, id: &str) -> Option<ExecRow> {
-        self.row_of(self.queue.job(id)?)
+    pub(super) async fn row(&self, id: &str) -> Option<ExecRow> {
+        self.row_of(self.queue.job(id).await.ok()??).await
     }
 
     /// The row of job J as the store holds it ([`Inner::row`]).
-    fn row_of(&self, j: crate::runners::job::Job) -> Option<ExecRow> {
+    async fn row_of(&self, j: crate::runners::job::Job) -> Option<ExecRow> {
         let id = j.id.clone();
         let m = {
             let p = serde_json::from_value::<Pending>(j.pending.clone()).ok()?;
             meta_of(&j, &p)
         };
-        let end = self.end(&id);
+        let end = self.end_from(&j);
         let job = Some(j);
-        let q = self.queue.row(&id);
+        let q = self.queue.row(&id).await.ok().flatten();
         let queued = job.as_ref().is_some_and(|j| j.phase.queued());
         let kind = kind::exec_kind(&m.kind);
         Some(ExecRow {
@@ -104,19 +133,25 @@ impl Inner {
 
     /// The jobs, newest first, as the job store holds them: RUNNING only those the job layer has not recorded the end of
     /// (the store's live jobs, and the ones it ended whose record is not written yet).
-    pub(super) fn list(&self, session: Option<&str>, running: bool) -> Vec<ExecRow> {
-        let mut jobs = self.queue.jobs(running);
+    pub(super) async fn list(&self, session: Option<&str>, running: bool) -> Vec<ExecRow> {
+        let mut jobs = self.queue.jobs(running).await.unwrap_or_default();
         if running {
             // ended in the store, not recorded yet: its folder has no record
-            for e in std::fs::read_dir(&self.root)
-                .into_iter()
-                .flatten()
-                .flatten()
-            {
-                let id = e.file_name().to_string_lossy().into_owned();
-                if !e.path().join(RECORDED).exists()
-                    && !jobs.iter().any(|j| j.id == id)
-                    && let Some(j) = self.queue.job(&id)
+            let root = self.root.clone();
+            let ids: Vec<String> = crate::clock::blocking(move || {
+                std::fs::read_dir(&root)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter(|e| !e.path().join(RECORDED).exists())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .await
+            .unwrap_or_default();
+            for id in ids {
+                if !jobs.iter().any(|j| j.id == id)
+                    && let Ok(Some(j)) = self.queue.job(&id).await
                 {
                     jobs.push(j);
                 }
@@ -124,9 +159,15 @@ impl Inner {
         }
         // newest first by when the job entered the store, then by its id (a start's ms and counter), never by the start of
         // its process: a queued job has none, and a whole-second submit time must not sort it behind the job ahead of it
-        let mut rows: Vec<(u64, ExecRow)> = jobs
+        let mut all: Vec<(u64, ExecRow)> = vec![];
+        for j in jobs {
+            let submitted = j.submitted;
+            if let Some(r) = self.row_of(j).await {
+                all.push((submitted, r));
+            }
+        }
+        let mut rows: Vec<(u64, ExecRow)> = all
             .into_iter()
-            .filter_map(|j| Some((j.submitted, self.row_of(j)?)))
             .filter(|(_, r)| session.is_none_or(|s| r.session.as_deref() == Some(s)))
             .filter(|(_, r)| {
                 !running || matches!(r.status, ExecStatus::Running | ExecStatus::Queued)
@@ -285,14 +326,17 @@ impl Inner {
             // it runs here only: nothing is frozen for a runner
             let mut here = spec.clone();
             here.place.local_only = true;
-            let entered = self
+            let entered = match self
                 .placed(&id, &here, &who)
                 .and_then(|place| self.submit_of(&id, &here, &who, place, None))
-                .and_then(|s| {
-                    self.queue
-                        .serve(s, now() as u64)
-                        .map_err(|e| refusal(e.message()))
-                });
+            {
+                Ok(s) => self
+                    .queue
+                    .serve(s, now() as u64)
+                    .await
+                    .map_err(|e| refusal(e.message())),
+                Err(e) => Err(e),
+            };
             let r = match entered {
                 Ok(()) => self.clone().launch(&id, &dir, spec, None).await,
                 Err(e) => Err(e),
@@ -305,7 +349,7 @@ impl Inner {
                 return Ok(id);
             }
             if r.is_err() {
-                self.queue.release(&id);
+                annall::done(self.queue.release(&id).await, "release");
                 annall::done(crate::disk::remove_tree(&dir).await, "remove_tree");
             }
             return r.map(|()| id);
@@ -398,7 +442,8 @@ impl Inner {
         who: &Who,
     ) -> Result<(Placement, Option<sync::Frozen>), Refusal> {
         let mut place = self.placed(id, spec, who)?;
-        if self.queue.remote_runners() == 0 || !place.may_leave() || place.unregistered.is_some() {
+        let remote = self.queue.remote_runners().await.unwrap_or(0);
+        if remote == 0 || !place.may_leave() || place.unregistered.is_some() {
             return Ok((place, None));
         }
         let tree = spec.forseti_spec(id, &self.hooks.memory, &who.0).tree;
@@ -497,16 +542,22 @@ impl Inner {
     /// What one batch of the queue's owner gave ([`Queue::take_out`]), carried out in order: the ends of checks, the
     /// starts, the evictions, the outcomes.
     fn carry_out(self: &Arc<Self>, out: queue::Out) {
-        let queue::Out { fx, ends, holds } = out;
+        let queue::Out {
+            fx,
+            ends,
+            holds,
+            mut pending,
+        } = out;
         if !ends.is_empty() {
             self.queue.fire_check_ends(&ends);
             self.queue
                 .told(ends.iter().map(|e| e.check.clone()).collect());
         }
         for id in fx.starts {
-            self.spawn_queued(id);
+            let start = pending.remove(&id);
+            self.spawn_queued(id, start);
         }
-        self.evict(fx.evict);
+        self.evict(fx.evict, &mut pending);
         self.outcomes(fx.outcomes);
         // the batch's follow-on work is done: a test clock's barrier may go on
         drop(holds);
@@ -514,11 +565,14 @@ impl Inner {
 
     /// The jobs here a whole-machine run's drain evicted (design §5.6): each is stopped and its request started
     /// again, so it waits in the queue until the run is done.
-    fn evict(self: &Arc<Self>, ids: Vec<String>) {
+    fn evict(
+        self: &Arc<Self>,
+        ids: Vec<String>,
+        pending: &mut std::collections::HashMap<String, serde_json::Value>,
+    ) {
         for id in ids {
-            let Some(spec) = self
-                .queue
-                .pending(&id)
+            let Some(spec) = pending
+                .remove(&id)
                 .and_then(|v| serde_json::from_value::<Pending>(v).ok())
             else {
                 tracing::warn!(
@@ -545,10 +599,12 @@ impl Inner {
         }
     }
 
-    fn spawn_queued(self: &Arc<Self>, id: String) {
+    fn spawn_queued(self: &Arc<Self>, id: String, pending: Option<serde_json::Value>) {
         let me = self.clone();
         let slot = self.queue.slot(&id);
-        crate::clock::spawn("exec:queued", async move { me.run_queued(id, slot).await });
+        crate::clock::spawn("exec:queued", async move {
+            me.run_queued(id, slot, pending).await
+        });
     }
 
     /// The queue's tick every 2 s and its runners' events, for as long as the jobs are open.
@@ -564,7 +620,7 @@ impl Inner {
                 let Some(q) = ticks.upgrade().map(|i| i.queue.clone()) else {
                     return;
                 };
-                if q.busy() {
+                if q.busy().await.unwrap_or(false) {
                     every.tick().await;
                 } else {
                     q.woken().await;
@@ -657,7 +713,7 @@ impl Inner {
     /// the starting session's (or the runner's, for the user's job).
     async fn take_back(&self, id: &str, back: crate::runners::returned::Back) {
         let dir = self.dir(id);
-        let session = self.meta(id).and_then(|m| m.session);
+        let session = self.meta(id).await.and_then(|m| m.session);
         let history = self.hooks.history.clone();
         let (runner, id) = (back.runner.clone(), id.to_owned());
         annall::done(
@@ -691,17 +747,22 @@ impl Inner {
 
     /// A queued job was admitted here: start it, or end it when it cannot start (stopped while it waited, its spec
     /// gone, the launch refused); the reason is in its log and its end is the usual `exec-done`.
-    async fn run_queued(self: Arc<Self>, id: String, slot: queue::Slot) {
+    async fn run_queued(
+        self: Arc<Self>,
+        id: String,
+        slot: queue::Slot,
+        pending: Option<serde_json::Value>,
+    ) {
         let dir = self.dir(&id);
-        let pending = self
-            .queue
-            .pending(&id)
-            .and_then(|v| serde_json::from_value::<Pending>(v).ok());
+        let pending = pending.and_then(|v| serde_json::from_value::<Pending>(v).ok());
         let mut permit = Some(slot);
         // stopped since the tick placed it (the store holds it stopping, or ended): it never starts
         let stopped = !self
             .queue
             .job(&id)
+            .await
+            .ok()
+            .flatten()
             .is_some_and(|j| matches!(j.phase, crate::runners::job::Phase::Running { .. }));
         let failed = if stopped {
             None

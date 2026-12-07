@@ -44,7 +44,9 @@ impl Inner {
     ) {
         let mut relay = relay;
         let mut acks = Vec::new();
-        let Some(meta) = self.meta(id) else { return };
+        let Some(meta) = self.meta(id).await else {
+            return;
+        };
         let dir = self.dir(id);
         // a job without a time box has no timer arm: it ends only by itself or by a stop
         let time_up = async {
@@ -162,13 +164,13 @@ impl Inner {
     /// Write the job's result once: status from `why` and the exit file, the summary from the log; record it in the
     /// store; tell the subscribers.
     pub(super) async fn finish(&self, id: &str) {
-        if self.end(id).is_some() || !saman::lock(&self.finishing).insert(id.to_string()) {
+        if self.end(id).await.is_some() || !saman::lock(&self.finishing).insert(id.to_string()) {
             return;
         }
         // a job that never started here (no meta: an artifact job whose build could not start) still leaves the
         // queue, so the jobs that need it end naming it instead of waiting on it
-        let Some(meta) = self.meta(id) else {
-            self.queue.release(id);
+        let Some(meta) = self.meta(id).await else {
+            annall::done(self.queue.release(id).await, "release");
             return;
         };
         // busy in its tree from before its result shows until the reader of the ends has taken it ([`Unsettled`])
@@ -178,7 +180,7 @@ impl Inner {
         let dir = self.dir(id);
         // whether it ran in place on this machine's own tree, as the job store says (a job it never held ran here); one
         // that ran through this machine's runner ran on a copy of its inputs, as on any runner
-        let here = self.queue.job(id).is_none_or(|j| {
+        let here = self.queue.job(id).await.ok().flatten().is_none_or(|j| {
             j.phase
                 .site()
                 .is_none_or(|s| matches!(s, crate::runners::job::Site::Local))
@@ -195,7 +197,7 @@ impl Inner {
         }
         // a job here ran on its tree as it was while it ran (a runner's ran on the inputs frozen at its submit): when
         // the tree's key moved since the submit, its facts go, so it is no one's evidence and never reused
-        if here && let Some(f) = self.facts(id) {
+        if here && let Some(f) = self.facts(id).await {
             let cwd = PathBuf::from(&meta.cwd);
             let key = f.tree_key.clone();
             let before: Option<Snap> = crate::disk::read(dir.join(SNAP))
@@ -231,6 +233,9 @@ impl Inner {
         if self
             .queue
             .job(id)
+            .await
+            .ok()
+            .flatten()
             .is_some_and(|j| j.phase.ended().is_none())
         {
             let exit = unit::read_exit(&dir);
@@ -250,17 +255,20 @@ impl Inner {
                 exit,
                 ..queue::Exited::new(verdict, wall_s)
             };
-            self.queue.ended(id, ended, now() as u64);
+            annall::done(
+                self.queue.ended(id, ended, now() as u64).await.map(|_| ()),
+                "ended",
+            );
         }
-        let Some(stored) = self.queue.job(id) else {
-            self.queue.release(id);
+        let Some(stored) = self.queue.job(id).await.ok().flatten() else {
+            annall::done(self.queue.release(id).await, "release");
             return;
         };
         let Some(store_end) = stored.phase.ended() else {
             // the store holds it still (its end could not be taken): its slot goes, which ends or stops it, and the
             // next finish records it
             saman::lock(&self.finishing).remove(id);
-            self.queue.release(id);
+            annall::done(self.queue.release(id).await, "release");
             return;
         };
         let status = status_of(store_end);
@@ -372,69 +380,97 @@ impl Inner {
         if let Some(ed) = &self.hooks.editors {
             ed.broadcast("exec-done", json!(done));
         }
-        self.queue.release(id);
+        annall::done(self.queue.release(id).await, "release");
         annall::done(self.events.send(JobEvent::Done(done)), "events send");
-        self.prune();
+        self.prune().await;
     }
 
     /// Remove the folders of jobs the store ended past the retention ([`KEEP_JOBS`], [`KEEP_DAYS`]), and those of jobs it
     /// no longer holds (its own prune, or never entered) once they are past the grace; the graph row stays.
-    pub(super) fn prune(&self) {
-        let Ok(rd) = std::fs::read_dir(&self.root) else {
+    pub(super) async fn prune(&self) {
+        let root = self.root.clone();
+        // the folders and their ages, read on the blocking pool; the store is asked after, one job at a time
+        let Ok(entries) = crate::clock::blocking(move || {
+            let Ok(rd) = std::fs::read_dir(&root) else {
+                return vec![];
+            };
+            rd.flatten()
+                .map(|e| {
+                    let modified = std::fs::metadata(e.path())
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|t| t.as_secs_f64());
+                    (
+                        e.file_name().to_string_lossy().into_owned(),
+                        e.path(),
+                        modified,
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        else {
             return;
         };
         let now = now();
         let mut done: Vec<(f64, PathBuf)> = vec![];
-        for e in rd.flatten() {
-            let id = e.file_name().to_string_lossy().into_owned();
-            match self.queue.job(&id) {
+        let mut gone: Vec<PathBuf> = vec![];
+        for (id, path, modified) in entries {
+            match self.queue.job(&id).await.ok().flatten() {
                 Some(j) => {
                     if let Some(end) = j.phase.ended() {
-                        done.push((end.at as f64, e.path()));
+                        done.push((end.at as f64, path));
                     }
                 }
                 // the store no longer holds it: what its folder keeps is nobody's
                 None => {
-                    let age = std::fs::metadata(e.path())
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map_or(0.0, |t| now - t.as_secs_f64());
+                    let age = modified.map_or(0.0, |m| now - m);
                     if age > KEEP_GRACE_S {
-                        annall::done(std::fs::remove_dir_all(e.path()), "std::fs::remove_dir_all");
+                        gone.push(path);
                     }
                 }
             }
         }
         done.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for (rank, (t, dir)) in done.iter().enumerate() {
+        for (rank, (t, dir)) in done.into_iter().enumerate() {
             let age = now - t;
             if age > KEEP_GRACE_S && (rank >= KEEP_JOBS || age > KEEP_DAYS * 86400.0) {
-                annall::done(std::fs::remove_dir_all(dir), "std::fs::remove_dir_all");
+                gone.push(dir);
             }
         }
+        annall::done(
+            crate::clock::blocking(move || {
+                for dir in gone {
+                    annall::done(std::fs::remove_dir_all(dir), "std::fs::remove_dir_all");
+                }
+            })
+            .await,
+            "crate::clock::blocking",
+        );
     }
 
     pub(super) async fn stop(self: Arc<Self>, id: &str) -> Result<ExecRow, Error> {
-        let Some(meta) = self.meta(id) else {
+        let Some(meta) = self.meta(id).await else {
             // a job the queue made itself (an artifact's build) has no folder until it starts: queued, it ends
             // cancelled, and the stages that wait on it end at the next tick, naming it
             let ended = self
                 .queue
                 .stop(id, "you", now() as u64)
+                .await
                 .is_ok_and(|p| p.ended().is_some());
             return ended.then(|| stopped_row(id)).ok_or_else(|| no_job(id));
         };
-        if self.end(id).is_none() {
+        if self.end(id).await.is_none() {
             // subscribed before the first look, so an end after it is an event this receiver holds
             let mut events = self.events.subscribe();
             // the stop is the job store's (kept, so it survives a restart)
-            let phase = self.queue.stop(id, "you", now() as u64).ok();
+            let phase = self.queue.stop(id, "you", now() as u64).await.ok();
             match &phase {
                 // still waiting in the queue: it never starts
                 Some(Phase::Ended(_)) => {
                     self.finish(id).await;
-                    return self.row(id).ok_or_else(|| no_job(id));
+                    return self.row(id).await.ok_or_else(|| no_job(id));
                 }
                 // on a runner: cancelled there; its end comes back through the link (or at once when it can't be
                 // told)
@@ -442,7 +478,7 @@ impl Inner {
                     self.pump();
                     annall::done(
                         crate::clock::timeout(STOP_WAIT, async {
-                            while self.end(id).is_none() {
+                            while self.end(id).await.is_none() {
                                 if let Err(tokio::sync::broadcast::error::RecvError::Closed) =
                                     events.recv().await
                                 {
@@ -453,7 +489,7 @@ impl Inner {
                         .await,
                         "crate::clock::timeout",
                     );
-                    return self.row(id).ok_or_else(|| no_job(id));
+                    return self.row(id).await.ok_or_else(|| no_job(id));
                 }
                 _ => {
                     if let (Some(p), Some(t)) = (meta.pid, meta.start_time)
@@ -465,7 +501,7 @@ impl Inner {
             }
             // the watcher records the end, then says so: wait for that, at most 5 s on the hub's clock
             let ended = crate::clock::timeout(STOP_WAIT, async {
-                while self.end(id).is_none() {
+                while self.end(id).await.is_none() {
                     if let Err(tokio::sync::broadcast::error::RecvError::Closed) =
                         events.recv().await
                     {
@@ -490,11 +526,11 @@ impl Inner {
                         ),
                     ));
                 }
-                return self.row(id).ok_or_else(|| no_job(id));
+                return self.row(id).await.ok_or_else(|| no_job(id));
             }
             annall::done(ended.await, "mod");
         }
-        self.row(id).ok_or_else(|| no_job(id))
+        self.row(id).await.ok_or_else(|| no_job(id))
     }
 
     /// Watch every job a hub before this one left without a record of its end (its folder has no summary), as the job
@@ -511,10 +547,12 @@ impl Inner {
             .flatten()
         {
             let id = e.file_name().to_string_lossy().to_string();
-            if let Some(m) = self.meta(&id)
-                && self.end(&id).is_none()
+            // before the queue's restore the owner answers nothing: the store is read as it is
+            let job = self.queue.job_on_owner(&id);
+            if let Some(j) = &job
+                && let Some(m) = Self::meta_from(j)
+                && self.end_from(j).is_none()
             {
-                let job = self.queue.job(&id);
                 if job
                     .as_ref()
                     .is_some_and(|j| j.phase.ended().is_none() && !j.phase.here())
@@ -592,7 +630,7 @@ impl Inner {
                 // it still takes its room here (a server takes none)
                 if m.timebox_s.is_some() {
                     let own = job.map_or(forseti::Priority::P1, |j| j.own);
-                    self.queue.adopt(&id, own, now() as u64);
+                    self.queue.adopt_on_owner(&id, own, now() as u64);
                 }
                 crate::clock::spawn("exec:watch", async move {
                     crate::clock::real_long(me.watch(&id, None, None, None, None)).await;
@@ -604,8 +642,9 @@ impl Inner {
         crate::clock::spawn("exec:queue-restore", async move {
             me.clone().restore(alive).await;
             me.restored.send_replace(true);
+            // the folders of jobs the store no longer holds: read from the store once the owner answers
+            me.prune().await;
         });
-        self.prune();
         // a podman client that died with the last hub leaves its container (and a networked job its sidecar): remove
         // those of this hub's label no running job owns, and the relay images of an older binary
         if let Some(podman) = self.hooks.podman.clone() {

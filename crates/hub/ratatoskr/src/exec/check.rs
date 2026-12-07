@@ -528,7 +528,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     let mut ends: BTreeMap<String, JobEnd> = BTreeMap::new();
     let mut recs = vec![];
     let mut artifacts: Vec<String> = vec![];
-    let runners = q.runners() > 0;
+    let runners = q.runners().await.map_err(villa_err)? > 0;
     for pl in &planned {
         artifacts.extend(pl.job.artifacts.iter().map(|a| a.key.0.clone()));
         let ident = &pl.job.identity;

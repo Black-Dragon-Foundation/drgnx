@@ -34,7 +34,7 @@ fn the_oom_ceiling_follows_what_the_machine_gives() {
 fn jobs_why_lists_the_sizing_of_its_key() {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
-    q.submit(job("x1", Priority::P3, 512), 100);
+    q.submit_on_owner(job("x1", Priority::P3, 512), 100);
     let lines = q.wait_lines("x1", 100);
     assert!(
         lines.contains(&"estimate: unknown (no run of this key yet)".to_string()),
@@ -45,7 +45,7 @@ fn jobs_why_lists_the_sizing_of_its_key() {
         lines.contains(&"warm mode: not earned (0 of 5 hits in a row)".to_string()),
         "{lines:?}"
     );
-    let spec = q.spec("x1").unwrap();
+    let spec = q.spec_on_owner("x1").unwrap();
     let ran =
         json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": 4000, "jobs": 4});
     {

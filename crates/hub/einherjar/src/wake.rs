@@ -88,7 +88,7 @@ pub async fn recover(front: &dyn Host) {
         })
     };
     for job in rows {
-        let Some(done) = front.exec().done(&job) else {
+        let Some(done) = front.exec().done(&job).await else {
             drop_row(job).await;
             continue;
         };
@@ -105,7 +105,7 @@ pub async fn recover(front: &dyn Host) {
         deliver(front, &done).await;
     }
     // a job that ended with no row on file: the hub died between its result and the row
-    for r in front.exec().list(None, false) {
+    for r in front.exec().list(None, false).await {
         let Some(sid) = r.session.clone() else {
             continue;
         };
@@ -119,7 +119,7 @@ pub async fn recover(front: &dyn Host) {
             }
             Err(_) => true,
         };
-        let Some(done) = front.exec().done(&r.id) else {
+        let Some(done) = front.exec().done(&r.id).await else {
             continue;
         };
         if held {
@@ -160,7 +160,7 @@ pub async fn watch(front: Arc<dyn Host>, mut changes: straumr::Subscription) {
         // a change or a resync alike: the jobs are read from the store, which is the truth
         changes.next().await;
         let mut now: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-        for r in front.exec().list(None, true) {
+        for r in front.exec().list(None, true).await {
             if let Some(sid) = r.session {
                 now.entry(sid).or_default().push(r.id);
             }

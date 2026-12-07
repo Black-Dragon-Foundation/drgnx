@@ -308,10 +308,10 @@ fn queue_with_r1(
         db: None,
         store: dir.join("runtime.db"),
     });
-    q.adopt("xbusy", Priority::P1, now());
+    q.adopt_on_owner("xbusy", Priority::P1, now());
     let (channels, child) = serve("r1", root, prefix, hub);
     let session = Session::start("r1", channels, q.route(), q.link_events());
-    q.add_runner(
+    q.add_runner_on_owner(
         RemoteRunner {
             os: Default::default(),
             name: "r1".into(),
@@ -353,7 +353,7 @@ async fn bench_r1(
     outcomes: &mut Vec<Outcome>,
 ) {
     for id in ["xbad1", "xbad2"] {
-        q.submit(heavy_job(id, None), now());
+        q.submit_on_owner(heavy_job(id, None), now());
     }
     drive(q, events, outcomes, "both jobs' verdicts", |_, o| {
         let done = o
@@ -390,17 +390,17 @@ mod health {
             let (q, mut events, _child) = queue_with_r1(dir.path(), &root, prefix, hub, &img);
             let mut outcomes = vec![];
             bench_r1(&q, &mut events, &mut outcomes).await;
-            let r1 = q.runner("r1").expect("r1");
+            let r1 = q.runner_on_owner("r1").expect("r1");
             assert!(r1.state.starts_with("benched: infra: setup ("), "{r1:?}");
             assert_eq!(r1.strikes, 2);
-            q.release("xbusy");
-            q.submit(heavy_job("xgood", Some(&img)), now());
+            q.release_on_owner("xbusy");
+            q.submit_on_owner(heavy_job("xgood", Some(&img)), now());
             let row = drive(
                 &q,
                 &mut events,
                 &mut outcomes,
                 "the next job placed",
-                |q, _| q.row("xgood").filter(|r| r.machine.is_some()),
+                |q, _| q.row_on_owner("xgood").filter(|r| r.machine.is_some()),
             )
             .await;
             assert_eq!(row.machine.as_deref(), Some("local"), "{row:?}");
@@ -420,8 +420,13 @@ mod health {
             let (q, mut events, _child) = queue_with_r1(dir.path(), &root, prefix, hub, &img);
             let mut outcomes = vec![];
             bench_r1(&q, &mut events, &mut outcomes).await;
-            assert!(q.runner("r1").unwrap().state.starts_with("benched"));
-            q.check_now("r1");
+            assert!(
+                q.runner_on_owner("r1")
+                    .unwrap()
+                    .state
+                    .starts_with("benched")
+            );
+            q.check_now_on_owner("r1");
             // judged: back in rotation, or a third strike naming what failed
             let r1 = drive(
                 &q,
@@ -429,7 +434,7 @@ mod health {
                 &mut outcomes,
                 "r1's check judged",
                 |q, _| {
-                    q.runner("r1")
+                    q.runner_on_owner("r1")
                         .filter(|r| r.state == "ready" || r.strikes > 2)
                 },
             )
@@ -450,7 +455,7 @@ mod health {
             let dir = tempfile::tempdir().unwrap();
             let (q, mut events, _child) = queue_with_r1(dir.path(), &root, prefix, hub, &img);
             let mut outcomes = vec![];
-            q.check_now("r1");
+            q.check_now_on_owner("r1");
             // the hub's clock 5 s ahead of the runner's
             let r1 = drive_at(
                 &q,
@@ -458,7 +463,7 @@ mod health {
                 &mut outcomes,
                 "r1's check judged",
                 5,
-                |q, _| q.runner("r1").filter(|r| r.strikes > 0),
+                |q, _| q.runner_on_owner("r1").filter(|r| r.strikes > 0),
             )
             .await;
             assert_eq!(r1.strikes, 1, "{r1:?}");
@@ -497,10 +502,10 @@ mod queue {
                 db: None,
                 store: dir.path().join("runtime.db"),
             });
-            q.adopt("xbusy", Priority::P1, now());
+            q.adopt_on_owner("xbusy", Priority::P1, now());
             let (channels, _child) = serve(r1, &root, prefix, hub);
             let session = Session::start(r1, channels, q.route(), q.link_events());
-            q.add_runner(
+            q.add_runner_on_owner(
                 RemoteRunner {
                     os: Default::default(),
                     name: r1.into(),
@@ -524,7 +529,7 @@ mod queue {
                 ("xheavy", heavy, true),
                 ("xlight", spec("echo light"), false),
             ] {
-                q.submit(
+                q.submit_on_owner(
                     Submit {
                         id: id.into(),
                         session: Some("s1".into()),
@@ -543,7 +548,7 @@ mod queue {
                 &mut events,
                 &mut outcomes,
                 "the heavy job offered to r1",
-                |q, _| q.row("xheavy").filter(|r| r.machine.is_some()),
+                |q, _| q.row_on_owner("xheavy").filter(|r| r.machine.is_some()),
             )
             .await;
             assert_eq!(
@@ -573,7 +578,7 @@ mod queue {
                 (1, &json!("Pass")),
                 "{result}"
             );
-            let light = q.row("xlight").expect("the light job's row");
+            let light = q.row_on_owner("xlight").expect("the light job's row");
             assert_eq!(light.machine, None, "the light job left this machine");
             assert!(
                 light.waiting.as_deref().is_some_and(|w| !w.is_empty()),
@@ -628,7 +633,7 @@ mod drill {
                 db: None,
                 store: dir.path().join("runtime.db"),
             });
-            q.adopt("xbusy", Priority::P1, now());
+            q.adopt_on_owner("xbusy", Priority::P1, now());
             let runner = |name: &str, grace_s: u64| RemoteRunner {
                 os: Default::default(),
                 name: name.into(),
@@ -639,7 +644,7 @@ mod drill {
                 image: Some(img.clone()),
             };
             let (channels, mut child1) = serve("r1", &root1, prefix, hub);
-            q.add_runner(
+            q.add_runner_on_owner(
                 runner("r1", 0),
                 Session::start("r1", channels, q.route(), q.link_events()),
             );
@@ -649,7 +654,7 @@ mod drill {
             let mut s = spec(script);
             s.command.extend(["sh".into(), ROWS.into()]);
             s.weight = Weight::Heavy;
-            q.submit(
+            q.submit_on_owner(
                 Submit {
                     id: "xdrill".into(),
                     session: Some("s1".into()),
@@ -688,7 +693,7 @@ mod drill {
             )
             .await;
             let (channels, _child2) = serve("r2", &root2, prefix, hub);
-            q.add_runner(
+            q.add_runner_on_owner(
                 runner("r2", 600),
                 Session::start("r2", channels, q.route(), q.link_events()),
             );
@@ -737,7 +742,7 @@ mod drill {
             assert!(second[0].ends_with(" - t151") && second[89].ends_with(" - t240"));
             // r1 is back: its attempt 1, late, is stopped where it parked
             let (channels, _child1) = serve("r1", &root1, prefix, hub);
-            assert!(q.set_session(
+            assert!(q.set_session_on_owner(
                 "r1",
                 Session::start("r1", channels, q.route(), q.link_events())
             ));
@@ -931,11 +936,11 @@ mod watchdog {
                 store: dir.path().join("runtime.db"),
             });
             // this machine's one slot is taken, so the requeued job has nowhere to go
-            q.adopt("xbusy", Priority::P1, now());
+            q.adopt_on_owner("xbusy", Priority::P1, now());
             let (channels, _child) =
                 serve_with(r1, &root, prefix, hub, &format!("--watchdog {wd}"));
             let session = Session::start(r1, channels, q.route(), q.link_events());
-            q.add_runner(
+            q.add_runner_on_owner(
                 RemoteRunner {
                     os: Default::default(),
                     name: r1.into(),
@@ -953,7 +958,7 @@ mod watchdog {
                 "-c".into(),
                 "echo started; mkfifo /tmp/gate; read x < /tmp/gate".into(),
             ];
-            q.submit(job, now());
+            q.submit_on_owner(job, now());
             let mut outcomes = vec![];
             let log = dir.path().join("xspot/log");
             drive(
@@ -962,7 +967,7 @@ mod watchdog {
                 &mut outcomes,
                 "the job running on r1",
                 |q, _| {
-                    let on_r1 = q.row("xspot")?.machine.as_deref() == Some("r1");
+                    let on_r1 = q.row_on_owner("xspot")?.machine.as_deref() == Some("r1");
                     let started = std::fs::read(&log).is_ok_and(|l| l.ends_with(b"started\n"));
                     (on_r1 && started).then_some(())
                 },
@@ -982,7 +987,7 @@ mod watchdog {
                             panic!("the link was lost waiting for the requeue: {why}");
                         }
                         outcomes.extend(q.on_link(ev, now()));
-                        got = q.row("xspot").filter(|r| {
+                        got = q.row_on_owner("xspot").filter(|r| {
                             r.waiting
                                 .as_deref()
                                 .is_some_and(|w| w.contains("back in the queue"))
@@ -1000,7 +1005,7 @@ mod watchdog {
                 "{row:?}"
             );
             assert_eq!(row.machine, None, "{row:?}");
-            let runner = q.runner("r1").expect("r1");
+            let runner = q.runner_on_owner("r1").expect("r1");
             assert_eq!(
                 (
                     runner.state.as_str(),
