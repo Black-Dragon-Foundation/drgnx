@@ -1094,7 +1094,7 @@ mod tests {
         assert_eq!(at(&st, &apps, 2001).1, vec!["new".to_string()]);
     }
 
-    /// [D] deletion safety: the laptop's pass below the floor removes an idle build dir past its age and never one in
+    /// [D] deletion safety: the laptop's pass below `clean_below` removes an idle build dir past its age and never one in
     /// use, a young one, a folder the register doesn't hold, or anything outside the root.
     #[test]
     fn the_local_disk_pass_never_removes_what_is_in_use() {
@@ -1115,7 +1115,8 @@ mod tests {
                 kind: ItemKind::BuildDir,
                 owner: "p".into(),
                 machine: String::new(),
-                bytes: guard::GB,
+                // large enough that one removal leaves drgnx above its reserve (5 % of the disk: step 3 keeps it)
+                bytes: 100 * guard::GB,
                 last_used: used,
                 created: used,
                 name: None,
@@ -1127,11 +1128,12 @@ mod tests {
         std::fs::create_dir_all(root.join("stray")).unwrap();
         let mut pins = Pins::default();
         pins.active.insert("build:busy".into());
-        // below the floor throughout: every past-age item not in use is planned and removed
+        // below `clean_below` (80 GB of 1 TB) and above the stop floor (20 GB) throughout: every item past its
+        // `min-age` and not in use is planned and removed
         let mut df = || {
             Ok(guard::Df {
                 total: 1000 * guard::GB,
-                avail: 10 * guard::GB,
+                avail: 50 * guard::GB,
             })
         };
         let done = pass_on(&mut reg, &mut df, &pins, now, &mut || 0.0);

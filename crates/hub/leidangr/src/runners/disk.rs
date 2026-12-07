@@ -538,10 +538,12 @@ impl DiskRegister {
         if let Some(q) = r.quota_gb {
             policy.quota = Some(q.saturating_mul(guard::GB));
         }
+        // the sources' pass runs on the hub's own timer, beside no job of its own: an idle pass, so `max-age` and `keep`
+        // (steps 4 to 6) hold too (a recording goes after 30 days unused)
         let pass = forseti::disk::plan::Pass {
             df,
             trash_pending: 0,
-            idle: false,
+            idle: true,
             now,
         };
         let plan = forseti::disk::plan::plan(
@@ -1218,15 +1220,19 @@ mod tests {
             total: 1000 * GB,
             avail: 10 * GB,
         };
+        // below the stop floor no `min-age` holds: the young backup goes too, through its source
         let done = reg.run_sources(low, &DiskRules::standard(), NOW);
-        assert_eq!(*saman::lock(&src.removed), ["records:old".to_string()]);
+        assert_eq!(
+            *saman::lock(&src.removed),
+            ["records:old".to_string(), "records:new".to_string()]
+        );
         let refused: Vec<&str> = done
             .iter()
             .filter(|e| e.refused.is_some())
             .map(|e| e.id.as_str())
             .collect();
         assert_eq!(refused, ["records:kept"]);
-        assert_eq!(done.len(), 2, "the young backup is not planned");
+        assert_eq!(done.len(), 3, "{done:?}");
         // above the floor nothing of a source goes
         let high = Df {
             total: 1000 * GB,

@@ -801,6 +801,8 @@ mod tests {
             unknown,
             [
                 PathBuf::from("jobs/stray.1"),
+                // `bin/` holds the bundles (version items) since register v2: one not registered is unknown
+                PathBuf::from("bin/v1"),
                 PathBuf::from("cache/p/public/gate/cargo")
             ]
         );
@@ -812,8 +814,8 @@ mod tests {
         );
         assert!(root.join("jobs/stray.1").exists(), "kept");
         // a second pass reports it again and adds nothing new
-        assert_eq!(r.reconcile().len(), 2);
-        assert_eq!(r.items().len(), 4);
+        assert_eq!(r.reconcile().len(), 3);
+        assert_eq!(r.items().len(), 5);
     }
 
     /// [D] tmpfs root (runner disk spec §6.1): a version 1 register is read forward: every entry `Kept` in budget, one
@@ -907,15 +909,15 @@ mod tests {
             let mut r = Register::open(t.path()).unwrap();
             r.set_policy(&policy).unwrap();
             r.observe(ItemKind::Cache, 100, 50).unwrap();
-            r.record_borrow("pool/p/private/author/tc/target", Borrow::Cold, 30.0)
+            r.record_borrow("pool/p/private/author/tc/out", Borrow::Cold, 30.0)
                 .unwrap();
-            r.record_borrow("pool/p/private/author/tc/target", Borrow::Warm, 5.0)
+            r.record_borrow("pool/p/private/author/tc/out", Borrow::Warm, 5.0)
                 .unwrap();
         }
         let again = Register::open(t.path()).unwrap();
         assert_eq!(again.policy(), Some(policy));
         assert_eq!(again.ratios().expected(ItemKind::Cache, 100), 50);
-        let c = again.partition("pool/p/private/author/tc/target");
+        let c = again.partition("pool/p/private/author/tc/out");
         assert_eq!((c.cold, c.warm), (vec![30.0], vec![5.0]));
     }
 
@@ -930,7 +932,7 @@ mod tests {
             "git/stray",
             "bin/v1",
             "bin/v2",
-            "pool/q/private/author/tc/target/o9",
+            "pool/q/private/author/tc/out/o9",
             "telemetry",
         ] {
             fs::create_dir_all(root.join(d)).unwrap();
@@ -969,7 +971,7 @@ mod tests {
         let unknown = r.reconcile();
         assert!(unknown.contains(&PathBuf::from("git/stray")), "{unknown:?}");
         assert!(
-            unknown.contains(&PathBuf::from("pool/q/private/author/tc/target/o9")),
+            unknown.contains(&PathBuf::from("pool/q/private/author/tc/out/o9")),
             "{unknown:?}"
         );
         assert!(

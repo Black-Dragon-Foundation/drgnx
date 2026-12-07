@@ -333,8 +333,14 @@ impl<W: Write> Serve<W> {
     /// The policy this runner's passes keep (runner disk spec §5.2, §9): the hub's last `disk-policy`, else the built-in
     /// one for this disk's size and profile; the owner's own cap (`runner.conf` `[disk] quota_gb`) lowers the quota.
     pub(super) fn disk_policy(&self) -> DiskPolicy {
+        let total = self.platform.df(&self.cfg.root).map_or(0, |d| d.total);
+        self.disk_policy_for(total)
+    }
+
+    /// [`Self::disk_policy`] for a disk of TOTAL bytes: a pass that has read `df` takes its size from that reading, so
+    /// one decision costs one `statvfs`.
+    fn disk_policy_for(&self, total: u64) -> DiskPolicy {
         let root = &self.cfg.root;
-        let total = self.platform.df(root).map_or(0, |d| d.total);
         let mut p = match Register::open(root) {
             Ok(reg) => reg.policy_or_builtin(total, self.cfg.profile),
             Err(_) => {
@@ -438,7 +444,7 @@ impl<W: Write> Serve<W> {
         let low = self
             .platform
             .df(&self.cfg.root)
-            .is_ok_and(|d| d.avail < self.disk_policy().clean_below);
+            .is_ok_and(|d| d.avail < self.disk_policy_for(d.total).clean_below);
         if low {
             self.guard_pass(None);
         }
@@ -463,7 +469,7 @@ impl<W: Write> Serve<W> {
         let (Ok(reg), Ok(df)) = (Register::open(root), self.platform.df(root)) else {
             return Next::Go;
         };
-        if needs_pass(&reg.items(), &self.disk_policy(), df, 0) {
+        if needs_pass(&reg.items(), &self.disk_policy_for(df.total), df, 0) {
             return self.guard_pass(None);
         }
         Next::Go
@@ -473,8 +479,8 @@ impl<W: Write> Serve<W> {
     /// walk), a pass, a report; the next check's interval set by the fill rate since the last.
     pub(super) fn guard_timer(&mut self) -> Next {
         self.disk.last_pass = Instant::now();
-        let policy = self.disk_policy();
         if let Ok(df) = self.platform.df(&self.cfg.root) {
+            let policy = self.disk_policy_for(df.total);
             let rate = self.disk.last_free.and_then(|(at, free)| {
                 let s = at.elapsed().as_secs_f64();
                 (s > 0.0).then(|| (free as f64 - df.avail as f64) / s)
@@ -508,9 +514,8 @@ impl<W: Write> Serve<W> {
             return Next::Go;
         }
         let root = self.cfg.root.clone();
-        let policy = self.disk_policy();
-        let (number, plan) = match order {
-            Some((n, p)) => (Some(n), p),
+        let (number, plan, policy) = match order {
+            Some((n, p)) => (Some(n), p, self.disk_policy()),
             None => {
                 let Ok(mut reg) = Register::open(&root) else {
                     return Next::Go;
@@ -518,6 +523,7 @@ impl<W: Write> Serve<W> {
                 let Ok(df) = self.platform.df(&root) else {
                     return Next::Go;
                 };
+                let policy = self.disk_policy_for(df.total);
                 // what slots left under `slots-target/` from before is registered idle and goes at the next pass
                 if let Err(e) = outputs::register_legacy_targets(&mut reg, epoch_s()) {
                     annall::eline!("sleipnir serve: the legacy build dirs: {e}");
@@ -596,7 +602,7 @@ impl<W: Write> Serve<W> {
                     })
                     .collect();
                 plan.extend(legacy);
-                (None, plan)
+                (None, plan, policy)
             }
         };
         if plan.is_empty() && number.is_none() {

@@ -1028,7 +1028,8 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
     out.take();
     let root = d.path().join("root");
     put(d.path(), "artifacts/old", ItemKind::Artifact, 0);
-    calls.borrow_mut().disk_free = [50 * GB].into();
+    // below the stop floor (20 GB of 1 TB): step 1 takes items whatever drgnx's reserve (step 3 keeps it)
+    calls.borrow_mut().disk_free = [10 * GB].into();
     offer(&mut s);
     let frames = out.take();
     assert!(!root.join("artifacts/old").exists(), "the pass ran first");
@@ -1082,13 +1083,64 @@ fn without_the_hub_the_guard_keeps_the_last_pins_and_meets_the_floor() {
     let (mut b, _, calls, _) = serve(d.path());
     assert!(b.disk.pins.pinned.contains("artifacts/keep"));
     assert!(b.disk.pins.learned_at.is_some());
-    // the plan's reading, the first eviction's, then the floor is met
-    calls.borrow_mut().disk_free = [50 * GB, 50 * GB, 90 * GB].into();
+    // the plan's reading, the first eviction's, then the stop floor (20 GB of 1 TB) is met
+    calls.borrow_mut().disk_free = [10 * GB, 10 * GB, 90 * GB].into();
     assert!(b.guard_pass(None) == Next::Go);
     let root = d.path().join("root");
     assert!(!root.join("artifacts/a").exists());
     assert!(root.join("artifacts/b").exists(), "the floor was met");
     assert!(root.join("artifacts/keep").exists(), "pinned");
+}
+
+/// [D] runner disk spec §12: a pass reads each job folder's own attempt record: a finished folder its hub has not
+/// collected is held (a queued job's pin, for `keep-uncollected`) past its kind's `keep`; a collected one goes by `keep`.
+#[test]
+fn a_pass_keeps_an_uncollected_job_folder_and_drops_a_collected_one() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, _, _, _) = serve(d.path());
+    let root = d.path().join("root");
+    for (job, collected) in [("u1", false), ("c1", true)] {
+        let rel = format!("jobs/{job}.1");
+        // last used at the epoch: past the job folder's `keep` (1 day)
+        put(d.path(), &rel, ItemKind::JobFolder, 0);
+        let dir = root.join(&rel);
+        let meta = attempts::Meta {
+            hub_id: "hubB".into(),
+            r: crate::proto::JobRef {
+                job: job.into(),
+                attempt: 1,
+                nonce: crate::proto::Nonce([1; 16]),
+            },
+            spec: crate::serve::tests_spec(),
+            priority: forseti::Priority::P3,
+            grant: forseti::Grant {
+                cores: 1,
+                mem_cap_mib: 256,
+                reserve_mib: 128,
+            },
+            jobs: 1,
+            probe: false,
+            expected: None,
+            bundle: "v1".into(),
+            unit: None,
+            admitted: 0,
+            started: Some(0),
+            input_key: String::new(),
+            slot: None,
+        };
+        attempts::write_meta(&dir, &meta).unwrap();
+        eitri::replace_file(&dir.join(crate::linux::result::RESULT), b"{}").unwrap();
+        if collected {
+            eitri::replace_file(&dir.join(attempts::COLLECTED), b"").unwrap();
+        }
+    }
+    // plenty of free space: only `keep` (step 6, an idle pass) may take a folder
+    s.guard_pass(None);
+    assert!(root.join("jobs/u1.1").exists(), "not collected: held");
+    assert!(
+        !root.join("jobs/c1.1").exists(),
+        "collected, past keep: removed"
+    );
 }
 
 /// In the runner folder of D: the image artifact of key `d…` (project `p`, gate) whose record names podman's image

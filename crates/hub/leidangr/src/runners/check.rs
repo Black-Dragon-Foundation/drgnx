@@ -390,7 +390,8 @@ fn caches_of(c: &Canon) -> Vec<CacheSpec> {
                     .map(|(k, v)| (k, expand(&v)))
                     .collect(),
                 readonly_env: vec![],
-                size_env: str_of(x, "size-env"),
+                // a pack's cache names no size variable: the stage's preset gives it (`plan_stage`)
+                size_env: None,
                 name,
             })
         })
@@ -1293,6 +1294,38 @@ full = ["after", "unit", "perf"]
         };
         assert_eq!(outs("py"), [("venv".to_string(), ".venv".to_string())]);
         assert!(outs("lint").is_empty());
+    }
+
+    /// [D] (runner disk spec §5.3) a stage's cache that its preset declares too takes the preset's `size-env` (the
+    /// tool's own size limit); a cache the preset doesn't declare has none
+    #[test]
+    fn a_pack_cache_takes_its_presets_size_env() {
+        let text = pack_text(D).replace(
+            "[pipelines]",
+            "[caches.sccache]\nkind = \"compiler\"\n\n[[stage]]\nname = \"rs\"\npreset = \"cargo\"\ntoolchain = \"gcc\"\n\
+             caches = [\"sccache\", \"ccache\"]\nrun = [\"true\"]\n\n[pipelines]",
+        );
+        let f = jobpack::discover(Role::Author, &Text(text))
+            .unwrap()
+            .unwrap();
+        let p = plan_with(&f, Role::Author, false, "stamp-a", &["rs"]).unwrap();
+        let caches = &p
+            .iter()
+            .find(|x| x.stage == "rs")
+            .unwrap()
+            .job
+            .derived
+            .caches;
+        let size_env = |n: &str| {
+            caches
+                .iter()
+                .find(|c| c.name == n)
+                .unwrap_or_else(|| panic!("{n} in {caches:?}"))
+                .size_env
+                .clone()
+        };
+        assert_eq!(size_env("sccache").as_deref(), Some("SCCACHE_CACHE_SIZE"));
+        assert_eq!(size_env("ccache"), None);
     }
 
     /// [D] (w5f gate step 2: the real path's stage said `machine = "rone"` and was placed here) a stage's `machine`
