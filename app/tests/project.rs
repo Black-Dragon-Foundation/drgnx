@@ -15,8 +15,7 @@ macro_rules! tests {
             #[test]
             fn $name() {
                 // an app owns a pool (a runtime): the body hands it back, and it is dropped after the runtime
-                let apps = saman::block_on_current(async $body);
-                drop(apps);
+                let _apps = saman::block_on_current(async $body);
             }
         )*
     };
