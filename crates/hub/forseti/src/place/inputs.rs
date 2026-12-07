@@ -64,20 +64,131 @@ pub struct InputCtx<'a> {
     pub build_s: &'a dyn Fn(&InputView, &str) -> f64,
 }
 
-/// What making input I present on machine M costs (spec §5.3 step 2).
-pub fn make(i: &InputView, m: &str, ctx: &InputCtx) -> Cost {
-    // stub (red run): never
-    let _stub = (i, m, ctx);
-    Cost::Never(Unreach::NoSource)
+/// What M may still keep: its room less what is reserved there (none known: no bound).
+fn free_on(m: &str, ctx: &InputCtx) -> Option<(u64, u64)> {
+    let room = *ctx.room.get(m)?;
+    Some((room, ctx.reserved.get(m).copied().unwrap_or(0)))
 }
 
-/// What making every input present on machine M costs, seconds: the sum inside a group of ways that share one link
-/// (every relayed copy to M), the most over independent groups (one per build slot); the first reason when one can't
-/// be made, or when they do not fit on M together.
+/// Whether input I needs a new way on M (it is not there, and no way to M is in flight).
+fn needs_way(i: &InputView, m: &str) -> bool {
+    !i.copies.iter().any(|(at, _)| at == m)
+}
+
+/// What making input I present on machine M costs (spec §5.3 step 2): nothing when it is there; the time left of a way
+/// to M in flight; else the cheaper of a rebuild on M (where a build may run) and a copy from each machine that has it
+/// (one whose build runs: wait for it, then copy). Never when it does not fit on M beside what is reserved there, or when
+/// there is no way, with the reason.
+pub fn make(i: &InputView, m: &str, ctx: &InputCtx) -> Cost {
+    for (at, c) in &i.copies {
+        if at != m {
+            continue;
+        }
+        return match c {
+            CopyView::Present => Cost::Ready,
+            CopyView::Building { eta_s } => Cost::Way(
+                Way::Building {
+                    job: String::new(),
+                    eta_s: *eta_s,
+                },
+                *eta_s,
+            ),
+            CopyView::Copying { from, eta_s } => Cost::Way(
+                Way::Copying {
+                    from: from.clone(),
+                    done: 0,
+                    total: i.bytes,
+                    eta_s: *eta_s,
+                },
+                *eta_s,
+            ),
+        };
+    }
+    if let Some((free, reserved)) = free_on(m, ctx) {
+        let need = i.bytes.saturating_add(reserved);
+        if need > free {
+            return Cost::Never(Unreach::NoRoom {
+                machine: m.into(),
+                need,
+                free,
+            });
+        }
+    }
+    let mut best: Option<(Way, f64)> = None;
+    let mut take = |w: Way, s: f64| {
+        if best.as_ref().is_none_or(|(_, b)| s < *b) {
+            best = Some((w, s));
+        }
+    };
+    let refused = (ctx.may_build)(i, m);
+    if refused.is_none() {
+        let s = (ctx.build_s)(i, m);
+        take(
+            Way::Building {
+                job: String::new(),
+                eta_s: s,
+            },
+            s,
+        );
+    }
+    for (s, c) in &i.copies {
+        if s == m {
+            continue;
+        }
+        let copy_s = COPY_START_S + i.bytes as f64 / relay_bps(ctx.learned, s, m);
+        match c {
+            CopyView::Present if i.digest_known => take(
+                Way::Copying {
+                    from: s.clone(),
+                    done: 0,
+                    total: i.bytes,
+                    eta_s: copy_s,
+                },
+                copy_s,
+            ),
+            CopyView::Present => {}
+            CopyView::Building { eta_s } | CopyView::Copying { eta_s, .. } => take(
+                Way::Waiting {
+                    job: String::new(),
+                    on: s.clone(),
+                },
+                eta_s + copy_s,
+            ),
+        }
+    }
+    match best {
+        Some((w, s)) => Cost::Way(w, s),
+        None => Cost::Never(refused.unwrap_or(Unreach::NoSource)),
+    }
+}
+
+/// What making every input present on machine M costs, seconds: the sum inside the group of ways that share M's link
+/// (every copy to M, relayed through the hub), the most over independent ones (each build); the first reason when one
+/// can't be made, or when they do not fit on M together.
 pub fn make_all(inputs: &[InputView], m: &str, ctx: &InputCtx) -> Result<f64, Unreach> {
-    // stub (red run): never
-    let _stub = (inputs, m, ctx);
-    Err(Unreach::NoSource)
+    if let Some((free, reserved)) = free_on(m, ctx) {
+        let need = inputs
+            .iter()
+            .filter(|i| needs_way(i, m))
+            .fold(reserved, |n, i| n.saturating_add(i.bytes));
+        if need > free {
+            return Err(Unreach::NoRoom {
+                machine: m.into(),
+                need,
+                free,
+            });
+        }
+    }
+    let (mut link, mut most) = (0.0f64, 0.0f64);
+    for i in inputs {
+        match make(i, m, ctx) {
+            Cost::Ready => {}
+            Cost::Never(u) => return Err(u),
+            Cost::Way(Way::Copying { .. } | Way::Waiting { .. }, s) => link += s,
+            Cost::Way(_, s) => most = most.max(s),
+        }
+    }
+    Ok(link.max(most))
 }
 
 /// The relay rate of a copy from S to M, bytes per second: the slower of `S → hub` and `hub → M`; the hub's own end is

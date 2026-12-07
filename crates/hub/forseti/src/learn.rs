@@ -71,10 +71,8 @@ impl Learned {
         if bytes == 0 || secs.is_nan() || secs <= 0.0 {
             return;
         }
-        // stub (red run): the direction is not kept
-        let _stub = dir;
         self.link_bps
-            .entry((runner.to_string(), Dir::ToRunner))
+            .entry((runner.to_string(), dir))
             .or_default()
             .observe(bytes as f64 / secs);
     }
