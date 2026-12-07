@@ -12,6 +12,7 @@ villa.workspace = true
 stund.workspace = true
 skipan = { path = "../../std/skipan", version = "0.1.0" }
 serde_json.workspace = true
+lykill = { path = "../../std/lykill", version = "0.1.0" }
 vefr = { path = "../../core/vefr", version = "0.1.0" }
 skra = { path = "../../core/skra", version = "0.1.0" }
 

@@ -23,6 +23,30 @@ A `View` is one pane's look at a document: cursors, scroll, folds, wrap and the 
 document are two views. Cursors and folds are held as anchors, so an edit by anyone moves every writer's cursors;
 call `View::rebase` after each batch of edits so no anchor gets older than the window.
 
+## Excerpts and the text projection
+
+`Excerpts` are live ranges of real documents (search hits, diagnostics, a review). An excerpt holds a pair of anchors,
+never a copy of the text, so it follows edits above it; an edit in an excerpt (`Excerpts::edit`, with `e.at` counting
+from the excerpt's start) lands in its document, written by the writer you name. `Docs` is the editor's set of open
+documents. Call `Excerpts::rebase` after each batch of edits, as for views.
+
+`TextProjection` (`text(rows)`, `len_rows()`) is what search, copy, selection and the accessibility tree read. A
+`Document`, an `ExcerptsView` (excerpts with their documents) and an `Output` (live lines) each implement it. A list
+that is not a document's text is not a view here: it is a document over a model (the UI plan).
+
+## Settings scopes, key contexts and features
+
+- `scope_of(doc, pane, project)` is the `skipan::Scope` of a document in a pane: its project, stream, language,
+  document and pane. `Settings::get_in` reads for it.
+- A stream's settings come from the stream, never from a file: `load_stream_level` writes them into skipan's in-memory
+  stream level on each `streams` change. It keeps the version it loaded (`stream.settings-version`) and ignores an
+  older or equal one. Provenance then names the stream level.
+- `context_of(doc, view, pane, features)` is the `lykill::KeyContext` for key presses: the terms `language`, `view`
+  (`document`, `excerpts`, `output`) and `pane`, the flag `readonly`, and a flag for each feature that is on.
+- A `Feature` is a named switch with an owner. It is the skipan setting `feature.<name>` (a bool, on by default), so it
+  is on or off at any level, with provenance. `Features::sync` tells the owner when the value changes, so a feature
+  that turns off cleans up through its owner.
+
 ## The port
 
 `StreamPort` is how a document reaches the hub. Every call returns at once. The wire implementation belongs to the
