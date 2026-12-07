@@ -89,8 +89,33 @@ pub fn check_url(url: &str) -> Result<()> {
 
 /// Mirror REPO_ID in REG's register, kind `mirror` (`mirror:<id>`, at `git/<id>`), used at NOW: the disk engine keeps
 /// it by its value, and holds it while a slot of the repository is in use.
-pub fn register(_reg: &mut Register, _repo_id: &str, _now: u64) -> villa::Result<()> {
-    Ok(())
+pub fn register(reg: &mut Register, repo_id: &str, now: u64) -> villa::Result<()> {
+    check_id(repo_id).map_err(|e| villa::Error::refused(e.to_string()))?;
+    let id = format!("mirror:{repo_id}");
+    let item = forseti::disk::DiskItem {
+        id: id.clone(),
+        kind: forseti::disk::ItemKind::Mirror,
+        owner: String::new(),
+        machine: String::new(),
+        bytes: 0,
+        last_used: now,
+        created: now,
+        name: None,
+        budget_bytes: None,
+        trust: forseti::JobTrust::Private,
+    };
+    reg.add(item, &Path::new("git").join(repo_id))?;
+    reg.touch(&id, now)
+}
+
+/// A job uses mirror REPO_ID of runner folder ROOT: [`register`] at now. A register that can't be written is logged;
+/// the job goes on.
+pub fn used(root: &Path, repo_id: &str) {
+    let done = Register::open(root)
+        .and_then(|mut reg| register(&mut reg, repo_id, super::register::epoch_s()));
+    if let Err(e) = done {
+        tracing::warn!(repo_id, error = %e, "the disk register: the mirror is not registered");
+    }
 }
 
 impl Mirror {

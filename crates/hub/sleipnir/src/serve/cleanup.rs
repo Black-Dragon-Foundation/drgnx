@@ -264,9 +264,28 @@ pub fn bundles(root: &Path) -> Vec<Bundle> {
 /// Each bundle of BUNDLES in REG's register, kind `version` (`version:<name>`, at `bin/<name>`), made at its mtime: the
 /// disk engine removes the older ones ([`forseti::disk::plan::versions_to_drop`]).
 pub fn register_bundles(
-    _reg: &mut crate::sync::register::Register,
-    _bundles: &[Bundle],
+    reg: &mut crate::sync::register::Register,
+    bundles: &[Bundle],
 ) -> villa::Result<()> {
+    for b in bundles {
+        let at = b
+            .mtime
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let item = forseti::disk::DiskItem {
+            id: format!("version:{}", b.name),
+            kind: forseti::disk::ItemKind::Version,
+            owner: String::new(),
+            machine: String::new(),
+            bytes: 0,
+            last_used: at,
+            created: at,
+            name: Some("bundle".into()),
+            budget_bytes: None,
+            trust: forseti::JobTrust::Private,
+        };
+        reg.add(item, &Path::new("bin").join(&b.name))?;
+    }
     Ok(())
 }
 

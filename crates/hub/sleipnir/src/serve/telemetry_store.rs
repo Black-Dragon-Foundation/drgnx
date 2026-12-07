@@ -238,11 +238,41 @@ impl Store {
 
     /// Every day file of the folder in REG's register, kind `telemetry` (`telemetry:<name>`), last used at its day's
     /// end: the disk engine removes it once past `max-age`. Returns how many it added.
-    pub fn register_days(
-        &self,
-        _reg: &mut crate::sync::register::Register,
-    ) -> villa::Result<usize> {
-        Ok(0)
+    pub fn register_days(&self, reg: &mut crate::sync::register::Register) -> villa::Result<usize> {
+        let Ok(rel_dir) = self.dir.strip_prefix(reg.root()).map(Path::to_path_buf) else {
+            return Err(villa::Error::refused(
+                "the telemetry folder is outside the runner folder",
+            ));
+        };
+        let mut names: Vec<(String, u64)> = std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|e| {
+                let name = e.file_name().to_str()?.to_string();
+                let day = day_from_name(&name)?;
+                Some((name, day))
+            })
+            .collect();
+        names.sort();
+        for (name, day) in &names {
+            let end = (day + 1) * 86_400;
+            let item = forseti::disk::DiskItem {
+                id: format!("telemetry:{name}"),
+                kind: forseti::disk::ItemKind::Telemetry,
+                owner: String::new(),
+                machine: String::new(),
+                bytes: 0,
+                last_used: end,
+                created: day * 86_400,
+                name: None,
+                budget_bytes: None,
+                trust: forseti::JobTrust::Private,
+            };
+            reg.add(item, &rel_dir.join(name))?;
+        }
+        Ok(names.len())
     }
 
     /// Removes the day files older than KEEP_DAYS before NOW_MS; how many went.

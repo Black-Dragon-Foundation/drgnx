@@ -1787,6 +1787,7 @@ impl<W: Write> Serve<W> {
         let key = SlotFamily::of(&meta.spec);
         let sync_err = |e: crate::sync::SyncError| format!("the checkout: {e}");
         let m = Mirror::ensure(root, &s.repo).map_err(sync_err)?;
+        crate::sync::mirror::used(root, &s.repo);
         let store = Store::open(root).map_err(|e| format!("the blob store: {e}"))?;
         let overlay = Overlay {
             entries: &s.manifest,

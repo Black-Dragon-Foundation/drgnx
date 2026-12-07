@@ -1,10 +1,15 @@
 //! The runner's disk register (editing-model design §4.8): one entry per item drgnx made under the runner folder, so the
 //! guard reads what it may remove from here, never from path patterns (docs/develop/sleipnir.md, "Disk and caches").
 //!
-//! `<root>/register.json` holds `{"version": 1, "items": [{"item": DiskItem, "rel": PATH}, …]}`. Every change is made
-//! under `<root>/register.lock` (an `flock`, so `serve` and other processes of the runner take turns): the file is read
-//! again, changed, and written whole as a new file renamed over the old one, so a crash mid-write leaves the old
-//! register. A register that does not parse is an error, never an empty register.
+//! `<root>/register.json` holds `{"version": 2, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …}, …]}`
+//! with the hub's last policy, the observed freed ratios, each pool partition's borrow costs and the next trash number.
+//! Every change is made under `<root>/register.lock` (an `flock`, so `serve` and other processes of the runner take
+//! turns): the file is read again, changed, and written whole as a new file renamed over the old one, so a crash
+//! mid-write leaves the old register. A register that does not parse is an error, never an empty register; a version 1
+//! register is read forward.
+//!
+//! An entry changes only through [`Register::transition`] (runner disk spec §6.1): its one private `apply` is the only
+//! code that writes an entry, and an item's state changes only by `forseti::disk::state::transition`.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -13,8 +18,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use forseti::disk::plan::Ratios;
-use forseti::disk::policy::DiskPolicy;
-use forseti::disk::state::{Event, ItemState};
+use forseti::disk::policy::{DiskPolicy, defaults_kind};
+use forseti::disk::state::{self, Event, ItemState, KeptWhy};
 use forseti::disk::value::{self, Borrow, PartitionCost};
 use forseti::disk::{DiskItem, ItemKind};
 use rustix::fs::FlockOperation;
@@ -46,19 +51,28 @@ pub enum Change {
 /// The register's file under the runner folder.
 pub const FILE: &str = "register.json";
 const LOCK: &str = "register.lock";
-const VERSION: u32 = 1;
+/// The folder under the runner folder that removals rename into (`trash/<n>`) before they empty it.
+pub const TRASH: &str = "trash";
+const VERSION: u32 = 2;
 
-/// The folders under the runner folder whose children are items, and the cache folders' depth below `cache/`
-/// (`cache/<project>/<trust>/<role>/<name>`). A child of one of these that the register does not know is `unknown`.
-const ITEM_PARENTS: [&str; 6] = [
-    "jobs",
-    "artifacts",
-    "outputs",
-    "slots",
-    "slots-git",
-    "slots-target",
+/// The folders under the runner folder whose children are items, with the depth of the items below each: a cache is
+/// `cache/<project>/<trust>/<role>/<name>`, a pool folder `pool/<project>/<trust>/<role>/<toolchain>/<path>/<n>`. A
+/// child that the register does not know is `unknown`.
+const ITEM_PARENTS: [(&str, usize); 11] = [
+    ("jobs", 1),
+    ("artifacts", 1),
+    ("outputs", 1),
+    ("slots", 1),
+    ("slots-git", 1),
+    ("slots-target", 1),
+    ("git", 1),
+    ("bin", 1),
+    ("cache", 4),
+    ("pool", 6),
+    ("telemetry", 1),
 ];
-const CACHE_DEPTH: usize = 4;
+/// The folders whose items are files (a telemetry day file), not folders.
+const FILE_PARENTS: [&str; 1] = ["telemetry"];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Entry {
@@ -68,6 +82,27 @@ struct Entry {
     /// The `measure` round that last sized it (0: never).
     #[serde(default)]
     measured: u64,
+    /// What making it again costs, seconds; none: not measured.
+    #[serde(default)]
+    cost_s: Option<f64>,
+    /// Decayed use count as of `decayed_at` (a version 1 entry: one use at its last use).
+    #[serde(default = "one_use")]
+    uses: f64,
+    #[serde(default)]
+    decayed_at: u64,
+    /// Its one state (a version 1 entry: kept, in budget).
+    #[serde(default = "in_budget")]
+    state: ItemState,
+}
+
+fn one_use() -> f64 {
+    1.0
+}
+
+fn in_budget() -> ItemState {
+    ItemState::Kept {
+        why: KeptWhy::InBudget,
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -76,6 +111,17 @@ struct OnDisk {
     #[serde(default)]
     round: u64,
     items: Vec<Entry>,
+    /// The hub's last `disk-policy`.
+    #[serde(default)]
+    policy: Option<DiskPolicy>,
+    #[serde(default)]
+    ratios: Ratios,
+    /// Each pool partition's borrow costs, by its path under the runner folder.
+    #[serde(default)]
+    partitions: BTreeMap<String, PartitionCost>,
+    /// The next trash folder's number.
+    #[serde(default)]
+    trash_next: u64,
 }
 
 /// The register of runner folder `root`.
@@ -84,6 +130,10 @@ pub struct Register {
     entries: BTreeMap<String, Entry>,
     round: u64,
     gone: Vec<String>,
+    policy: Option<DiskPolicy>,
+    ratios: Ratios,
+    partitions: BTreeMap<String, PartitionCost>,
+    trash_next: u64,
 }
 
 fn io_err(what: &str, e: impl Into<io::Error>) -> villa::Error {
@@ -104,18 +154,30 @@ impl Register {
             entries: BTreeMap::new(),
             round: 0,
             gone: Vec::new(),
+            policy: None,
+            ratios: Ratios::default(),
+            partitions: BTreeMap::new(),
+            trash_next: 0,
         };
         r.load()?;
         Ok(r)
     }
 
+    /// The register as on disk. A version 1 register is read forward: each entry `Kept` in budget, one use as of its
+    /// last use, no cost; the next write is version 2.
     fn load(&mut self) -> villa::Result<()> {
         let text = match eitri::read_string(
             std::path::Path::new(&self.root.join(FILE)),
             eitri::SMALL_FILE,
         ) {
             Err(eitri::FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+                let d = OnDisk::default();
                 self.entries.clear();
+                self.round = d.round;
+                self.policy = d.policy;
+                self.ratios = d.ratios;
+                self.partitions = d.partitions;
+                self.trash_next = d.trash_next;
                 return Ok(());
             }
             r => r.map_err(|e| io_err("read", e))?,
@@ -123,17 +185,27 @@ impl Register {
         let d: OnDisk = serde_json::from_str(&text).map_err(|e| {
             villa::Error::invalid(format!("the disk register {FILE} does not parse: {e}"))
         })?;
-        if d.version != VERSION {
+        if d.version != VERSION && d.version != 1 {
             return Err(villa::Error::invalid(format!(
                 "the disk register is version {}, not {VERSION}",
                 d.version
             )));
         }
+        let v1 = d.version == 1;
         self.round = d.round;
+        self.policy = d.policy;
+        self.ratios = d.ratios;
+        self.partitions = d.partitions;
+        self.trash_next = d.trash_next;
         self.entries = d
             .items
             .into_iter()
-            .map(|e| (e.item.id.clone(), e))
+            .map(|mut e| {
+                if v1 {
+                    e.decayed_at = e.item.last_used;
+                }
+                (e.item.id.clone(), e)
+            })
             .collect();
         Ok(())
     }
@@ -143,6 +215,10 @@ impl Register {
             version: VERSION,
             round: self.round,
             items: self.entries.values().cloned().collect(),
+            policy: self.policy.clone(),
+            ratios: self.ratios.clone(),
+            partitions: self.partitions.clone(),
+            trash_next: self.trash_next,
         };
         let text = serde_json::to_vec_pretty(&d)
             .map_err(|e| villa::Error::internal(format!("the disk register: {e}")))?;
@@ -169,51 +245,27 @@ impl Register {
     /// ITEM, kept at REL under the runner folder (an image: an empty REL). A REL that is not a plain relative path is
     /// refused. An item already there keeps its creation time.
     pub fn add(&mut self, item: DiskItem, rel: &Path) -> villa::Result<()> {
-        let image = item.kind == ItemKind::Image;
-        if image != rel.as_os_str().is_empty() || (!image && !plain(rel)) {
-            return Err(villa::Error::refused(format!(
-                "{}: not a plain path under the runner folder",
-                rel.display()
-            )));
-        }
-        self.change(|r| {
-            let mut item = item;
-            if let Some(old) = r.entries.get(&item.id) {
-                item.created = old.item.created;
-                item.bytes = item.bytes.max(old.item.bytes);
-            }
-            let measured = r.entries.get(&item.id).map_or(0, |e| e.measured);
-            r.entries.insert(
-                item.id.clone(),
-                Entry {
-                    item,
-                    rel: rel.to_path_buf(),
-                    measured,
-                },
-            );
-            Ok(())
-        })
+        let id = item.id.clone();
+        self.transition(
+            &id,
+            Change::Add {
+                item,
+                rel: rel.to_path_buf(),
+                making: false,
+            },
+            epoch_s(),
+        )
+        .map(|_| ())
     }
 
     /// Item ID was used at NOW.
     pub fn touch(&mut self, id: &str, now: u64) -> villa::Result<()> {
-        self.change(|r| match r.entries.get_mut(id) {
-            Some(e) => {
-                e.item.last_used = e.item.last_used.max(now);
-                Ok(())
-            }
-            None => Err(villa::Error::not_found(format!(
-                "{id} is not in the disk register"
-            ))),
-        })
+        self.transition(id, Change::Used, now).map(|_| ())
     }
 
     /// Item ID is gone from the register (its bytes were removed, or it was never there).
     pub fn remove(&mut self, id: &str) -> villa::Result<()> {
-        self.change(|r| {
-            r.entries.remove(id);
-            Ok(())
-        })
+        self.transition(id, Change::Forget, epoch_s()).map(|_| ())
     }
 
     /// The one change of an entry (runner disk spec §6.1): C to item ID at NOW, read again from disk, written back after,
@@ -221,16 +273,111 @@ impl Register {
     /// `Gone`, whose record is the `evicted` frame's).
     pub fn transition(
         &mut self,
-        _id: &str,
-        _c: Change,
-        _now: u64,
+        id: &str,
+        c: Change,
+        now: u64,
     ) -> villa::Result<Option<ItemState>> {
-        Ok(None)
+        if let Change::Add { item, rel, .. } = &c {
+            let image = item.kind == ItemKind::Image;
+            if item.id != id || image != rel.as_os_str().is_empty() || (!image && !plain(rel)) {
+                return Err(villa::Error::refused(format!(
+                    "{}: not a plain path under the runner folder",
+                    rel.display()
+                )));
+            }
+        }
+        self.change(|r| r.apply(id, c, now))
+    }
+
+    /// The register's one writer of an entry: C to item ID at NOW, on the register as read under its lock.
+    fn apply(&mut self, id: &str, c: Change, now: u64) -> villa::Result<Option<ItemState>> {
+        if let Change::Add { item, rel, making } = c {
+            let mut item = item;
+            let e = match self.entries.remove(id) {
+                Some(mut old) => {
+                    item.created = old.item.created;
+                    item.bytes = item.bytes.max(old.item.bytes);
+                    item.last_used = item.last_used.max(old.item.last_used);
+                    old.item = item;
+                    old.rel = rel;
+                    old
+                }
+                None => Entry {
+                    decayed_at: item.last_used,
+                    item,
+                    rel,
+                    measured: 0,
+                    cost_s: None,
+                    uses: 1.0,
+                    state: if making {
+                        ItemState::Making
+                    } else {
+                        in_budget()
+                    },
+                },
+            };
+            // a folder found before its maker registered it is the item's now, no longer `unknown`
+            if e.item.kind != ItemKind::Unknown {
+                let rel = e.rel.clone();
+                self.entries
+                    .retain(|_, u| u.item.kind != ItemKind::Unknown || u.rel != rel);
+            }
+            let s = e.state.clone();
+            self.entries.insert(id.to_string(), e);
+            return Ok(Some(s));
+        }
+        if c == Change::Forget {
+            self.entries.remove(id);
+            return Ok(None);
+        }
+        let half_life = |r: &Register, k: ItemKind| {
+            r.policy
+                .as_ref()
+                .map_or_else(|| defaults_kind(k).half_life_s, |p| p.kind(k).half_life_s)
+        };
+        let round = self.round;
+        let Some(kind) = self.entries.get(id).map(|e| e.item.kind) else {
+            return Err(villa::Error::not_found(format!(
+                "{id} is not in the disk register"
+            )));
+        };
+        let half_life_s = half_life(self, kind);
+        let Some(e) = self.entries.get_mut(id) else {
+            return Ok(None);
+        };
+        match c {
+            Change::Used => {
+                e.item.last_used = e.item.last_used.max(now);
+                let mut v = value::Entry {
+                    item: e.item.clone(),
+                    cost_s: e.cost_s,
+                    uses: e.uses,
+                    decayed_at: e.decayed_at,
+                };
+                value::used(&mut v, now, half_life_s);
+                (e.uses, e.decayed_at) = (v.uses, v.decayed_at);
+            }
+            Change::Sized(bytes) => {
+                e.item.bytes = bytes;
+                e.measured = round;
+            }
+            Change::Cost(s) => e.cost_s = Some(s),
+            Change::State(ev) => {
+                let next = state::transition(&e.state, &ev)?;
+                if let ItemState::Gone { .. } = next {
+                    self.entries.remove(id);
+                    return Ok(None);
+                }
+                e.state = next;
+            }
+            Change::Add { .. } | Change::Forget => {}
+        }
+        Ok(Some(e.state.clone()))
     }
 
     /// Item ID's state.
-    pub fn state(&self, _id: &str) -> Option<ItemState> {
-        None
+    pub fn state(&self, id: &str) -> Option<ItemState> {
+        self.entries.get(id).map(|e| e.state.clone())
     }
 
     /// Every item with the numbers its value reads, as the plan takes them.
@@ -239,57 +386,79 @@ impl Register {
             .values()
             .map(|e| value::Entry {
                 item: e.item.clone(),
-                cost_s: None,
-                uses: 1.0,
-                decayed_at: 0,
+                cost_s: e.cost_s,
+                uses: e.uses,
+                decayed_at: e.decayed_at,
             })
+            .collect()
+    }
+
+    /// The items at rest (`Kept`) with their numbers: what a pass may plan.
+    pub fn kept(&self) -> Vec<value::Entry> {
+        self.entries()
+            .into_iter()
+            .filter(|e| matches!(self.state(&e.item.id), Some(ItemState::Kept { .. })))
             .collect()
     }
 
     /// The policy the hub sent last (none: the runner resolves the built-in one).
     pub fn policy(&self) -> Option<DiskPolicy> {
-        None
+        self.policy.clone()
     }
 
     /// The policy the passes keep on a disk of TOTAL bytes under PROFILE: the hub's last one, else the built-in one
     /// resolved here, so a runner that never heard from a hub keeps its disk (runner disk spec §9, Review Focus 1).
-    pub fn policy_or_builtin(&self, _total: u64, _profile: forseti::Profile) -> DiskPolicy {
-        DiskPolicy::default()
+    pub fn policy_or_builtin(&self, total: u64, profile: forseti::Profile) -> DiskPolicy {
+        self.policy.clone().unwrap_or_else(|| {
+            forseti::disk::policy::resolve(total, profile, &Default::default(), Default::default())
+                .0
+        })
     }
 
     /// Keeps POLICY (the hub's `disk-policy`) for the passes, across restarts.
-    pub fn set_policy(&mut self, _policy: &DiskPolicy) -> villa::Result<()> {
-        Ok(())
+    pub fn set_policy(&mut self, policy: &DiskPolicy) -> villa::Result<()> {
+        self.change(|r| {
+            r.policy = Some(policy.clone());
+            Ok(())
+        })
     }
 
     /// What removals really gave back, per kind, kept across restarts.
     pub fn ratios(&self) -> Ratios {
-        Ratios::default()
+        self.ratios.clone()
     }
 
     /// A removal of an item of KIND measured at MEASURED bytes gave back FREED.
-    pub fn observe(&mut self, _kind: ItemKind, _measured: u64, _freed: u64) -> villa::Result<()> {
-        Ok(())
+    pub fn observe(&mut self, kind: ItemKind, measured: u64, freed: u64) -> villa::Result<()> {
+        self.change(|r| {
+            r.ratios.observe(kind, measured, freed);
+            Ok(())
+        })
     }
 
     /// The cost record of pool partition PART (its path under the runner folder).
-    pub fn partition(&self, _part: &str) -> PartitionCost {
-        PartitionCost::default()
+    pub fn partition(&self, part: &str) -> PartitionCost {
+        self.partitions.get(part).cloned().unwrap_or_default()
     }
 
     /// A job on a folder of pool partition PART, borrowed BORROW, cost COST_S.
-    pub fn record_borrow(
-        &mut self,
-        _part: &str,
-        _borrow: Borrow,
-        _cost_s: f64,
-    ) -> villa::Result<()> {
-        Ok(())
+    pub fn record_borrow(&mut self, part: &str, borrow: Borrow, cost_s: f64) -> villa::Result<()> {
+        self.change(|r| {
+            r.partitions
+                .entry(part.to_string())
+                .or_default()
+                .record(borrow, cost_s);
+            Ok(())
+        })
     }
 
     /// A trash folder name no removal has used: `trash/<n>`.
     pub fn next_trash(&mut self) -> villa::Result<String> {
-        Ok(String::new())
+        self.change(|r| {
+            let n = r.trash_next;
+            r.trash_next += 1;
+            Ok(format!("{TRASH}/{n}"))
+        })
     }
 
     /// Every item, by id.
@@ -352,13 +521,13 @@ impl Register {
         if n == 0 {
             return 0;
         }
+        let now = epoch_s();
         let done = self.change(|r| {
             r.round += 1;
-            let round = r.round;
             for (id, bytes) in sized {
-                if let Some(e) = r.entries.get_mut(&id) {
-                    e.item.bytes = bytes;
-                    e.measured = round;
+                // an item removed while it was walked is not sized
+                if r.entries.contains_key(&id) {
+                    r.apply(&id, Change::Sized(bytes), now)?;
                 }
             }
             Ok(())
@@ -376,17 +545,17 @@ impl Register {
         let now = epoch_s();
         let machine = String::new();
         let mut found: Vec<PathBuf> = Vec::new();
-        for p in ITEM_PARENTS {
-            found.extend(children(&self.root, Path::new(p)));
+        for (p, depth) in ITEM_PARENTS {
+            let files = FILE_PARENTS.contains(&p);
+            let mut level = vec![PathBuf::from(p)];
+            for _ in 0..depth {
+                level = level
+                    .iter()
+                    .flat_map(|c| children(&self.root, c, files))
+                    .collect();
+            }
+            found.extend(level);
         }
-        let mut caches = vec![PathBuf::from("cache")];
-        for _ in 0..CACHE_DEPTH {
-            caches = caches
-                .iter()
-                .flat_map(|c| children(&self.root, c))
-                .collect();
-        }
-        found.extend(caches);
         let root = self.root.clone();
         let r = self.change(move |r| {
             let known: std::collections::BTreeSet<PathBuf> = r
@@ -399,14 +568,16 @@ impl Register {
                 .entries
                 .values()
                 .filter(|e| {
+                    // an item being made or removed keeps its record: its restart reads it (spec §6.4)
                     !e.rel.as_os_str().is_empty()
                         && e.item.kind != ItemKind::Unknown
+                        && matches!(e.state, ItemState::Kept { .. } | ItemState::Held { .. })
                         && fs::symlink_metadata(root.join(&e.rel)).is_err()
                 })
                 .map(|e| e.item.id.clone())
                 .collect();
             for id in &gone {
-                r.entries.remove(id);
+                r.apply(id, Change::Forget, now)?;
             }
             // an unknown folder someone removed since leaves too
             let stale: Vec<String> = r
@@ -419,7 +590,7 @@ impl Register {
                 .map(|e| e.item.id.clone())
                 .collect();
             for id in &stale {
-                r.entries.remove(id);
+                r.apply(id, Change::Forget, now)?;
             }
             let mut unknown = Vec::new();
             for rel in found {
@@ -427,9 +598,9 @@ impl Register {
                     continue;
                 }
                 let id = format!("unknown:{}", rel.display());
-                r.entries.entry(id.clone()).or_insert_with(|| Entry {
-                    item: DiskItem {
-                        id,
+                if !r.entries.contains_key(&id) {
+                    let item = DiskItem {
+                        id: id.clone(),
                         kind: ItemKind::Unknown,
                         owner: String::new(),
                         machine: machine.clone(),
@@ -439,10 +610,14 @@ impl Register {
                         name: None,
                         budget_bytes: None,
                         trust: forseti::JobTrust::PrivateKeys,
-                    },
-                    rel: rel.clone(),
-                    measured: 0,
-                });
+                    };
+                    let add = Change::Add {
+                        item,
+                        rel: rel.clone(),
+                        making: false,
+                    };
+                    r.apply(&id, add, now)?;
+                }
                 unknown.push(rel);
             }
             Ok((gone, unknown))
@@ -478,14 +653,18 @@ fn covered(item: &DiskItem, rel: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// The real folders (never links) in ROOT/REL, as paths under ROOT; none when it isn't there.
-fn children(root: &Path, rel: &Path) -> Vec<PathBuf> {
+/// The real folders (never links) in ROOT/REL, with FILES its regular files too, as paths under ROOT; none when it
+/// isn't there.
+fn children(root: &Path, rel: &Path, files: bool) -> Vec<PathBuf> {
     let Ok(rd) = fs::read_dir(root.join(rel)) else {
         return vec![];
     };
     let mut out: Vec<PathBuf> = rd
         .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| {
+            e.file_type()
+                .is_ok_and(|t| t.is_dir() || (files && t.is_file()))
+        })
         .map(|e| rel.join(e.file_name()))
         .collect();
     out.sort();
