@@ -1847,15 +1847,10 @@ impl<W: Write> Serve<W> {
         })
     }
 
-    /// The output pool of this runner, with the `runner.conf`'s numbers (`[outputs]`).
+    /// The output pool of this runner, with the disk policy's numbers (`max-folders`, `folder-cap`).
     fn pool(&self) -> Option<outputs::Pool> {
-        let conf = eitri::read_string(
-            std::path::Path::new(&self.cfg.root.join("runner.conf")),
-            eitri::SMALL_FILE,
-        )
-        .unwrap_or_default();
-        let cap = platform::output_cap_gb(&conf).saturating_mul(crate::sync::guard::GB);
-        match outputs::Pool::open(&self.cfg.root, platform::outputs_max(&conf), cap) {
+        let (max, cap) = platform::pool_limits(&self.disk_policy());
+        match outputs::Pool::open(&self.cfg.root, max, cap) {
             Ok(p) => Some(p),
             Err(e) => {
                 annall::eline!("sleipnir serve: the output pool: {e}");
@@ -1923,8 +1918,12 @@ impl<W: Write> Serve<W> {
             return;
         }
         let Some(mut pool) = self.pool() else { return };
+        let cost = disk::job_cost(result);
         for l in p.leases {
-            note("the output pool", pool.release(l, &p.worktree, &p.tree));
+            note(
+                "the output pool",
+                pool.release_with(l, &p.worktree, &p.tree, cost),
+            );
         }
     }
 
@@ -2430,7 +2429,6 @@ impl<W: Write> Serve<W> {
         let owner = cleanup::Owner {
             hub_id: &self.cfg.hub_id,
             prefix: &self.cfg.prefix,
-            own_bundle: &self.bundle,
         };
         let pass = self.platform.cleanup_pass(&self.cfg.root, &owner);
         match self.events.clone() {
@@ -2546,11 +2544,8 @@ impl<W: Write> Serve<W> {
             self.last_cleanup = Instant::now();
             self.cleanup();
         }
-        // the disk guard's timer pass, beside the cleanup's (a pass a moment ago counts)
-        if self.disk.last_pass.elapsed() >= CLEANUP_EVERY
-            && !self.disk.guarding
-            && self.guard_timer() == Next::Stop
-        {
+        // the disk's free-space check, at the interval its fill rate sets (a pass a moment ago counts)
+        if self.disk_check_due() && self.guard_timer() == Next::Stop {
             return Next::Stop;
         }
         let check_units = self.last_units.elapsed() >= READY_EVERY;
@@ -2571,6 +2566,10 @@ impl<W: Write> Serve<W> {
         }
         if ended {
             self.cleanup();
+            // a job's end is a disk event: a pass when a budget is over or the disk is low
+            if self.disk_event() == Next::Stop {
+                return Next::Stop;
+            }
             return self.ready();
         }
         if self.last_ready.elapsed() >= READY_EVERY {

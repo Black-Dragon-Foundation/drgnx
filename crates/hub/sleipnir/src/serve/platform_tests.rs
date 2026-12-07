@@ -1415,11 +1415,12 @@ fn an_offer_waits_with_output_busy_while_every_pool_folder_is_held() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, out, _, _) = serve(d.path());
     let root = d.path().join("root");
-    eitri::replace_file(
-        std::path::Path::new(&root.join("runner.conf")),
-        "[outputs]\noutputs_max = 1\n".as_bytes(),
-    )
-    .unwrap();
+    // one folder a partition: the policy's `max-folders`
+    let mut reg = crate::sync::register::Register::open(&root).unwrap();
+    let mut one = reg.policy_or_builtin(1000 * GB, forseti::Profile::Dedicated);
+    one.max_folders = 1;
+    reg.set_policy(&one).unwrap();
+    drop(reg);
     let mut spec = super::tests_spec();
     spec.derived.outputs = vec![forseti::OutputDecl {
         name: "target".into(),

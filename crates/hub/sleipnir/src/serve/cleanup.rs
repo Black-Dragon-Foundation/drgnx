@@ -1,8 +1,8 @@
 //! The cleanup `serve` runs when it starts, at every job end and every ten minutes. It removes only what is this hub's:
 //! containers with both its prefix and its `drgnx.runner=<hub id>` label whose attempt has ended or whose job slice is
-//! gone, its job folders that are collected
-//! or older than 24 h, its own units that no longer run; and bundle versions nothing runs from. Anything of another
-//! hub, another prefix or another scheduler stays, whatever it looks like.
+//! gone, and its own units that no longer run. Anything of another hub, another prefix or another scheduler stays,
+//! whatever it looks like. Job folders and runner bundles are the disk engine's (runner disk spec §12): they are register
+//! items ([`register_bundles`]; a job folder's hold is [`super::disk::job_folder_holds`]) and go by the disk plan.
 
 use super::attempts::Found;
 use crate::linux::run;
@@ -11,9 +11,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-
-/// A job folder older than this goes even if its result was never collected.
-pub const FOLDER_MAX_AGE_S: u64 = 24 * 3600;
 
 /// A unit as `systemctl --user list-units` shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,7 +27,6 @@ pub struct Seen {
     pub units: Vec<Unit>,
     /// Every attempt folder under the root, of any hub.
     pub folders: Vec<Found>,
-    pub bundles: Vec<Bundle>,
     /// The job ids whose job slice is up (`<root>-work-<id>.slice` active); none: the slices couldn't be listed.
     pub slices: Option<HashSet<String>>,
 }
@@ -49,17 +45,14 @@ pub struct Bundle {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Remove {
     Container(String),
-    Folder(PathBuf),
     /// A unit that ended but is still loaded (failed): reset so it unloads.
     Unit(String),
-    Bundle(String),
 }
 
-/// Who is cleaning: the hub, its container prefix, the bundle this `serve` runs from.
+/// Who is cleaning: the hub and its container prefix.
 pub struct Owner<'a> {
     pub hub_id: &'a str,
     pub prefix: &'a str,
-    pub own_bundle: &'a str,
 }
 
 /// An [`Owner`] that owns its words, for a pass on a thread of its own.
@@ -67,7 +60,6 @@ pub struct Owner<'a> {
 pub struct OwnerBuf {
     pub hub_id: String,
     pub prefix: String,
-    pub own_bundle: String,
 }
 
 impl OwnerBuf {
@@ -75,7 +67,6 @@ impl OwnerBuf {
         OwnerBuf {
             hub_id: o.hub_id.into(),
             prefix: o.prefix.into(),
-            own_bundle: o.own_bundle.into(),
         }
     }
 
@@ -83,7 +74,6 @@ impl OwnerBuf {
         Owner {
             hub_id: &self.hub_id,
             prefix: &self.prefix,
-            own_bundle: &self.own_bundle,
         }
     }
 }
@@ -127,25 +117,7 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
             out.push(Remove::Unit(u.name.clone()));
         }
     }
-    for f in seen.folders.iter().filter(ours) {
-        if f.state != AttemptState::Running && (f.collected || f.age_s >= FOLDER_MAX_AGE_S) {
-            out.push(Remove::Folder(f.dir.clone()));
-        }
-    }
-    // only bundles put there before our own go (a newer one is a hub's update, about to serve), and only while
-    // nothing runs from them and no running attempt (any hub's) started from them
-    let own = seen.bundles.iter().find(|b| b.name == owner.own_bundle);
-    for b in &seen.bundles {
-        let held = b.in_use
-            || seen
-                .folders
-                .iter()
-                .any(|f| f.meta.bundle == b.name && f.state == AttemptState::Running);
-        let older = own.is_some_and(|o| b.mtime < o.mtime);
-        if b.name != owner.own_bundle && older && !held {
-            out.push(Remove::Bundle(b.name.clone()));
-        }
-    }
+    // job folders and bundles are the disk engine's (runner disk spec §12): items in the register, removed by value
     out
 }
 
@@ -290,7 +262,7 @@ pub fn register_bundles(
 }
 
 /// Carries out PLAN; what can't be removed is reported on stderr and left.
-pub fn apply(root: &Path, plan: &[Remove]) {
+pub fn apply(plan: &[Remove]) {
     for r in plan {
         let done = match r {
             Remove::Container(name) => run::limited(
@@ -301,10 +273,6 @@ pub fn apply(root: &Path, plan: &[Remove]) {
             )
             .map(|_| ()),
             Remove::Unit(name) => run::systemctl_ok(&["reset-failed", name]).map(|_| ()),
-            Remove::Folder(dir) => fs::remove_dir_all(dir).map_err(villa::Error::from),
-            Remove::Bundle(name) => {
-                fs::remove_dir_all(root.join("bin").join(name)).map_err(villa::Error::from)
-            }
         };
         if let Err(e) = done {
             annall::eline!("sleipnir serve: cleanup {r:?}: {e}");
@@ -415,20 +383,11 @@ mod tests {
                 folder("hubB", "b1", AttemptState::Finished, true, 90_000),
                 folder("hubB", "b2", AttemptState::Lost, false, 90_000),
             ],
-            bundles: vec![
-                bundle("v0", true, 0),
-                bundle("v1", false, 1),
-                bundle("v2", false, 2),
-                bundle("v3", false, 3),
-                // put there after v3: a hub's update about to serve
-                bundle("v4", false, 4),
-            ],
             slices: None,
         };
         let owner = Owner {
             hub_id: "hubA",
             prefix: "run",
-            own_bundle: "v3",
         };
         assert_eq!(
             plan(&owner, &seen),
@@ -442,7 +401,6 @@ mod tests {
         let b = Owner {
             hub_id: "hubB",
             prefix: "run",
-            own_bundle: "v3",
         };
         assert_eq!(
             plan(&b, &seen),
@@ -456,13 +414,12 @@ mod tests {
         let other = Owner {
             hub_id: "hubA",
             prefix: "flt",
-            own_bundle: "v1",
         };
         assert_eq!(plan(&other, &seen), vec![]);
     }
 
     // [D] pure (runner disk spec §12): job folders and bundles are the disk engine's now: the cleanup removes neither,
-    // however old or collected (containers and units stay its)
+    // however old or collected (containers and units stay its; `Remove` has no folder or bundle)
     #[test]
     fn cleanup_no_longer_removes_job_folders_or_bundles() {
         let seen = Seen {
@@ -470,13 +427,11 @@ mod tests {
                 folder("hubA", "a2", AttemptState::Finished, true, 10),
                 folder("hubA", "a4", AttemptState::Finished, false, 9 * 86_400),
             ],
-            bundles: vec![bundle("v1", false, 1), bundle("v3", false, 3)],
             ..Seen::default()
         };
         let owner = Owner {
             hub_id: "hubA",
             prefix: "run",
-            own_bundle: "v3",
         };
         assert_eq!(plan(&owner, &seen), vec![]);
     }
@@ -547,7 +502,6 @@ mod tests {
     const A: Owner = Owner {
         hub_id: "hubA",
         prefix: "run",
-        own_bundle: "",
     };
 
     /// [D] A labelled container of ours whose job's slice is gone is an orphan (its unit died, or it started outside

@@ -1,14 +1,20 @@
-//! `serve`'s disk guard (`docs/develop/sleipnir.md`, "The disk guard"; editing-model design §4.8): the register's
-//! items, the pass that evicts them ([`crate::sync::guard`]'s `plan` and `apply`), and the frames that carry them.
+//! `serve`'s disk guard (`docs/develop/sleipnir.md`, "The disk guard"; runner disk spec §6.3): the register's items,
+//! the pass that removes them ([`crate::sync::guard`]'s `plan_pass` and `carry_out`, under the register's policy or the
+//! built-in one), and the frames that carry them.
 //!
-//! - A pass runs before an admission while the disk is below the evict floor, every [`super::CLEANUP_EVERY`] from
-//!   `tick` (after the register is reconciled and sized), and on the hub's `evict` order.
+//! - A pass runs on events: a job's end when [`needs_pass`] says so, before an admission while the disk is below
+//!   `clean-below`, and on the hub's `evict` order. The free-space check (for writers outside drgnx) runs at the
+//!   interval [`check_interval`] sets from the fill rate (none for `check = "events"`), after the register is
+//!   reconciled and sized.
+//! - Job folders, runner bundles and telemetry day files are items like any other: a running attempt's folder is
+//!   active, an uncollected one a queued job's pin until `keep-uncollected` ([`job_folder_holds`]); older bundles go by
+//!   [`old_bundles`]; day files go past their kind's `max-age`.
 //! - A pass on a live link runs on a thread of its own (a removal may wait up to a minute on IO pressure), so pings go
 //!   on; an offer that comes while it runs is refused, and admitted once it is done.
 //! - The hub's `pins` are kept in `<root>/pins.json`: without the hub, `serve` goes on with the last ones it had.
 //! - After a pass, and at hello and on the timer, a `disk` frame reports the items changed or gone since the last.
 
-use super::attempts::{COLLECTED, Found};
+use super::attempts::Found;
 use super::cleanup::Bundle;
 use super::{Event, Next, Serve};
 use crate::proto::Frame;
@@ -21,7 +27,7 @@ use forseti::disk::policy::{Check, DiskPolicy};
 use forseti::disk::{DiskItem, DiskReport, DiskRules, ItemKind, classes, owners_quota};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 use stund::Instant;
 
@@ -71,6 +77,10 @@ pub(super) struct DiskState {
     pub reported: BTreeMap<String, DiskItem>,
     /// Items gone since the last report.
     pub gone: BTreeSet<String>,
+    /// When the next free-space check is due after the last pass ([`check_interval`]); none: `check = "events"`.
+    pub next_check: Option<Duration>,
+    /// The free bytes at the last check, and when: the fill rate is read from two checks.
+    pub last_free: Option<(Instant, u64)>,
 }
 
 impl DiskState {
@@ -105,9 +115,15 @@ impl DiskState {
             pending: vec![],
             reported: BTreeMap::new(),
             gone: BTreeSet::new(),
+            // the first check comes soon after the start
+            next_check: Some(FIRST_CHECK),
+            last_free: None,
         }
     }
 }
+
+/// The first free-space check after `serve`'s start.
+const FIRST_CHECK: Duration = Duration::from_secs(60);
 
 /// IO pressure now, `full avg10` percent, from `/proc/pressure/io` (0 where it can't be read).
 fn io_full10_now() -> f64 {
@@ -124,10 +140,10 @@ fn io_full10_now() -> f64 {
         .unwrap_or(0.0)
 }
 
-/// Whether item ID is in use: LIVE names it, or it is a job folder whose attempt the hub hasn't collected yet (read
-/// from the folder now, so a pass that waited sees an attempt that started meanwhile).
-fn in_use(root: &Path, live: &BTreeSet<String>, id: &str) -> bool {
-    live.contains(id) || (id.starts_with("jobs/") && !root.join(id).join(COLLECTED).exists())
+/// Whether item ID is in use at its removal: LIVE (what runs here now) names it. A job folder's hold is read when the
+/// pass plans ([`job_folder_holds`]): an attempt that starts meanwhile has a folder of its own, never a planned one.
+fn in_use(live: &BTreeSet<String>, id: &str) -> bool {
+    live.contains(id)
 }
 
 /// The `image:<id>` ids of the image artifacts named in IDS: each `artifact:` id whose folder in ROOT's store holds an
@@ -149,6 +165,16 @@ pub fn image_pins(root: &Path, ids: &BTreeSet<String>) -> BTreeSet<String> {
             (!id.is_empty()).then(|| format!("image:{id}"))
         })
         .collect()
+}
+
+/// The cost of the job whose `result.json` is RESULT, seconds: `max(cpu_s, wall_s)`; none for a disturbed job (its time is
+/// no fair sample) or a result without them.
+pub(super) fn job_cost(result: &serde_json::Value) -> Option<f64> {
+    if result["disturbed"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    let (cpu, wall) = result["cpu_s"].as_f64().zip(result["wall_s"].as_f64())?;
+    Some(cpu.max(wall))
 }
 
 /// PINS as a pass reads them in ROOT: each pinned or active image artifact pins its podman image the same way
@@ -182,53 +208,122 @@ fn gib(bytes: u64) -> u64 {
 /// new policy) starts a pass over ITEMS under POLICY with DF: free space under `clean-below` (plus NEED), a class over
 /// its budget, or drgnx over `total`.
 pub fn needs_pass(
-    _items: &[DiskItem],
-    _policy: &DiskPolicy,
-    _df: forseti::disk::plan::Df,
-    _need: u64,
+    items: &[DiskItem],
+    policy: &DiskPolicy,
+    df: forseti::disk::plan::Df,
+    need: u64,
 ) -> bool {
-    false
+    if df.avail < policy.clean_below.saturating_add(need) {
+        return true;
+    }
+    let ours: u64 = items.iter().map(|i| i.bytes).sum();
+    if ours > policy.total {
+        return true;
+    }
+    let mut per_class: BTreeMap<ItemKind, u64> = BTreeMap::new();
+    for i in items {
+        *per_class
+            .entry(forseti::disk::policy::class_of(i.kind))
+            .or_default() += i.bytes;
+    }
+    // a class with no share has no budget to be over
+    per_class.into_iter().any(|(k, bytes)| {
+        let budget = policy.budget(k);
+        budget > 0 && bytes > budget
+    })
 }
 
 /// When the free-space check reads the disk next (spec §6.3), for writers outside drgnx: `auto` at
 /// `clamp((F - F_low) / fill rate / 4, 1 min, 30 min)` (30 min with no fill rate or a disk that does not fill), `every`
 /// at its own interval, `events` never.
 pub fn check_interval(
-    _check: Check,
-    _free: u64,
-    _clean_below: u64,
-    _fill_rate: Option<f64>,
+    check: Check,
+    free: u64,
+    clean_below: u64,
+    fill_rate: Option<f64>,
 ) -> Option<Duration> {
-    None
+    const MIN_S: f64 = 60.0;
+    const MAX_S: f64 = 1800.0;
+    match check {
+        Check::Events => None,
+        Check::Every(s) => Some(Duration::from_secs(s)),
+        Check::Auto => {
+            let s = match fill_rate {
+                _ if free <= clean_below => MIN_S,
+                Some(rate) if rate > 0.0 => {
+                    ((free - clean_below) as f64 / rate / 4.0).clamp(MIN_S, MAX_S)
+                }
+                // no fill rate yet, or a disk that empties
+                _ => MAX_S,
+            };
+            Some(Duration::from_secs(s as u64))
+        }
+    }
 }
 
 /// The job folders of FOLDERS (every hub's, under ROOT) that a pass must keep (spec §12): a running attempt's is active;
 /// one its hub has not collected stays as a queued job's pin (only the stop floor takes it, last) until it is
 /// `keep-uncollected` (KEEP_UNCOLLECTED_S) old. A collected one goes by its kind's `keep`. Returns (active, queued).
 pub fn job_folder_holds(
-    _root: &Path,
-    _folders: &[Found],
-    _keep_uncollected_s: u64,
+    root: &Path,
+    folders: &[Found],
+    keep_uncollected_s: u64,
 ) -> (BTreeSet<String>, BTreeSet<String>) {
-    (BTreeSet::new(), BTreeSet::new())
+    let (mut active, mut queued) = (BTreeSet::new(), BTreeSet::new());
+    for f in folders {
+        // the register's id of a job folder is its path under the runner folder
+        let Ok(rel) = f.dir.strip_prefix(root) else {
+            continue;
+        };
+        let id = rel.display().to_string();
+        if f.state == crate::proto::AttemptState::Running {
+            active.insert(id);
+        } else if !f.collected && f.age_s < keep_uncollected_s {
+            queued.insert(id);
+        }
+    }
+    (active, queued)
 }
 
 /// The runner bundles (`bin/<name>`) to remove (spec §12, kind `version`): OWN (the one this `serve` runs from), every
 /// newer one, every one a process runs from or a running attempt (any hub's, of FOLDERS) started from stays; of the older
 /// ones, the newest KEEP_NEWEST stay.
 pub fn old_bundles(
-    _own: &str,
-    _bundles: &[Bundle],
-    _folders: &[Found],
-    _keep_newest: u32,
+    own: &str,
+    bundles: &[Bundle],
+    folders: &[Found],
+    keep_newest: u32,
 ) -> Vec<String> {
-    Vec::new()
+    let list: Vec<fplan::Version> = bundles
+        .iter()
+        .map(|b| fplan::Version {
+            name: b.name.clone(),
+            mtime: b
+                .mtime
+                .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs()),
+            held: b.in_use
+                || folders.iter().any(|f| {
+                    f.meta.bundle == b.name && f.state == crate::proto::AttemptState::Running
+                }),
+        })
+        .collect();
+    fplan::versions_to_drop(&list, own, keep_newest)
 }
 
 /// The register's sidecar images (named [`PX_NAME`]) to remove: CURRENT (`image:<id>`, the one this `serve` runs its
 /// sidecars from) and every newer one stay; of the older ones, the newest one stays (spec §12, `keep-newest = 1`).
-pub fn old_px(_items: &[DiskItem], _current: &str) -> Vec<String> {
-    Vec::new()
+pub fn old_px(items: &[DiskItem], current: &str) -> Vec<String> {
+    let list: Vec<fplan::Version> = items
+        .iter()
+        .filter(|i| i.kind == ItemKind::Image && i.name.as_deref() == Some(PX_NAME))
+        .map(|i| fplan::Version {
+            name: i.id.clone(),
+            mtime: i.created,
+            held: false,
+        })
+        .collect();
+    fplan::versions_to_drop(&list, current, 1)
 }
 
 /// The register's name of the relay sidecar's images.
@@ -350,9 +445,43 @@ impl<W: Write> Serve<W> {
         self.disk.guarding
     }
 
-    /// The timer's pass: the register reconciled with the folder and sized (a bounded walk), a pass, a report.
+    /// The free-space check is due (spec §6.3): the interval the last check set has passed since the last pass.
+    pub(super) fn disk_check_due(&self) -> bool {
+        !self.disk.guarding
+            && self
+                .disk
+                .next_check
+                .is_some_and(|every| self.disk.last_pass.elapsed() >= every)
+    }
+
+    /// An event that may need a pass (spec §6.3: a job's end): a pass runs when [`needs_pass`] says so.
+    pub(super) fn disk_event(&mut self) -> Next {
+        if self.disk.guarding {
+            return Next::Go;
+        }
+        let root = &self.cfg.root;
+        let (Ok(reg), Ok(df)) = (Register::open(root), self.platform.df(root)) else {
+            return Next::Go;
+        };
+        if needs_pass(&reg.items(), &self.disk_policy(), df, 0) {
+            return self.guard_pass(None);
+        }
+        Next::Go
+    }
+
+    /// The free-space check (for writers outside drgnx): the register reconciled with the folder and sized (a bounded
+    /// walk), a pass, a report; the next check's interval set by the fill rate since the last.
     pub(super) fn guard_timer(&mut self) -> Next {
         self.disk.last_pass = Instant::now();
+        let policy = self.disk_policy();
+        if let Ok(df) = self.platform.df(&self.cfg.root) {
+            let rate = self.disk.last_free.and_then(|(at, free)| {
+                let s = at.elapsed().as_secs_f64();
+                (s > 0.0).then(|| (free as f64 - df.avail as f64) / s)
+            });
+            self.disk.last_free = Some((Instant::now(), df.avail));
+            self.disk.next_check = check_interval(policy.check, df.avail, policy.clean_below, rate);
+        }
         if let Ok(mut reg) = Register::open(&self.cfg.root) {
             for rel in reg.reconcile() {
                 annall::eline!(
@@ -380,8 +509,6 @@ impl<W: Write> Serve<W> {
         }
         let root = self.cfg.root.clone();
         let policy = self.disk_policy();
-        // a timer pass also trims the output pool: below the floor every unheld folder, above it one a day each
-        let mut trim_below = None;
         let (number, plan) = match order {
             Some((n, p)) => (Some(n), p),
             None => {
@@ -391,11 +518,28 @@ impl<W: Write> Serve<W> {
                 let Ok(df) = self.platform.df(&root) else {
                     return Next::Go;
                 };
-                trim_below = Some(df.avail < policy.stop_floor);
                 // what slots left under `slots-target/` from before is registered idle and goes at the next pass
                 if let Err(e) = outputs::register_legacy_targets(&mut reg, epoch_s()) {
                     annall::eline!("sleipnir serve: the legacy build dirs: {e}");
                 }
+                // the runner bundles and the telemetry day files are items too (spec §12)
+                let bundles = super::cleanup::bundles(&root);
+                super::note(
+                    "the disk register",
+                    super::cleanup::register_bundles(&mut reg, &bundles),
+                );
+                super::note(
+                    "the disk register",
+                    super::telemetry_store::Store::at(&root.join("telemetry"))
+                        .register_days(&mut reg)
+                        .map(|_| ()),
+                );
+                // a running attempt's folder is active; an uncollected one a queued job's pin, for `keep-uncollected`
+                let folders = super::attempts::scan(&root, &|u| self.platform.active(u));
+                let (running, uncollected) =
+                    job_folder_holds(&root, &folders, policy.keep_uncollected_s);
+                let keep_newest = policy.kind(ItemKind::Version).keep_newest.unwrap_or(1);
+                let old = old_bundles(&self.bundle, &bundles, &folders, keep_newest);
                 // btrfs under 16 GiB unallocated plans as if below the stop floor, whatever `df` says
                 let forced = self.fs_now().iter().any(|r| {
                     r.btrfs.as_ref().is_some_and(|b| {
@@ -411,8 +555,25 @@ impl<W: Write> Serve<W> {
                     idle: self.live.is_empty(),
                     now: epoch_s(),
                 };
-                let pins = plan_pins(&root, &self.disk.pins, self.live_ids());
+                let mut pins = plan_pins(&root, &self.disk.pins, self.live_ids());
+                pins.active.extend(running);
+                pins.queued.extend(uncollected);
+                // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one,
+                // the newest older one) is never taken, not even at the stop floor
+                pins.active.extend(
+                    bundles
+                        .iter()
+                        .filter(|b| !old.contains(&b.name))
+                        .map(|b| format!("version:{}", b.name)),
+                );
                 let mut plan = sg::plan_pass(&reg, &policy, &pass, &pins);
+                plan.extend(old.iter().map(|name| fplan::Evict {
+                    id: format!("version:{name}"),
+                    step: 0,
+                    why: fplan::Why::Ordered("an older runner bundle".into()),
+                    score: None,
+                    rule: "disk.kinds.version.keep-newest".into(),
+                }));
                 if forced {
                     // a removal for the stop floor stops once `df` says the floor is met: these are planned by btrfs's
                     // allocation, which `df` does not show
@@ -438,10 +599,7 @@ impl<W: Write> Serve<W> {
                 (None, plan)
             }
         };
-        let pool = trim_below
-            .filter(|_| root.join("pool").is_dir())
-            .and_then(|below| self.pool().map(|p| (p, below)));
-        if plan.is_empty() && number.is_none() && pool.is_none() {
+        if plan.is_empty() && number.is_none() {
             return Next::Go;
         }
         let live = self.live_ids();
@@ -454,7 +612,6 @@ impl<W: Write> Serve<W> {
                     &mut || sg::df(&root),
                     &mut io_full10_now,
                     &policy,
-                    pool,
                 );
                 // the loop may have ended meanwhile: nothing then waits for the answer
                 if tx.send(Event::Guarded(number, done)).is_err() {
@@ -480,7 +637,6 @@ impl<W: Write> Serve<W> {
                     .map_or(0.0, |m| m.psi.io_full10)
             },
             &policy,
-            pool,
         );
         self.guarded(number, done)
     }
@@ -666,7 +822,7 @@ impl<W: Write> Serve<W> {
     }
 }
 
-/// PLAN carried out on ROOT's register, LIVE (and the job folders not collected yet) kept.
+/// PLAN carried out on ROOT's register, LIVE kept.
 fn run_pass(
     root: &Path,
     plan: &[fplan::Evict],
@@ -674,16 +830,14 @@ fn run_pass(
     df: &mut dyn FnMut() -> std::io::Result<Df>,
     io: &mut dyn FnMut() -> f64,
     policy: &DiskPolicy,
-    pool: Option<(outputs::Pool, bool)>,
 ) -> Vec<Evicted> {
     let Ok(mut reg) = Register::open(root) else {
         return vec![];
     };
-    let root: PathBuf = root.to_path_buf();
-    let done = sg::carry_out(
+    sg::carry_out(
         &mut reg,
         plan,
-        &|id| in_use(&root, live, id),
+        &|id| in_use(live, id),
         &mut || df().map_err(|e| villa::Error::io(format!("statvfs: {e}"))),
         io,
         policy,
@@ -700,23 +854,7 @@ fn run_pass(
                 e.why.text()
             ),
         },
-    );
-    // the output pool's folders are trimmed, never removed (below the floor: all of them)
-    if let Some((mut pool, below_floor)) = pool {
-        match pool.trim_pass(below_floor, epoch_s()) {
-            Ok(trimmed) => {
-                for t in trimmed {
-                    annall::eline!(
-                        "sleipnir serve: the disk guard trimmed {} ({} bytes)",
-                        t.id,
-                        t.freed
-                    );
-                }
-            }
-            Err(e) => annall::eline!("sleipnir serve: the disk guard's pool trim: {e}"),
-        }
-    }
-    done
+    )
 }
 
 #[cfg(test)]

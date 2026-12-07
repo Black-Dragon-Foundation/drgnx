@@ -401,8 +401,7 @@ impl Platform for DarwinPlatform {
     }
 
     /// Processes left by this hub's attempts that no longer run (the start-up sweep: under setsid, nothing like
-    /// launchd's group cleanup), then attempt folders that ended and bundles no longer used (no units or containers on
-    /// a Mac).
+    /// launchd's group cleanup); no units or containers on a Mac. Attempt folders and bundles are the disk engine's.
     fn cleanup_pass(&self, root: &Path, owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send> {
         let (hub_id, root) = (self.hub_id.clone(), root.to_path_buf());
         let owner = cleanup::OwnerBuf::of(owner);
@@ -415,10 +414,9 @@ impl Platform for DarwinPlatform {
                 containers: serde_json::Value::Array(vec![]),
                 units: vec![],
                 folders: attempts::scan(&root, &|unit: &str| attempt::active(Path::new(unit))),
-                bundles: cleanup::bundles(&root),
                 slices: None,
             };
-            cleanup::apply(&root, &cleanup::plan(&owner.owner(), &seen));
+            cleanup::apply(&cleanup::plan(&owner.owner(), &seen));
         })
     }
 
