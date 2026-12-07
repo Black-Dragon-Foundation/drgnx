@@ -2,7 +2,8 @@
 
 use serde_json::{Map, Value};
 
-pub const VERBS: [&str; 36] = [
+pub const VERBS: [&str; 37] = [
+    "journal",
     "control",
     "count_events",
     "start",

@@ -36,6 +36,7 @@ stund.workspace = true
 annall.workspace = true
 villa.workspace = true
 stofn = { path = "../stofn", version = "0.1.0" }
+skra = { path = "../../core/skra", version = "0.1.0" }   # the `journal` step: the editor's own journal, written as the editor writes it
 
 [lints]
 workspace = true

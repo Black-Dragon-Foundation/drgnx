@@ -54,6 +54,13 @@ position it took in its own store. `retire_upto(taken, saved)` removes whole seg
 them and the document is saved or closed, and never the segment being written. A reader that holds the file open and
 reads nothing never slows the writer.
 
+`streams/journal {root, paths}` is the editor's door to what it cannot know alone: the journal folder, how far each
+document is taken, **the user's writer** (`user` on machine `editor`, registered in the hub, 32 hex digits) and, for each
+path asked, **its document**: the trunk's own document when a tool made the file (with the ids of its text events now, the
+parents of the editor's next text event), else the editor's id `skra::doc_id_of(path)` (FNV-1a of the path bytes; `skjal` and
+the hub share it) with no parents, so the editor's first event is a create. The conformance step `journal` types as the
+editor does through this answer.
+
 ## Checkpoints and the open path
 
 Every `CHECKPOINT_EVERY` (128) events of a document a checkpoint is made: a snapshot record in the log (`Text`), or,

@@ -32,6 +32,8 @@ pub struct Runner<'a> {
     /// The root a `root` step made: later `run` and `start` steps with no hub use it, and what `ensure` starts there
     /// is stopped with the scenario.
     active_root: Option<Arc<Root>>,
+    /// What the `journal` steps have written as the editor.
+    editor: Editor,
     /// When the scenario's `bound_s` runs out: checked before each step and each `measure` repeat (a step itself
     /// stops at its own `within_ms`).
     deadline: Instant,
@@ -39,6 +41,15 @@ pub struct Runner<'a> {
 }
 
 type R<T = ()> = Result<T, String>;
+
+/// The editor the `journal` steps play: the one writer of its journals, so its numbers are its own.
+#[derive(Default)]
+struct Editor {
+    /// The number of the next event of the editor's writer.
+    seq: u64,
+    /// The last text event written for each document the hub has not given parents for yet.
+    last: BTreeMap<u64, skra::EventId>,
+}
 
 /// Longest first, so `$SOCKET_DIR` is not read as `$SOCKET` and `_DIR`.
 const VAR_NAMES: [&str; 15] = [
@@ -107,6 +118,7 @@ pub(crate) fn run_scenario(cfg: &Config, s: &Scenario, perf: &mut Vec<(String, V
         perf,
         started: 0,
         active_root: None,
+        editor: Editor::default(),
         deadline: Instant::now() + Duration::from_secs(s.bound_s),
         bound_s: s.bound_s,
     };
@@ -910,6 +922,7 @@ impl Runner<'_> {
             "file" => self.file(step),
             "proc" => self.proc(step),
             "write_file" => self.write_file(step),
+            "journal" => self.journal(step),
             "sqlite" => self.sqlite(step),
             "pid" => self.pid(step),
             "class_matrix" => self.class_matrix(step),
@@ -2037,6 +2050,158 @@ impl Runner<'_> {
                 .map_err(|e| format!("{}: {e}", path.display()))?;
         }
         Ok(())
+    }
+
+    /// `journal`: the user types into `path` of the project `root` as the editor does. The step asks the hub (`streams/journal`
+    /// on `conn`, request id `id`) for the user's writer, the document of the file and its text events now, then appends
+    /// to the editor's journal the events of the change: `at` (a char position), `deleted` (the text removed there, default
+    /// none) and `inserted` (default none). A file the hub has no document of starts with a create. The hub takes the
+    /// journal by itself; a later row polls for what it made of it.
+    fn journal(&mut self, step: &Step) -> R {
+        let idx = self.hub_index(None).ok();
+        let root = self.text(idx, step, "root")?;
+        let path = self.text(idx, step, "path")?;
+        let id = step
+            .obj
+            .get("id")
+            .and_then(Value::as_i64)
+            .ok_or("journal needs a numeric \"id\"")?;
+        let at = step.obj.get("at").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let deleted = str_of(&step.obj, "deleted").unwrap_or_default().to_string();
+        let inserted = str_of(&step.obj, "inserted")
+            .unwrap_or_default()
+            .to_string();
+        let ask = json!({"id": id, "method": "streams/journal", "params": {"root": root, "paths": [path]}});
+        let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
+        let within = ms(&step.obj, "within_ms", 5000);
+        let conn = self
+            .conns
+            .get_mut(&name)
+            .ok_or_else(|| format!("no connection named {name:?}"))?;
+        conn.send_bytes(format!("{ask}\n").as_bytes())?;
+        let reply = conn.expect(&json!({ "id": id }), within, &mut Captures::default())?;
+        let answer = reply
+            .get("result")
+            .ok_or_else(|| format!("streams/journal: {reply}"))?;
+        let bad = |what: &str| format!("streams/journal answered no {what}: {answer}");
+        let hex = answer
+            .get("writer")
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad("writer"))?;
+        let mut writer = [0u8; 16];
+        for (i, b) in writer.iter_mut().enumerate() {
+            *b = hex
+                .get(2 * i..2 * i + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .ok_or_else(|| bad("16-byte writer"))?;
+        }
+        let writer = skra::WriterId(writer);
+        let folder = answer
+            .get("folder")
+            .and_then(Value::as_str)
+            .ok_or_else(|| bad("folder"))?;
+        let d = answer.pointer("/docs/0").ok_or_else(|| bad("document"))?;
+        let doc = skra::DocId(
+            d.get("doc")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| bad("doc"))?,
+        );
+        let from_hub: Option<Vec<skra::EventId>> = match d.get("parents").and_then(Value::as_array)
+        {
+            None => None,
+            Some(a) => Some(
+                a.iter()
+                    .map(|p| {
+                        let s = p.as_str().ok_or_else(|| bad("parent"))?;
+                        let (w, n) = s.split_once(':').ok_or_else(|| bad("parent"))?;
+                        let mut b = [0u8; 16];
+                        for (i, x) in b.iter_mut().enumerate() {
+                            *x = w
+                                .get(2 * i..2 * i + 2)
+                                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                                .ok_or_else(|| bad("parent"))?;
+                        }
+                        Ok(skra::EventId {
+                            writer: skra::WriterId(b),
+                            seq: n.parse().map_err(|_| bad("parent"))?,
+                        })
+                    })
+                    .collect::<R<Vec<_>>>()?,
+            ),
+        };
+        let own = self.editor.last.get(&doc.0).copied();
+        let rel = Path::new(&path)
+            .strip_prefix(&root)
+            .unwrap_or(Path::new(&path))
+            .to_path_buf();
+        let journal = skra::Journal::open(Path::new(folder), doc).map_err(|e| e.to_string())?;
+        let now = stund::wall()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let mut push =
+            |ed: &mut Editor, parents: Vec<skra::EventId>, op: skra::Op| -> R<skra::EventId> {
+                let id = skra::EventId {
+                    writer,
+                    seq: ed.seq,
+                };
+                ed.seq += 1;
+                journal
+                    .append(&skra::Event {
+                        id,
+                        parents: skra::Version::of(parents),
+                        task: None,
+                        time_ms: now,
+                        op,
+                    })
+                    .map_err(|e| e.to_string())?;
+                Ok(id)
+            };
+        // the text events the next one follows: the hub's, else the editor's own, else none (a create)
+        let mut parents: Vec<skra::EventId> = match (&from_hub, own) {
+            (Some(p), _) => p.clone(),
+            (None, Some(o)) => vec![o],
+            (None, None) => {
+                push(
+                    &mut self.editor,
+                    Vec::new(),
+                    skra::Op::Create {
+                        doc,
+                        path: rel,
+                        bytes: false,
+                    },
+                )?;
+                Vec::new()
+            }
+        };
+        if !deleted.is_empty() {
+            let e = push(
+                &mut self.editor,
+                parents.clone(),
+                skra::Op::Delete {
+                    doc,
+                    pos: at,
+                    len: deleted.chars().count(),
+                    text: deleted,
+                },
+            )?;
+            parents = vec![e];
+        }
+        if !inserted.is_empty() {
+            let e = push(
+                &mut self.editor,
+                parents.clone(),
+                skra::Op::Insert {
+                    doc,
+                    pos: at,
+                    text: inserted,
+                },
+            )?;
+            parents = vec![e];
+        }
+        if let Some(last) = parents.first().copied().filter(|_| from_hub.is_none()) {
+            self.editor.last.insert(doc.0, last);
+        }
+        journal.sync().map_err(|e| e.to_string())
     }
 
     /// One HTTP/1.1 request on connection `conn` (opened to `to`; without `to` the open one is used again).

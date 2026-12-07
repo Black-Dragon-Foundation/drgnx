@@ -24,7 +24,7 @@ pub use event::{
     StreamId, TaskId, Version, WriterId, decode, encode, redact_payload, text_span,
 };
 pub use frame::{FRAME, frame, unframe};
-pub use journal::{Journal, JournalPos, SEGMENT_BYTES};
+pub use journal::{Journal, JournalPos, SEGMENT_BYTES, doc_id_of};
 pub use open::{Opened, open_document};
 pub use segment::{Records, Segment};
 pub use syncer::{BATCH, BATCH_WAIT};

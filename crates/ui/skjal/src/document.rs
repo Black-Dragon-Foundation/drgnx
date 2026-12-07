@@ -87,18 +87,6 @@ pub struct Document {
     next_req: u64,
 }
 
-/// The document id of a file: a hash of its path, so the same file has the same id (and the same journal) after a
-/// restart. The hub's stream assigns its own ids when the document joins one.
-fn id_of(path: &Path) -> DocId {
-    use std::os::unix::ffi::OsStrExt;
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in path.as_os_str().as_bytes() {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    DocId(h)
-}
-
 fn now_ms() -> u64 {
     stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
@@ -111,7 +99,7 @@ impl Document {
     pub fn open_file(path: &Path, read_only: bool) -> villa::Result<Document> {
         let buffer = Buffer::open_mapped(path)?;
         Ok(Document {
-            id: id_of(path),
+            id: skra::doc_id_of(path),
             stream: None,
             binding: Some(path.to_path_buf()),
             language: LanguageId::detect(path),

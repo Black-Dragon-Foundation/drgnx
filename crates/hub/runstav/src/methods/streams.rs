@@ -236,6 +236,22 @@ pub struct Resolved {
 #[serde(deny_unknown_fields)]
 pub struct JournalParams {
     pub root: String,
+    /// Files (absolute, or relative to the root) whose document ids to answer.
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+/// The document id the editor gives one file (`skra::doc_id_of`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JournalDoc {
+    pub path: String,
+    /// The document of the file: the stream's own when it has one (a tool made it), else the editor's id of the path.
+    pub doc: u64,
+    /// The ids of the document's text events now (the parents of the editor's next text event); none when the trunk has no
+    /// document at the path, so the editor's first event is a create.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parents: Option<Vec<String>>,
 }
 
 /// How far the hub has read one document's journal.
@@ -253,6 +269,10 @@ pub struct Journal {
     /// The folder of the editor's journals for the project (the editor is its one writer).
     pub folder: String,
     pub taken: Vec<Taken>,
+    /// The user's writer in the hub's registry (32 hex digits): the editor writes its events as this writer.
+    pub writer: String,
+    /// The document id of each path asked for, in the order asked.
+    pub docs: Vec<JournalDoc>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
