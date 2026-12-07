@@ -13,21 +13,23 @@
 //! - The process runs under [`saman::supervise`] as a permanent child: after an end it is started again on a new
 //!   session after the supervisor's backoff (1 s, 2 s, 4 s), and past 3 restarts in 60 s it stays down, with a WARN and
 //!   a notice. Attempts keep running in their units and come back through its `hello-ok`.
-//! - A test that gives a double of the OS ([`Spec::platform`]) runs `serve` on a thread of the test's process instead,
-//!   started again after [`Redial::delay`].
+//! - Test builds only (`test`, the `test-support` feature): a test that gives a double of the OS (`Spec::platform`) runs
+//!   `serve` on a thread of the test's process instead (the `double` module). The hub has the one path above.
 
 use super::link::Session;
 use super::queue::{LOCAL, Queue, RemoteRunner};
-use super::transport::{Channel, Channels, Redial};
+use super::transport::{Channel, Channels};
 use forseti::{Accept, Os, Profile, RunnerTrust};
-use sleipnir::serve::platform::Platform;
-use sleipnir::serve::{self, Config};
-use std::os::unix::net::UnixStream;
+use sleipnir::serve::Config;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
-/// How `serve` gets its platform: the machine's own (none), or a double of the OS (tests).
-pub type Platforms = Arc<dyn Fn(&Config) -> villa::Result<Box<dyn Platform>> + Send + Sync>;
+#[cfg(any(test, feature = "test-support"))]
+mod double;
+#[cfg(any(test, feature = "test-support"))]
+pub use double::Platforms;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use double::link;
 
 /// The scheduler of the in-process runner's reservations.
 pub const SCHEDULER: &str = "drgnx-hub-runner";
@@ -39,7 +41,8 @@ pub struct Spec {
     /// The hub's built bundles (`<bundles>/<arch>/sleipnir`); none: no process to run (only a test with a `platform`).
     pub bundles: Option<PathBuf>,
     /// A double of the OS for a test: `serve` then runs on a thread of this process on it. None: `serve` is a process
-    /// of the machine's own.
+    /// of the machine's own. Test builds only (`test`, the `test-support` feature): the hub has the one path.
+    #[cfg(any(test, feature = "test-support"))]
     pub platform: Option<Platforms>,
 }
 
@@ -88,39 +91,6 @@ fn put(to: &Path, bytes: &[u8]) -> villa::Result<()> {
     hlaup::write(&part, bytes)
         .map_err(|e| villa::Error::io(format!("{}: {e}", part.display())).with_source(e))?;
     eitri::rename_file(&part, to).map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))
-}
-
-/// A started `serve`: the hub's channels to it, and the signal that it ended.
-pub(crate) struct Link {
-    pub channels: Channels,
-    pub ended: tokio::sync::oneshot::Receiver<i32>,
-}
-
-/// `serve` on CFG in a thread of its own, over a socket pair; the channels the hub's session takes.
-pub(crate) fn link(cfg: &Config, platform: &Platforms) -> villa::Result<Link> {
-    let (hub, there) = UnixStream::pair().map_err(|e| villa::Error::io(e.to_string()))?;
-    hub.set_nonblocking(true)
-        .map_err(|e| villa::Error::io(e.to_string()))?;
-    let hub = tokio::net::UnixStream::from_std(hub).map_err(|e| villa::Error::io(e.to_string()))?;
-    let input = there
-        .try_clone()
-        .map_err(|e| villa::Error::io(e.to_string()))?;
-    let (done, ended) = tokio::sync::oneshot::channel();
-    let (cfg, platform) = (cfg.clone(), platform.clone());
-    saman::spawn_thread("local-runner", move || {
-        let rc = serve::run_on(cfg, input, there, |c| platform(c));
-        annall::done(done.send(rc).map_err(|_| "ended"), "the local runner");
-    })?;
-    let (r, w) = hub.into_split();
-    let idle = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
-    Ok(Link {
-        channels: Channels {
-            control: Channel::new(Box::new(w), Box::new(r)),
-            bulk_in: idle(),
-            bulk_out: idle(),
-        },
-        ended,
-    })
 }
 
 /// The variables the runner process gets from the hub: what `systemd-run --user`, podman and the jobs' tools need to find
@@ -186,8 +156,7 @@ fn spawn_child(cfg: &Config) -> villa::Result<Proc> {
 /// starts it again when `serve` ends. Runs inside a tokio runtime.
 ///
 /// A runner of this machine is a process (`sleipnir serve`, under [`saman::supervise`], permanent): the hub holds no
-/// runner thread and no GPU-probe library. The thread link stays for the tests that give a double of the OS
-/// ([`Spec::platform`]).
+/// runner thread and no GPU-probe library.
 pub fn start(queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
     // the runner's folder exists whatever the spec says of bundles: its probe reads the disk it stands on
     std::fs::create_dir_all(&spec.root)
@@ -221,15 +190,11 @@ pub fn start(queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
     };
     // a registration made at the hub's start, before the owner takes any other message (it holds them all until the
     // queue is restored): a setup message, which the owner runs at once
-    if let Some(platform) = spec.platform {
-        let first = link(&cfg, &platform)?;
-        let session = Session::start(LOCAL, first.channels, queue.route(), queue.link_events());
-        queue.register_runner(runner, session);
-        crate::clock::spawn(
-            "runners:local-runner",
-            supervise(weak, cfg, platform, first.ended),
-        );
-        return Ok(());
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        if let Some(platform) = spec.platform {
+            return double::start(queue, cfg, platform, runner);
+        }
     }
     let first = spawn_child(&cfg)?;
     let session = Session::start(LOCAL, first.channels, queue.route(), queue.link_events());
@@ -284,47 +249,4 @@ async fn run_child(
         normal: matches!(status, Ok(Some(s)) if s.success()),
         stop: false,
     })
-}
-
-/// Starts `serve` again after each end of it, [`Redial::delay`] later (longer after each end that came soon after the
-/// last start), for as long as the queue lives.
-async fn supervise(
-    queue: Weak<Queue>,
-    cfg: Config,
-    platform: Platforms,
-    mut ended: tokio::sync::oneshot::Receiver<i32>,
-) {
-    let mut lost = 0u32;
-    let mut started = crate::clock::wall_secs();
-    loop {
-        let rc = (&mut ended).await;
-        tracing::warn!("runners: the local runner's serve ended ({rc:?})");
-        // a serve that ran for longer than the longest wait starts over on the shortest
-        if crate::clock::wall_secs() - started > Redial::delay(u32::MAX).as_secs_f64() {
-            lost = 0;
-        }
-        loop {
-            // the backoff before dialling again: a schedule by its nature, longer after each end that came soon
-            stund::Schedule::every(
-                "the local runner's serve ended: dial again",
-                Redial::delay(lost),
-            )
-            .next()
-            .await;
-            lost = lost.saturating_add(1);
-            let Some(q) = queue.upgrade() else {
-                return;
-            };
-            match link(&cfg, &platform) {
-                Ok(next) => {
-                    let session = Session::start(LOCAL, next.channels, q.route(), q.link_events());
-                    annall::done(q.set_session(LOCAL, session).await, "the local runner");
-                    ended = next.ended;
-                    started = crate::clock::wall_secs();
-                    break;
-                }
-                Err(e) => tracing::warn!("runners: the local runner is not started again: {e}"),
-            }
-        }
-    }
 }

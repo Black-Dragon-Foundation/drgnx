@@ -269,8 +269,9 @@ restarts, with one WARN in the log and one `notice` event
   stdout are the control channel of the runner's session; the hub holds no runner thread, no `serve-link` or
   `serve-telemetry` thread, and no GPU-probe library. After an end the supervisor starts it on a new session of the
   runner `local` (`Queue::set_session`); attempts run on in their units and come back through its `hello-ok`. A hub that
-  ends closes the child's stdin, and `serve` ends with the link. Tests that give a double of the OS (`Hooks.platform`)
-  still run `serve` on a thread.
+  ends closes the child's stdin, and `serve` ends with the link. The hub has this one path: `Hooks.platform` and the
+  thread of `serve` on a double of the OS (`runners::here::double`) exist in test builds only (`test`, the `test-support`
+  feature).
 - **The engine, the embed worker and the parse worker start on demand.** Their owners tell their `Supervised` with
   `started` and `ended(normal)`, and keep their own retry (a request sent again once, a refusal's wait): each restart
   counts once. A crash is a start that fails, a process that dies in a request or a worker that closes its pipe. An end
