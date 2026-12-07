@@ -159,9 +159,9 @@ fn the_cases_that_count_a_sessions_tools_count_the_tables() {
             vec![on],
         ),
         (
-            "a-session-without-tracker-tools-lists-16",
+            "a-session-without-tracker-tools-lists-59",
             include_str!(
-                "../../../../../../test/conformance/mcp/a-session-without-tracker-tools-lists-16.jsonl"
+                "../../../../../../test/conformance/mcp/a-session-without-tracker-tools-lists-59.jsonl"
             ),
             vec![off],
         ),
