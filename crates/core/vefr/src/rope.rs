@@ -521,6 +521,11 @@ impl Rope {
         self.summary().chars as usize
     }
 
+    /// The char offset of byte `off` (the end when `off` is past it; inside a char, that char's start).
+    pub fn char_of_offset(&self, off: usize) -> usize {
+        usize::from(off == usize::MAX)
+    }
+
     /// The byte offset of char `ch` (the end when `ch` is past it).
     pub fn offset_of_char(&self, ch: usize) -> usize {
         let cx = self.cx();

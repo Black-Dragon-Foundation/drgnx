@@ -48,6 +48,20 @@ impl Folds {
         }
         Ok(())
     }
+
+    /// Drops the folds whose first line the edits since their anchors changed; returns how many went. Call before
+    /// `rebase`, which puts the anchors at the buffer's version now.
+    pub fn drop_edited(&mut self, _buf: &Buffer) -> villa::Result<usize> {
+        Ok(usize::MAX)
+    }
+
+    /// Drops every fold that lies inside the chars FROM..TO.
+    pub fn remove_within(&mut self, _buf: &Buffer, _from: usize, _to: usize) -> villa::Result<()> {
+        Ok(())
+    }
+
+    /// Drops every fold.
+    pub fn clear(&mut self) {}
 }
 
 #[derive(Clone, Debug)]

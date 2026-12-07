@@ -95,6 +95,7 @@ smidja = { clean = true, state = true }
 runstav = { clean = true, state = true }
 tafl = { clean = true, ui = true, state = true }
 stafr = { clean = true, ui = true, state = true }
+skuggsja = { clean = true, ui = true, state = true }
 erindi = { clean = true, ui = true, state = true }
 drgnx ={ clean = true, ui = true, state = true }
 skald = { clean = true, state = true }
@@ -806,6 +807,10 @@ may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vi
 
 [[layer]]
 crate = "stafr"
+may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+
+[[layer]]
+crate = "skuggsja"
 may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]

@@ -25,6 +25,7 @@ tokio = { workspace = true, features = ["net", "sync", "io-util"] }
 runstav = { path = "../../hub/runstav", version = "0.1.0" }  # the wire, the proof, the paths and the typed answers: one definition
 straumr = { path = "../../hub/straumr", version = "0.1.0" }  # the bus's own `Cursor`, `Change`, `Resync`
 draugr = { path = "../../hub/draugr", version = "0.1.0" }  # `ratatoskr ensure`, once, off the UI thread
+notify.workspace = true  # the OS's word that the hub's socket came (`appears`); no standard owns file events, the hub's watches use it too
 
 [dev-dependencies]
 erindi = { path = ".", features = ["test-hooks"] }  # the tests of this crate open the link to the stub hub

@@ -5,6 +5,7 @@
 //! earliest deadline of a call in the table. With no call in flight and the link `Ready`, it waits on nothing timed: an
 //! idle connection makes no wakeup.
 
+use crate::appears::Appears;
 use crate::bus::Follow;
 use crate::conn::{self, Proven, Wire};
 use crate::ensure;
@@ -40,6 +41,8 @@ pub(crate) struct Io {
     pub(crate) machine: Machine,
     route: Route<Reply>,
     follow: Follow,
+    /// The OS's word that the socket came: a wait for a hub ends at it.
+    appears: Appears,
     /// `ratatoskr ensure` ran already (it runs once).
     ensured: bool,
     ensure_task: Option<saman::Task<()>>,
@@ -54,6 +57,7 @@ impl Io {
         machine: Machine,
     ) -> Io {
         Io {
+            appears: Appears::new(&socket),
             socket,
             opts,
             rx,
@@ -200,6 +204,7 @@ impl Io {
 
     /// One dial: the trust check and the cap, the socket, the handshake; then the session while it lasts.
     async fn dial(&mut self) {
+        self.shared.dials.fetch_add(1, Ordering::Relaxed);
         let socket = self.socket.clone();
         let stuck = self.opts.stuck;
         let opened = async move {
@@ -279,16 +284,38 @@ impl Io {
                     }
                 },
                 () = stund::sleep(wake.saturating_duration_since(now)) => self.expire(),
+                () = self.appears.changed() => {
+                    if self.socket_came() {
+                        self.machine.retry();
+                        self.publish();
+                        return;
+                    }
+                }
             }
         }
     }
 
-    /// Gave up: nothing is dialled until `Hub::retry`.
+    /// Gave up: nothing is dialled until `Hub::retry`, or until the socket comes.
     async fn parked(&mut self) {
-        match self.rx.recv().await {
-            Some(c) => self.offline(c),
-            None => self.stop(CloseReason::AppExit),
+        tokio::select! {
+            cmd = self.rx.recv() => match cmd {
+                Some(c) => self.offline(c),
+                None => self.stop(CloseReason::AppExit),
+            },
+            () = self.appears.changed() => {
+                if self.socket_came() {
+                    self.machine.restart();
+                    self.publish();
+                }
+            }
         }
+    }
+
+    /// The folder changed: the watch moves to the nearest folder that exists, then the socket is looked for (an event
+    /// of the folder's making may have come before the watch reached into it).
+    fn socket_came(&mut self) -> bool {
+        self.appears.rearm();
+        self.appears.here()
     }
 
     /// The subscription on the next send: every cursor as it stands, before any call that was queued.

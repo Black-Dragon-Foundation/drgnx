@@ -22,9 +22,7 @@ mot = { path = "../../std/mot", version = "0.1.0" }
 png = { version = "=0.18.1", default-features = false, optional = true }
 gif = { version = "=0.14.2", default-features = false, features = ["std"], optional = true }
 image-webp = { version = "=0.2.4", default-features = false, optional = true }
-# Sjá's fold layer and Hlidskjalf's line model: the minimap takes the hub's folds from one into the other
-# (`minimap::take_hub_folds`)
-sja = { path = "../sja", version = "0.1.0" }
+# Hlidskjalf's line model: the minimap's rows come from its runs
 hlidskjalf = { path = "../../core/hlidskjalf", version = "0.1.0" }
 
 [build-dependencies]
@@ -37,8 +35,6 @@ eitri.workspace = true
 [features]
 default = ["images"]
 images = ["dep:png", "dep:gif", "dep:image-webp"]
-# Sjá's test panic and breaker clock (the glue's test-hooks turn it on)
-sja-test-hooks = ["sja/test-hooks"]
 pixman-oracle = []
 
 [lints]

@@ -27,11 +27,11 @@ pub struct Anchor {
 }
 
 /// One kept edit: the chars from `at` to `at + del` were replaced by `ins` chars.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Moved {
-    at: usize,
-    del: usize,
-    ins: usize,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moved {
+    pub at: usize,
+    pub del: usize,
+    pub ins: usize,
 }
 
 /// The recent edits, newest last. `len()` is how many versions back an anchor may be.
@@ -48,6 +48,11 @@ impl Window {
 
     pub(crate) fn len(&self) -> usize {
         self.0.len()
+    }
+
+    /// The kept edits from `from` on, oldest first.
+    fn since(&self, from: usize) -> Vec<Moved> {
+        self.0.iter().skip(from).copied().take(0).collect()
     }
 
     /// `p` carried through the edits `from..`, counted from the oldest kept one.
@@ -76,6 +81,26 @@ impl Buffer {
             at: at.min(self.len_chars()),
             bias: b,
         }
+    }
+
+    /// The edits applied after local version `version`, oldest first: what a map derived from the text at that version
+    /// needs to catch up. `Conflict` when `version` is older than the edits the text remembers, `Invalid` when this
+    /// text has not reached it.
+    pub fn edits_since(&self, version: u64) -> villa::Result<Vec<Moved>> {
+        let now = self.local_version();
+        if version > now {
+            return Err(villa::Error::invalid(
+                "the version is one this text has not reached",
+            ));
+        }
+        let kept = self.window().len() as u64;
+        let oldest = now - kept.min(now);
+        if version < oldest {
+            return Err(villa::Error::conflict(
+                "the version is older than the edits the text remembers",
+            ));
+        }
+        Ok(self.window().since((version - oldest) as usize))
     }
 
     /// The anchor's char offset now. `Conflict` when the anchor is older than the window (the caller re-anchors

@@ -1662,6 +1662,7 @@ dependencies = [
  "eitri",
  "erindi",
  "glitnir",
+ "hlidskjalf",
  "kvardi",
  "mot",
  "png 0.18.1",
@@ -1671,6 +1672,8 @@ dependencies = [
  "serde_json",
  "skel",
  "skipan",
+ "skjal",
+ "skra",
  "skuld",
  "spurn",
  "stafr",
@@ -1684,6 +1687,7 @@ dependencies = [
  "toml_edit",
  "tracing",
  "vag",
+ "vefr",
  "villa",
 ]
 
@@ -1937,6 +1941,7 @@ dependencies = [
  "draugr",
  "eitri",
  "erindi",
+ "notify",
  "proptest",
  "runstav",
  "saman",
@@ -3422,7 +3427,6 @@ dependencies = [
  "mot",
  "png 0.18.1",
  "saman",
- "sja",
  "stund",
  "villa",
 ]
@@ -3725,6 +3729,7 @@ dependencies = [
  "regex-lite",
  "saman",
  "stund",
+ "vefr",
  "villa",
 ]
 
@@ -7608,6 +7613,27 @@ dependencies = [
  "read-fonts",
  "smallvec",
  "yoke",
+]
+
+[[package]]
+name = "skuggsja"
+version = "0.1.0"
+dependencies = [
+ "glitnir",
+ "kvardi",
+ "mot",
+ "proptest",
+ "saman",
+ "skald",
+ "skjal",
+ "skra",
+ "stafr",
+ "tokio",
+ "tracing",
+ "tree-sitter",
+ "unicode-segmentation",
+ "vefr",
+ "villa",
 ]
 
 [[package]]

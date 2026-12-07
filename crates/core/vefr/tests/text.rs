@@ -115,6 +115,38 @@ fn char_offsets_round_trip_ascii_cjk_and_emoji() {
     assert_eq!(b.slice(model.len() - 3..10_000), "end");
 }
 
+#[test]
+fn bytes_map_back_to_chars_and_lines_to_char_ranges() {
+    let s = "ab\nécrit 中文字\n😀🎉 x\n\nend";
+    let b = Buffer::from_bytes(s.as_bytes());
+    let model: Vec<char> = s.chars().collect();
+    for c in 0..=model.len() {
+        assert_eq!(b.byte_to_char(byte_of(&model, c)), c, "char {c}");
+    }
+    // inside a char: that char's start; past the end: the end
+    let at = model.iter().position(|c| *c == '中').expect("a CJK char");
+    assert_eq!(b.byte_to_char(byte_of(&model, at) + 1), at);
+    assert_eq!(b.byte_to_char(10_000), model.len());
+    // each line's chars, its newline left out
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(
+            model
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| **c == '\n')
+                .map(|(i, _)| i + 1),
+        )
+        .collect();
+    for (row, start) in starts.iter().enumerate() {
+        let end = model[*start..]
+            .iter()
+            .position(|c| *c == '\n')
+            .map_or(model.len(), |n| start + n);
+        assert_eq!(b.line_chars(row), Some(*start..end), "line {row}");
+    }
+    assert_eq!(b.line_chars(starts.len()), None);
+}
+
 /// A file of `mib` MiB of numbered lines, in the sandbox.
 fn big_file(home: &Path, name: &str, mib: usize) -> PathBuf {
     let path = home.join(name);

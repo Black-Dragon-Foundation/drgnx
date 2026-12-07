@@ -11,6 +11,7 @@
 //! - **The bus**: [`Hub::follow`] subscribes with the kept cursors on every connection, before any queued call.
 //! - **No hub**: `ratatoskr ensure` runs once, off the UI thread; the first frame never waits for it.
 
+mod appears;
 mod bus;
 mod conn;
 mod ensure;
@@ -32,7 +33,7 @@ use serde_json::Value;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -85,6 +86,8 @@ pub(crate) struct Shared {
     pub state: watch::Sender<State>,
     pub bytes: queue::Bytes,
     pub closed: AtomicBool,
+    /// How many times the I/O task dialled: what a wake of the idle link costs, for the rows that count it.
+    pub dials: AtomicU64,
 }
 
 /// The link to the hub.
@@ -108,6 +111,7 @@ impl Hub {
             state,
             bytes: queue::Bytes::new(opts.queue_cap),
             closed: AtomicBool::new(false),
+            dials: AtomicU64::new(0),
         });
         let (tx, rx) = mpsc::unbounded_channel();
         let io = io::Io::new(socket, opts, rx, Arc::clone(&shared), machine);
@@ -187,6 +191,12 @@ impl Hub {
             tracing::debug!("a follow on a closed hub link");
         }
         rx
+    }
+
+    /// How many times the link dialled since it opened. An idle link with no hub dials only when the OS says the socket
+    /// came or the backoff's timer ends.
+    pub fn dials(&self) -> u64 {
+        self.shared.dials.load(Ordering::Relaxed)
     }
 
     /// The link's state now.

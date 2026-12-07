@@ -30,6 +30,35 @@ async fn ready(hub: &Hub) {
     until(hub, "the link ready", State::is_ready).await;
 }
 
+/// Drives the link to its give-up on the virtual clock: each backoff's timer is advanced to its end.
+async fn give_up(hub: &Hub, clock: &Manual) {
+    let mut seen: Option<State> = None;
+    loop {
+        until(hub, "a new backoff or the end", |s| {
+            matches!(s, State::Backoff { .. } | State::GaveUp { .. }) && Some(s) != seen.as_ref()
+        })
+        .await;
+        let now = hub.state();
+        match &now {
+            State::Backoff { retry_at, .. } => {
+                skuld::wait_until_async("the backoff timer", 30, || async {
+                    (clock.sleepers() >= 1).then_some(())
+                })
+                .await;
+                clock.advance(*retry_at - stund::Instant::now());
+            }
+            State::GaveUp { .. } => return,
+            other => panic!("{other:?}"),
+        }
+        seen = Some(now);
+    }
+}
+
+/// The socket of a hub that is not there yet: its own folder is not made either.
+fn later_socket(dir: &std::path::Path) -> std::path::PathBuf {
+    dir.join("drgnx").join("hub-x.sock")
+}
+
 fn method(v: &Value) -> &str {
     v["method"].as_str().unwrap()
 }
@@ -111,6 +140,69 @@ async fn with_no_hub_the_link_wakes_on_a_capped_timer_and_then_on_nothing() {
         (clock.sleepers() == 0).then_some(())
     })
     .await;
+}
+
+async fn the_editor_reconnects_at_once_when_the_socket_appears_after_the_give_up() {
+    // the hub starts after the editor gave up (600 s of virtual time): the OS's word that the socket came is the only
+    // thing that can end the wait, and no timer is armed to do it
+    let clock = Manual::default();
+    let _on = clock.on_this_thread();
+    let dir = tempfile::tempdir().unwrap();
+    let socket = later_socket(dir.path());
+    let hub = Hub::open_at(socket.clone(), opts(), &saman::Handle::current().unwrap());
+    give_up(&hub, &clock).await;
+    skuld::wait_until_async("no timer once the link gave up", 30, || async {
+        (clock.sleepers() == 0).then_some(())
+    })
+    .await;
+    let stub = Stub::start_at(&socket, false);
+    ready(&hub).await;
+    assert_eq!(stub.connections(), 1, "one connection, with no timer advanced");
+}
+
+async fn the_editor_reconnects_at_once_when_the_socket_appears_before_the_give_up() {
+    // the hub starts while the link waits in a backoff whose timer has not ended: the link dials at once
+    let clock = Manual::default();
+    let _on = clock.on_this_thread();
+    let dir = tempfile::tempdir().unwrap();
+    let socket = later_socket(dir.path());
+    let hub = Hub::open_at(socket.clone(), opts(), &saman::Handle::current().unwrap());
+    until(&hub, "the first backoff", |s| matches!(s, State::Backoff { .. })).await;
+    skuld::wait_until_async("the backoff timer", 30, || async {
+        (clock.sleepers() >= 1).then_some(())
+    })
+    .await;
+    let stub = Stub::start_at(&socket, false);
+    ready(&hub).await;
+    assert_eq!(stub.connections(), 1);
+}
+
+async fn an_idle_editor_with_no_hub_wakes_zero_times_after_the_give_up() {
+    // after the give-up, files that are not the hub's socket come and go in its folder and a day of virtual time passes:
+    // the link does not dial. The hub comes: the link dials once, and only for it.
+    let clock = Manual::default();
+    let _on = clock.on_this_thread();
+    let dir = tempfile::tempdir().unwrap();
+    let socket = later_socket(dir.path());
+    let hub = Hub::open_at(socket.clone(), opts(), &saman::Handle::current().unwrap());
+    give_up(&hub, &clock).await;
+    skuld::wait_until_async("no timer once the link gave up", 30, || async {
+        (clock.sleepers() == 0).then_some(())
+    })
+    .await;
+    let dialled = hub.dials();
+    let folder = socket.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&folder).unwrap();
+    for i in 0..5 {
+        eitri::fs::write(folder.join(format!("other-{i}.txt")), "x").unwrap();
+    }
+    clock.advance(Duration::from_secs(86_400));
+    assert!(matches!(hub.state(), State::GaveUp { .. }), "{:?}", hub.state());
+    assert_eq!(hub.dials(), dialled, "a change that is not the socket woke the link");
+    let stub = Stub::start_at(&socket, false);
+    ready(&hub).await;
+    assert_eq!(stub.connections(), 1);
+    assert_eq!(hub.dials(), dialled + 1, "one dial, for the socket only");
 }
 
 async fn a_wrong_hub_proof_gets_no_keys() {

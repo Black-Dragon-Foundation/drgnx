@@ -59,6 +59,17 @@ impl Buffer {
         self.rope.offset_of_char(c)
     }
 
+    /// The char offset of byte `b` (the end when `b` is past it; inside a char, that char's start).
+    pub fn byte_to_char(&self, b: usize) -> usize {
+        self.rope.char_of_offset(b)
+    }
+
+    /// The chars of line `row` (from 0) without its newline; `None` past the last line.
+    pub fn line_chars(&self, row: usize) -> Option<std::ops::Range<usize>> {
+        let r = self.rope.line_range(u32::try_from(row).ok()?)?;
+        Some(self.rope.char_of_offset(r.start)..self.rope.char_of_offset(r.end))
+    }
+
     /// The line (from 0) that holds char `c`.
     pub fn line_of_char(&self, c: usize) -> usize {
         self.rope.row_of_offset(self.rope.offset_of_char(c)) as usize

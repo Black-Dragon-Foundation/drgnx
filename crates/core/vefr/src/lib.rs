@@ -17,7 +17,7 @@ mod stamp;
 pub mod sum_tree;
 mod summary;
 
-pub use anchor::{ANCHOR_WINDOW, Anchor, Bias};
+pub use anchor::{ANCHOR_WINDOW, Anchor, Bias, Moved};
 pub use buffer::Buffer;
 pub use original::Original;
 pub use rope::Rope;
