@@ -1,4 +1,4 @@
-//! The command line: `drgnx [PATH] [--profile NAME]`, and `drgnx scene NAME --out DIR`.
+//! The command line: `drgnx [PATH] [--profile NAME] [--no-ensure]`, and `drgnx scene NAME --out DIR`.
 
 use crate::scene::SceneArgs;
 use std::ffi::OsString;
@@ -11,6 +11,8 @@ pub struct Args {
     pub path: Option<PathBuf>,
     /// The profile (`dev`, `test`): its folders instead of the installed editor's (`stig`).
     pub profile: Option<String>,
+    /// `--no-ensure`: do not start a hub when none runs (the editor uses one that does).
+    pub no_ensure: bool,
     /// `drgnx scene NAME --out DIR`: draw a look scene and end, with no window.
     pub scene: Option<SceneArgs>,
 }
@@ -31,6 +33,8 @@ impl Args {
                     .and_then(|v| v.into_string().ok())
                     .ok_or_else(|| villa::Error::invalid("--profile needs a profile's name."))?;
                 out.profile = Some(name);
+            } else if a == "--no-ensure" {
+                out.no_ensure = true;
             } else if a.to_str().is_some_and(|s| s.starts_with("--")) {
                 return Err(villa::Error::invalid(format!(
                     "{} is not an option drgnx knows.",
@@ -54,9 +58,10 @@ mod tests {
 
     #[test]
     fn a_path_and_a_profile() {
-        let a = parse(&["notes.md", "--profile", "dev"]).unwrap();
+        let a = parse(&["notes.md", "--profile", "dev", "--no-ensure"]).unwrap();
         assert_eq!(a.path, Some(PathBuf::from("notes.md")));
         assert_eq!(a.profile.as_deref(), Some("dev"));
+        assert!(a.no_ensure);
         assert_eq!(parse(&[]).unwrap(), Args::default());
     }
 

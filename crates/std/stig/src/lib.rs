@@ -25,6 +25,15 @@ pub enum Profile {
 }
 
 impl Profile {
+    /// The profile's name, as `DRGNX_PROFILE` and `--profile` say it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Profile::Default => "default",
+            Profile::Dev => "dev",
+            Profile::Test => "test",
+        }
+    }
+
     fn subfolder(self) -> Option<&'static str> {
         match self {
             Profile::Default => None,

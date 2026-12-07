@@ -15,13 +15,16 @@ use straumr::{Cursor, StoreId};
 const W: u64 = 1;
 const STORE: &str = "hrafn-state/abc";
 
-/// Each test is an async body run to its end on a current-thread runtime (`saman::block_on_current`).
+/// Each test is an async body run to its end on a current-thread runtime (`saman::block_on_current`). The body ends with
+/// the apps it made: an app owns a pool (a runtime), which must not be dropped inside another one, so they are dropped
+/// here, after the runtime.
 macro_rules! tests {
     ($(async fn $name:ident() $body:block)*) => {
         $(
             #[test]
             fn $name() {
-                saman::block_on_current(async $body)
+                let apps = saman::block_on_current(async $body);
+                drop(apps);
             }
         )*
     };
@@ -143,6 +146,7 @@ async fn the_state_carries_the_typed_pause_reason() {
         IndexState::Paused { why: PauseWhy::Battery, text: "On battery".into() }
     );
     assert_eq!((v.files, v.chunks), (3, 9));
+    app
 }
 
 async fn pause_calls_search_pause_for_the_project_root() {
@@ -158,6 +162,7 @@ async fn pause_calls_search_pause_for_the_project_root() {
         let sent = until(&mut stub, method).await;
         assert_eq!(sent["params"]["root"], root.to_string_lossy().as_ref(), "{cmd}");
     }
+    app
 }
 
 async fn a_bus_change_of_the_root_rereads_the_status_once() {
@@ -175,6 +180,7 @@ async fn a_bus_change_of_the_root_rereads_the_status_once() {
     assert_eq!(v.state, IndexState::Running);
     assert_eq!(v.files, 4);
     assert!(v.version.is_some(), "the read says which change it answers");
+    app
 }
 
 async fn a_resync_rereads_the_status_and_an_older_answer_is_dropped() {
@@ -201,6 +207,7 @@ async fn a_resync_rereads_the_status_and_an_older_answer_is_dropped() {
     let v = app.index_state().unwrap();
     assert_eq!(v.state, IndexState::Stopped);
     assert_eq!(v.version, Some(at("i1", 9)));
+    app
 }
 
 async fn no_hub_says_why() {
@@ -219,6 +226,7 @@ async fn no_hub_says_why() {
     assert!(alone.index_command("index.pause").is_err());
     let mut none = App::new().unwrap();
     assert!(none.index_command("index.pause").is_err(), "no project is open");
+    (app, alone, none)
 }
 }
 
@@ -275,10 +283,13 @@ fn delete_with(answer: &'static str) -> (Vec<Value>, Vec<String>) {
         }
         assert!(seen.iter().all(|r| r["method"] == "search/delete"
             && r["params"]["root"] == root.to_string_lossy().as_ref()));
-        (seen, questions)
+        // the app leaves the runtime before it is dropped
+        (seen, questions, app)
     });
+    let (seen, questions, app) = out;
+    drop(app);
     drop(pool);
-    out
+    (seen, questions)
 }
 
 #[test]

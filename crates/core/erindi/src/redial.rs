@@ -256,13 +256,18 @@ mod tests {
             prop_assert_eq!(m.state().clone(), State::Connecting { attempt: 0 });
             let mut now = Instant::ORIGIN;
             let mut closed = None;
+            // the end of the backoff the last check saw: an event that leaves the same backoff is not a new wait
+            let mut seen_retry = None;
             for ev in &evs {
                 apply(&mut m, ev, now);
                 match m.state().clone() {
                     State::Backoff { retry_at, why } => {
                         prop_assert!(m.state().failure() == Some(why));
-                        let wait = retry_at - now;
-                        prop_assert!(wait >= redial.first && wait <= redial.max, "{:?}", wait);
+                        if seen_retry != Some(retry_at) {
+                            let wait = retry_at - now;
+                            prop_assert!(wait >= redial.first && wait <= redial.max, "{:?}", wait);
+                            seen_retry = Some(retry_at);
+                        }
                         now = retry_at;
                     }
                     State::GaveUp { .. } => {

@@ -261,7 +261,8 @@ async fn an_idle_connection_wakes_zero_times() {
 async fn no_hub_runs_ensure_once_and_never_delays_the_first_frame() {
     let clock = Manual::default();
     let _on = clock.on_this_thread();
-    let dir = tempfile::tempdir().unwrap();
+    // the fake `ratatoskr` is run: in the build's own folder, where programs may run (a temp folder may be `noexec`)
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let log = dir.path().join("ensure.log");
     let bin = dir.path().join("ratatoskr");
     eitri::fs::write(

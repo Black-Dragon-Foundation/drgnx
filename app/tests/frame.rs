@@ -185,7 +185,10 @@ mod window {
             ("WAYLAND_DISPLAY", display.as_os_str()),
         ];
         all.extend_from_slice(env);
-        raun::proc::TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx")), args, &all)
+        // a test never starts a hub (`ratatoskr ensure`) that would outlive it
+        let mut given: Vec<&OsStr> = vec![OsStr::new("--no-ensure")];
+        given.extend_from_slice(args);
+        raun::proc::TestChild::start(Path::new(env!("CARGO_BIN_EXE_drgnx")), &given, &all)
             .expect("spawn drgnx")
     }
 

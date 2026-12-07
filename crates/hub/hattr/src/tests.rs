@@ -688,7 +688,8 @@ fn an_editor_setting_is_set_by_the_hub_and_is_one_change_of_settings() {
         assert_eq!(file, config.join(load::FILE));
         s.refresh().await;
         let text = eitri::read_string(&file, 1 << 20).unwrap_or_default();
-        assert!(text.contains("ui.zoom = 1.5"), "{text}");
+        // the file keeps the key as a table (`[ui]`, `zoom = 1.5`)
+        assert!(text.contains("zoom = 1.5"), "{text}");
         assert_eq!(version(), before + 1, "one change of `settings`");
         // a value the key's range refuses, and a key that is nobody's, are refused and write nothing
         let e = s

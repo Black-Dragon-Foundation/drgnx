@@ -14,7 +14,9 @@ macro_rules! tests {
         $(
             #[test]
             fn $name() {
-                saman::block_on_current(async $body)
+                // an app owns a pool (a runtime): the body hands it back, and it is dropped after the runtime
+                let apps = saman::block_on_current(async $body);
+                drop(apps);
             }
         )*
     };
@@ -134,6 +136,7 @@ async fn opening_never_waits_for_the_hub() {
     assert_eq!(app.project().unwrap().root(), repo);
     assert!(app.open_command("project.open-recent", json!({"index": 9})).is_err());
     assert!(app.open_command("project.open", json!({})).is_err());
+    app
 }
 
 async fn a_recent_file_of_another_schema_is_refused_with_its_line() {

@@ -38,7 +38,9 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
     let mut shell = Native::new(shell);
     // the hub link dials in the background: the first frame waits for nothing of it
     let pool = std::sync::Arc::new(saman::Executor::new(2)?);
-    let hub = erindi::Hub::open(&stig::Env::process(), hub_opts(), &pool.handle());
+    // the hub of this editor's profile: `--profile` is no variable of the process, so the environment is told it
+    let env = stig::Env::process().with_profile(stig::profile());
+    let hub = erindi::Hub::open(&env, hub_opts(args.no_ensure), &pool.handle());
     let files = Files::in_dir(stig::config()).recent_in(stig::state());
     let mut app = App::open(&files, hub, pool.handle())?;
     // no modal yet: a question is answered with its default (`index.delete` keeps the index) until the UI presents one
@@ -93,12 +95,13 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
     }
 }
 
-/// The hub link's options: `ratatoskr ensure` is the `ratatoskr` beside this binary, when there is one.
-fn hub_opts() -> erindi::Opts {
+/// The hub link's options: `ratatoskr ensure` is the `ratatoskr` beside this binary, when there is one and NO_ENSURE is not
+/// set (`--no-ensure`).
+fn hub_opts(no_ensure: bool) -> erindi::Opts {
     let ensure = std::env::current_exe()
         .ok()
         .map(|exe| exe.with_file_name("ratatoskr"))
-        .filter(|p| p.is_file());
+        .filter(|p| !no_ensure && p.is_file());
     erindi::Opts {
         ensure,
         ..erindi::Opts::default()

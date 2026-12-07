@@ -3,7 +3,7 @@
 //! dials again by its backoff while the hub starts.
 
 use draugr::spawn::Spec;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::time::Duration;
 use stig::Xdg;
@@ -26,7 +26,12 @@ pub(crate) fn run(bin: PathBuf) {
     let spec = Spec {
         program: bin.clone(),
         args: vec![OsString::from("ensure")],
-        env: draugr::env::build(&allow, &["DRGNX_"], &[]),
+        // the hub it starts is of this editor's profile (`--profile` is no variable of this process)
+        env: draugr::env::build(
+            &allow,
+            &["DRGNX_"],
+            &[("DRGNX_PROFILE", OsStr::new(stig::profile().name()))],
+        ),
         cwd: None,
         stdin_null: true,
         pass_fds: Vec::new(),

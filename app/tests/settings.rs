@@ -12,13 +12,16 @@ use std::os::fd::AsFd;
 
 const W: u64 = 1;
 
-/// Each test is an async body run to its end on a current-thread runtime (`saman::block_on_current`).
+/// Each test is an async body run to its end on a current-thread runtime (`saman::block_on_current`). The body ends with
+/// the apps it made: an app owns a pool (a runtime), which must not be dropped inside another one, so they are dropped
+/// here, after the runtime.
 macro_rules! tests {
     ($(async fn $name:ident() $body:block)*) => {
         $(
             #[test]
             fn $name() {
-                saman::block_on_current(async $body)
+                let apps = saman::block_on_current(async $body);
+                drop(apps);
             }
         )*
     };
@@ -88,6 +91,7 @@ async fn the_editor_never_writes_a_settings_file() {
         .unwrap();
     alone.poll_settings().unwrap();
     assert_eq!(snapshot(dir.path()), before, "no file was written or made");
+    (app, alone)
 }
 
 async fn a_settings_bus_change_reloads_at_once() {
@@ -105,6 +109,7 @@ async fn a_settings_bus_change_reloads_at_once() {
     assert_eq!(app.fonts().settings().get(Role::Code).size.0, 15.0);
     // nothing more is waiting
     assert_eq!(app.poll_hub().unwrap(), Changed::Nothing);
+    app
 }
 
 async fn a_zoom_change_goes_through_settings_set() {
@@ -129,6 +134,7 @@ async fn a_zoom_change_goes_through_settings_set() {
     woken(&app).await;
     assert_eq!(app.poll_hub().unwrap(), Changed::Redraw);
     assert_eq!(f64::from(app.displays().scale(W).unwrap().app), asked);
+    app
 }
 
 async fn with_no_hub_a_change_applies_in_memory_and_says_it_is_not_saved() {
@@ -144,6 +150,7 @@ async fn with_no_hub_a_change_applies_in_memory_and_says_it_is_not_saved() {
     // the same change again is the same notice
     app.command(W, "zoom.app-in").unwrap();
     assert_eq!(app.notices().len(), 1);
+    app
 }
 
 async fn the_shipped_keys_hold_the_zoom_range_of_the_look() {
@@ -157,5 +164,6 @@ async fn the_shipped_keys_hold_the_zoom_range_of_the_look() {
     for bad in [lo - 0.1, hi + 0.1] {
         assert!(s.set_override("ui.zoom", json!(f64::from(bad)), None, "t").is_err(), "{bad}");
     }
+    app
 }
 }
