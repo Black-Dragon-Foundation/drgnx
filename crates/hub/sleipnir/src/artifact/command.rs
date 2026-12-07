@@ -128,7 +128,8 @@ pub fn finish(
 mod tests {
     use super::*;
     use crate::artifact::store::Store;
-    use forseti::{ArtifactKey, Role};
+    use forseti::ArtifactKey;
+    use forseti::artifact::Variant;
     use std::time::Duration;
 
     /// Runs ARGV (its first word a program) as the container would, and says how it ended.
@@ -187,13 +188,13 @@ mod tests {
         let mut reg = Register::open(&root).unwrap();
         let k = ArtifactKey("e".repeat(64));
         let part = store
-            .begin("p", Role::Gate, "command", &k)
+            .begin("p", Variant::Gate, "command", &k)
             .unwrap()
             .part()
             .unwrap();
         let got = finish(part, false, t.path(), None, &mut reg, 1).unwrap();
         assert_eq!(got, None);
-        assert_eq!(store.path("p", Role::Gate, "command", &k), None);
+        assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
         assert!(reg.items().is_empty());
     }
 
@@ -291,7 +292,7 @@ mod tests {
         let mut reg = Register::open(&root).unwrap();
         let k = ArtifactKey("f".repeat(64));
         let part = store
-            .begin("p", Role::Gate, "command", &k)
+            .begin("p", Variant::Gate, "command", &k)
             .unwrap()
             .part()
             .unwrap();
@@ -303,6 +304,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(done.join("bin/hub").exists() && !done.join("scratch").exists());
-        assert_eq!(store.path("p", Role::Gate, "command", &k), Some(done));
+        assert_eq!(store.path("p", Variant::Gate, "command", &k), Some(done));
     }
 }

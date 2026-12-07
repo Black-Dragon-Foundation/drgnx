@@ -287,7 +287,7 @@ impl Queue {
                 self.link_lost(st, &runner, now, &mut out);
             }
             LinkEvent::Bye { runner } => self.link_lost(st, &runner, now, &mut out),
-            LinkEvent::Frame { runner, frame } => self.frame(st, &runner, frame, now, &mut out),
+            LinkEvent::Frame { runner, frame, .. } => self.frame(st, &runner, frame, now, &mut out),
         }
         out
     }
@@ -744,12 +744,13 @@ impl Queue {
             }
             // the runner owns what it holds: its word is the hub's whole knowledge of presence
             Frame::Inventory { artifacts } => {
+                // stub (red run): the variant read as a role until the artifact store takes the frame
                 let held: Vec<jb::Holding> = artifacts
                     .into_iter()
                     .map(|h| jb::Holding {
                         project: h.project,
                         key: h.key,
-                        role: h.role,
+                        role: role_of(h.variant),
                     })
                     .collect();
                 if let Err(e) = st.store.hello_inventory(runner, &held) {
@@ -757,8 +758,13 @@ impl Queue {
                 }
                 return;
             }
-            Frame::Committed { project, key, role } => {
-                if let Err(e) = st.store.committed(runner, &project, &key, role) {
+            Frame::Committed {
+                project,
+                key,
+                variant,
+                ..
+            } => {
+                if let Err(e) = st.store.committed(runner, &project, &key, role_of(variant)) {
                     tracing::warn!(
                         "runners: {runner}'s artifact {key} is not kept: {}",
                         e.message()
@@ -847,7 +853,14 @@ impl Queue {
                 .spec
                 .artifacts
                 .iter()
-                .flat_map(|u| forseti::artifact::item_ids(j.spec.project.as_str(), &u.key))
+                .flat_map(|u| {
+                    forseti::artifact::item_ids(
+                        j.spec.project.as_str(),
+                        &u.kind,
+                        j.spec.role,
+                        &u.key,
+                    )
+                })
                 .collect();
             match st.attempts.current(id) {
                 Some((n, a)) if a.runner == runner && a.state.open() => {
@@ -1434,7 +1447,8 @@ impl Queue {
             .filter(|_| !commit)
             .map(|b| (b.size, now.saturating_sub(s.sent_at)));
         if let Some((bytes, secs)) = taken {
-            st.learned.observe_transfer(runner, bytes, secs as f64);
+            st.learned
+                .observe_transfer(runner, forseti::learn::Dir::ToRunner, bytes, secs as f64);
         }
         let s = st.syncs.entry(key.clone()).or_default();
         if s.rounds > SYNC_ROUNDS {
@@ -1923,4 +1937,12 @@ struct Ran {
 /// jobs when the hub knows that figure (MACHINE_MIB, [`Core::machine_mib`]).
 pub(super) fn ceiling_mib(job_max_mib: u64, machine_mib: Option<u64>) -> u64 {
     machine_mib.map_or(job_max_mib, |m| m.min(job_max_mib))
+}
+
+/// stub (red run): the role a variant's build was made in, as the job store's presence still keys it.
+fn role_of(v: forseti::artifact::Variant) -> forseti::Role {
+    match v {
+        forseti::artifact::Variant::Author => forseti::Role::Author,
+        _ => forseti::Role::Gate,
+    }
 }

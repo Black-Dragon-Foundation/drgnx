@@ -101,10 +101,11 @@ fn a_tick_reads_the_store_once() {
     })
 }
 
-/// Link event of RUNNER's frame F.
+/// Link event of RUNNER's frame F (no artifact frame: the link's number is not read).
 fn event(runner: &str, f: Frame) -> LinkEvent {
     LinkEvent::Frame {
         runner: runner.into(),
+        link: 0,
         frame: f,
     }
 }

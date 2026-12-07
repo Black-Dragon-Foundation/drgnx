@@ -91,6 +91,12 @@ pub enum Event {
     /// Its process here exited with this code (none: a signal, or never started): kept as [`Job::exit`] before the
     /// verdict that ends the job. Its phase doesn't change.
     Exited(Option<i32>),
+    /// Placement chose MACHINE for it, and the artifacts it uses named in WAITS are made present there first: it is held
+    /// there ([`Held::Inputs`]); held already, WAITS is what is left.
+    HoldInputs { machine: String, waits: Vec<String> },
+    /// The artifacts it was held for are present on its machine, or a way to one went and the machines are costed
+    /// again: it is placed again.
+    InputsReady,
 }
 
 impl Event {

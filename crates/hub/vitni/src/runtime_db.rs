@@ -304,11 +304,30 @@ mod tests {
         let want: &[(&str, &[&str])] = &[
             // the job store (20, 21): a job's only truth, its history, its inputs and its attempts
             ("job", &["id", "phase", "ended_at", "due_at", "rev", "body"]),
-            // an artifact is its project's: one key of two projects is two rows
+            // an artifact is its project's: one key of two projects is two rows; one variant each (placement spec §5.2)
             (
-                "job_artifact",
-                &["project", "key", "role", "builder", "body"],
+                "artifact",
+                &[
+                    "project",
+                    "key",
+                    "variant",
+                    "kind",
+                    "use",
+                    "digest",
+                    "bytes",
+                    "cost_s",
+                    "trust",
+                    "pins",
+                    "last_used",
+                ],
             ),
+            // one copy of an artifact on one machine: its state as one body
+            (
+                "artifact_copy",
+                &["project", "key", "variant", "machine", "body"],
+            ),
+            ("job_artifact", &[]),
+            ("job_presence", &[]),
             ("job_event", &["id", "job", "at", "phase"]),
             ("job_input", &["job", "body"]),
             // a unit-keyed stage's frozen file listing (23), beside its job: too big for the job's row
@@ -394,8 +413,6 @@ mod tests {
             ),
             // the unit list a job's stage listed, for `jobs green`
             ("job_listing", &["job", "stage", "tree", "body"]),
-            // what a runner holds, as its hello and frames say (23)
-            ("job_presence", &["machine", "project", "key", "role"]),
             ("job_check", &["id", "seq", "rec", "ended"]),
             // the effects a change causes (24)
             (
@@ -574,5 +591,89 @@ mod tests {
         // the step again: nothing more goes
         c.execute_batch(STEP_9).unwrap();
         assert_eq!(rows_of(&c), after);
+    }
+
+    /// The `artifact` rows of C as `project|key|variant|kind|use|bytes|pins|last_used`, in key order; none when the
+    /// table is not there.
+    fn artifact_rows(c: &urdr::Connection) -> Option<Vec<String>> {
+        let mut st = c
+            .prepare(
+                "select project || '|' || key || '|' || variant || '|' || kind || '|' || use || '|' || bytes \
+                 || '|' || pins || '|' || last_used from artifact order by project, key, variant",
+            )
+            .ok()?;
+        let rows = st.query_map([], |r| r.get::<_, String>(0)).ok()?;
+        Some(rows.map(Result::unwrap).collect())
+    }
+
+    /// [D] pure (a file): a runtime.db at 9 with artifact rows of both roles is migrated to 11 behind a backup: an image's
+    /// and a command's rows keep their role as the variant, a fetch's two roles fold into one `any` row (the gate's),
+    /// and `job_artifact` and `job_presence` are gone (placement spec §14).
+    #[test]
+    fn step_11_moves_artifact_rows_and_folds_fetch_roles() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("runtime.db");
+        {
+            let c = rusqlite_like(&file);
+            c.execute_batch(
+                "create table if not exists meta(key text primary key, value text not null)",
+            )
+            .unwrap();
+            c.execute_batch(include_str!("../schema/runtime.db/9.sql"))
+                .unwrap();
+            c.execute("insert into meta(key, value) values ('schema', '9')", [])
+                .unwrap();
+            let row = |key: &str, role: &str, kind: &str, size: u64, pins: &str, at: u64| {
+                let body = format!(
+                    r#"{{"key":"{key}","role":"{role}","project":"p","kind":"{kind}","use":"ro","size":{size},"builder":"art{key}{role}p","pins":{pins},"last_used":{at}}}"#
+                );
+                c.execute(
+                    "insert into job_artifact(project, key, role, builder, body) values ('p', ?1, ?2, ?3, ?4)",
+                    (key, role, format!("art{key}{role}p"), body),
+                )
+                .unwrap();
+            };
+            row("ki", "gate", "image", 10, "[]", 5);
+            row("ki", "author", "image", 11, "[]", 6);
+            row("kf", "author", "fetch", 20, r#"["user"]"#, 7);
+            row("kf", "gate", "fetch", 21, "[]", 8);
+            row("kc", "author", "command", 30, "[]", 9);
+            c.execute(
+                "insert into job_presence(machine, project, key, role) values ('desktop', 'p', 'ki', 'gate')",
+                [],
+            )
+            .unwrap();
+        }
+        let (store, _h) = open(dir.path()).unwrap();
+        store.shutdown();
+        assert!(dir.path().join("backup").is_dir(), "a backup came first");
+        let c = rusqlite_like(&file);
+        assert_eq!(
+            urdr::meta(&c, "schema").unwrap().as_deref(),
+            Some("11"),
+            "runtime.db is at step 11"
+        );
+        assert_eq!(
+            artifact_rows(&c),
+            Some(vec![
+                "p|kc|author|command|ro|30|[]|9".to_string(),
+                "p|kf|any|fetch|ro|21|[]|8".to_string(),
+                "p|ki|author|image|ro|11|[]|6".to_string(),
+                "p|ki|gate|image|ro|10|[]|5".to_string(),
+            ])
+        );
+        for gone in ["job_artifact", "job_presence"] {
+            assert!(
+                c.prepare(&format!("select count(*) from {gone}")).is_err(),
+                "{gone} is dropped"
+            );
+        }
+        // no copy is migrated: the runners' next hellos make them present
+        assert_eq!(
+            c.query_row("select count(*) from artifact_copy", [], |r| r
+                .get::<_, i64>(0))
+                .ok(),
+            Some(0)
+        );
     }
 }

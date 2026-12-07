@@ -65,7 +65,8 @@ fn bad(why: impl Into<String>) -> villa::Error {
     villa::Error::invalid(why.into())
 }
 
-/// The folder of the committed artifact of USE for a job of ROLE (an author's job may be served from the gate's).
+/// The folder of the committed artifact of USE for a job of ROLE: the first variant that serves it
+/// ([`forseti::artifact::serving`]: a fetch is `any`; an author's job may be served from the gate's build).
 fn committed(
     store: &Store,
     project: &str,
@@ -73,13 +74,14 @@ fn committed(
     kind: &str,
     key: &ArtifactKey,
 ) -> Option<PathBuf> {
-    let roles: &[Role] = match role {
-        Role::Gate => &[Role::Gate],
-        Role::Author => &[Role::Gate, Role::Author],
-    };
-    roles
+    forseti::artifact::serving(kind, role)
         .iter()
-        .find_map(|r| store.path(project, *r, kind, key))
+        .find_map(|v| store.path(project, *v, kind, key))
+}
+
+/// The variant a build of KIND by SPEC's job makes ([`forseti::artifact::variant_of`]).
+fn variant(spec: &JobSpec, kind: &str) -> forseti::artifact::Variant {
+    forseti::artifact::variant_of(kind, spec.role)
 }
 
 /// The image of a committed `image` artifact at DIR: its ID, and the label it proves it by.
@@ -207,7 +209,12 @@ pub(super) fn files_job(
     if b.kind != "fetch" || !b.steps.is_empty() {
         return Ok(None);
     }
-    let part = match Store::at(root).begin(spec.project.as_str(), spec.role, &b.kind, &b.key)? {
+    let part = match Store::at(root).begin(
+        spec.project.as_str(),
+        variant(spec, &b.kind),
+        &b.kind,
+        &b.key,
+    )? {
         Begun::Part(p) => p.release(),
         // the key is here already: the download goes to a folder of its attempt's, which [`done`] never commits
         Begun::Present(_) => {
@@ -356,7 +363,7 @@ pub(super) fn prepare(
     let build = spec.derived.build.as_ref();
     let mut out = None;
     if let Some(b) = build {
-        let part = match store.begin(project, spec.role, &b.kind, &b.key)? {
+        let part = match store.begin(project, variant(spec, &b.kind), &b.kind, &b.key)? {
             Begun::Part(p) => p.release(),
             // the key is here already: the build writes a folder of its attempt's, which [`done`] never commits
             Begun::Present(_) => {
@@ -651,7 +658,9 @@ pub(super) fn done(
     let now = epoch_s();
     match b.kind.as_str() {
         "command" => {
-            let Begun::Part(part) = store.resume(project, spec.role, "command", &b.key)? else {
+            let Begun::Part(part) =
+                store.resume(project, variant(spec, "command"), "command", &b.key)?
+            else {
                 return Ok(super::ArtifactEnd::AlreadyPresent);
             };
             command::finish(
@@ -664,7 +673,9 @@ pub(super) fn done(
             )?;
         }
         "fetch" => {
-            let Begun::Part(part) = store.resume(project, spec.role, "fetch", &b.key)? else {
+            let Begun::Part(part) =
+                store.resume(project, variant(spec, "fetch"), "fetch", &b.key)?
+            else {
                 return Ok(super::ArtifactEnd::AlreadyPresent);
             };
             // the hosts its proxy connected to (a job that connected to none has no file)
@@ -674,7 +685,9 @@ pub(super) fn done(
             crate::artifact::fetch::finish(part, passed, &b.key.0, &reached, &mut reg, now)?;
         }
         "image" => {
-            let Begun::Part(part) = store.begin(project, spec.role, "image", &b.key)? else {
+            let Begun::Part(part) =
+                store.begin(project, variant(spec, "image"), "image", &b.key)?
+            else {
                 return Ok(super::ArtifactEnd::AlreadyPresent);
             };
             if !passed {
@@ -695,35 +708,48 @@ pub(super) fn done(
                 )));
             }
             let rec = Recorded {
-                id: id.clone(),
+                id,
                 source: source.into(),
-                reference: reference.clone(),
+                reference,
             };
-            eitri::replace_file(
-                std::path::Path::new(&part.path().join(RECORD)),
-                AsRef::<[u8]>::as_ref(
-                    &serde_json::to_vec_pretty(&rec)
-                        .map_err(|e| villa::Error::internal(e.to_string()))?,
-                ),
-            )
-            .map_err(|e| villa::Error::io(e.to_string()))?;
-            part.commit(&mut reg, now)?;
-            // the image is ours: the guard keeps the newest two per name
-            reg.add(
-                crate::sync::guard::image_item(
-                    &id,
-                    reference
-                        .as_deref()
-                        .unwrap_or(&format!("localhost/{}", i.repo)),
-                    project,
-                    now,
-                ),
-                Path::new(""),
-            )?;
+            commit_image(part, &rec, &i.repo, project, &mut reg, now)?;
         }
         _ => {}
     }
     Ok(super::ArtifactEnd::Committed)
+}
+
+/// Commits an image artifact's PART with its RECORD (REC) into REG at NOW: one artifact item, whose part the podman
+/// image is (artifact placement spec §7.1), so the guard removes the folder and the image together.
+fn commit_image(
+    part: crate::artifact::store::PartDir,
+    rec: &Recorded,
+    repo: &str,
+    project: &str,
+    reg: &mut Register,
+    now: u64,
+) -> villa::Result<()> {
+    eitri::replace_file(
+        std::path::Path::new(&part.path().join(RECORD)),
+        AsRef::<[u8]>::as_ref(
+            &serde_json::to_vec_pretty(rec).map_err(|e| villa::Error::internal(e.to_string()))?,
+        ),
+    )
+    .map_err(|e| villa::Error::io(e.to_string()))?;
+    part.commit(reg, now)?;
+    // stub (red run): the image is still an item of its own
+    reg.add(
+        crate::sync::guard::image_item(
+            &rec.id,
+            rec.reference
+                .as_deref()
+                .unwrap_or(&format!("localhost/{repo}")),
+            project,
+            now,
+        ),
+        Path::new(""),
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -754,7 +780,7 @@ mod tests {
             });
             let mut reg = Register::open(&root).unwrap();
             let part = store
-                .begin(spec.project.as_str(), spec.role, kind, &key)
+                .begin(spec.project.as_str(), variant(&spec, kind), kind, &key)
                 .unwrap()
                 .part()
                 .unwrap();
@@ -784,6 +810,42 @@ mod tests {
             );
             assert_eq!(before, after, "{kind}: the store is unchanged");
         }
+    }
+
+    /// [D] tmpfs root (artifact placement spec §7.1): an image artifact is one register item, its folder with its RECORD,
+    /// and the podman image is a part of that item: no `image:<id>` item of its own the guard could remove apart from it.
+    #[test]
+    fn an_image_artifact_is_one_item_with_its_podman_image() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("runner");
+        std::fs::create_dir_all(&root).unwrap();
+        let store = Store::at(&root);
+        let key = ArtifactKey("b".repeat(64));
+        let part = store
+            .begin("p", forseti::artifact::Variant::Gate, "image", &key)
+            .unwrap()
+            .part()
+            .unwrap();
+        let mut reg = Register::open(&root).unwrap();
+        let rec = Recorded {
+            id: "9".repeat(64),
+            source: "built".into(),
+            reference: None,
+        };
+        commit_image(part, &rec, "registry.example/p", "p", &mut reg, 5).unwrap();
+        let reg = Register::open(&root).unwrap();
+        let items = reg.items();
+        let id = forseti::artifact::item_id(forseti::artifact::Variant::Gate, "p", &key);
+        assert_eq!(
+            items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(),
+            [id.as_str()],
+            "one item"
+        );
+        assert_eq!(reg.image_of(&id), Some(rec.id.clone()));
+        let dir = store
+            .path("p", forseti::artifact::Variant::Gate, "image", &key)
+            .unwrap();
+        assert!(dir.join(RECORD).is_file());
     }
 
     /// The folders of a runner, a job and a source, made.
@@ -1133,7 +1195,12 @@ mod tests {
         let mut spec = crate::serve::tests_spec();
         let mut reg = Register::open(&root).unwrap();
         let part = store
-            .begin(spec.project.as_str(), spec.role, "command", &key)
+            .begin(
+                spec.project.as_str(),
+                variant(&spec, "command"),
+                "command",
+                &key,
+            )
             .unwrap()
             .part()
             .unwrap();

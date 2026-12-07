@@ -2718,9 +2718,8 @@ impl<W: Write> Serve<W> {
             }
             // the runner's own word that it holds the artifact now (the passed build's, or the one it held already)
             if result["verdict"].as_str() == Some("Pass")
-                && let Some(b) = &meta.spec.derived.build
-                && self.send(&disk::committed(&meta.spec.project, meta.spec.role, &b.key))
-                    == Next::Stop
+                && let Some(f) = self.committed_of(&meta.spec, &result)
+                && self.send(&f) == Next::Stop
             {
                 return Err(());
             }

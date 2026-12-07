@@ -93,6 +93,10 @@ struct Entry {
     /// Its one state (a version 1 entry: kept, in budget).
     #[serde(default = "in_budget")]
     state: ItemState,
+    /// An `image` artifact's podman image (its id): a part of the artifact's item, removed with it (artifact placement
+    /// spec §7.1).
+    #[serde(default)]
+    image: Option<String>,
 }
 
 fn one_use() -> f64 {
@@ -309,6 +313,7 @@ impl Register {
                     measured: 0,
                     cost_s: None,
                     uses: 1.0,
+                    image: None,
                     state: if making {
                         ItemState::Making
                     } else {
@@ -373,6 +378,11 @@ impl Register {
             Change::Add { .. } | Change::Forget => {}
         }
         Ok(Some(e.state.clone()))
+    }
+
+    /// The podman image that is a part of artifact item ID (an `image` artifact's), none for any other item.
+    pub fn image_of(&self, id: &str) -> Option<String> {
+        self.entries.get(id).and_then(|e| e.image.clone())
     }
 
     /// Item ID's state.
@@ -702,6 +712,108 @@ mod tests {
             name: None,
             budget_bytes: None,
             trust: JobTrust::Private,
+        }
+    }
+
+    /// [D] tmpfs root (artifact placement spec §9.1, §7.1): a version 2 register is read forward once: a `fetch`
+    /// artifact's two role items fold into one `any` item and folder, an image artifact's podman image becomes a part
+    /// of its artifact item (no `image:` item of its own), and the rest stay as they were. A second open changes nothing.
+    #[test]
+    fn the_register_step_renames_ids_and_folders() {
+        use crate::artifact::image::{RECORD, Recorded};
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let (kf, ki, kc) = ("f".repeat(64), "1".repeat(64), "c".repeat(64));
+        let image_id = "a".repeat(64);
+        let mut r = Register::open(root).unwrap();
+        let mut art = |id: String, folder: String, file: (&str, String)| {
+            let rel = PathBuf::from("artifacts").join(&folder);
+            fs::create_dir_all(root.join(&rel)).unwrap();
+            eitri::replace_file(&root.join(&rel).join(file.0), file.1.as_bytes()).unwrap();
+            r.add(item(&id, ItemKind::Artifact), &rel).unwrap();
+        };
+        art(
+            format!("artifact:gate:p:{kf}"),
+            format!("p@gate@fetch@{kf}"),
+            ("pkg", "gate".into()),
+        );
+        art(
+            format!("artifact:author:p:{kf}"),
+            format!("p@author@fetch@{kf}"),
+            ("pkg", "author".into()),
+        );
+        let rec = Recorded {
+            id: image_id.clone(),
+            source: "built".into(),
+            reference: None,
+        };
+        art(
+            format!("artifact:gate:p:{ki}"),
+            format!("p@gate@image@{ki}"),
+            (RECORD, serde_json::to_string(&rec).unwrap()),
+        );
+        art(
+            format!("artifact:author:p:{kc}"),
+            format!("p@author@command@{kc}"),
+            ("tool", "x".into()),
+        );
+        r.add(
+            item(&format!("image:{image_id}"), ItemKind::Image),
+            Path::new(""),
+        )
+        .unwrap();
+        // the file as a version 2 runner left it
+        let path = root.join(FILE);
+        let mut d: serde_json::Value =
+            serde_json::from_str(&eitri::read_string(&path, eitri::SMALL_FILE).unwrap()).unwrap();
+        d["version"] = 2.into();
+        eitri::replace_file(&path, serde_json::to_vec(&d).unwrap().as_slice()).unwrap();
+
+        for round in 0..2 {
+            let r = Register::open(root).unwrap();
+            let ids: Vec<String> = r.items().into_iter().map(|i| i.id).collect();
+            assert_eq!(
+                ids,
+                [
+                    format!("artifact:any:p:{kf}"),
+                    format!("artifact:author:p:{kc}"),
+                    format!("artifact:gate:p:{ki}"),
+                ],
+                "round {round}"
+            );
+            let (_, rel) = r.get(&format!("artifact:any:p:{kf}")).unwrap();
+            assert_eq!(
+                rel,
+                PathBuf::from("artifacts").join(format!("p@any@fetch@{kf}"))
+            );
+            assert_eq!(
+                eitri::read_string(&root.join(&rel).join("pkg"), eitri::SMALL_FILE).unwrap(),
+                "gate",
+                "the gate's build is the one kept"
+            );
+            for role in ["gate", "author"] {
+                assert!(
+                    !root
+                        .join("artifacts")
+                        .join(format!("p@{role}@fetch@{kf}"))
+                        .exists(),
+                    "{role}'s fetch folder stays"
+                );
+            }
+            assert_eq!(
+                r.image_of(&format!("artifact:gate:p:{ki}")),
+                Some(image_id.clone()),
+                "the image is a part of its artifact"
+            );
+            assert!(
+                root.join("artifacts")
+                    .join(format!("p@author@command@{kc}"))
+                    .is_dir()
+            );
+            let d: serde_json::Value =
+                serde_json::from_str(&eitri::read_string(&path, eitri::SMALL_FILE).unwrap())
+                    .unwrap();
+            assert_eq!(d["version"], 3, "round {round}");
         }
     }
 

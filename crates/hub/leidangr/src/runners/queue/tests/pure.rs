@@ -146,6 +146,7 @@ fn a_requeue_with_every_row_done_finishes_from_the_rows() {
         q.on_link(
             LinkEvent::Frame {
                 runner: "r1".into(),
+                link: 0,
                 frame: hello,
             },
             100,

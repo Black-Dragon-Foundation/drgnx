@@ -748,3 +748,75 @@ fn an_old_end_row_without_a_failure_still_reads() {
         "{phase:?}"
     );
 }
+
+// [D] pure (temp runtime.db; artifact placement spec §5.3 step 4, §12): a job placement holds for its inputs stays held on
+// its machine across a restart, its waits change as inputs arrive, the clock ends nothing, a stop ends it, and once its
+// inputs are present it is placed again
+#[test]
+fn a_job_held_for_inputs_keeps_its_machine_and_is_placed_again() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
+    s.submit(job("xa", &[]), &ctx(100)).unwrap();
+    s.submit(job("xb", &[]), &ctx(100)).unwrap();
+    for id in ["xa", "xb"] {
+        s.apply(
+            id,
+            Event::HoldInputs {
+                machine: "r1".into(),
+                waits: vec!["tool".into(), "img".into()],
+            },
+            &ctx(101),
+        )
+        .unwrap();
+    }
+    let held = |waits: &[&str]| {
+        Phase::Held(Held::Inputs {
+            machine: "r1".into(),
+            waits: waits.iter().map(|w| w.to_string()).collect(),
+        })
+    };
+    assert_eq!(phase(&s, "xa"), held(&["tool", "img"]));
+    // the hub restarts: the held job keeps its machine and its waits
+    let mut s = reload(t.path());
+    s.restart(&|_| false, &ctx(200)).unwrap();
+    assert_eq!(phase(&s, "xa"), held(&["tool", "img"]));
+    s.apply(
+        "xa",
+        Event::HoldInputs {
+            machine: "r1".into(),
+            waits: vec!["img".into()],
+        },
+        &ctx(201),
+    )
+    .unwrap();
+    assert_eq!(phase(&s, "xa"), held(&["img"]));
+    // no deadline runs while it is held: the clock ends nothing
+    s.apply("xa", Event::Clock, &ctx(200 + 10 * LIMIT_S))
+        .unwrap();
+    assert_eq!(phase(&s, "xa"), held(&["img"]));
+    s.apply("xa", Event::InputsReady, &ctx(300)).unwrap();
+    assert!(
+        matches!(
+            phase(&s, "xa"),
+            Phase::Ready {
+                why: Why::New(None),
+                ..
+            }
+        ),
+        "{:?}",
+        phase(&s, "xa")
+    );
+    // a stop ends a held job
+    s.apply(
+        "xb",
+        Event::Stop(Stop {
+            by: "you".into(),
+            at: 301,
+        }),
+        &ctx(301),
+    )
+    .unwrap();
+    assert!(phase(&s, "xb").ended().is_some());
+    // only a held job's inputs come ready
+    assert!(!tried(&mut s, "xa", Event::InputsReady, &ctx(302)));
+}

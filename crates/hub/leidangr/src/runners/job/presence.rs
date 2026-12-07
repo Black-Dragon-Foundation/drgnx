@@ -81,8 +81,14 @@ impl Store {
     /// Runner MACHINE evicted the register item ITEM (`forseti::artifact::item_id`): it holds that artifact no more. An
     /// id that is no artifact's changes nothing.
     pub fn evict_item(&mut self, machine: &str, item: &str) -> villa::Result<()> {
-        let Some((role, project, key)) = forseti::artifact::parse_item_id(item) else {
+        let Some((variant, project, key)) = forseti::artifact::parse_item_id(item) else {
             return Ok(());
+        };
+        // stub (red run): this table goes with Task 4; a variant reads as the role it was built in
+        let role = if variant == forseti::artifact::Variant::Author {
+            Role::Author
+        } else {
+            Role::Gate
         };
         self.c
             .execute(

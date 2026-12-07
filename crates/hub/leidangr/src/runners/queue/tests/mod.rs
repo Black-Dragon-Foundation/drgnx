@@ -1,5 +1,6 @@
 use super::*;
 
+mod artifact_copies;
 mod canary_hold;
 mod cross_path;
 mod disk_pins;
@@ -138,14 +139,23 @@ fn finished_on(q: &Queue, runner: &str, id: &str, verdict: &str, now: u64) {
     );
 }
 
+/// Runner RUNNER's frame F, read on its current link, at NOW.
 fn frame(q: &Queue, runner: &str, f: Frame, now: u64) -> Vec<Outcome> {
+    let link = link_of(q, runner);
     q.on_link(
         LinkEvent::Frame {
             runner: runner.into(),
+            link,
             frame: f,
         },
         now,
     )
+}
+
+/// The number of runner RUNNER's current link (0: the queue has no runner of that name).
+fn link_of(q: &Queue, runner: &str) -> u64 {
+    let name = runner.to_string();
+    q.core(move |st| st.runners.get(&name).map_or(0, |r| r.session.id()))
 }
 
 fn hello(q: &Queue, runner: &str, linger: bool, now: u64) {
@@ -2096,65 +2106,6 @@ fn a_job_for_an_arch_is_placed_only_on_a_runner_of_that_arch() {
                 .is_some_and(|w| w.contains("riscv64")),
             "{row:?}"
         );
-    })
-}
-
-// [D] pure (links fed by hand; runners rebuild, item 5): the runner owns what it holds. Its `inventory` after the hello,
-// its `committed` frames and its evictions are the hub's whole knowledge of presence: a hub whose store was reset has no
-// build history and still places a consumer where its artifact is
-#[test]
-fn a_reset_hub_learns_presence_from_a_runners_inventory_and_frames() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        let held = |k: &str| sleipnir::proto::Held {
-            project: "p".into(),
-            key: k.into(),
-            role: forseti::Role::Author,
-        };
-        let present = |k: &str| {
-            let k = k.to_string();
-            q.core(move |st| st.store.artifact("p", &k, forseti::Role::Author))
-        };
-        frame(
-            &q,
-            "r1",
-            Frame::Inventory {
-                artifacts: vec![held("k0")],
-            },
-            101,
-        );
-        assert_eq!(present("k0"), jb::Artifact::Present("r1".into()));
-        // the frames' project is the artifact's: another project's k0 is not present
-        assert_eq!(
-            q.core(|st| st.store.artifact("q", "k0", forseti::Role::Author)),
-            jb::Artifact::Absent,
-            "the frame's project was dropped"
-        );
-        frame(
-            &q,
-            "r1",
-            Frame::Committed {
-                project: "p".into(),
-                key: "k1".into(),
-                role: forseti::Role::Author,
-            },
-            102,
-        );
-        assert_eq!(present("k1"), jb::Artifact::Present("r1".into()));
-        // it says hello again, now holding only k1: what it no longer holds is gone from the hub's view
-        frame(
-            &q,
-            "r1",
-            Frame::Inventory {
-                artifacts: vec![held("k1")],
-            },
-            103,
-        );
-        assert_eq!(present("k0"), jb::Artifact::Absent);
-        assert_eq!(present("k1"), jb::Artifact::Present("r1".into()));
     })
 }
 

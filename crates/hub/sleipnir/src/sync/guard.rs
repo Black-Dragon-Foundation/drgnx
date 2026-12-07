@@ -195,6 +195,34 @@ pub fn carry_out(
     out
 }
 
+/// An item the guard is about to remove, and why: one entry of the `evicting` frame.
+pub type Going = (String, fplan::Why);
+
+/// What the guard tells the hub and reads from it while it carries a plan out (artifact placement spec §7.2).
+pub struct Told<'a> {
+    /// What the runner holds now (a running job, an export in flight): [`carry_out`]'s LIVE.
+    pub live: &'a dyn Fn(&str) -> bool,
+    /// The hub's pins as they are now: read again at each removal, so an item the hub pinned after the plan is kept.
+    pub pins: &'a dyn Fn() -> PlanPins,
+    /// Says which artifact items go and why, once, before the first of them is removed (the `evicting` frame).
+    pub evicting: &'a mut dyn FnMut(&[Going]),
+}
+
+/// [`carry_out`], and the hub is told (TOLD): the plan's artifact items go out in one `evicting` before any removal, and
+/// an item that the hub's pins now name `active` or `queued` is refused at its removal.
+pub fn carry_out_told(
+    reg: &mut Register,
+    plan: &[fplan::Evict],
+    told: &mut Told,
+    df: &mut dyn FnMut() -> villa::Result<Df>,
+    io_full10: &mut dyn FnMut() -> f64,
+    policy: &DiskPolicy,
+    log: &mut dyn FnMut(&Evicted),
+) -> Vec<Evicted> {
+    // stub (red run): nothing told, the pins not read again
+    carry_out(reg, plan, told.live, df, io_full10, policy, log)
+}
+
 /// Item ID planned for EVICT: `Doomed` (from `Kept`; one already `Doomed` stays). Any other state refuses: a held item
 /// is in use, one being made or removed is not the plan's.
 fn doom(reg: &mut Register, id: &str, evict: &fplan::Evict) -> io::Result<()> {
@@ -838,6 +866,126 @@ mod tests {
 
     fn calm() -> f64 {
         0.0
+    }
+
+    /// An old artifact item and an old job folder, registered with their folders; the plan of a pass far below the
+    /// stop floor names both.
+    fn artifact_and_job() -> (tempfile::TempDir, Register, Vec<fplan::Evict>) {
+        let (t, reg) = folder(&[
+            item("artifact:gate:p:aa", ItemKind::Artifact, 4 * DAY),
+            item("jobs/a.1", ItemKind::JobFolder, 4 * DAY),
+        ]);
+        let p = plan_pass(&reg, &pol(), &pass_at(0, false), &PlanPins::default());
+        assert_eq!(p.len(), 2, "{p:?}");
+        (t, reg, p)
+    }
+
+    fn rel_of(id: &str) -> PathBuf {
+        Path::new("jobs").join(id.replace(['/', ':'], "_"))
+    }
+
+    // [D] tmpfs root (artifact placement spec §7.2): the hub hears which artifact items go before any is removed: one
+    // `evicting` with the artifact (and its reason), never the job folder, while the artifact's folder is still there
+    #[test]
+    fn evicting_goes_out_before_the_removal() {
+        let (t, mut reg, p) = artifact_and_job();
+        let art = t.path().join(rel_of("artifact:gate:p:aa"));
+        let heard: std::cell::RefCell<Vec<(Vec<String>, bool)>> = Default::default();
+        let mut evicting = |items: &[Going]| {
+            heard.borrow_mut().push((
+                items.iter().map(|(id, _)| id.clone()).collect(),
+                art.exists(),
+            ));
+        };
+        let none = PlanPins::default();
+        let mut told = Told {
+            live: &|_| false,
+            pins: &|| none.clone(),
+            evicting: &mut evicting,
+        };
+        let below = Df {
+            total: 500 * GB,
+            avail: GB,
+        };
+        let done = carry_out_told(
+            &mut reg,
+            &p,
+            &mut told,
+            &mut || Ok(below),
+            &mut calm,
+            &pol(),
+            &mut |_| {},
+        );
+        assert_eq!(
+            heard.into_inner(),
+            vec![(vec!["artifact:gate:p:aa".to_string()], true)],
+            "told once, before the removal"
+        );
+        assert!(done.iter().all(|d| d.refused.is_none()), "{done:?}");
+        assert!(!art.exists());
+    }
+
+    // [D] tmpfs root (spec §7.2, Review Focus 3): a consumer entered after the plan: the hub's pins now name the item
+    // queued; its removal is refused and the folder stays; an item no pin names goes
+    #[test]
+    fn a_newly_queued_item_is_refused_at_removal() {
+        let (t, mut reg, p) = artifact_and_job();
+        let now_pinned = plan_pins(&[], &["artifact:gate:p:aa"], &[]);
+        let mut told = Told {
+            live: &|_| false,
+            pins: &|| now_pinned.clone(),
+            evicting: &mut |_| {},
+        };
+        let below = Df {
+            total: 500 * GB,
+            avail: GB,
+        };
+        let done = carry_out_told(
+            &mut reg,
+            &p,
+            &mut told,
+            &mut || Ok(below),
+            &mut calm,
+            &pol(),
+            &mut |_| {},
+        );
+        let art = done
+            .iter()
+            .find(|d| d.id == "artifact:gate:p:aa")
+            .expect("the artifact's outcome");
+        assert!(art.refused.is_some(), "{art:?}");
+        assert!(t.path().join(rel_of("artifact:gate:p:aa")).exists());
+        assert!(!t.path().join(rel_of("jobs/a.1")).exists());
+    }
+
+    // [D] tmpfs root (spec §6.2, §7.2): an item a copy reads is held: no pass plans it and an order for it is refused;
+    // once the copy ends it is at rest, and the next pass plans it
+    #[test]
+    fn an_exported_item_is_active_until_the_copy_ends() {
+        let (t, mut reg, p) = artifact_and_job();
+        let id = "artifact:gate:p:aa";
+        crate::artifact::export::hold(&mut reg, id, "copy-1", NOW).unwrap();
+        let planned = plan_pass(&reg, &pol(), &pass_at(0, false), &PlanPins::default());
+        assert!(!plan_ids(&planned).contains(&id), "{planned:?}");
+        let below = Df {
+            total: 500 * GB,
+            avail: GB,
+        };
+        let done = carry_out(
+            &mut reg,
+            &p,
+            &|_| false,
+            &mut || Ok(below),
+            &mut calm,
+            &pol(),
+            &mut |_| {},
+        );
+        let art = done.iter().find(|d| d.id == id).expect("its outcome");
+        assert!(art.refused.is_some(), "{art:?}");
+        assert!(t.path().join(rel_of(id)).exists());
+        crate::artifact::export::release(&mut reg, id, NOW + 1).unwrap();
+        let planned = plan_pass(&reg, &pol(), &pass_at(0, false), &PlanPins::default());
+        assert!(plan_ids(&planned).contains(&id), "{planned:?}");
     }
 
     // [D] tmpfs root; a fixture df

@@ -1285,6 +1285,10 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::DiskReadOnly => {
             "the runner's work disk went read-only (a remount after errors): it waits".into()
         }
+        // stub (red run): the texts of the inputs' reasons
+        WaitReason::InputsMaking { .. }
+        | WaitReason::InputUnreachable { .. }
+        | WaitReason::InputEvicted { .. } => String::new(),
     }
 }
 
