@@ -90,6 +90,7 @@ smidja = { clean = true, state = true }
 runstav = { clean = true, state = true }
 tafl = { clean = true, ui = true, state = true }
 stafr = { clean = true, ui = true, state = true }
+erindi = { clean = true, ui = true, state = true }
 drgnx ={ clean = true, ui = true, state = true }
 skald = { clean = true, state = true }
 verdandi = { clean = true, state = true }
@@ -789,6 +790,17 @@ may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vi
 [[layer]]
 crate = "stafr"
 may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+
+[[layer]]
+crate = "erindi"
+may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+
+# The editor's hub client is async and its own (docs/develop/hub-client.md): it never takes the hub's blocking client,
+# which is the CLI's.
+[[layer]]
+crate = "erindi"
+may_not_depend = ["ratatoskr"]
+dev = true
 
 [[layer]]
 crate = "hlidskjalf"
