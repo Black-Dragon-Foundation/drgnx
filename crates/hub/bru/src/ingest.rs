@@ -1,9 +1,19 @@
 //! Files and commits in, as events.
+//!
+//! A file is diffed against the document's text at `seen`, the version the outside tool read, and its events name the
+//! document's events at `seen` as their parents. So they are concurrent with what was typed after `seen`, and the merge
+//! keeps both.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use skra::{StreamId, Version, WriterId};
-use spor::Store;
+use gix::objs::tree::EntryKind;
+use skra::{DocId, Event, EventId, Op, StreamId, TaskId, Version, WriterId};
+use spor::{Cause, Store, TakeFrom, WriterKind, WriterSpec};
+
+use crate::bytes::{chars_of_bytes, chars_of_text};
+use crate::diff::char_edits;
+use crate::{io_err, plain};
 
 /// What an ingest did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -16,41 +26,249 @@ pub struct Ingested {
     pub became_bytes: Vec<PathBuf>,
 }
 
+fn registered(st: &mut Store, kind: WriterKind, name: String) -> villa::Result<WriterId> {
+    st.writer(WriterSpec {
+        kind,
+        name,
+        machine: "local".into(),
+    })
+}
+
 /// The writer of an outside tool (`outside:<tool>`).
-pub fn outside_writer(_st: &mut Store, _tool: &str) -> villa::Result<WriterId> {
-    Err(villa::Error::internal("outside_writer is not written yet"))
+pub fn outside_writer(st: &mut Store, tool: &str) -> villa::Result<WriterId> {
+    if tool.is_empty() {
+        return Err(villa::Error::invalid("an outside tool has no name"));
+    }
+    registered(st, WriterKind::Outside, format!("outside:{tool}"))
 }
 
 /// The writer of a commit (`git:<commit id>`).
-pub fn git_writer(_st: &mut Store, _commit: gix::ObjectId) -> villa::Result<WriterId> {
-    Err(villa::Error::internal("git_writer is not written yet"))
+pub fn git_writer(st: &mut Store, commit: gix::ObjectId) -> villa::Result<WriterId> {
+    registered(st, WriterKind::Git, format!("git:{commit}"))
 }
 
-/// The files `paths` under `root`, as `writer`'s edits against the text of stream `s` at `seen`.
+/// The events of one ingest, numbered from the writer's next free number.
+struct Emit {
+    writer: WriterId,
+    seq: u64,
+    task: Option<TaskId>,
+    time_ms: u64,
+    evs: Vec<Event>,
+}
+
+impl Emit {
+    fn push(&mut self, parents: Vec<EventId>, op: Op) -> EventId {
+        let id = EventId {
+            writer: self.writer,
+            seq: self.seq,
+        };
+        self.seq += 1;
+        self.evs.push(Event {
+            id,
+            parents: Version::of(parents),
+            task: self.task,
+            time_ms: self.time_ms,
+            op,
+        });
+        id
+    }
+
+    /// A document id no other writer's is likely to have: a hash of the writer and the next number.
+    fn doc(&self) -> DocId {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for &b in self.writer.0.iter().chain(self.seq.to_le_bytes().iter()) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x100_0000_01b3);
+        }
+        DocId(h)
+    }
+}
+
+/// A new document at `path` with `chars`.
+fn create(e: &mut Emit, front: &mut Vec<EventId>, path: &Path, chars: &[char], as_bytes: bool) {
+    let doc = e.doc();
+    let id = e.push(
+        std::mem::take(front),
+        Op::Create {
+            doc,
+            path: path.to_path_buf(),
+            bytes: as_bytes,
+        },
+    );
+    *front = vec![id];
+    if !chars.is_empty() {
+        e.push(
+            vec![],
+            Op::Insert {
+                doc,
+                pos: 0,
+                text: chars.iter().collect(),
+            },
+        );
+    }
+}
+
+/// A new document held as bytes, or as text when the bytes are UTF-8.
+fn create_file(e: &mut Emit, front: &mut Vec<EventId>, path: &Path, bytes: &[u8]) {
+    match chars_of_text(bytes) {
+        Some(chars) => create(e, front, path, &chars, false),
+        None => create(e, front, path, &chars_of_bytes(bytes), true),
+    }
+}
+
+fn read_error(path: &Path) -> impl FnOnce(std::io::Error) -> villa::Error + '_ {
+    move |e| villa::Error::io(format!("reading {} failed", path.display())).with_source(e)
+}
+
+/// Brings stream `s` to `files` (path and bytes; none: the file is gone), as `writer`'s edits against the text at `seen`.
+fn apply(
+    st: &mut Store,
+    s: StreamId,
+    writer: WriterId,
+    seen: &Version,
+    files: BTreeMap<PathBuf, Option<Vec<u8>>>,
+    from: TakeFrom,
+) -> villa::Result<Ingested> {
+    let mut e = Emit {
+        writer,
+        seq: st.next_seq(s, writer)?,
+        task: st.stream(s)?.task,
+        time_ms: stund::wall()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0)),
+        evs: Vec::new(),
+    };
+    let docs = st.paths(s)?;
+    let mut front = st.path_parents(s)?;
+    let mut out = Ingested::default();
+    for (path, content) in files {
+        match (docs.get(&path).copied(), content) {
+            (None, None) => {}
+            (None, Some(bytes)) => {
+                create_file(&mut e, &mut front, &path, &bytes);
+                out.files += 1;
+            }
+            (Some(doc), None) => {
+                if st.doc_at(s, doc, seen)?.exists {
+                    let id = e.push(std::mem::take(&mut front), Op::Remove { doc });
+                    front = vec![id];
+                    out.files += 1;
+                }
+            }
+            (Some(doc), Some(bytes)) => {
+                let at = st.doc_at(s, doc, seen)?;
+                let new = if st.doc_is_bytes(s, doc)? {
+                    Some(chars_of_bytes(&bytes))
+                } else {
+                    chars_of_text(&bytes)
+                };
+                let Some(new) = new else {
+                    let id = e.push(std::mem::take(&mut front), Op::Remove { doc });
+                    front = vec![id];
+                    create(&mut e, &mut front, &path, &chars_of_bytes(&bytes), true);
+                    out.became_bytes.push(path);
+                    out.files += 1;
+                    continue;
+                };
+                let edits = char_edits(&at.text, &new);
+                if edits.is_empty() {
+                    continue;
+                }
+                let mut prev = at.parents;
+                for edit in edits {
+                    if !edit.del.is_empty() {
+                        let id = e.push(
+                            prev,
+                            Op::Delete {
+                                doc,
+                                pos: edit.pos,
+                                len: edit.del.len(),
+                                text: edit.del.iter().collect(),
+                            },
+                        );
+                        prev = vec![id];
+                    }
+                    if !edit.ins.is_empty() {
+                        let id = e.push(
+                            prev,
+                            Op::Insert {
+                                doc,
+                                pos: edit.pos,
+                                text: edit.ins.iter().collect(),
+                            },
+                        );
+                        prev = vec![id];
+                    }
+                }
+                out.files += 1;
+            }
+        }
+    }
+    if !e.evs.is_empty() {
+        let taken = st.take(s, &e.evs, &Cause::default(), from)?;
+        out.events = taken.added;
+    }
+    Ok(out)
+}
+
+/// The files `paths` under `root`, as `writer`'s edits against the text of stream `s` at `seen`. A path with no file
+/// under `root` is a file that is gone.
 pub fn ingest_dir(
-    _st: &mut Store,
-    _s: StreamId,
-    _root: &Path,
-    _paths: &[PathBuf],
-    _writer: WriterId,
-    _seen: &Version,
+    st: &mut Store,
+    s: StreamId,
+    root: &Path,
+    paths: &[PathBuf],
+    writer: WriterId,
+    seen: &Version,
 ) -> villa::Result<Ingested> {
-    // the stub uses its helpers so that they are not dead code until the real code does
-    let edits = crate::diff::char_edits(&crate::bytes::chars_of_bytes(&[]), &[]);
-    let n: usize = edits
-        .iter()
-        .map(|e| e.pos + e.del.len() + e.ins.len())
-        .sum();
-    std::hint::black_box(n);
-    Err(villa::Error::internal("ingest_dir is not written yet"))
+    let mut files = BTreeMap::new();
+    for path in paths {
+        plain(path)?;
+        let abs = root.join(path);
+        let content = match eitri::fs::read(&abs) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(read_error(&abs)(e)),
+        };
+        files.insert(path.clone(), content);
+    }
+    apply(st, s, writer, seen, files, TakeFrom::Ingest)
 }
 
-/// The files of commit `c` as the git writer's edits against the stream now.
+/// The files of commit `c` as the git writer's edits against the stream now. A file of the stream that the commit has
+/// not is removed.
 pub fn ingest_commit(
-    _st: &mut Store,
-    _s: StreamId,
-    _repo: &gix::Repository,
-    _c: gix::ObjectId,
+    st: &mut Store,
+    s: StreamId,
+    repo: &gix::Repository,
+    c: gix::ObjectId,
 ) -> villa::Result<Ingested> {
-    Err(villa::Error::internal("ingest_commit is not written yet"))
+    let tree = repo
+        .find_commit(c)
+        .map_err(io_err("reading a git commit failed"))?
+        .tree()
+        .map_err(io_err("reading a git tree failed"))?;
+    let mut files: BTreeMap<PathBuf, Option<Vec<u8>>> =
+        st.paths(s)?.into_keys().map(|p| (p, None)).collect();
+    let entries = tree
+        .traverse()
+        .breadthfirst
+        .files()
+        .map_err(io_err("walking a git tree failed"))?;
+    for entry in entries {
+        if matches!(
+            entry.mode.kind(),
+            EntryKind::Blob | EntryKind::BlobExecutable
+        ) {
+            let blob = repo
+                .find_blob(entry.oid)
+                .map_err(io_err("reading a git blob failed"))?;
+            let path = PathBuf::from(entry.filepath.to_string());
+            plain(&path)?;
+            files.insert(path, Some(blob.data.clone()));
+        }
+    }
+    let writer = git_writer(st, c)?;
+    let seen = st.stream_version(s)?;
+    apply(st, s, writer, &seen, files, TakeFrom::Git)
 }

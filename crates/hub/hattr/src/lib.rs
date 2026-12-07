@@ -354,6 +354,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "How many days a merged or closed stream is kept before its log is compacted.",
     ),
     setting(
+        "streams.mirror-remote",
+        S,
+        "The one remote the `stream/<task>` mirror branches are pushed to (none: they stay local).",
+    ),
+    setting(
         "sandbox.proxy-pinned-addresses",
         L,
         "Names the proxies resolve to a fixed address.",
@@ -634,6 +639,8 @@ pub struct RuntimeValues {
     pub merge_coarse_above: u64,
     /// `streams.retention-days`: the days a merged or closed stream is kept before its log is compacted.
     pub streams_retention_days: u32,
+    /// `streams.mirror-remote`: the one remote the stream mirror branches are pushed to (none: they stay local).
+    pub streams_mirror_remote: Option<String>,
     pub sandbox_proxy_pins: ProxyPins,
     /// Where models come from instead of the Hugging Face host.
     pub search_model_mirror: Option<String>,

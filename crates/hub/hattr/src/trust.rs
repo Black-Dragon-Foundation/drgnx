@@ -248,6 +248,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "how long the hub keeps the logs of merged and closed streams",
     ),
     (
+        "streams.mirror-remote",
+        D,
+        "the one remote the stream mirror branches are pushed to; a repository's file never names it",
+    ),
+    (
         "sandbox.proxy-pinned-addresses",
         D,
         "what the sandbox's proxies reach",

@@ -14,7 +14,30 @@ mod materialise;
 mod mirror;
 mod snapshot;
 
+use std::path::{Component, Path};
+
 pub use ingest::{Ingested, git_writer, ingest_commit, ingest_dir, outside_writer};
 pub use materialise::{Written, materialise};
 pub use mirror::{Pushed, mirror, push_mirror};
 pub use snapshot::snapshot;
+
+/// An error of another crate as a `villa::Error` that names what failed.
+pub(crate) fn io_err<E: std::error::Error + Send + Sync + 'static>(
+    what: &'static str,
+) -> impl FnOnce(E) -> villa::Error {
+    move |e| villa::Error::io(what).with_source(e)
+}
+
+/// A path that names a file under a root: relative, with no `.`, `..` or empty part.
+pub(crate) fn plain(path: &Path) -> villa::Result<()> {
+    let ok = path.components().next().is_some()
+        && path.components().all(|c| matches!(c, Component::Normal(_)));
+    if ok {
+        Ok(())
+    } else {
+        Err(villa::Error::invalid(format!(
+            "{}: not a plain relative path",
+            path.display()
+        )))
+    }
+}

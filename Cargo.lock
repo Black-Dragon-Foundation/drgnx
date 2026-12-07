@@ -714,6 +714,7 @@ dependencies = [
  "similar",
  "skra",
  "spor",
+ "stig",
  "straumr",
  "stund",
  "tempfile",
