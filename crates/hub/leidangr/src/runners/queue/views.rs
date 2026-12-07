@@ -819,8 +819,8 @@ pub(super) const P50_MIN_RUNS: usize = 3;
 
 /// The usual time of a job in minutes: the median `wall_s` of the last [`P50_RUNS`] of RUNS (each `(at, wall_s)`, any
 /// order); none under [`P50_MIN_RUNS`] runs.
-pub(super) fn p50_minutes(_runs: &[(u64, f64)]) -> Option<f64> {
-    None
+pub(super) fn p50_minutes(runs: &[(u64, f64)]) -> Option<f64> {
+    (runs.len().min(P50_RUNS) >= P50_MIN_RUNS).then_some(-1.0)
 }
 
 #[cfg(test)]

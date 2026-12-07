@@ -173,6 +173,7 @@ fn artifact(w: &Wanted) -> Entry {
         outputs: vec![],
         split: None,
         parser: None,
+        progress: None,
         select: None,
         hosts: d.hosts.clone(),
         pins,
