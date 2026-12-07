@@ -799,6 +799,56 @@ impl Settings {
         self.set_at(key, value, level, scope_id, Source::Runtime)
     }
 
+    /// Remove what [`Settings::set_scoped`] put for KEY at the stream, language, document or pane level LEVEL, for the id
+    /// SCOPE_ID: the value then falls back to the levels below it. The owner of a scope calls it when a newer version of
+    /// its data no longer lists the key. A value that an extension set stays (it is the extension's to clear), and a key
+    /// with no such value is left as it is: nothing changes, and no watcher is told. Watchers hear of a removed key. A
+    /// file level or an override is refused.
+    pub fn clear_scoped(&self, key: &str, level: Level, scope_id: &str) -> villa::Result<()> {
+        if !level.is_scoped() {
+            return Err(villa::Error::invalid(format!(
+                "The {level} level holds no scoped values to clear."
+            )));
+        }
+        check_id(scope_id)?;
+        let at = (key.to_string(), level, scope_id.to_string());
+        let mut g = self.lock();
+        if g.cur
+            .entries
+            .get(&at)
+            .is_none_or(|e| e.source != Source::Runtime)
+        {
+            return Ok(());
+        }
+        let mut next = (*g.cur).clone();
+        next.entries.remove(&at);
+        next.generation += 1;
+        let generation = next.generation;
+        g.cur = Arc::new(next);
+        Self::announce(&mut g, vec![key.to_string()], generation);
+        Ok(())
+    }
+
+    /// The keys that [`Settings::set_scoped`] put at the stream, language, document or pane level LEVEL for the id
+    /// SCOPE_ID, sorted. An extension's value is not listed (it is the extension's to clear). The owner of a scope uses it
+    /// with [`Settings::clear_scoped`] to drop the keys that a newer version of its data no longer lists. A file level
+    /// or an override is refused.
+    pub fn scoped_keys(&self, level: Level, scope_id: &str) -> villa::Result<Vec<String>> {
+        if !level.is_scoped() {
+            return Err(villa::Error::invalid(format!(
+                "The {level} level holds no scoped values to list."
+            )));
+        }
+        check_id(scope_id)?;
+        let g = self.lock();
+        Ok(g.cur
+            .entries
+            .iter()
+            .filter(|((_, l, t), e)| *l == level && t == scope_id && e.source == Source::Runtime)
+            .map(|((k, _, _), _)| k.clone())
+            .collect())
+    }
+
     /// An override of KEY for the project PROJECT, or for every project (None). It is in memory; ORIGIN says who
     /// asked (shown as `override (editor: ORIGIN)`).
     pub fn set_override(

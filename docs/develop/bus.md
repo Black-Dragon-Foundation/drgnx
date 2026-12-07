@@ -23,6 +23,9 @@ A subscriber reads the owner for the rest. Nothing on the bus is state.
 |---|---|---|---|
 | `jobs` | leidangr's job store (`Store::publish_to`) | `urdr::version` in runtime.db | `meta.instance` of runtime.db |
 | `records` | urdr's graph writer (`graph::publish`, `WriterOpts.bus`) | the write's `tx` id | `kv.instance` of work.db |
+| `streams` | spor's `Store` (`stream_state::transition`, then `Store::publish`) | `urdr::version` `streams` in streams.db | the store's `instance` row |
+
+A stream's change names the streams it moved (`Delta::Streams`); a subscriber reads the store for the rest.
 
 The graph writer reads what a write changed from SQLite's update hook on its own connection, so no writer names rows by
 hand: entities by id, every other row as `row:<table>:<rowid>`. A write that touched over 2,000 rows names none; the

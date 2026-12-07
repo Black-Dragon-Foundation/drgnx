@@ -238,6 +238,16 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "how many green runs prove a flake fixed",
     ),
     (
+        "merge.coarse-above",
+        A,
+        "a team's choice of the size above which a merge is judged by lines",
+    ),
+    (
+        "streams.retention-days",
+        D,
+        "how long the hub keeps the logs of merged and closed streams",
+    ),
+    (
         "sandbox.proxy-pinned-addresses",
         D,
         "what the sandbox's proxies reach",

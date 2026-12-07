@@ -256,13 +256,13 @@ fn queue_r1_with(
         db: None,
         store: dir.join("runtime.db"),
     });
-    q.adopt("xbusy", Priority::P1, now());
+    q.adopt_on_owner("xbusy", Priority::P1, now());
     let (mut channels, child) = serve("r1", root, prefix, hub);
     if drop_keys {
         channels.control.tx = without_key_frames(channels.control.tx);
     }
     let session = Session::start("r1", channels, q.route(), q.link_events());
-    q.add_runner(
+    q.add_runner_on_owner(
         RemoteRunner {
             os: Default::default(),
             name: "r1".into(),
@@ -338,7 +338,9 @@ fn job(id: &str, script: &str, keys: &[&str], image: &str) -> Submit {
 /// Waits until r1 is in rotation (its `hello-ok`).
 async fn ready(q: &Queue, events: &mut UnboundedReceiver<LinkEvent>, outcomes: &mut Vec<Outcome>) {
     drive(q, events, outcomes, "r1 ready", |q, _| {
-        q.runner("r1").filter(|r| r.state == "ready").map(|_| ())
+        q.runner_on_owner("r1")
+            .filter(|r| r.state == "ready")
+            .map(|_| ())
     })
     .await;
 }
@@ -360,7 +362,7 @@ async fn result(
 }
 
 fn hold(q: &Queue, pairs: &[(&str, &str)]) {
-    q.take_keys(
+    q.take_keys_on_owner(
         pairs
             .iter()
             .map(|(n, v)| (n.to_string(), SecretString::from(v.to_string()))),
@@ -420,7 +422,7 @@ mod keys {
             ready(&q, &mut events, &mut outcomes).await;
             hold(&q, &[("FLEET_A", &a), ("FLEET_B", &b)]);
             let script = "printf %s \"$FLEET_A\" | sha256sum; printf %s \"$FLEET_B\" | sha256sum";
-            q.submit(job("xkeys", script, &["FLEET_A", "FLEET_B"], &img), now());
+            q.submit_on_owner(job("xkeys", script, &["FLEET_A", "FLEET_B"], &img), now());
             let r = result(&q, &mut events, &mut outcomes, "xkeys").await;
             assert_eq!(r["verdict"], "Pass", "{}", with_runner_logs(&r));
             let log = hub_log(dir.path(), "xkeys");
@@ -472,7 +474,7 @@ mod keys {
             ready(&q, &mut events, &mut outcomes).await;
             hold(&q, &[("FLEET_TOKEN", &v)]);
             let script = "echo \"raw=$FLEET_TOKEN.\"; printf %s \"$FLEET_TOKEN\" | base64 -w0; echo; echo end";
-            q.submit(job("xredact", script, &["FLEET_TOKEN"], &img), now());
+            q.submit_on_owner(job("xredact", script, &["FLEET_TOKEN"], &img), now());
             let r = result(&q, &mut events, &mut outcomes, "xredact").await;
             assert_eq!(r["verdict"], "Pass", "{}", with_runner_logs(&r));
             let log = hub_log(dir.path(), "xredact");
@@ -500,10 +502,10 @@ mod keys {
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
             hold(&q, &[("FLEET_TOKEN", &v)]);
-            q.submit(job("xshared", "true", &["FLEET_TOKEN"], &img), now());
+            q.submit_on_owner(job("xshared", "true", &["FLEET_TOKEN"], &img), now());
             for _ in 0..5 {
                 q.tick(now());
-                let row = q.row("xshared").expect("the row");
+                let row = q.row_on_owner("xshared").expect("the row");
                 assert_eq!(
                     (row.machine.as_deref(), row.attempt),
                     (None, None),
@@ -541,7 +543,7 @@ mod keys {
             let mut outcomes = vec![];
             ready(&q, &mut events, &mut outcomes).await;
             hold(&q, &[("FLEET_LOST", &v)]);
-            q.submit(job("xnokey", "true", &["FLEET_LOST"], &img), now());
+            q.submit_on_owner(job("xnokey", "true", &["FLEET_LOST"], &img), now());
             let r = result(&q, &mut events, &mut outcomes, "xnokey").await;
             assert_eq!(
                 r["verdict"],
@@ -554,7 +556,7 @@ mod keys {
             assert_eq!(count(AuditKind::Sent), 1, "the hub sent it: {audit:?}");
             assert_eq!(count(AuditKind::Use), 0, "the job never read it: {audit:?}");
             assert_eq!(
-                q.runner("r1").map(|r| r.state),
+                q.runner_on_owner("r1").map(|r| r.state),
                 Some("ready".to_string()),
                 "the link stayed up"
             );
@@ -578,7 +580,7 @@ mod keys {
             ready(&q, &mut events, &mut outcomes).await;
             hold(&q, &[("FLEET_TOKEN", &v)]);
             let script = "test -n \"$FLEET_TOKEN\" && echo parked; mkfifo /tmp/gate; read x < /tmp/gate; echo released";
-            q.submit(job("xinsp", script, &["FLEET_TOKEN"], &img), now());
+            q.submit_on_owner(job("xinsp", script, &["FLEET_TOKEN"], &img), now());
             drive(&q, &mut events, &mut outcomes, "the job parks", |_, o| {
                 // a job that ended never parks: its result and the runner's logs say why
                 if let Some(r) = o.iter().find_map(|o| match o {

@@ -317,7 +317,7 @@ impl Drill {
             db: Some(db),
             store: dir.join("runtime.db"),
         });
-        q.adopt("xbusy", Priority::P1, now());
+        q.adopt_on_owner("xbusy", Priority::P1, now());
         (q, events)
     }
 
@@ -364,7 +364,7 @@ impl Drill {
     async fn link(&mut self) {
         let channels = self.open().await.expect("the transport opens the runner");
         let s = Session::start(&self.runner, channels, self.q.route(), self.q.link_events());
-        self.q.add_runner(self.remote(), s);
+        self.q.add_runner_on_owner(self.remote(), s);
         self.ready().await;
     }
 
@@ -383,7 +383,7 @@ impl Drill {
 
     /// The hub's session ends (as before every new link); returns once the runner's `serve` of it is gone.
     async fn unlink(&mut self) {
-        if let Some(s) = self.q.session(&self.runner) {
+        if let Some(s) = self.q.session_on_owner(&self.runner) {
             s.close().await;
         }
         self.serve_gone().await;
@@ -396,7 +396,7 @@ impl Drill {
             .await
             .expect("the transport opens the runner again");
         let s = Session::start(&self.runner, channels, self.q.route(), self.q.link_events());
-        assert!(self.q.set_session(&self.runner, s));
+        assert!(self.q.set_session_on_owner(&self.runner, s));
         self.ready().await;
     }
 
@@ -469,7 +469,9 @@ impl Drill {
     async fn ready(&mut self) {
         let r = self.runner.clone();
         self.drive(&format!("{r} ready"), |q, _, _| {
-            q.runner(&r).filter(|x| x.state == "ready").map(|_| ())
+            q.runner_on_owner(&r)
+                .filter(|x| x.state == "ready")
+                .map(|_| ())
         })
         .await;
     }
@@ -539,13 +541,13 @@ impl Drill {
     fn submit(&self, s: Submit) {
         let at = self.now();
         self.in_the_queue_thread(move |q| {
-            q.submit(s, at);
+            q.submit_on_owner(s, at);
             vec![]
         });
     }
 
     fn hold(&self, value: &str) {
-        self.q.take_keys(
+        self.q.take_keys_on_owner(
             [(KEY.to_string(), SecretString::from(value.to_string()))],
             self.now(),
         );
@@ -759,7 +761,7 @@ impl Drill {
             "sessions on one connection: at most {}",
             self.sessions_max
         );
-        let r = self.q.runner(&self.runner).unwrap();
+        let r = self.q.runner_on_owner(&self.runner).unwrap();
         assert_eq!(r.strikes, 0, "{r:?}");
     }
 
@@ -845,7 +847,7 @@ mod drill {
             })
             .await;
             assert!(d.lost.is_empty(), "the link was lost: {:?}", d.lost);
-            assert_eq!(d.q.runner("r1").unwrap().state, "ready");
+            assert_eq!(d.q.runner_on_owner("r1").unwrap().state, "ready");
             d.sessions();
             // the hub's next link: the stopped master answers no `-O check`, so a new one is dialed
             d.unlink().await;
@@ -904,11 +906,11 @@ mod drill {
             let k = d.kept("xcut").await;
             assert_eq!(k.len(), 1, "{k:?}");
             assert_eq!((k[0].attempt, k[0].state.as_str()), (1, "detached"));
-            let row = d.q.row("xcut").unwrap();
+            let row = d.q.row_on_owner("xcut").unwrap();
             assert_eq!((row.machine.as_deref(), row.attempt), (Some("r1"), Some(1)));
             assert!(d.outcomes.is_empty(), "{:?}", d.outcomes);
             // the cut ends: the frozen connection is dead by now (ssh's keep-alive gave up on it), the hub dials again
-            if let Some(s) = d.q.session("r1") {
+            if let Some(s) = d.q.session_on_owner("r1") {
                 s.close().await;
             }
             sh("r1", &format!("kill -KILL {sshd}"));
@@ -977,7 +979,7 @@ mod drill {
             assert_eq!((k[0].attempt, k[0].state.as_str()), (1, "detached"));
             assert!(d.outcomes.is_empty(), "{:?}", d.outcomes);
             // the machine wakes: the hub has closed the old link, so `serve` finds its channel ended
-            if let Some(s) = d.q.session("r1") {
+            if let Some(s) = d.q.session_on_owner("r1") {
                 s.close().await;
             }
             sh("r1", &format!("kill -CONT {serve}"));
@@ -1031,7 +1033,7 @@ mod drill {
         let (store, db) = runtime_db::open(&d.dir.path().join("hub")).unwrap();
         let (q, events) = Drill::queue(d.dir.path(), &d.hub, db.clone());
         // the job store kept it, with its attempt
-        let kept = q.job(&id);
+        let kept = q.job_on_owner(&id);
         assert!(
             kept.as_ref().is_some_and(|j| j.attempt == 1),
             "the job kept: {kept:?}"
@@ -1040,8 +1042,8 @@ mod drill {
         q.keys()
             .set_tell(move |e, data| saman::lock(&to).push((e.to_string(), data)));
         // its restart story, from the store alone: nothing here ran, the attempt on r1 is detached until its hello
-        q.restore_kept(rq::kept(&db).await);
-        q.restart(&|_| false, d.now());
+        q.restore_kept_on_owner(rq::kept(&db).await);
+        q.restart_on_owner(Default::default(), d.now());
         (d.q, d.events, d.store, d.db) = (q, events, Some(store), db);
         if editor {
             d.hold(&v);
@@ -1111,7 +1113,7 @@ mod drill {
             for id in ids {
                 d.parked(id).await;
             }
-            assert_eq!(d.q.runner_jobs("r1"), 4);
+            assert_eq!(d.q.runner_jobs_on_owner("r1"), 4);
             assert_eq!(d.sessions(), 3, "the link's three sessions");
             d.t.round_trip("r1")
                 .await
@@ -1190,20 +1192,20 @@ mod drill {
             );
             d.link().await;
             d.drive("r1's disk report", |q, _, _| {
-                q.disk_view(Some("r1"), 0)
+                q.disk_view_on_owner(Some("r1"), 0)
                     .first()
                     .filter(|v| v.items.len() >= 2)
                     .map(|_| ())
             })
             .await;
-            d.q.disk_pin("r1", "build:sy", true).unwrap();
-            let plan = d.q.disk_reclaim("r1", false, d.now()).unwrap();
+            d.q.disk_pin_on_owner("r1", "build:sy", true).unwrap();
+            let plan = d.q.disk_reclaim_on_owner("r1", false, d.now()).unwrap();
             assert_eq!(
                 plan.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
                 vec!["build:sx"]
             );
             d.drive("build:sx evicted", |q, _, _| {
-                let v = q.disk_view(Some("r1"), 0);
+                let v = q.disk_view_on_owner(Some("r1"), 0);
                 (!v[0].items.iter().any(|(i, _)| i.id == "build:sx")).then_some(())
             })
             .await;
@@ -1364,7 +1366,7 @@ mod drill {
                 .await;
             assert!(why.contains("without bye"), "{why}");
             d.serve_gone().await;
-            if let Some(s) = d.q.session("r1") {
+            if let Some(s) = d.q.session_on_owner("r1") {
                 s.close().await;
             }
             // the runner comes back with another host key (here: the hub's known key no longer matches it; this row's own
@@ -1383,7 +1385,7 @@ mod drill {
             );
             d.pump();
             assert_eq!(
-                d.q.runner("r1").unwrap().state,
+                d.q.runner_on_owner("r1").unwrap().state,
                 "needs a login: ssh r1 true"
             );
             let k = d.kept("xhost").await;
@@ -1517,7 +1519,7 @@ mod drill {
             }
             let channels = d.t.open(&c).await.expect("the second runner opens");
             let s = Session::start(r, channels, d.q.route(), d.q.link_events());
-            d.q.add_runner(
+            d.q.add_runner_on_owner(
                 RemoteRunner {
                     os: Default::default(),
                     name: r.to_string(),
@@ -1535,7 +1537,7 @@ mod drill {
         d.drive("every runner ready", |q, _, _| {
             names
                 .iter()
-                .all(|n| q.runner(n).is_some_and(|r| r.state == "ready"))
+                .all(|n| q.runner_on_owner(n).is_some_and(|r| r.state == "ready"))
                 .then_some(())
         })
         .await;
@@ -1564,7 +1566,7 @@ mod drill {
         .await;
         let wall = clock() - start;
         for (r, _) in &more {
-            if let Some(s) = d.q.session(r) {
+            if let Some(s) = d.q.session_on_owner(r) {
                 s.close().await;
             }
             d.t.stop(r).await;
@@ -2073,14 +2075,15 @@ mod artifact_rows {
             let build = ratatoskr::runners::artifacts::job_id(&project, &k, Role::Author).0;
             let why = d
                 .drive("the build job waits not allowed", |q, _, _| {
-                    q.row(&build)
+                    q.row_on_owner(&build)
                         .and_then(|r| r.waiting)
                         .filter(|w| w.contains("jobs allow p image"))
                 })
                 .await;
             assert!(why.contains(&digest), "{why}");
-            assert_eq!(d.q.row(&build).unwrap().machine, None);
-            d.q.set_allow(&"p".into(), "image", &digest, true).unwrap();
+            assert_eq!(d.q.row_on_owner(&build).unwrap().machine, None);
+            d.q.set_allow_on_owner(&"p".into(), "image", &digest, true)
+                .unwrap();
             let (_, result) = d.done("xal1").await;
             assert!(result["verdict"].get("Infra").is_some(), "{result}");
             d.end().await;
@@ -2096,7 +2099,7 @@ mod artifact_rows {
             let mut d = Drill::new("artp", "r1", "dedicated");
             d.features = vec!["p:ptrace".into()];
             d.link().await;
-            d.q.set_enabled("r1", BTreeSet::from([(Feature::Ptrace, "p".into())]));
+            d.q.set_enabled_on_owner("r1", BTreeSet::from([(Feature::Ptrace, "p".into())]));
             let script = "v=$(sed -n 's/^CapEff:\\t//p' /proc/self/status); echo ptrace $(( (0x$v >> 19) & 1 ))";
             let mut with = d.job("xp1", script, &[]);
             with.spec.features = vec!["ptrace".into()];

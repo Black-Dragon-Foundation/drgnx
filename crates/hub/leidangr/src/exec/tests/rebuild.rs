@@ -1,0 +1,102 @@
+//! The restart story after a panic in the queue's owner (`Inner::rebuilt`).
+
+use super::*;
+
+/// A panic in the queue's owner builds its state again, and the job layer runs the restart story (`Inner::rebuilt`): the
+/// job that runs here keeps running, the queue answers again, and the job stops as before.
+#[test]
+fn a_rebuild_of_the_queue_keeps_a_running_job_running() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let r = open(d.path());
+        let id = r
+            .start(spec(
+                Starter::User,
+                d.path(),
+                "sleep 60",
+                Duration::from_secs(60),
+            ))
+            .await
+            .unwrap();
+        let q = r.queue().unwrap();
+        assert!(q.owner_panics().await.is_err(), "the owner panics");
+        // the owner answers only once the restart story has run
+        let row = stund::real::timeout(Duration::from_secs(30), r.get(&id))
+            .await
+            .expect("the queue answers after its rebuild")
+            .expect("the job");
+        assert_eq!(row.status, ExecStatus::Running, "{row:?}");
+        assert_eq!(r.stop(&id).await.unwrap().status, ExecStatus::Stopped);
+    })
+}
+
+/// The owner panics right after a submit entered the store, before it answered: the asker's reply is dropped, but the
+/// store holds the job. The caller gets `Ok` with the id (never a refusal for a job that exists), the job is in the
+/// store, and it runs once.
+#[test]
+fn a_submit_cut_short_by_a_panic_is_entered_and_runs_once() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let r = open(d.path());
+        // the queue has restored: its asks are answered
+        assert!(r.list(None, true).await.is_empty());
+        let q = r.queue().unwrap();
+        let ran = d.path().join("ran");
+        let script = format!("echo ran >> {}", ran.display());
+        q.panics_after_next_submit();
+        let id = r
+            .start(spec(
+                Starter::User,
+                d.path(),
+                &script,
+                Duration::from_secs(30),
+            ))
+            .await
+            .expect("the caller gets Ok: the store holds the job");
+        let kept = q.job(&id).await.unwrap();
+        assert!(kept.is_some(), "the job is in the store");
+        let row = ended(&r, &id).await;
+        assert_eq!(row.status, ExecStatus::Done, "{row:?}");
+        let lines = eitri::read_string(&ran, 4096).unwrap();
+        assert_eq!(lines.lines().count(), 1, "it ran once: {lines:?}");
+    })
+}
+
+/// A job the store ended whose end no folder records (its end was in the batch that panicked) is found by the sweep the
+/// rebuild runs: the job layer records it.
+#[test]
+fn the_rebuild_finds_an_end_the_store_settled_and_no_folder_records() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let r = open(d.path());
+        let id = r
+            .start(spec(
+                Starter::User,
+                d.path(),
+                "sleep 60",
+                Duration::from_secs(60),
+            ))
+            .await
+            .unwrap();
+        let inner = r.inner.get().unwrap().clone();
+        // nothing records the end while the id is marked
+        saman::lock(&inner.finishing).insert(id.clone());
+        let q = r.queue().unwrap();
+        q.ended(
+            &id,
+            crate::runners::queue::Exited::new(forseti::Verdict::Pass, 1.0),
+            now() as u64,
+        )
+        .await
+        .unwrap();
+        q.release(&id).await.unwrap();
+        let ids = {
+            let inner = inner.clone();
+            crate::clock::blocking(move || inner.unrecorded_ends())
+                .await
+                .unwrap()
+        };
+        assert_eq!(ids, vec![id.clone()], "the end the store settled is found");
+        saman::lock(&inner.finishing).remove(&id);
+    })
+}

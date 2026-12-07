@@ -2510,6 +2510,35 @@
                 "type": "object"
               },
               {
+                "description": "streams.db (spor): streams whose state or events changed, and the documents (by id) that got events.",
+                "properties": {
+                  "docs": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "kind": {
+                    "const": "streams",
+                    "type": "string"
+                  },
+                  "streams": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "kind",
+                  "streams",
+                  "docs"
+                ],
+                "type": "object"
+              },
+              {
                 "description": "A published snapshot (Hrafn): the change's version is its epoch; there is nothing to name.",
                 "properties": {
                   "kind": {

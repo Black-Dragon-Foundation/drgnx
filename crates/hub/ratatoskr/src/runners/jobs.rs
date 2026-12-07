@@ -21,6 +21,11 @@ fn error(code: ErrorCode, message: impl ToString) -> Error {
     }
 }
 
+/// The wire error for a queue ask that failed: the owner thread is gone, or never answered.
+pub(crate) fn owner_error(e: villa::Error) -> Error {
+    error(ErrorCode::Internal, e.message().to_string())
+}
+
 /// Whether C is an agent's session (whatever class its token is on).
 fn is_session(c: &Caller) -> bool {
     c.sid.is_some() || matches!(c.class, runstav::registry::Class::Agent)
@@ -58,12 +63,15 @@ pub async fn check(f: &Front, c: &Caller, p: CheckParams) -> Result<CheckStarted
 /// `jobs/check-state`.
 pub async fn check_state(f: &Front, _: &Caller, p: CheckRef) -> Result<CheckState, Error> {
     let q = crate::exec::queue(f)?;
-    q.check_state(p.check.as_str()).ok_or_else(|| {
-        error(
-            ErrorCode::InvalidParams,
-            format!("no check {}", p.check.as_str()),
-        )
-    })
+    q.check_state(p.check.as_str())
+        .await
+        .map_err(owner_error)?
+        .ok_or_else(|| {
+            error(
+                ErrorCode::InvalidParams,
+                format!("no check {}", p.check.as_str()),
+            )
+        })
 }
 
 /// `jobs/status`: the jobs waiting or running, and the machines.
@@ -74,6 +82,7 @@ pub async fn status(f: &Front, c: &Caller, _: Empty) -> Result<JobsStatus, Error
         .core
         .exec
         .list(None, false)
+        .await
         .into_iter()
         .filter(|r| matches!(r.status, ExecStatus::Queued | ExecStatus::Running))
         .filter(|r| !is_session(c) || r.session == c.sid)
@@ -82,12 +91,14 @@ pub async fn status(f: &Front, c: &Caller, _: Empty) -> Result<JobsStatus, Error
     // a place is shown for the jobs the caller may see
     let waiters = q
         .waiter_lines()
+        .await
+        .map_err(owner_error)?
         .into_iter()
         .filter(|w| jobs.iter().any(|j| j.id == w.job))
         .collect();
     Ok(JobsStatus {
         jobs,
-        machines: q.machine_block(now),
+        machines: q.machine_block(now).await.map_err(owner_error)?,
         waiters,
     })
 }
@@ -96,7 +107,7 @@ pub async fn status(f: &Front, c: &Caller, _: Empty) -> Result<JobsStatus, Error
 pub async fn why(f: &Front, _: &Caller, p: ById) -> Result<Why, Error> {
     let q = crate::exec::queue(f)?;
     Ok(Why {
-        steps: q.why(p.id.as_str()),
+        steps: q.why(p.id.as_str()).await.map_err(owner_error)?,
     })
 }
 
@@ -104,7 +115,10 @@ pub async fn why(f: &Front, _: &Caller, p: ById) -> Result<Why, Error> {
 pub async fn history(f: &Front, _: &Caller, p: HistoryParams) -> Result<History, Error> {
     let q = crate::exec::queue(f)?;
     Ok(History {
-        lines: q.history_by_name(p.job.as_str()),
+        lines: q
+            .history_by_name(p.job.as_str())
+            .await
+            .map_err(owner_error)?,
     })
 }
 
@@ -116,6 +130,7 @@ pub async fn peaks(f: &Front, c: &Caller, p: PeaksParams) -> Result<Peaks, Error
             .core
             .exec
             .list(None, false)
+            .await
             .into_iter()
             .filter(|r| !is_session(c) || r.session == c.sid)
             .map(|r| r.id)
@@ -148,18 +163,23 @@ pub fn pick_peaks(
 pub async fn pin(f: &Front, c: &Caller, p: JobsPinParams) -> Result<Pins, Error> {
     let q = crate::exec::queue(f)?;
     let Some(id) = p.id else {
-        return Ok(Pins { pins: q.pins() });
+        return Ok(Pins {
+            pins: q.pins().await.map_err(owner_error)?,
+        });
     };
     user_only(c, "pin")?;
     let id = id.into_inner();
     let found = q
         .pin_artifact(&id, p.on)
+        .await
         .map_err(|e| error(ErrorCode::InvalidParams, e.message().to_string()))?;
     if !found {
         // a disk item the guard keeps: on every machine that reported it
         let now = crate::clock::wall_secs() as u64;
         let holders: Vec<String> = q
             .disk_view(None, now)
+            .await
+            .map_err(owner_error)?
             .into_iter()
             .filter(|d| d.items.iter().any(|(i, _)| i.id == id))
             .map(|d| d.machine)
@@ -172,17 +192,23 @@ pub async fn pin(f: &Front, c: &Caller, p: JobsPinParams) -> Result<Pins, Error>
         }
         for m in holders {
             q.disk_pin(&m, &id, p.on)
+                .await
                 .map_err(|e| error(ErrorCode::InvalidParams, e.message().to_string()))?;
         }
     }
-    Ok(Pins { pins: q.pins() })
+    Ok(Pins {
+        pins: q.pins().await.map_err(owner_error)?,
+    })
 }
 
 /// `jobs/artifacts`.
 pub async fn artifacts(f: &Front, _: &Caller, p: ArtifactsParams) -> Result<Artifacts, Error> {
     let q = crate::exec::queue(f)?;
     Ok(Artifacts {
-        artifacts: q.artifact_lines(p.kind.as_ref().map(|k| k.as_str())),
+        artifacts: q
+            .artifact_lines(p.kind.as_ref().map(|k| k.as_str()))
+            .await
+            .map_err(owner_error)?,
     })
 }
 
@@ -215,7 +241,7 @@ pub async fn records_prune(
     let q = crate::exec::queue(f)?;
     let now = crate::clock::wall_secs() as u64;
     Ok(runstav::methods::runners::RecordsPruned {
-        pruned: u32::try_from(q.prune_records(now)).unwrap_or(u32::MAX),
+        pruned: u32::try_from(q.prune_records(now).await.map_err(owner_error)?).unwrap_or(u32::MAX),
     })
 }
 
@@ -227,7 +253,7 @@ pub async fn graph(
 ) -> Result<runstav::methods::runners::GraphAnswer, Error> {
     use leidangr::runners::graph as g;
     let q = crate::exec::queue(f)?;
-    let whole = q.graph_at(p.at);
+    let whole = q.graph_at(p.at).await.map_err(owner_error)?;
     let shown = match &p.around {
         None => whole,
         Some(a) => {
@@ -276,7 +302,10 @@ pub async fn runner_why(
 ) -> Result<runstav::methods::runners::RunnerWhy, Error> {
     let q = crate::exec::queue(f)?;
     Ok(runstav::methods::runners::RunnerWhy {
-        lines: leidangr::runners::graph::why(&q.graph_at(p.at), p.job.as_str()),
+        lines: leidangr::runners::graph::why(
+            &q.graph_at(p.at).await.map_err(owner_error)?,
+            p.job.as_str(),
+        ),
     })
 }
 
@@ -288,7 +317,10 @@ pub async fn runner_uses(
 ) -> Result<runstav::methods::runners::RunnerUses, Error> {
     let q = crate::exec::queue(f)?;
     Ok(runstav::methods::runners::RunnerUses {
-        holders: leidangr::runners::graph::uses(&q.graph_at(None), p.item.as_str()),
+        holders: leidangr::runners::graph::uses(
+            &q.graph_at(None).await.map_err(owner_error)?,
+            p.item.as_str(),
+        ),
     })
 }
 
@@ -309,8 +341,10 @@ pub async fn switch(
     }
     let q = crate::exec::queue(f)?;
     let now = crate::clock::wall_secs() as u64;
-    let (battery_ok, heavy_until, max_job_mib) =
-        q.switches(p.battery_ok, p.heavy_for_min, p.max_job_mib, now);
+    let (battery_ok, heavy_until, max_job_mib) = q
+        .switches(p.battery_ok, p.heavy_for_min, p.max_job_mib, now)
+        .await
+        .map_err(owner_error)?;
     Ok(runstav::methods::runners::Switches {
         battery_ok,
         heavy_until,
@@ -329,7 +363,7 @@ pub async fn retire(f: &Front, c: &Caller, p: RetireParams) -> Result<Retired, E
         .map(|a| a.as_str().to_string())
         .collect();
     Ok(Retired {
-        released: q.retire(&paths),
+        released: q.retire(&paths).await.map_err(owner_error)?,
     })
 }
 

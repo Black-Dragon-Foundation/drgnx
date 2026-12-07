@@ -222,16 +222,15 @@ impl Live {
     /// The running jobs SESSION started, as (id, name, start time in seconds), by id: the name is the job's given
     /// one, else its argv.
     pub fn jobs(&self, session: &str) -> Vec<(String, String, f64)> {
-        let mut out: Vec<(String, String, f64)> = self
-            .jobs
-            .get()
-            .and_then(std::sync::Weak::upgrade)
-            .map(|i| i.list(Some(session), true))
-            .unwrap_or_default()
+        let listed = match self.jobs.get().and_then(std::sync::Weak::upgrade) {
+            Some(i) => i.live_of(session),
+            None => vec![],
+        };
+        let mut out: Vec<(String, String, f64)> = listed
             .into_iter()
-            .map(|r| {
-                let label = r.name.unwrap_or_else(|| r.argv.join(" "));
-                (r.id, label, r.started)
+            .map(|(_, m)| {
+                let label = m.name.unwrap_or_else(|| m.argv.join(" "));
+                (m.id, label, m.started)
             })
             .collect();
         #[cfg(any(test, feature = "test-support"))]
@@ -259,20 +258,20 @@ impl Live {
     /// The jobs SESSION started that wait or run, by id, each once with where it is as the job store says: `queued`
     /// (not placed yet), `on RUNNER`, or `here`.
     pub fn places(&self, session: &str) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = self
-            .jobs
-            .get()
-            .and_then(std::sync::Weak::upgrade)
-            .map(|i| i.list(Some(session), true))
-            .unwrap_or_default()
+        let listed = match self.jobs.get().and_then(std::sync::Weak::upgrade) {
+            Some(i) => i.live_of(session),
+            None => vec![],
+        };
+        let mut out: Vec<(String, String)> = listed
             .into_iter()
-            .map(|r| {
-                let at = match (r.status, r.machine) {
-                    (ExecStatus::Queued, _) => "queued".to_string(),
-                    (_, Some(m)) if m != queue::LOCAL => format!("on {m}"),
+            .map(|(j, m)| {
+                let machine = j.phase.site().map(|s| s.name().to_string());
+                let at = match machine {
+                    _ if j.phase.queued() => "queued".to_string(),
+                    Some(m) if m != queue::LOCAL => format!("on {m}"),
                     _ => "here".to_string(),
                 };
-                (r.id, at)
+                (m.id, at)
             })
             .collect();
         #[cfg(any(test, feature = "test-support"))]
@@ -477,8 +476,6 @@ pub struct Inner {
     /// The running jobs that write a progress file (`--progress FILE`): the file and what the editors were sent of it.
     progress: Mutex<std::collections::HashMap<String, (PathBuf, progress::Watch)>>,
     unsettled: Arc<Unsettled>,
-    /// Who launches a job a `start` enters: see [`Admit`].
-    admit: Mutex<Admit>,
     /// The project registry: norn's project table through its door, made at its first use ([`Inner::projects`]).
     projects: tokio::sync::OnceCell<Projects>,
     /// The trees frozen for the checks under way, by check id: every job of a check syncs this one freeze, and it goes
@@ -494,16 +491,6 @@ pub struct Inner {
 
 /// A job's project id and, when its tree is in no registered project, why ([`crate::runners::projects::Resolved::for_job`]).
 pub type Who = (forseti::ProjectId, Option<String>);
-
-/// The jobs whose `start` is between entering the queue and its own tick (`owned`: that `start` launches them), and
-/// those another tick (the queue's own, every 2 s) admitted in that window (`claimed`: the `start` takes them back).
-/// A queue tick and this bookkeeping are one step under the lock, so a job admitted at once is launched before its
-/// `start` answers, whichever tick took it.
-#[derive(Default)]
-struct Admit {
-    owned: HashSet<String>,
-    claimed: HashSet<String>,
-}
 
 /// The ended jobs whose end the reader of the ends (the gates' evidence, [`Runner::settling`]) has not taken yet, by
 /// id and folder: such a job is still busy in its tree ([`Runner::busy_in`]), so a gate never judges between a run's
@@ -1011,7 +998,6 @@ impl Runner {
                 progress: Mutex::default(),
                 events: self.events.clone(),
                 unsettled: self.unsettled.clone(),
-                admit: Mutex::default(),
                 projects: tokio::sync::OnceCell::new(),
                 frozen: Mutex::default(),
                 freezing: tokio::sync::Mutex::new(()),
@@ -1055,8 +1041,8 @@ impl Runner {
     }
 
     /// This machine's job slots in the queue: `(all, free)` ([`Queue::local_slots`]); none before the runner is open.
-    pub fn slot_counts(&self) -> Option<(usize, usize)> {
-        self.inner.get().map(|i| i.queue.local_slots())
+    pub async fn slot_counts(&self) -> Option<(usize, usize)> {
+        self.inner.get()?.queue.local_slots().await.ok()
     }
 
     /// The project registry; none before the runner is open.
@@ -1106,8 +1092,8 @@ impl Runner {
 
     /// Job ID's facts as recorded at its submit, with the machine it ran on (a runner's job: `runner/NAME`, its env
     /// stamp the runner's name); none for a job outside a git tree, a server, or an unknown job.
-    pub fn facts(&self, id: &str) -> Option<vordr::facts::Facts> {
-        self.inner.get()?.facts(id)
+    pub async fn facts(&self, id: &str) -> Option<vordr::facts::Facts> {
+        self.inner.get()?.facts(id).await
     }
 
     /// Job ID's tree moved while it ran: the files that changed (maybe none known) and the facts it had at submit.
@@ -1119,20 +1105,25 @@ impl Runner {
     }
 
     /// What job ID is (its command, folder, kind and image), as saved when it started; none when it is unknown.
-    pub fn meta(&self, id: &str) -> Option<unit::Meta> {
-        self.inner.get()?.meta(id)
+    pub async fn meta(&self, id: &str) -> Option<unit::Meta> {
+        self.inner.get()?.meta(id).await
     }
 
     /// Whether job ID is in the queue, as the job store says: waiting to be placed, or on a runner.
-    pub fn is_queued(&self, id: &str) -> bool {
-        self.inner
-            .get()
-            .and_then(|i| i.queue.job(id))
+    pub async fn is_queued(&self, id: &str) -> bool {
+        let Some(i) = self.inner.get() else {
+            return false;
+        };
+        i.queue
+            .job(id)
+            .await
+            .ok()
+            .flatten()
             .is_some_and(|j| j.phase.queued() || j.phase.runner().is_some())
     }
 
-    pub fn get(&self, id: &str) -> Option<ExecRow> {
-        self.inner.get()?.row(id)
+    pub async fn get(&self, id: &str) -> Option<ExecRow> {
+        self.inner.get()?.row(id).await
     }
 
     /// Returns once the queue is back after a restart (at once on a hub that found no queued job to put back): a
@@ -1145,23 +1136,23 @@ impl Runner {
     }
 
     /// Raises queued job ID to priority 1; its row, or none when no queue holds it.
-    pub fn bump(&self, id: &str) -> Option<ExecRow> {
+    pub async fn bump(&self, id: &str) -> Option<ExecRow> {
         let i = self.inner.get()?;
-        if !i.queue.bump(id) {
+        if !i.queue.bump(id).await.ok()? {
             return None;
         }
         i.pump();
-        i.row(id)
+        i.row(id).await
     }
 
     /// The user moves job ID to TO (`machines/move`): the queue's answer ([`Queue::move_job`]), its tick run at once
     /// for a job that now waits elsewhere. A job no queue holds (ended, or a server) is refused, saying so.
-    pub fn move_job(&self, id: &str, to: Machine) -> villa::Result<queue::Moved> {
+    pub async fn move_job(&self, id: &str, to: Machine) -> villa::Result<queue::Moved> {
         let i = self
             .inner
             .get()
             .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?;
-        let moved = i.queue.move_job(id, to)?;
+        let moved = i.queue.move_job(id, to).await?;
         if moved == queue::Moved::Requeued {
             i.pump();
         }
@@ -1179,15 +1170,16 @@ impl Runner {
             .clone();
         let row = i
             .row(id)
+            .await
             .ok_or_else(|| villa::Error::invalid(format!("no job {id}")))?;
         if row.status != ExecStatus::Running {
             return Err(villa::Error::invalid(format!("job {id} no longer runs")));
         }
-        if let Some(why) = i.queue.refusal(id, &to) {
+        if let Some(why) = i.queue.refusal(id, &to).await? {
             return Err(villa::Error::refused(why));
         }
         if row.machine.as_deref().is_some_and(|m| m != queue::LOCAL) {
-            let outs = i.queue.restart_on(id, to, now() as u64)?;
+            let outs = i.queue.restart_on(id, to, now() as u64).await?;
             i.outcomes(outs);
             i.pump();
             return Ok(id.to_owned());
@@ -1195,6 +1187,7 @@ impl Runner {
         let mut spec = i
             .queue
             .pending(id)
+            .await?
             .and_then(|v| serde_json::from_value::<Pending>(v).ok())
             .ok_or_else(|| villa::Error::invalid(format!("job {id}: its start request is gone")))?
             .into_spec();
@@ -1210,12 +1203,13 @@ impl Runner {
     }
 
     /// The user moves session SESSION's next jobs to TO ([`Queue::prefer`]).
-    pub fn prefer(&self, session: &str, to: Machine) -> villa::Result<()> {
+    pub async fn prefer(&self, session: &str, to: Machine) -> villa::Result<()> {
         self.inner
             .get()
             .ok_or_else(|| villa::Error::invalid("jobs are not open yet"))?
             .queue
             .prefer(session, to)
+            .await
     }
 
     /// A graceful hub stop (channel review S9): end every running networked job `infra: proxy` ("the hub stopped"),
@@ -1237,9 +1231,9 @@ impl Runner {
     }
 
     /// How job ID ended, as the event that announced it said; none while it runs (or when it is unknown).
-    pub fn done(&self, id: &str) -> Option<ExecDone> {
+    pub async fn done(&self, id: &str) -> Option<ExecDone> {
         let i = self.inner.get()?;
-        let (m, end) = (i.meta(id)?, i.end(id)?);
+        let (m, end) = (i.meta(id).await?, i.end(id).await?);
         Some(ExecDone {
             id: id.to_string(),
             session: m.session,
@@ -1250,26 +1244,27 @@ impl Runner {
     }
 
     /// Job ID's rows (`vordr::rows`) once it ended; none while it runs or when it is unknown.
-    pub fn rows(&self, id: &str) -> Option<Vec<vordr::rows::Row>> {
-        Some(self.inner.get()?.end(id)?.rows)
+    pub async fn rows(&self, id: &str) -> Option<Vec<vordr::rows::Row>> {
+        Some(self.inner.get()?.end(id).await?.rows)
     }
 
     /// Whether job ID's result may count for a gate or a job's `needs`: the job is known and didn't run on a `shared`
     /// runner.
-    pub fn counts_for_gates(&self, id: &str) -> bool {
-        self.inner
-            .get()
-            .is_some_and(|i| i.meta(id).is_some() && !i.dir(id).join(SHARED).exists())
-    }
-
-    /// Whether the job's row says running but its process is gone (the supervisor's `dead-wait`).
-    pub fn process_gone(&self, id: &str) -> bool {
+    pub async fn counts_for_gates(&self, id: &str) -> bool {
         let Some(i) = self.inner.get() else {
             return false;
         };
-        match i.meta(id) {
+        i.meta(id).await.is_some() && !i.dir(id).join(SHARED).exists()
+    }
+
+    /// Whether the job's row says running but its process is gone (the supervisor's `dead-wait`).
+    pub async fn process_gone(&self, id: &str) -> bool {
+        let Some(i) = self.inner.get() else {
+            return false;
+        };
+        match i.meta(id).await {
             Some(m) => match (m.pid, m.start_time) {
-                (Some(p), Some(t)) => i.end(id).is_none() && !unit::same_process(p, t),
+                (Some(p), Some(t)) => i.end(id).await.is_none() && !unit::same_process(p, t),
                 _ => false,
             },
             None => true,
@@ -1308,7 +1303,7 @@ impl Runner {
         let real = crate::clock::blocking(move || std::fs::canonicalize(&t).unwrap_or(t))
             .await
             .unwrap_or_else(|_| top.to_path_buf());
-        let busy = self.busy_in(&real);
+        let busy = self.busy_in(&real).await;
         #[cfg(feature = "test-hooks")]
         if busy {
             self.gate_waited.notify_one();
@@ -1326,7 +1321,7 @@ impl Runner {
     /// Whether a run in TOP (or a folder inside it) has no result yet: a session's `exec/start` there on its way, a
     /// job there queued or running, or one that ended whose end the reader of the ends has not taken yet.  TOP is a
     /// true name (no link on the way), as the jobs' folders are recorded: [`Runner::busy_in_tree`] finds it.
-    pub fn busy_in(&self, top: &Path) -> bool {
+    pub async fn busy_in(&self, top: &Path) -> bool {
         saman::lock(&self.starting)
             .iter()
             .any(|w| w.starts_with(top))
@@ -1335,16 +1330,17 @@ impl Runner {
                 .any(|(_, cwd)| cwd.starts_with(top))
             || self
                 .list(None, true)
+                .await
                 .iter()
                 .any(|r| Path::new(&r.cwd).starts_with(top))
     }
 
     /// The jobs, newest first; SESSION only that session's, RUNNING only those that run.
-    pub fn list(&self, session: Option<&str>, running: bool) -> Vec<ExecRow> {
-        self.inner
-            .get()
-            .map(|i| i.list(session, running))
-            .unwrap_or_default()
+    pub async fn list(&self, session: Option<&str>, running: bool) -> Vec<ExecRow> {
+        match self.inner.get() {
+            Some(i) => i.list(session, running).await,
+            None => vec![],
+        }
     }
 
     /// End a running job (its group gets SIGTERM, then SIGKILL) and answer its row once it ended.
@@ -1558,10 +1554,13 @@ pub fn error(code: ErrorCode, message: impl ToString) -> Error {
 }
 
 /// The request's `machine`: `auto` (the default), `local`, or a runner the queue knows; any other name is refused.
-pub fn machine(p: &Ask, q: &Queue) -> Result<Machine, Error> {
+pub async fn machine(p: &Ask, q: &Queue) -> Result<Machine, Error> {
     let m = Machine::parse(p.machine.as_deref());
     if let Machine::Runner(n) = &m
-        && !q.has_runner(n)
+        && !q
+            .has_runner(n)
+            .await
+            .map_err(|e| error(ErrorCode::Internal, e.message()))?
     {
         return Err(error(
             ErrorCode::InvalidParams,
@@ -1740,8 +1739,8 @@ fn stopped_row(id: &str) -> ExecRow {
 
 /// Job ID's row, when CALLER may see it: an agent only its own session's jobs (the user's hold the editor's argv, folders
 /// and logs, and ids are easy to guess); the user and services every job.
-pub fn visible(r: &Runner, c: &stofn::caller::Caller, id: &str) -> Result<ExecRow, Error> {
-    let row = r.get(id).ok_or_else(|| no_job(id))?;
+pub async fn visible(r: &Runner, c: &stofn::caller::Caller, id: &str) -> Result<ExecRow, Error> {
+    let row = r.get(id).await.ok_or_else(|| no_job(id))?;
     if matches!(c.class, runstav::registry::Class::Agent)
         && (c.sid.is_none() || row.session != c.sid)
     {

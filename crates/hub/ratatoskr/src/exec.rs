@@ -473,8 +473,12 @@ async fn start_as(
         .open_queue()
         .map_err(|e| error(ErrorCode::Internal, e.message))?;
     let ask = Ask::from(&p);
-    let machine = machine(&ask, &q)?;
-    let runners = q.runners() > 0;
+    let machine = machine(&ask, &q).await?;
+    let runners = q
+        .runners()
+        .await
+        .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
+        > 0;
     let kind = match p.kind.unwrap_or(ExecKind::Other) {
         ExecKind::Cargo => CheckKind::Cargo,
         ExecKind::Ert => CheckKind::Ert,
@@ -603,9 +607,10 @@ async fn start_as(
         .map_err(|r| error(ErrorCode::InvalidParams, r.message))?;
     phases.end("start");
     phases.log_if_slow(&id);
-    let text = if r.is_queued(&id) {
+    let text = if r.is_queued(&id).await {
         let why = r
             .get(&id)
+            .await
             .and_then(|row| {
                 row.waiting
                     .or(row.machine.map(|m| format!("it runs on {m}")))
@@ -666,30 +671,32 @@ pub async fn get(f: &Front, c: &Caller, p: ById) -> Result<ExecRow, Error> {
     let r = runner(f)?;
     // after a restart the queue is put back in the background: a queued job read before that has no `waiting`
     r.restored().await;
-    visible(r, c, p.id.as_str())
+    visible(r, c, p.id.as_str()).await
 }
 
 pub async fn list(f: &Front, _: &Caller, p: ListParams) -> Result<Jobs, Error> {
     let r = runner(f)?;
     r.restored().await;
     Ok(Jobs {
-        jobs: r.list(
-            p.session.as_ref().map(|s| s.as_str()),
-            p.running == Some(true),
-        ),
+        jobs: r
+            .list(
+                p.session.as_ref().map(|s| s.as_str()),
+                p.running == Some(true),
+            )
+            .await,
     })
 }
 
 pub async fn stop(f: &Front, c: &Caller, p: ById) -> Result<ExecRow, Error> {
     let r = runner(f)?;
-    visible(r, c, p.id.as_str())?;
+    visible(r, c, p.id.as_str()).await?;
     r.stop(p.id.as_str()).await
 }
 
 /// `exec/bump`: a queued job raised to priority 1 (classes `[User]`: the registry refuses every other connection).
 pub async fn bump(f: &Front, _: &Caller, p: ById) -> Result<ExecRow, Error> {
     let id = p.id.as_str();
-    runner(f)?.bump(id).ok_or_else(|| {
+    runner(f)?.bump(id).await.ok_or_else(|| {
         error(
             ErrorCode::InvalidParams,
             format!("job {id} is not in the queue"),
@@ -699,7 +706,7 @@ pub async fn bump(f: &Front, _: &Caller, p: ById) -> Result<ExecRow, Error> {
 
 pub async fn log(f: &Front, c: &Caller, p: LogParams) -> Result<LogSlice, Error> {
     let r = runner(f)?;
-    let row = visible(r, c, p.id.as_str())?;
+    let row = visible(r, c, p.id.as_str()).await?;
     let running = matches!(row.status, ExecStatus::Running | ExecStatus::Queued);
     if let Some(bytes) = p.tail_bytes {
         return Ok(LogSlice {

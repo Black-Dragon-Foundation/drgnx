@@ -255,6 +255,8 @@ pub(crate) async fn green(
     };
     let tree_key = format!("{}:{}", frozen.tree, frozen.input_key);
     let now = crate::clock::wall_secs() as u64;
+    let fleet = q.fleet_arch().await.map_err(villa_err)?;
+    let image_allow = q.allow_list(&who.0, "image").await.map_err(villa_err)?;
     let planned = graph::graph(
         &found,
         &req,
@@ -266,12 +268,14 @@ pub(crate) async fn green(
             overlay: &frozen.pack_overlay,
             env_stamp: &env,
             project: project.as_str(),
-            arch: &|declared, host| q.target_arch(declared, host),
+            arch: &|declared, host| {
+                leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
+            },
             tree: &files,
         },
         &NoRegistry,
         &mut TagDigests::default(),
-        q.allow_list(&who.0, "image"),
+        image_allow,
     )
     .map_err(villa_err)?;
     let mut answers = vec![];
@@ -289,6 +293,8 @@ pub(crate) async fn green(
                 now,
                 *max_age,
             )
+            .await
+            .map_err(villa_err)?
             .ok_or_else(|| {
                 no_answer(format!(
                     "the units of `{stage}` at this tree are not known: run the check"
@@ -474,7 +480,8 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         words: &words,
         image: p.image.as_ref().map(|i| i.as_str()),
     };
-    let allow = q.allow_list(&who.0, "image");
+    let allow = q.allow_list(&who.0, "image").await.map_err(villa_err)?;
+    let fleet = q.fleet_arch().await.map_err(villa_err)?;
     // the graph reads the frozen tree and nothing else; no await while it does
     let planned = {
         let facts = TreeFacts {
@@ -485,7 +492,9 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             overlay: &frozen.pack_overlay,
             env_stamp: &env,
             project: project.as_str(),
-            arch: &|declared, host| q.target_arch(declared, host),
+            arch: &|declared, host| {
+                leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
+            },
             tree: &files,
         };
         graph::graph(
@@ -519,19 +528,22 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     let mut ends: BTreeMap<String, JobEnd> = BTreeMap::new();
     let mut recs = vec![];
     let mut artifacts: Vec<String> = vec![];
-    let runners = q.runners() > 0;
+    let runners = q.runners().await.map_err(villa_err)? > 0;
     for pl in &planned {
         artifacts.extend(pl.job.artifacts.iter().map(|a| a.key.0.clone()));
         let ident = &pl.job.identity;
         // the job store's passes answer a job (every unit of it passed at its key; the stage's identity holds the role,
         // so a gate's passes answer a gate's check only); a job in flight is joined
-        let hit = q.reusable(
-            &pl.job.stage_id,
-            &pl.job.tree_key,
-            files.listing(),
-            p.fresh,
-            pl.job.timing,
-        );
+        let hit = q
+            .reusable(
+                &pl.job.stage_id,
+                &pl.job.tree_key,
+                files.listing(),
+                p.fresh,
+                pl.job.timing,
+            )
+            .await
+            .map_err(villa_err)?;
         if let Some((from, at)) = hit {
             let id = from.clone();
             ends.insert(
@@ -559,7 +571,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             });
             continue;
         }
-        if let Some(live) = q.find_live(ident, role) {
+        if let Some(live) = q.find_live(ident, role).await.map_err(villa_err)? {
             jobs.insert(pl.stage.clone(), live.id.clone());
             stages.push(StageStarted {
                 stage: pl.stage.clone(),
@@ -704,7 +716,9 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             artifacts,
         },
         ends,
-    );
+    )
+    .await
+    .map_err(villa_err)?;
     Ok(CheckStarted {
         check,
         project,

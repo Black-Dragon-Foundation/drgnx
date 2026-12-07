@@ -13,11 +13,12 @@ async fn heard_of(
     mark: u64,
     tag: &str,
 ) -> Vec<Value> {
-    assert!(
-        q.lock().runners[runner]
+    let name = runner.to_string();
+    assert!(q.core(move |st| {
+        st.runners[&name]
             .session
             .send(Frame::Ping { at: mark, ms: 0 })
-    );
+    }));
     let mut found = vec![];
     while let Some(line) = lines.next_line().await.unwrap() {
         let Ok(f) = serde_json::from_str::<Value>(&line) else {
@@ -41,20 +42,23 @@ fn a_stage_is_never_placed_in_place() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         local_runner(&q, &[]);
-        q.submit(stage_job("x1", Priority::P3, 64), 100);
+        q.submit_on_owner(stage_job("x1", Priority::P3, 64), 100);
         assert!(
             q.tick(100).starts.is_empty(),
             "a stage was started in place"
         );
-        assert_eq!(q.row("x1").unwrap().machine.as_deref(), Some(LOCAL));
+        assert_eq!(
+            q.row_on_owner("x1").unwrap().machine.as_deref(),
+            Some(LOCAL)
+        );
         assert!(
             matches!(
-                q.job("x1").and_then(|j| j.phase.site()),
+                q.job_on_owner("x1").and_then(|j| j.phase.site()),
                 Some(Site::Runner(ref name)) if name == LOCAL
             ),
             "its site is the runner, never `Site::Local`"
         );
-        assert!(q.lock().attempts.current("x1").is_some(), "offered");
+        assert!(q.core(|st| st.attempts.current("x1").is_some()), "offered");
     })
 }
 
@@ -79,23 +83,26 @@ fn an_in_place_kind_is_never_offered_to_a_runner() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         fleet(&q);
-        q.submit(pinned("x1"), 100);
+        q.submit_on_owner(pinned("x1"), 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
         assert!(
-            matches!(q.job("x1").and_then(|j| j.phase.site()), Some(Site::Local)),
+            matches!(
+                q.job_on_owner("x1").and_then(|j| j.phase.site()),
+                Some(Site::Local)
+            ),
             "{:?}",
-            q.job("x1")
+            q.job_on_owner("x1")
         );
-        assert!(q.lock().attempts.current("x1").is_none(), "offered");
+        assert!(q.core(|st| st.attempts.current("x1").is_none()), "offered");
         // no room here, a runner free: it waits for this machine
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
         fleet(&q);
-        q.submit(pinned("x2"), 100);
+        q.submit_on_owner(pinned("x2"), 100);
         assert!(q.tick(100).starts.is_empty());
-        assert_eq!(q.row("x2").unwrap().machine, None);
+        assert_eq!(q.row_on_owner("x2").unwrap().machine, None);
         assert!(
-            q.lock().attempts.current("x2").is_none(),
+            q.core(|st| st.attempts.current("x2").is_none()),
             "offered to a runner while this machine was full"
         );
     })
@@ -114,14 +121,14 @@ fn the_laptops_switches_reach_its_runner_as_rules() {
         let first = heard_of(&q, LOCAL, &mut heard, 1, "rules").await;
         assert_eq!(first.len(), 1, "{first:?}");
         assert!(first[0]["heavy_until"].is_null(), "{first:?}");
-        q.switches(Some(true), Some(30), Some(2048), 100);
+        q.switches_on_owner(Some(true), Some(30), Some(2048), 100);
         let then = heard_of(&q, LOCAL, &mut heard, 2, "rules").await;
         assert_eq!(then.len(), 1, "{then:?}");
         assert_eq!(then[0]["battery_ok"], true, "{then:?}");
         assert_eq!(then[0]["heavy_until"], 100 + 30 * 60, "{then:?}");
         assert_eq!(then[0]["max_job_mib"], 2048, "{then:?}");
         // a read changes nothing and sends nothing
-        q.switches(None, None, None, 101);
+        q.switches_on_owner(None, None, None, 101);
         assert!(
             heard_of(&q, LOCAL, &mut heard, 3, "rules").await.is_empty(),
             "a read sent rules"
@@ -138,14 +145,14 @@ fn a_restart_reattaches_a_running_stage_through_hello() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         local_runner(&q, &[]);
-        q.submit(stage_job("x1", Priority::P3, 64), 100);
+        q.submit_on_owner(stage_job("x1", Priority::P3, 64), 100);
         q.tick(100);
         let r = current(&q, "x1");
         admitted(&q, LOCAL, &r, 64, 101);
         started(&q, LOCAL, &r, 102);
         // the link goes (the hub restarts, or its serve thread was restarted by the supervisor)
         lost(&q, LOCAL, 110);
-        assert!(q.set_session(
+        assert!(q.set_session_on_owner(
             LOCAL,
             Session::start(LOCAL, idle(), q.route(), q.link_events())
         ));
@@ -168,14 +175,20 @@ fn a_restart_reattaches_a_running_stage_through_hello() {
             },
             120,
         );
-        let row = q.row("x1").unwrap();
+        let row = q.row_on_owner("x1").unwrap();
         assert_eq!(
             (row.machine.as_deref(), row.attempt),
             (Some(LOCAL), Some(r.attempt)),
             "{row:?}"
         );
-        let st = q.lock();
-        let a = st.attempts.attempt("x1", r.attempt).unwrap();
-        assert!(matches!(a.state, attempts::AttemptState::Running), "{a:?}");
+        let attempt = r.attempt;
+        let running = q.core(move |st| {
+            let a = st.attempts.attempt("x1", attempt).unwrap();
+            (
+                matches!(a.state, attempts::AttemptState::Running),
+                format!("{a:?}"),
+            )
+        });
+        assert!(running.0, "{}", running.1);
     })
 }

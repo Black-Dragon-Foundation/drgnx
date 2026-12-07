@@ -1,0 +1,60 @@
+//! `streams.db`'s schema, as data: one chain for the file, run by `urdr::schema` (a backup first, forward steps in one
+//! transaction, a refusal for a newer file). The number is in `meta.schema`.
+
+/// The streams, the writers' registry, the per-document index, the seals, the causes (one row for each taken batch), how far
+/// the hub has read each editor journal, the stream-level settings, and the sequence floors that keep a writer's numbers
+/// monotonic after compaction.
+///
+/// - `streams.base_version`: the parent's version a fork was made at (a JSON list of `writer:seq`); `seg_num` and `seg_len`:
+///   the last segment of the stream's log and the bytes of it a commit holds (a restart cuts what is past them).
+/// - `doc_index.count`: the events of the document in the stream's own log; `segment` and `offset`: where its first one is.
+const SCHEMA: &str = "
+create table streams(
+  id integer primary key, task integer, parent integer, base_version text not null default '[]', branch text,
+  state_json text not null, seg_num integer not null default 0, seg_len integer not null default 0);
+create unique index streams_branch on streams(branch) where branch is not null;
+create table writers(
+  id blob primary key, kind text not null, name text not null, machine text not null, unique(kind, name, machine));
+create table doc_index(
+  stream integer not null, doc integer not null, count integer not null, segment integer not null,
+  offset integer not null, primary key(stream, doc)) without rowid;
+create table seals(
+  stream integer not null, first_writer blob not null, first_seq integer not null, count integer not null,
+  hash blob not null, sig blob not null, primary key(stream, first_writer, first_seq));
+create table causes(
+  stream integer not null, first_writer blob not null, first_seq integer not null, count integer not null,
+  cause_json text not null, primary key(stream, first_writer, first_seq));
+create table journal_pos(
+  root text not null, doc integer not null, segment integer not null, offset integer not null,
+  primary key(root, doc)) without rowid;
+create table stream_setting(
+  stream integer not null, key text not null, value_json text not null, primary key(stream, key)) without rowid;
+create table seq_floor(
+  stream integer not null, writer blob not null, seq integer not null, primary key(stream, writer)) without rowid;
+";
+
+/// The tables, then urdr's general ones: the outbox (the effects a transition causes), the version counter (one more for
+/// each commit) and the kept outcomes of `(actor, req)` commands. One chain for the file.
+fn create() -> String {
+    format!(
+        "{SCHEMA}\n{}\n{}\n{}",
+        urdr::outbox::SCHEMA,
+        urdr::version::SCHEMA,
+        urdr::req::SCHEMA
+    )
+}
+
+/// The streams' schema chain: a source store (the events the user and the agents wrote), the number in `meta.schema`. A
+/// newer file is never touched.
+pub static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
+    file: "streams/streams.db",
+    place: urdr::schema::Place::One(urdr::schema::Root::State, "hub/streams/streams.db"),
+    class: urdr::schema::Class::Source,
+    number: urdr::schema::NumberIn::Meta,
+    base: 1,
+    create,
+    steps: &[],
+    refill: urdr::schema::Refill::None,
+};
+
+inventory::submit!(urdr::schema::Registered(&SCHEMA_CHAIN));

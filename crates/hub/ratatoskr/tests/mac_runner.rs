@@ -77,9 +77,12 @@ impl Drop for Report {
             return;
         }
         annall::err_line("==== the report of a failed wait");
-        annall::err_line(&format!("-- the runner: {:?}", self.q.runner("mac")));
+        annall::err_line(&format!(
+            "-- the runner: {:?}",
+            self.q.runner_on_owner("mac")
+        ));
         for id in &self.ids {
-            annall::err_line(&format!("-- {id}: {:?}", self.q.row(id)));
+            annall::err_line(&format!("-- {id}: {:?}", self.q.row_on_owner(id)));
             annall::err_line(&format!("-- {id}'s hub log: {}", log(&self.dir, id)));
         }
         {
@@ -179,7 +182,7 @@ impl Hub {
     /// Submits S (its id named in a failing wait's report).
     fn submit(&mut self, s: Submit) {
         self.ids.push(s.id.clone());
-        self.q.submit(s, now());
+        self.q.submit_on_owner(s, now());
     }
 
     /// The runner added as NAME with its root at ROOT (under the account's home), in rotation. The CI host is
@@ -194,7 +197,9 @@ impl Hub {
         let view = self.reg.add(p).await.expect("the Mac is added");
         let view = serde_json::to_value(view).unwrap();
         self.drive(&format!("{name} ready"), |q, _| {
-            q.runner(name).filter(|r| r.state == "ready").map(|_| ())
+            q.runner_on_owner(name)
+                .filter(|r| r.state == "ready")
+                .map(|_| ())
         })
         .await;
         view
@@ -259,7 +264,7 @@ impl Hub {
     /// Waits until job ID runs on NAME.
     async fn running(&mut self, id: &str, name: &str) {
         self.drive(&format!("{id} running on {name}"), |q, _| {
-            q.row(id)
+            q.row_on_owner(id)
                 .filter(|r| r.machine.as_deref() == Some(name) && r.attempt.is_some())
                 .map(|_| ())
         })
@@ -482,7 +487,9 @@ mod mac_runner {
                 .expect("pkill");
             assert!(killed.success(), "no ssh master under {}", run.display());
             hub.drive_lost("the link lost", true, |q, _| {
-                q.runner("mac").filter(|r| r.state != "ready").map(|_| ())
+                q.runner_on_owner("mac")
+                    .filter(|r| r.state != "ready")
+                    .map(|_| ())
             })
             .await;
             hub.reg.check("mac").await.expect("linked again");
@@ -491,7 +498,9 @@ mod mac_runner {
             // serve killed: the link is lost again, the job still runs
             sh("pkill -f 'sleipnir serve' || true");
             hub.drive_lost("the link lost again", true, |q, _| {
-                q.runner("mac").filter(|r| r.state != "ready").map(|_| ())
+                q.runner_on_owner("mac")
+                    .filter(|r| r.state != "ready")
+                    .map(|_| ())
             })
             .await;
             hub.reg.check("mac").await.expect("linked again");

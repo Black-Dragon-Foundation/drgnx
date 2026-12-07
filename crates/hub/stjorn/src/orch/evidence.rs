@@ -53,8 +53,8 @@ pub async fn run(front: Arc<dyn Host>, mut rx: tokio::sync::broadcast::Receiver<
             // missed here is no one's evidence; its next run is)
             Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                 tracing::warn!("the evidence watcher missed {n} job events");
-                let ended = |id: &str| front.exec().done(id).is_some();
-                for (id, run) in front.orch().take_ended(ended) {
+                let done = crate::orch::gates::ended_ids(front.as_ref()).await;
+                for (id, run) in front.orch().take_ended(|id| done.contains(id)) {
                     settle(&front, &id, run).await;
                 }
                 front.exec().settled_all();
@@ -77,7 +77,7 @@ async fn take(front: &dyn Host, done: &runstav::methods::exec::ExecDone) {
     let Some(task) = done.session.as_deref().and_then(|s| task_of(front, s)) else {
         return;
     };
-    if let Some(e) = of_job(front.exec(), &done.id, &task)
+    if let Some(e) = of_job(front.exec(), &done.id, &task).await
         && let Err(err) = record(front, e).await
     {
         tracing::warn!("job {}: evidence not recorded: {}", done.id, err.message);
@@ -109,7 +109,11 @@ pub fn moved_run(runner: &Runner, id: &str, task: &str) -> Option<Evidence> {
 /// Gate run RUN (job ID) ended: its evidence for its task (or, when its tree moved, the run that holds the gate), then
 /// its detached worktree goes.
 pub async fn settle(front: &dyn Host, id: &str, run: crate::orch::gates::Run) {
-    match of_job(front.exec(), id, &run.task).or_else(|| moved_run(front.exec(), id, &run.task)) {
+    let found = match of_job(front.exec(), id, &run.task).await {
+        Some(e) => Some(e),
+        None => moved_run(front.exec(), id, &run.task),
+    };
+    match found {
         Some(e) => {
             let kind = e.kind.clone();
             match record(front, e).await {
@@ -117,12 +121,14 @@ pub async fn settle(front: &dyn Host, id: &str, run: crate::orch::gates::Run) {
                 Err(err) => tracing::warn!("job {id}: evidence not recorded: {}", err.message),
             }
         }
-        None => tracing::warn!(
-            task = run.task,
-            job = id,
-            "the gate's run ended with no evidence: {}",
-            no_evidence(front.exec(), id)
-        ),
+        None => {
+            let why = no_evidence(front.exec(), id).await;
+            tracing::warn!(
+                task = run.task,
+                job = id,
+                "the gate's run ended with no evidence: {why}"
+            );
+        }
     }
     annall::done(
         crate::clock::blocking(move || crate::orch::gates::cleanup(&run)).await,

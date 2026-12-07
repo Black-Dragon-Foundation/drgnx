@@ -7546,6 +7546,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "skjal"
+version = "0.1.0"
+dependencies = [
+ "draugr",
+ "eitri",
+ "lykill",
+ "raun",
+ "saman",
+ "serde_json",
+ "skipan",
+ "skra",
+ "stund",
+ "vefr",
+ "villa",
+]
+
+[[package]]
+name = "skra"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "crc32fast",
+ "draugr",
+ "eitri",
+ "proptest",
+ "raun",
+ "saman",
+ "stund",
+ "vag",
+ "vefr",
+ "villa",
+]
+
+[[package]]
 name = "skrifa"
 version = "0.49.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7781,6 +7815,32 @@ dependencies = [
  "nom",
  "serde",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "spor"
+version = "0.1.0"
+dependencies = [
+ "eitri",
+ "flate2",
+ "hulda",
+ "inventory",
+ "proptest",
+ "ring",
+ "rusqlite",
+ "saman",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "similar",
+ "skipan",
+ "skra",
+ "straumr",
+ "stund",
+ "tempfile",
+ "urdr",
+ "vefr",
+ "villa",
 ]
 
 [[package]]
@@ -8954,6 +9014,24 @@ name = "vcpkg"
 version = "0.2.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
+
+[[package]]
+name = "vefr"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "eitri",
+ "heapless 0.9.4",
+ "libc",
+ "memchr",
+ "memmap2",
+ "proptest",
+ "raun",
+ "rayon",
+ "stund",
+ "vag",
+ "villa",
+]
 
 [[package]]
 name = "vegvisir"

@@ -278,7 +278,7 @@ mod macos {
             db: None,
             store: dir.path().join("runtime.db"),
         });
-        q.submit(
+        q.submit_on_owner(
             Submit {
                 id: "xagent".into(),
                 session: Some("s1".into()),
@@ -292,7 +292,7 @@ mod macos {
         );
         let t = q.tick(1_000_000);
         assert_eq!(t.starts, vec!["xagent".to_string()]);
-        let row = q.row("xagent").expect("its row");
+        let row = q.row_on_owner("xagent").expect("its row");
         assert_eq!(row.machine.as_deref(), Some("local"), "{row:?}");
     }
 

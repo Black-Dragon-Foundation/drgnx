@@ -185,6 +185,10 @@ pub struct LocalRunner {
     degraded: AtomicBool,
     /// The jobs that started here on battery because `battery_ok` allowed it.
     battery_runs: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// The jobs whose reservation was released, in order (a test reads what a slot's drop did: no probe is in a
+    /// hand-fed queue).
+    #[cfg(test)]
+    released: std::sync::Mutex<Vec<String>>,
 }
 
 impl LocalRunner {
@@ -317,6 +321,8 @@ impl LocalRunner {
             max_job_mib: AtomicU64::new(0),
             degraded: AtomicBool::new(false),
             battery_runs: Default::default(),
+            #[cfg(test)]
+            released: Default::default(),
         }
     }
 
@@ -568,8 +574,16 @@ impl LocalRunner {
         None
     }
 
+    /// The jobs whose reservation was released so far, in order.
+    #[cfg(test)]
+    pub fn released(&self) -> Vec<String> {
+        saman::lock(&self.released).clone()
+    }
+
     /// Job ID ended here: its reservation goes.
     pub fn release(&self, id: &str) {
+        #[cfg(test)]
+        saman::lock(&self.released).push(id.to_string());
         #[cfg(target_os = "linux")]
         if let Some(p) = &self.probe
             && let Err(e) = p.reservations().remove(SCHEDULER, id)

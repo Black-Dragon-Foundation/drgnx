@@ -1,0 +1,393 @@
+//! An owner thread's mailbox (docs/develop/standards/concurrency.md, "Owner threads"): one thread owns a piece of
+//! state, and everything else sends it messages. The pattern is the urdr writer's: a mailbox bounded by permits, a
+//! `oneshot` reply for each request, and a thread that takes its messages in batches.
+//!
+//! - [`Mailbox::ask`] takes a permit, sends, and awaits the reply; on the owner thread itself it is an error (also in
+//!   release builds), never a wait for itself.
+//! - [`Mailbox::send`] takes a permit and sends with no reply (back-pressure for a flood).
+//! - [`Mailbox::tell`] takes no permit: for sync code (`Drop`) and for messages that must never wait.
+//! - [`Inbox::batch`] is one blocking take, then only what is already queued (`try_recv`): no timed wait, so a test
+//!   can fill the mailbox first and the batch is deterministic.
+//! - Each message carries the [`crate::wait`] hook's guard from its send: the batch hands them back in [`Batch::holds`],
+//!   and the owner drops them when the work the batch causes is done, so a test clock's barrier waits for all of it.
+//! - [`OwnerReport`] is what `debug stacks` reads, from atomics.
+
+use std::any::Any;
+use std::cell::Cell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+
+thread_local! {
+    static OWNER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this thread is an owner thread (it has taken a [`Inbox::batch`]).
+pub fn on_owner_thread() -> bool {
+    OWNER.with(Cell::get)
+}
+
+/// What the owner thread does now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// Waiting for a message.
+    Idle,
+    /// Handling the messages of a batch.
+    Message,
+    /// Running the tick of a batch.
+    Tick,
+}
+
+impl Phase {
+    fn of(code: u8) -> Phase {
+        match code {
+            1 => Phase::Message,
+            2 => Phase::Tick,
+            _ => Phase::Idle,
+        }
+    }
+}
+
+/// A wait hook's guard ([`crate::wait`]), held until the work a message causes is done.
+pub type Hold = Box<dyn Any + Send>;
+
+/// The clock's reading in milliseconds, on the clock this thread reads (`stund`'s: real in a release build, the test's
+/// virtual one when a test installs it): the report's times and ages follow it, so a test moves them by advancing it.
+fn clock_ms() -> u64 {
+    u64::try_from(
+        stund::Instant::now()
+            .saturating_duration_since(stund::Instant::ORIGIN)
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+/// A closure that makes the thread that runs it read the clock the caller reads now. The owner thread is a plain OS
+/// thread: without this it would read the process's clock, and a test's virtual clock (on its own thread) would not move
+/// the report. In a release build both are the same clock.
+pub fn inherit_clock() -> impl FnOnce() + Send + 'static {
+    let clock = stund::current_provider();
+    move || stund::set_thread_clock(clock)
+}
+
+struct Env<M> {
+    msg: M,
+    permit: Option<OwnedSemaphorePermit>,
+    hold: Option<Hold>,
+    at_ms: u64,
+}
+
+/// What `debug stacks` reads of an owner thread, from atomics (no lock, so it answers while the thread is busy).
+#[derive(Default)]
+pub struct OwnerReport {
+    phase: AtomicU8,
+    since_ms: AtomicU64,
+    depth: AtomicUsize,
+    oldest_wait_ms: AtomicU64,
+    last_batch_ms: AtomicU64,
+    batches: AtomicU64,
+}
+
+/// [`OwnerReport`] as it was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportNow {
+    pub phase: Phase,
+    /// When the phase began (the clock's reading, ms).
+    pub since_ms: u64,
+    /// How long the phase has lasted now, ms.
+    pub age_ms: u64,
+    /// The messages in the mailbox now.
+    pub depth: usize,
+    /// How long the first message of the last batch waited, ms.
+    pub oldest_wait_ms: u64,
+    /// How long the last batch took, ms.
+    pub last_batch_ms: u64,
+    /// How many batches the thread has taken.
+    pub batches: u64,
+}
+
+impl OwnerReport {
+    /// The thread is in phase P from now.
+    pub fn set_phase(&self, p: Phase) {
+        self.phase.store(p as u8, Ordering::Relaxed);
+        self.since_ms.store(clock_ms(), Ordering::Relaxed);
+    }
+
+    /// The last batch took MS.
+    pub fn batch_took(&self, ms: u64) {
+        self.last_batch_ms.store(ms, Ordering::Relaxed);
+    }
+
+    pub fn now(&self) -> ReportNow {
+        let since_ms = self.since_ms.load(Ordering::Relaxed);
+        ReportNow {
+            phase: Phase::of(self.phase.load(Ordering::Relaxed)),
+            since_ms,
+            age_ms: clock_ms().saturating_sub(since_ms),
+            depth: self.depth.load(Ordering::Relaxed),
+            oldest_wait_ms: self.oldest_wait_ms.load(Ordering::Relaxed),
+            last_batch_ms: self.last_batch_ms.load(Ordering::Relaxed),
+            batches: self.batches.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// The sending side of an owner thread's mailbox.
+pub struct Mailbox<M> {
+    tx: mpsc::UnboundedSender<Env<M>>,
+    permits: Arc<Semaphore>,
+    report: Arc<OwnerReport>,
+}
+
+impl<M> Clone for Mailbox<M> {
+    fn clone(&self) -> Self {
+        Mailbox {
+            tx: self.tx.clone(),
+            permits: self.permits.clone(),
+            report: self.report.clone(),
+        }
+    }
+}
+
+/// What one [`Inbox::batch`] took.
+pub struct Batch<M> {
+    /// The messages, in the order they were sent.
+    pub msgs: Vec<M>,
+    /// The wait hook's guards of those messages: drop them when the batch's follow-on work is done.
+    pub holds: Vec<Hold>,
+}
+
+/// The owner thread's side of the mailbox.
+pub struct Inbox<M> {
+    rx: mpsc::UnboundedReceiver<Env<M>>,
+    report: Arc<OwnerReport>,
+}
+
+fn closed() -> villa::Error {
+    villa::Error::cancelled("The owner thread has ended.")
+}
+
+impl<M: Send + 'static> Mailbox<M> {
+    /// A mailbox with CAP permits: that many messages that took a permit may wait at once.
+    pub fn new(_name: &str, cap: usize) -> (Mailbox<M>, Inbox<M>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let report = Arc::new(OwnerReport::default());
+        (
+            Mailbox {
+                tx,
+                permits: Arc::new(Semaphore::new(cap)),
+                report: report.clone(),
+            },
+            Inbox { rx, report },
+        )
+    }
+
+    /// The report the owner thread writes.
+    pub fn report(&self) -> &Arc<OwnerReport> {
+        &self.report
+    }
+
+    fn put(&self, msg: M, permit: Option<OwnedSemaphorePermit>, hold: Option<Hold>) -> bool {
+        self.report.depth.fetch_add(1, Ordering::Relaxed);
+        let sent = self.tx.send(Env {
+            msg,
+            permit,
+            hold,
+            at_ms: clock_ms(),
+        });
+        if sent.is_err() {
+            self.report.depth.fetch_sub(1, Ordering::Relaxed);
+        }
+        sent.is_ok()
+    }
+
+    async fn permit(&self) -> villa::Result<OwnedSemaphorePermit> {
+        if on_owner_thread() {
+            return Err(villa::Error::invalid(
+                "An owner thread asked its own mailbox.",
+            ));
+        }
+        self.permits
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| closed())
+    }
+
+    /// The message MAKE builds from a reply sender, sent after a permit, and its reply. An error when the owner
+    /// thread ended before it answered, and at once when called on the owner thread.
+    pub async fn ask<R: Send + 'static>(
+        &self,
+        make: impl FnOnce(oneshot::Sender<R>) -> M + Send,
+    ) -> villa::Result<R> {
+        let _waiting = crate::wait::begin();
+        let permit = self.permit().await?;
+        let (reply, answer) = oneshot::channel();
+        if !self.put(make(reply), Some(permit), crate::wait::begin()) {
+            return Err(closed());
+        }
+        answer.await.map_err(|_| closed())
+    }
+
+    /// M, sent after a permit, with no reply: a flood of these slows its sender, never the owner.
+    pub async fn send(&self, m: M) -> villa::Result<()> {
+        let _waiting = crate::wait::begin();
+        let permit = self.permit().await?;
+        if self.put(m, Some(permit), crate::wait::begin()) {
+            Ok(())
+        } else {
+            Err(closed())
+        }
+    }
+
+    /// M, sent with no permit and no wait: for sync code and for messages that must not wait. A tell after the owner
+    /// thread ended is dropped, with a debug line.
+    pub fn tell(&self, m: M) {
+        if !self.put(m, None, crate::wait::begin()) {
+            tracing::debug!("a message to an ended owner thread was dropped");
+        }
+    }
+}
+
+impl<M> Inbox<M> {
+    /// The next batch: one blocking take, then at most MAX - 1 more, only those already queued (no timed wait). None
+    /// once every [`Mailbox`] is gone and the mailbox is empty. The thread that calls it is the owner thread.
+    pub fn batch(&mut self, max: usize) -> Option<Batch<M>> {
+        OWNER.with(|o| o.set(true));
+        self.report.set_phase(Phase::Idle);
+        let first = self.rx.blocking_recv()?;
+        self.report
+            .oldest_wait_ms
+            .store(clock_ms().saturating_sub(first.at_ms), Ordering::Relaxed);
+        self.report.batches.fetch_add(1, Ordering::Relaxed);
+        self.report.set_phase(Phase::Message);
+        let mut batch = Batch {
+            msgs: vec![],
+            holds: vec![],
+        };
+        self.take(first, &mut batch);
+        while batch.msgs.len() < max.max(1) {
+            match self.rx.try_recv() {
+                Ok(env) => self.take(env, &mut batch),
+                Err(_) => break,
+            }
+        }
+        Some(batch)
+    }
+
+    fn take(&self, env: Env<M>, batch: &mut Batch<M>) {
+        self.report.depth.fetch_sub(1, Ordering::Relaxed);
+        let Env {
+            msg, permit, hold, ..
+        } = env;
+        // the message left the mailbox: its permit is free again
+        drop(permit);
+        batch.msgs.push(msg);
+        batch.holds.extend(hold);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    enum M {
+        Plain(u32),
+        Ask(oneshot::Sender<u32>),
+    }
+
+    // a batch is one blocking take, then only what is already queued: no timed wait for company
+    #[test]
+    fn batch_takes_only_what_is_queued() {
+        let (mb, mut inbox) = Mailbox::<M>::new("t", 8);
+        for n in 1..=3 {
+            mb.tell(M::Plain(n));
+        }
+        let owner = crate::spawn_thread("t-owner", move || {
+            let ids = |b: Batch<M>| -> Vec<u32> {
+                b.msgs
+                    .into_iter()
+                    .filter_map(|m| if let M::Plain(n) = m { Some(n) } else { None })
+                    .collect()
+            };
+            let first = ids(inbox.batch(2).expect("a batch"));
+            let rest = ids(inbox.batch(256).expect("a batch"));
+            (first, rest)
+        })
+        .expect("a thread");
+        let (first, rest) = owner.join().expect("the owner ran");
+        assert_eq!(first, vec![1, 2], "at most max messages");
+        assert_eq!(
+            rest,
+            vec![3],
+            "what was queued, with no wait for more to come"
+        );
+    }
+
+    // the mailbox is bounded by permits: an ask waits while every permit is held by a message the owner has not taken
+    #[test]
+    fn a_full_mailbox_makes_ask_wait() {
+        crate::block_on_current(async move {
+            let (mb, mut inbox) = Mailbox::<M>::new("t", 1);
+            assert!(mb.send(M::Plain(1)).await.is_ok());
+            let waiting = crate::spawn("t-ask", {
+                let mb = mb.clone();
+                async move { mb.ask(M::Ask).await }
+            });
+            tokio::task::yield_now().await;
+            tokio::task::yield_now().await;
+            assert!(!waiting.is_finished(), "the ask took no permit to wait for");
+            let owner = crate::spawn_thread("t-owner", move || {
+                let first = inbox.batch(1).expect("a batch").msgs.len();
+                for m in inbox.batch(1).expect("a batch").msgs {
+                    if let M::Ask(reply) = m {
+                        assert!(reply.send(7).is_ok());
+                    }
+                }
+                first
+            })
+            .expect("a thread");
+            let first = crate::spawn_blocking("t-join", move || owner.join().expect("ran"))
+                .await
+                .expect("joined");
+            assert_eq!(first, 1);
+            assert_eq!(waiting.await.expect("the ask task").ok(), Some(7));
+        })
+    }
+
+    // the report's ages follow the clock the thread reads: a test moves a phase's age by advancing its virtual clock
+    #[test]
+    fn the_report_ages_with_the_clock_it_reads() {
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        let report = OwnerReport::default();
+        report.set_phase(Phase::Tick);
+        assert_eq!(report.now().age_ms, 0, "a phase that just began");
+        clock.advance(std::time::Duration::from_secs(3));
+        let now = report.now();
+        assert_eq!((now.phase, now.age_ms), (Phase::Tick, 3000));
+    }
+
+    // an ask gets the owner's reply
+    #[test]
+    fn an_ask_gets_its_reply() {
+        crate::block_on_current(async move {
+            let (mb, mut inbox) = Mailbox::<M>::new("t", 4);
+            let owner = crate::spawn_thread("t-owner", move || {
+                for m in inbox.batch(8).expect("a batch").msgs {
+                    if let M::Ask(reply) = m {
+                        assert!(reply.send(41).is_ok());
+                    }
+                }
+            })
+            .expect("a thread");
+            let got = mb.ask(M::Ask).await;
+            assert_eq!(got.ok(), Some(41));
+            assert!(
+                crate::spawn_blocking("t-join", move || owner.join().is_ok())
+                    .await
+                    .expect("joined")
+            );
+        })
+    }
+}

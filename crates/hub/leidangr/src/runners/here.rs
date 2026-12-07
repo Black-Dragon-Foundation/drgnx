@@ -146,7 +146,9 @@ pub fn start(queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
         .unwrap_or_else(|| Arc::new(serve::platform::native));
     let first = link(&cfg, &platform)?;
     let session = Session::start(LOCAL, first.channels, queue.route(), queue.link_events());
-    queue.add_runner(
+    // a registration made at the hub's start, before the owner takes any other message (it holds them all until the
+    // queue is restored): a setup message, which the owner runs at once
+    queue.register_runner(
         RemoteRunner {
             name: LOCAL.into(),
             trust: RunnerTrust::Mine,
@@ -198,7 +200,7 @@ async fn supervise(
             match link(&cfg, &platform) {
                 Ok(next) => {
                     let session = Session::start(LOCAL, next.channels, q.route(), q.link_events());
-                    q.set_session(LOCAL, session);
+                    annall::done(q.set_session(LOCAL, session).await, "the local runner");
                     ended = next.ended;
                     started = crate::clock::wall_secs();
                     break;

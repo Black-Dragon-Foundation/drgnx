@@ -31,6 +31,25 @@ let mut guard = saman::lock(&state);     // also after a holder panicked
   a warning, over 100 ms an error event with the handler's name.
 - `lock` recovers a poisoned mutex: the next caller sees what the panicking holder left, and the editor keeps going.
 
+**Owner threads.** State that a thread must own (a store connection, a queue) gets one owner thread and a mailbox,
+`saman::owner::Mailbox` (the pattern of urdr's writer):
+
+- `mailbox.ask(|reply| Msg::X { .., reply }).await` takes a permit, sends and awaits the reply. The mailbox is bounded
+  by its permits, so a full one makes an ask wait. An `ask` made on the owner thread is an error in every build, never a
+  wait for itself.
+- `mailbox.send(msg).await` takes a permit and has no reply (a flood of log positions); `mailbox.tell(msg)` takes none:
+  for `Drop` and for messages that must not wait. A tell after the thread ended is dropped, with a debug line.
+- The thread calls `inbox.batch(max)`: one blocking take, then only what is already queued. There is no timed wait, so a
+  test fills the mailbox first and the batch is the same each run.
+- Each message carries the wait hook's guard from its send (`saman::wait`); `Batch::holds` gives them back, and the
+  owner drops them when the work the batch causes is done, so a test clock's barrier waits for all of it.
+- `OwnerReport` (atomics: phase, since, depth, oldest wait, last batch, batch count) is what `debug stacks` reads. Its
+  times are on `stund`'s clock (real in a release build, a test's virtual clock in a test), and `ReportNow::age_ms` is the
+  phase's age now. The owner is a plain thread, so it reads the process's clock; `saman::owner::inherit_clock()` is
+  called on the maker's thread and run on the owner's, which makes the owner read the clock its maker reads.
+- A panic in a batch is the owner's to handle (`catch_unwind` around the batch): the asker gets an error, and the owner
+  rebuilds its state from its store; `saman` gives the loop no rule for that.
+
 **Enforced by:** clippy's `disallowed-methods` on `std::thread::spawn`, `std::thread::Builder::spawn`, `tokio::spawn`,
 `tokio::task::spawn`, `tokio::task::spawn_blocking`, `tokio::runtime::Builder::new_*` and `std::sync::Mutex::lock`, and
 the scan rule `no-blocking-recv-on-ui` (`.recv()`, `.recv_timeout()` and `blocking_*` calls in crates marked `ui`; an
