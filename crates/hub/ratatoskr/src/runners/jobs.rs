@@ -113,6 +113,7 @@ pub async fn why(f: &Front, _: &Caller, p: ById) -> Result<Why, Error> {
     Ok(Why {
         steps: q.why(p.id.as_str()).await.map_err(owner_error)?,
         end: f.core.exec.job_end(p.id.as_str()).await,
+        quiet_since: None,
     })
 }
 

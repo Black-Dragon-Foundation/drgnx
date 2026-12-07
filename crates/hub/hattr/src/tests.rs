@@ -32,6 +32,20 @@ fn the_wait_limit_refuses_zero() {
     assert_eq!(overrides::to_json("jobs.wait-limit", &v), Some(json!(600)));
 }
 
+// [D] pure: `jobs.quiet-minutes` takes whole minutes, at least one, and ships as 10
+#[test]
+fn quiet_minutes_is_a_setting() {
+    let mut v = defaults().values.clone();
+    assert_eq!(v.jobs_quiet_minutes, 10);
+    assert!(overrides::from_json("jobs.quiet-minutes", &json!(0), &mut v).is_err());
+    overrides::from_json("jobs.quiet-minutes", &json!(25), &mut v).unwrap();
+    assert_eq!(v.jobs_quiet_minutes, 25);
+    assert_eq!(
+        overrides::to_json("jobs.quiet-minutes", &v),
+        Some(json!(25))
+    );
+}
+
 #[test]
 fn defaults_parse() {
     let d = defaults();

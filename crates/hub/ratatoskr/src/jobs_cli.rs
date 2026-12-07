@@ -789,6 +789,12 @@ fn end_text(r: &runstav::methods::runners::EndReason) -> (&'static str, String) 
     }
 }
 
+/// `jobs why J`'s lines for a running job's tests: the counts, then each running test with its time, and `slow` or
+/// `retry N` when it is so.
+pub fn render_tests(_p: &runstav::methods::runners::TestProgress) -> String {
+    String::new()
+}
+
 /// `jobs why J`'s lines.
 pub fn render_why(w: &Why) -> String {
     let mut out = String::new();
@@ -1554,6 +1560,8 @@ mod tests {
             end_reason: None,
             artifact: None,
             unreachable: None,
+            tests: None,
+            quiet_since: None,
         }
     }
 
@@ -1693,6 +1701,7 @@ mod tests {
                 },
             ],
             end: None,
+            quiet_since: None,
         };
         assert_eq!(
             render_why(&w),
@@ -1701,7 +1710,8 @@ mod tests {
         assert_eq!(
             render_why(&Why {
                 steps: vec![],
-                end: None
+                end: None,
+                quiet_since: None,
             }),
             "no such job, or it has ended\n"
         );
@@ -1723,6 +1733,7 @@ mod tests {
                 at: 100,
                 log_tail: vec!["curl: (6) could not resolve host".into()],
             }),
+            quiet_since: None,
         };
         let text = render_why(&w);
         assert!(
@@ -1750,6 +1761,87 @@ mod tests {
         };
         let text = render_status(&s);
         assert!(text.contains("runner unreachable since"), "{text}");
+    }
+
+    /// [D] pure (D4): a running job with test counts shows them in its frame line.
+    #[test]
+    fn the_frame_shows_test_progress() {
+        use runstav::methods::runners::TestCounts;
+        let mut r = row("j1", ExecStatus::Running, Some("r1"), None);
+        r.tests = Some(TestCounts {
+            ran: 120,
+            total: Some(400),
+            failed: 2,
+            skipped: 1,
+        });
+        let s = JobsStatus {
+            jobs: vec![r],
+            machines: vec![],
+            waiters: vec![],
+            at: at(),
+        };
+        let text = render_status(&s);
+        assert!(text.contains("120/400 tests, 2 failed"), "{text}");
+    }
+
+    /// [D] pure (D4): `jobs why` lists the running tests, with `slow` and `retry N`.
+    #[test]
+    fn why_lists_the_running_tests_with_slow_and_retry() {
+        use runstav::methods::runners::{RunningTest, TestProgress};
+        let p = TestProgress {
+            ran: 5,
+            total: Some(9),
+            failed: 0,
+            skipped: 0,
+            running: vec![
+                RunningTest {
+                    name: "b t::slow_one".into(),
+                    since_ms: 75_000,
+                    slow: true,
+                    retry: None,
+                },
+                RunningTest {
+                    name: "b t::flaky".into(),
+                    since_ms: 2_000,
+                    slow: false,
+                    retry: Some(2),
+                },
+            ],
+        };
+        let text = render_tests(&p);
+        assert!(text.contains("5/9 tests"), "{text}");
+        assert!(text.contains("b t::slow_one"), "{text}");
+        let slow = text.lines().find(|l| l.contains("slow_one")).unwrap();
+        assert!(slow.contains("slow"), "{slow}");
+        let flaky = text.lines().find(|l| l.contains("flaky")).unwrap();
+        assert!(flaky.contains("retry 2"), "{flaky}");
+        assert!(!flaky.contains("slow"), "{flaky}");
+    }
+
+    /// [D] pure (D5): a quiet job's line says since when it was quiet, and `jobs why` says the same.
+    #[test]
+    fn the_frame_shows_quiet_minutes() {
+        let mut r = row("j1", ExecStatus::Running, Some("r1"), None);
+        r.quiet_since = Some(3600);
+        let s = JobsStatus {
+            jobs: vec![r],
+            machines: vec![],
+            waiters: vec![],
+            at: at(),
+        };
+        let text = render_status(&s);
+        assert!(text.contains("quiet since 01:00Z"), "{text}");
+        let w = Why {
+            steps: vec![WhyStep {
+                job: "j1".into(),
+                text: "runs on r1".into(),
+                eta_s: None,
+            }],
+            end: None,
+            quiet_since: Some(3600),
+        };
+        let text = render_why(&w);
+        assert!(text.contains("quiet since 01:00Z"), "{text}");
     }
 
     fn state(stages: &[(&str, &str, Option<&str>)]) -> CheckState {

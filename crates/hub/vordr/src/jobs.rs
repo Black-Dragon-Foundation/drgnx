@@ -30,6 +30,10 @@ pub use forseti::artifact::FIELDS;
 /// its pattern after a `:`.
 pub const PARSERS: [&str; 4] = ["exit", "regex", "tap", "junit"];
 
+/// The test-output readers a stage's `progress` may name (`sleipnir::linux::testrun::READERS`; a hub row keeps the two
+/// equal).
+pub const PROGRESS: [&str; 0] = [];
+
 /// Why the parser P is refused: the removed tool-named parsers say what replaces them.
 pub fn parser_refusal(p: &str) -> String {
     if matches!(p.split(':').next(), Some("libtest" | "libtest-json")) {
@@ -76,6 +80,7 @@ const STAGE_ONLY: &[&str] = &[
     "wall-min",
     "tools",
     "deps",
+    "progress",
 ];
 const ARTIFACT_ONLY: &[&str] = &[
     "kind", "keep", "retain", "path", "pins", "config", "tree", "refresh", "pinned",
@@ -183,6 +188,9 @@ pub struct Entry {
     pub outputs: Vec<String>,
     pub split: Option<String>,
     pub parser: Option<String>,
+    /// The reader of the stage's test output (`progress`, one of [`PROGRESS`]): its runner tells the hub how far the
+    /// run is.
+    pub progress: Option<String>,
     pub select: Option<String>,
     /// `hosts` (`host:port`): the network a stage or a fetch artifact gets; none: no network.
     pub hosts: Vec<String>,
@@ -607,6 +615,7 @@ fn entry(
             cx.err(line_of("parser", t), parser_refusal(p));
         }
     }
+    let progress = t.get("progress").and_then(str_of).map(String::from);
     let select = t.get("select").and_then(str_of).map(String::from);
     if let Some(s) = &select
         && let Err(e) = forseti::dialect::by_name(s)
@@ -734,6 +743,7 @@ fn entry(
         outputs: list(cx, "outputs"),
         split: t.get("split").and_then(str_of).map(String::from),
         parser,
+        progress,
         select,
         hosts: list(cx, "hosts"),
         pins: list(cx, "pins"),
@@ -1850,6 +1860,25 @@ max-age = { everything = "24h" }
         assert!(
             refused(&hello_c().replace("parser = \"tap\"", "parser = \"regex:^(?P<name>x)$\""))
                 .is_empty()
+        );
+    }
+
+    /// [D] pure (D4): a stage's `progress` names one of the test-output readers; another name is refused by name, at the
+    /// stage's line, and a known one is kept on the stage
+    #[test]
+    fn an_unknown_progress_reader_is_refused_by_name() {
+        let add = |extra: &str| hello_c() + &format!("\n[[stage]]\nname = \"p\"\n{extra}\n");
+        let e = refused(&add("run = [\"true\"]\nprogress = \"ert\""));
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(
+            e[0].msg.contains("no progress reader `ert`") && e[0].msg.contains("nextest"),
+            "{e:?}"
+        );
+        assert!(refused(&add("run = [\"true\"]\nprogress = \"nextest\"")).is_empty());
+        let p = load(&add("run = [\"true\"]\nprogress = \"nextest\""), FILE).unwrap();
+        assert_eq!(
+            p.entry("p").and_then(|s| s.progress.as_deref()),
+            Some("nextest")
         );
     }
 

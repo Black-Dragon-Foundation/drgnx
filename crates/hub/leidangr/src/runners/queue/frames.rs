@@ -1622,6 +1622,10 @@ impl Queue {
             (Phase::Detached { .. }, attempts::AttemptState::Running) => jb::Event::Reattached,
             _ => return,
         };
+        // the attempt starts, or comes back: its quiet clock begins at the hub's own time
+        if matches!(ev, jb::Event::Accepted | jb::Event::Reattached) {
+            st.live.begin(id, now);
+        }
         let fx = st.apply(id, ev, now);
         self.carry(st, fx, None, now, out);
     }
@@ -1658,6 +1662,8 @@ impl Queue {
             | Effect::Lost { job } = &e
             {
                 was_on = st.on.remove(job);
+                // and keeps no live fact of it: its tests and its quiet clock end with this attempt
+                st.live.end(job);
                 st.syncs.retain(|(j, _), _| j != job);
                 // and is sent no more keys; what its redactor held back goes with it (it could begin a key)
                 st.keyed.retain(|(j, _), _| j != job);

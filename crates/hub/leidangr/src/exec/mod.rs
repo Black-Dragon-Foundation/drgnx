@@ -1832,6 +1832,8 @@ fn stopped_row(id: &str) -> ExecRow {
         end_reason: None,
         artifact: None,
         unreachable: None,
+        tests: None,
+        quiet_since: None,
     }
 }
 

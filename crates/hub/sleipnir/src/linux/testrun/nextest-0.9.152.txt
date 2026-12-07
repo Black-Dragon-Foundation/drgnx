@@ -1,0 +1,21 @@
+    Starting 6 tests across 4 binaries (3 tests skipped)
+        PASS [   0.006s] (1/6) saga::it every_test_file_is_a_module_here_or_a_declared_binary
+        PASS [   0.007s] (2/6) glugg::it every_test_file_is_a_module_here_or_a_declared_binary
+        SLOW [> 60.000s] (─────────) ferja::small_pipes the_built_binary_through_small_pipes_finishes
+        PASS [   0.009s] (3/6) ratatoskr::it skills::no_skill_names_a_personal_path
+        FAIL [   0.009s] (4/6) ratatoskr::it skills::each_skill_names_only_tools_the_process_tier_serves
+  stdout ───
+
+    running 1 test
+    test skills::each_skill_names_only_tools_the_process_tier_serves ... FAILED
+
+  stderr ───
+
+    thread 'skills::each_skill_names_only_tools_the_process_tier_serves' (319) panicked at crates/hub/ratatoskr/tests/it/skills.rs:80:5:
+
+        PASS [  61.002s] (5/6) ferja::small_pipes the_built_binary_through_small_pipes_finishes
+        PASS [   0.119s] (6/6) hrafn::it every_test_file_is_a_module_here_or_a_declared_binary
+────────────
+     Summary [  61.130s] 6 tests run: 5 passed (1 slow), 1 failed, 3 skipped
+        FAIL [   0.009s] (4/6) ratatoskr::it skills::each_skill_names_only_tools_the_process_tier_serves
+error: test run failed

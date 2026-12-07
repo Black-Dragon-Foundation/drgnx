@@ -17,6 +17,7 @@ pub mod parse;
 pub mod podman;
 pub mod result;
 pub mod shim;
+pub mod testrun;
 
 /// also a Mac's job-exec's (no job helper there)
 #[cfg(any(target_os = "linux", target_os = "macos"))]

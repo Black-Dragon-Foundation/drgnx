@@ -52,6 +52,11 @@ pub(crate) struct Core {
     pub(super) store_pruned: u64,
     /// The reader of `jobs.wait-limit` ([`Queue::read_wait_limit`]), asked at every transition; none: the default.
     pub(super) wait_limit: Option<WaitLimit>,
+    /// The reader of `jobs.quiet-minutes` ([`Queue::read_quiet_minutes`]), asked at every read of a quiet mark; none:
+    /// the default.
+    pub(super) quiet_minutes: Option<QuietRead>,
+    /// The live facts of the running jobs (their tests, when they last showed life): this state is their one writer.
+    pub(super) live: super::live::Live,
     /// What each job here used at this tick's reading of its slice (MiB): an observation keyed by the store's jobs
     /// here, never what runs here (that is the store's, [`Core::local_running`]).
     pub(super) measured: BTreeMap<String, u64>,
@@ -176,6 +181,8 @@ impl Core {
             sizing: None,
             store_pruned: 0,
             wait_limit: None,
+            quiet_minutes: None,
+            live: Default::default(),
             measured: Default::default(),
             last_local_start: Default::default(),
             unread: Default::default(),

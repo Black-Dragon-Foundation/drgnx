@@ -117,6 +117,15 @@ impl Inner {
         };
         let job = Some(j);
         let q = self.queue.row(&id).await.ok().flatten();
+        // what a running job shows of itself: its tests, and since when it has been quiet
+        let live = if matches!(status, ExecStatus::Running) {
+            self.queue
+                .live_row(&id, now() as u64)
+                .await
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        };
         let kind = if input {
             runstav::methods::exec::ExecKind::Input
         } else {
@@ -148,6 +157,8 @@ impl Inner {
             end_reason: store_end.as_ref().map(crate::runners::job::end_reason),
             artifact,
             unreachable: job.as_ref().and_then(unreachable_of),
+            tests: live.tests,
+            quiet_since: live.quiet_since,
         })
     }
 

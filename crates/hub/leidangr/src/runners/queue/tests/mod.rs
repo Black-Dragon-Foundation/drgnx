@@ -4,6 +4,7 @@ mod canary_hold;
 mod cross_path;
 mod jobs_end;
 mod link_health;
+mod live_facts;
 mod local_child;
 mod local_runner;
 mod old_protocol;

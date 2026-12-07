@@ -46,15 +46,19 @@ mod frames;
 #[cfg(any(test, feature = "test-support"))]
 mod hand;
 mod jobs;
+mod live;
 mod owner;
 mod place;
 mod routes;
+mod tests_feed;
 mod views;
 mod watch;
 
 use self::core::{Core, Msg};
 use self::routes::{QRoute, Routes};
+pub use live::{Activity, LiveRow, quiet_since};
 pub use owner::Out;
+pub use tests_feed::{Sink as TestsSink, TestsFeed};
 pub use watch::RECENT_FRAMES;
 
 /// How many messages the owner thread's mailbox holds that took a permit (`Submit`s, `Logged` and `Clock` frames).
@@ -1074,6 +1078,8 @@ pub struct Queue {
     exec_root: PathBuf,
     /// The connections that follow a job's log, told by each log writer ([`crate::exec::feed`]).
     feed: crate::exec::feed::LogFeed,
+    /// The connections that follow running jobs' test progress, told by the owner at each change.
+    tests_feed: TestsFeed,
     db: Option<mpsc::UnboundedSender<Db>>,
     links: mpsc::UnboundedSender<LinkEvent>,
     /// Told when a job enters the queue, so an idle tick loop wakes.
@@ -1141,6 +1147,13 @@ pub type LocalUse = Box<dyn Fn(&str) -> Option<u64> + Send + Sync>;
 
 /// The reader of `jobs.wait-limit` in seconds, as the settings say now ([`Queue::read_wait_limit`]).
 pub type WaitLimit = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// The reader of `jobs.quiet-minutes` in whole minutes, as the settings say now ([`Queue::read_quiet_minutes`]).
+pub type QuietRead = std::sync::Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// How long a job may show no life before it is called quiet, minutes, when the settings are not read (the default of
+/// `jobs.quiet-minutes`).
+pub const QUIET_MINUTES: u64 = 10;
 
 /// The reader of the `jobs.sizing` table as the settings say now ([`Queue::read_sizing`]).
 pub type SizingRead = std::sync::Arc<dyn Fn() -> Value + Send + Sync>;
@@ -1409,6 +1422,7 @@ impl Queue {
             hub_id: cfg.hub_id,
             exec_root: cfg.exec_root,
             feed: Default::default(),
+            tests_feed: Default::default(),
             db,
             links,
             wake: tokio::sync::Notify::new(),
@@ -1831,6 +1845,11 @@ impl Queue {
     /// The connections that follow a job's log.
     pub fn feed(&self) -> &crate::exec::feed::LogFeed {
         &self.feed
+    }
+
+    /// The connections that follow running jobs' test progress.
+    pub fn tests_feed(&self) -> &TestsFeed {
+        &self.tests_feed
     }
 
     /// How many launches are in flight now: a slot made ([`Queue::slot`]) and not yet passed to its process or dropped.
@@ -2389,6 +2408,12 @@ impl Queue {
     /// `jobs.wait-limit` from now on, as READ says at each transition (never kept: a change applies at once).
     pub fn read_wait_limit(&self, read: WaitLimit) {
         self.setup_tell(move |_, st| st.wait_limit = Some(read));
+    }
+
+    /// `jobs.quiet-minutes` from now on, as READ says at each read of a quiet mark (never kept: a change applies at
+    /// once).
+    pub fn read_quiet_minutes(&self, read: QuietRead) {
+        self.setup_tell(move |_, st| st.quiet_minutes = Some(read));
     }
 
     /// `jobs.sizing` from now on, as READ says at each sizing (never kept: a change applies at once).

@@ -314,6 +314,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "How long a job may wait, in seconds, for what may never come (a machine, a gap, a priority ahead); a wait behind other jobs has none.",
     ),
     setting(
+        "jobs.quiet-minutes",
+        S,
+        "How many minutes a running job may show no life (no CPU, no output, no test progress) before it is called quiet.",
+    ),
+    setting(
         "jobs.sizing",
         S,
         "How the runners size a job: the memory margin, the cold window, the `oom` re-run, the probes and the ladder's triggers, as one table (per machine under `machine.NAME`).",
@@ -622,6 +627,8 @@ pub struct RuntimeValues {
     /// `jobs.wait-limit`: how long a job may wait for what may never come, seconds (a wait behind other jobs has no
     /// limit: each of them has its own time box).
     pub jobs_wait_limit: u64,
+    /// `jobs.quiet-minutes`: how many minutes a running job may show no life before it is called quiet.
+    pub jobs_quiet_minutes: u64,
     /// `jobs.sizing`: the sizing table of the runners' jobs (job-sizing design §5.9) as the user (and a repository,
     /// which may only make the rules safer) wrote it; the queue decodes it (`forseti::SizingSettings::for_machine`).
     pub jobs_sizing: serde_json::Value,

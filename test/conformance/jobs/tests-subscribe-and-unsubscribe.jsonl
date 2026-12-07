@@ -1,0 +1,11 @@
+{"scenario": "jobs/tests-subscribe-and-unsubscribe", "requires": ["v1"], "doc": "jobs/tests/subscribe follows the test progress of the named jobs (none named: every job); unsubscribe says whether the connection had a subscription, and a second unsubscribe says it had none."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/tests/unsubscribe", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"was": false}}, "within_ms": 5000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/tests/subscribe", "params": {"ids": ["j1"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"subscribed": true}}, "within_ms": 5000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "jobs/tests/unsubscribe", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"was": true}}, "within_ms": 5000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "jobs/tests/unsubscribe", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"was": false}}, "within_ms": 5000}
