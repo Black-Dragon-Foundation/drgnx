@@ -62,10 +62,9 @@ fn fetch_on_r1(q: &Arc<Queue>) -> JobRef {
     r
 }
 
-fn stored(q: &Queue, id: &str) -> crate::runners::job::Job {
-    let id = id.to_string();
-    q.core(move |st| st.job(&id))
-        .expect("the job is in the store")
+/// The job as the store holds it, ended or not.
+async fn stored(q: &Queue, id: &str) -> crate::runners::job::Job {
+    q.job(id).await.unwrap().expect("the job is in the store")
 }
 
 // [D] pure (D1, the spec's red): a fetch job's failed `finished` frame gives its end the typed failure: the hosts its
@@ -84,7 +83,7 @@ fn a_failed_fetch_artifact_job_answers_why_with_its_reason_and_log_tail() {
             },
         });
         frame(&q, "r1", Frame::Finished { r, result }, 102);
-        let job = stored(&q, &fetch_id());
+        let job = stored(&q, &fetch_id()).await;
         let end = job.phase.ended().cloned().expect("it ended");
         assert_eq!(
             end.failure,
@@ -126,6 +125,7 @@ fn a_finished_frame_always_gives_a_ran_job_that_did_not_pass_its_failure() {
             102,
         );
         let end = stored(&q, &fetch_id())
+            .await
             .phase
             .ended()
             .cloned()
@@ -150,7 +150,7 @@ fn a_detached_runner_job_lists_as_runner_unreachable() {
         let (q, _rx) = test_queue(dir.path(), None, true);
         fetch_on_r1(&q);
         lost(&q, "r1", 110);
-        let j = stored(&q, &fetch_id());
+        let j = stored(&q, &fetch_id()).await;
         assert!(
             matches!(&j.phase, Phase::Detached { runner, since: 110, .. } if runner == "r1"),
             "{:?}",
@@ -159,6 +159,7 @@ fn a_detached_runner_job_lists_as_runner_unreachable() {
         // case B: nothing within the grace
         q.tick(110 + 601);
         let end = stored(&q, &fetch_id())
+            .await
             .phase
             .ended()
             .cloned()
