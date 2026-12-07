@@ -58,7 +58,8 @@ pub const ENV_DENY: &[&str] = &[
 /// Each path is taken to its true name on disk: a link is resolved, and a path that does not exist keeps the true
 /// name of its deepest existing ancestor. One that cannot be named (not UTF-8, not absolute, a dangling link) is left
 /// out. `open_inside_closed` is [`runs_root`] (where workers' worktrees are; a job's own dir is phase 6's), the data
-/// dir's `browsers`, and the two hub-owned CLI homes (Kimi Code's, DeepSeek Harness's) of `<state>/agents`.
+/// dir's `browsers`, and the three hub-owned CLI homes (Kimi Code's, DeepSeek Harness's, a gateway Codex's) of
+/// `<state>/agents`.
 pub fn context(env: &Env) -> Context {
     let exe = idle_exe();
     context_for(env, exe.as_deref())
@@ -118,10 +119,11 @@ pub fn context_for(env: &Env, helper: Option<&Path>) -> Context {
         open_inside_closed: true_names([
             runs_root(env),
             paths::data_dir(env).join("browsers"),
-            // the hub-owned homes of Kimi Code and DeepSeek Harness: drgnx's own sessions of those CLIs, and nothing
-            // else of `<state>/agents` (their lock files are bound read-only over empty files in it)
+            // the hub-owned homes of Kimi Code, DeepSeek Harness and a gateway Codex: drgnx's own sessions of those
+            // CLIs, and nothing else of `<state>/agents` (their lock files are bound read-only over empty files in it)
             hub_cli_home(env, las::KIMI_HOME),
             hub_cli_home(env, las::DSH_HOME),
+            hub_cli_home(env, las::CODEX_HUB_HOME),
         ]),
         user_sockets: true_names(user_sockets),
         run_parents: true_names(paths::session_parents(env, &socket)),

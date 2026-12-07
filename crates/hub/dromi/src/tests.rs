@@ -565,9 +565,10 @@ fn a_keyed_jobs_key_socket_is_allowed_by_its_path_alone() {
     }
 }
 
-// Kimi Code's and DeepSeek Harness's hub-owned homes (`<state>/agents/kimi-code`, `<state>/agents/dsh`) lie in the closed
-// state dir and are the sessions' own: exactly those two are open, a sibling stays closed, and the lock's
-// `config.toml` in the home is only the read-only copy bound over an empty file (P3-LOCK-ROWS-FULL-TIER-1).
+// Kimi Code's, DeepSeek Harness's and a gateway Codex's hub-owned homes (`<state>/agents/kimi-code`, `…/dsh`,
+// `…/codex`) lie in the closed state dir and are the sessions' own: exactly those three are open, a sibling stays
+// closed, and the lock's `config.toml` in the home is only the read-only copy bound over an empty file
+// (P3-LOCK-ROWS-FULL-TIER-1).
 #[test]
 fn the_hub_owned_cli_homes_are_open_inside_the_closed_state_dir_and_nothing_beside_them() {
     let fx = Fx::new();
@@ -575,7 +576,7 @@ fn the_hub_owned_cli_homes_are_open_inside_the_closed_state_dir_and_nothing_besi
     let env = fx.env();
     let ctx = context_for(&env, None);
     let agents = fx.p("home/.local/state/drgnx/agents");
-    for home in ["kimi-code", "dsh"] {
+    for home in ["kimi-code", "dsh", "codex"] {
         assert!(
             ctx.open_inside_closed.contains(&agents.join(home)),
             "{home}: {:?}",

@@ -1040,6 +1040,8 @@ pub(super) async fn launch_steps(
         Err(e) => return Err(e),
     };
     stages.at("prepared");
+    // a gateway Codex session signs in through the gateway with its own token (`gateway_signin`)
+    let signin = gateway_signin(profile, &prep);
     // the provider proxy the spec's relay reaches, bound before the spawn; a start that fails below drops it, and its
     // socket with it.  So are the browser's web proxy and CDP broker, for a session with the browser
     let mut net = super::super::net::start_session(front, profile, sid, SESSION_NET)
@@ -1082,8 +1084,6 @@ pub(super) async fn launch_steps(
         .traces()
         .open(front, sid, cwd, &run, prep.trace.clone())
         .map_err(|e| internal(format!("the session's trace socket: {e}")))?;
-    // a gateway Codex session signs in through the gateway with its own token (`gateway_signin`)
-    let signin = gateway_signin(profile, &prep);
     // while recording, the connection's lines, MCP calls and worktree changes go into the run (in spawn order)
     let opts = ConnOpts {
         tap: crate::recording::acp_tap(sid, job, &profile.name, &prep.spec, cwd),
