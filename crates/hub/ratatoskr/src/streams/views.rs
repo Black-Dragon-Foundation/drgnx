@@ -186,10 +186,24 @@ fn spans_of(
         }
         if let Some((start, t, first)) = open.take() {
             let cause = causes.get(&t).cloned().unwrap_or_default();
+            // text an agent's write made through an editor's buffer is the editor's events with the session's cause:
+            // the agent's, not the user's
+            // (a revert's or an undo's takes name the session too, and are the user's)
+            let by_user = cause.step.as_deref() == Some("undo")
+                || cause
+                    .turn
+                    .as_deref()
+                    .is_some_and(|t| t.starts_with("revert:"));
+            let author = match (&cause.session, author(st, first.writer)) {
+                (Some(session), Some(a)) if a["kind"] == "user" && !by_user => {
+                    Some(json!({"kind": "agent", "session": session}))
+                }
+                (_, a) => a,
+            };
             out.push(w::BlameSpan {
                 start: n(start),
                 end: n(i),
-                author: author(st, first.writer),
+                author,
                 record: n(t),
                 session: cause.session,
                 step: cause.step,
