@@ -50993,6 +50993,59 @@
               "state"
             ],
             "type": "object"
+          },
+          "TakeView": {
+            "additionalProperties": false,
+            "description": "One take of a stream (the events one commit added) and its cause.",
+            "properties": {
+              "count": {
+                "description": "The events the take added.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "decision": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "index": {
+                "description": "The place of the take's first event in the stream's list: the take's number.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "step": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "turn": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "index",
+              "count"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -51013,6 +51066,13 @@
           "stream": {
             "$ref": "#/$defs/StreamView"
           },
+          "takes": {
+            "description": "The stream's takes in order, each with its cause.",
+            "items": {
+              "$ref": "#/$defs/TakeView"
+            },
+            "type": "array"
+          },
           "version": {
             "description": "The store's version this was read at.",
             "format": "uint64",
@@ -51032,7 +51092,8 @@
           "version",
           "writers",
           "conflicts",
-          "coarse"
+          "coarse",
+          "takes"
         ],
         "title": "Status",
         "type": "object"

@@ -1828,7 +1828,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `streams/resolve` | user | `{conflict: string, keep: [string], req: string, stream: natnum}` | `{event: string}` | no |
 | `streams/settings` | user, agent | `{stream: natnum}` | `{values: [SettingRow], version: natnum}` | no |
 | `streams/settings-set` | user | `{key: string, req: string, stream: natnum, value: SettingValue}` | `{version: natnum}` | no |
-| `streams/status` | user, agent | `{stream: natnum}` | `{coarse: [CoarseRow], conflicts: [ConflictRow], stream: StreamView, version: natnum, writers: [string]}` | no |
+| `streams/status` | user, agent | `{stream: natnum}` | `Status` | no |
 | `streams/text` | user, agent | `{path: string, stream: natnum}` | `{text?: string, version: [string]}` | no |
 | `streams/undo` | user | `{req: string, scope?: {group?: [string]}, stream: natnum, writer: string}` | `{events: natnum}` | no |
 | `subscribe` | user | `{}` | `boolean` | no |
