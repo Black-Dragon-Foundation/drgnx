@@ -221,12 +221,26 @@ impl Service {
                     }
                 })
                 .collect();
+            let takes = st
+                .takes(s)?
+                .into_iter()
+                .map(|t| runstav::methods::streams::TakeView {
+                    index: t.index as u64,
+                    count: t.count as u64,
+                    session: t.cause.session,
+                    turn: t.cause.turn,
+                    step: t.cause.step,
+                    decision: t.cause.decision,
+                    task: t.cause.task,
+                })
+                .collect();
             Ok(Status {
                 stream,
                 version,
                 writers: writers.into_iter().collect(),
                 conflicts,
                 coarse,
+                takes,
             })
         })
         .await?

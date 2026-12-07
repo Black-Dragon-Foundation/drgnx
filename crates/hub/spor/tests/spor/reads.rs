@@ -1,0 +1,112 @@
+//! Batch 7: the reads that stand in for the old edit history's records and authors: the takes of a stream, a place in its
+//! list as a version, and the event that wrote each char.
+
+use super::common::{Author, bus, open, writer};
+use skra::Version;
+use spor::{Cause, TakeFrom};
+
+fn cause(session: &str, step: &str) -> Cause {
+    Cause {
+        session: Some(session.into()),
+        step: Some(step.into()),
+        ..Cause::default()
+    }
+}
+
+#[test]
+fn takes_list_each_batch_with_its_cause_and_first_index() {
+    let d = tempfile::tempdir().expect("a folder");
+    let mut st = open(d.path(), &bus());
+    let s = st.trunk("main").expect("a trunk");
+    let w = writer(&mut st, "agent-a");
+    let mut au = Author::new(w);
+    let (doc, first) = au.create("a.txt", "one\n");
+    st.take(s, &first, &cause("a1", "1"), TakeFrom::Tool)
+        .expect("a take");
+    let more = [au.insert(doc, 4, "two\n"), au.insert(doc, 8, "three\n")];
+    st.take(s, &more, &cause("a1", "2"), TakeFrom::Tool)
+        .expect("a take");
+    let takes = st.takes(s).expect("the takes");
+    let shape: Vec<_> = takes
+        .iter()
+        .map(|t| (t.index, t.count, t.cause.step.clone()))
+        .collect();
+    assert_eq!(
+        shape,
+        [(0, 2, Some("1".to_string())), (2, 2, Some("2".to_string()))],
+        "the create and its insert, then the two inserts"
+    );
+    assert_eq!(takes[1].cause.session.as_deref(), Some("a1"));
+    assert_eq!(st.list_len(s).expect("a length"), 4);
+}
+
+#[test]
+fn version_at_a_list_prefix_is_the_maximal_events_of_it() {
+    let d = tempfile::tempdir().expect("a folder");
+    let mut st = open(d.path(), &bus());
+    let s = st.trunk("main").expect("a trunk");
+    let w = writer(&mut st, "agent-a");
+    let mut au = Author::new(w);
+    let (doc, mut evs) = au.create("a.txt", "one\n");
+    evs.push(au.insert(doc, 4, "two\n"));
+    st.take(s, &evs, &Cause::default(), TakeFrom::Tool)
+        .expect("a take");
+    assert_eq!(
+        st.version_at(s, 0).expect("the empty prefix"),
+        Version::default()
+    );
+    let two = st.version_at(s, 2).expect("two events");
+    assert_eq!(two, st.stream_version(s).expect("the version"));
+    let one = st.version_at(s, 1).expect("one event");
+    assert_eq!(one, Version::of(vec![evs[0].id]));
+    assert_eq!(
+        st.version_at(s, 99).expect("past the end"),
+        two,
+        "a length past the end is the whole list"
+    );
+}
+
+#[test]
+fn char_authors_name_the_event_of_each_char() {
+    let d = tempfile::tempdir().expect("a folder");
+    let mut st = open(d.path(), &bus());
+    let s = st.trunk("main").expect("a trunk");
+    let (ada, bob) = (writer(&mut st, "ada"), writer(&mut st, "bob"));
+    let (mut a, mut b) = (Author::new(ada), Author::new(bob));
+    let (doc, mut evs) = a.create("a.txt", "ab\n");
+    st.take(s, &evs, &Cause::default(), TakeFrom::Tool)
+        .expect("a take");
+    b.see(&evs);
+    let typed = b.insert(doc, 3, "cd\n");
+    evs.push(typed.clone());
+    st.take(
+        s,
+        std::slice::from_ref(&typed),
+        &Cause::default(),
+        TakeFrom::Tool,
+    )
+    .expect("a take");
+    let authors = st
+        .char_authors(s, std::path::Path::new("a.txt"))
+        .expect("authors")
+        .expect("a document");
+    assert_eq!(authors.len(), 6, "a char each");
+    let writers: Vec<_> = authors.iter().map(|e| e.map(|id| id.writer)).collect();
+    assert_eq!(
+        writers,
+        [
+            Some(ada),
+            Some(ada),
+            Some(ada),
+            Some(bob),
+            Some(bob),
+            Some(bob)
+        ],
+        "ada wrote `ab` and its newline, bob `cd` and its newline"
+    );
+    assert!(
+        st.char_authors(s, std::path::Path::new("none.txt"))
+            .expect("no document")
+            .is_none()
+    );
+}

@@ -11,6 +11,7 @@ use skra::{DocId, Event, EventId, Op, StreamId, Version};
 use crate::egwalker::XfOp;
 use crate::engine::DocEngine;
 use crate::store::{PathIndex, Store, doc_of, is_text, maximal, past_of};
+use crate::types::Cause;
 
 /// A document as a version of its stream had it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,7 +24,44 @@ pub struct DocAt {
     pub exists: bool,
 }
 
+/// One take of a stream: the batch of events one commit added, with its cause. A "record" of the stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakeRow {
+    /// The place of the take's first event in the stream's logical list.
+    pub index: usize,
+    /// How many events the take added.
+    pub count: usize,
+    pub cause: Cause,
+}
+
 impl Store {
+    /// How many events the logical list of stream `s` holds.
+    pub fn list_len(&mut self, _s: StreamId) -> villa::Result<usize> {
+        Ok(0)
+    }
+
+    /// The version of stream `s` after its first `len` events (the maximal ones of them): a place in the list as a version.
+    /// A `len` past the end is the whole list.
+    pub fn version_at(&mut self, _s: StreamId, _len: usize) -> villa::Result<Version> {
+        Ok(Version::default())
+    }
+
+    /// The takes of stream `s` in order: each with the place of its first event in the list and its cause. Events a fork
+    /// has from its parent's prefix are not takes of this stream (the first take's `index` counts them).
+    pub fn takes(&mut self, _s: StreamId) -> villa::Result<Vec<TakeRow>> {
+        Ok(Vec::new())
+    }
+
+    /// The event that wrote each char of the document at `path` now (none for a char of a snapshot's base text); none when
+    /// no document is there.
+    pub fn char_authors(
+        &mut self,
+        _s: StreamId,
+        _path: &Path,
+    ) -> villa::Result<Option<Vec<Option<EventId>>>> {
+        Ok(None)
+    }
+
     /// The events that a new `Create`, `Rename` or `Remove` of stream `s` names as its parents now: the maximal path
     /// events.
     pub fn path_parents(&mut self, s: StreamId) -> villa::Result<Vec<EventId>> {

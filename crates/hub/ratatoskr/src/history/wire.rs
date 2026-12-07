@@ -54,12 +54,13 @@ impl einherjar::history::TreeHistory for InTree {
         named: &[String],
         plain_git: bool,
         sid: &str,
-        cause: verdandi::Cause,
+        cause: spor::Cause,
         end: f64,
-    ) -> verdandi::Result<()> {
+    ) -> villa::Result<()> {
         self.hub
-            .claim(&self.tree, named, plain_git, sid, cause, end)
+            .claim(&self.tree, named, plain_git, sid, old_cause(cause), end)
             .map(drop)
+            .map_err(old_error)
     }
     fn newest_caused(&self, sid: &str, end: f64, step: Option<i64>) -> Option<i64> {
         self.hub.with(|h| {
@@ -71,27 +72,44 @@ impl einherjar::history::TreeHistory for InTree {
             mine.then_some(op.0)
         })
     }
-    fn boundary(&self, now: f64) -> verdandi::Result<i64> {
-        self.hub.boundary(now)
+    fn boundary(&self, now: f64) -> villa::Result<i64> {
+        self.hub.boundary(now).map_err(old_error)
     }
-    fn changes_since(&self, since: i64) -> verdandi::Result<(String, Vec<String>)> {
-        self.hub.changes_since(&self.tree, since)
+    fn changes_since(&self, since: i64) -> villa::Result<(String, Vec<String>)> {
+        self.hub.changes_since(&self.tree, since).map_err(old_error)
     }
-    fn note_cause(&self, cause: verdandi::Cause) {
-        self.hub.note_cause(cause);
+    fn note_cause(&self, cause: spor::Cause) {
+        self.hub.note_cause(old_cause(cause));
     }
     fn on_agent_write(
         &self,
         rel: &str,
         bytes: &[u8],
         sid: &str,
-        cause: verdandi::Cause,
+        cause: spor::Cause,
         now: f64,
-    ) -> verdandi::Result<()> {
+    ) -> villa::Result<()> {
         self.hub
-            .on_agent_write(&self.tree, rel, bytes, sid, cause, now)
+            .on_agent_write(&self.tree, rel, bytes, sid, old_cause(cause), now)
             .map(drop)
+            .map_err(old_error)
     }
+}
+
+/// The port's cause as the old history keeps it (until the history retires).
+fn old_cause(c: spor::Cause) -> verdandi::Cause {
+    verdandi::Cause {
+        session: c.session,
+        turn: c.turn,
+        step: c.step,
+        decision: c.decision,
+        task: c.task,
+        ..verdandi::Cause::default()
+    }
+}
+
+fn old_error(e: verdandi::Error) -> villa::Error {
+    villa::Error::internal(e.to_string())
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

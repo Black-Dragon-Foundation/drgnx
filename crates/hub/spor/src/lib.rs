@@ -19,6 +19,7 @@ mod read;
 mod redact;
 mod request;
 mod retain;
+mod revert;
 mod schema;
 mod seal;
 mod store;
@@ -33,9 +34,10 @@ pub use coarse::{
     COARSE_ABOVE_DEFAULT, CoarseWhy, HUB_MERGE_BUDGET, MERGE_MEM_FACTOR, MergeBudget, MergeMode,
     line_conflicts, merge_mode,
 };
-pub use read::DocAt;
+pub use read::{DocAt, TakeRow};
 pub use redact::{Redacted, redact};
 pub use retain::{Keep, Step, compact_step};
+pub use revert::{RevertEvent, RevertRow, RevertState, TakeHunk, UndoFile, revert_next};
 pub use schema::SCHEMA_CHAIN;
 pub use store::{EffectRow, Staged, Store, doc_of};
 pub use stream_state::{

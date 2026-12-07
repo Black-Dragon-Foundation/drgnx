@@ -41,7 +41,7 @@ eitri = { path = "../eitri", version = "0.1.0" }
 mimir = { path = "../mimir", version = "0.1.0" }  # the provider proxy's keys
 norn = { path = "../norn", version = "0.1.0" }
 hermod = { path = "../hermod", version = "0.1.0" }  # the ACP client of every session
-verdandi = { path = "../verdandi", version = "0.1.0" }  # an edit's cause in the history
+spor = { path = "../spor", version = "0.1.0" }  # an edit's cause in the stream
 similar = "2.7"
 sha2.workspace = true  # a pair write's content hash (pair::disk)
 rustix = { workspace = true, features = ["pipe"] }  # the keychain bus's ready pipe (net::SecretsBus)

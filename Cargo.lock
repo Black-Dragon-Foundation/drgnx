@@ -1784,6 +1784,7 @@ dependencies = [
  "similar",
  "skuld",
  "spegill",
+ "spor",
  "starf",
  "stig",
  "stjorn",
@@ -1794,7 +1795,6 @@ dependencies = [
  "tokio",
  "tracing",
  "urdr",
- "verdandi",
  "villa",
  "vitni",
 ]
@@ -7984,6 +7984,7 @@ dependencies = [
  "sha2 0.11.1",
  "similar",
  "skuld",
+ "spor",
  "stig",
  "stjorn",
  "stofn",
@@ -7994,7 +7995,6 @@ dependencies = [
  "tracing",
  "urdr",
  "vegvisir",
- "verdandi",
  "villa",
  "vitni",
 ]

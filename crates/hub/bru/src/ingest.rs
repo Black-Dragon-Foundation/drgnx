@@ -127,6 +127,7 @@ fn apply(
     writer: WriterId,
     seen: &Version,
     files: BTreeMap<PathBuf, Option<Vec<u8>>>,
+    _cause: &Cause,
     from: TakeFrom,
 ) -> villa::Result<Ingested> {
     let mut e = Emit {
@@ -212,7 +213,7 @@ fn apply(
 }
 
 /// The files `paths` under `root`, as `writer`'s edits against the text of stream `s` at `seen`. A path with no file
-/// under `root` is a file that is gone.
+/// under `root` is a file that is gone. The take carries `cause` (`Cause::default()` says there is none).
 pub fn ingest_dir(
     st: &mut Store,
     s: StreamId,
@@ -220,6 +221,7 @@ pub fn ingest_dir(
     paths: &[PathBuf],
     writer: WriterId,
     seen: &Version,
+    cause: &Cause,
 ) -> villa::Result<Ingested> {
     let mut files = BTreeMap::new();
     for path in paths {
@@ -232,7 +234,7 @@ pub fn ingest_dir(
         };
         files.insert(path.clone(), content);
     }
-    apply(st, s, writer, seen, files, TakeFrom::Ingest)
+    apply(st, s, writer, seen, files, cause, TakeFrom::Ingest)
 }
 
 /// The files of commit `c` as the git writer's edits against the stream now. A file of the stream that the commit has
@@ -270,5 +272,13 @@ pub fn ingest_commit(
     }
     let writer = git_writer(st, c)?;
     let seen = st.stream_version(s)?;
-    apply(st, s, writer, &seen, files, TakeFrom::Git)
+    apply(
+        st,
+        s,
+        writer,
+        &seen,
+        files,
+        &Cause::default(),
+        TakeFrom::Git,
+    )
 }

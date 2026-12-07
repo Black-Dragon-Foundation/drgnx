@@ -14,12 +14,14 @@ mod edit;
 mod intake;
 pub(crate) mod methods;
 pub mod paths;
+pub mod sessions;
 mod watch;
 mod worktrees;
 
 pub use disk::StreamsSource;
 pub use edit::Agent;
 pub use methods::Hub;
+pub use sessions::Sessions;
 pub use worktrees::{Need, Violation};
 
 use std::collections::BTreeMap;

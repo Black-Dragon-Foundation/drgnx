@@ -125,6 +125,21 @@ pub struct CoarseRow {
     pub limit: u64,
 }
 
+/// One take of a stream (the events one commit added) and its cause.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TakeView {
+    /// The place of the take's first event in the stream's list: the take's number.
+    pub index: u64,
+    /// The events the take added.
+    pub count: u64,
+    pub session: Option<String>,
+    pub turn: Option<String>,
+    pub step: Option<String>,
+    pub decision: Option<String>,
+    pub task: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Status {
@@ -135,6 +150,8 @@ pub struct Status {
     pub writers: Vec<String>,
     pub conflicts: Vec<ConflictRow>,
     pub coarse: Vec<CoarseRow>,
+    /// The stream's takes in order, each with its cause.
+    pub takes: Vec<TakeView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

@@ -6,6 +6,7 @@
 pub mod run;
 #[cfg(test)]
 mod tests;
+pub mod views;
 
 use crate::dispatch::Caller;
 use crate::front::Front;
