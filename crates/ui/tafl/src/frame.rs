@@ -16,11 +16,13 @@ pub struct FrameOut {
 }
 
 impl Engine {
-    /// One frame: landed jobs and a due clock tick are applied, then the roots carried from the last frame and ROOTS
-    /// are pulled in order, each whole, until BUDGET (on the engine's clock) is spent; at least one root is done.
+    /// One frame: landed jobs and a due clock tick are applied, the reactions whose cells changed run (the write
+    /// phase), then the roots carried from the last frame and ROOTS are pulled in order, each whole, until BUDGET (on
+    /// the engine's clock) is spent; at least one root is done.
     pub fn frame(&mut self, roots: &[CellId], budget: Duration) -> FrameOut {
         crate::ops::pool::land(self);
         self.tick();
+        self.react();
         let start = self.core.clock.now();
         let mut order = std::mem::take(&mut self.carried);
         for r in roots {

@@ -94,6 +94,8 @@ pub(crate) struct ListData {
     pub(crate) busy: bool,
     /// A pool job's result, waiting for its operator's next run.
     pub(crate) landed: Option<Vec<bool>>,
+    /// A remote collection's resyncs: the breaker that holds them back.
+    pub(crate) breaker: crate::wire::Breaker,
 }
 
 /// What a reader at version SEEN has to do to follow a collection.
@@ -118,6 +120,7 @@ impl ListData {
             log_items: 0,
             busy: false,
             landed: None,
+            breaker: crate::wire::Breaker::default(),
         }
     }
 

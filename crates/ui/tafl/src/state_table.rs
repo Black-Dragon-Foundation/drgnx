@@ -171,13 +171,18 @@ impl Engine {
         self.states.stored.len()
     }
 
-    /// The notices since the last call: stored states reset because their type changed.
+    /// The notices since the last call: stored states reset because their type changed, reactions refused or stopped.
     pub fn take_notices(&mut self) -> Vec<String> {
         std::mem::take(&mut self.states.notices)
     }
 }
 
 impl Table {
+    /// A notice for the user ([`Engine::take_notices`]).
+    pub(crate) fn notice(&mut self, msg: String) {
+        self.notices.push(msg);
+    }
+
     fn type_changed(&mut self, k: &StateKey, old: &str, new: &str) {
         let msg = format!(
             "the state `{}` of {} was a {old} and is now a {new}: it starts again from its initial value",

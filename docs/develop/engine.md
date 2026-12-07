@@ -54,7 +54,20 @@ The engine pushes dirty marks and pulls on demand (the Reactively colouring algo
   - `sort_by` moves a changed item with two binary searches;
   - `filter_by` takes a plain predicate. Over 10,000 items it runs on the work pool, and the old result stays,
     `busy`, until the new one lands. With `Monotone::Yes`, a refined key filters only the previous result.
-- `wire::apply` turns the hub's windowed list (`sja::model::List`) into splices.
+- `wire::apply` turns the hub's windowed list (`sja::model::List`) into splices. A reader that must start over asks
+  `wire::resync`: the first resync is sent, the next waits 1 s, later ones 4 s, one at a time (`wire::resynced` when the
+  reset came). The third resync in 10 s trips the breaker (`Resync::Broken`) until `wire::forget` (the hub started over).
+
+## Resources and reactions
+
+- `Engine::resource(s, key, loader)` is a cell of `Load<T>`. A pull runs the key formula; a new key (or
+  `Resource::retry`) starts `loader(key)` on the pool and drops the old load's task, which cancels it. Each load has a
+  number, and a result lands only when its number and key are still the resource's: a late result is dropped. While a
+  load runs, `Pending` holds the last ready value.
+- `Engine::on_change(s, cell, run)` makes a watcher formula of the cell and an entry in the engine's reactions. The
+  frame's write phase (after landing jobs and the clock tick, before the roots) brings each watcher up to date and runs
+  the reaction in its own write transaction when the value changed. A write to the watched cell from its reaction is
+  refused, and the reaction removed; a reaction that would run a fourth time in a frame is removed. Each leaves a notice.
 
 ## Time and frames
 
@@ -62,7 +75,8 @@ The engine pushes dirty marks and pulls on demand (the Reactively colouring algo
 - The engine arms one timer, for the nearest deadline, and only while some clock has a reader. With no reader there is
   no timer.
 - `Engine::frame(roots, budget)` does the following, in order:
-  1. lands finished pool jobs and applies a due clock tick;
-  2. brings the roots up to date, whole blocks only, until the budget is spent;
-  3. leaves the rest to go first in the next frame.
+  1. lands finished pool jobs (filters and loads) and applies a due clock tick;
+  2. runs the reactions whose cells changed;
+  3. brings the roots up to date, whole blocks only, until the budget is spent;
+  4. leaves the rest to go first in the next frame.
 - Writes before a frame coalesce into one frame request.

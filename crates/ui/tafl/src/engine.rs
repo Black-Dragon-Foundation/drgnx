@@ -26,6 +26,8 @@ pub struct Engine {
     pub(crate) timer: Option<Timer>,
     /// Roots a frame over budget left for the next one.
     pub(crate) carried: Vec<CellId>,
+    /// The reactions, in the order they were made (the frame's write phase runs them in this order).
+    pub(crate) reactions: Vec<crate::reaction::Reaction>,
 }
 
 impl Engine {
@@ -42,6 +44,7 @@ impl Engine {
             states: Table::default(),
             timer: None,
             carried: Vec::new(),
+            reactions: Vec::new(),
         }
     }
 
