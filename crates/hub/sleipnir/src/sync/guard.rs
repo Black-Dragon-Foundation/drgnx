@@ -202,14 +202,15 @@ pub type Going = (String, fplan::Why);
 pub struct Told<'a> {
     /// What the runner holds now (a running job, an export in flight): [`carry_out`]'s LIVE.
     pub live: &'a dyn Fn(&str) -> bool,
-    /// The hub's pins as they are now: read again at each removal, so an item the hub pinned after the plan is kept.
+    /// The pins the hub added since the plan was made, read again at each removal, so an item the hub pinned after the
+    /// plan is kept (a queued pin the plan itself took at the stop floor is not among them).
     pub pins: &'a dyn Fn() -> PlanPins,
     /// Says which artifact items go and why, once, before the first of them is removed (the `evicting` frame).
     pub evicting: &'a mut dyn FnMut(&[Going]),
 }
 
 /// [`carry_out`], and the hub is told (TOLD): the plan's artifact items go out in one `evicting` before any removal, and
-/// an item that the hub's pins now name `active` or `queued` is refused at its removal.
+/// an item that a pin added since the plan names `active` or `queued` is refused at its removal.
 pub fn carry_out_told(
     reg: &mut Register,
     plan: &[fplan::Evict],
@@ -219,8 +220,23 @@ pub fn carry_out_told(
     policy: &DiskPolicy,
     log: &mut dyn FnMut(&Evicted),
 ) -> Vec<Evicted> {
-    // stub (red run): nothing told, the pins not read again
-    carry_out(reg, plan, told.live, df, io_full10, policy, log)
+    let going: Vec<Going> = plan
+        .iter()
+        .filter(|e| forseti::artifact::parse_item_id(&e.id).is_some())
+        .map(|e| (e.id.clone(), e.why.clone()))
+        .collect();
+    if !going.is_empty() {
+        (told.evicting)(&going);
+    }
+    let (live, pins) = (told.live, told.pins);
+    // the pins as they are at the removal: a consumer that entered after the plan keeps its input
+    let now_live = |id: &str| {
+        live(id) || {
+            let p = pins();
+            names(&p.active, id) || names(&p.queued, id)
+        }
+    };
+    carry_out(reg, plan, &now_live, df, io_full10, policy, log)
 }
 
 /// Item ID planned for EVICT: `Doomed` (from `Kept`; one already `Doomed` stays). Any other state refuses: a held item
@@ -269,7 +285,14 @@ pub fn remove_one(
         ));
     };
     if item.kind != ItemKind::Image {
+        let image = reg.image_of(id);
         trash(reg, id, evict)?;
+        // an image artifact's podman image is a part of its item: it goes with the folder (artifact placement §7.1)
+        if let Some(img) = image
+            && let Err(e) = rm_image(bare_id(&img))
+        {
+            tracing::warn!(id, image = %img, error = %e, "the guard: an artifact's image stays");
+        }
         return empty(reg, id);
     }
     doom(reg, id, evict)?;
