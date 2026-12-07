@@ -259,7 +259,10 @@ fn a_busy_runner_job_is_not_quiet() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
         let r = running_on_r1(&q);
-        for t in (160..=1900).step_by(60) {
+        // few frames, each less than the quiet minutes apart: the mailbox has a permit for each message, and the Out
+        // that carries them back is not read here
+        let last = 1660;
+        for t in (160..=last).step_by(300) {
             frame(
                 &q,
                 "r1",
@@ -269,7 +272,7 @@ fn a_busy_runner_job_is_not_quiet() {
                 },
                 t,
             );
-            assert_eq!(quiet_at(&q, t + 59, 10), None, "after the frame at {t}");
+            assert_eq!(quiet_at(&q, t + 299, 10), None, "after the frame at {t}");
         }
         let other = JobRef {
             nonce: Nonce([9; 16]),
@@ -284,7 +287,7 @@ fn a_busy_runner_job_is_not_quiet() {
             },
             2400,
         );
-        assert_eq!(quiet_at(&q, 1900 + 600, 10), Some(1900));
+        assert_eq!(quiet_at(&q, last + 600, 10), Some(last));
     })
 }
 
