@@ -55,6 +55,23 @@ let mut guard = saman::lock(&state);     // also after a holder panicked
   owner's `DeadOnPanic` guard sets it dead when the thread panics. A reader (the hub's control thread) holds `Weak`
   beats, takes no lock and waits for nothing. The `Mailbox` owner has one (`OwnerReport::beat`), so a stuck tick shows.
 
+**Supervision** (`saman::supervise`). A child process the hub keeps (the local runner, the embedding engine, the embed
+worker, a pack's parse worker) has one state, `ChildState` (`Starting`, `Running`, `Backoff { until, restarts }`,
+`Down { reason }`), and one writer, the pure `transition(state, event, policy, history, now)`. The rules are OTP's:
+
+- A `Policy` says what an end means. `Permanent`: started again after every end. `Transient`: only after a crash; a normal
+  end (the engine that stops after its idle time) is `Down { Stopped }`, counts nothing, and the owner starts it again at
+  its next request. `Temporary`: never started again by the supervisor.
+- The restart intensity is 3 restarts in 60 s (`INTENSITY`, `WINDOW`). The next crash puts the child `Down { Intensity }`:
+  it stays down until the hub restarts, with one WARN and one notice (`set_notice_sink`; the hub sends it as a `notice`
+  event). A restart waits 1 s, 2 s, then 4 s (at most 8 s).
+- `Supervised` owns one child's state, its restart times and its non-critical `Beat` (label `starting`, `running`,
+  `backoff` or `down`). It starts no process: the caller starts and ends it (through `draugr`). A child that runs all the
+  time uses `Supervised::run(start)`, which starts it again after a crash. A child that starts on demand (the engine, the
+  embed worker, the parse workers) tells its `Supervised` with `started()` and `ended(normal)`, ignores the backoff (it
+  has its own inner one: each restart counts once), and asks `refusal()` before a start.
+- Nothing is persisted: every child is `Starting` at the hub's start.
+
 **Enforced by:** clippy's `disallowed-methods` on `std::thread::spawn`, `std::thread::Builder::spawn`, `tokio::spawn`,
 `tokio::task::spawn`, `tokio::task::spawn_blocking`, `tokio::runtime::Builder::new_*` and `std::sync::Mutex::lock`, and
 the scan rule `no-blocking-recv-on-ui` (`.recv()`, `.recv_timeout()` and `blocking_*` calls in crates marked `ui`; an

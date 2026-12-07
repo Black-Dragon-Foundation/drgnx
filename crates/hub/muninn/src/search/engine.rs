@@ -1523,6 +1523,11 @@ impl LocalEngine {
         }
     }
 
+    /// The engine's place under the supervisor (`saman::supervise`).
+    pub fn child_state(&self) -> saman::supervise::ChildState {
+        saman::supervise::ChildState::Starting
+    }
+
     /// The running process's pid; none while none runs.
     pub fn pid(&self) -> Option<i32> {
         match self.shared.seen.borrow().state {

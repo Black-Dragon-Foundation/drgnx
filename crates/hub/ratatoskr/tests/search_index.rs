@@ -371,6 +371,42 @@ fn worker_crash_is_reported_and_retried_once() {
     })
 }
 
+/// The embed worker runs under the supervisor: every crash is one restart, and the fourth inside 60 s puts it down; a
+/// down worker starts nothing (the request has the reason).
+#[test]
+fn the_embed_worker_runs_under_the_supervisor() {
+    use saman::supervise::{ChildState, DownReason, INTENSITY, WINDOW};
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (cache, ac) = (tempfile::tempdir().unwrap(), power(true));
+        let always = WorkerEmbedder::new(spec(
+            cache.path(),
+            ac.path(),
+            &["--device", "cpu", "--test-crash-always"],
+        ));
+        let texts = ["(defun a () 1)".to_string()];
+        // each request starts a worker twice (the first crash is retried once)
+        for _ in 0..2 {
+            always.embed_docs(&texts, false).await.unwrap_err();
+        }
+        let err = always.embed_docs(&texts, false).await.unwrap_err();
+        assert!(err.0.contains("60 s"), "{err:?}");
+        assert_eq!(
+            always.child_state(),
+            ChildState::Down {
+                reason: DownReason::Intensity {
+                    restarts: INTENSITY,
+                    within: WINDOW
+                }
+            }
+        );
+        assert_eq!(
+            always.facts().spawns,
+            INTENSITY + 1,
+            "no start past the third restart"
+        );
+    })
+}
+
 fn git(dir: &Path, args: &[&str]) {
     let st = ratatoskr::proc::Command::new("git")
         .arg("-C")

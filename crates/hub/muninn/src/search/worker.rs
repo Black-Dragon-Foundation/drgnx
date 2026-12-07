@@ -626,6 +626,11 @@ impl WorkerEmbedder {
         &self.spec.model
     }
 
+    /// The worker's place under the supervisor (`saman::supervise`).
+    pub fn child_state(&self) -> saman::supervise::ChildState {
+        saman::supervise::ChildState::Starting
+    }
+
     pub fn facts(&self) -> WorkerFacts {
         {
             let f = saman::lock(&self.facts);

@@ -7,6 +7,7 @@
 //! - [`Cancel`]: a cancellation token; [`Cancel::child`] is cancelled with its parent.
 //! - [`spawn_thread`]: a named OS thread, for what must own one.
 //! - [`stall`]: the task names a stall watchdog reads (which task each thread polls now).
+//! - [`supervise`]: the rules of a child process the hub keeps (policies, restart intensity 3 in 60 s, one state).
 //! - [`wait`]: the hook told of each wait for a [`spawn_blocking`] thread (the hub's test clock counts it as a real wait).
 //! - [`ui`]: [`ui::UiQueue::post`], the only way back to the UI thread, and the [`ui::Watchdog`] that times every UI
 //!   handler.
@@ -17,6 +18,7 @@
 pub mod beat;
 pub mod owner;
 pub mod stall;
+pub mod supervise;
 pub mod wait;
 
 use std::future::Future;

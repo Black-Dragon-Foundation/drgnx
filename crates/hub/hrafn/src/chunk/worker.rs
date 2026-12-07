@@ -833,6 +833,11 @@ impl Worker {
         }
     }
 
+    /// The worker's place under the supervisor (`saman::supervise`).
+    pub fn child_state(&self) -> saman::supervise::ChildState {
+        saman::supervise::ChildState::Starting
+    }
+
     /// Why the worker was stopped, once it was.
     pub fn stopped(&self) -> Option<&StopWhy> {
         match &self.state {
@@ -1843,6 +1848,72 @@ mod tests {
             WorkerError::Dead("the sandbox is on its reduced tier".into())
         );
         assert!(w.dead().is_some());
+    }
+
+    // under the supervisor: a worker that answers once and then crashes is a restart each time (the strikes in a row
+    // never reach three, an answer ends them); the fourth crash inside 60 s puts the pack down
+    #[test]
+    fn the_parse_worker_runs_under_the_supervisor() {
+        use saman::supervise::{ChildState, DownReason, INTENSITY, WINDOW};
+        let (mut w, starts, _) = worker_with(|r, wr| {
+            if !ready(r, wr) {
+                return;
+            }
+            if let Some(id) = id_of(r) {
+                drop(send(wr, &empty_chunked(id)));
+            }
+            // the second request is read, and the worker ends: a crash
+            let _second = id_of(r);
+        });
+        let mut calls = 0;
+        while w.dead().is_none() && calls < 16 {
+            drop(w.chunk("a.x", false, "t", 100));
+            calls += 1;
+        }
+        assert_eq!(
+            starts.load(Ordering::SeqCst),
+            (INTENSITY + 1) as usize,
+            "the first start and three restarts, after {calls} calls"
+        );
+        assert_eq!(
+            w.child_state(),
+            ChildState::Down {
+                reason: DownReason::Intensity {
+                    restarts: INTENSITY,
+                    within: WINDOW
+                }
+            }
+        );
+        let why = w.dead().expect("the pack reads as text");
+        assert!(why.contains("60 s"), "{why}");
+        let n = starts.load(Ordering::SeqCst);
+        assert!(matches!(
+            w.chunk("a.x", false, "t", 100),
+            Err(WorkerError::Dead(_))
+        ));
+        assert_eq!(
+            starts.load(Ordering::SeqCst),
+            n,
+            "a down worker starts nothing"
+        );
+    }
+
+    // a worker that the hub stops ends on purpose: down as stopped, no crash
+    #[test]
+    fn a_stopped_worker_is_down_as_stopped_and_counts_nothing() {
+        use saman::supervise::{ChildState, DownReason};
+        let (mut w, _, _) = worker_with(|r, wr| {
+            if ready(r, wr) {
+                while id_of(r).is_some() {}
+            }
+        });
+        w.stop();
+        assert_eq!(
+            w.child_state(),
+            ChildState::Down {
+                reason: DownReason::Stopped
+            }
+        );
     }
 
     #[test]

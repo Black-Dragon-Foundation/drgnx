@@ -57,6 +57,46 @@ fn the_reserve_is_parsed_and_checked() {
     }
 }
 
+/// [D] (hub supervisor, S5) the hub's own runner is a process: `--name`, `--scheduler` and `--light` reach the config, and
+/// the config's own command line ([`Config::to_args`]) reads back to the same config.
+#[test]
+fn the_local_runners_flags_are_parsed_and_the_config_reads_back() {
+    let args = [
+        "--root",
+        "/r",
+        "--prefix",
+        "local",
+        "--hub-id",
+        "h",
+        "--profile",
+        "workstation",
+        "--name",
+        "local",
+        "--scheduler",
+        "drgnx-hub-runner",
+        "--light",
+    ];
+    let parsed = Config::parse(&args);
+    assert!(parsed.is_ok(), "the flags parse: {parsed:?}");
+    let c = parsed.unwrap();
+    assert_eq!(c.name, "local");
+    assert_eq!(c.scheduler.as_deref(), Some("drgnx-hub-runner"));
+    assert!(c.light);
+    // without them: the default scheduler, not light
+    let plain = Config::parse(&args[..8]).unwrap();
+    assert!(!plain.light && plain.scheduler.is_none());
+
+    let mut cfg = c.clone();
+    cfg.reserve_mib = Some(2048);
+    cfg.io_pct = Some(40);
+    cfg.island = Some("0-3".into());
+    cfg.features = vec!["p:podman".into()];
+    cfg.allow.admin = true;
+    let line = cfg.to_args();
+    let refs: Vec<&str> = line.iter().map(String::as_str).collect();
+    assert_eq!(Config::parse(&refs).ok(), Some(cfg));
+}
+
 /// [D] (Task 23) `--io-pct N` is the IO gate's limit, 1 to 100: it reaches the limits `serve` admits under; none
 /// given keeps the profile's; 0, 101 and words are refused at the start
 #[test]

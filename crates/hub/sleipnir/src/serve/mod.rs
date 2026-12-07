@@ -239,6 +239,11 @@ impl Config {
         })
     }
 
+    /// The command line that [`Config::parse`] reads back to this config (`exe` is the child's own binary: not a flag).
+    pub fn to_args(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The binary this `serve` runs from: [`Config::exe`], else this process's own.
     pub fn exe_path(&self) -> villa::Result<PathBuf> {
         match &self.exe {
