@@ -247,15 +247,26 @@ mod window {
     fn idle_window_wakes_zero_times() {
         let rec = Recorder::start("mutter");
         let home = tempfile::tempdir().unwrap();
+        // the hub is there and the link is ready: a link that dials again waits on its backoff, a timed wakeup, and
+        // only a ready one waits on nothing (hub-client.md, "Idle"). The stub is at the socket the editor looks for.
+        let socket = runstav::paths::socket_path(&stig::Env::new(
+            &[(stig::HOME_VAR, home.path().to_str().unwrap())],
+            0,
+        ));
+        let pool = saman::Executor::new(1).unwrap();
+        let stub = pool.block_on(async { erindi::stub::Stub::start_at(&socket, false) });
         let ed = editor(&rec, home.path(), &[], &[]);
         rec.wait_buffer_commits(1);
         rec.control(r#"{"cmd":"present","advance_ns":16666667}"#);
         let pid = u32::try_from(ed.pid()).unwrap();
         // the first frame's callback and its log line settle first
         vag::wakeups(pid, Duration::from_secs(1)).unwrap();
+        assert_eq!(stub.connections(), 1, "the link is ready before the count");
         let w = vag::wakeups(pid, Duration::from_secs(10)).unwrap();
         assert_eq!(w.total, 0, "{:?}", w.per_thread);
         close(&rec, ed);
+        drop(stub);
+        drop(pool);
     }
 
     #[test]

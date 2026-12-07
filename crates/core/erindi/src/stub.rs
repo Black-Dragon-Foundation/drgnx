@@ -28,7 +28,7 @@ enum Ctl {
 type Canned = Arc<Mutex<BTreeMap<String, Value>>>;
 
 pub struct Stub {
-    _dir: tempfile::TempDir,
+    _dir: Option<tempfile::TempDir>,
     socket: PathBuf,
     seen: mpsc::UnboundedReceiver<Value>,
     ctl: mpsc::UnboundedSender<Ctl>,
@@ -42,13 +42,21 @@ impl Stub {
     /// carries a proof of another cap.
     pub fn start(bad_proof: bool) -> Stub {
         let dir = tempfile::tempdir().expect("a temp folder");
-        let hub_dir = dir.path().join("drgnx");
-        std::fs::create_dir(&hub_dir).expect("the hub folder");
-        std::fs::set_permissions(&hub_dir, std::fs::Permissions::from_mode(0o700))
+        let mut stub = Stub::start_at(&dir.path().join("drgnx").join("hub-x.sock"), bad_proof);
+        stub._dir = Some(dir);
+        stub
+    }
+
+    /// A stub hub at SOCKET (its folder made private), with its cap file beside it: for a test that runs the editor's own
+    /// binary, which finds the hub by the rule of its environment. Serves from the runtime the caller is on.
+    pub fn start_at(socket: &std::path::Path, bad_proof: bool) -> Stub {
+        let hub_dir = socket.parent().expect("a socket in a folder");
+        std::fs::create_dir_all(hub_dir).expect("the hub folder");
+        std::fs::set_permissions(hub_dir, std::fs::Permissions::from_mode(0o700))
             .expect("the hub folder is private");
-        let socket = hub_dir.join("hub-x.sock");
+        let socket = socket.to_path_buf();
         let cap = "ab".repeat(32);
-        eitri::fs::write(hub_dir.join("hub-x.cap"), &cap).expect("the cap file");
+        eitri::fs::write(socket.with_extension("cap"), &cap).expect("the cap file");
         let listener = UnixListener::bind(&socket).expect("the stub's socket");
         let (seen_tx, seen) = mpsc::unbounded_channel();
         let (ctl, ctl_rx) = mpsc::unbounded_channel();
@@ -69,7 +77,7 @@ impl Stub {
             ),
         );
         Stub {
-            _dir: dir,
+            _dir: None,
             socket,
             seen,
             ctl,

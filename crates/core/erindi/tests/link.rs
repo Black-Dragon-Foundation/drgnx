@@ -286,11 +286,14 @@ async fn no_hub_runs_ensure_once_and_never_delays_the_first_frame() {
     ));
     let first = skuld::wait_until_async("the first failed dial", 30, || async {
         match hub.state() {
-            State::Backoff { retry_at, .. } => Some(retry_at),
+            State::Backoff { retry_at, why } => Some((retry_at, why)),
             _ => None,
         }
     })
     .await;
+    // no socket is what asks for `ensure`: another failure would never run it
+    assert_eq!(first.1, DialFailure::NoSocket, "{:?}", first.1);
+    let first = first.0;
     let text = skuld::wait_until_async("ensure ran", 30, || async {
         eitri::fs::read_to_string(&log).ok().filter(|t| !t.is_empty())
     })
