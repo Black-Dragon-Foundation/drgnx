@@ -14,6 +14,7 @@
 //! This crate owns the concurrency standard: nothing else starts a thread or a runtime, spawns a tokio task or locks a
 //! `std::sync::Mutex` directly.
 
+pub mod owner;
 pub mod stall;
 pub mod wait;
 

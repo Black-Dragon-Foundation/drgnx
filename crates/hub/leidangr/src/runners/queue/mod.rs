@@ -42,11 +42,13 @@ use tokio::sync::mpsc;
 mod core;
 mod frames;
 mod jobs;
+mod owner;
 mod place;
 mod views;
 mod watch;
 
 use self::core::{Core, Msg};
+pub use owner::Out;
 pub use watch::{LockReport, RECENT_FRAMES};
 
 /// How often the queue ticks when nothing happens.

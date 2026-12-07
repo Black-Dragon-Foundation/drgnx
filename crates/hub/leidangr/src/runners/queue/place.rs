@@ -12,21 +12,6 @@ impl Queue {
         self.watch.gate.clone()
     }
 
-    /// The link events BATCH at NOW as the job layer handles them today: each one applied ([`Queue::on_link`]), then a
-    /// tick for it. A test seam (the owner thread makes it one tick for the batch).
-    #[cfg(test)]
-    pub(super) fn link_batch(&self, batch: Vec<LinkEvent>, now: u64) -> Ticked {
-        let mut all = Ticked::default();
-        for ev in batch {
-            all.outcomes.append(&mut self.on_link(ev, now));
-            let mut t = self.tick(now);
-            all.starts.append(&mut t.starts);
-            all.outcomes.append(&mut t.outcomes);
-            all.evict.append(&mut t.evict);
-        }
-        all
-    }
-
     /// One tick at NOW: the state takes it as a message ([`Core::handle`]).
     fn tick_jobs(&self, now: u64) -> Ticked {
         // the checks that ended since the last call are told before this one's own work

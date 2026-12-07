@@ -110,96 +110,329 @@ fn event(runner: &str, f: Frame) -> LinkEvent {
     }
 }
 
+/// The queue's time of day, as the owner thread reads it for a batch.
+fn wall() -> u64 {
+    crate::clock::wall_secs() as u64
+}
+
+/// F looked at every 10 ms, for about three seconds: whether it held. A failure is bounded and is the caller's assertion.
+fn reached(what: &str, mut f: impl FnMut() -> bool) -> bool {
+    let mut looks = 0;
+    skuld::wait_until(what, 30, || {
+        looks += 1;
+        match f() {
+            true => Some(true),
+            false if looks > 300 => Some(false),
+            false => None,
+        }
+    })
+}
+
+/// What the owner thread gave the job layer so far, added to ALL.
+fn drain(out: &mut Option<mpsc::UnboundedReceiver<Out>>, all: &mut Ticked) {
+    let Some(rx) = out.as_mut() else { return };
+    while let Ok(o) = rx.try_recv() {
+        let mut fx = o.fx;
+        all.starts.append(&mut fx.starts);
+        all.outcomes.append(&mut fx.outcomes);
+        all.evict.append(&mut fx.evict);
+    }
+}
+
+/// A queue on its owner thread, restored (an empty store), and the owner's output.
+fn owned(
+    rt: &saman::Executor,
+    dir: &std::path::Path,
+    busy: bool,
+) -> (Arc<Queue>, Option<mpsc::UnboundedReceiver<Out>>) {
+    let (q, _rx) = rt.block_on(async { test_queue(dir, None, busy) });
+    let out = q.take_out();
+    let restored = rt.block_on(q.restore_owned(Kept::default(), Default::default()));
+    assert!(restored.is_ok(), "the restore ran: {restored:?}");
+    (q, out)
+}
+
 // the frames of one attempt in one batch apply in the order they came, in one tick for the batch: the job ends
 // `Pass`, and no phase follows its end. Green with B3 (the owner's batch).
 #[test]
 fn link_frames_apply_in_order_across_a_batch() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        let mut s = job("x1", Priority::P3, 64);
-        s.place.machine = Machine::Runner("r1".into());
-        q.submit(s, 100);
-        assert_eq!(placed(&q, 100).as_deref(), Some("r1"), "offered to r1");
-        let r = current(&q, "x1");
-        let gate = q.tick_gate();
-        let ticks = gate.ticks();
-        let grant = forseti::Grant {
-            cores: 1,
-            mem_cap_mib: 256,
-            reserve_mib: 256,
-        };
-        let t = q.link_batch(
-            vec![
-                event(
-                    "r1",
-                    Frame::Admit {
-                        r: r.clone(),
-                        grant,
-                    },
-                ),
-                event(
-                    "r1",
-                    Frame::Started {
-                        r: r.clone(),
-                        unit: "u".into(),
-                        at: 101,
-                    },
-                ),
-                event(
-                    "r1",
-                    Frame::Finished {
-                        r,
-                        result: json!({ "verdict": "Pass" }),
-                    },
-                ),
-            ],
-            101,
-        );
-        let end = end_of(&t, "x1").unwrap_or_default();
-        assert!(end.contains("Pass"), "the job ends Pass: {end:?}");
-        let history = q.lock().store.events("x1");
-        assert_eq!(
-            history.iter().position(|e| e.phase.ended().is_some()),
-            history.len().checked_sub(1),
-            "no phase after the end: {history:?}"
-        );
-        assert_eq!(
-            gate.ticks() - ticks,
-            1,
-            "one tick for the batch of three frames"
-        );
-    })
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, mut out) = owned(&rt, dir.path(), false);
+    assert!(out.is_some(), "the owner's output is there to take");
+    let t0 = wall();
+    rt.block_on(async { add(&q, "r1", 600) });
+    hello(&q, "r1", true, t0);
+    ready(&q, "r1", 8000, &[], &[], t0);
+    let mut s = job("x1", Priority::P3, 64);
+    s.place.machine = Machine::Runner("r1".into());
+    q.submit(s, t0);
+    assert_eq!(placed(&q, t0).as_deref(), Some("r1"), "offered to r1");
+    let r = current(&q, "x1");
+    let gate = q.tick_gate();
+    let base = gate.ticks();
+    // a first tick holds the owner, so that the three frames wait in the mailbox together
+    gate.hold();
+    q.tick_soon();
+    assert!(
+        reached("the owner's tick holds", || gate.ticks() == base + 1),
+        "the owner took the tick"
+    );
+    let grant = forseti::Grant {
+        cores: 1,
+        mem_cap_mib: 256,
+        reserve_mib: 256,
+    };
+    let frames = vec![
+        Frame::Admit {
+            r: r.clone(),
+            grant,
+        },
+        Frame::Started {
+            r: r.clone(),
+            unit: "u".into(),
+            at: t0,
+        },
+        Frame::Finished {
+            r,
+            result: json!({ "verdict": "Pass" }),
+        },
+    ];
+    rt.block_on(async {
+        for f in frames {
+            q.send_link(event("r1", f)).await;
+        }
+    });
+    assert!(
+        reached("the frames wait", || q.owner_depth() == 3),
+        "three frames in the mailbox"
+    );
+    gate.release();
+    let mut got = Ticked::default();
+    let ended = reached("x1 ends", || {
+        drain(&mut out, &mut got);
+        end_of(&got, "x1").is_some()
+    });
+    assert!(ended, "the job's end reached the job layer");
+    let end = end_of(&got, "x1").unwrap_or_default();
+    assert!(end.contains("Pass"), "the job ends Pass: {end:?}");
+    let history = q.lock().store.events("x1");
+    assert_eq!(
+        history.iter().position(|e| e.phase.ended().is_some()),
+        history.len().checked_sub(1),
+        "no phase after the end: {history:?}"
+    );
+    assert_eq!(
+        gate.ticks() - base,
+        2,
+        "the held tick, and one tick for the batch of three frames"
+    );
 }
 
 // log frames change no state: 1000 of them cause at most one tick. Green with B3.
 #[test]
 fn log_frames_cause_no_tick() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        add(&q, "r1", 600);
-        let r = JobRef {
-            job: "x1".into(),
-            attempt: 1,
-            nonce: Nonce([7; 16]),
-        };
-        let gate = q.tick_gate();
-        let ticks = gate.ticks();
-        let batch = (1..=1000)
-            .map(|upto| LinkEvent::Logged {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _out) = owned(&rt, dir.path(), true);
+    rt.block_on(async { add(&q, "r1", 600) });
+    let r = JobRef {
+        job: "x1".into(),
+        attempt: 1,
+        nonce: Nonce([7; 16]),
+    };
+    let gate = q.tick_gate();
+    let base = gate.ticks();
+    let barrier = rt.block_on(async {
+        for upto in 1..=1000 {
+            q.send_link(LinkEvent::Logged {
                 runner: "r1".into(),
                 r: r.clone(),
                 upto,
             })
-            .collect();
-        q.link_batch(batch, 101);
-        let grew = gate.ticks() - ticks;
-        assert!(grew <= 1, "1000 log frames caused {grew} ticks");
-    })
+            .await;
+        }
+        q.ask_owner(|_| ()).await
+    });
+    assert!(barrier.is_ok(), "the owner took every frame: {barrier:?}");
+    let grew = gate.ticks() - base;
+    assert!(grew <= 1, "1000 log frames caused {grew} ticks");
+}
+
+// a `Submit`'s reply carries its own start: the job the tick placed is answered to its submitter with its slot, one that
+// waits with none, and the start is not given to the job layer a second time. Green with B3.
+#[test]
+fn a_submit_reply_carries_its_own_start() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, mut out) = owned(&rt, dir.path(), false);
+    let first = rt.block_on(q.submit_owned(here_job("x1", Priority::P3, 64)));
+    let second = rt.block_on(q.submit_owned(here_job("x2", Priority::P3, 64)));
+    assert!(
+        matches!(&first, Ok(Ok(Some(s))) if s.id == "x1"),
+        "x1 is admitted at once: its slot is the reply's"
+    );
+    assert!(
+        matches!(&second, Ok(Ok(None))),
+        "x2 waits for the one slot: no start in its reply"
+    );
+    let mut got = Ticked::default();
+    let barrier = rt.block_on(q.ask_owner(|_| ()));
+    assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
+    drain(&mut out, &mut got);
+    assert!(
+        !got.starts.iter().any(|s| s == "x1"),
+        "the start went to its reply, not to the job layer: {:?}",
+        got.starts
+    );
+}
+
+// one tick runs for a batch of messages, never one for each: three submits that wait behind a held tick are one batch.
+// Green with B3.
+#[test]
+fn one_tick_per_batch() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _out) = owned(&rt, dir.path(), false);
+    let gate = q.tick_gate();
+    let base = gate.ticks();
+    gate.hold();
+    q.tick_soon();
+    assert!(
+        reached("the owner's tick holds", || gate.ticks() == base + 1),
+        "the owner took the tick"
+    );
+    let submits: Vec<_> = (1..=3)
+        .map(|n| {
+            let q = q.clone();
+            rt.spawn("test:submit", async move {
+                q.submit_owned(here_job(&format!("x{n}"), Priority::P3, 64))
+                    .await
+            })
+        })
+        .collect();
+    assert!(
+        reached("the submits wait", || q.owner_depth() == 3),
+        "three submits in the mailbox"
+    );
+    gate.release();
+    let answered = rt.block_on(async {
+        let mut ok = 0;
+        for s in submits {
+            if matches!(s.await, Ok(Ok(Ok(_)))) {
+                ok += 1;
+            }
+        }
+        ok
+    });
+    assert_eq!(answered, 3, "every submit was answered");
+    assert_eq!(
+        gate.ticks() - base,
+        2,
+        "the held tick, and one tick for the batch of three submits"
+    );
+}
+
+// a submitter that gives up (its reply is dropped) still has its job launched, by the job layer, once. Green with B3.
+#[test]
+fn a_dropped_submit_reply_launches_once() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, mut out) = owned(&rt, dir.path(), false);
+    let gate = q.tick_gate();
+    let base = gate.ticks();
+    gate.hold();
+    q.tick_soon();
+    assert!(
+        reached("the owner's tick holds", || gate.ticks() == base + 1),
+        "the owner took the tick"
+    );
+    let submit = {
+        let q = q.clone();
+        rt.spawn("test:submit", async move {
+            q.submit_owned(here_job("x1", Priority::P3, 64)).await
+        })
+    };
+    assert!(
+        reached("the submit waits", || q.owner_depth() == 1),
+        "the submit is in the mailbox"
+    );
+    // the caller goes away before its answer: its reply has no receiver
+    submit.abort();
+    rt.block_on(async move {
+        annall::done(submit.await.map(|_| ()), "the submit task ended");
+    });
+    gate.release();
+    let mut got = Ticked::default();
+    let started = reached("x1 is started", || {
+        drain(&mut out, &mut got);
+        got.starts.iter().any(|s| s == "x1")
+    });
+    assert!(started, "the job layer is given the start");
+    let barrier = rt.block_on(q.ask_owner(|_| ()));
+    assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
+    drain(&mut out, &mut got);
+    assert_eq!(
+        got.starts.iter().filter(|s| *s == "x1").count(),
+        1,
+        "launched exactly once: {:?}",
+        got.starts
+    );
+    assert!(q.job("x1").is_some(), "the job was not given back");
+}
+
+// the owner holds every message until the restore has run: a `hello` that comes first waits for it. Green with B3.
+#[test]
+fn hello_before_restore_waits() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _rx) = rt.block_on(async { test_queue(dir.path(), None, false) });
+    rt.block_on(async { add(&q, "r1", 600) });
+    let unsettled = |q: &Queue| {
+        q.lock()
+            .runners
+            .get("r1")
+            .is_some_and(|r| matches!(r.state, forseti::RunnerState::Unreachable { since: 0 }))
+    };
+    assert!(unsettled(&q), "a new link is unreachable until its hello");
+    let hello_ok = Frame::HelloOk {
+        version: PROTO_VERSION,
+        bundle: String::new(),
+        hub_id: "h".into(),
+        runner_id: String::new(),
+        boot_id: String::new(),
+        linger: true,
+        attempts: vec![],
+        missing: vec![],
+    };
+    rt.block_on(q.send_link(event("r1", hello_ok)));
+    assert!(
+        reached("the owner holds the hello", || q.owner_held() == 1),
+        "the owner took the hello and keeps it"
+    );
+    assert!(unsettled(&q), "the hello waits for the restore");
+    let restored = rt.block_on(q.restore_owned(Kept::default(), Default::default()));
+    assert!(restored.is_ok(), "the restore ran: {restored:?}");
+    let barrier = rt.block_on(q.ask_owner(|_| ()));
+    assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
+    assert!(
+        !unsettled(&q),
+        "the held hello was applied after the restore"
+    );
+    assert_eq!(q.owner_held(), 0, "nothing is held now");
+}
+
+// an `ask` made on the owner thread is an error in every build, never a wait for itself. Green with B3.
+#[test]
+fn ask_on_the_owner_thread_is_an_error() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _out) = owned(&rt, dir.path(), false);
+    let inner = rt.block_on(q.ask_owner(|q| saman::block_on_current(q.ask_owner(|_| ())).is_err()));
+    assert!(
+        matches!(inner, Ok(true)),
+        "the owner's ask to itself is refused: {inner:?}"
+    );
 }
 
 /// Job ID (see [`here_job`]) that needs the jobs NEEDS.
