@@ -256,7 +256,7 @@ impl AbilityTool {
         // the hub's one host, and the plugin as loaded for its approved hash
         let plugins = &front.plugins();
         let (loaded, failed) =
-            crate::hook_points::load(plugins, std::slice::from_ref(&self.plugin));
+            crate::hook_points::load(plugins, std::slice::from_ref(&self.plugin)).await;
         let Some(loaded) = loaded.into_iter().next() else {
             return Err(villa::Error::unavailable(
                 failed

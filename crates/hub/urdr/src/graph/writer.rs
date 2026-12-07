@@ -169,6 +169,8 @@ pub struct Writer {
     stop: mpsc::Sender<Msg>,
     /// Set by the thread as it ends (what [`crate::Stopper::ended`] reads).
     ended: Arc<std::sync::atomic::AtomicBool>,
+    /// The thread's heartbeat (see [`Writer::beat`]).
+    beat: Arc<saman::beat::Beat>,
 }
 
 /// A cheap, cloneable way to send writes to the writer thread.
@@ -238,6 +240,12 @@ impl Writer {
         )
     }
 
+    /// The thread's heartbeat: `Busy` with label `request` while a batch runs, `Idle` between batches, `Dead` when the
+    /// thread panics. The hub's control thread reads it (`saman::beat`).
+    pub fn beat(&self) -> Arc<saman::beat::Beat> {
+        self.beat.clone()
+    }
+
     /// Stop the thread and wait for it, which closes the connection. Blocking: not for an async worker.
     pub fn shutdown(mut self) {
         saman::delivered(self.stop.send(Msg::Stop), "urdr writer stop");
@@ -289,6 +297,7 @@ fn spawn(
     };
     let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let done = ended.clone();
+    let beat = crate::thread::beat_of("urdr-writer");
     let thread = saman::spawn_thread("urdr-writer", move || {
         state.open();
         state.serve(rx);
@@ -308,6 +317,7 @@ fn spawn(
             thread: Some(thread),
             stop: tx,
             ended,
+            beat,
         },
         handle,
     ))

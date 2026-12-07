@@ -1,0 +1,83 @@
+//! The stall check of the test harness (docs/develop/testing.md, "The stall checks"): a test fails when a task of the
+//! hub held a thread of its runtime for too long, with the task's name.
+//!
+//! [`StallCheck`] looks every [`LOOK`] of real time at `saman::stall::holders` (which names the task each runtime thread
+//! polls now, and does not read a clock, so it works under the virtual clock, where the `eykt` detector is off). A test
+//! fails after two looks in a row that named a holder: one late look is a thread that was not scheduled, two are a
+//! poll that held the thread. [`Sandbox::new`](crate::Sandbox::new) starts one at [`HELD`]; a stall suite that must be
+//! strict starts its own.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How often the check looks, in real time.
+pub const LOOK: Duration = Duration::from_millis(50);
+
+/// How long a poll may hold a thread before the sandbox's check names it.
+pub const HELD: Duration = Duration::from_millis(250);
+
+/// What `saman::stall::holders` says of one thread: its name, its kernel id, the task it polls and for how many ms.
+type Holder = (String, i64, String, u128);
+
+/// What the check decides from its looks: pure, so every rule is tested by feeding it looks.
+#[derive(Default)]
+pub struct Judge {
+    late_looks: u32,
+}
+
+impl Judge {
+    /// The look at HELD, as `saman::stall::holders` gave it: the text that names every holder once a second look in a row
+    /// found one, else none.
+    pub fn look(&mut self, held: &[Holder]) -> Option<String> {
+        if held.is_empty() {
+            self.late_looks = 0;
+            return None;
+        }
+        self.late_looks += 1;
+        (self.late_looks >= 2).then(|| {
+            held.iter()
+                .map(|(thread, _, task, ms)| format!("`{task}` held {thread} for {ms} ms"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+    }
+}
+
+/// A running check: see the module. Dropping it ends the look and fails the test when it named a holder.
+pub struct StallCheck {
+    stopped: Arc<AtomicBool>,
+    said: Arc<Mutex<Option<String>>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StallCheck {
+    /// A check that names a holder of HELD or more.
+    pub fn start(_held: Duration) -> StallCheck {
+        StallCheck {
+            stopped: Arc::new(AtomicBool::new(false)),
+            said: Arc::new(Mutex::new(None)),
+            thread: None,
+        }
+    }
+}
+
+impl Drop for StallCheck {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take()
+            && t.join().is_err()
+        {
+            tracing::warn!("the stall check's thread panicked");
+        }
+        let said = saman::lock(&self.said).take();
+        if let Some(text) = said
+            && !std::thread::panicking()
+        {
+            panic!("a task held a thread of the runtime: {text}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -384,7 +384,7 @@ fn a_file_is_found_by_a_name_through_a_link() {
         vec![touch(&file, Mode::Read, None, Source::Command)],
     ));
     let asked = link.join("a.txt").to_string_lossy().into_owned();
-    let got = live.file_asked(&asked, T);
+    let got = saman::block_on_current(live.file_asked(&asked, T));
     assert_eq!(got.file, asked);
     assert_eq!(got.entries.len(), 1, "{got:?}");
     let sub = Sub {
@@ -820,18 +820,20 @@ fn rel_and_repo_are_the_users_tree_for_a_worktree_path() {
     );
     let live = Live::default();
     live.bind_projects(norn::project::Door::in_dir(&root));
-    let users = live
-        .rel_and_repo(&main.join("src/a.rs").to_string_lossy())
-        .unwrap();
-    let agents = live
-        .rel_and_repo(&wt.join("src/a.rs").to_string_lossy())
-        .unwrap();
+    let (users, agents, loose) = saman::block_on_current(async {
+        (
+            live.rel_and_repo(&main.join("src/a.rs").to_string_lossy())
+                .await,
+            live.rel_and_repo(&wt.join("src/a.rs").to_string_lossy())
+                .await,
+            live.rel_and_repo(&root.join("loose.txt").to_string_lossy())
+                .await,
+        )
+    });
+    let (users, agents) = (users.unwrap(), agents.unwrap());
     assert_eq!(users.0, "src/a.rs");
     assert_eq!(agents, users, "the worktree's file is the user's file");
-    assert!(
-        live.rel_and_repo(&root.join("loose.txt").to_string_lossy())
-            .is_none()
-    );
+    assert!(loose.is_none());
 }
 
 /// Pattern D. A moved checkout is the same project: its presence and its `REPO:REL` file keys are the ones it had, since
@@ -848,14 +850,14 @@ fn a_moved_checkout_keeps_its_presence_and_file_keys() {
     git(&main, &["commit", "-q", "-m", "one"]);
     let live = Live::default();
     live.bind_projects(norn::project::Door::in_dir(&root));
-    let before = live
-        .rel_and_repo(&main.join("src/a.rs").to_string_lossy())
-        .unwrap();
+    let before =
+        saman::block_on_current(live.rel_and_repo(&main.join("src/a.rs").to_string_lossy()))
+            .unwrap();
     let moved = root.join("elsewhere");
     eitri::fs::rename(&main, &moved).unwrap();
-    let after = live
-        .rel_and_repo(&moved.join("src/a.rs").to_string_lossy())
-        .unwrap();
+    let after =
+        saman::block_on_current(live.rel_and_repo(&moved.join("src/a.rs").to_string_lossy()))
+            .unwrap();
     assert_eq!(
         after, before,
         "the same repository key and the same path in it"
@@ -865,4 +867,41 @@ fn a_moved_checkout_keeps_its_presence_and_file_keys() {
         format!("{}:{}", after.1, after.0),
         format!("{}:{}", before.1, before.0)
     );
+}
+
+/// Pattern C (handshake). `agents/presence/get` of a file in a checkout the project table has not seen asks git for the
+/// project. With every git thread held, the lookup waits for one as a task that has given its worker back: the only worker
+/// of the pool runs another task meanwhile. A lookup that joined a thread on its worker would hold it.
+#[test]
+fn presence_get_never_joins_a_thread_on_a_worker() {
+    use saman::blocking::GIT;
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let main = root.join("main");
+    std::fs::create_dir_all(main.join("src")).unwrap();
+    eitri::fs::write(main.join("src/a.rs"), "fn a() {}\n").unwrap();
+    git(&main, &["init", "-q", "-b", "main"]);
+    git(&main, &["add", "-A"]);
+    git(&main, &["commit", "-q", "-m", "one"]);
+    let live = Arc::new(Live::default());
+    live.bind_projects(norn::project::Door::in_dir(&root));
+    let rt = saman::Executor::new(1).unwrap();
+    let held = raun::hold(&rt.handle(), &GIT);
+    let file = main.join("src/a.rs").to_string_lossy().into_owned();
+    let asked = {
+        let live = live.clone();
+        rt.spawn("test:presence-get", async move {
+            live.file_asked(&file, T).await
+        })
+    };
+    let waits = raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1);
+    assert!(waits, "the lookup waits for a git thread: {:?}", GIT.now());
+    let probe = rt.spawn("test:probe", async { 1 });
+    let free = raun::wait_for(Duration::from_secs(10), || probe.is_finished());
+    assert!(free, "another task ran on the pool's only worker");
+    assert!(!asked.is_finished(), "the lookup went on without git");
+    held.release();
+    let got = rt.block_on(asked).expect("the lookup ended");
+    assert_eq!(got.rel.as_deref(), Some("src/a.rs"));
+    assert!(got.repo.is_some(), "{got:?}");
 }

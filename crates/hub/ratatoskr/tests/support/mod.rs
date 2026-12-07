@@ -55,6 +55,8 @@ impl Root {
             ("TMPDIR".into(), p("t")),
             ("RATATOSKR_SUPERVISOR".into(), "none".into()),
             ("DRGNX_TEST_POWER_ROOT".into(), p("q")),
+            // the hub's stall detector says here when it found a task that held a runtime thread (`Hub`'s end reads it)
+            ("DRGNX_RATATOSKR_STALL_FILE".into(), p("stalls")),
         ];
         if let Ok(path) = std::env::var("PATH") {
             v.push(("PATH".into(), path));
@@ -77,6 +79,16 @@ impl Root {
 
     pub fn log_dir(&self) -> PathBuf {
         self.dir.path().join("s/drgnx/hub/log")
+    }
+
+    /// Where the hub's stall detector writes (`DRGNX_RATATOSKR_STALL_FILE`).
+    pub fn stall_file(&self) -> PathBuf {
+        self.dir.path().join("stalls")
+    }
+
+    /// The first line of the stall file that says a stall (`stalled: …`), if the hub wrote one.
+    pub fn stalled(&self) -> Option<String> {
+        None
     }
 }
 

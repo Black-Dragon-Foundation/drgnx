@@ -6,6 +6,7 @@
 //! - [`Handle`]: spawns on one pool from another runtime's thread.
 //! - [`Cancel`]: a cancellation token; [`Cancel::child`] is cancelled with its parent.
 //! - [`spawn_thread`]: a named OS thread, for what must own one.
+//! - [`blocking`]: the classes of blocking work (git, files, SQLite, CPU), each with its threads and a queue bound.
 //! - [`stall`]: the task names a stall watchdog reads (which task each thread polls now).
 //! - [`wait`]: the hook told of each wait for a [`spawn_blocking`] thread (the hub's test clock counts it as a real wait).
 //! - [`ui`]: [`ui::UiQueue::post`], the only way back to the UI thread, and the [`ui::Watchdog`] that times every UI
@@ -15,6 +16,7 @@
 //! `std::sync::Mutex` directly.
 
 pub mod beat;
+pub mod blocking;
 pub mod owner;
 pub mod stall;
 pub mod wait;

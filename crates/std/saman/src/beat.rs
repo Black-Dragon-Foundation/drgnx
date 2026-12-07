@@ -12,7 +12,7 @@
 //! The reader judges: a beat does not know whether it is late. [`listen`] hands the reader each beat, as a `Weak` that
 //! ends with its owner.
 
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
@@ -60,7 +60,7 @@ pub struct Beat {
     name: &'static str,
     labels: &'static [&'static str],
     budget: Duration,
-    critical: bool,
+    critical: AtomicBool,
     state: AtomicU8,
     label: AtomicUsize,
     progress: AtomicU64,
@@ -112,7 +112,7 @@ impl Beat {
             name,
             labels,
             budget,
-            critical,
+            critical: AtomicBool::new(critical),
             state: AtomicU8::new(State::Idle as u8),
             label: AtomicUsize::new(usize::MAX),
             progress: AtomicU64::new(0),
@@ -163,8 +163,14 @@ impl Beat {
                 now_ms().saturating_sub(self.since_ms.load(Ordering::Relaxed)),
             ),
             budget: self.budget,
-            critical: self.critical,
+            critical: self.critical.load(Ordering::Relaxed),
         }
+    }
+
+    /// Whether the hub's liveness depends on this beat, from now on. The owner of a thread that does not know its place
+    /// in the hub (a store thread) gets a beat that is not critical; the one that opened the store says so.
+    pub fn set_critical(&self, critical: bool) {
+        self.critical.store(critical, Ordering::Relaxed);
     }
 
     /// A guard for the owner's thread or task: dropped by a panic, it sets the beat `Dead`; dropped otherwise, `Idle`.

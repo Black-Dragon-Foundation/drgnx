@@ -186,7 +186,10 @@ pub fn open(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
         schema: Some(&SCHEMA),
     };
     let fail = |e: urdr::Error| villa::Error::io(format!("cannot open {}: {e}", path.display()));
-    urdr::Store::spawn(spec()).map_err(fail)
+    let (store, handle) = urdr::Store::spawn(spec()).map_err(fail)?;
+    // a request of runtime.db that stands still stops the hub's work: the watchdog counts its stall
+    store.beat().set_critical(true);
+    Ok((store, handle))
 }
 
 #[cfg(test)]

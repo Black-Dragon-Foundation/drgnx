@@ -20,6 +20,9 @@ pub mod project;
 pub mod proposals;
 pub mod ranges;
 
+#[cfg(test)]
+mod changed_tests;
+
 use crate::dispatch::Caller;
 use crate::front::Front;
 use crate::work::presence::{self, RepoPath};
@@ -86,9 +89,9 @@ struct Body {
 }
 
 /// The keys a change of FILE names: the file, and `REPO:REL` (the same file in every worktree of its repository).
-fn keys(front: &Front, file: &str) -> Vec<String> {
+async fn keys(front: &Front, file: &str) -> Vec<String> {
     let mut keys = vec![file.to_string()];
-    if let Some((rel, repo)) = front.core.presence.rel_and_repo(file) {
+    if let Some((rel, repo)) = front.core.presence.rel_and_repo(file).await {
         keys.push(format!("{repo}:{rel}"));
     }
     keys
@@ -114,15 +117,23 @@ impl Buffers {
         self.front.get().and_then(Weak::upgrade)
     }
 
-    /// What is in FILES changed: the views showing them are due (nothing is done while no view is open).
+    /// What is in FILES changed: the views showing them are due (nothing is done while no view is open). The keys of the
+    /// files wait for their projects (the table, and git for a checkout it has not seen), so they are found in a task,
+    /// never on the caller's thread: the presence model calls this from a runtime worker.
     pub fn changed(self: &Arc<Self>, files: &[RepoPath]) {
         if lock(&self.views).is_empty() {
             return;
         }
         let Some(front) = self.front() else { return };
-        let keys: Vec<String> = files.iter().flat_map(|f| keys(&front, f)).collect();
-        let outs = lock(&self.views).step(ViewEv::Changed { keys });
-        self.perform(outs);
+        let (me, files) = (self.clone(), files.to_vec());
+        crate::clock::spawn("editor:changed", async move {
+            let mut keys: Vec<String> = Vec::new();
+            for f in &files {
+                keys.extend(self::keys(&front, f).await);
+            }
+            let outs = lock(&me.views).step(ViewEv::Changed { keys });
+            me.perform(outs);
+        });
     }
 
     /// The core's effects that are timers: the flush, a user change's quiet.
@@ -435,7 +446,7 @@ impl Buffers {
         agents: &mut Vec<BufferAgent>,
         gutter: &mut Vec<GutterRange>,
     ) -> Option<project::UserSource> {
-        let (rel, repo) = front.core.presence.rel_and_repo(file)?;
+        let (rel, repo) = front.core.presence.rel_and_repo(file).await?;
         let ids = &front.core.agents.identities;
         let sessions: Vec<(String, std::path::PathBuf)> = front
             .core
@@ -449,22 +460,26 @@ impl Buffers {
         }
         // the checkouts, from their `.git` entries: the user's, and each session's when it is another of the repository
         let user_file = file.to_string();
-        let live = front.core.presence.clone();
-        let Ok((user_top, others)) = crate::clock::blocking(move || {
-            let user_top = presence::checkout_top(Path::new(&user_file));
-            let others: Vec<(String, std::path::PathBuf)> = sessions
-                .into_iter()
-                .filter_map(|(sid, wt)| {
-                    let top = presence::checkout_top(&wt.join(".git"))?;
-                    (live.repo_of(&top)? == repo).then_some((sid, top))
-                })
-                .collect();
-            (user_top, others)
-        })
-        .await
+        let Ok((user_top, tops)) = saman::blocking::FS
+            .run("editor:checkouts", move || {
+                let user_top = presence::checkout_top(Path::new(&user_file));
+                let tops: Vec<(String, std::path::PathBuf)> = sessions
+                    .into_iter()
+                    .filter_map(|(sid, wt)| Some((sid, presence::checkout_top(&wt.join(".git"))?)))
+                    .collect();
+                (user_top, tops)
+            })
+            .await
         else {
             return None;
         };
+        // each checkout's project, from the table (and git for one the table has not seen): the lookups wait for them
+        let mut others: Vec<(String, std::path::PathBuf)> = Vec::new();
+        for (sid, top) in tops {
+            if front.core.presence.repo_of(&top).await.as_deref() == Some(repo.as_str()) {
+                others.push((sid, top));
+            }
+        }
         let mut mirror = mirror;
         let mut user: Option<(Arc<str>, project::UserSource)> = None;
         let mut any = None;
@@ -682,11 +697,13 @@ fn frame_of(
 pub async fn watch(f: &Front, c: &Caller, p: BufferWatch) -> Result<BufferFrame, Error> {
     let b = f.core.buffers.clone();
     let file = presence::true_name(&p.file);
+    // the keys wait for the file's project: found before the views' lock is taken
+    let keys = keys(f, &file).await;
     let outs = lock(&b.views).step(ViewEv::Watch {
         conn: c.conn_id,
         view: p.view.clone(),
         file: file.clone(),
-        keys: keys(f, &file),
+        keys,
         doc_version: p.doc_version,
     });
     // the user is typing: the frame already built answers, and the file is projected again after the quiet

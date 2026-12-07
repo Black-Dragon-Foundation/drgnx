@@ -184,6 +184,44 @@ fn refused(r: Result<Value, CallError>, why: &str) {
     }
 }
 
+static LEFT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn left() {
+    LEFT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+// [C] handshake: a plugin's store call is made on a worker of the guest runtime, and waits for the hub's answer without
+// blocking in place: the guest's worker is never told to hand its core to another thread
+#[test]
+fn a_plugins_store_call_never_blocks_in_place() {
+    saman::wait::set_leave(left);
+    let hub = saman::Executor::new(2).unwrap();
+    let guest = saman::Executor::new(2).unwrap();
+    let kv = hub.block_on(async {
+        let r = rig(&[]).await;
+        let kv = PluginKv {
+            db: r.db.clone(),
+            plugin: "kv-plugin".into(),
+            quota: 1024,
+            hub: tokio::runtime::Handle::current(),
+        };
+        (r, kv)
+    });
+    let (_rig, kv) = kv;
+    let ran = guest.spawn("test:guest-kv", async move {
+        kv.put("k", b"v").unwrap();
+        (kv.get("k"), kv.get("missing"))
+    });
+    let (got, missing) = guest.block_on(ran).unwrap();
+    assert_eq!(got.as_deref(), Some(&b"v"[..]));
+    assert_eq!(missing, None);
+    assert_eq!(
+        LEFT.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "the store call blocked a worker in place"
+    );
+}
+
 // [C] handshake: hub_io_an_undeclared_host_is_denied_with_the_event
 #[test]
 fn an_undeclared_host_is_denied_with_the_event_and_nothing_leaves() {

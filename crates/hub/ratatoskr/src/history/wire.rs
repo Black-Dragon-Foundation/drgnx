@@ -147,6 +147,11 @@ impl Hubs {
         Ok((hub, tree))
     }
 
+    /// The history KEY under DIR for a caller on a runtime worker: one not open yet is opened in the SQLite class.
+    pub(crate) async fn hub_for_async(&self, dir: &Path, key: &str) -> Result<Arc<Hub>, Error> {
+        self.hub_for(dir, key)
+    }
+
     /// Every project history under STATE (`<state>/history/<project>/`), opened.
     pub(crate) fn all(&self, state: &Path) -> Vec<Arc<Hub>> {
         let dir = state.join("history");
@@ -206,7 +211,8 @@ pub async fn register(f: &Front, _: &Caller, p: w::RegisterParams) -> Result<w::
     let hub = f
         .core
         .history
-        .hub_for(&dirs.hub.join("history"), &key_of(&common))?;
+        .hub_for_async(&dirs.hub.join("history"), &key_of(&common))
+        .await?;
     let deny = norn::deny::DenyList::load(&dirs.home, &dirs.config);
     let (h2, id, rel) = (hub.clone(), p.buffer_id.clone(), p.path.clone());
     let root2 = root.clone();
@@ -470,5 +476,40 @@ mod tests {
         let (gd, b) = git_dirs(&linked).unwrap();
         assert_ne!(gd, b, "a linked worktree's own folder");
         assert_eq!(key_of(&a), key_of(&b), "{a:?} {b:?}");
+    }
+
+    /// [C] handshake (a temp state folder, the SQLite class held): opening a history that is not open yet waits for a
+    /// SQLite thread as a task, so the pool's only worker runs another task meanwhile; the second ask finds it open.
+    #[test]
+    fn a_history_open_runs_in_the_sqlite_class() {
+        use saman::blocking::SQLITE;
+        use std::time::Duration;
+        let state = tempfile::tempdir().unwrap();
+        let dir = state.path().join("history");
+        let hubs = Arc::new(Hubs::default());
+        let rt = saman::Executor::new(1).unwrap();
+        let held = raun::hold(&rt.handle(), &SQLITE);
+        let opening = {
+            let (hubs, dir) = (hubs.clone(), dir.clone());
+            rt.spawn("test:history-open", async move {
+                hubs.hub_for_async(&dir, "abc").await.map(|_| ())
+            })
+        };
+        assert!(
+            raun::wait_for(Duration::from_secs(10), || SQLITE.now().waiting >= 1),
+            "the open waits for a SQLite thread: {:?}",
+            SQLITE.now()
+        );
+        let probe = rt.spawn("test:probe", async { 1 });
+        assert!(
+            raun::wait_for(Duration::from_secs(10), || probe.is_finished()),
+            "another task ran on the pool's only worker"
+        );
+        assert!(!opening.is_finished(), "the open went on without the class");
+        held.release();
+        rt.block_on(opening).unwrap().unwrap();
+        assert_eq!(lock(&hubs.open).len(), 1);
+        rt.block_on(hubs.hub_for_async(&dir, "abc")).unwrap();
+        assert_eq!(lock(&hubs.open).len(), 1, "the second ask found it open");
     }
 }

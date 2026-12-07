@@ -155,13 +155,15 @@ pub async fn run(args: ServeArgs) -> Exit {
     // watched too (docs/develop/hub.md, "The control plane")
     let stop = Arc::new(crate::control::Stop::new());
     let published = crate::control::Published::new(crate::version::COMMIT);
-    let control = match crate::control::start(&socket, &hub_dir, stop.clone(), published.clone()) {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!("cannot start: the control socket: {e}");
-            return Exit::CannotStart;
-        }
-    };
+    let launchd = args.supervisor == Supervisor::Launchd;
+    let control =
+        match crate::control::start(&socket, &hub_dir, stop.clone(), published.clone(), launchd) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::error!("cannot start: the control socket: {e}");
+                return Exit::CannotStart;
+            }
+        };
     #[cfg(feature = "test-hooks")]
     {
         if args.test_control_panic {
@@ -1084,6 +1086,8 @@ async fn open_store(
         norn::schema::open_rule(&path),
     )
     .map_err(|e| e.to_string())?;
+    // a batch of work.db that stands still stops the hub's work: the watchdog counts its stall
+    writer.beat().set_critical(true);
     // the writer runs the rule before it serves anything: a tick's answer comes after it
     handle.tick().await;
     match handle.status().last_open {

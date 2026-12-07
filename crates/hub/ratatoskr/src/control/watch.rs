@@ -23,6 +23,9 @@ use stund::real::Instant;
 /// A gap between two looks that is longer than this is a pause of the process, not of a beat.
 pub(crate) const PAUSE: Duration = Duration::from_secs(5);
 
+/// How long a stall lasts before a hub under launchd ends itself (systemd's own watchdog is 60 s too).
+pub(crate) const HANG_LIMIT: Duration = Duration::from_secs(60);
+
 /// The notice's key: one at a time, a condition.
 pub(crate) const NOTICE_KEY: &str = "hub-stall";
 
@@ -43,6 +46,8 @@ pub(crate) enum Act {
     CountHang,
     /// Take the last line of the hang count back.
     UncountHang,
+    /// End the process with EXIT now (the forced end): launchd has no watchdog, so a hub that stays stalled ends itself.
+    ForcedEnd(crate::Exit),
 }
 
 /// What the watch saw of one beat at its last look.
@@ -56,6 +61,10 @@ struct Track {
 pub(crate) struct Watch {
     ping_every: Duration,
     at_limit: bool,
+    /// launchd supervises the hub: it has no watchdog, so a stall that lasts [`HANG_LIMIT`] ends the hub.
+    launchd: bool,
+    /// The time of this episode's looks, from its first.
+    episode_for: Duration,
     last_look: Option<Instant>,
     last_ping: Option<Instant>,
     tracks: Vec<Track>,
@@ -69,12 +78,21 @@ impl Watch {
         Watch {
             ping_every,
             at_limit,
+            launchd: false,
+            episode_for: Duration::ZERO,
             last_look: None,
             last_ping: None,
             tracks: Vec::new(),
             episode: false,
             held: false,
         }
+    }
+
+    /// This watch for a hub under launchd: a stall that lasts [`HANG_LIMIT`] says [`Act::ForcedEnd`] with a restart (once
+    /// per episode, and never at the hang limit).
+    pub(crate) fn launchd(mut self) -> Watch {
+        self.launchd = true;
+        self
     }
 
     /// The beat at index I ended (its owner is gone): the later beats move up, as in the caller's list.
@@ -153,9 +171,22 @@ impl Watch {
                     acts.push(Act::CountHang);
                     self.held = true;
                 }
+                self.episode_for = Duration::ZERO;
+            } else {
+                let before = self.episode_for;
+                self.episode_for += step;
+                // once, at the look that crosses the limit
+                if self.launchd
+                    && !self.at_limit
+                    && before < HANG_LIMIT
+                    && self.episode_for >= HANG_LIMIT
+                {
+                    acts.push(Act::ForcedEnd(crate::Exit::Stopped));
+                }
             }
         } else if self.episode {
             self.episode = false;
+            self.episode_for = Duration::ZERO;
             if self.held {
                 self.held = false;
                 acts.push(Act::UncountHang);

@@ -131,6 +131,13 @@ pub(crate) fn run_scenario(cfg: &Config, s: &Scenario, perf: &mut Vec<(String, V
             return Err(why);
         }
     }
+    // a hub that held a runtime thread with a task fails the scenario, even when every step passed
+    let roots = r.hubs.iter().map(|h| &h.root).chain(r.active_root.as_ref());
+    for root in roots {
+        if let Some(said) = hub::stalls(root) {
+            return Err(format!("a hub stalled: {said}"));
+        }
+    }
     Ok(())
 }
 

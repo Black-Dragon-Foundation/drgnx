@@ -208,14 +208,16 @@ pub struct Control {
 }
 
 /// Start the control thread: the socket bound beside SOCKET (`runstav::paths::ctl_path`), HANGS counted in STATE_DIR.
-/// Call it right after the lock, before anything slow, so a hub that stalls at its start is watched too.
+/// Call it right after the lock, before anything slow, so a hub that stalls at its start is watched too. LAUNCHD: launchd
+/// supervises the hub, which has no watchdog ping: a stall that lasts is ended by the hub itself ([`watch::Watch::launchd`]).
 pub fn start(
     socket: &Path,
     state_dir: &Path,
     stop: Arc<Stop>,
     published: Arc<Published>,
+    launchd: bool,
 ) -> villa::Result<Control> {
-    serve::start(socket, state_dir, stop, published)
+    serve::start(socket, state_dir, stop, published, launchd)
 }
 
 impl Control {
