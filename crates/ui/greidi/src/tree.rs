@@ -37,12 +37,26 @@ impl Tree {
         self.active
     }
 
-    /// Merge U in.
-    pub fn update(&mut self, _u: TreeUpdate) {}
+    /// Merge U in: its nodes replace those of the same id. An update that carries the tree's info is the whole tree
+    /// (its root is set, and the tree's nodes it does not name go). The update's focus becomes the tree's.
+    pub fn update(&mut self, u: TreeUpdate) {
+        let t = u.tree_id;
+        if let Some(info) = u.tree {
+            self.nodes.retain(|(tree, _), _| *tree != t);
+            self.roots.insert(t, info.root);
+        }
+        for (id, node) in u.nodes {
+            self.nodes.insert((t, id), node);
+        }
+        self.focus = Some((t, u.focus));
+    }
 
-    /// Pane PANE's subtree id (the same for the pane's life).
+    /// Pane PANE's subtree id (the same for the pane's life; never the root tree's).
     pub fn graft(&mut self, pane: u64) -> TreeId {
-        self.grafts.get(&pane).copied().unwrap_or(TreeId::ROOT)
+        *self
+            .grafts
+            .entry(pane)
+            .or_insert_with(|| TreeId(accesskit::Uuid::from_u128(u128::from(pane) + 1)))
     }
 
     /// The node ID of tree T, as the tree holds it now.

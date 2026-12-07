@@ -111,7 +111,6 @@ hrista = { clean = true, state = true }
 plugin-fixtures = { clean = true, state = true }
 my-plugin = { clean = true, state = true }
 glitnir-fuzz = { clean = true, state = true }
-sja-fuzz = { clean = true, state = true }
 smidja-fuzz = { clean = true, state = true }
 
 [[standard]]
@@ -269,6 +268,12 @@ owner = "mynd"
 co_owners = ["glitnir"]
 scan = ["prim-outside-owner"]
 conformance = "crates/ui/mynd/tests/lists_conformance.rs"
+
+# Accessibility: every interactive block has a name; one AccessKit tree per window (greidi), built from mynd's blocks.
+[[standard]]
+id = "accessibility"
+owner = "greidi"
+conformance = "crates/ui/mynd/tests/a11y_conformance.rs"
 
 # The state rules (data-flow design §5): one owner, one writer. Their findings are enforced on a crate marked `state` in
 # [crates]; the others list them with a count until their plan's batch fixes them. The store map is [[store]] below.

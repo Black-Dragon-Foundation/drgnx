@@ -9,7 +9,6 @@ exclude = [
     "crates/hub/plugins",
     "crates/hub/protocol",
     "crates/ui/glitnir-fuzz",
-    "crates/ui/sja-fuzz",
     "crates/ui/smidja-fuzz",
 ]
 resolver = "3"
