@@ -213,29 +213,15 @@ fn cancel_answers_waiting_asks() {
     );
 }
 
-/// How many threads of this process are named `runners-queue` and still run (Linux: `/proc/self/task/TID/stat`). A
-/// thread that `join` returned for is gone for good, but the kernel keeps its task listed for a moment after it woke the
-/// joiner (state `Z` or `X`): such a task is not counted, so the count does not depend on how fast the kernel lets go.
-#[cfg(target_os = "linux")]
+/// How many owner threads of this process still run: the queue's own count, which each thread's closure lowers before
+/// `join` returns. (The kernel's task list is not exact: a thread that `join` returned for may still show as running.)
 fn owner_threads() -> usize {
-    std::fs::read_dir("/proc/self/task")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|t| {
-            // "TID (COMM) STATE ...": COMM may hold spaces and brackets, so the line is cut at its last `)`
-            eitri::fs::read_to_string(t.path().join("stat")).is_ok_and(|stat| {
-                let (head, rest) = stat.rsplit_once(')').unwrap_or_default();
-                head.ends_with("(runners-queue") && !rest.trim_start().starts_with(['Z', 'X'])
-            })
-        })
-        .count()
+    super::super::OWNER_THREADS.load(Ordering::SeqCst)
 }
 
 // a queue's owner thread is joined when the queue goes: after the last handle drops no thread named `runners-queue`
 // stays, for a restored queue and for one that never was. Each queue is idle when it drops (its owner holds no handle
 // then), so the drop is the last. Green with the join (B5a).
-#[cfg(target_os = "linux")]
 #[test]
 fn no_owner_thread_leaks() {
     let rt = saman::Executor::new(2).unwrap();

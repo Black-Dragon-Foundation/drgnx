@@ -166,8 +166,28 @@ impl Root {
                 "write a stand-in machine file",
             );
         }
+        self.quiet_machine();
         vars.extend(extra);
         vars
+    }
+
+    /// The hub's own machine facts (`test-machine.json` in the hub's exec folder, which a test-hooks hub reads): no
+    /// pressure, room on the disk and in memory.  Without it admission reads the host's `/proc/pressure`, so a loaded
+    /// build machine delays a row's job start (the sharded runs and the rel gate of 2026-12-07 lost rows to it).
+    fn quiet_machine(&self) {
+        let exec = self.path().join("state/drgnx/hub/exec");
+        annall::done(
+            std::fs::create_dir_all(&exec),
+            "make the hub's exec folder for its machine facts",
+        );
+        annall::done(
+            eitri::fs::write(
+                exec.join("test-machine.json"),
+                r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
+"disk_free_gb": 1000, "disk_total_gb": 2000, "mem_available_mib": 65536}"#,
+            ),
+            "write the hub's quiet machine facts",
+        );
     }
 }
 
@@ -1095,6 +1115,23 @@ mod tests {
             env.get("DRGNX_RATATOSKR_LOG").map(String::as_str),
             Some("warn")
         );
+    }
+
+    #[test]
+    fn a_scenario_hub_reads_a_quiet_machine_whatever_the_hosts_pressure() {
+        // the local runner's probe (`sleipnir::linux::probe::Probe::machine`) reads `/proc/pressure` for admission,
+        // unless the exec folder holds a `test-machine.json` (`a_test_build_takes_the_machine_from_the_facts_file`)
+        let root = Root::new().unwrap();
+        root.base_env(vec![]);
+        let file = root.path().join("state/drgnx/hub/exec/test-machine.json");
+        let text = eitri::read_string(&file, eitri::SMALL_FILE)
+            .unwrap_or_else(|e| panic!("no quiet machine at {}: {e}", file.display()));
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for k in ["mem_some10", "cpu_some10", "io_full10"] {
+            assert_eq!(v["psi"][k].as_f64(), Some(0.0), "{k}");
+        }
+        assert!(v["mem_available_mib"].as_u64() >= Some(32768));
+        assert!(v["disk_free_gb"].as_u64() >= Some(100));
     }
 
     #[test]

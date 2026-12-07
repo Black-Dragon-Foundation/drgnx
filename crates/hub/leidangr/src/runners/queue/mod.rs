@@ -1433,7 +1433,11 @@ impl Queue {
         // the owner holds a weak handle: it upgrades one for each batch, so the queue ends when its last user lets go;
         // it reads the clock its maker reads (a test's virtual one)
         let clock = saman::owner::inherit_clock();
+        #[cfg(test)]
+        let counted = OwnerCount::new();
         match saman::spawn_thread("runners-queue", move || {
+            #[cfg(test)]
+            let _counted = counted;
             clock();
             owner::serve(weak, inbox, out_tx, core)
         }) {
@@ -2685,6 +2689,30 @@ impl Drop for Slot {
 impl Drop for Queue {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+/// How many owner threads run now in this process: counted by their own closures, so it is exact once `join` returned
+/// (the kernel lists a thread's task for a while after its end; a count over `/proc` is not exact).
+#[cfg(test)]
+static OWNER_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Held by an owner thread's closure from before its spawn to its end.
+#[cfg(test)]
+struct OwnerCount;
+
+#[cfg(test)]
+impl OwnerCount {
+    fn new() -> OwnerCount {
+        OWNER_THREADS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        OwnerCount
+    }
+}
+
+#[cfg(test)]
+impl Drop for OwnerCount {
+    fn drop(&mut self) {
+        OWNER_THREADS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
