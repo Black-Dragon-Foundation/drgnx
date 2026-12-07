@@ -143,7 +143,7 @@ fn session_count(tracker: bool) -> usize {
     .len()
 }
 
-/// The cases that count a hub session's `tools/list` expect the table's count: a tool added to a session's list (a row,
+/// The cases that count a hub session's or an outside bridge's `tools/list` expect the table's count: a tool added to a session's list (a row,
 /// an area's tools) fails here, at the table, not later in a conformance run (the three cases fell behind when the
 /// stream tools joined the session list).
 #[test]
@@ -175,4 +175,20 @@ fn the_cases_that_count_a_sessions_tools_count_the_tables() {
     ] {
         assert_eq!(listed_counts(text), want, "mcp/{name}");
     }
+    // an outside bridge's list at each tier, with the bridge's own tools (the project has nothing to debug); an unbound
+    // bridge gets the core list: in the case's order, the unbound one, the manager's at full, a core and a process one
+    let bridge = |tier| crate::tools::outside_tools_at(tier, false).len() + BRIDGE_TOOLS.len();
+    let (core, process, full) = (
+        bridge(ToolTier::Core),
+        bridge(ToolTier::Process),
+        bridge(ToolTier::Full),
+    );
+    assert!(core < process && process < full, "each tier adds tools");
+    assert_eq!(
+        listed_counts(include_str!(
+            "../../../../../../test/conformance/work/outside-roles.jsonl"
+        )),
+        [core, full, core, process],
+        "work/outside-roles"
+    );
 }
