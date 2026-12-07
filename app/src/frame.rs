@@ -5,6 +5,7 @@
 use crate::displays::{Displays, ScaleChange};
 use crate::fonts;
 use crate::inbox::{self, Inbox};
+use crate::index::{self, Index, Missing};
 use crate::link::{Link, Msg};
 use crate::project::{Open, Project, Recent};
 use crate::settings::{self, Applied, Settings};
@@ -88,6 +89,12 @@ pub struct App {
     project: Option<Project>,
     /// The recent projects: it is their one writer.
     recent: Recent,
+    /// The hub link, when there is one (an app made with [`App::new`] has none).
+    link: Option<Link>,
+    /// What asks the user a question (`index.delete`); none until the UI has a way to ask ([`App::set_ask`]).
+    ask: Option<spurn::Ask>,
+    /// The open project's index: a read model of the hub's state; `open_path` replaces it.
+    index: Index,
 }
 
 impl App {
@@ -100,6 +107,7 @@ impl App {
             notices,
             inbox,
             Recent::none(),
+            None,
         )
     }
 
@@ -114,10 +122,11 @@ impl App {
         let (inbox, post) = inbox::inbox()?;
         let link = Link::new(hub, pool, post);
         App::with(
-            Settings::open(files, link, notices.clone())?,
+            Settings::open(files, link.clone(), notices.clone())?,
             notices,
             inbox,
             Recent::at(files.recent.clone()),
+            Some(link),
         )
     }
 
@@ -126,6 +135,7 @@ impl App {
         notices: Arc<Notices>,
         inbox: Inbox<Msg>,
         recent: Recent,
+        link: Option<Link>,
     ) -> villa::Result<App> {
         let fonts = stafr::Fonts::open(&fonts::read(settings.skipan())?)?;
         let changes = settings.skipan().watch();
@@ -142,7 +152,54 @@ impl App {
             inbox,
             project: None,
             recent,
+            link,
+            ask: None,
+            index: Index::none(),
         })
+    }
+
+    /// The way the app asks the user a question (the UI's modal, or a headless one that answers the default).
+    pub fn set_ask(&mut self, ask: spurn::Ask) {
+        self.ask = Some(ask);
+    }
+
+    /// The open project's index as the hub last said it, or why there is nothing to show: no project, a hub link that is
+    /// not ready (its typed state), or a first read that has not come back.
+    pub fn index_state(&self) -> Result<index::View, Missing> {
+        if self.project.is_none() {
+            return Err(Missing::NoProject);
+        }
+        if let Some(v) = self.index.view() {
+            return Ok(v);
+        }
+        match self.link.as_ref().map(|l| l.hub().state()) {
+            Some(s) if s.is_ready() => Err(Missing::NotRead),
+            Some(s) => Err(Missing::Hub(s)),
+            None => Err(Missing::NotRead),
+        }
+    }
+
+    /// Run the index command ID (`index.pause`, `index.resume`, `index.stop`, `index.delete`) for the open project, as
+    /// the user. It waits for nothing: the hub's answer shows as a change of the index's state.
+    pub fn index_command(&mut self, id: &str) -> villa::Result<Changed> {
+        let v = self
+            .registry
+            .run(id, serde_json::Value::Null, &mut bod::Cx::user())?;
+        let verb = index::Verb::parse(&v)?;
+        let root = self
+            .project
+            .as_ref()
+            .ok_or_else(|| {
+                villa::Error::invalid("No project is open: there is no index to change.")
+            })?
+            .root()
+            .to_string_lossy()
+            .into_owned();
+        let link = self.link.as_ref().ok_or_else(|| {
+            villa::Error::unavailable("The editor has no hub link: the index cannot change.")
+        })?;
+        index::control(link, verb, root, self.ask.clone(), self.notices.clone());
+        Ok(Changed::Nothing)
     }
 
     /// The open project, when one is open.
@@ -167,6 +224,11 @@ impl App {
     pub fn open_path(&mut self, path: &Path) -> villa::Result<Changed> {
         let project = Project::open(path)?;
         self.recent.remember(project.root())?;
+        // the index of the project before it ends with it; the new one reads once and then follows the bus
+        self.index = match &self.link {
+            Some(link) => Index::open(link, project.root().to_string_lossy().into_owned()),
+            None => Index::none(),
+        };
         self.project = Some(project);
         Ok(self.all_dirty())
     }
@@ -211,8 +273,13 @@ impl App {
     /// Take what the hub link posted (never waits): the settings it read again show at once.
     pub fn poll_hub(&mut self) -> villa::Result<Changed> {
         // every message says only what to read again, and the settings' own watch says what changed
-        let _told = self.inbox.take();
-        self.poll_settings()
+        let told = self.inbox.take();
+        let settings = self.poll_settings()?;
+        // the index's state shows in the status bar: its window draws again
+        if told.contains(&Msg::Index) && self.all_dirty() == Changed::Redraw {
+            return Ok(Changed::Redraw);
+        }
+        Ok(settings)
     }
 
     /// The fonts (read only: `poll_settings` is their one writer).

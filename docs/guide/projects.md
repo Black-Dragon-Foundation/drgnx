@@ -32,3 +32,22 @@ The editor keeps the recent projects in `recent.toml` in its state folder (`sche
 - A file with another `schema` is not changed. The editor says the file and the line, and does not write the list.
 
 The recent list is not the runners' project list (`ratatoskr jobs`).
+
+## The project's index
+
+The hub keeps a search index of the open project (see [Search](search.md)). The editor reads its state once when the
+project opens, and again each time the hub says that the state changed. The state is one of four: `idle`, `running`,
+`paused` (with the reason: you paused it, the machine is on battery, the machine is busy, the disk is near its floor,
+no embedder answers, the engine waits, or the last pass failed) and `stopped`. When the editor has no state to show, it
+says why: no project is open, or the hub link is not ready and says what it waits on.
+
+| Command | What it does |
+|---|---|
+| `index.pause` | Pauses filling the index with vectors. The text search stays current. |
+| `index.resume` | Lets the index fill again. |
+| `index.stop` | Stops the index until the next change of a file. |
+| `index.delete` | Asks, then deletes the index. The files of the project stay. |
+
+The four are in the palette. An agent cannot run them. `index.delete` asks you first and sends the delete only when you
+say yes. Until the editor has a window for questions, it answers every question with its default, so `index.delete` keeps
+the index.

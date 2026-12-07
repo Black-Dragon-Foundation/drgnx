@@ -37,10 +37,12 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
         .map_err(|e| skel::shell::error(e, "connect to the display"))?;
     let mut shell = Native::new(shell);
     // the hub link dials in the background: the first frame waits for nothing of it
-    let pool = saman::Executor::new(2)?;
+    let pool = std::sync::Arc::new(saman::Executor::new(2)?);
     let hub = erindi::Hub::open(&stig::Env::process(), hub_opts(), &pool.handle());
     let files = Files::in_dir(stig::config()).recent_in(stig::state());
     let mut app = App::open(&files, hub, pool.handle())?;
+    // no modal yet: a question is answered with its default (`index.delete` keeps the index) until the UI presents one
+    app.set_ask(spurn::Ask::headless(pool.clone()));
     if let Some(path) = &args.path {
         // opening is local: it waits for nothing of the hub
         app.open_path(path)?;

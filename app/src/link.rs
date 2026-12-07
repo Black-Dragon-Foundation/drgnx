@@ -12,6 +12,8 @@ use std::sync::Arc;
 pub enum Msg {
     /// The settings changed (a bus change of `settings`, or a write that could not be saved): read them again.
     Settings,
+    /// The open project's index state was read again (`app::index`).
+    Index,
 }
 
 /// The hub, the pool and the way to the UI thread. Cheap to clone.
