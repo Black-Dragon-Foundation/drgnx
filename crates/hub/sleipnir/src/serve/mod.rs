@@ -32,6 +32,7 @@ pub mod telemetry;
 mod telemetry_link;
 pub mod telemetry_nvml;
 pub mod telemetry_store;
+mod testfeed;
 
 use crate::linux::jobexec::{self, KEY_USE};
 use crate::linux::reserve::Reservation;
@@ -317,6 +318,8 @@ struct Live {
     /// The output folders the pool lent it, from the start until its result; in memory only (a `serve` that restarts
     /// loses them: the folders' manifests stay unknown and the next borrow touches them whole).
     pool: Option<PoolLent>,
+    /// What the hub is told of its tests and its CPU life.
+    tests: testfeed::Attempt,
 }
 
 /// The output-pool folders an attempt holds, and what they are released with.
@@ -374,6 +377,7 @@ impl Live {
             origin_cred: None,
             slot_held: None,
             pool: None,
+            tests: Default::default(),
         }
     }
 }
@@ -2621,6 +2625,7 @@ impl<W: Write> Serve<W> {
         let has_result = dir.join(RESULT).exists();
         let mut sent = 0;
         let mut at_end = false;
+        let mut feed = testfeed::take(self.live.get_mut(key), &dir, &meta, offset);
         if let Ok(mut f) = fs::File::open(dir.join(LOG)) {
             let len = f.metadata().map(|m| m.len()).unwrap_or(0);
             while sent < CHUNKS_PER_TICK {
@@ -2639,6 +2644,7 @@ impl<W: Write> Serve<W> {
                     break;
                 }
                 buf.truncate(n);
+                feed.iter_mut().for_each(|f| f.feed(&buf, now_ms()));
                 let frame = Frame::Log {
                     r: meta.r.clone(),
                     offset,
@@ -2657,7 +2663,12 @@ impl<W: Write> Serve<W> {
         if let Some(l) = self.live.get_mut(key) {
             l.pump = Some(offset);
         }
-        if !(has_result && at_end) {
+        let finished = has_result && at_end;
+        let frames = testfeed::frames(self.live.get_mut(key), feed, &dir, &meta.r, finished);
+        if frames.iter().any(|f| self.send(f) == Next::Stop) {
+            return Err(());
+        }
+        if !finished {
             return Ok(false);
         }
         self.finish(key, &dir, &meta).map(|()| true)

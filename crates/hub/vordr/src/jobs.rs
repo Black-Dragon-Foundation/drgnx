@@ -32,7 +32,7 @@ pub const PARSERS: [&str; 4] = ["exit", "regex", "tap", "junit"];
 
 /// The test-output readers a stage's `progress` may name (`sleipnir::linux::testrun::READERS`; a hub row keeps the two
 /// equal).
-pub const PROGRESS: [&str; 0] = [];
+pub const PROGRESS: [&str; 1] = ["nextest"];
 
 /// Why the parser P is refused: the removed tool-named parsers say what replaces them.
 pub fn parser_refusal(p: &str) -> String {
@@ -616,6 +616,17 @@ fn entry(
         }
     }
     let progress = t.get("progress").and_then(str_of).map(String::from);
+    if let Some(p) = &progress
+        && !PROGRESS.contains(&p.as_str())
+    {
+        cx.err(
+            line_of("progress", t),
+            format!(
+                "no progress reader `{p}` (the readers are: {})",
+                PROGRESS.join(", ")
+            ),
+        );
+    }
     let select = t.get("select").and_then(str_of).map(String::from);
     if let Some(s) = &select
         && let Err(e) = forseti::dialect::by_name(s)

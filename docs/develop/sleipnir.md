@@ -519,6 +519,27 @@ verdict; the same row from two sources (`merge`) is an error. The fixtures are w
 than `expect.max_skipped`, is `suspect` (a set that silently ran nothing never passes), and the `exit` parser can't
 claim `min_ran` at all.
 
+### Test progress (`linux::testrun`, `serve::testfeed`)
+
+A stage's `progress` names a reader of its test output (`linux::testrun::READERS`; the hub's pack check,
+`vordr::jobs::PROGRESS`, holds the same list). `serve` feeds the attempt's log to the reader as it sends it, and sends a
+`tests` frame (`proto::TestProgress`: counts, the total and the running tests) when the progress changed: at most one a
+second, the last state of the second wins, and one more when the attempt ends. A hub that reattaches at a log offset
+gets the log's start read again, so the progress is never stored. The frame is the whole progress, not a change.
+
+The one reader is `nextest`: the human status lines of cargo-nextest 0.9.152 (the version `test/container/mise.toml`
+pins; the fixture in `linux/testrun/` is assembled from real runs). The choice, and what it cannot do:
+
+- The default status level prints no `START` line, so a test is "running" only once nextest calls it `SLOW` (after 60 s).
+  The counts (`PASS`, `FAIL`, `SIG*`, `TIMEOUT`) and the `Starting N tests (K tests skipped)` line are exact.
+- The recap of the failures after `Summary` counts nothing a second time.
+- A `TRY n FAIL` line says the test runs again as attempt n+1; the `TRY` formats are from nextest's documentation, not
+  from a capture (CI retries are 0).
+- JUnit is no choice: nextest writes it at the end only.
+
+job-exec writes the `active` file (the time, in milliseconds) at each guard reading in which the job used CPU above the
+guard's floor; `serve` sends an `active` frame when it changes. A job-exec cannot send frames: it is a process of its own.
+
 ### jobq's shim (`linux::shim`)
 
 jobq's binary answers to `argv[0] == "podman"` and calls `shim::rewrite(argv, env)`: on the first `run` or `create`

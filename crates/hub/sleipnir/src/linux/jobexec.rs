@@ -32,6 +32,10 @@ pub const KILL_REASON: &str = "kill_reason";
 pub const OFFSETS: &str = "offsets.json";
 /// The kill reason the scheduler writes for an eviction.
 pub const EVICTED: &str = "evicted";
+
+/// The file job-exec writes, at each guard reading in which the job used CPU above the guard's floor: the time, in
+/// milliseconds since the epoch. `serve` sends the hub an `active` frame when it changes.
+pub const ACTIVE: &str = "active";
 /// The most of the attempt's log the parser reads (the live log's cap).
 pub const LOG_CAP: u64 = 64 << 20;
 /// How often job-exec looks at the job slice while the command runs.
@@ -429,7 +433,17 @@ pub fn run(dir: &Path, spec: &JobExec) -> ResultJson {
                 if at >= next {
                     next = at + period;
                     last = progress::read(at, slice_dir, &logs, &last);
-                    if let Some(stop) = tracker.see(last, &limits) {
+                    let stopped = tracker.see(last, &limits);
+                    // the job used CPU above the guard's floor in this window: `serve` tells the hub (it is life)
+                    if tracker.busy(&limits) {
+                        let ms = stund::wall()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_millis());
+                        if let Err(e) = write_atomic(dir, ACTIVE, ms.to_string().as_bytes()) {
+                            annall::eline!("sleipnir job-exec: {ACTIVE}: {e}");
+                        }
+                    }
+                    if let Some(stop) = stopped {
                         // the report and the log line first, then the reason: the kill below names it
                         stuck(dir, spec, &stop, slice_dir);
                     }

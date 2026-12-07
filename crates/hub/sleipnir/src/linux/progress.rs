@@ -130,6 +130,11 @@ impl Tracker {
         }
     }
 
+    /// Whether the job used CPU at or above L's floor over the last reading's window.
+    pub fn busy(&self, l: &GuardLimits) -> bool {
+        self.cpu_share >= l.cpu_floor
+    }
+
     /// A tracker from the job's first reading.
     pub fn new(start: Reading) -> Tracker {
         Tracker {

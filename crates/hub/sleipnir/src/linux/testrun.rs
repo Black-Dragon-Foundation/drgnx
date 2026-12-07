@@ -12,6 +12,49 @@ pub const READERS: [&str; 1] = ["nextest"];
 #[derive(Debug, Default)]
 pub struct Reader {
     now: TestProgress,
+    /// The run's `Summary` line came: the recap of the failures after it counts nothing.
+    done: bool,
+}
+
+/// What a status word says of a test.
+enum Status {
+    /// The test ended well.
+    Passed,
+    /// The test ended badly.
+    Failed,
+    /// One attempt failed; the test runs again.
+    Retrying,
+    /// The test runs past the slow limit.
+    Slow,
+}
+
+/// The status word of a line's first word, when it is one that a final result has.
+fn ended(word: &str) -> Option<Status> {
+    match word {
+        "PASS" | "LEAK" | "FLAKY" => Some(Status::Passed),
+        "FAIL" | "TIMEOUT" | "EXECFAIL" | "LEAK-FAIL" => Some(Status::Failed),
+        w if w.starts_with("SIG") && w.len() > 3 => Some(Status::Failed),
+        _ => None,
+    }
+}
+
+/// The test's name in a status line: what follows the time in brackets and the `(n/total)` mark.
+fn name_of(line: &str) -> Option<&str> {
+    let rest = line.split_once("] ")?.1.trim_start();
+    let rest = match rest.strip_prefix('(') {
+        Some(r) => r.split_once(") ")?.1,
+        None => rest,
+    };
+    let name = rest.trim();
+    (!name.is_empty()).then_some(name)
+}
+
+/// The seconds in `[> 60.000s]`.
+fn slow_after_ms(line: &str) -> u64 {
+    line.split_once("[>")
+        .and_then(|(_, r)| r.split_once('s'))
+        .and_then(|(n, _)| n.trim().parse::<f64>().ok())
+        .map_or(0, |s| (s * 1000.0) as u64)
 }
 
 impl Reader {
@@ -21,8 +64,115 @@ impl Reader {
     }
 
     /// Reads LINE, which the tool printed at NOW_MS (milliseconds since the epoch); true when the progress changed.
-    pub fn line(&mut self, _line: &str, _now_ms: u64) -> bool {
-        false
+    pub fn line(&mut self, line: &str, now_ms: u64) -> bool {
+        let text = line.trim_start();
+        let mut words = text.split_whitespace();
+        let Some(first) = words.next() else {
+            return false;
+        };
+        if first == "Starting" {
+            return self.starting(text);
+        }
+        if first == "Summary" && text.contains('[') {
+            let changed = !self.done || !self.now.running.is_empty();
+            self.done = true;
+            self.now.running.clear();
+            return changed;
+        }
+        if self.done {
+            return false;
+        }
+        // `TRY n STATUS [..] (i/total) name`: an attempt; else `STATUS [..] (i/total) name`
+        let (attempt, word) = if first == "TRY" {
+            let n = words.next().and_then(|n| n.parse::<u32>().ok());
+            match (n, words.next()) {
+                (Some(n), Some(w)) => (Some(n), w),
+                _ => return false,
+            }
+        } else {
+            (None, first)
+        };
+        let status = match (attempt, word) {
+            (_, "SLOW") => Status::Slow,
+            (Some(_), w) if ended(w).is_some() => Status::Retrying,
+            (None, w) => match ended(w) {
+                Some(s) => s,
+                None => return false,
+            },
+            _ => return false,
+        };
+        let Some(name) = name_of(text) else {
+            return false;
+        };
+        match status {
+            Status::Passed | Status::Failed => {
+                self.now.running.retain(|t| t.name != name);
+                self.now.ran += 1;
+                if matches!(status, Status::Failed) {
+                    self.now.failed += 1;
+                }
+            }
+            Status::Retrying => {
+                let next = attempt.map_or(2, |n| n + 1);
+                self.mark(name, now_ms, false, Some(next));
+            }
+            Status::Slow => {
+                let after = slow_after_ms(text);
+                self.mark(
+                    name,
+                    now_ms.saturating_sub(after),
+                    true,
+                    attempt.filter(|n| *n > 1),
+                );
+            }
+        }
+        true
+    }
+
+    /// The `Starting N tests across M binaries (K tests skipped)` line: a new run begins.
+    fn starting(&mut self, text: &str) -> bool {
+        let mut words = text.split_whitespace().skip(1);
+        let Some(total) = words.next().and_then(|n| n.parse::<u32>().ok()) else {
+            return false;
+        };
+        if !words.next().is_some_and(|w| w.starts_with("test")) {
+            return false;
+        }
+        let skipped = text
+            .split_once('(')
+            .and_then(|(_, r)| r.split_whitespace().next())
+            .and_then(|n| n.parse::<u32>().ok())
+            .unwrap_or(0);
+        *self = Reader {
+            now: TestProgress {
+                total: Some(total),
+                skipped,
+                ..TestProgress::default()
+            },
+            done: false,
+        };
+        true
+    }
+
+    /// Test NAME runs: SINCE_MS is when it started; SLOW, that the tool calls it slow; RETRY, its attempt after the first.
+    fn mark(&mut self, name: &str, since_ms: u64, slow: bool, retry: Option<u32>) {
+        match self.now.running.iter_mut().find(|t| t.name == name) {
+            Some(t) => {
+                t.slow |= slow;
+                if retry.is_some() {
+                    t.retry = retry;
+                }
+                if slow {
+                    t.since_ms = t.since_ms.min(since_ms);
+                }
+            }
+            None => self.now.running.push(RunningTest {
+                name: name.to_string(),
+                since_ms,
+                slow,
+                retry,
+            }),
+        }
     }
 
     /// The progress so far.

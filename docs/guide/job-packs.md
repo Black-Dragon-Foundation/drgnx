@@ -41,6 +41,11 @@ is the `classname` the report gave it (nextest's binary id) and `{test}` the tes
 a row with no reported class has an empty `{class}` and the whole name as `{test}`;
 the tool's own exact-match flag goes in the stage's `run` before the argv item `{rows}`). The old `libtest-exact` and `nextest` dialects are refused the same way.
 
+A stage may also say `progress = "nextest"`. While the stage runs, the runner reads its output as cargo-nextest prints it,
+and the hub shows how far the tests are (`jobs` shows `120/400 tests`; `jobs why` lists the tests that run slow, and the
+ones on a retry). `progress` only shows; it never changes a verdict, and it is not part of the stage's key. A name that
+is no reader is refused, with the list of readers.
+
 ## Defaults, tools and wall time
 
 - `default-pipeline = "quick"` (top level) names the pipeline `jobs check` runs when no stage word is given.
