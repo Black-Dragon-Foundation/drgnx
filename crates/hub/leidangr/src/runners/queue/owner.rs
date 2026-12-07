@@ -131,6 +131,8 @@ fn run(
                 tick = true;
             }
             Msg::Link(ev) => {
+                #[cfg(test)]
+                q.watch.linked();
                 tick |= needs_tick(&ev);
                 let mut got = q.lock().handle(q, Msg::Link(ev), now);
                 fx.outcomes.append(&mut got.outcomes);
@@ -295,5 +297,11 @@ impl Queue {
     #[cfg(test)]
     pub(super) fn owner_held(&self) -> usize {
         self.held.load(Ordering::SeqCst)
+    }
+
+    /// How many link events the owner applied.
+    #[cfg(test)]
+    pub(super) fn owner_links(&self) -> u64 {
+        self.watch.links_applied()
     }
 }

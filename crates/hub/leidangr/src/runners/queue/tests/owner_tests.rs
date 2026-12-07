@@ -333,6 +333,171 @@ fn one_tick_per_batch() {
     );
 }
 
+// a runner's log frame is written to the hub's copy while the owner holds a long tick: the route table answers it, the
+// owner is never asked. Green with B4.
+#[test]
+fn write_log_never_waits_on_the_owner() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _out) = owned(&rt, dir.path(), false);
+    let t0 = wall();
+    rt.block_on(async { add(&q, "r1", 600) });
+    hello(&q, "r1", true, t0);
+    ready(&q, "r1", 8000, &[], &[], t0);
+    let mut s = job("x1", Priority::P3, 64);
+    s.place.machine = Machine::Runner("r1".into());
+    q.submit(s, t0);
+    assert_eq!(placed(&q, t0).as_deref(), Some("r1"), "offered to r1");
+    let r = current(&q, "x1");
+    let gate = q.tick_gate();
+    let base = gate.ticks();
+    // the owner's tick holds the queue's state
+    gate.hold();
+    q.tick_soon();
+    assert!(
+        reached("the owner's tick holds", || gate.ticks() == base + 1),
+        "the owner took the tick"
+    );
+    // the write comes from a thread of its own, as a runner's read loop does
+    let route = q.route();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let writer = saman::spawn_thread("test:write-log", move || {
+        annall::done(tx.send(route.write_log("r1", &r, 0, b"hello")), "written");
+    });
+    let wrote = reached("the log frame is written", || {
+        matches!(rx.try_recv(), Ok(Some(Ok(5))))
+    });
+    gate.release();
+    if let Ok(w) = writer {
+        annall::done(w.join().map_err(|_| "the writer panicked"), "writer ended");
+    }
+    assert!(wrote, "the log frame waited for the owner's tick");
+    let kept = std::fs::read(dir.path().join("x1").join("log")).unwrap_or_default();
+    assert_eq!(kept, b"hello", "the hub's copy holds the bytes");
+}
+
+// the log positions of one attempt that wait in the mailbox together are one event for the owner: the last. The
+// frames of two attempts, and a frame of another kind between two, keep each its own. Green with B3.
+#[test]
+fn logged_and_clock_frames_coalesce_per_attempt() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _out) = owned(&rt, dir.path(), false);
+    rt.block_on(async { add(&q, "r1", 600) });
+    let attempt = |job: &str| JobRef {
+        job: job.into(),
+        attempt: 1,
+        nonce: Nonce([7; 16]),
+    };
+    let gate = q.tick_gate();
+    let base = gate.ticks();
+    gate.hold();
+    q.tick_soon();
+    assert!(
+        reached("the owner's tick holds", || gate.ticks() == base + 1),
+        "the owner took the tick"
+    );
+    let before = q.owner_links();
+    rt.block_on(async {
+        for upto in 1..=50 {
+            q.send_link(LinkEvent::Logged {
+                runner: "r1".into(),
+                r: attempt("x1"),
+                upto,
+            })
+            .await;
+        }
+        for upto in 1..=3 {
+            q.send_link(LinkEvent::Logged {
+                runner: "r1".into(),
+                r: attempt("x2"),
+                upto,
+            })
+            .await;
+        }
+        for _ in 0..20 {
+            q.send_link(LinkEvent::Clock {
+                runner: "r1".into(),
+                skew: crate::runners::health::Skew {
+                    ms: 0,
+                    within_ms: 1,
+                },
+            })
+            .await;
+        }
+    });
+    assert!(
+        reached("the frames wait", || q.owner_depth() == 73),
+        "73 frames in the mailbox"
+    );
+    gate.release();
+    let barrier = rt.block_on(q.ask_owner(|_| ()));
+    assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
+    assert_eq!(
+        q.owner_links() - before,
+        3,
+        "the last position of x1, the last of x2, the last clock reading: 73 frames, 3 events"
+    );
+}
+
+// a loss, a `bye` and a result go to the owner with no permit, so they never wait behind a flood of log positions that
+// holds every permit; a log position does wait. Green with B3.
+#[test]
+fn lost_and_bye_never_wait_for_a_permit() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _out) = owned(&rt, dir.path(), false);
+    rt.block_on(async { add(&q, "r1", 600) });
+    let gate = q.tick_gate();
+    let base = gate.ticks();
+    gate.hold();
+    q.tick_soon();
+    assert!(
+        reached("the owner's tick holds", || gate.ticks() == base + 1),
+        "the owner took the tick"
+    );
+    // every permit is taken by a log position that waits in the mailbox
+    let logged = |upto: u64| LinkEvent::Logged {
+        runner: "r1".into(),
+        r: JobRef {
+            job: "x1".into(),
+            attempt: 1,
+            nonce: Nonce([7; 16]),
+        },
+        upto,
+    };
+    rt.block_on(async {
+        for upto in 0..MAILBOX as u64 {
+            q.send_link(logged(upto)).await;
+        }
+    });
+    let sent = |ev: LinkEvent| {
+        let q = q.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let task = rt.spawn("test:send", async move {
+            q.send_link(ev).await;
+            annall::done(tx.send(()), "sent");
+        });
+        (task, rx)
+    };
+    let (_lost_task, lost) = sent(LinkEvent::Lost {
+        runner: "r1".into(),
+        why: "test".into(),
+    });
+    let (_bye_task, bye) = sent(LinkEvent::Bye {
+        runner: "r1".into(),
+    });
+    let (_logged_task, one_more) = sent(logged(MAILBOX as u64));
+    let lost_sent = reached("the loss is sent", || lost.try_recv().is_ok());
+    let bye_sent = reached("the bye is sent", || bye.try_recv().is_ok());
+    // the log position has waited as long: it is still waiting for a permit
+    let logged_sent = one_more.try_recv().is_ok();
+    gate.release();
+    assert!(lost_sent, "a loss waited for a permit");
+    assert!(bye_sent, "a bye waited for a permit");
+    assert!(!logged_sent, "a log position took no permit");
+}
+
 // a submitter that gives up (its reply is dropped) still has its job launched, by the job layer, once. Green with B3.
 #[test]
 fn a_dropped_submit_reply_launches_once() {

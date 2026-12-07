@@ -40,6 +40,9 @@ pub struct Watch {
     /// The test seam that counts ticks and holds one at its start.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) gate: TickGate,
+    /// The test seam that counts the link events the owner applied (one that a batch coalesced away is not counted).
+    #[cfg(test)]
+    links: AtomicU64,
 }
 
 /// A test seam: it counts the queue's ticks, and holds the next tick at its start (the tick has the queue's state by
@@ -161,6 +164,18 @@ impl Watch {
     /// The ring, oldest first.
     pub fn recent(&self) -> Vec<String> {
         lock(&self.frames).iter().cloned().collect()
+    }
+
+    /// The owner applied one link event.
+    #[cfg(test)]
+    pub(super) fn linked(&self) {
+        self.links.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// How many link events the owner applied.
+    #[cfg(test)]
+    pub(super) fn links_applied(&self) -> u64 {
+        self.links.load(Ordering::SeqCst)
     }
 }
 
