@@ -147,15 +147,17 @@ const _: () = assert!(
 /// `stream_write`, 2,004 bytes more; the gate measured 22,857 bytes, 2.8 % under).
 const BUDGET_OUTSIDE: usize = 23_500;
 
-/// What a bound outside agent's whole list (the base tools and the outside tools) may weigh: 40,000 up to Wave 5. The
-/// stream tools (Task 14) passed it; the figure is set from the re-check's line `the base tools: N bytes; ...` (the
-/// measured total and at most 3 % over it).
-const BUDGET_OUTSIDE_LIST: usize = 40_000;
+/// What a bound outside agent's whole list (the base tools and the outside tools) may weigh: 40,000 up to Wave 5; 42,900
+/// since the stream tools joined it (editing model Task 14: measured 41,666 bytes, 18,809 base and 22,857 outside, in
+/// the line `the base tools: N bytes; ...`; 3 % over).
+const BUDGET_OUTSIDE_LIST: usize = 42_900;
 
 /// What the full tier's whole `tools/list` may weigh: the process tier's (at most 40,000) and the debugger's six
 /// (`BUDGET_DEBUG`) and the two record-conflict tools (under 1,000).  Set before its first measurement (Task 36): the
 /// gate prints the figure in the line `the full tier's list: N bytes`.
-const BUDGET_FULL: usize = 46_000;
+///
+/// 47,500 since the stream tools joined the process tier (Task 14; measured 46,119 bytes, 3 % over; 46,000 before).
+const BUDGET_FULL: usize = 47_500;
 
 const PART1_TOOLS: [&str; 5] = [
     "report_submit",
