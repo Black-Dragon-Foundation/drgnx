@@ -51,11 +51,23 @@ impl Phase {
 /// A wait hook's guard ([`crate::wait`]), held until the work a message causes is done.
 pub type Hold = Box<dyn Any + Send>;
 
-/// The system's time of day in milliseconds: the report reads real time, whatever clock a test installs.
-fn real_ms() -> u64 {
-    stund::real::wall()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+/// The clock's reading in milliseconds, on the clock this thread reads (`stund`'s: real in a release build, the test's
+/// virtual one when a test installs it): the report's times and ages follow it, so a test moves them by advancing it.
+fn clock_ms() -> u64 {
+    u64::try_from(
+        stund::Instant::now()
+            .saturating_duration_since(stund::Instant::ORIGIN)
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+/// A closure that makes the thread that runs it read the clock the caller reads now. The owner thread is a plain OS
+/// thread: without this it would read the process's clock, and a test's virtual clock (on its own thread) would not move
+/// the report. In a release build both are the same clock.
+pub fn inherit_clock() -> impl FnOnce() + Send + 'static {
+    let clock = stund::current_provider();
+    move || stund::set_thread_clock(clock)
 }
 
 struct Env<M> {
@@ -80,8 +92,10 @@ pub struct OwnerReport {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReportNow {
     pub phase: Phase,
-    /// When the phase began (system time of day, ms).
+    /// When the phase began (the clock's reading, ms).
     pub since_ms: u64,
+    /// How long the phase has lasted now, ms.
+    pub age_ms: u64,
     /// The messages in the mailbox now.
     pub depth: usize,
     /// How long the first message of the last batch waited, ms.
@@ -96,7 +110,7 @@ impl OwnerReport {
     /// The thread is in phase P from now.
     pub fn set_phase(&self, p: Phase) {
         self.phase.store(p as u8, Ordering::Relaxed);
-        self.since_ms.store(real_ms(), Ordering::Relaxed);
+        self.since_ms.store(clock_ms(), Ordering::Relaxed);
     }
 
     /// The last batch took MS.
@@ -105,9 +119,11 @@ impl OwnerReport {
     }
 
     pub fn now(&self) -> ReportNow {
+        let since_ms = self.since_ms.load(Ordering::Relaxed);
         ReportNow {
             phase: Phase::of(self.phase.load(Ordering::Relaxed)),
-            since_ms: self.since_ms.load(Ordering::Relaxed),
+            since_ms,
+            age_ms: clock_ms().saturating_sub(since_ms),
             depth: self.depth.load(Ordering::Relaxed),
             oldest_wait_ms: self.oldest_wait_ms.load(Ordering::Relaxed),
             last_batch_ms: self.last_batch_ms.load(Ordering::Relaxed),
@@ -177,7 +193,7 @@ impl<M: Send + 'static> Mailbox<M> {
             msg,
             permit,
             hold,
-            at_ms: real_ms(),
+            at_ms: clock_ms(),
         });
         if sent.is_err() {
             self.report.depth.fetch_sub(1, Ordering::Relaxed);
@@ -242,7 +258,7 @@ impl<M> Inbox<M> {
         let first = self.rx.blocking_recv()?;
         self.report
             .oldest_wait_ms
-            .store(real_ms().saturating_sub(first.at_ms), Ordering::Relaxed);
+            .store(clock_ms().saturating_sub(first.at_ms), Ordering::Relaxed);
         self.report.batches.fetch_add(1, Ordering::Relaxed);
         self.report.set_phase(Phase::Message);
         let mut batch = Batch {
@@ -337,6 +353,19 @@ mod tests {
             assert_eq!(first, 1);
             assert_eq!(waiting.await.expect("the ask task").ok(), Some(7));
         })
+    }
+
+    // the report's ages follow the clock the thread reads: a test moves a phase's age by advancing its virtual clock
+    #[test]
+    fn the_report_ages_with_the_clock_it_reads() {
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        let report = OwnerReport::default();
+        report.set_phase(Phase::Tick);
+        assert_eq!(report.now().age_ms, 0, "a phase that just began");
+        clock.advance(std::time::Duration::from_secs(3));
+        let now = report.now();
+        assert_eq!((now.phase, now.age_ms), (Phase::Tick, 3000));
     }
 
     // an ask gets the owner's reply

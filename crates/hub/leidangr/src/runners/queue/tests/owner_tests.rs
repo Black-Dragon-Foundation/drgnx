@@ -115,7 +115,7 @@ fn wall() -> u64 {
 }
 
 /// F looked at every 10 ms, for about three seconds: whether it held. A failure is bounded and is the caller's assertion.
-fn reached(what: &str, mut f: impl FnMut() -> bool) -> bool {
+pub(super) fn reached(what: &str, mut f: impl FnMut() -> bool) -> bool {
     let mut looks = 0;
     skuld::wait_until(what, 30, || {
         looks += 1;
@@ -139,7 +139,7 @@ fn drain(out: &mut Option<mpsc::UnboundedReceiver<Out>>, all: &mut Ticked) {
 }
 
 /// A queue on its owner thread, restored (an empty store), and the owner's output.
-fn owned(
+pub(super) fn owned(
     rt: &saman::Executor,
     dir: &std::path::Path,
     busy: bool,

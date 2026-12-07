@@ -533,6 +533,23 @@ impl Inner {
         }
     }
 
+    /// The queue's owner built its state again from the job store (it panicked): its restart story runs again, with the
+    /// jobs whose units live as `alive`, so no running job ends. The owner holds every other message until it has run.
+    fn rebuilt(self: &Arc<Self>) {
+        let me = self.clone();
+        crate::clock::spawn("exec:queue-rebuilt", async move {
+            // the writes the old state queued reach `runtime.db` first: the restart reads rows from there
+            me.queue.flush().await;
+            let me2 = me.clone();
+            match crate::clock::blocking(move || me2.live_units()).await {
+                Ok(alive) => me.clone().restore(alive).await,
+                Err(e) => {
+                    tracing::error!("runners: the queue is not restored after its rebuild: {e}")
+                }
+            }
+        });
+    }
+
     /// A tick of the queue soon: the owner starts what this machine admits and takes in what ended on runners, and the
     /// queue's output task carries it out. Ticks asked for while one waits are one.
     pub(super) fn pump(self: &Arc<Self>) {
@@ -547,7 +564,11 @@ impl Inner {
             ends,
             holds,
             mut pending,
+            rebuilt,
         } = out;
+        if rebuilt {
+            self.rebuilt();
+        }
         if !ends.is_empty() {
             self.queue.fire_check_ends(&ends);
             self.queue

@@ -533,6 +533,29 @@ impl Inner {
         self.row(id).await.ok_or_else(|| no_job(id))
     }
 
+    /// The jobs whose process lives now: their folder has meta with a pid and a start time that still name a process, and
+    /// no record of an end. What the queue's restart takes as `alive` when its state is built again after a panic: such a
+    /// job keeps running, whatever the job store says of how it started. Blocking (it reads the job folders). The owner
+    /// holds every ask until its restore has run, so this reads the store as it is, as [`Inner::reattach`] does.
+    pub(super) fn live_units(&self) -> HashSet<String> {
+        let mut alive = HashSet::new();
+        for e in std::fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let id = e.file_name().to_string_lossy().to_string();
+            if let Some(j) = self.queue.job_on_owner(&id)
+                && self.end_from(&j).is_none()
+                && let Some(m) = Self::meta_from(&j)
+                && matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(p, t))
+            {
+                alive.insert(id);
+            }
+        }
+        alive
+    }
+
     /// Watch every job a hub before this one left without a record of its end (its folder has no summary), as the job
     /// store says where each is and what its process is (`Job.proc`): one queued or on a runner is the store's restart's
     /// (below); one that runs here is adopted while its process lives (the store's restart ends it when not, and its end
