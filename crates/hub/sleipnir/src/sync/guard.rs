@@ -907,9 +907,9 @@ mod tests {
         assert!(t.path().join("jobs/cache_under/x").exists());
     }
 
-    // [D] pure (RF2)
+    // [D] pure (RF2; placement spec §7.2): the quota takes young items, never a pinned or an active one
     #[test]
-    fn the_owners_quota_evicts_a_pin_but_never_an_active_item() {
+    fn the_owners_quota_takes_young_items_but_never_a_pin_or_an_active_item() {
         let r = DiskRules {
             quota_gb: Some(2),
             ..DiskRules::standard()
@@ -925,16 +925,49 @@ mod tests {
             pinned: ["jobs/pinned.1".to_string()].into(),
             ..Pins::default()
         };
-        // 4 GB kept, a 2 GB quota: two items go, in the order, the pin among them; the running job's never
+        // 4 GB kept, a 2 GB quota: two items go, in the order, young ones; the pin and the running job's never
         let p = plan(high(), 4 * GB, &items, &pins, &r, NOW);
-        assert_eq!(ids(&p), ["jobs/pinned.1", "build:young"]);
+        assert_eq!(ids(&p), ["build:young", "slot:s"]);
         assert!(p.iter().all(|e| e.why == Why::Quota));
-        // whatever is over: never the active item
+        // whatever is over: never the active item, never the pin
         let all = plan(low(), 100 * GB, &items, &pins, &r, NOW);
         assert!(!ids(&all).contains(&"jobs/running.1"), "{all:?}");
-        assert_eq!(all.len(), 3);
+        assert!(!ids(&all).contains(&"jobs/pinned.1"), "{all:?}");
+        assert_eq!(all.len(), 2);
         // under the quota and above the floor: nothing
         assert!(plan(high(), 2 * GB, &items, &pins, &r, NOW).is_empty());
+    }
+
+    // [D] pure (placement spec §7.2; the switch-rel10 case): a queued job's artifact is pinned, 115 GB of caches sit
+    // beside it and the quota is 100 GB: the quota takes caches only, never the pinned artifact
+    #[test]
+    fn the_old_guards_quota_leaves_pinned_items() {
+        let r = DiskRules {
+            quota_gb: Some(100),
+            ..DiskRules::standard()
+        };
+        let art = DiskItem {
+            bytes: 5 * GB,
+            ..item("artifact:gate:p:k", ItemKind::Artifact, 4 * DAY)
+        };
+        let mut items = vec![art];
+        for n in 0..5 {
+            items.push(DiskItem {
+                budget_bytes: None,
+                ..cache(&format!("cache:c{n}"), JobTrust::Private, 23 * GB, 4 * DAY)
+            });
+        }
+        let pins = Pins {
+            pinned: ["artifact:gate:p:k".to_string()].into(),
+            ..Pins::default()
+        };
+        let p = plan(high(), 120 * GB, &items, &pins, &r, NOW);
+        assert!(!p.is_empty());
+        assert!(
+            p.iter().all(|e| !e.id.starts_with("artifact:")),
+            "the quota took a pinned artifact: {p:?}"
+        );
+        assert!(p.iter().all(|e| e.why == Why::Quota), "{p:?}");
     }
 
     // [D] tmpfs root, real flocks (RF1)

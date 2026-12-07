@@ -87,7 +87,7 @@ fn ids(plan: &[Evict]) -> Vec<&str> {
 }
 
 /// [D] pure (spec §5.3 step 1): below the stop floor everything that is not active or pinned by the user goes, the
-/// lowest value first, `never` items last, the `min-age` ignored; a queued job's pin yields.
+/// lowest value first, `never` items last, the `min-age` ignored; a queued job's pin yields, after every unpinned item.
 #[test]
 fn below_s_everything_but_active_and_user_pins_goes_never_last() {
     let mut p = pol();
@@ -102,7 +102,7 @@ fn below_s_everything_but_active_and_user_pins_goes_never_last() {
         e("n", ItemKind::Recording, 250, OLD, 0.1),
     ];
     let got = run(&pass(0, true), &items, &pins(&["a"], &["q"], &["u"]), &p);
-    assert_eq!(ids(&got), ["v1", "y", "q", "v2", "n"]);
+    assert_eq!(ids(&got), ["v1", "y", "v2", "q", "n"]);
     for x in &got {
         assert_eq!((x.step, &x.why), (1, &Why::Step(1)), "{x:?}");
         assert_eq!(x.rule, "disk.stop-floor");
@@ -110,23 +110,68 @@ fn below_s_everything_but_active_and_user_pins_goes_never_last() {
     assert!(got[0].score.is_some_and(|s| s > 0.0));
 }
 
-/// [D] pure (spec §5.3 step 2): over the owner's quota, pins go too (lowest value first) and an active item stays;
-/// the plan stops when what drgnx keeps is back at the quota.
+/// [D] pure (spec §5.3 step 2; placement spec §7.2): over the owner's quota the unpinned items go, lowest value
+/// first; an active item, a user's pin and a queued job's pin stay; the plan stops when what drgnx keeps is back at
+/// the quota.
 #[test]
-fn over_the_quota_pins_go_too() {
+fn over_the_quota_user_and_queued_pins_stay() {
     let mut p = pol();
     p.quota = Some(GB);
     let items = [
         e("a", ItemKind::Cache, 1000, OLD, 0.1),
-        e("u", ItemKind::Cache, 1000, OLD, 2.0),
-        e("q", ItemKind::Cache, 1000, OLD, 1.0),
+        e("u", ItemKind::Cache, 1000, OLD, 0.2),
+        e("q", ItemKind::Cache, 1000, OLD, 0.3),
+        e("c1", ItemKind::Cache, 1000, OLD, 2.0),
+        e("c2", ItemKind::Cache, 1000, OLD, 1.0),
     ];
     let got = run(&pass(90, true), &items, &pins(&["a"], &["q"], &["u"]), &p);
-    assert_eq!(ids(&got), ["q", "u"]);
+    assert_eq!(ids(&got), ["c2", "c1"]);
     for x in &got {
         assert_eq!((x.step, &x.why), (2, &Why::Quota), "{x:?}");
         assert!(x.rule.contains("quota"), "{}", x.rule);
     }
+}
+
+/// [D] pure (placement spec §7.2, switch-rel10): what drgnx keeps is twice the quota, and one queued job's artifact,
+/// the item of the lowest value, is pinned among caches: the quota names only caches, never the queued pin; with no
+/// cache beside it, the quota names nothing.
+#[test]
+fn the_quota_never_takes_a_queued_pin() {
+    let mut p = pol();
+    p.quota = Some(10 * GB);
+    let mut items = vec![e("artifact:gate:p:k", ItemKind::Artifact, 10_000, OLD, 0.1)];
+    for n in 0..10 {
+        items.push(e(&format!("c{n}"), ItemKind::Cache, 1000, OLD, 50.0));
+    }
+    let queued = pins(&[], &["artifact:gate:p:k"], &[]);
+    let got = run(&pass(90, true), &items, &queued, &p);
+    assert_eq!(got.len(), 10, "{:?}", ids(&got));
+    assert!(
+        got.iter().all(|x| x.id.starts_with('c')),
+        "the quota took a queued pin: {:?}",
+        ids(&got)
+    );
+    let mut tight = pol();
+    tight.quota = Some(GB);
+    assert!(run(&pass(90, true), &items[..1], &queued, &tight).is_empty());
+}
+
+/// [D] pure (placement spec §7.2, decision 4): below the stop floor the unpinned items go first (lowest value
+/// first), then the queued jobs' pins (lowest value first), and the `never` items last of all.
+#[test]
+fn step_1_takes_queued_pins_last_before_never() {
+    let mut p = pol();
+    p.kinds.get_mut(&ItemKind::Recording).unwrap().style = Style::Never;
+    let items = [
+        e("q1", ItemKind::Cache, 250, OLD, 0.1),
+        e("q2", ItemKind::Cache, 250, OLD, 0.2),
+        e("c1", ItemKind::Cache, 250, OLD, 5.0),
+        e("c2", ItemKind::Cache, 250, OLD, 9.0),
+        e("n", ItemKind::Recording, 250, OLD, 0.01),
+    ];
+    let got = run(&pass(0, true), &items, &pins(&[], &["q2", "q1"], &[]), &p);
+    assert_eq!(ids(&got), ["c1", "c2", "q1", "q2", "n"]);
+    assert!(got.iter().all(|x| x.step == 1), "{got:?}");
 }
 
 /// [D] pure (spec §5.3 step 3): below `F_low` the plan cleans up to `F_high`; a class over its share goes first even

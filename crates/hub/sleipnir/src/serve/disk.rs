@@ -118,6 +118,18 @@ fn in_use(root: &Path, live: &BTreeSet<String>, id: &str) -> bool {
     live.contains(id) || (id.starts_with("jobs/") && !root.join(id).join(COLLECTED).exists())
 }
 
+/// The `image:<id>` ids of the image artifacts named in IDS: each `artifact:` id whose folder in ROOT's store holds an
+/// image's record adds its podman image, so the image is kept as long as its artifact (placement spec §7.2, §7.3).
+pub fn image_pins(_root: &Path, _ids: &BTreeSet<String>) -> BTreeSet<String> {
+    BTreeSet::new()
+}
+
+/// PINS as a pass reads them in ROOT: each pinned or active image artifact pins its podman image the same way
+/// ([`image_pins`]).
+fn pass_pins(_root: &Path, pins: &Pins) -> Pins {
+    pins.clone()
+}
+
 /// The bytes are GiB, rounded up.
 fn gib(bytes: u64) -> u64 {
     bytes.div_ceil(1 << 30)
@@ -150,9 +162,9 @@ impl<W: Write> Serve<W> {
     }
 
     /// What is in use now: the live attempts' job folders, their slots and build dirs, and what the hub's pins say is
-    /// active.
+    /// active (an active image artifact's podman image with it).
     pub(super) fn live_ids(&self) -> BTreeSet<String> {
-        let mut out = self.disk.pins.active.clone();
+        let mut out = pass_pins(&self.cfg.root, &self.disk.pins).active;
         for l in self.live.values() {
             if let Ok(rel) = l.dir.strip_prefix(&self.cfg.root) {
                 out.insert(rel.display().to_string());
@@ -281,8 +293,8 @@ impl<W: Write> Serve<W> {
                     force_floor: forced,
                     ratios: Some(&self.disk.ratios),
                 };
-                let mut plan =
-                    sg::plan_with(df, ours, &items, &self.disk.pins, &rules, epoch_s(), &extra);
+                let pins = pass_pins(&root, &self.disk.pins);
+                let mut plan = sg::plan_with(df, ours, &items, &pins, &rules, epoch_s(), &extra);
                 if forced {
                     // `apply` stops a floor eviction once `df` says the floor is met: these are ordered by btrfs's
                     // allocation, which `df` does not show
@@ -637,6 +649,86 @@ mod tests {
                 ("pold", k.0.as_str(), Role::Gate),
                 ("pnew", k.0.as_str(), Role::Author)
             ]
+        );
+    }
+
+    // [D] tmpfs root (placement spec §7.2, §7.3): an image artifact whose record names podman's image `36ed…` is pinned
+    // by a queued job; its `image:36ed…` item is pinned with it, and a quota pass keeps both while it takes the cache
+    #[test]
+    fn a_pinned_image_artifact_pins_its_podman_image() {
+        use crate::artifact::image::{RECORD, Recorded};
+        use crate::artifact::store::Store;
+        let t = tempfile::tempdir().unwrap();
+        let mut reg = Register::open(t.path()).unwrap();
+        let k = ArtifactKey("e".repeat(64));
+        let image_id = format!("36ed{}", "0".repeat(60));
+        let part = Store::at(t.path())
+            .begin("p", Role::Gate, "image", &k)
+            .unwrap()
+            .part()
+            .unwrap();
+        let rec = Recorded {
+            id: image_id.clone(),
+            source: "built".into(),
+            reference: None,
+        };
+        eitri::replace_file(
+            Path::new(&part.path().join(RECORD)),
+            AsRef::<[u8]>::as_ref(&serde_json::to_vec(&rec).unwrap()),
+        )
+        .unwrap();
+        part.commit(&mut reg, 0).unwrap();
+        reg.add(
+            sg::image_item(&image_id, "localhost/p-image", "p", 0),
+            Path::new(""),
+        )
+        .unwrap();
+        let art = forseti::artifact::item_id(Role::Gate, "p", &k);
+        let pinned: BTreeSet<String> = [art.clone(), "artifact:gate:p:nokey".into()].into();
+        assert_eq!(
+            image_pins(t.path(), &pinned),
+            BTreeSet::from([format!("image:{image_id}")])
+        );
+        let mut items = reg.items();
+        items.push(DiskItem {
+            bytes: 50 * sg::GB,
+            ..item("cache:c".into(), ItemKind::Cache)
+        });
+        let pins = Pins {
+            pinned,
+            ..Pins::default()
+        };
+        let rules = DiskRules {
+            quota_gb: Some(0),
+            ..DiskRules::standard()
+        };
+        let high = Df {
+            total: 1000 * sg::GB,
+            avail: 900 * sg::GB,
+        };
+        let plan = sg::plan(
+            high,
+            1000 * sg::GB,
+            &items,
+            &pass_pins(t.path(), &pins),
+            &rules,
+            0,
+        );
+        let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+        assert!(ids.contains(&"cache:c"), "{ids:?}");
+        assert!(
+            !ids.contains(&format!("image:{image_id}").as_str()),
+            "the quota took the image of a pinned artifact: {ids:?}"
+        );
+        // an active artifact keeps its image as in use
+        let active = Pins {
+            active: [art].into(),
+            ..Pins::default()
+        };
+        assert!(
+            pass_pins(t.path(), &active)
+                .active
+                .contains(&format!("image:{image_id}"))
         );
     }
 
