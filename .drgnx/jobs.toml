@@ -73,7 +73,7 @@ pins = ["deny.toml"]
 hosts = ["github.com:443"]
 refresh = "24h"
 pinned = "none"
-steps = [["sh", "-c", 'CARGO_HOME="$0/cargo" cargo deny --config deny.toml fetch db && mv "$0/cargo/advisory-dbs" "$0/advisory-dbs" && rm -r "$0/cargo"', "{out}"]]
+steps = [["sh", "-c", 'set -eu; mkdir -p "$0/stub/src"; printf "[package]\nname = \"stub\"\nversion = \"0.0.0\"\nedition = \"2021\"\n" > "$0/stub/Cargo.toml"; : > "$0/stub/src/lib.rs"; CARGO_HOME="$0/cargo" cargo deny --manifest-path "$0/stub/Cargo.toml" --config deny.toml fetch db; mv "$0/cargo/advisory-dbs" "$0/advisory-dbs"; rm -r "$0/cargo" "$0/stub"', "{out}"]]
 
 # The pack-built grammars and the pinned models the tests read: made once per set of pins, then used read-only. The grammars
 # are built from the fetched sources with the crates `deps-cargo` holds: the step has no network.
@@ -259,6 +259,7 @@ units = { command = ["bash", "-c", 'for d in test/conformance/*/; do g=$(basenam
 split = "units"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 key-paths = { records = ["test/conformance/records"] }
+parser = "exit"
 needs = ["build"]
 run = [
   "bash", "-c", 'cargo build --locked --features ratatoskr/test-hooks -p ratatoskr -p domr -p gleipnir-escape && t=${CARGO_TARGET_DIR:-target} && exec "$t"/debug/domr --hub-bin "$t"/debug/ratatoskr --scenarios test/conformance --require-all "$@"',
@@ -272,14 +273,6 @@ mem = [8192, 12288]
 cores = [4, 8]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
-
-[[stage]]
-name = "spa"
-toolchain = "ci-rust"
-run = ["sh", "-c", 'id; ls -la "$0" | head -30; ls -la "$0/rust" "$0/json" | head; find "$0" -maxdepth 3 | head -40; cat "$0/fetch.json" | head -30', "{art:grammar-sources}"]
-uses = [{ artifact = "grammar-sources", use = "ro" }]
-class = "light"
-mem = [256, 1024]
 
 [gate]
 stages = ["fmt", "clippy", "build", "nextest", "deny"]

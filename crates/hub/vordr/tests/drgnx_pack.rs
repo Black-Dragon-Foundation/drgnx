@@ -237,7 +237,10 @@ fn the_deny_data_step_names_its_own_manifest_and_removes_it() {
         at("cargo deny --manifest-path"),
         script.rfind("rm -r").expect("the stub is removed"),
     );
-    assert!(made < used, "the manifest is written before cargo deny reads it: {script}");
+    assert!(
+        made < used,
+        "the manifest is written before cargo deny reads it: {script}"
+    );
     assert!(used < gone, "and removed after: {script}");
     assert!(
         script.contains("--manifest-path \"$0/stub/Cargo.toml\""),
@@ -251,7 +254,10 @@ fn the_deny_data_step_names_its_own_manifest_and_removes_it() {
 #[test]
 fn the_conformance_stage_reads_the_exit_code_not_a_nextest_report() {
     let p = pack();
-    assert_eq!(p.entry("conformance").unwrap().parser.as_deref(), Some("exit"));
+    assert_eq!(
+        p.entry("conformance").unwrap().parser.as_deref(),
+        Some("exit")
+    );
 }
 
 /// [D] pure (pack fetch Task 11): `.gitlinks` is the `:name`, `:repo` and `:commit` of every grammar of the built-in packs,
