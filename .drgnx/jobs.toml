@@ -172,6 +172,7 @@ run = [
   "--features", "ratatoskr/test-hooks,ferja/test-hooks", "{rows}",
 ]
 parser = "junit"
+progress = "nextest"
 select = "args:--filterset=binary_id(={class}) & test(={test})"
 class = "io-heavy"
 caches = ["sccache"]
