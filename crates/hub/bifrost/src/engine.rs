@@ -54,7 +54,7 @@ use crate::keys::Keys;
 use crate::rewrite;
 use crate::upstream::Upstream;
 use crate::usage::Scanner;
-use crate::{ListenerId, Provider, Registration, Step};
+use crate::{ListenerId, Provider, Registration, Step, Wire};
 
 /// A boxed, sendable future (the [`Ledger`]'s calls).
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -510,19 +510,57 @@ impl Gateway {
         };
 
         match admitted.route {
-            Route::Chain => self.chain(&parts, body, &reg).await,
+            Route::Chain(wire) => self.chain(&parts, body, &reg, wire).await,
             Route::Provider { id, rest } => self.editor(&parts, body, &reg, &id, &rest).await,
         }
     }
 
-    /// An agent's request along its chain.
-    async fn chain(&self, parts: &Parts, body: Bytes, reg: &Registration) -> Response<ReplyBody> {
+    /// An agent's request of WIRE along its chain.  A Responses request goes only to the steps whose provider speaks
+    /// it (a Messages-only step is passed over, not tried); none: 400 with the reason, before any provider is asked.
+    async fn chain(
+        &self,
+        parts: &Parts,
+        body: Bytes,
+        reg: &Registration,
+        wire: Wire,
+    ) -> Response<ReplyBody> {
         let target = parts.uri.path_and_query().map_or("/", |pq| pq.as_str());
+        let steps: Vec<&Step> = match wire {
+            Wire::Messages => reg.chain.iter().collect(),
+            Wire::Responses => {
+                let providers = read(&self.providers);
+                reg.chain
+                    .iter()
+                    .filter(|s| {
+                        providers
+                            .get(&s.provider)
+                            .is_some_and(|p| p.wires.responses)
+                    })
+                    .collect()
+            }
+        };
+        if steps.is_empty() {
+            return answer(
+                &Refusal::new(
+                    400,
+                    "invalid_request_error",
+                    "no provider of this agent's chain speaks the Responses API",
+                ),
+                false,
+            );
+        }
         let mut reasons = Vec::new();
-        for (i, step) in reg.chain.iter().enumerate() {
-            let next = reg.chain.get(i + 1);
+        for (i, step) in steps.iter().copied().enumerate() {
+            let next = steps.get(i + 1);
             match self
-                .attempt(parts, &body, reg, step, target, (i + 1, reg.chain.len()))
+                .attempt(
+                    parts,
+                    &body,
+                    reg,
+                    step,
+                    (target, wire),
+                    (i + 1, steps.len()),
+                )
                 .await
             {
                 Attempt::Answer(answer) => return answer,
@@ -556,7 +594,7 @@ impl Gateway {
         body: &Bytes,
         reg: &Registration,
         step: &Step,
-        target: &str,
+        (target, wire): (&str, Wire),
         n: (usize, usize),
     ) -> Attempt {
         let last = n.0 == n.1;
@@ -564,7 +602,7 @@ impl Gateway {
         let Some(provider) = read(&self.providers).get(id).cloned() else {
             return Attempt::Next("not configured".into());
         };
-        if !provider.messages {
+        if !provider.wires.has(wire) {
             return Attempt::Next("the gateway cannot carry it".into());
         }
         let request = {
@@ -590,7 +628,7 @@ impl Gateway {
                 Err(r) => return Attempt::Answer(answer(&r, false)),
             };
             let sent = body.clone();
-            match upstream_request(parts, &provider, key, uri, body) {
+            match upstream_request(parts, &provider, key, uri, body, Some(wire)) {
                 Ok(request) => (request, sent),
                 Err(why) => return Attempt::Next(why),
             }
@@ -677,7 +715,7 @@ impl Gateway {
                 Ok(uri) => uri,
                 Err(e) => return failed(format!("cannot send ({})", e.message())),
             };
-            match upstream_request(parts, &provider, key, uri, body.clone()) {
+            match upstream_request(parts, &provider, key, uri, body.clone(), None) {
                 Ok(request) => request,
                 Err(why) => return failed(why),
             }
@@ -765,20 +803,22 @@ fn falls_back(status: u16) -> bool {
     status >= 500 || FALLBACK_STATUSES.contains(&status)
 }
 
-/// The upstream request: the client's method, `uri`, the forwarded headers with `key`, `body`.
+/// The upstream request: the client's method, `uri`, the forwarded headers of WIRE (an agent's; none: the editor's)
+/// with `key`, `body`.
 fn upstream_request(
     parts: &Parts,
     provider: &Provider,
     key: Option<&SecretString>,
     uri: Uri,
     body: Bytes,
+    wire: Option<Wire>,
 ) -> Result<Request<Full<Bytes>>, String> {
     let mut request = Request::builder()
         .method(parts.method.clone())
         .uri(uri)
         .body(Full::new(body))
         .map_err(|e| format!("cannot send ({e})"))?;
-    *request.headers_mut() = rewrite::headers(parts, provider, key);
+    *request.headers_mut() = rewrite::headers(parts, provider, key, wire);
     Ok(request)
 }
 

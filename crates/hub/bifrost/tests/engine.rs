@@ -21,7 +21,9 @@ use bifrost::engine::{
 use bifrost::keys::Keys;
 use bifrost::listen;
 use bifrost::upstream::{Upstream, UpstreamOpts};
-use bifrost::{Auth, Caps, Class, Kind, ListenerId, Provider, Registration, Restrictions, Step};
+use bifrost::{
+    Auth, Caps, Class, Kind, ListenerId, Provider, Registration, Restrictions, Step, Wires,
+};
 use bytes::Bytes;
 use http::header::{AUTHORIZATION, CONTENT_TYPE, HOST, RETRY_AFTER};
 use http::{HeaderMap, Request};
@@ -235,7 +237,10 @@ fn provider(id: &str, kind: Kind, base: &str, auth: Auth) -> Provider {
         kind,
         base: base.parse().unwrap(),
         auth,
-        messages: true,
+        wires: Wires {
+            messages: true,
+            responses: false,
+        },
         caps: Caps::default(),
         price: None,
     }
@@ -619,7 +624,7 @@ fn when_every_provider_fails_the_agent_hears_why() {
         .unwrap()
         .block_on(async {
     let mut nomsg = provider("nomsg", Kind::Openai, &dead_url(), Auth::None);
-    nomsg.messages = false;
+    nomsg.wires.messages = false;
     let mut gw = Gw::start(
         vec![
             nomsg,
@@ -763,6 +768,77 @@ fn a_skipped_step_records_nothing() {
         assert_eq!(book.rows(), vec![row.clone()]);
         assert_eq!((row.provider.as_str(), row.input, row.output), ("a", 4, 2));
         assert_eq!(mock.paths(), vec!["/a/v1/messages"]);
+    });
+}
+
+/// A provider that speaks the Responses wire as well (OpenRouter's shape: `…/api/v1`).
+fn responses(id: &str, base: &str) -> Provider {
+    let mut p = provider(id, Kind::Openai, base, Auth::None);
+    p.wires.responses = true;
+    p
+}
+
+// Doc B §1.2 step 3: a Responses request goes only to the steps whose provider speaks it; a Messages-only step is
+// passed over, never sent the request, and the answer and its spend row are the first Responses step's.
+#[test]
+fn a_responses_request_skips_steps_without_the_wire() {
+    saman::Executor::new(2).unwrap().block_on(async {
+        let mock = Mock::start(json!([
+            {"path": "/m/", "body": "{\"wrong\":\"a Messages-only provider\"}"},
+            {"path": "/r/", "body": "{\"id\":\"resp-1\",\"usage\":{\"input_tokens\":9,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":3}}"}
+        ]));
+        let mut gw = Gw::start(
+            vec![
+                provider("m", Kind::Anthropic, &mock.url("/m"), Auth::None),
+                responses("r", &mock.url("/r/api/v1")),
+            ],
+            vec![(AGENT, agent(&["m", "r"], None))],
+            &[],
+            0.0,
+        )
+        .await;
+        let reply = gw
+            .call(AGENT, "/v1/responses", "{\"model\":\"x\",\"input\":\"hi\"}")
+            .await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert_eq!(reply.json()["id"], "resp-1");
+        assert_eq!(mock.paths(), vec!["/r/api/v1/responses"]);
+        let row = gw.row().await;
+        assert_eq!(
+            (row.provider.as_str(), row.input, row.output, row.status),
+            ("r", 9, 3, 200)
+        );
+        // the Messages request on the same chain still goes to the Messages step first
+        let reply = gw.call(AGENT, "/v1/messages", "{}").await;
+        assert_eq!(reply.json()["wrong"], "a Messages-only provider");
+    });
+}
+
+// Doc B §1.2 step 3: a chain with no step that speaks the Responses wire is refused before any provider is asked,
+// with the reason, in the shape of `gateway/no-usable-step-is-refused`.
+#[test]
+fn no_responses_step_is_refused_with_the_reason() {
+    saman::Executor::new(2).unwrap().block_on(async {
+        let mock = Mock::start(json!([{"path": "/m/", "body": "{}"}]));
+        let gw = Gw::start(
+            vec![provider("m", Kind::Anthropic, &mock.url("/m"), Auth::None)],
+            vec![(AGENT, agent(&["m"], None))],
+            &[],
+            0.0,
+        )
+        .await;
+        let reply = gw.call(AGENT, "/v1/responses", "{\"input\":\"hi\"}").await;
+        assert_eq!(reply.status, 400, "{}", reply.body);
+        let error = reply.json();
+        assert_eq!(error["error"]["type"], "invalid_request_error");
+        assert_eq!(
+            error["error"]["message"],
+            "no provider of this agent's chain speaks the Responses API"
+        );
+        assert!(mock.paths().is_empty(), "{:?}", mock.paths());
+        let book = gw.book.clone();
+        gw.settled().await;
+        assert!(book.rows().is_empty());
     });
 }
 

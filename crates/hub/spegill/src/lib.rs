@@ -1123,4 +1123,49 @@ mod tests {
         assert_eq!(line["response"]["head_ms"], 1000, "{line}");
         assert_eq!(line["response"]["chunks"][0][0], 300, "{line}");
     }
+
+    // Doc B §1.3 (pure): a gateway Codex session's `authenticate` carries the session's gateway token in
+    // `_meta.gateway.headers`; the ACP recording keeps the request, its base URL and provider name, and never the
+    // token: every header value that is not on the allowlist is `$SECRET`.
+    #[test]
+    fn the_gateway_sign_in_header_is_redacted_in_recordings() {
+        let (tx, rx) = mpsc::channel();
+        let rec = Recorder::open(Path::new("/rec/run"), Roots::default(), json!({}), tx);
+        let tap = AcpTap {
+            rec,
+            n: 1,
+            stream: "acp/1.jsonl".into(),
+            state: Mutex::new(TapState {
+                pending: HashMap::new(),
+                opened: false,
+                tree: Tree {
+                    cwd: "/rec/none".into(),
+                    files: HashMap::new(),
+                    head: None,
+                },
+            }),
+        };
+        let token = "gw0session0token0with0no0known0shape0at0all0xyzzy";
+        let line = json!({"jsonrpc": "2.0", "id": 2, "method": "authenticate", "params": {
+            "methodId": "gateway",
+            "_meta": {"gateway": {"baseUrl": "http://127.0.0.1:3129/v1",
+                                  "headers": {"Authorization": format!("Bearer {token}")},
+                                  "providerName": "drgnx"}}}});
+        hermod::LineTap::line(
+            &tap,
+            hermod::Dir::In,
+            &line.to_string(),
+            crate::clock::real_now(),
+        );
+        let (stream, text) = rx.recv().expect("the line is written");
+        assert_eq!(stream, "acp/1.jsonl");
+        assert!(!text.contains(token), "{text}");
+        let got: Value = serde_json::from_str(&text).unwrap();
+        let gateway = got
+            .pointer("/msg/params/_meta/gateway")
+            .unwrap_or_else(|| panic!("the request is kept: {got}"));
+        assert_eq!(gateway["headers"], json!({"Authorization": "$SECRET"}));
+        assert_eq!(gateway["baseUrl"], "http://127.0.0.1:3129/v1");
+        assert_eq!(gateway["providerName"], "drgnx");
+    }
 }

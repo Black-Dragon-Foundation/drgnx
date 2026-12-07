@@ -1,0 +1,17 @@
+{"scenario": "locks/a-job-refuses-a-user-login-codex-profile", "requires": ["v1", "test-hooks"], "doc": "Doc B §1.3 (the user, 2026-12-07: a user-login Codex profile serves only the user's own chats): a session a job starts on a Codex profile that runs on the user's ChatGPT sign-in is refused at start, naming the fix, and nothing is listed; the same profile starts as the user's own chat, and a gateway Codex profile starts for the job."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { codex-mine = { login = \"user\", command = [\"$MOCK\", \"acp\", \"--as\", \"codex\"], provider = \"codex\" }, codex-gw = { ai = \"codex-openrouter\", model = \"openai/gpt-5.2-codex\", command = [\"$MOCK\", \"acp\", \"--as\", \"codex\"], provider = \"codex\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "confirm": true, "conn": "c", "json": {"id": 1, "method": "config/settings", "params": {"overrides": [{"name": "ai.providers", "source": "row", "value": {"openrouter": {"kind": "openai", "url": "http://127.0.0.1:9/api/v1", "caps": ["chat"], "messages": true, "responses": true}}}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"applied": 1}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "codex-mine", "cwd": "$ROOT/work", "job": "j1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "not-allowed", "message": "a job never runs on your ChatGPT sign-in: use a gateway Codex profile"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/list"}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"sessions": []}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/start", "params": {"profile": "codex-mine", "cwd": "$ROOT/work", "role": "chat"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"id": "$capture:chat", "name": "$string"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/start", "params": {"profile": "codex-gw", "cwd": "$ROOT/work", "job": "j1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"id": "$capture:job", "name": "$string"}}, "within_ms": 30000}

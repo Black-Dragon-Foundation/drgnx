@@ -30,7 +30,8 @@ use tokio::task::JoinSet;
 /// - claude: the API, and `platform.claude.com`, where the OAuth token of a claude.ai or Console login is refreshed
 ///   (Claude Code's "Network access requirements", code.claude.com/docs/en/network-config);
 /// - codex: the API, `chatgpt.com` (a ChatGPT login's backend), and `auth.openai.com`, where that login's token is
-///   refreshed (`REFRESH_TOKEN_URL` in codex-rs/login/src/auth/manager.rs);
+///   refreshed (`REFRESH_TOKEN_URL` in codex-rs/login/src/auth/manager.rs); a gateway Codex profile
+///   (`las::codex_gateway`) gets none of them;
 /// - gemini: the API (an API key), `oauth2.googleapis.com` (the token refresh) and `cloudcode-pa.googleapis.com`, the
 ///   Code Assist API a "Login with Google" session talks to (`CODE_ASSIST_ENDPOINT` in
 ///   packages/core/src/code_assist/server.ts).
@@ -97,8 +98,10 @@ pub fn provider_hosts(
     for c in providers {
         add(base_target(c.base.as_str()));
     }
+    // a gateway Codex profile signs in through the gateway: no OpenAI or ChatGPT host
     let cli = p
         .provider()
+        .filter(|_| !las::codex_gateway(p))
         .and_then(|k| CLI_HOSTS.iter().find(|(c, _)| *c == k));
     for h in cli.map(|(_, h)| *h).unwrap_or_default() {
         add(parse_target(h).ok());

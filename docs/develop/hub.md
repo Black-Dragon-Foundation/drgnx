@@ -991,12 +991,16 @@ the lock's parts that depend on the session's subscribed `before-tool` kinds and
 managed ask rules; `with_locks`: Codex's untrusted worktree and managed hook, Gemini's `--admin-policy`, Kimi Code's
 ask rules, DeepSeek Harness's `--patch` overlay; `with_gateway_env`), a refusal of a session that would run a
 subscribed kind unhooked (`lock::hooked`, `lock::unhooked_refusal`: an agent with no lock, a Gemini whose system policy
-shadows the admin policy or whose admin policy Gemini's loader would drop, `gemini_policy_problem`), a refusal of a worker or manager whose
+shadows the admin policy or whose admin policy Gemini's loader would drop, `gemini_policy_problem`), a refusal of a
+job's session on a Codex profile that is not a gateway one (`lock::job_login_refusal`: a job never runs on the user's
+ChatGPT sign-in), a refusal of a worker or manager whose
 lock is not enforced unless the preset is autonomous, a refusal of a chat in a project whose `chat.project-read`
 cell is never (the message names the row; it is not started without the project instead), `launch::spawn` (`spawn_plain` for a chat in its own scratch
 directory, `spawn_chat` for a chat in a project: the project read-only, its scratch directory the only writable path;
 test builds spawn the mock unsandboxed), the sandbox status pipe read (`gleipnir::read_status`), the ACP
-handshake, `lock::verify` (a lock that does not hold kills the session; Codex's, proven or not, holds only when the
+handshake (a gateway Codex session's `initialize` says `auth._meta.gateway`, and the hub then calls `authenticate` with
+codex-acp's `gateway` method: the session's gateway URL with `/v1`, its own token as `Authorization`, `providerName`
+`drgnx`; an agent that offers no `gateway` method is refused, naming its version), `lock::verify` (a lock that does not hold kills the session; Codex's, proven or not, holds only when the
 mode `session/new`'s answer reports, `hermod::Conn::reported_mode`, is `read-only`; an enforced Gemini's, when its
 `initialize` reports `_meta["_drgnx/panel"].adminPolicy`, only when the admin policy loaded with at least the rules
 the lock wrote, `lock::gemini_policy_confirmed`; Kimi Code's, only when the reported mode is not `plan`,
@@ -1012,9 +1016,17 @@ Gemini's admin policy, named by the first 16 hex digits of its content's SHA-256
 by file name, `Admin: <name>`, are drgnx's and no system policy's; `lock/dsh-overlay.yml`) is written there, and the agent reads that dir and never writes it on every target; one at a
 fixed path (`/etc/codex/requirements.toml`, `/etc/codex/config.toml`, Kimi Code's `config.toml` in its home) is
 written to the session's scratch and bound read-only at that path, which only the full tier can do: elsewhere the
-launch is refused (`Rule::Setup`). The user's own `/etc` is never touched. Kimi Code's and DeepSeek Harness's hub-owned homes (`<state>/agents/kimi-code`, `<state>/agents/dsh`) lie in the closed state
-folder: `sandbox::context` opens exactly those two inside it (`open_inside_closed`), never `<state>/agents` or a sibling, and
-the lock's files in a home are the read-only copies bound over empty files there. A gateway plan's `gateway_url_env` names the
+launch is refused (`Rule::Setup`). The user's own `/etc` is never touched. Kimi Code's, DeepSeek Harness's and a
+gateway Codex's hub-owned homes (`<state>/agents/kimi-code`, `<state>/agents/dsh`, `<state>/agents/codex`) lie in the
+closed state folder: `sandbox::context` opens exactly those three inside it (`open_inside_closed`), never
+`<state>/agents` or a sibling, and the lock's files in a home are the read-only copies bound over empty files there.
+**A hub-owned home's root is per session** (`las::home_root`, `HomeRoot::PerSession`): on the full tier the session's
+scratch `home` (0700) is bound read-write over the home first, then each shared entry of `las::login_entries` is bound
+at its own path inside it (read-write; the lock's read-only files read-only; an `Own` entry from the session's
+`login/NAME`). What a CLI writes at its root (a `projects.json`, a lock file, a cache) goes with the session, and the
+next session never sees it. DeepSeek Harness's `profiles` is not shared (it writes `profiles/acp/cordis.yml` at each
+start); a gateway Codex shares nothing (its `log` and `sessions` may hold the session's gateway token). The reduced tier
+and macOS cannot bind: such a launch is refused, "this CLI needs the full sandbox tier". A gateway plan's `gateway_url_env` names the
 variables that get the relay's URL beside `ANTHROPIC_BASE_URL` (Kimi Code's, DeepSeek Harness's).
 
 **The `before_tool` tool** (`einherjar/src/before_tool_tool.rs`): a Codex session whose hooks subscribe to a kind other than
@@ -4199,9 +4211,13 @@ has none. The last good table is the settings' (`settings-last-good` and `settin
 
 `bifrost` admits and forwards ([runtime.md](runtime.md#bifrost-the-gateway) has its rules): an agent's request on
 127.0.0.1 (`Host` must be `127.0.0.1:PORT` or `localhost:PORT`) or on its session's socket shows its token as
-`Authorization: Bearer` or `x-api-key`; only Anthropic Messages paths are forwarded (`/v1/messages`,
-`/v1/messages/count_tokens`, `/v1/models[/ID]`), to the steps of its chain in turn, the provider's key added and the
-agent's token never passed on. `status.gateway` counts requests, errors, fallbacks and the bytes each way.
+`Authorization: Bearer` or `x-api-key`; only Anthropic Messages paths (`/v1/messages`, `/v1/messages/count_tokens`,
+`/v1/models[/ID]`) and OpenAI's Responses path (`POST /v1/responses`, Codex's wire; another method is 405, and no
+stateful sub-path is forwarded) are forwarded, to the steps of its chain in turn, the provider's key added and the
+agent's token never passed on. A Responses request goes only to the steps whose provider speaks it (the provider
+table's `responses`, `true` for the OpenRouter preset); a chain with none answers 400, "no provider of this agent's
+chain speaks the Responses API". Its usage is read from the `response.completed` event (or the JSON body's `usage`);
+its `input_tokens_details.cached_tokens` count as cache reads, once. `status.gateway` counts requests, errors, fallbacks and the bytes each way.
 
 Spend: each request's usage (the answer's `cost` when given, else the provider's `price`, USD per million tokens) is a
 `spend` row in `work.db` (`norn::write::spend`), recorded before its `request` event. The budget is checked before

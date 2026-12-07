@@ -324,43 +324,25 @@ pub const TOOL_TABLE: &[ToolRow] = &[
         Writes::BoundNotChat,
         "the caller's own writer on its task's paths",
     ),
-    // full: the debugger and the record conflicts (large schemas)
+    // full: the debugger and the record conflicts (large schemas). A debugger call changes no record of the project:
+    // the matrix's `debug.*` cells decide for every role, a chat too (the partner agent of the user's own debug
+    // session, graphical debugging spec D4)
     row(
         "debug_read",
         FULL,
         Writes::None,
         "listed only where there is something to debug",
     ),
-    row(
-        "debug_probe",
-        FULL,
-        Writes::BoundNotChat,
-        "an ask at most: a card",
-    ),
-    row(
-        "debug_fork",
-        FULL,
-        Writes::BoundNotChat,
-        "an ask at most: a card",
-    ),
-    row(
-        "debug_live",
-        FULL,
-        Writes::BoundNotChat,
-        "an ask at most: a card",
-    ),
+    row("debug_probe", FULL, Writes::Bound, "an ask at most: a card"),
+    row("debug_fork", FULL, Writes::Bound, "an ask at most: a card"),
+    row("debug_live", FULL, Writes::Bound, "an ask at most: a card"),
     row(
         "debug_hypothesis",
         FULL,
-        Writes::BoundNotChat,
+        Writes::Bound,
         "an ask at most: a card",
     ),
-    row(
-        "debug_fix",
-        FULL,
-        Writes::BoundNotChat,
-        "an ask at most: a card",
-    ),
+    row("debug_fix", FULL, Writes::Bound, "an ask at most: a card"),
     row(
         "record_conflict_read",
         FULL,

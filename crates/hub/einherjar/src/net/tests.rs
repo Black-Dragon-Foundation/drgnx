@@ -21,6 +21,7 @@ fn profile(command: &str, ai: Option<&str>) -> AgentProfile {
         provider: None,
         job_safe: false,
         acp_v2: None,
+        login: None,
     }
 }
 
@@ -119,6 +120,49 @@ fn provider_hosts_union() {
     );
     for p in [profile("claude", None), profile("/bin/sh", None)] {
         assert!(provider_hosts(&p, &providers, &hosts(), NetCell::Open).is_empty());
+    }
+}
+
+/// Doc B §1.3: a gateway Codex profile reaches its chain's providers (through the gateway) and its tier, never an
+/// OpenAI or ChatGPT host; a user-login Codex profile keeps them.
+#[test]
+fn a_gateway_codex_profile_reaches_no_openai_host() {
+    let names = |v: Vec<Target>| v.iter().map(Target::to_string).collect::<Vec<_>>();
+    let providers: Vec<ProviderConfig> = vec![
+        serde_json::from_value(serde_json::json!({
+            "id": "openrouter", "kind": "openai", "base": "https://openrouter.ai/api/v1", "auth": "bearer",
+            "messages": true, "responses": true, "caps": ["chat"]
+        }))
+        .unwrap(),
+    ];
+    let gateway = profile("codex-acp", Some("codex-openrouter"));
+    assert_eq!(
+        names(provider_hosts(
+            &gateway,
+            &providers,
+            &hosts(),
+            NetCell::ProviderOnly
+        )),
+        [
+            "openrouter.ai:443",
+            "extra.test:443",
+            "api.anthropic.com:443"
+        ]
+    );
+    let mut user = gateway.clone();
+    user.login = Some(crate::settings::profiles::Login::User);
+    let got = names(provider_hosts(
+        &user,
+        &providers,
+        &hosts(),
+        NetCell::ProviderOnly,
+    ));
+    for host in [
+        "api.openai.com:443",
+        "chatgpt.com:443",
+        "auth.openai.com:443",
+    ] {
+        assert!(got.iter().any(|h| h == host), "{host} in {got:?}");
     }
 }
 

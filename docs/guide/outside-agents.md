@@ -57,7 +57,9 @@ proposals. It works in its own project only, and it follows the matrix like drgn
   the reads, notes, reports and task tools, `process` adds the plans, records, queue, memory and the process loop, and
   `full` adds the debugger's six tools (`debug_read`, `debug_probe`, `debug_fork`, `debug_live`, `debug_hypothesis`,
   `debug_fix`) and the two record-conflict tools. A debugger call goes through the matrix as the agent's `ext:` id: a
-  read is as the matrix says for its role, a probe, a fork or a live step is an Ask at most (a card). The debugger's
+  read is as the matrix says for its role, a probe, a fork or a live step is an Ask at most (a card). A debugger call
+changes no record of the project, so a chat may make one too (the partner agent of your own debug session); the
+matrix's `debug.*` cells decide. The debugger's
   tools follow the same rule as a hub session's: a `full` bridge gets them only when its project has something to debug
   (a `.vscode/launch.json` in its folder or a folder above, a live debug session or a recorded run). If the project
   begins to debug while the bridge is connected, the hub adds them and tells the client (`tools/list_changed`). A client
@@ -185,11 +187,11 @@ The role changes what a call may do, never which tools the agent sees.
 | `stream_edit` | process | bound, not chat | the caller's own writer on its task's paths |
 | `stream_write` | process | bound, not chat | the caller's own writer on its task's paths |
 | `debug_read` | full | - | listed only where there is something to debug |
-| `debug_probe` | full | bound, not chat | an ask at most: a card |
-| `debug_fork` | full | bound, not chat | an ask at most: a card |
-| `debug_live` | full | bound, not chat | an ask at most: a card |
-| `debug_hypothesis` | full | bound, not chat | an ask at most: a card |
-| `debug_fix` | full | bound, not chat | an ask at most: a card |
+| `debug_probe` | full | bound | an ask at most: a card |
+| `debug_fork` | full | bound | an ask at most: a card |
+| `debug_live` | full | bound | an ask at most: a card |
+| `debug_hypothesis` | full | bound | an ask at most: a card |
+| `debug_fix` | full | bound | an ask at most: a card |
 | `record_conflict_read` | full | - | a conflicted record's two texts |
 | `record_conflict_resolve` | full | bound, not chat | graph.change on another's record is an ask |
 | `job_start` | hub | any | a job ends the session's turn and wakes it with the result |

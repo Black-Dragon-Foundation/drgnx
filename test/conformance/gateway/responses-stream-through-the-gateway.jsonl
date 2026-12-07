@@ -1,0 +1,22 @@
+{"scenario": "gateway/responses-stream-through-the-gateway", "requires": ["v1"], "doc": "Doc B §1.2: an agent token's POST /v1/responses goes to its chain's step that speaks the Responses API (OpenRouter's shape: a base with /api/v1), streamed: `response.created` at once, `response.completed` 1500 ms later. The agent reads the first chunk within 1 s, and the request event counts OpenRouter's usage: 1000 input tokens of which 800 cached are 200 plus a tenth of 800 (280), 25 output, OpenRouter's cost."}
+{"do": "root"}
+{"do": "write_file", "path": "$ROOT/llm.json", "json": [{"path": "/api/v1/responses", "content_type": "text/event-stream", "chunks": [[0, "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp-1\",\"status\":\"in_progress\",\"usage\":null}}\n\n"], [1500, "event: response.completed\ndata: {\"type\":\"response.completed\",\"sequence_number\":9,\"response\":{\"id\":\"resp-1\",\"status\":\"completed\",\"usage\":{\"input_tokens\":1000,\"input_tokens_details\":{\"cached_tokens\":800},\"output_tokens\":25,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":1025,\"cost\":0.0012}}}\n\n"]]}]}
+{"do": "spawn", "capture": "mock", "argv": ["$MOCK", "llm", "--script", "$ROOT/llm.json", "--log", "$ROOT/llm.log", "--parent", "$HARNESS_PID"], "capture_stdout": {"regex": "MOCK-LLM-PORT (\\d+)", "name": "port"}}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do":"send", "confirm": true,"conn":"c","json":{"id":1,"method":"config/settings","params":{"overrides":[{"name":"ai.providers","source":"row","value":{"m":{"kind":"anthropic","url":"http://127.0.0.1:$port/m","caps":["chat"],"messages":true},"r":{"kind":"openai","url":"http://127.0.0.1:$port/api/v1","caps":["chat"],"messages":true,"responses":true}}}]}}}
+{"do":"expect","conn":"c","json":{"id":1,"result":{"applied":1}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "gateway/register", "params": {"chain": [["m", null], ["r", "openai/gpt-5.2-codex"]], "job": "j1", "agent": "a1", "owner": "$HARNESS_PID"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"token": "$capture:tok"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "status"}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"gateway": {"port": "$capture:gw"}}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "subscribe"}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
+{"do": "http", "conn": "g", "to": "tcp:127.0.0.1:$gw", "method": "POST", "path": "/v1/responses", "headers": {"Host": "127.0.0.1:$gw", "Authorization": "Bearer $tok", "content-type": "application/json", "accept": "text/event-stream"}, "body": "{\"model\": \"x\", \"input\": \"hi\", \"stream\": true}", "read": {"bytes": 20}, "within_ms": 1000}
+{"do": "expect_http", "conn": "g", "status": 200, "body_contains": "response.created", "within_ms": 1000}
+{"do": "expect_http", "conn": "g", "status": 200, "body_contains": "response.completed", "within_ms": 5000}
+{"do": "expect", "conn": "c", "json": {"event": "request", "data": {"agent": "a1", "job": "j1", "provider": "r", "input": 280, "output": 25, "status": 200, "cost": 0.0012}}}
+{"do": "sql_expect", "sql": "select job, agent, provider, input, output, status from spend", "rows": [["j1", "a1", "r", 280, 25, 200]]}
+{"do": "file", "path": "$ROOT/llm.log", "contains": "openai/gpt-5.2-codex"}
+{"do": "file", "path": "$ROOT/llm.log", "lacks": "$tok"}

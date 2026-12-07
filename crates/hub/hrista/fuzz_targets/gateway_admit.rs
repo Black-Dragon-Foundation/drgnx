@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use bifrost::admit::{self, MAX_BODY, Registry, Route, token_hash};
-use bifrost::{Auth, Caps, Class, Kind, ListenerId, Provider, Registration, Step};
+use bifrost::{Auth, Caps, Class, Kind, ListenerId, Provider, Registration, Step, Wires};
 use http::header::{AUTHORIZATION, CONTENT_LENGTH, HOST};
 use http::{HeaderName, HeaderValue};
 use libfuzzer_sys::fuzz_target;
@@ -49,7 +49,7 @@ fn provider(id: &str, kind: Kind, base: &str) -> (String, Provider) {
             kind,
             base: base.parse().unwrap(),
             auth: Auth::None,
-            messages: false,
+            wires: Wires::default(),
             caps: Caps::default(),
             price: None,
         },
@@ -128,7 +128,7 @@ fuzz_target!(|data: &[u8]| {
                 "a token is good on its own listener only"
             );
             match (a.registration.class, &a.route) {
-                (Class::Agent, Route::Chain) => {}
+                (Class::Agent, Route::Chain(_)) => {}
                 (Class::Editor, Route::Provider { id, rest }) => {
                     let p = providers.get(id).expect("a known provider");
                     let path = rest.split_once('?').map_or(rest.as_str(), |(p, _)| p);
