@@ -146,10 +146,9 @@ pub fn start(queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
         .unwrap_or_else(|| Arc::new(serve::platform::native));
     let first = link(&cfg, &platform)?;
     let session = Session::start(LOCAL, first.channels, queue.route(), queue.link_events());
-    // a registration made at the hub's start, before the owner takes any message (it holds them all until the queue is
-    // restored, and a queue nobody restores holds them for ever): made here, never asked or told. B5 moves it into
-    // the queue's own start.
-    queue.add_runner_on_owner(
+    // a registration made at the hub's start, before the owner takes any other message (it holds them all until the
+    // queue is restored): a setup message, which the owner runs at once
+    queue.register_runner(
         RemoteRunner {
             name: LOCAL.into(),
             trust: RunnerTrust::Mine,

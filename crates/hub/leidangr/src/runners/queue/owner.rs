@@ -6,8 +6,8 @@
 //! submits, and hands the batch's effects to the job layer's task `exec:queue-out` as one [`Out`]. The thread never
 //! spawns a task and never asks its own mailbox.
 //!
-//! Until every method of the queue is a message (the next batches), the state stays behind its mutex and the thread
-//! takes it for each message; readers still take it briefly. The thread holds a [`Weak`] queue, upgraded for each batch.
+//! The state ([`Core`]) is the thread's alone: it is a local of [`serve`], and every message that needs it gets it as an
+//! argument. There is no lock on it. The thread holds a [`Weak`] queue, upgraded for each batch.
 
 use super::*;
 use saman::owner::{Batch, Hold, Inbox, Phase};
@@ -68,7 +68,12 @@ fn coalesce(msgs: Vec<Msg>) -> Vec<Msg> {
 }
 
 /// The thread's loop: batches until the queue is gone or a `Stop` comes.
-pub(super) fn serve(weak: Weak<Queue>, mut inbox: Inbox<Msg>, out: mpsc::UnboundedSender<Out>) {
+pub(super) fn serve(
+    weak: Weak<Queue>,
+    mut inbox: Inbox<Msg>,
+    out: mpsc::UnboundedSender<Out>,
+    mut core: Core,
+) {
     // held until the restore has run
     let mut held: Vec<Msg> = vec![];
     let mut held_holds: Vec<Hold> = vec![];
@@ -86,16 +91,30 @@ pub(super) fn serve(weak: Weak<Queue>, mut inbox: Inbox<Msg>, out: mpsc::Unbound
             if msgs.iter().any(|m| matches!(m, Msg::Stop)) {
                 return;
             }
-            let Some(at) = msgs.iter().position(|m| matches!(m, Msg::Restore { .. })) else {
-                held.append(&mut msgs);
+            // a setup runs at once, in its order; the rest waits for the restore
+            let (mut setups, mut rest): (Vec<Msg>, Vec<Msg>) =
+                msgs.drain(..).partition(|m| matches!(m, Msg::Setup(_)));
+            let Some(at) = rest.iter().position(|m| matches!(m, Msg::Restore { .. })) else {
+                held.append(&mut rest);
                 held_holds.append(&mut holds);
                 q.held.store(held.len(), Ordering::SeqCst);
+                if setups.is_empty() {
+                    continue;
+                }
+                let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run(&q, &mut core, setups, vec![], &out, &mut sent)
+                }));
+                if went.is_err() {
+                    tracing::error!("runners: a setup of the queue's owner thread panicked");
+                }
                 continue;
             };
-            let restore = msgs.remove(at);
-            let mut all = vec![restore];
+            let restore = rest.remove(at);
+            let mut all = vec![];
+            all.append(&mut setups);
+            all.push(restore);
             all.append(&mut held);
-            all.append(&mut msgs);
+            all.append(&mut rest);
             msgs = all;
             holds.append(&mut held_holds);
             restored = true;
@@ -105,7 +124,7 @@ pub(super) fn serve(weak: Weak<Queue>, mut inbox: Inbox<Msg>, out: mpsc::Unbound
         // from the job store, and the owner holds every message until the restart story has run again. No running job
         // ends: the job layer says which units live.
         let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run(&q, msgs, holds, &out, &mut sent)
+            run(&q, &mut core, msgs, holds, &out, &mut sent)
         }));
         match went {
             Ok(true) => {}
@@ -115,7 +134,7 @@ pub(super) fn serve(weak: Weak<Queue>, mut inbox: Inbox<Msg>, out: mpsc::Unbound
                     "runners: the queue's owner thread panicked in a batch: rebuilding from the job store"
                 );
                 q.tick_pending.store(false, Ordering::SeqCst);
-                if q.rebuild() {
+                if q.rebuild(&mut core) {
                     restored = false;
                     held.clear();
                     held_holds.clear();
@@ -142,6 +161,7 @@ pub(super) fn serve(weak: Weak<Queue>, mut inbox: Inbox<Msg>, out: mpsc::Unbound
 /// False once a `Stop` ended the thread.
 fn run(
     q: &Arc<Queue>,
+    core: &mut Core,
     msgs: Vec<Msg>,
     holds: Vec<Hold>,
     out: &mpsc::UnboundedSender<Out>,
@@ -167,27 +187,27 @@ fn run(
                 #[cfg(test)]
                 q.watch.linked();
                 tick |= needs_tick(&ev);
-                let mut got = q.lock().handle(q, Msg::Link(ev), now);
+                let mut got = core.handle(q, Msg::Link(ev), now);
                 fx.outcomes.append(&mut got.outcomes);
                 q.heard.notify_waiters();
             }
-            Msg::Submit { s, reply } => match q.check_needs_on_owner(&s.spec) {
+            Msg::Submit { s, reply } => match q.check_needs_in(core, &s.spec) {
                 Err(e) => {
                     saman::delivered(reply.send(Err(e.message().to_string())), "submit refusal");
                 }
                 Ok(()) => {
                     let id = s.id.clone();
-                    q.enter_on_owner(*s, now);
+                    q.enter_in(core, *s, now);
                     waiting.push((id, reply));
                     tick = true;
                     woken = true;
                 }
             },
-            Msg::Ask(f) => f(q),
+            Msg::Ask(f) | Msg::Setup(f) => f(q, core),
             Msg::Told(checks) => {
                 for c in checks {
                     sent.remove(&c);
-                    if let Err(e) = q.lock().store.told(&c) {
+                    if let Err(e) = core.store.told(&c) {
                         tracing::warn!(
                             "runners: check {c}: its end is not acknowledged: {}",
                             e.message()
@@ -196,9 +216,9 @@ fn run(
                 }
             }
             Msg::Restore { kept, alive, reply } => {
-                q.restore_kept_on_owner(*kept);
+                q.restore_kept_in(core, *kept);
                 fx.outcomes
-                    .append(&mut q.restart_on_owner(&|id| alive.contains(id), now));
+                    .append(&mut q.restart_in(core, &|id| alive.contains(id), now));
                 restores.push(reply);
                 tick = true;
             }
@@ -217,8 +237,8 @@ fn run(
     if tick {
         report.set_phase(Phase::Tick);
         // the checks that ended since the last batch are told before this one's own work
-        ends = q.untold_ends(sent);
-        let mut t = q.lock().handle(q, Msg::Tick, now);
+        ends = q.untold_ends(core, sent);
+        let mut t = core.handle(q, Msg::Tick, now);
         fx.starts = std::mem::take(&mut t.starts);
         fx.outcomes.append(&mut t.outcomes);
         fx.evict = std::mem::take(&mut t.evict);
@@ -248,7 +268,7 @@ fn run(
             .starts
             .iter()
             .chain(fx.evict.iter())
-            .filter_map(|id| Some((id.clone(), q.pending_on_owner(id)?)))
+            .filter_map(|id| Some((id.clone(), q.pending_in(core, id)?)))
             .collect();
         saman::delivered(
             out.send(Out {
@@ -321,24 +341,46 @@ impl Queue {
             .await
     }
 
-    /// F run on the owner thread, with its answer. F may use the queue's methods, never `ask` (an error there).
-    pub async fn ask_owner<R: Send + 'static>(
+    /// F run on the owner thread over the state, with its answer. F may use the queue's methods, never `ask` (an error
+    /// there). The queue's public methods are the closed set of callers; the tests of this module are the others.
+    pub(super) async fn ask_owner<R: Send + 'static>(
         &self,
-        f: impl FnOnce(&Queue) -> R + Send + 'static,
+        f: impl FnOnce(&Queue, &mut Core) -> R + Send + 'static,
     ) -> villa::Result<R> {
         self.mail
             .ask(|reply| {
-                Msg::Ask(Box::new(move |q: &Queue| {
-                    saman::delivered(reply.send(f(q)), "owner ask reply");
+                Msg::Ask(Box::new(move |q: &Queue, st: &mut Core| {
+                    saman::delivered(reply.send(f(q, st)), "owner ask reply");
                 }))
             })
             .await
     }
 
-    /// F run on the owner thread, with no answer and no permit: a registration made where nothing can wait (at the hub's
-    /// start, in a `Drop`).
-    pub fn tell_owner(&self, f: impl FnOnce(&Queue) + Send + 'static) {
+    /// F run on the owner thread over the state, with no answer and no permit: a message made where nothing can wait (in
+    /// a `Drop`). It waits for the restore, as every message but a setup does.
+    pub(super) fn tell_owner(&self, f: impl FnOnce(&Queue, &mut Core) + Send + 'static) {
         self.mail.tell(Msg::Ask(Box::new(f)));
+    }
+
+    /// [`Queue::ask_owner`] for what runs before the restore has run (the hub's start, and the restore's own reads): it
+    /// is answered at once, however long the restore takes to come.
+    pub(super) async fn setup_ask<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Queue, &mut Core) -> R + Send + 'static,
+    ) -> villa::Result<R> {
+        self.mail
+            .ask(|reply| {
+                Msg::Setup(Box::new(move |q: &Queue, st: &mut Core| {
+                    saman::delivered(reply.send(f(q, st)), "owner setup reply");
+                }))
+            })
+            .await
+    }
+
+    /// F run on the owner thread at once, even before the restore, with no answer and no permit: a registration the
+    /// hub's start makes where nothing can wait.
+    pub(super) fn setup_tell(&self, f: impl FnOnce(&Queue, &mut Core) + Send + 'static) {
+        self.mail.tell(Msg::Setup(Box::new(f)));
     }
 
     /// The job layer carried out the ends of CHECKS: the store acknowledges them.
@@ -358,7 +400,7 @@ impl Queue {
     /// and the runners' links (each says `hello` again and is ready at its `hello-ok`, as at a new link). The slots made
     /// before it are of an older generation: their release is ignored. The keyed logs' redactors go, as at a hub
     /// restart. False when the store does not open: the old state stays.
-    pub(super) fn rebuild(&self) -> bool {
+    pub(super) fn rebuild(&self, st: &mut Core) -> bool {
         let mut store = match jb::Store::open(&self.store_file) {
             Ok(s) => s,
             Err(e) => {
@@ -375,29 +417,26 @@ impl Queue {
         let mut fresh = Self::core_over(store, &self.db);
         // one route table: every link's read loop holds the queue's `routes`, so the fresh state writes into that one
         fresh.routes = self.routes.clone();
-        let old = {
-            let mut st = self.lock();
-            self.generation
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            fresh.sizing = st.sizing.take();
-            fresh.wait_limit = st.wait_limit.take();
-            for (name, mut r) in std::mem::take(&mut st.runners) {
-                r.session.send(Frame::Hello {
-                    version: PROTO_VERSION,
-                    hub_id: self.hub_id.clone(),
-                });
-                r.state = RunnerState::Unreachable { since: 0 };
-                r.next_check = 0;
-                r.check = None;
-                r.skew = None;
-                r.ready = None;
-                r.upgrade = None;
-                r.gap_until = 0;
-                r.probe_held.clear();
-                fresh.runners.insert(name, r);
-            }
-            std::mem::replace(&mut *st, fresh)
-        };
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        fresh.sizing = st.sizing.take();
+        fresh.wait_limit = st.wait_limit.take();
+        for (name, mut r) in std::mem::take(&mut st.runners) {
+            r.session.send(Frame::Hello {
+                version: PROTO_VERSION,
+                hub_id: self.hub_id.clone(),
+            });
+            r.state = RunnerState::Unreachable { since: 0 };
+            r.next_check = 0;
+            r.check = None;
+            r.skew = None;
+            r.ready = None;
+            r.upgrade = None;
+            r.gap_until = 0;
+            r.probe_held.clear();
+            fresh.runners.insert(name, r);
+        }
+        let old = std::mem::replace(st, fresh);
         saman::lock(&self.redact).clear();
         self.tick_pending.store(false, Ordering::SeqCst);
         // the old state goes after its lock: its store's open transaction, if the panic left one, ends here

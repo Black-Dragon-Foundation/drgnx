@@ -85,9 +85,9 @@ fn a_tick_reads_the_store_once() {
             q.submit_on_owner(job(&format!("x{n}"), Priority::P3, 64), 100);
         }
         q.tick(100);
-        let before = q.lock().store.reads();
+        let before = q.core(|st| st.store.reads());
         q.tick(101);
-        let after = q.lock().store.reads();
+        let after = q.core(|st| st.store.reads());
         assert_eq!(
             after.live_all - before.live_all,
             1,
@@ -215,7 +215,7 @@ fn link_frames_apply_in_order_across_a_batch() {
     assert!(ended, "the job's end reached the job layer");
     let end = end_of(&got, "x1").unwrap_or_default();
     assert!(end.contains("Pass"), "the job ends Pass: {end:?}");
-    let history = q.lock().store.events("x1");
+    let history = q.core(|st| st.store.events("x1"));
     assert_eq!(
         history.iter().position(|e| e.phase.ended().is_some()),
         history.len().checked_sub(1),
@@ -251,7 +251,7 @@ fn log_frames_cause_no_tick() {
             })
             .await;
         }
-        q.ask_owner(|_| ()).await
+        q.ask_owner(|_, _| ()).await
     });
     assert!(barrier.is_ok(), "the owner took every frame: {barrier:?}");
     let grew = gate.ticks() - base;
@@ -276,7 +276,7 @@ fn a_submit_reply_carries_its_own_start() {
         "x2 waits for the one slot: no start in its reply"
     );
     let mut got = Ticked::default();
-    let barrier = rt.block_on(q.ask_owner(|_| ()));
+    let barrier = rt.block_on(q.ask_owner(|_, _| ()));
     assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
     drain(&mut out, &mut got);
     assert!(
@@ -430,7 +430,7 @@ fn logged_and_clock_frames_coalesce_per_attempt() {
         "73 frames in the mailbox"
     );
     gate.release();
-    let barrier = rt.block_on(q.ask_owner(|_| ()));
+    let barrier = rt.block_on(q.ask_owner(|_, _| ()));
     assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
     assert_eq!(
         q.owner_links() - before,
@@ -533,7 +533,7 @@ fn a_dropped_submit_reply_launches_once() {
         got.starts.iter().any(|s| s == "x1")
     });
     assert!(started, "the job layer is given the start");
-    let barrier = rt.block_on(q.ask_owner(|_| ()));
+    let barrier = rt.block_on(q.ask_owner(|_, _| ()));
     assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
     drain(&mut out, &mut got);
     assert_eq!(
@@ -553,10 +553,11 @@ fn hello_before_restore_waits() {
     let (q, _rx) = rt.block_on(async { test_queue(dir.path(), None, false) });
     rt.block_on(async { add(&q, "r1", 600) });
     let unsettled = |q: &Queue| {
-        q.lock()
-            .runners
-            .get("r1")
-            .is_some_and(|r| matches!(r.state, forseti::RunnerState::Unreachable { since: 0 }))
+        q.core(|st| {
+            st.runners
+                .get("r1")
+                .is_some_and(|r| matches!(r.state, forseti::RunnerState::Unreachable { since: 0 }))
+        })
     };
     assert!(unsettled(&q), "a new link is unreachable until its hello");
     let hello_ok = Frame::HelloOk {
@@ -577,7 +578,7 @@ fn hello_before_restore_waits() {
     assert!(unsettled(&q), "the hello waits for the restore");
     let restored = rt.block_on(q.restore_owned(Kept::default(), Default::default()));
     assert!(restored.is_ok(), "the restore ran: {restored:?}");
-    let barrier = rt.block_on(q.ask_owner(|_| ()));
+    let barrier = rt.block_on(q.ask_owner(|_, _| ()));
     assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
     assert!(
         !unsettled(&q),
@@ -592,7 +593,8 @@ fn ask_on_the_owner_thread_is_an_error() {
     let rt = saman::Executor::new(2).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let (q, _out) = owned(&rt, dir.path(), false);
-    let inner = rt.block_on(q.ask_owner(|q| saman::block_on_current(q.ask_owner(|_| ())).is_err()));
+    let inner =
+        rt.block_on(q.ask_owner(|q, _| saman::block_on_current(q.ask_owner(|_, _| ())).is_err()));
     assert!(
         matches!(inner, Ok(true)),
         "the owner's ask to itself is refused: {inner:?}"
@@ -608,7 +610,7 @@ fn needing(id: &str, needs: &[&str]) -> Submit {
 
 /// What the view of the tick that just ended held, against the live jobs the store reads: equal, or no view was made.
 fn view_matched(q: &Queue) -> Option<bool> {
-    q.lock().store.view_matched()
+    q.core(|st| st.store.view_matched())
 }
 
 // the tick's view of the live jobs equals what the store reads, after each tick and after a transaction that
@@ -629,8 +631,7 @@ fn tick_view_equals_live_after_each_tick() {
         q.tick(101);
         assert_eq!(view_matched(&q), Some(true), "a tick that changes nothing");
         // a stop of a, inside a view: three jobs written by one transition
-        {
-            let mut st = q.lock();
+        let cascade = q.core(|st| {
             let ctx = st.ctx(102);
             st.store.begin_view();
             let stop = jb::Stop {
@@ -641,12 +642,9 @@ fn tick_view_equals_live_after_each_tick() {
                 .apply("a", jb::Event::Stop(stop), &ctx)
                 .expect("a stops");
             st.store.end_view();
-            assert_eq!(
-                st.store.view_matched(),
-                Some(true),
-                "a cascade over a, b and c"
-            );
-        }
+            st.store.view_matched()
+        });
+        assert_eq!(cascade, Some(true), "a cascade over a, b and c");
         q.tick(103);
         assert_eq!(view_matched(&q), Some(true), "the tick after the cascade");
         q.ended_on_owner("d", Exited::new(forseti::Verdict::Pass, 5.0), 110);
@@ -670,28 +668,29 @@ fn a_resubmitted_id_with_new_inputs_reads_them_again() {
         };
         let key_of = |q: &Queue| {
             let j = q.job_on_owner("x1").expect("x1 is in the store");
-            q.lock().frozen(&j).map(|f| f.input_key.clone())
+            q.core(move |st| st.frozen(&j).map(|f| f.input_key.clone()))
         };
         q.submit_on_owner(with("K1"), 100);
         assert_eq!(key_of(&q), Some("K1".to_string()), "the first inputs");
-        let before = q.lock().store.reads().input;
+        let before = q.core(|st| st.store.reads().input);
         assert_eq!(key_of(&q), Some("K1".to_string()));
         assert_eq!(
-            q.lock().store.reads().input,
+            q.core(|st| st.store.reads().input),
             before,
             "the inputs of a job are read once"
         );
         q.stop_on_owner("x1", "t", 101).expect("x1 stops");
         q.tick(102);
         assert!(
-            !q.lock().inputs.contains_key("K1"),
+            !q.core(|st| st.inputs.contains_key("K1")),
             "no live job uses K1: its entry goes"
         );
         q.submit_on_owner(with("K2"), 103);
         assert_eq!(key_of(&q), Some("K2".to_string()), "the new inputs");
         q.tick(104);
-        let st = q.lock();
-        assert!(st.inputs.contains_key("K2"), "a job uses K2: it stays");
-        assert!(!st.inputs.contains_key("K1"), "K1 stays gone");
+        let (has_k2, has_k1) =
+            q.core(|st| (st.inputs.contains_key("K2"), st.inputs.contains_key("K1")));
+        assert!(has_k2, "a job uses K2: it stays");
+        assert!(!has_k1, "K1 stays gone");
     })
 }

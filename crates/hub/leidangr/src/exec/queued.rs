@@ -41,10 +41,11 @@ impl Inner {
 
     /// The jobs SESSION started that run or wait, with what each is, read straight from the job store with no ask (the
     /// session code reads them where it holds a lock and cannot wait): a job is one of them until its end is recorded.
-    /// The same set as [`Inner::list`] with RUNNING; B5 reads it from the store's published view, not the mutex.
+    /// The same set as [`Inner::list`] with RUNNING. Read from the job store's file by a connection of its own
+    /// ([`Queue::read_jobs`]): no ask, no cache, no lock of the queue's.
     pub(super) fn live_of(&self, session: &str) -> Vec<(crate::runners::job::Job, Meta)> {
         self.queue
-            .jobs_on_owner(false)
+            .read_jobs()
             .into_iter()
             .filter_map(|j| {
                 let m = Self::meta_from(&j)?;

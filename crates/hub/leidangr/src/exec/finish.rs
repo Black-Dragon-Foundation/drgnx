@@ -535,19 +535,26 @@ impl Inner {
 
     /// The jobs whose process lives now: their folder has meta with a pid and a start time that still name a process, and
     /// no record of an end. What the queue's restart takes as `alive` when its state is built again after a panic: such a
-    /// job keeps running, whatever the job store says of how it started. Blocking (it reads the job folders). The owner
-    /// holds every ask until its restore has run, so this reads the store as it is, as [`Inner::reattach`] does.
+    /// job keeps running, whatever the job store says of how it started. Blocking (it reads the job folders). It
+    /// reads the job store from its file ([`Queue::read_jobs`]), as [`Inner::reattach`] does: no ask, so it never waits
+    /// for the owner, which holds every ask until its restore has run.
     pub(super) fn live_units(&self) -> HashSet<String> {
         let mut alive = HashSet::new();
+        let jobs: std::collections::HashMap<String, crate::runners::job::Job> = self
+            .queue
+            .read_jobs()
+            .into_iter()
+            .map(|j| (j.id.clone(), j))
+            .collect();
         for e in std::fs::read_dir(&self.root)
             .into_iter()
             .flatten()
             .flatten()
         {
             let id = e.file_name().to_string_lossy().to_string();
-            if let Some(j) = self.queue.job_on_owner(&id)
-                && self.end_from(&j).is_none()
-                && let Some(m) = Self::meta_from(&j)
+            if let Some(j) = jobs.get(&id)
+                && self.end_from(j).is_none()
+                && let Some(m) = Self::meta_from(j)
                 && matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(p, t))
             {
                 alive.insert(id);
@@ -564,14 +571,20 @@ impl Inner {
         let mut running = HashSet::new();
         // ended by this hub itself (a networked or keyed job): the store's restart leaves them to it
         let mut ending = HashSet::new();
+        // before the queue's restore the owner answers no ask: the store is read from its file
+        let jobs: std::collections::HashMap<String, crate::runners::job::Job> = self
+            .queue
+            .read_jobs()
+            .into_iter()
+            .map(|j| (j.id.clone(), j))
+            .collect();
         for e in std::fs::read_dir(&self.root)
             .into_iter()
             .flatten()
             .flatten()
         {
             let id = e.file_name().to_string_lossy().to_string();
-            // before the queue's restore the owner answers nothing: the store is read as it is
-            let job = self.queue.job_on_owner(&id);
+            let job = jobs.get(&id).cloned();
             if let Some(j) = &job
                 && let Some(m) = Self::meta_from(j)
                 && self.end_from(j).is_none()
@@ -653,7 +666,7 @@ impl Inner {
                 // it still takes its room here (a server takes none)
                 if m.timebox_s.is_some() {
                     let own = job.map_or(forseti::Priority::P1, |j| j.own);
-                    self.queue.adopt_on_owner(&id, own, now() as u64);
+                    self.queue.adopt(&id, own, now() as u64);
                 }
                 crate::clock::spawn("exec:watch", async move {
                     crate::clock::real_long(me.watch(&id, None, None, None, None)).await;

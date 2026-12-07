@@ -232,16 +232,6 @@ impl Queue {
         }
     }
 
-    /// A runner's link event at NOW: frames into the attempt state machine, its effects carried out.
-    pub fn on_link(&self, ev: LinkEvent, now: u64) -> Vec<Outcome> {
-        let out = self
-            .lock()
-            .handle(self, Msg::Link(Box::new(ev)), now)
-            .outcomes;
-        self.heard.notify_waiters();
-        out
-    }
-
     /// The link event EV of [`Msg::Link`] over ST at NOW: what it ended is the outcomes.
     pub(super) fn link_in(&self, st: &mut Core, ev: LinkEvent, now: u64) -> Vec<Outcome> {
         let mut out = vec![];
@@ -267,18 +257,24 @@ impl Queue {
     /// ([`HELLO_SETTLE`] for `connect`): a new link is `unreachable` (since 0) from its dial until its `hello-ok`
     /// ([`Queue::set_session`]).
     pub async fn settled(&self, name: &str, within: Duration) {
-        let waiting = || {
-            self.lock().runners.get(name).is_some_and(|r| {
-                matches!(r.state, RunnerState::Unreachable { since: 0 }) && !r.session.ended()
-            })
-        };
         let settle = async {
             loop {
                 let heard = self.heard.notified();
                 let mut heard = std::pin::pin!(heard);
                 // registered before the look, so an event between the two is not missed
                 heard.as_mut().enable();
-                if !waiting() {
+                let name = name.to_string();
+                // a look at the state, which runs at once: a link settles before the restore has run
+                let waiting = self
+                    .setup_ask(move |_, st| {
+                        st.runners.get(&name).is_some_and(|r| {
+                            matches!(r.state, RunnerState::Unreachable { since: 0 })
+                                && !r.session.ended()
+                        })
+                    })
+                    .await;
+                // an owner that ended settles nothing more
+                if !waiting.unwrap_or(false) {
                     return;
                 }
                 heard.await;
@@ -298,7 +294,11 @@ impl Queue {
             let mut heard = std::pin::pin!(heard);
             // registered before the look, so an event between the two is not missed
             heard.as_mut().enable();
-            if self.lock().runners.get(name).is_some_and(|r| r.probed) {
+            let name = name.to_string();
+            let probed = self
+                .setup_ask(move |_, st| st.runners.get(&name).is_some_and(|r| r.probed))
+                .await;
+            if probed.unwrap_or(true) {
                 return;
             }
             heard.await;
@@ -856,16 +856,15 @@ impl Queue {
 
     /// A viewer for RUNNER's LEVEL samples (IDS, none: all) every EVERY_MS at most: its batches go to SINK, which says
     /// false once the viewer is gone. The watch's id.
-    #[doc(hidden)]
-    pub fn telemetry_watch_on_owner(
+    pub(super) fn telemetry_watch_in(
         &self,
+        st: &mut Core,
         runner: &str,
         level: sleipnir::proto::telemetry::Level,
         ids: Vec<String>,
         every_ms: u64,
         sink: super::telemetry::Sink,
     ) -> villa::Result<u64> {
-        let mut st = self.lock();
         let Some(r) = st.runners.get(runner) else {
             return Err(villa::Error::not_found(format!("no runner {runner}")));
         };
@@ -887,23 +886,23 @@ impl Queue {
 
     /// The viewer under ID is done: its runner stops sending.
     pub fn telemetry_unwatch(&self, id: u64) {
-        let mut st = self.lock();
-        if let Some(runner) = st.telemetry.unwatch(id)
-            && let Some(r) = st.runners.get(&runner)
-        {
-            r.session.send(Frame::TelemetryUnwatch { id });
-        }
+        self.tell_owner(move |_, st| {
+            if let Some(runner) = st.telemetry.unwatch(id)
+                && let Some(r) = st.runners.get(&runner)
+            {
+                r.session.send(Frame::TelemetryUnwatch { id });
+            }
+        });
     }
 
     /// RUNNER's stored history RANGE asks for: the receiver of the answer (it closes when the link is lost).
-    #[doc(hidden)]
-    pub fn telemetry_range_on_owner(
+    pub(super) fn telemetry_range_in(
         &self,
+        st: &mut Core,
         runner: &str,
         range: sleipnir::proto::telemetry::Range,
     ) -> villa::Result<tokio::sync::oneshot::Receiver<runstav::methods::runners::TelemetryHistory>>
     {
-        let mut st = self.lock();
         let Some(r) = st.runners.get(runner) else {
             return Err(villa::Error::not_found(format!("no runner {runner}")));
         };
@@ -919,52 +918,55 @@ impl Queue {
     }
 
     /// Every machine's disk, or MACHINE's, as `runners/disk` shows it.
-    #[doc(hidden)]
-    pub fn disk_view_on_owner(
+    pub(super) fn disk_view_in(
         &self,
+        st: &mut Core,
         machine: Option<&str>,
         now: u64,
     ) -> Vec<super::disk::DiskView> {
-        self.lock().disk.view(machine, now)
+        st.disk.view(machine, now)
     }
 
     /// The user pins item ID on MACHINE (ON) or lets it go; the runner hears its pins again.
-    #[doc(hidden)]
-    pub fn disk_pin_on_owner(&self, machine: &str, id: &str, on: bool) -> villa::Result<()> {
-        let mut st = self.lock();
+    pub(super) fn disk_pin_in(
+        &self,
+        st: &mut Core,
+        machine: &str,
+        id: &str,
+        on: bool,
+    ) -> villa::Result<()> {
         st.disk.user_pin(machine, id, on)?;
-        Self::send_pins(&mut st, machine);
+        Self::send_pins(st, machine);
         Ok(())
     }
 
     /// The user's `runner reclaim`: MACHINE's items past their age and not pinned or in use, ordered removed (DRY_RUN:
     /// only listed). What goes, in order.
-    #[doc(hidden)]
-    pub fn disk_reclaim_on_owner(
+    pub(super) fn disk_reclaim_in(
         &self,
+        st: &mut Core,
         machine: &str,
         dry_run: bool,
         now: u64,
     ) -> villa::Result<Vec<forseti::disk::Evict>> {
-        let mut st = self.lock();
         if st.disk.machine(machine).is_none() {
             return Err(villa::Error::not_found(format!(
                 "no disk report from {machine}"
             )));
         }
-        Self::disk_pins(&mut st, machine);
+        Self::disk_pins(st, machine);
         let Some((order, plan)) = st.disk.reclaim(machine, dry_run, now) else {
             return Ok(vec![]);
         };
         if !dry_run {
-            Self::send_order(&st, machine, order, &plan);
+            Self::send_order(st, machine, order, &plan);
         }
         Ok(plan)
     }
 
     /// A hub-side producer's items join the disk register (`R/server.rs`, one line per source).
-    pub(super) fn add_disk_source_on_owner(&self, s: Arc<dyn super::disk::DiskSource>) {
-        self.lock().disk.add_source(s);
+    pub(super) fn add_disk_source_in(&self, st: &mut Core, s: Arc<dyn super::disk::DiskSource>) {
+        st.disk.add_source(s);
     }
 
     /// What JOB's ATTEMPT on RUNNER returned to put back, when it declared `writes` or `outputs`.

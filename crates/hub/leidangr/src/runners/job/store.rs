@@ -102,6 +102,46 @@ pub struct JobEvent {
     pub phase: Phase,
 }
 
+/// A read-only look at the job table, on a connection of its own: what the job layer's sync readers (a session's
+/// `jobs`, which cannot wait for the queue's owner) read while the owner works. It writes nothing and holds no
+/// state of the queue: the file is the one truth, read as it was last committed.
+pub struct JobReader(urdr::Connection);
+
+impl JobReader {
+    /// The reader of the `runtime.db` at PATH, which the store opened before.
+    pub fn open(path: &Path) -> villa::Result<JobReader> {
+        urdr::open_store(&urdr::StoreSpec {
+            path: path.to_path_buf(),
+            mode: urdr::Mode::ReadOnly,
+            schema: Some(&vitni::runtime_db::SCHEMA),
+        })
+        .map(JobReader)
+        .map_err(db)
+    }
+
+    /// Every job, by id.
+    pub fn jobs(&self) -> Vec<Job> {
+        query_on(&self.0, "select body from job order by id", None).unwrap_or_default()
+    }
+}
+
+/// The jobs SQL selects on C (ARG is its one parameter).
+fn query_on(c: &urdr::Connection, sql: &str, arg: Option<&str>) -> villa::Result<Vec<Job>> {
+    let mut st = c.prepare(sql).map_err(db)?;
+    let bodies: Vec<String> = match arg {
+        Some(a) => st
+            .query_map([a], |r| r.get::<_, String>(0))
+            .map_err(db)?
+            .collect::<Result<_, _>>(),
+        None => st
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(db)?
+            .collect::<Result<_, _>>(),
+    }
+    .map_err(db)?;
+    bodies.iter().map(|b| decode(b)).collect()
+}
+
 /// The store: a connection to `runtime.db` that only it writes the `job`, `job_artifact` and `job_event` tables
 /// through.
 pub struct Store {
@@ -386,19 +426,7 @@ impl Store {
     }
 
     fn query(&self, sql: &str, arg: Option<&str>) -> villa::Result<Vec<Job>> {
-        let mut st = self.c.prepare(sql).map_err(db)?;
-        let bodies: Vec<String> = match arg {
-            Some(a) => st
-                .query_map([a], |r| r.get::<_, String>(0))
-                .map_err(db)?
-                .collect::<Result<_, _>>(),
-            None => st
-                .query_map([], |r| r.get::<_, String>(0))
-                .map_err(db)?
-                .collect::<Result<_, _>>(),
-        }
-        .map_err(db)?;
-        bodies.iter().map(|b| decode(b)).collect()
+        query_on(&self.c, sql, arg)
     }
 
     /// Job ID.

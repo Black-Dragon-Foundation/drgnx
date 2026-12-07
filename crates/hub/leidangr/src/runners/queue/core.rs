@@ -1,5 +1,5 @@
 //! The queue state: one [`Core`], everything the queue keeps beside the job store. [`Core::handle`] takes the messages
-//! that change it; the queue holds it under one mutex ([`super::Queue`]).
+//! that change it; the queue's owner thread holds it and no other thread does ([`super::owner`]).
 
 use super::*;
 
@@ -7,7 +7,7 @@ use super::*;
 pub(super) type SubmitReply = tokio::sync::oneshot::Sender<Result<Option<Slot>, String>>;
 
 /// What the owner thread takes, one batch at a time (`super::owner`). [`Core::handle`] takes the two that change the
-/// state alone; the others need the queue's own methods, which take its lock themselves, so the owner runs them.
+/// state alone; the others need the queue's own methods, so the owner runs them.
 pub(super) enum Msg {
     /// One tick: graces that ended, every queued job placed or told why it waits ([`Queue::tick_in`]).
     Tick,
@@ -16,8 +16,12 @@ pub(super) enum Msg {
     /// A job enters the queue; the reply is its own start (its slot) when the batch's tick placed it here, none when it
     /// waits, or why it may not enter.
     Submit { s: Box<Submit>, reply: SubmitReply },
-    /// A closure that sends its own reply ([`Queue::ask_owner`]).
-    Ask(Box<dyn FnOnce(&Queue) + Send>),
+    /// A closure that sends its own reply ([`Queue::ask_owner`]); it holds the state for its turn.
+    Ask(OwnerFn),
+    /// A closure run at once, even before the restore has run ([`Queue::setup_ask`]): what the hub's start reads and
+    /// registers (the settings' readers, the disk sources, the job store's bus, this machine as a runner) and what its
+    /// restart story reads of the store. Every other message waits for the restore.
+    Setup(OwnerFn),
     /// The job layer carried out these checks' ends: the store acknowledges them.
     Told(Vec<String>),
     /// The queue's restart story, read from the job store: the owner holds every other message until it has run.
@@ -34,7 +38,10 @@ pub(super) enum Msg {
 /// starts and evicts nothing.
 pub(super) type Effects = Ticked;
 
-pub(super) struct Core {
+/// A closure the owner thread runs over the queue and its state.
+pub(super) type OwnerFn = Box<dyn FnOnce(&Queue, &mut Core) + Send>;
+
+pub(crate) struct Core {
     /// Every job's one truth ([`super::job::Store`]): the queue keeps no job of its own, and reads it at every look.
     pub(super) store: jb::Store,
     /// The ends the store gave outside a tick (a release, a stop), for the job layer at the next tick.
@@ -139,9 +146,12 @@ impl Core {
                 ..Effects::default()
             },
             // the owner thread takes these itself
-            Msg::Submit { .. } | Msg::Ask(_) | Msg::Told(_) | Msg::Restore { .. } | Msg::Stop => {
-                Effects::default()
-            }
+            Msg::Submit { .. }
+            | Msg::Ask(_)
+            | Msg::Setup(_)
+            | Msg::Told(_)
+            | Msg::Restore { .. }
+            | Msg::Stop => Effects::default(),
         }
     }
 

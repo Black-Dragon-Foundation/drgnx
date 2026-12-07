@@ -70,10 +70,12 @@ fn end_of(t: &Ticked, id: &str) -> Option<String> {
 
 /// Runner NAME's bundle proven by a health check before (the store's health row), for a test that adds it itself.
 fn prove(q: &Queue, name: &str) {
-    q.lock()
-        .store
-        .set_health(name, Some(&Health::Healthy { at: 1 }))
-        .unwrap();
+    let name = name.to_string();
+    q.core(move |st| {
+        st.store
+            .set_health(&name, Some(&Health::Healthy { at: 1 }))
+            .unwrap();
+    });
 }
 
 /// [`add`] for a runner whose bundle no check has proven (none passed since its add or its upgrade).
@@ -191,13 +193,15 @@ fn here_job(id: &str, own: Priority, mem_min: u64) -> Submit {
 }
 
 fn current(q: &Queue, id: &str) -> JobRef {
-    let st = q.lock();
-    let (attempt, a) = st.attempts.current(id).expect("an attempt");
-    JobRef {
-        job: id.into(),
-        attempt,
-        nonce: a.nonce,
-    }
+    let job = id.to_string();
+    q.core(move |st| {
+        let (attempt, a) = st.attempts.current(&job).expect("an attempt");
+        JobRef {
+            job: job.clone(),
+            attempt,
+            nonce: a.nonce,
+        }
+    })
 }
 
 fn admitted(q: &Queue, runner: &str, r: &JobRef, reserve_mib: u64, now: u64) {
@@ -238,7 +242,8 @@ fn lost(q: &Queue, runner: &str, now: u64) -> Vec<Outcome> {
 
 /// The canary of runner NAME's health check now, if it has one.
 fn canary_of(q: &Queue, name: &str) -> Option<String> {
-    q.lock().runners[name].check.as_ref()?.canary.clone()
+    let name = name.to_string();
+    q.core(move |st| st.runners[&name].check.as_ref()?.canary.clone())
 }
 
 /// Runner NAME's health check at NOW answered in full: the probe passes the contract, the clock is the hub's, the
@@ -305,7 +310,7 @@ fn an_added_runner_gets_no_job_before_its_canary_passes() {
         check_answered(&q, "r1", "Pass", 101);
         assert_eq!(placed(&q, 102).as_deref(), Some("r1"));
         assert_eq!(
-            q.lock().store.health("r1"),
+            q.core(|st| st.store.health("r1")),
             Health::Healthy { at: 101 },
             "kept in the store"
         );
@@ -557,12 +562,14 @@ fn a_hello_without_linger_ends_its_attempts_with_the_link() {
             (Some("r1"), Some(2)),
             "{row:?}"
         );
-        let st = q.lock();
-        let a = st.attempts.attempt("x1", 2).unwrap();
-        assert!(
-            matches!(a.state, attempts::AttemptState::Detached { .. }),
-            "{a:?}"
-        );
+        let (detached, shown) = q.core(|st| {
+            let a = st.attempts.attempt("x1", 2).unwrap();
+            (
+                matches!(a.state, attempts::AttemptState::Detached { .. }),
+                format!("{a:?}"),
+            )
+        });
+        assert!(detached, "{shown}");
     })
 }
 
@@ -1121,12 +1128,14 @@ fn a_mac_on_battery_that_goes_quiet_is_sleeping() {
             ("sleeping", 0),
             "{row:?}"
         );
-        let st = q.lock();
-        let a = st.attempts.attempt("x1", 1).unwrap();
-        assert!(
-            matches!(a.state, attempts::AttemptState::Detached { .. }),
-            "{a:?}"
-        );
+        let (detached, shown) = q.core(|st| {
+            let a = st.attempts.attempt("x1", 1).unwrap();
+            (
+                matches!(a.state, attempts::AttemptState::Detached { .. }),
+                format!("{a:?}"),
+            )
+        });
+        assert!(detached, "{shown}");
     })
 }
 
@@ -1153,10 +1162,12 @@ fn a_runner_job_gets_its_grants_hosts() {
         q.submit_on_owner(s, 100);
         q.tick(100);
         let r = current(&q, "x1");
-        let st = q.lock();
-        let Frame::Start { net_hosts, .. } = Queue::start_frame(&st, "r1", &r) else {
-            panic!("not a start");
-        };
+        let net_hosts = q.core(move |st| {
+            let Frame::Start { net_hosts, .. } = Queue::start_frame(st, "r1", &r) else {
+                panic!("not a start");
+            };
+            net_hosts
+        });
         assert_eq!(net_hosts, vec!["crates.io:443".to_string()]);
     })
 }
@@ -1251,9 +1262,9 @@ fn the_head_reserves_a_runner_and_a_short_job_backfills_it() {
         ready(&q, "r1", 1000, &[], &[], 400);
         let short = job("xs2", Priority::P4, 512);
         {
-            let mut st = q.lock();
+            let spec = short.spec.clone();
             let ran = json!({"verdict": "Pass", "wall_s": 100.0});
-            q.record_run(&mut st, &short.spec, "r1", &ran, 50);
+            q.hand(move |q, st| q.record_run(st, &spec, "r1", &ran, 50));
         }
         q.submit_on_owner(job("xh", Priority::P1, 3500), 400);
         // the order reads history, so xs2 (100 s) is placed before xs; xs is small enough to fit after it, so only
@@ -1337,11 +1348,12 @@ async fn heads_heard(
     lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
     mark: u64,
 ) -> Vec<Value> {
-    assert!(
-        q.lock().runners[runner]
+    let name = runner.to_string();
+    assert!(q.core(move |st| {
+        st.runners[&name]
             .session
             .send(Frame::Ping { at: mark, ms: 0 })
-    );
+    }));
     let mut heads = vec![];
     while let Some(line) = lines.next_line().await.unwrap() {
         let Ok(f) = serde_json::from_str::<Value>(&line) else {
@@ -1402,11 +1414,12 @@ async fn plans_heard(
     lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
     mark: u64,
 ) -> Vec<Value> {
-    assert!(
-        q.lock().runners[runner]
+    let name = runner.to_string();
+    assert!(q.core(move |st| {
+        st.runners[&name]
             .session
             .send(Frame::Ping { at: mark, ms: 0 })
-    );
+    }));
     let mut plans = vec![];
     while let Some(line) = lines.next_line().await.unwrap() {
         let Ok(f) = serde_json::from_str::<Value>(&line) else {
@@ -1560,9 +1573,10 @@ fn passed_on(q: &Queue, runner: &str, r: &JobRef, rows: &[&str]) {
 
 /// What `jobs green` asks of the queue's store for the unit jobs' stage in ROLE at their tree: the units without a pass.
 fn missing(q: &Queue, role: forseti::Role, now: u64) -> Option<Vec<String>> {
-    q.lock()
-        .store
-        .green(&unit_stage(role), "t1", &unit_files(), now, None)
+    q.core(move |st| {
+        st.store
+            .green(&unit_stage(role), "t1", &unit_files(), now, None)
+    })
 }
 
 // [D] pure (a link fed by hand; runners rebuild, item 2): a gate's pass on a runner is in the job store, written in the
@@ -1767,36 +1781,43 @@ fn the_same_job_run_here_and_on_a_runner_ends_the_same() {
             ],
             &unit_files(),
         );
-        let (sr, sl) = (qr.lock(), ql.lock());
-        assert_eq!(
-            sr.store
-                .get("x1")
-                .unwrap()
-                .phase
-                .ended()
-                .map(|e| e.verdict.clone()),
-            sl.store
-                .get("x1")
-                .unwrap()
-                .phase
-                .ended()
-                .map(|e| e.verdict.clone()),
-        );
-        for u in ["u1", "u2"] {
-            let (a, b) = (
-                sr.store.pass(&id.digest(), u, &keys[u]),
-                sl.store.pass(&id.digest(), u, &keys[u]),
-            );
-            assert!(a.is_some(), "the runner's pass of {u}");
-            assert_eq!(a.map(|p| p.0), b.map(|p| p.0), "the same job's pass of {u}");
+        // what each queue's store holds of the job: its verdict, its unit passes, its history's verdicts
+        let seen = |q: &Arc<Queue>| {
+            let (id, keys) = (id.clone(), keys.clone());
+            q.core(move |st| {
+                let verdict = st
+                    .store
+                    .get("x1")
+                    .unwrap()
+                    .phase
+                    .ended()
+                    .map(|e| format!("{:?}", e.verdict));
+                let passes: Vec<Option<String>> = ["u1", "u2"]
+                    .iter()
+                    .map(|u| {
+                        st.store
+                            .pass(&id.digest(), u, &keys[*u])
+                            .map(|p| format!("{:?}", p.0))
+                    })
+                    .collect();
+                let key = forseti::history_key(&st.store.get("x1").unwrap().spec);
+                let history: Vec<String> = st
+                    .history_of(&key)
+                    .iter()
+                    .map(|r| format!("{:?}", r.verdict))
+                    .collect();
+                (verdict, passes, history)
+            })
+        };
+        let (runner, local) = (seen(&qr), seen(&ql));
+        assert_eq!(runner.0, local.0);
+        for (n, u) in ["u1", "u2"].iter().enumerate() {
+            assert!(runner.1[n].is_some(), "the runner's pass of {u}");
+            assert_eq!(runner.1[n], local.1[n], "the same job's pass of {u}");
         }
-        let key = |s: &Core| forseti::history_key(&s.store.get("x1").unwrap().spec);
-        assert_eq!(sr.history_of(&key(&sr)).len(), 1);
-        assert_eq!(sl.history_of(&key(&sl)).len(), 1);
-        assert_eq!(
-            sr.history_of(&key(&sr))[0].verdict,
-            sl.history_of(&key(&sl))[0].verdict
-        );
+        assert_eq!(runner.2.len(), 1);
+        assert_eq!(local.2.len(), 1);
+        assert_eq!(runner.2[0], local.2[0]);
     })
 }
 
@@ -1820,10 +1841,10 @@ fn a_listing_is_planned_from_the_records_and_a_pass_records_its_units() {
             "{plan}"
         );
         assert_eq!(plan["skip"], false, "{plan}");
-        assert_eq!(q.lock().store.pass_count(), 0);
+        assert_eq!(q.core(|st| st.store.pass_count()), 0);
         passed(&q, &r, &["u1::t", "u2::t"]);
         assert_eq!(
-            q.lock().store.pass_count(),
+            q.core(|st| st.store.pass_count()),
             2,
             "a pass records each unit it ran"
         );
@@ -1833,7 +1854,7 @@ fn a_listing_is_planned_from_the_records_and_a_pass_records_its_units() {
         assert!(plan["argv"].is_null(), "{plan}");
         passed(&q, &r, &[]);
         assert_eq!(
-            q.lock().store.pass_count(),
+            q.core(|st| st.store.pass_count()),
             2,
             "a skipped unit records nothing"
         );
@@ -1842,7 +1863,11 @@ fn a_listing_is_planned_from_the_records_and_a_pass_records_its_units() {
         assert_eq!(plan["skip"], false, "{plan}");
         assert!(plan["argv"].is_null(), "{plan}");
         passed(&q, &r, &["u1::t", "u2::t"]);
-        assert_eq!(q.lock().store.pass_count(), 2, "no listing, no records");
+        assert_eq!(
+            q.core(|st| st.store.pass_count()),
+            2,
+            "no listing, no records"
+        );
     })
 }
 
@@ -1883,13 +1908,13 @@ fn a_pass_on_another_arch_never_skips_a_unit() {
         let text = "u1 u1\nu2 u2\n";
         let (r, _) = listed_plan(&q, &mut heard, "a1", text, None, 1).await;
         passed(&q, &r, &["u1::t", "u2::t"]);
-        assert_eq!(q.lock().store.pass_count(), 2);
+        assert_eq!(q.core(|st| st.store.pass_count()), 2);
         // the same runner and arch again: nothing runs
         let (r, plan) = listed_plan(&q, &mut heard, "a2", text, None, 2).await;
         assert_eq!(plan["skip"], true, "{plan}");
         passed(&q, &r, &[]);
         // the stage is now for an arm64 machine, which r1 is: its units have no record at that arch's keys
-        q.lock().runners.get_mut("r1").unwrap().r.arch = "aarch64".into();
+        q.core(|st| st.runners.get_mut("r1").unwrap().r.arch = "aarch64".into());
         let mut arm = unit_job_as("a3", forseti::Role::Author);
         arm.place.arch = Some("aarch64".into());
         arm.place.pack.as_mut().unwrap().stage_id.arch = "aarch64".into();
@@ -1965,19 +1990,19 @@ fn a_timed_bundle_teaches_the_link_and_placement_counts_the_transfer() {
         q.tick(102);
         let r1 = current(&q, "x1");
         admitted(&q, "r1", &r1, 64, 102);
-        {
-            let mut st = q.lock();
+        let bundle = dir.path().join("x1.bundle");
+        q.core(move |st| {
             let s = st.syncs.get_mut(&("x1".to_string(), 1)).expect("x1 syncs");
             s.bundle = Some(sync::BundleFile {
-                path: dir.path().join("x1.bundle"),
+                path: bundle,
                 sha256: [0; 32],
                 size: 10 << 20,
             });
             s.sent_at = 110;
-        }
+        });
         sync_done(&q, "r1", &r1, 120);
         assert_eq!(
-            q.lock().learned.link("r1"),
+            q.core(|st| st.learned.link("r1")),
             Some((10u64 << 20) as f64 / 10.0)
         );
         let mut j2 = job("x2", Priority::P3, 64);
@@ -2018,7 +2043,7 @@ fn a_job_for_an_arch_is_placed_only_on_a_runner_of_that_arch() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
         two_runners(&q, 100);
-        q.lock().runners.get_mut("r2").unwrap().r.arch = "aarch64".into();
+        q.core(|st| st.runners.get_mut("r2").unwrap().r.arch = "aarch64".into());
         let mut j = job("x1", Priority::P3, 64);
         j.place.arch = Some("aarch64".into());
         q.submit_on_owner(j, 100);
@@ -2061,7 +2086,10 @@ fn a_reset_hub_learns_presence_from_a_runners_inventory_and_frames() {
             key: k.into(),
             role: forseti::Role::Author,
         };
-        let present = |k: &str| q.lock().store.artifact("p", k, forseti::Role::Author);
+        let present = |k: &str| {
+            let k = k.to_string();
+            q.core(move |st| st.store.artifact("p", &k, forseti::Role::Author))
+        };
         frame(
             &q,
             "r1",
@@ -2073,7 +2101,7 @@ fn a_reset_hub_learns_presence_from_a_runners_inventory_and_frames() {
         assert_eq!(present("k0"), jb::Artifact::Present("r1".into()));
         // the frames' project is the artifact's: another project's k0 is not present
         assert_eq!(
-            q.lock().store.artifact("q", "k0", forseti::Role::Author),
+            q.core(|st| st.store.artifact("q", "k0", forseti::Role::Author)),
             jb::Artifact::Absent,
             "the frame's project was dropped"
         );
@@ -2113,10 +2141,14 @@ fn a_run_here_is_this_machines_history() {
         q.submit_on_owner(j, 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
         q.ended_on_owner("x1", Exited::new(forseti::Verdict::Pass, 42.0), 150);
-        let st = q.lock();
-        let rows = st.history_of(&key);
+        let rows = q.core(move |st| {
+            st.history_of(&key)
+                .iter()
+                .map(|r| (r.machine.clone(), r.wall_s))
+                .collect::<Vec<_>>()
+        });
         assert_eq!(rows.len(), 1, "{rows:?}");
-        assert_eq!((rows[0].machine.as_str(), rows[0].wall_s), (LOCAL, 42.0));
+        assert_eq!((rows[0].0.as_str(), rows[0].1), (LOCAL, 42.0));
     })
 }
 
@@ -2149,7 +2181,7 @@ fn a_keyed_job_runs_here_only() {
         q.submit_on_owner(keyed("x2"), 100);
         assert!(q.tick(100).starts.is_empty());
         assert_eq!(q.row_on_owner("x2").unwrap().machine, None);
-        assert!(q.lock().attempts.current("x2").is_none());
+        assert!(q.core(|st| st.attempts.current("x2").is_none()));
     })
 }
 
@@ -2246,10 +2278,11 @@ fn move_on_a_running_job_opens_a_card_and_stops_nothing() {
             Ok(Moved::Running("r1".into()))
         );
         assert_eq!(q.row_on_owner("x1").unwrap(), before);
-        let st = q.lock();
-        let (n, a) = st.attempts.current("x1").unwrap();
-        assert_eq!((n, a.state), (1, attempts::AttemptState::Running));
-        drop(st);
+        let current = q.core(|st| {
+            let (n, a) = st.attempts.current("x1").unwrap();
+            (n, a.state)
+        });
+        assert_eq!(current, (1, attempts::AttemptState::Running));
         assert_eq!(
             q.move_job_on_owner("x1", Machine::Runner("r1".into())),
             Ok(Moved::Same)
@@ -2258,12 +2291,10 @@ fn move_on_a_running_job_opens_a_card_and_stops_nothing() {
         // only the card's Restart requeues: the attempt on r1 is cancelled there, and the job goes to r2
         q.restart_on_on_owner("x1", Machine::Runner("r2".into()), 102)
             .unwrap();
-        let st = q.lock();
         assert_eq!(
-            st.attempts.attempt("x1", 1).map(|a| a.state),
+            q.core(|st| st.attempts.attempt("x1", 1).map(|a| a.state)),
             Some(attempts::AttemptState::Requeued)
         );
-        drop(st);
         q.tick(103);
         assert_eq!(q.row_on_owner("x1").unwrap().machine.as_deref(), Some("r2"));
     })
@@ -2400,8 +2431,7 @@ fn present(key: &str, kind: &str, runner: &str, size: u64) -> (jb::ArtifactRow, 
 fn with_artifacts(rows: Vec<(jb::ArtifactRow, String)>) -> (tempfile::TempDir, Arc<Queue>) {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
-    {
-        let mut st = q.lock();
+    q.core(move |st| {
         for (row, runner) in rows {
             let ctx = jb::testkit::ctx(1);
             let mut b = jb::testkit::job(&row.builder, &[]);
@@ -2424,7 +2454,7 @@ fn with_artifacts(rows: Vec<(jb::ArtifactRow, String)>) -> (tempfile::TempDir, A
                 st.store.apply(&row.builder, ev, &ctx).unwrap();
             }
         }
-    }
+    });
     (dir, q)
 }
 
@@ -2480,11 +2510,11 @@ fn pin_add_keeps_an_item_through_the_guard() {
 fn retire_lets_go_of_the_pins_a_worktree_held() {
     let a = "a".repeat(64);
     let (_d, q) = with_artifacts(vec![present(&a, "image", "box", 9)]);
-    {
-        let mut st = q.lock();
-        artifacts::pin(&mut st.store, &a, "/w/one", true);
-        artifacts::pin(&mut st.store, &a, "user", true);
-    }
+    let key = a.clone();
+    q.core(move |st| {
+        artifacts::pin(&mut st.store, &key, "/w/one", true);
+        artifacts::pin(&mut st.store, &key, "user", true);
+    });
     assert_eq!(q.retire_on_owner(&["/w/two".into()]), 0);
     assert_eq!(q.retire_on_owner(&["/w/one".into()]), 1);
     assert_eq!(q.pins_on_owner(), vec![a], "the user's pin stays");
@@ -2539,11 +2569,11 @@ fn the_pins_keep_the_caches_of_a_running_job() {
                 .collect::<Vec<_>>(),
         );
         assert_eq!(want.len(), 2, "{want:?}");
-        let pins = Queue::disk_pins(&mut q.lock(), "r1");
+        let pins = q.core(|st| Queue::disk_pins(st, "r1"));
         for id in &want {
             assert!(pins.active.contains(id), "{id} is not kept: {pins:?}");
         }
-        let other = Queue::disk_pins(&mut q.lock(), "r2");
+        let other = q.core(|st| Queue::disk_pins(st, "r2"));
         assert!(want.iter().all(|id| !other.active.contains(id)));
     })
 }
@@ -2589,7 +2619,7 @@ fn a_job_that_dies_part_way_records_no_unit() {
                 listed_plan(&q, &mut heard, &format!("d{n}"), text, None, n as u64 + 1).await;
             finished(&q, &r, json!({"verdict": v, "wall_s": 1.0, "rows": rows}));
             assert_eq!(
-                q.lock().store.pass_count(),
+                q.core(|st| st.store.pass_count()),
                 0,
                 "{v} must record nothing, it passed some rows and died"
             );
@@ -2601,7 +2631,7 @@ fn a_job_that_dies_part_way_records_no_unit() {
             &r,
             json!({"verdict": "Pass", "wall_s": 1.0, "rows": rows}),
         );
-        assert_eq!(q.lock().store.pass_count(), 2);
+        assert_eq!(q.core(|st| st.store.pass_count()), 2);
     })
 }
 
@@ -2628,7 +2658,7 @@ fn a_unit_is_not_recorded_from_rows_another_machine_gave() {
             json!({"verdict": "Pass", "wall_s": 1.0, "rows": rows}),
         );
         assert_eq!(
-            q.lock().store.pass_count(),
+            q.core(|st| st.store.pass_count()),
             0,
             "a stranger's row is never a record"
         );
@@ -2642,7 +2672,7 @@ fn a_unit_is_not_recorded_from_rows_another_machine_gave() {
             &r,
             json!({"verdict": "Pass", "wall_s": 1.0, "rows": mine}),
         );
-        assert_eq!(q.lock().store.pass_count(), 2);
+        assert_eq!(q.core(|st| st.store.pass_count()), 2);
     })
 }
 
@@ -2656,7 +2686,7 @@ fn a_stop_writes_a_report_and_one_notice() {
         "stuck (stall)",
         std::path::Path::new("/state/reports/100-x1.txt"),
     );
-    let first = q.wait_notices(100);
+    let first = q.wait_notices_on_owner(100);
     assert_eq!(first.len(), 1, "{first:?}");
     assert_eq!(first[0].job, "x1");
     assert!(first[0].text.contains("stuck (stall)"), "{}", first[0].text);
@@ -2665,7 +2695,7 @@ fn a_stop_writes_a_report_and_one_notice() {
         "{}",
         first[0].text
     );
-    assert!(q.wait_notices(101).is_empty(), "said once");
+    assert!(q.wait_notices_on_owner(101).is_empty(), "said once");
 }
 
 /// [D] pure (Task 33): a job that started on battery says so in `jobs why`
@@ -2696,9 +2726,9 @@ fn a_job_started_on_battery_says_so_in_why() {
     };
     let limits = super::super::local::local_limits(32768, 16).with_battery_ok(true);
     q.local.note_start("x1", &limits, &m);
-    let lines = q.wait_lines("x1", 100);
+    let lines = q.wait_lines_on_owner("x1", 100);
     assert!(lines.iter().any(|l| l.contains("on battery")), "{lines:?}");
-    assert!(q.wait_lines("x2", 100).is_empty());
+    assert!(q.wait_lines_on_owner("x2", 100).is_empty());
 }
 
 /// [D] pure (Task 33): the guard's line of a local job shows under the local machine while the job is under it,
@@ -2761,23 +2791,25 @@ fn the_machine_block_shows_the_pool_and_the_ladder() {
         budget_bytes: None,
         trust: forseti::JobTrust::Private,
     };
-    q.lock().disk.report(
-        LOCAL,
-        &DiskReport {
-            free: 500 * gb,
-            total: 1000 * gb,
-            ours: item.bytes,
-            quota: None,
-            btrfs_unallocated: None,
-            classes: vec![],
-            changed: vec![item],
-            gone: vec![],
-            fs: vec![],
-            ephemeral: false,
-            hosted: false,
-        },
-        100,
-    );
+    q.core(move |st| {
+        st.disk.report(
+            LOCAL,
+            &DiskReport {
+                free: 500 * gb,
+                total: 1000 * gb,
+                ours: item.bytes,
+                quota: None,
+                btrfs_unallocated: None,
+                classes: vec![],
+                changed: vec![item],
+                gone: vec![],
+                fs: vec![],
+                ephemeral: false,
+                hosted: false,
+            },
+            100,
+        )
+    });
     let block = q.machine_block_on_owner(100 + 3600);
     let local = block.iter().find(|l| l.name == LOCAL).unwrap();
     assert!(
@@ -2820,25 +2852,26 @@ fn graph_nodes_body(dir: tempfile::TempDir) {
     let r = current(&q, "x1");
     admitted(&q, "r1", &r, 64, 100);
     // an artifact nobody built would keep the job queued: it is set on the running job
-    q.lock()
-        .store
-        .edit("x1", |j| {
-            j.spec.artifacts = vec![forseti::ArtifactUse {
-                name: "hub-grammars".into(),
-                kind: "command".into(),
-                use_: "ro".into(),
-                at: None,
-                key: forseti::ArtifactKey("k".repeat(64)),
-                route: None,
-                build: None,
-            }];
-            j.place.pack = Some(super::super::check::PackJob {
-                stage: "nextest".into(),
-                outputs: vec!["target".into()],
-                ..Default::default()
-            });
-        })
-        .unwrap();
+    q.core(|st| {
+        st.store
+            .edit("x1", |j| {
+                j.spec.artifacts = vec![forseti::ArtifactUse {
+                    name: "hub-grammars".into(),
+                    kind: "command".into(),
+                    use_: "ro".into(),
+                    at: None,
+                    key: forseti::ArtifactKey("k".repeat(64)),
+                    route: None,
+                    build: None,
+                }];
+                j.place.pack = Some(super::super::check::PackJob {
+                    stage: "nextest".into(),
+                    outputs: vec!["target".into()],
+                    ..Default::default()
+                });
+            })
+            .unwrap();
+    });
     // an order the machine has not answered: below the floor, one old build folder goes
     let day = 24 * 3600;
     let gb = 1u64 << 30;
@@ -2868,16 +2901,16 @@ fn graph_nodes_body(dir: tempfile::TempDir) {
         hosted: false,
     };
     let now = 100 + 3 * day;
-    {
-        let mut st = q.lock();
-        st.disk.report("r1", &report(500, vec![old]), now);
-        st.disk.report("r1", &report(50, vec![]), now);
-        let order = st
-            .disk
-            .order("r1", &forseti::disk::DiskRules::standard(), now);
-        assert!(order.is_some(), "the machine is below its floor");
-    }
-    q.graph_tick(now);
+    let (high, low) = (report(500, vec![old]), report(50, vec![]));
+    let ordered = q.core(move |st| {
+        st.disk.report("r1", &high, now);
+        st.disk.report("r1", &low, now);
+        st.disk
+            .order("r1", &forseti::disk::DiskRules::standard(), now)
+            .is_some()
+    });
+    assert!(ordered, "the machine is below its floor");
+    q.graph_tick_on_owner(now);
     let g = q.graph_at_on_owner(None);
     let edge = |from: &str, rel: super::super::graph::Rel, to: &str| {
         g.edges
@@ -2892,46 +2925,4 @@ fn graph_nodes_body(dir: tempfile::TempDir) {
         edge("waiter:order:1", Rel::Evicts, "disk:build:old"),
         "{g:?}"
     );
-}
-
-// [D] (the hub that stopped accepting connections, 2026-12-06): `debug stacks` finds the queue's lock held, names the
-// thread that took it and how long ago, and is not itself held up by it; the frames are read with the lock held
-#[test]
-fn the_lock_report_names_the_holder_while_the_queue_is_held() {
-    // `spawn_thread` joins through the runtime it is called in
-    saman::block_on_current(async { the_lock_is_held_and_reported() })
-}
-
-fn the_lock_is_held_and_reported() {
-    let t = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(t.path(), None, false);
-    assert!(q.lock_report(Duration::from_millis(50)).free);
-    add(&q, "r1", 600);
-    frame(&q, "r1", Frame::Unknown, 100);
-    let (taken_tx, taken_rx) = std::sync::mpsc::channel();
-    let (let_go_tx, let_go_rx) = std::sync::mpsc::channel::<()>();
-    let held = q.clone();
-    let holder = saman::spawn_thread("lock-holder", move || {
-        let _g = held.lock();
-        taken_tx.send(()).unwrap();
-        // held until the report has been read
-        let_go_rx.recv().unwrap();
-    })
-    .unwrap();
-    taken_rx.recv().unwrap();
-    let report = q.lock_report(Duration::from_millis(100));
-    assert!(!report.free, "{report:?}");
-    assert_ne!(report.holder_tid, 0, "{report:?}");
-    assert!(report.waited_ms >= 100, "{report:?}");
-    // the ring is not behind the lock
-    assert!(
-        q.recent_frames()
-            .last()
-            .is_some_and(|l| l.starts_with("100 r1 ")),
-        "{:?}",
-        q.recent_frames()
-    );
-    let_go_tx.send(()).unwrap();
-    holder.join().unwrap();
-    assert!(q.lock_report(Duration::from_millis(50)).free);
 }

@@ -9,11 +9,14 @@ fn the_oom_ceiling_follows_what_the_machine_gives() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
-        assert_eq!(q.lock().machine_mib("r1"), None, "no such runner");
-        assert_eq!(ceiling_mib(22_528, q.lock().machine_mib("r1")), 22_528);
+        assert_eq!(q.core(|st| st.machine_mib("r1")), None, "no such runner");
+        assert_eq!(
+            ceiling_mib(22_528, q.core(|st| st.machine_mib("r1"))),
+            22_528
+        );
         add(&q, "r1", 30);
         ready(&q, "r1", 16_000, &[], &[], 100);
-        let figure = q.lock().machine_mib("r1");
+        let figure = q.core(|st| st.machine_mib("r1"));
         assert_eq!(figure, Some(16_000));
         assert_eq!(
             ceiling_mib(22_528, figure),
@@ -35,7 +38,7 @@ fn jobs_why_lists_the_sizing_of_its_key() {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
     q.submit_on_owner(job("x1", Priority::P3, 512), 100);
-    let lines = q.wait_lines("x1", 100);
+    let lines = q.wait_lines_on_owner("x1", 100);
     assert!(
         lines.contains(&"estimate: unknown (no run of this key yet)".to_string()),
         "{lines:?}"
@@ -48,11 +51,8 @@ fn jobs_why_lists_the_sizing_of_its_key() {
     let spec = q.spec_on_owner("x1").unwrap();
     let ran =
         json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": 4000, "jobs": 4});
-    {
-        let mut st = q.lock();
-        q.record_run(&mut st, &spec, LOCAL, &ran, 150);
-    }
-    let lines = q.wait_lines("x1", 200);
+    q.hand(move |q, st| q.record_run(st, &spec, LOCAL, &ran, 150));
+    let lines = q.wait_lines_on_owner("x1", 200);
     assert!(
         lines.iter().any(|l| l.starts_with(
             "estimate: known from this machine: envelope 4000 MiB over the last 1 cold runs"
@@ -73,18 +73,16 @@ fn a_projects_sizing_table_reaches_the_basis_only_when_safer() {
     let (q, _rx) = test_queue(dir.path(), None, false);
     q.read_sizing(Arc::new(|| json!({"cap-margin": 1.4})));
     let spec = blank_spec("x1");
-    let st = q.lock();
-    let own = st.basis_on(&spec, None, LOCAL).settings;
-    assert_eq!(own.cap_margin, 1.4);
     let safer = json!({"cap-margin": 1.6});
-    assert_eq!(
-        st.basis_on(&spec, Some(&safer), LOCAL).settings.cap_margin,
-        1.6
-    );
     let looser = json!({"cap-margin": 1.1});
-    assert_eq!(
-        st.basis_on(&spec, Some(&looser), LOCAL).settings.cap_margin,
-        1.4,
-        "a project cannot loosen the user's setting"
-    );
+    let margins = q.core(move |st| {
+        (
+            st.basis_on(&spec, None, LOCAL).settings.cap_margin,
+            st.basis_on(&spec, Some(&safer), LOCAL).settings.cap_margin,
+            st.basis_on(&spec, Some(&looser), LOCAL).settings.cap_margin,
+        )
+    });
+    assert_eq!(margins.0, 1.4);
+    assert_eq!(margins.1, 1.6);
+    assert_eq!(margins.2, 1.4, "a project cannot loosen the user's setting");
 }

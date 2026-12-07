@@ -31,7 +31,6 @@ this command, or one that is stopped by the system). Then stop it with `ratatosk
   in a lock call for a long time is the first thing to look at.
 - **Accept loop**: when the hub last accepted a connection, and how many connections it serves now. A loop that has
   not accepted for a long time while clients wait points at a stuck loop.
-- **Runners queue lock**: whether the queue is free. If a thread holds it, the file says which thread and for how long.
 - **Runners queue: owner thread**: what the one thread that owns the queue does now: it is idle (waits for a message),
   handles the messages of a batch, or runs a tick, and for how long it has done that. The part also gives how many
   messages wait, how long the first of the last batch waited, how long that batch took, and how many batches the thread

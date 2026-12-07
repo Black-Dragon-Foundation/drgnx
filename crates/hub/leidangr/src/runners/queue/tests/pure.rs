@@ -232,32 +232,44 @@ fn learned_placement_comes_back_after_a_restart() {
         };
         let fresh = queue(None);
         fresh.restore_kept_on_owner(kept(&db).await);
-        assert_eq!(fresh.lock().learned, Learned::default());
-        assert!(fresh.lock().history.is_empty());
+        assert_eq!(fresh.core(|st| st.learned.clone()), Learned::default());
+        assert!(fresh.core(|st| st.history.is_empty()));
         let mut spec = blank_spec("x1");
         spec.command = vec!["make".into(), "check".into()];
         let ran = |verdict: &str, wall: f64, disturbed: bool| json!({"verdict": verdict, "wall_s": wall, "cpu_s": wall, "mem_peak_mib": 100, "io_mib": 1200, "disturbed": disturbed});
         let q = queue(Some(db.clone()));
-        {
-            let mut st = q.lock();
-            q.record_run(&mut st, &spec, "desktop", &ran("Pass", 600.0, false), 10);
-            q.record_run(&mut st, &spec, "laptop", &ran("Red", 900.0, false), 20);
+        let runs = [
+            ("desktop", ran("Pass", 600.0, false), 10),
+            ("laptop", ran("Red", 900.0, false), 20),
             // a disturbed run teaches nothing; a timeout is kept (a censored row, job-sizing design §5.1)
-            q.record_run(&mut st, &spec, "laptop", &ran("Pass", 9000.0, true), 30);
-            q.record_run(&mut st, &spec, "laptop", &ran("Timeout", 9000.0, false), 40);
-        }
+            ("laptop", ran("Pass", 9000.0, true), 30),
+            ("laptop", ran("Timeout", 9000.0, false), 40),
+        ];
+        let one = spec.clone();
+        q.hand(move |q, st| {
+            for (machine, result, at) in &runs {
+                q.record_run(st, &one, machine, result, *at);
+            }
+        });
         q.flush().await;
-        let live = q.lock().learned.clone();
+        let live = q.core(|st| st.learned.clone());
         assert_eq!(live.ratio("laptop", "desktop"), Some(1.5));
         let again = queue(None);
         again.restore_kept_on_owner(kept(&db).await);
-        let st = again.lock();
-        assert_eq!(st.learned, live);
-        assert_eq!(st.history_of(&forseti::history_key(&spec)).len(), 3);
+        let key = forseti::history_key(&spec);
+        let (learned, rows) = again.core(move |st| {
+            (
+                st.learned.clone(),
+                st.history_of(&key)
+                    .iter()
+                    .map(|r| r.io_mib)
+                    .collect::<Vec<_>>(),
+            )
+        });
+        assert_eq!(learned, live);
+        assert_eq!(rows.len(), 3);
         assert!(
-            st.history_of(&forseti::history_key(&spec))
-                .iter()
-                .all(|r| r.io_mib == 1200),
+            rows.iter().all(|io| *io == 1200),
             "the IO a job read and wrote survives a restart"
         );
     })
@@ -270,10 +282,13 @@ fn an_offer_carries_the_jobs_expected_io() {
     let (q, _rx) = test_queue(dir.path(), None, false);
     let spec = blank_spec("x1");
     let ran = |io: u64| json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": 100, "io_mib": io});
-    let mut st = q.lock();
-    assert_eq!(st.expected_on(&spec, "r1").io_p95_mbps, None);
-    q.record_run(&mut st, &spec, "r1", &ran(1200), 10);
-    assert_eq!(st.expected_on(&spec, "r1").io_p95_mbps, Some(20.0));
+    let (before, after) = q.hand(move |q, st| {
+        let before = st.expected_on(&spec, "r1").io_p95_mbps;
+        q.record_run(st, &spec, "r1", &ran(1200), 10);
+        (before, st.expected_on(&spec, "r1").io_p95_mbps)
+    });
+    assert_eq!(before, None);
+    assert_eq!(after, Some(20.0));
 }
 
 // [D] pure (design §0.3 R6): admission reads the job's history. A runner's offer carries what the job's runs there
@@ -285,16 +300,17 @@ fn an_offer_carries_the_jobs_history_on_that_runner() {
     let spec = blank_spec("x1");
     let ran =
         |peak: u64| json!({"verdict": "Pass", "wall_s": 60.0, "cpu_s": 60.0, "mem_peak_mib": peak});
-    let mut st = q.lock();
-    assert_eq!(st.expected_on(&spec, "r1").mem_p95_mib, None);
-    q.record_run(&mut st, &spec, "r1", &ran(600), 10);
-    q.record_run(&mut st, &spec, "r1", &ran(600), 20);
-    q.record_run(&mut st, &spec, "r2", &ran(3000), 30);
-    assert_eq!(st.expected_on(&spec, "r1").mem_p95_mib, Some(600));
-    assert_eq!(st.expected_on(&spec, "r2").mem_p95_mib, Some(3000));
-    assert!(st.expected_on(&spec, "r3").known(), "runs elsewhere count");
-    assert!(forseti::admit::small(&st.expected_on(&spec, "r1")));
-    assert!(!forseti::admit::small(&st.expected_on(&spec, "r2")));
+    q.hand(move |q, st| {
+        assert_eq!(st.expected_on(&spec, "r1").mem_p95_mib, None);
+        q.record_run(st, &spec, "r1", &ran(600), 10);
+        q.record_run(st, &spec, "r1", &ran(600), 20);
+        q.record_run(st, &spec, "r2", &ran(3000), 30);
+        assert_eq!(st.expected_on(&spec, "r1").mem_p95_mib, Some(600));
+        assert_eq!(st.expected_on(&spec, "r2").mem_p95_mib, Some(3000));
+        assert!(st.expected_on(&spec, "r3").known(), "runs elsewhere count");
+        assert!(forseti::admit::small(&st.expected_on(&spec, "r1")));
+        assert!(!forseti::admit::small(&st.expected_on(&spec, "r2")));
+    });
 }
 
 // [D] pure (design §5.7): the time box a runner is offered is the pack's, capped at three times the job's p95 wall
@@ -307,16 +323,17 @@ fn an_offer_caps_the_time_box_at_three_p95() {
     spec.timeout_s = 3600;
     let ran =
         |wall: f64| json!({"verdict": "Pass", "wall_s": wall, "cpu_s": 1.0, "mem_peak_mib": 100});
-    let mut st = q.lock();
-    assert_eq!(st.timeout_on(&spec, "r1"), 3600);
-    q.record_run(&mut st, &spec, "r1", &ran(300.0), 10);
-    q.record_run(&mut st, &spec, "r1", &ran(400.0), 20);
-    assert_eq!(st.timeout_on(&spec, "r1"), 1200);
-    // a long job keeps the pack's maximum
-    q.record_run(&mut st, &spec, "r1", &ran(3000.0), 30);
-    assert_eq!(st.timeout_on(&spec, "r1"), 3600);
-    // elsewhere's runs count on a runner with none
-    assert!(st.timeout_on(&spec, "r9") <= 3600);
+    q.hand(move |q, st| {
+        assert_eq!(st.timeout_on(&spec, "r1"), 3600);
+        q.record_run(st, &spec, "r1", &ran(300.0), 10);
+        q.record_run(st, &spec, "r1", &ran(400.0), 20);
+        assert_eq!(st.timeout_on(&spec, "r1"), 1200);
+        // a long job keeps the pack's maximum
+        q.record_run(st, &spec, "r1", &ran(3000.0), 30);
+        assert_eq!(st.timeout_on(&spec, "r1"), 3600);
+        // elsewhere's runs count on a runner with none
+        assert!(st.timeout_on(&spec, "r9") <= 3600);
+    });
 }
 
 // [D] pure (a cgroup tree in a folder, as `slices.rs`'s rows): a job here counts what its slice uses (design §0.3
@@ -347,11 +364,13 @@ fn a_local_job_counts_what_its_slice_uses() {
 
 /// Job ID as this machine's room counts it now (the store's job here, its use as last measured).
 fn here(q: &Queue, id: &str) -> RunningJob {
-    q.lock()
-        .local_running_now()
-        .into_iter()
-        .find(|r| r.id.0 == id)
-        .expect("the job runs here")
+    let id = id.to_string();
+    q.core(move |st| {
+        st.local_running_now()
+            .into_iter()
+            .find(|r| r.id.0 == id)
+            .expect("the job runs here")
+    })
 }
 
 // [D] pure (the room's one owner, w5f commit 11): a stop here holds the job's room until its process exits, however
@@ -394,7 +413,7 @@ fn a_restart_rebuilds_the_room_from_the_store_alone() {
         here(&q, "x1")
     };
     let (q, _rx) = test_queue(dir.path(), None, false);
-    q.restart_on_owner(&|id| id == "x1", 200);
+    q.restart_on_owner(["x1".to_string()].into(), 200);
     let back = here(&q, "x1");
     assert_eq!(
         (back.reserve_mib, back.cores, back.started),
@@ -417,10 +436,9 @@ fn an_adopted_job_counts_once_with_its_placings_room() {
         here(&q, "x1")
     };
     let (q, _rx) = test_queue(dir.path(), None, false);
-    q.restart_on_owner(&|id| id == "x1", 200);
+    q.restart_on_owner(["x1".to_string()].into(), 200);
     q.adopt_on_owner("x1", Priority::P3, 200);
-    let st = q.lock();
-    let room = st.local_running_now();
+    let room = q.core(|st| st.local_running_now());
     assert_eq!(room.len(), 1, "{room:?}");
     assert_eq!(
         (room[0].reserve_mib, room[0].started),
@@ -440,7 +458,7 @@ fn an_unreadable_slice_counts_its_reserve_and_says_so_once() {
     q.tick(102);
     let rj = here(&q, "x1");
     assert_eq!(rj.current_mib, rj.reserve_mib);
-    assert_eq!(q.lock().unread_said, 1, "said once, not per tick");
+    assert_eq!(q.core(|st| st.unread_said), 1, "said once, not per tick");
 }
 
 /// Job ID (see [`job`]) that needs the jobs NEEDS.
@@ -633,7 +651,7 @@ fn a_consumer_waits_as_needs_and_holds_nothing() {
     assert_eq!(t.starts, vec!["img".to_string()]);
     let row = q.row_on_owner("use").unwrap();
     assert_eq!(row.waiting.as_deref(), Some("waits for job img"), "{row:?}");
-    assert!(q.lock().local_running_now().iter().all(|r| r.id.0 != "use"));
+    assert!(q.core(|st| st.local_running_now().iter().all(|r| r.id.0 != "use")));
     q.ended_on_owner("img", Exited::new(Verdict::Pass, 5.0), 110);
     q.release_on_owner("img");
     assert_eq!(q.tick(111).starts, vec!["use".to_string()]);
@@ -824,10 +842,11 @@ fn a_rebuild_under_the_same_id_has_no_old_end() {
         );
         finished_on(&q, LOCAL, &art, "Pass", 110);
         assert_eq!(
-            q.lock()
-                .store
-                .present("p", &"d".repeat(64), forseti::Role::Author)
-                .map(|(r, _)| r),
+            q.core(|st| {
+                st.store
+                    .present("p", &"d".repeat(64), forseti::Role::Author)
+                    .map(|(r, _)| r)
+            }),
             Some(LOCAL.to_string())
         );
     })
@@ -926,7 +945,9 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
-        q.lock().runners.get_mut("r1").unwrap().state = RunnerState::Benched("infra: setup".into());
+        q.core(|st| {
+            st.runners.get_mut("r1").unwrap().state = RunnerState::Benched("infra: setup".into())
+        });
         let (s, art) = image_consumer("use", 'm');
         q.submit_on_owner(s, 101);
         let end = end_of(&q.tick(101), &art).unwrap_or_default();
@@ -1020,7 +1041,9 @@ fn a_job_pinned_to_a_benched_runner_ends_at_once() {
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
-        q.lock().runners.get_mut("r1").unwrap().state = RunnerState::Benched("infra: setup".into());
+        q.core(|st| {
+            st.runners.get_mut("r1").unwrap().state = RunnerState::Benched("infra: setup".into())
+        });
         let mut s = job("xpin", Priority::P3, 64);
         s.place.machine = Machine::Runner("r1".into());
         s.place.by_user = true;
@@ -1256,11 +1279,13 @@ fn a_fetch_build_job_gets_its_own_hosts_not_its_consumers() {
         s.place.net_hosts = vec!["consumer.example:443".into()];
         s.spec.artifacts[0].build.as_mut().unwrap().derived.hosts = vec!["crates.io:443".into()];
         q.submit_on_owner(s, 100);
-        let mut got = vec![];
-        q.lock()
-            .store
-            .edit(&art, |j| got.clone_from(&j.place.net_hosts))
-            .unwrap();
+        let got = q.core(move |st| {
+            let mut got = vec![];
+            st.store
+                .edit(&art, |j| got.clone_from(&j.place.net_hosts))
+                .unwrap();
+            got
+        });
         assert_eq!(got, vec!["crates.io:443".to_string()]);
     })
 }

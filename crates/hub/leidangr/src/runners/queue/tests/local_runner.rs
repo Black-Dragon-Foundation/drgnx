@@ -13,11 +13,12 @@ async fn heard_of(
     mark: u64,
     tag: &str,
 ) -> Vec<Value> {
-    assert!(
-        q.lock().runners[runner]
+    let name = runner.to_string();
+    assert!(q.core(move |st| {
+        st.runners[&name]
             .session
             .send(Frame::Ping { at: mark, ms: 0 })
-    );
+    }));
     let mut found = vec![];
     while let Some(line) = lines.next_line().await.unwrap() {
         let Ok(f) = serde_json::from_str::<Value>(&line) else {
@@ -57,7 +58,7 @@ fn a_stage_is_never_placed_in_place() {
             ),
             "its site is the runner, never `Site::Local`"
         );
-        assert!(q.lock().attempts.current("x1").is_some(), "offered");
+        assert!(q.core(|st| st.attempts.current("x1").is_some()), "offered");
     })
 }
 
@@ -92,7 +93,7 @@ fn an_in_place_kind_is_never_offered_to_a_runner() {
             "{:?}",
             q.job_on_owner("x1")
         );
-        assert!(q.lock().attempts.current("x1").is_none(), "offered");
+        assert!(q.core(|st| st.attempts.current("x1").is_none()), "offered");
         // no room here, a runner free: it waits for this machine
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, true);
@@ -101,7 +102,7 @@ fn an_in_place_kind_is_never_offered_to_a_runner() {
         assert!(q.tick(100).starts.is_empty());
         assert_eq!(q.row_on_owner("x2").unwrap().machine, None);
         assert!(
-            q.lock().attempts.current("x2").is_none(),
+            q.core(|st| st.attempts.current("x2").is_none()),
             "offered to a runner while this machine was full"
         );
     })
@@ -180,8 +181,14 @@ fn a_restart_reattaches_a_running_stage_through_hello() {
             (Some(LOCAL), Some(r.attempt)),
             "{row:?}"
         );
-        let st = q.lock();
-        let a = st.attempts.attempt("x1", r.attempt).unwrap();
-        assert!(matches!(a.state, attempts::AttemptState::Running), "{a:?}");
+        let attempt = r.attempt;
+        let running = q.core(move |st| {
+            let a = st.attempts.attempt("x1", attempt).unwrap();
+            (
+                matches!(a.state, attempts::AttemptState::Running),
+                format!("{a:?}"),
+            )
+        });
+        assert!(running.0, "{}", running.1);
     })
 }

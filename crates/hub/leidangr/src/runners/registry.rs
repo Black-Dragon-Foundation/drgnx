@@ -1721,8 +1721,7 @@ struct UpgradeEnds<'a> {
 
 impl Drop for UpgradeEnds<'_> {
     fn drop(&mut self) {
-        let name = self.name.to_string();
-        self.q.tell_owner(move |q| q.upgrade_done_on_owner(&name));
+        self.q.upgrade_done(self.name);
     }
 }
 

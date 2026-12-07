@@ -25,10 +25,9 @@ fn rebuilt_told(out: &mut Option<mpsc::UnboundedReceiver<Out>>) -> bool {
     told
 }
 
-/// A panic inside a message of the owner thread, with the queue's lock held (it is poisoned).
+/// A panic inside a message of the owner thread.
 async fn panic_in_owner(q: &Queue) -> villa::Result<()> {
-    q.ask_owner(|q| {
-        let _held = q.lock();
+    q.ask_owner(|_, _| {
         panic!("a test panic in a message of the owner thread");
     })
     .await
@@ -121,7 +120,7 @@ fn a_panic_rebuilds_the_queue_and_no_running_job_ends() {
     let alive: std::collections::HashSet<String> = ["xbusy".to_string()].into();
     let restored = rt.block_on(q.restore_owned(Kept::default(), alive));
     assert!(restored.is_ok(), "the restart story ran: {restored:?}");
-    let barrier = rt.block_on(q.ask_owner(|_| ()));
+    let barrier = rt.block_on(q.ask_owner(|_, _| ()));
     assert!(barrier.is_ok(), "the owner is up again: {barrier:?}");
     assert!(
         runs_here(&q, "xbusy"),
@@ -170,7 +169,7 @@ fn cancel_answers_waiting_asks() {
     let asks: Vec<_> = (0..3)
         .map(|_| {
             let q = q.clone();
-            rt.spawn("test:ask", async move { q.ask_owner(|_| ()).await })
+            rt.spawn("test:ask", async move { q.ask_owner(|_, _| ()).await })
         })
         .collect();
     assert!(
@@ -197,7 +196,7 @@ fn cancel_answers_waiting_asks() {
         "each waiting ask is cancelled, the submit included"
     );
     q.shutdown();
-    let late = rt.block_on(q.ask_owner(|_| ()));
+    let late = rt.block_on(q.ask_owner(|_, _| ()));
     assert_eq!(
         late.map_err(|e| e.kind()),
         Err(villa::Kind::Cancelled),
@@ -342,24 +341,24 @@ fn a_check_end_is_told_once_and_again_after_a_rebuild() {
     // more ticks before the acknowledgement give it no second time
     for _ in 0..2 {
         q.tick_soon();
-        let barrier = rt.block_on(q.ask_owner(|_| ()));
+        let barrier = rt.block_on(q.ask_owner(|_, _| ()));
         assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
         ends_given(&mut out, &mut given);
     }
     assert_eq!(given, vec!["c1".to_string()], "told once, not once a tick");
     // the job layer: the callbacks, then the acknowledgement
-    let ends = q.lock().store.untold();
+    let ends = q.core(|st| st.store.untold());
     assert_eq!(ends.len(), 1, "the store still holds it: not told yet");
     q.fire_check_ends(&ends);
     assert_eq!(heard.load(Ordering::SeqCst), 1, "its listeners were told");
     q.told(vec!["c1".into()]);
     q.tick_soon();
-    let barrier = rt.block_on(q.ask_owner(|_| ()));
+    let barrier = rt.block_on(q.ask_owner(|_, _| ()));
     assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
     ends_given(&mut out, &mut given);
     assert_eq!(given.len(), 1, "an acknowledged end is not given again");
     assert!(
-        q.lock().store.untold().is_empty(),
+        q.core(|st| st.store.untold().is_empty()),
         "the store holds no untold end"
     );
     // a second check ends; its acknowledgement never comes (the owner panics first)
@@ -465,22 +464,23 @@ impl Run {
     }
 
     fn snapshot(&self) -> Vec<jb::Job> {
-        self.q.lock().store.jobs()
+        self.q.core(|st| st.store.jobs())
     }
 
     /// A tick, and the job layer's acknowledgement of each start (the launch carried out).
     fn tick(&mut self) {
-        let before = self.q.lock().store.reads().live_all;
+        let before = self.q.core(|st| st.store.reads().live_all);
         let t = self.q.tick(self.now);
-        let after = self.q.lock().store.reads().live_all;
+        let after = self.q.core(|st| st.store.reads().live_all);
         assert_eq!(after - before, 1, "a tick reads the live jobs once");
         assert_eq!(
-            self.q.lock().store.view_matched(),
+            self.q.core(|st| st.store.view_matched()),
             Some(true),
             "the tick's view equals the store's reading"
         );
         for id in t.starts {
-            Queue::started_ack(&mut self.q.lock(), &id, &jb::Site::Local);
+            self.q
+                .core(move |st| Queue::started_ack(st, &id, &jb::Site::Local));
         }
     }
 
@@ -526,10 +526,10 @@ impl Run {
             Op::Clock(dt) => self.now += dt,
             Op::Restart => {
                 let here = self.here();
-                let alive = |id: &str| here.contains(id);
-                self.q.restart_on_owner(&alive, self.now);
+                let alive: std::collections::HashSet<String> = here.iter().cloned().collect();
+                self.q.restart_on_owner(alive.clone(), self.now);
                 let once = self.snapshot();
-                self.q.restart_on_owner(&alive, self.now);
+                self.q.restart_on_owner(alive, self.now);
                 assert_eq!(self.snapshot(), once, "a second restart changes nothing");
                 for id in &here {
                     assert!(
@@ -541,10 +541,14 @@ impl Run {
             Op::Panic => {
                 let here = self.here();
                 let generation = self.q.generation();
-                assert!(self.q.rebuild(), "the job store opens again");
+                assert!(
+                    self.q.hand(|q, st| q.rebuild(st)),
+                    "the job store opens again"
+                );
                 assert_eq!(self.q.generation(), generation + 1, "a new generation");
                 self.q.restore_kept_on_owner(Kept::default());
-                self.q.restart_on_owner(&|id| here.contains(id), self.now);
+                self.q
+                    .restart_on_owner(here.iter().cloned().collect(), self.now);
                 for id in &here {
                     assert!(
                         runs_here(&self.q, id),
@@ -594,9 +598,7 @@ impl Run {
         }
         let live: Vec<String> = self
             .q
-            .lock()
-            .store
-            .live_all()
+            .core(|st| st.store.live_all())
             .into_iter()
             .map(|j| j.id)
             .collect();
@@ -662,7 +664,7 @@ fn concurrent_senders_are_each_answered_and_the_state_holds() {
         .map(|id| {
             let (q, id) = (q.clone(), id.clone());
             rt.spawn("test:stop", async move {
-                q.ask_owner(move |q| q.stop_on_owner(&id, "t", 200).map(|_| ()))
+                q.ask_owner(move |q, st| q.stop_in(st, &id, "t", 200).map(|_| ()))
                     .await
             })
         })
@@ -678,14 +680,14 @@ fn concurrent_senders_are_each_answered_and_the_state_holds() {
     });
     assert_eq!(stopped, 8, "every job stops from where it is");
     // the one that ran here exits, and nothing is left
-    let ended = rt.block_on(q.ask_owner(|q| {
+    let ended = rt.block_on(q.ask_owner(|q, st| {
         for id in (0..8).map(|n| format!("c{n}")) {
-            if runs_here(q, &id) {
-                q.ended_on_owner(&id, Exited::new(forseti::Verdict::Pass, 1.0), 201);
-                q.release_on_owner(&id);
+            if q.job_in(st, &id).is_some_and(|j| j.phase.here()) {
+                q.ended_in(st, &id, Exited::new(forseti::Verdict::Pass, 1.0), 201);
+                q.release_in(st, &id);
             }
         }
-        q.lock().store.live_all().len()
+        st.store.live_all().len()
     }));
     assert!(matches!(ended, Ok(0)), "no job stays: {ended:?}");
 }

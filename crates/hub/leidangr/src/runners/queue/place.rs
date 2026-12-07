@@ -1,22 +1,10 @@
 use super::*;
 
 impl Queue {
-    /// One tick at NOW ([`Queue::tick_jobs`]): its look at the resource graph is part of it.
-    pub fn tick(&self, now: u64) -> Ticked {
-        self.tick_jobs(now)
-    }
-
     /// The test seam that counts this queue's ticks and holds one.
     #[cfg(any(test, feature = "test-support"))]
     pub fn tick_gate(&self) -> watch::TickGate {
         self.watch.gate.clone()
-    }
-
-    /// One tick at NOW: the state takes it as a message ([`Core::handle`]).
-    fn tick_jobs(&self, now: u64) -> Ticked {
-        // the checks that ended since the last call are told before this one's own work
-        self.take_check_ends();
-        self.lock().handle(self, Msg::Tick, now)
     }
 
     /// The tick of [`Msg::Tick`] over ST: graces that ended, then every queued job in the queue's order, placed or

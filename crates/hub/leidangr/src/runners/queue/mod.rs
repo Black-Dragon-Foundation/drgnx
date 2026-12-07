@@ -42,6 +42,8 @@ use tokio::sync::mpsc;
 mod asks;
 mod core;
 mod frames;
+#[cfg(any(test, feature = "test-support"))]
+mod hand;
 mod jobs;
 mod owner;
 mod place;
@@ -52,7 +54,7 @@ mod watch;
 use self::core::{Core, Msg};
 use self::routes::{QRoute, Routes};
 pub use owner::Out;
-pub use watch::{LockReport, RECENT_FRAMES};
+pub use watch::RECENT_FRAMES;
 
 /// How many messages the owner thread's mailbox holds that took a permit (`Submit`s, `Logged` and `Clock` frames).
 const MAILBOX: usize = 1024;
@@ -1034,7 +1036,6 @@ pub struct QueueCfg {
 
 /// The queue.
 pub struct Queue {
-    st: Mutex<Core>,
     local: LocalRunner,
     hub_id: String,
     exec_root: PathBuf,
@@ -1055,7 +1056,7 @@ pub struct Queue {
     keep_machine: Mutex<Option<MachineSink>>,
     /// Told of every check that ends ([`Queue::on_check_ended`]).
     check_cb: Mutex<Vec<CheckEndedCb>>,
-    /// Who holds `st` and the last frames, for `debug stacks` ([`Queue::lock_report`], [`Queue::recent_frames`]).
+    /// The last frames, for `debug stacks` ([`Queue::recent_frames`]).
     watch: watch::Watch,
     /// The owner thread `runners-queue`'s mailbox (`owner.rs`).
     mail: saman::owner::Mailbox<Msg>,
@@ -1076,6 +1077,9 @@ pub struct Queue {
     bus: Mutex<Option<straumr::Bus>>,
     /// The owner thread, until it is joined ([`Queue::shutdown`]).
     owner: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// A read-only connection on the job store's file, for the readers that cannot wait for the owner
+    /// ([`Queue::read_jobs`]).
+    reader: Mutex<jb::JobReader>,
 }
 
 /// Keeps the machine (`local` or a runner's name) a session's next jobs go to, by session id.
@@ -1339,12 +1343,20 @@ impl Queue {
                 e.message()
             ),
         };
+        let reader = match jb::JobReader::open(&cfg.store) {
+            Ok(r) => r,
+            Err(e) => panic!(
+                "runners: the job store at {} (to read): {}",
+                cfg.store.display(),
+                e.message()
+            ),
+        };
         let (mail, inbox) = saman::owner::Mailbox::new("runners-queue", MAILBOX);
         let (out_tx, out_rx) = mpsc::unbounded_channel();
-        let st = Self::core_over(store, &db);
-        let routes = st.routes.clone();
+        // the state is the owner thread's alone: it goes into the thread, and no other thread holds it
+        let core = Self::core_over(store, &db);
+        let routes = core.routes.clone();
         let q = Queue {
-            st: Mutex::new(st),
             local: cfg.local,
             hub_id: cfg.hub_id,
             exec_root: cfg.exec_root,
@@ -1367,6 +1379,7 @@ impl Queue {
             store_file: cfg.store,
             bus: Mutex::default(),
             owner: Mutex::default(),
+            reader: Mutex::new(reader),
         };
         let q = Arc::new(q);
         let weak = Arc::downgrade(&q);
@@ -1375,7 +1388,7 @@ impl Queue {
         let clock = saman::owner::inherit_clock();
         match saman::spawn_thread("runners-queue", move || {
             clock();
-            owner::serve(weak, inbox, out_tx)
+            owner::serve(weak, inbox, out_tx, core)
         }) {
             Ok(thread) => *saman::lock(&q.owner) = Some(thread),
             Err(e) => panic!("runners: the queue's owner thread: {}", e.message()),
@@ -1394,20 +1407,14 @@ impl Queue {
         st
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Core> {
-        let g = saman::lock(&self.st);
-        self.watch.took();
-        g
-    }
-
-    /// The queue's lock as `ratatoskr debug stacks` finds it: taken and let go again within WAIT (free), or not, with the
-    /// thread that took it last (the holder, while it is held) and how long ago. It never waits past WAIT.
-    pub fn lock_report(&self, wait: Duration) -> LockReport {
-        self.watch.report(|| self.st.try_lock().is_ok(), wait)
+    /// Every job the job store holds, read from the file as it was last committed, with no ask: for the readers that hold
+    /// a lock and cannot wait for the owner (a session's running jobs). The owner is not asked and holds no lock here.
+    pub fn read_jobs(&self) -> Vec<QJob> {
+        saman::lock(&self.reader).jobs()
     }
 
     /// The last [`RECENT_FRAMES`] frames the queue was given, oldest first, as lines (a `key` frame is named, never shown).
-    /// Not behind the queue's lock.
+    /// Read from a ring of its own, so it answers while the owner thread is busy.
     pub fn recent_frames(&self) -> Vec<String> {
         self.watch.recent()
     }
@@ -1448,17 +1455,16 @@ impl Queue {
     /// `runners/keys`: PAIRS held from now on. Started attempts still waiting for one get it now; a keyed attempt
     /// whose log waited for its keys (a hub restart) is attached again from where the hub's copy ends. The names now
     /// held.
-    #[doc(hidden)]
-    pub fn take_keys_on_owner(
+    pub(super) fn take_keys_in(
         &self,
+        st: &mut Core,
         pairs: impl IntoIterator<Item = (String, secrecy::SecretString)>,
         now: u64,
     ) -> Vec<String> {
         let held = self.keys.take(pairs);
-        let mut st = self.lock();
         let waiting: Vec<(String, u32)> = st.keyed.keys().cloned().collect();
         for (job, attempt) in waiting {
-            self.send_keys(&mut st, &job, attempt, now);
+            self.send_keys(st, &job, attempt, now);
         }
         // the keyed attempts on runners with no redactor yet: once every key of theirs is held, their logs are taken
         // in again
@@ -1484,7 +1490,7 @@ impl Queue {
                 attempt,
                 nonce,
             };
-            let from = self.new_redactor(&st, &r, true);
+            let from = self.new_redactor(st, &r, true);
             if let Some(rr) = st.runners.get(&runner) {
                 rr.session.send(Frame::Attach {
                     r,
@@ -1597,15 +1603,12 @@ impl Queue {
     }
 
     /// Whether a runner of that name is known.
-    #[doc(hidden)]
-    pub fn has_runner_on_owner(&self, name: &str) -> bool {
-        self.lock().runners.contains_key(name)
+    pub(super) fn has_runner_in(&self, st: &mut Core, name: &str) -> bool {
+        st.runners.contains_key(name)
     }
 
     /// Runner NAME's row.
-    #[doc(hidden)]
-    pub fn runner_on_owner(&self, name: &str) -> Option<RunnerRow> {
-        let st = self.lock();
+    pub(super) fn runner_in(&self, st: &mut Core, name: &str) -> Option<RunnerRow> {
         let r = st.runners.get(name)?;
         let state = match &r.state {
             _ if r.upgrade.is_some() => "draining: its bundle is upgraded once its jobs end".into(),
@@ -1642,9 +1645,7 @@ impl Queue {
 
     /// Runner NAME's bundle is new (it was added, or upgraded): unproven in the store, offered no job until its health
     /// check, due now, passes.
-    #[doc(hidden)]
-    pub fn set_unproven_on_owner(&self, name: &str) {
-        let mut st = self.lock();
+    pub(super) fn set_unproven_in(&self, st: &mut Core, name: &str) {
         if let Err(e) = st.store.set_health(name, Some(&Health::Unproven)) {
             tracing::warn!("runners: {name}: its health in runtime.db: {}", e.message());
         }
@@ -1656,17 +1657,9 @@ impl Queue {
         }
     }
 
-    /// Runner NAME's bundle passed a check at AT, before the test (a runner recorded and proven).
-    #[cfg(test)]
-    pub(crate) fn proven(&self, name: &str, at: u64) {
-        let h = Health::Healthy { at };
-        self.lock().store.set_health(name, Some(&h)).unwrap();
-    }
-
     /// Runner NAME is gone: its health row goes with it.
-    #[doc(hidden)]
-    pub fn forget_health_on_owner(&self, name: &str) {
-        if let Err(e) = self.lock().store.set_health(name, None) {
+    pub(super) fn forget_health_in(&self, st: &mut Core, name: &str) {
+        if let Err(e) = st.store.set_health(name, None) {
             tracing::warn!("runners: {name}: its health in runtime.db: {}", e.message());
         }
     }
@@ -1675,13 +1668,12 @@ impl Queue {
     /// have ended, or with the attempts still running once [`forseti::drain::DRAIN_ABANDON_S`] has passed (the drain
     /// then ends: it takes jobs again). Dropping the answer's receiver (the upgrade stopped) ends the drain too. A
     /// runner the queue doesn't know is drained at once. [`Queue::upgrade_done`] ends a drain that succeeded.
-    #[doc(hidden)]
-    pub fn upgrade_drain_on_owner(
+    pub(super) fn upgrade_drain_in(
         &self,
+        st: &mut Core,
         name: &str,
     ) -> tokio::sync::oneshot::Receiver<Result<(), Vec<String>>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let mut st = self.lock();
         match st.runners.get_mut(name) {
             Some(r) => {
                 r.upgrade = Some(UpgradeDrain {
@@ -1693,32 +1685,28 @@ impl Queue {
                 annall::done(tx.send(Ok(())).map_err(|_| "gone"), "upgrade");
             }
         }
-        drop(st);
         self.wake.notify_one();
         rx
     }
 
     /// Runner NAME's upgrade is over (its bundle swapped, or the swap failed): its drain ends.
-    #[doc(hidden)]
-    pub fn upgrade_done_on_owner(&self, name: &str) {
-        if let Some(r) = self.lock().runners.get_mut(name) {
+    pub(super) fn upgrade_done_in(&self, st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
             r.upgrade = None;
         }
     }
 
     /// Runner NAME's health check is due at the next tick.
-    #[doc(hidden)]
-    pub fn check_now_on_owner(&self, name: &str) {
-        if let Some(r) = self.lock().runners.get_mut(name) {
+    pub(super) fn check_now_in(&self, st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
             r.next_check = 1;
         }
     }
 
     /// Whether runner NAME has no link and wants one: it is out of reach, or benched with its link gone (a benched
     /// runner returns by a health check, which needs a link). One that waits on a login or on its user does not.
-    #[doc(hidden)]
-    pub fn needs_redial_on_owner(&self, name: &str) -> bool {
-        self.lock().runners.get(name).is_some_and(|r| {
+    pub(super) fn needs_redial_in(&self, st: &mut Core, name: &str) -> bool {
+        st.runners.get(name).is_some_and(|r| {
             matches!(
                 r.state,
                 RunnerState::Unreachable { .. }
@@ -1731,31 +1719,26 @@ impl Queue {
     }
 
     /// How many runners are known.
-    #[doc(hidden)]
-    pub fn runners_on_owner(&self) -> usize {
-        self.lock().runners.len()
+    pub(super) fn runners_in(&self, st: &mut Core) -> usize {
+        st.runners.len()
     }
 
     /// How many runners other than this machine's own are known: the machines a job's inputs may need freezing for.
-    #[doc(hidden)]
-    pub fn remote_runners_on_owner(&self) -> usize {
-        self.lock().runners.keys().filter(|n| *n != LOCAL).count()
+    pub(super) fn remote_runners_in(&self, st: &mut Core) -> usize {
+        st.runners.keys().filter(|n| *n != LOCAL).count()
     }
 
     /// This machine's job slots, `(all, free)`: what it takes at once ([`LocalRunner::slots`], never fewer than run
     /// here now) and how many of them no queued job here holds.
-    #[doc(hidden)]
-    pub fn local_slots_on_owner(&self) -> (usize, usize) {
-        let running = self.lock().local_running_now().len();
+    pub(super) fn local_slots_in(&self, st: &mut Core) -> (usize, usize) {
+        let running = st.local_running_now().len();
         let all = self.local.slots().max(running);
         (all, all - running)
     }
 
     /// Whether a tick has work: a job waits or is stopping, an attempt is on a runner (its grace may end), or an end
     /// is still to be told.
-    #[doc(hidden)]
-    pub fn busy_on_owner(&self) -> bool {
-        let st = self.lock();
+    pub(super) fn busy_in(&self, st: &mut Core) -> bool {
         !st.runners.is_empty() || !st.outbox.is_empty() || st.store.any_busy()
     }
 
@@ -1782,14 +1765,13 @@ impl Queue {
     }
 
     /// A runner the queue may place on, over SESSION: it says `hello` now and is ready at its `hello-ok`.
-    #[doc(hidden)]
-    pub fn add_runner_on_owner(&self, r: RemoteRunner, session: Session) {
+    pub(super) fn add_runner_in(&self, st: &mut Core, r: RemoteRunner, session: Session) {
         session.send(Frame::Hello {
             version: PROTO_VERSION,
             hub_id: self.hub_id.clone(),
         });
         let name = r.name.clone();
-        self.lock().runners.insert(
+        st.runners.insert(
             name,
             Remote {
                 r,
@@ -1814,9 +1796,8 @@ impl Queue {
 
     /// Runner NAME's features as its probe offered them (the registry's record at a link; each health check's probe
     /// after).
-    #[doc(hidden)]
-    pub fn set_features_on_owner(&self, name: &str, features: Vec<String>) {
-        if let Some(r) = self.lock().runners.get_mut(name) {
+    pub(super) fn set_features_in(&self, st: &mut Core, name: &str, features: Vec<String>) {
+        if let Some(r) = st.runners.get_mut(name) {
             r.features = features;
             r.probed = true;
         }
@@ -1824,35 +1805,38 @@ impl Queue {
 
     /// VALUE added to (ON) or removed from PROJECT's CLASS allow-list, kept in the job store (`runner_allow`); the list
     /// after.
-    #[doc(hidden)]
-    pub fn set_allow_on_owner(
+    pub(super) fn set_allow_in(
         &self,
+        st: &mut Core,
         project: &ProjectId,
         class: &str,
         value: &str,
         on: bool,
     ) -> villa::Result<Vec<String>> {
-        let mut st = self.lock();
         let list = st.allow.set(project, class, value, on)?;
         st.store.put_allow(project.as_str(), class, &list)?;
         Ok(list)
     }
 
     /// PROJECT's CLASS allow-list.
-    pub(super) fn allow_list_on_owner(&self, project: &ProjectId, class: &str) -> Vec<String> {
-        self.lock().allow.list(project, class)
+    pub(super) fn allow_list_in(
+        &self,
+        st: &mut Core,
+        project: &ProjectId,
+        class: &str,
+    ) -> Vec<String> {
+        st.allow.list(project, class)
     }
 
     /// FEATURE switched ON or off on this machine for PROJECT's jobs, kept in the job store (`local_feature`); the set
     /// after.
-    #[doc(hidden)]
-    pub fn set_local_feature_on_owner(
+    pub(super) fn set_local_feature_in(
         &self,
+        st: &mut Core,
         project: &ProjectId,
         feature: Feature,
         on: bool,
     ) -> BTreeSet<(Feature, ProjectId)> {
-        let mut st = self.lock();
         let entry = (feature, project.clone());
         if on {
             st.local_enabled.insert(entry);
@@ -1876,29 +1860,33 @@ impl Queue {
     }
 
     /// This machine's opt-in features, per project.
-    #[doc(hidden)]
-    pub fn local_features_on_owner(&self) -> BTreeSet<(Feature, ProjectId)> {
-        self.lock().local_enabled.clone()
+    pub(super) fn local_features_in(&self, st: &mut Core) -> BTreeSet<(Feature, ProjectId)> {
+        st.local_enabled.clone()
     }
 
     /// Whether this machine has FEATURE switched on for PROJECT's jobs.
-    #[doc(hidden)]
-    pub fn local_feature_on_owner(&self, project: &ProjectId, feature: Feature) -> bool {
-        self.lock()
-            .local_enabled
-            .contains(&(feature, project.clone()))
+    pub(super) fn local_feature_in(
+        &self,
+        st: &mut Core,
+        project: &ProjectId,
+        feature: Feature,
+    ) -> bool {
+        st.local_enabled.contains(&(feature, project.clone()))
     }
 
     /// Job ID's spec as the queue holds it (an artifact job's, which no start request carries).
-    #[doc(hidden)]
-    pub fn spec_on_owner(&self, id: &str) -> Option<JobSpec> {
-        self.lock().job(id).map(|j| j.spec)
+    pub(super) fn spec_in(&self, st: &mut Core, id: &str) -> Option<JobSpec> {
+        st.job(id).map(|j| j.spec)
     }
 
     /// Runner NAME's opt-in features per project, as the registry's record has them.
-    #[doc(hidden)]
-    pub fn set_enabled_on_owner(&self, name: &str, enabled: BTreeSet<(Feature, ProjectId)>) {
-        if let Some(r) = self.lock().runners.get_mut(name) {
+    pub(super) fn set_enabled_in(
+        &self,
+        st: &mut Core,
+        name: &str,
+        enabled: BTreeSet<(Feature, ProjectId)>,
+    ) {
+        if let Some(r) = st.runners.get_mut(name) {
             r.enabled = enabled;
         }
     }
@@ -1922,25 +1910,48 @@ impl Queue {
                     LinkError::NeedsLogin(l) => Some(l.clone()),
                     _ => None,
                 };
-                if let Some(l) = login
-                    && let Some(r) = self.lock().runners.get_mut(&cfg.name)
-                {
-                    r.state = RunnerState::NeedsLogin(l.command(&cfg.host));
+                if let Some(l) = login {
+                    let (name, command) = (cfg.name.clone(), l.command(&cfg.host));
+                    let told = self
+                        .ask_owner(move |_, st| {
+                            if let Some(r) = st.runners.get_mut(&name) {
+                                r.state = RunnerState::NeedsLogin(command);
+                            }
+                        })
+                        .await;
+                    if let Err(e) = told {
+                        tracing::warn!(
+                            "runners: {}: its login is not noted: {}",
+                            cfg.name,
+                            e.message()
+                        );
+                    }
                 }
                 return Err(e);
             }
         };
         let session = Session::start(&cfg.name, channels, self.route(), self.link_events());
-        if !self.set_session_on_owner(&cfg.name, session.clone()) {
-            self.add_runner_on_owner(remote, session);
+        let name = cfg.name.clone();
+        // one message: a runner the queue knows takes the new session, else the first link adds it
+        let linked = self
+            .ask_owner(move |q, st| {
+                if !q.set_session_in(st, &name, session.clone()) {
+                    q.add_runner_in(st, remote, session);
+                }
+            })
+            .await;
+        if let Err(e) = linked {
+            tracing::warn!(
+                "runners: {}: its link is not given to the queue: {}",
+                cfg.name,
+                e.message()
+            );
         }
         Ok(())
     }
 
     /// The user's `runners/unbench`: NAME back in rotation, with no strikes.
-    #[doc(hidden)]
-    pub fn unbench_on_owner(&self, name: &str) {
-        let mut st = self.lock();
+    pub(super) fn unbench_in(&self, st: &mut Core, name: &str) {
         let health = st.store.health(name);
         if let Some(r) = st.runners.get_mut(name) {
             r.strikes.clear();
@@ -1952,16 +1963,13 @@ impl Queue {
     }
 
     /// Runner NAME's session now (to end it before a new link is made).
-    #[doc(hidden)]
-    pub fn session_on_owner(&self, name: &str) -> Option<Session> {
-        self.lock().runners.get(name).map(|r| r.session.clone())
+    pub(super) fn session_in(&self, st: &mut Core, name: &str) -> Option<Session> {
+        st.runners.get(name).map(|r| r.session.clone())
     }
 
     /// Runner NAME on a new SESSION (a reconnect, or a changed profile): it says `hello` now and is ready at its
     /// `hello-ok`; its strikes stay. False when no runner of that name is known.
-    #[doc(hidden)]
-    pub fn set_session_on_owner(&self, name: &str, session: Session) -> bool {
-        let mut st = self.lock();
+    pub(super) fn set_session_in(&self, st: &mut Core, name: &str, session: Session) -> bool {
         let Some(r) = st.runners.get_mut(name) else {
             return false;
         };
@@ -1975,9 +1983,14 @@ impl Queue {
     }
 
     /// Runner NAME's trust and accept as its registry record now says.
-    #[doc(hidden)]
-    pub fn set_runner_on_owner(&self, name: &str, trust: RunnerTrust, accept: Accept) -> bool {
-        match self.lock().runners.get_mut(name) {
+    pub(super) fn set_runner_in(
+        &self,
+        st: &mut Core,
+        name: &str,
+        trust: RunnerTrust,
+        accept: Accept,
+    ) -> bool {
+        match st.runners.get_mut(name) {
             Some(r) => {
                 r.r.trust = trust;
                 r.r.accept = accept;
@@ -1988,22 +2001,17 @@ impl Queue {
     }
 
     /// How many jobs are offered to, or running on, runner NAME.
-    #[doc(hidden)]
-    pub fn runner_jobs_on_owner(&self, name: &str) -> u32 {
-        self.lock().on_runner(name) as u32
+    pub(super) fn runner_jobs_in(&self, st: &mut Core, name: &str) -> u32 {
+        st.on_runner(name) as u32
     }
 
     /// The memory runner NAME had available at its last ready, MiB: what the runner list counts its room for jobs from.
-    #[doc(hidden)]
-    pub fn available_mib_on_owner(&self, name: &str) -> Option<u64> {
-        let st = self.lock();
+    pub(super) fn available_mib_in(&self, st: &mut Core, name: &str) -> Option<u64> {
         Some(st.runners.get(name)?.ready.as_ref()?.available_mib)
     }
 
     /// Runner NAME forgotten (its session ends). Refused, with the reason, while a job is on it.
-    #[doc(hidden)]
-    pub fn remove_runner_on_owner(&self, name: &str) -> villa::Result<()> {
-        let mut st = self.lock();
+    pub(super) fn remove_runner_in(&self, st: &mut Core, name: &str) -> villa::Result<()> {
         let busy = st.on_runner(name);
         if busy > 0 {
             return Err(villa::Error::invalid(format!(
@@ -2156,9 +2164,7 @@ impl Queue {
 
     /// The rows and the history the database kept (a hub restart): each job's rows come back, and placement learns
     /// again from the runs, in the order it first did.
-    #[doc(hidden)]
-    pub fn restore_kept_on_owner(&self, k: Kept) {
-        let mut st = self.lock();
+    pub(super) fn restore_kept_in(&self, st: &mut Core, k: Kept) {
         for r in k.rows {
             st.rows
                 .entry(r.job)
@@ -2179,43 +2185,46 @@ impl Queue {
 
     /// The unit list the latest job of stage ID listed at the tree TREE_KEY: the units with their dependencies. None: none
     /// listed at this tree, so no key can be made (the passes are the job store's, [`jb::Store::unit_list`]).
-    #[doc(hidden)]
-    pub fn unit_list_on_owner(
+    pub(super) fn unit_list_in(
         &self,
+        st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
     ) -> Option<Vec<forseti::passkey::UnitDef>> {
-        self.lock().store.unit_list(&id.digest(), tree_key)
+        st.store.unit_list(&id.digest(), tree_key)
     }
 
     /// The units of stage ID at TREE_KEY (its files FILES) that `jobs green` finds no pass for within MAX_AGE of NOW
     /// ([`jb::Store::green`]); none: the stage's units were never listed at this tree.
-    pub(super) fn green_missing_on_owner(
+    pub(super) fn green_missing_in(
         &self,
+        st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
         files: &[(String, String)],
         now: u64,
         max_age: Option<u64>,
     ) -> Option<Vec<String>> {
-        self.lock().store.green(id, tree_key, files, now, max_age)
+        st.store.green(id, tree_key, files, now, max_age)
     }
 
     /// The job and time of the pass that answers stage ID at TREE_KEY whole ([`jb::Store::reuse`]).
-    pub(super) fn reuse(
+    pub(super) fn reuse_in(
         &self,
+        st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
         files: &[(String, String)],
     ) -> Option<(String, u64)> {
-        self.lock().store.reuse(id, tree_key, files)
+        st.store.reuse(id, tree_key, files)
     }
 
     /// The pass that answers a check's job in place of a run: [`Queue::reuse`], unless the check asks for a fresh run
     /// (FRESH) or the job is a timing job (TIMING), which a pass never answers. Whose pass it is lies in the stage's
     /// identity (its role): a gate's stage is answered by a gate's passes and an author's by an author's.
-    pub(super) fn reusable_on_owner(
+    pub(super) fn reusable_in(
         &self,
+        st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
         files: &[(String, String)],
@@ -2225,7 +2234,7 @@ impl Queue {
         if fresh || timing {
             return None;
         }
-        self.reuse(id, tree_key, files)
+        self.reuse_in(st, id, tree_key, files)
     }
 
     /// The architecture a stage is planned for: what its entry names (`arch = "…"`), else the one placement would take:
@@ -2233,9 +2242,8 @@ impl Queue {
     /// machine, which is then the only one to run it). The plan makes it the stage's identity and the job's placement
     /// constraint, so a pass is of the machine kind that ran it and the hub's own arch decides nothing for a runner's job.
     /// The architecture the fleet's first runner has: the one placement takes for a stage that names none.
-    pub(super) fn fleet_arch_on_owner(&self) -> String {
-        self.lock()
-            .runners
+    pub(super) fn fleet_arch_in(&self, st: &mut Core) -> String {
+        st.runners
             .values()
             .map(|r| r.r.arch.clone())
             .find(|a| !a.is_empty())
@@ -2265,9 +2273,8 @@ impl Queue {
 
     /// `jobs records prune`: the passes go with their jobs, so this drops the jobs ended for [`PASSES_KEPT_S`] (14
     /// days); how many went.
-    pub(super) fn prune_records_on_owner(&self, now: u64) -> usize {
-        self.lock()
-            .store
+    pub(super) fn prune_records_in(&self, st: &mut Core, now: u64) -> usize {
+        st.store
             .prune(now.saturating_sub(PASSES_KEPT_S))
             .unwrap_or_default()
     }
@@ -2285,12 +2292,12 @@ impl Queue {
 
     /// `jobs.wait-limit` from now on, as READ says at each transition (never kept: a change applies at once).
     pub fn read_wait_limit(&self, read: WaitLimit) {
-        self.lock().wait_limit = Some(read);
+        self.setup_tell(move |_, st| st.wait_limit = Some(read));
     }
 
     /// `jobs.sizing` from now on, as READ says at each sizing (never kept: a change applies at once).
     pub fn read_sizing(&self, read: SizingRead) {
-        self.lock().sizing = Some(read);
+        self.setup_tell(move |_, st| st.sizing = Some(read));
     }
 
     /// Each job the store holds here counts what its slice uses now (this tick's reading, keyed by the store's jobs
@@ -2323,12 +2330,10 @@ impl Queue {
 
     /// Whether a job of SPEC (its name the job's id) may need what it names: each a job the queue holds or saw end,
     /// and none that waits on it (a cycle, named in order from the new job). The error is in the user's words.
-    #[doc(hidden)]
-    pub fn check_needs_on_owner(&self, spec: &JobSpec) -> villa::Result<()> {
+    pub(super) fn check_needs_in(&self, st: &mut Core, spec: &JobSpec) -> villa::Result<()> {
         if spec.needs.is_empty() {
             return Ok(());
         }
-        let st = self.lock();
         if let Some(n) = spec.needs.iter().find(|n| st.store.get(&n.0).is_none()) {
             return Err(villa::Error::invalid(format!(
                 "it needs job {n}, which the queue doesn't know"
@@ -2361,25 +2366,23 @@ impl Queue {
     /// A job enters the queue at NOW, and the queue's tick is woken. With frozen inputs, its trust is theirs (design
     /// §6.6: from what the public origin has, and the keys it names), whatever the spec said, and they are kept in
     /// `rq_input`.
-    #[doc(hidden)]
-    pub fn submit_on_owner(&self, s: Submit, now: u64) {
-        self.enter_on_owner(s, now);
+    pub(super) fn submit_in(&self, st: &mut Core, s: Submit, now: u64) {
+        self.enter_in(st, s, now);
         self.wake_tick();
     }
 
     /// [`submit`](Self::submit) without waking the tick: a caller that ticks at once itself (`exec`'s start, so a job
     /// admitted at once is its own to launch, never the background tick's) wakes it after that tick.
-    #[doc(hidden)]
-    pub fn enter_on_owner(&self, mut s: Submit, now: u64) {
+    pub(super) fn enter_in(&self, st: &mut Core, mut s: Submit, now: u64) {
         // the session's preference, the user's move: its job goes there when it names no machine and may go there
         if s.place.machine == Machine::Auto
             && let Some(to) = s
                 .session
                 .as_ref()
-                .and_then(|sid| self.lock().prefs.get(sid).cloned())
+                .and_then(|sid| st.prefs.get(sid).cloned())
         {
             let probe = new_job(&s, now);
-            if Self::refusal_on(&self.lock(), &probe, &to).is_none() {
+            if Self::refusal_on(st, &probe, &to).is_none() {
                 s.place.machine = to;
                 s.place.by_user = true;
             }
@@ -2394,7 +2397,6 @@ impl Queue {
         let mut builds: Vec<Submit> = vec![];
         let mut out = vec![];
         {
-            let mut st = self.lock();
             for u in s.spec.artifacts.clone() {
                 let st = &mut *st;
                 let want = artifacts::want(
@@ -2494,9 +2496,8 @@ impl Queue {
         }
         // the builds first: the store takes a job only once every job it needs is in it
         for b in builds {
-            self.enter_on_owner(b, now);
+            self.enter_in(st, b, now);
         }
-        let mut st = self.lock();
         let j = new_job(&s, now);
         // a build its consumer claimed has its row ([`artifacts::want`]); one entered by itself claims its own
         if let Some(key) = j.builds.clone()
@@ -2536,7 +2537,7 @@ impl Queue {
                 if let Some(f) = &s.inputs {
                     st.keep_inputs(f);
                 }
-                self.carry(&mut st, fx, None, now, &mut out)
+                self.carry(st, fx, None, now, &mut out)
             }
             Err(e) => tracing::warn!("runners: job {}: {}", s.id, e.message()),
         }
@@ -2574,7 +2575,7 @@ impl Slot {
         // in a launch task, and in a `Drop`)
         let id = self.id.clone();
         self.q
-            .tell_owner(move |q| Queue::started_ack(&mut q.lock(), &id, &jb::Site::Local));
+            .tell_owner(move |_, st| Queue::started_ack(st, &id, &jb::Site::Local));
     }
 }
 
@@ -2584,7 +2585,7 @@ impl Drop for Slot {
             && self.generation == self.q.generation.load(std::sync::atomic::Ordering::SeqCst)
         {
             let id = self.id.clone();
-            self.q.tell_owner(move |q| q.release_on_owner(&id));
+            self.q.tell_owner(move |q, st| q.release_in(st, &id));
         }
     }
 }

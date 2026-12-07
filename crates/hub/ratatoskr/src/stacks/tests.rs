@@ -40,7 +40,6 @@ fn the_dump_is_one_file_with_every_part_and_no_secret() {
     for title in [
         "threads",
         "accept loop",
-        "runners queue lock",
         "runners queue: owner thread",
         "runners queue: last frames",
         "runtime workers",

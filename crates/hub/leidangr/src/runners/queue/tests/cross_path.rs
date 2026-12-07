@@ -96,10 +96,12 @@ impl Run {
     /// The gate job `x1` (stage `nextest`, units `u1` and `u2`) run to its end on this queue's runner.
     async fn gate_job(&mut self, name: &str) {
         self.until("the runner to be ready", |q| {
-            q.lock()
-                .runners
-                .get(name)
-                .is_some_and(|r| r.ready.is_some() && matches!(r.state, RunnerState::Ready))
+            let name = name.to_string();
+            q.core(move |st| {
+                st.runners
+                    .get(&name)
+                    .is_some_and(|r| r.ready.is_some() && matches!(r.state, RunnerState::Ready))
+            })
         })
         .await;
         self.q.submit_on_owner(
@@ -132,36 +134,39 @@ impl Run {
             deps: vec![],
         });
         let keys = id.unit_keys(&units, &unit_files());
-        let st = self.q.lock();
-        ["u1", "u2"]
-            .iter()
-            .map(|u| {
-                (
-                    u.to_string(),
-                    st.store.pass(&id.digest(), u, &keys[*u]).is_some(),
-                )
-            })
-            .collect()
+        self.q.core(move |st| {
+            ["u1", "u2"]
+                .iter()
+                .map(|u| {
+                    (
+                        u.to_string(),
+                        st.store.pass(&id.digest(), u, &keys[*u]).is_some(),
+                    )
+                })
+                .collect()
+        })
     }
 
     /// The runs placement learned from, without the machine each ran on: verdict and how many.
     fn history(&self) -> Vec<String> {
-        let st = self.q.lock();
-        let key = forseti::history_key(&st.store.get("x1").unwrap().spec);
-        st.history_of(&key)
-            .iter()
-            .map(|r| format!("{:?}", r.verdict))
-            .collect()
+        self.q.core(|st| {
+            let key = forseti::history_key(&st.store.get("x1").unwrap().spec);
+            st.history_of(&key)
+                .iter()
+                .map(|r| format!("{:?}", r.verdict))
+                .collect()
+        })
     }
 
     /// The runs' machines.
     fn machines(&self) -> Vec<String> {
-        let st = self.q.lock();
-        let key = forseti::history_key(&st.store.get("x1").unwrap().spec);
-        st.history_of(&key)
-            .iter()
-            .map(|r| r.machine.clone())
-            .collect()
+        self.q.core(|st| {
+            let key = forseti::history_key(&st.store.get("x1").unwrap().spec);
+            st.history_of(&key)
+                .iter()
+                .map(|r| r.machine.clone())
+                .collect()
+        })
     }
 
     /// What the job layer was told of its end: the attempt, the verdict and each row, without the machine.
@@ -192,9 +197,9 @@ impl Run {
     }
 }
 
-// [D] the hub's start registers this machine's own runner when `here::start` returns, not by a message the owner takes
-// later: a queue nobody restored (every hand-fed one) holds all its messages, so a registration told to it is lost and
-// the runner never gets ready (the cross-path row below then waits for ever)
+// [D] the hub's start registers this machine's own runner as a setup message: the owner takes it before the restore
+// (a queue nobody restored, as every hand-fed one, holds every other message), so the runner is there for the next call
+// and gets ready (the cross-path row below then does not wait for ever)
 #[test]
 fn the_local_runner_is_registered_when_start_returns() {
     saman::block_on_current(async move {

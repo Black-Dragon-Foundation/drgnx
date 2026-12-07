@@ -1043,7 +1043,7 @@ mod drill {
             .set_tell(move |e, data| saman::lock(&to).push((e.to_string(), data)));
         // its restart story, from the store alone: nothing here ran, the attempt on r1 is detached until its hello
         q.restore_kept_on_owner(rq::kept(&db).await);
-        q.restart_on_owner(&|_| false, d.now());
+        q.restart_on_owner(Default::default(), d.now());
         (d.q, d.events, d.store, d.db) = (q, events, Some(store), db);
         if editor {
             d.hold(&v);

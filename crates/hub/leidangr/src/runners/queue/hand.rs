@@ -1,0 +1,437 @@
+//! The hand-fed tests' way into the queue: each call is a message to the queue's real owner thread, answered to the
+//! calling thread, which waits for it. The state stays the owner's alone; there is no second door to it. A call runs as a
+//! setup message, so it is answered before any restore (a hand-fed queue is never restored), and it never waits on a
+//! runtime: a test may call it inside `block_on`.
+//!
+//! Test code only (`test` and the `test-support` feature, which the fleet tests of `ratatoskr` use). The names are the
+//! ones the bodies had before the owner thread; the calls are the public asks, in a blocking spelling.
+
+use super::*;
+use std::future::Future;
+use std::task::{Context, Poll, Wake, Waker};
+
+/// FUT to its end on this thread, with no runtime: the thread parks while the owner works.
+fn block<F: Future>(fut: F) -> F::Output {
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut fut = std::pin::pin!(fut);
+    loop {
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(v) => return v,
+            Poll::Pending => std::thread::park(),
+        }
+    }
+}
+
+impl Queue {
+    /// F run on the owner thread over its state, and its answer: the one door of everything below.
+    pub(super) fn hand<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Queue, &mut Core) -> R + Send + 'static,
+    ) -> R {
+        match block(self.setup_ask(f)) {
+            Ok(r) => r,
+            Err(e) => panic!("the queue's owner did not answer: {}", e.message()),
+        }
+    }
+
+    /// One tick at NOW, after the checks that ended since are told (what the job layer does in two steps).
+    pub fn tick(&self, now: u64) -> Ticked {
+        self.hand(move |q, st| {
+            q.take_check_ends_in(st);
+            st.handle(q, Msg::Tick, now)
+        })
+    }
+
+    /// A runner's link event at NOW: frames into the attempt state machine, its effects carried out.
+    pub fn on_link(&self, ev: LinkEvent, now: u64) -> Vec<Outcome> {
+        self.hand(move |q, st| {
+            let out = st.handle(q, Msg::Link(Box::new(ev)), now).outcomes;
+            q.heard.notify_waiters();
+            out
+        })
+    }
+
+    /// The checks that ended and were not told yet, told to their callbacks and returned, then acknowledged.
+    pub fn take_check_ends(&self) -> Vec<runstav::methods::runners::CheckEnded> {
+        self.hand(|q, st| q.take_check_ends_in(st))
+    }
+
+    pub fn submit_on_owner(&self, s: Submit, now: u64) {
+        self.hand(move |q, st| q.submit_in(st, s, now))
+    }
+
+    pub fn adopt_on_owner(&self, id: &str, own: Priority, now: u64) {
+        let id = id.to_string();
+        self.hand(move |q, st| q.adopt_in(st, &id, own, now))
+    }
+
+    pub fn serve_on_owner(&self, s: Submit, now: u64) -> villa::Result<()> {
+        self.hand(move |q, st| q.serve_in(st, s, now))
+    }
+
+    pub fn ended_on_owner(&self, id: &str, e: Exited, now: u64) -> Option<End> {
+        let id = id.to_string();
+        self.hand(move |q, st| q.ended_in(st, &id, e, now))
+    }
+
+    pub fn release_on_owner(&self, id: &str) {
+        let id = id.to_string();
+        self.hand(move |q, st| q.release_in(st, &id))
+    }
+
+    pub fn stop_on_owner(&self, id: &str, by: &str, now: u64) -> villa::Result<Phase> {
+        let (id, by) = (id.to_string(), by.to_string());
+        self.hand(move |q, st| q.stop_in(st, &id, &by, now))
+    }
+
+    pub fn cloud_gone_on_owner(&self, runner: &str, now: u64) -> Vec<Outcome> {
+        let runner = runner.to_string();
+        self.hand(move |q, st| q.cloud_gone_in(st, &runner, now))
+    }
+
+    /// The store's restart at NOW over the jobs ALIVE says still run here.
+    pub fn restart_on_owner(
+        &self,
+        alive: std::collections::HashSet<String>,
+        now: u64,
+    ) -> Vec<Outcome> {
+        self.hand(move |q, st| q.restart_in(st, &|id| alive.contains(id), now))
+    }
+
+    pub fn restore_kept_on_owner(&self, k: Kept) {
+        self.hand(move |q, st| q.restore_kept_in(st, k))
+    }
+
+    pub fn job_on_owner(&self, id: &str) -> Option<QJob> {
+        let id = id.to_string();
+        self.hand(move |q, st| q.job_in(st, &id))
+    }
+
+    pub fn row_on_owner(&self, id: &str) -> Option<Row> {
+        let id = id.to_string();
+        self.hand(move |q, st| q.row_in(st, &id))
+    }
+
+    pub fn spec_on_owner(&self, id: &str) -> Option<JobSpec> {
+        let id = id.to_string();
+        self.hand(move |q, st| q.spec_in(st, &id))
+    }
+
+    pub fn pins_on_owner(&self) -> Vec<String> {
+        self.hand(|q, st| q.pins_in(st))
+    }
+
+    pub fn pin_artifact_on_owner(&self, id: &str, on: bool) -> villa::Result<bool> {
+        let id = id.to_string();
+        self.hand(move |q, st| q.pin_artifact_in(st, &id, on))
+    }
+
+    pub fn retire_on_owner(&self, paths: &[String]) -> u32 {
+        let paths = paths.to_vec();
+        self.hand(move |q, st| q.retire_in(st, &paths))
+    }
+
+    pub fn prefer_on_owner(&self, session: &str, to: Machine) -> villa::Result<String> {
+        let session = session.to_string();
+        self.hand(move |q, st| q.prefer_in(st, &session, to))
+    }
+
+    pub fn move_job_on_owner(&self, id: &str, to: Machine) -> villa::Result<Moved> {
+        let id = id.to_string();
+        self.hand(move |q, st| q.move_job_in(st, &id, to))
+    }
+
+    pub fn restart_on_on_owner(
+        &self,
+        id: &str,
+        to: Machine,
+        now: u64,
+    ) -> villa::Result<Vec<Outcome>> {
+        let id = id.to_string();
+        self.hand(move |q, st| q.restart_on_in(st, &id, to, now))
+    }
+
+    pub fn runner_on_owner(&self, name: &str) -> Option<RunnerRow> {
+        let name = name.to_string();
+        self.hand(move |q, st| q.runner_in(st, &name))
+    }
+
+    pub fn has_runner_on_owner(&self, name: &str) -> bool {
+        let name = name.to_string();
+        self.hand(move |q, st| q.has_runner_in(st, &name))
+    }
+
+    pub fn add_runner_on_owner(&self, r: RemoteRunner, session: Session) {
+        self.hand(move |q, st| q.add_runner_in(st, r, session))
+    }
+
+    pub fn set_runner_on_owner(&self, name: &str, trust: RunnerTrust, accept: Accept) -> bool {
+        let name = name.to_string();
+        self.hand(move |q, st| q.set_runner_in(st, &name, trust, accept))
+    }
+
+    pub fn session_on_owner(&self, name: &str) -> Option<Session> {
+        let name = name.to_string();
+        self.hand(move |q, st| q.session_in(st, &name))
+    }
+
+    pub fn set_session_on_owner(&self, name: &str, session: Session) -> bool {
+        let name = name.to_string();
+        self.hand(move |q, st| q.set_session_in(st, &name, session))
+    }
+
+    pub fn set_features_on_owner(&self, name: &str, features: Vec<String>) {
+        let name = name.to_string();
+        self.hand(move |q, st| q.set_features_in(st, &name, features))
+    }
+
+    pub fn set_enabled_on_owner(&self, name: &str, enabled: BTreeSet<(Feature, ProjectId)>) {
+        let name = name.to_string();
+        self.hand(move |q, st| q.set_enabled_in(st, &name, enabled))
+    }
+
+    pub fn runner_jobs_on_owner(&self, name: &str) -> u32 {
+        let name = name.to_string();
+        self.hand(move |q, st| q.runner_jobs_in(st, &name))
+    }
+
+    pub fn available_mib_on_owner(&self, name: &str) -> Option<u64> {
+        let name = name.to_string();
+        self.hand(move |q, st| q.available_mib_in(st, &name))
+    }
+
+    pub fn remove_runner_on_owner(&self, name: &str) -> villa::Result<()> {
+        let name = name.to_string();
+        self.hand(move |q, st| q.remove_runner_in(st, &name))
+    }
+
+    pub fn check_now_on_owner(&self, name: &str) {
+        let name = name.to_string();
+        self.hand(move |q, st| q.check_now_in(st, &name))
+    }
+
+    pub fn upgrade_done_on_owner(&self, name: &str) {
+        let name = name.to_string();
+        self.hand(move |q, st| q.upgrade_done_in(st, &name))
+    }
+
+    pub fn upgrade_drain_on_owner(
+        &self,
+        name: &str,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), Vec<String>>> {
+        let name = name.to_string();
+        self.hand(move |q, st| q.upgrade_drain_in(st, &name))
+    }
+
+    pub fn local_slots_on_owner(&self) -> (usize, usize) {
+        self.hand(|q, st| q.local_slots_in(st))
+    }
+
+    pub fn set_allow_on_owner(
+        &self,
+        project: &ProjectId,
+        class: &str,
+        value: &str,
+        on: bool,
+    ) -> villa::Result<Vec<String>> {
+        let (project, class, value) = (project.clone(), class.to_string(), value.to_string());
+        self.hand(move |q, st| q.set_allow_in(st, &project, &class, &value, on))
+    }
+
+    pub fn set_local_feature_on_owner(
+        &self,
+        project: &ProjectId,
+        feature: Feature,
+        on: bool,
+    ) -> BTreeSet<(Feature, ProjectId)> {
+        let project = project.clone();
+        self.hand(move |q, st| q.set_local_feature_in(st, &project, feature, on))
+    }
+
+    pub fn local_feature_on_owner(&self, project: &ProjectId, feature: Feature) -> bool {
+        let project = project.clone();
+        self.hand(move |q, st| q.local_feature_in(st, &project, feature))
+    }
+
+    pub fn check_needs_on_owner(&self, spec: &JobSpec) -> villa::Result<()> {
+        let spec = spec.clone();
+        self.hand(move |q, st| q.check_needs_in(st, &spec))
+    }
+
+    pub fn check_state_on_owner(
+        &self,
+        check: &str,
+    ) -> Option<runstav::methods::runners::CheckState> {
+        let check = check.to_string();
+        self.hand(move |q, st| q.check_state_in(st, &check))
+    }
+
+    pub fn open_check_on_owner(
+        &self,
+        rec: super::checks::CheckRec,
+        reused: BTreeMap<String, super::checks::JobEnd>,
+    ) {
+        self.hand(move |q, st| q.open_check_in(st, rec, reused))
+    }
+
+    pub fn reusable_on_owner(
+        &self,
+        id: &forseti::stage::StageId,
+        tree_key: &str,
+        files: &[(String, String)],
+        fresh: bool,
+        timing: bool,
+    ) -> Option<(String, u64)> {
+        let (id, tree_key, files) = (id.clone(), tree_key.to_string(), files.to_vec());
+        self.hand(move |q, st| q.reusable_in(st, &id, &tree_key, &files, fresh, timing))
+    }
+
+    pub fn switches_on_owner(
+        &self,
+        battery_ok: Option<bool>,
+        heavy_for_min: Option<u32>,
+        max_job_mib: Option<u64>,
+        now: u64,
+    ) -> (bool, Option<u64>, Option<u64>) {
+        self.hand(move |q, st| q.switches_in(st, battery_ok, heavy_for_min, max_job_mib, now))
+    }
+
+    pub fn graph_at_on_owner(&self, at: Option<u64>) -> super::graph::Graph {
+        self.hand(move |q, st| q.graph_at_in(st, at))
+    }
+
+    pub fn graph_tick_on_owner(&self, now: u64) {
+        self.hand(move |q, st| q.graph_tick_in(st, now))
+    }
+
+    pub fn wait_notices_on_owner(&self, now: u64) -> Vec<super::checks::Notice> {
+        self.hand(move |q, st| q.wait_notices_in(st, now))
+    }
+
+    pub fn wait_lines_on_owner(&self, id: &str, now: u64) -> Vec<String> {
+        let id = id.to_string();
+        self.hand(move |q, st| q.wait_lines_in(st, &id, now))
+    }
+
+    pub fn machine_block_on_owner(&self, now: u64) -> Vec<runstav::methods::runners::MachineLine> {
+        self.hand(move |q, st| q.machine_block_in(st, now))
+    }
+
+    pub fn artifact_lines_on_owner(
+        &self,
+        kind: Option<&str>,
+    ) -> Vec<runstav::methods::runners::ArtifactLine> {
+        let kind = kind.map(String::from);
+        self.hand(move |q, st| q.artifact_lines_in(st, kind.as_deref()))
+    }
+
+    pub fn guard_stop_on_owner(&self, id: &str, why: &str, report: &std::path::Path) {
+        let (id, why, report) = (id.to_owned(), why.to_owned(), report.to_owned());
+        self.hand(move |q, st| q.guard_stop_in(st, &id, &why, &report))
+    }
+
+    pub fn set_guard_line_on_owner(&self, id: &str, line: Option<String>) {
+        let id = id.to_owned();
+        self.hand(move |q, st| q.set_guard_line_in(st, &id, line))
+    }
+
+    pub fn disk_view_on_owner(
+        &self,
+        machine: Option<&str>,
+        now: u64,
+    ) -> Vec<super::disk::DiskView> {
+        let machine = machine.map(String::from);
+        self.hand(move |q, st| q.disk_view_in(st, machine.as_deref(), now))
+    }
+
+    pub fn disk_pin_on_owner(&self, machine: &str, id: &str, on: bool) -> villa::Result<()> {
+        let (machine, id) = (machine.to_string(), id.to_string());
+        self.hand(move |q, st| q.disk_pin_in(st, &machine, &id, on))
+    }
+
+    pub fn disk_reclaim_on_owner(
+        &self,
+        machine: &str,
+        dry_run: bool,
+        now: u64,
+    ) -> villa::Result<Vec<forseti::disk::Evict>> {
+        let machine = machine.to_string();
+        self.hand(move |q, st| q.disk_reclaim_in(st, &machine, dry_run, now))
+    }
+
+    pub fn take_keys_on_owner(
+        &self,
+        pairs: impl IntoIterator<Item = (String, secrecy::SecretString)>,
+        now: u64,
+    ) -> Vec<String> {
+        let pairs: Vec<_> = pairs.into_iter().collect();
+        self.hand(move |q, st| q.take_keys_in(st, pairs, now))
+    }
+
+    pub fn telemetry_watch_on_owner(
+        &self,
+        runner: &str,
+        level: sleipnir::proto::telemetry::Level,
+        ids: Vec<String>,
+        every_ms: u64,
+        sink: super::telemetry::Sink,
+    ) -> villa::Result<u64> {
+        let runner = runner.to_string();
+        self.hand(move |q, st| q.telemetry_watch_in(st, &runner, level, ids, every_ms, sink))
+    }
+
+    pub fn telemetry_range_on_owner(
+        &self,
+        runner: &str,
+        range: sleipnir::proto::telemetry::Range,
+    ) -> villa::Result<tokio::sync::oneshot::Receiver<runstav::methods::runners::TelemetryHistory>>
+    {
+        let runner = runner.to_string();
+        self.hand(move |q, st| q.telemetry_range_in(st, &runner, range))
+    }
+
+    /// F over the state, for a test that reads or sets what no method of the queue does.
+    #[cfg(test)]
+    pub(super) fn core<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Core) -> R + Send + 'static,
+    ) -> R {
+        self.hand(move |_, st| f(st))
+    }
+
+    /// Runner NAME's bundle passed a check at AT, before the test (a runner recorded and proven).
+    #[cfg(test)]
+    pub(crate) fn proven(&self, name: &str, at: u64) {
+        let name = name.to_string();
+        self.hand(move |_, st| {
+            let h = Health::Healthy { at };
+            st.store.set_health(&name, Some(&h)).unwrap();
+        })
+    }
+
+    /// Job ID's process started here (P: what the hub finds it by after a restart, and stops it by).
+    pub fn launched_on_owner(&self, id: &str, p: jb::Proc) -> villa::Result<()> {
+        let id = id.to_string();
+        self.hand(move |q, st| q.launched_in(st, &id, p))
+    }
+
+    /// Job ID ended on RUNNER with VERDICT at NOW, as the store has it when a runner's `finished` frame came.
+    #[cfg(test)]
+    pub(crate) fn ended_on_runner(
+        &self,
+        id: &str,
+        runner: &str,
+        verdict: forseti::Verdict,
+        now: u64,
+    ) {
+        let (id, runner) = (id.to_string(), runner.to_string());
+        self.hand(move |q, st| q.ended_on_runner_in(st, &id, &runner, verdict, now))
+    }
+}

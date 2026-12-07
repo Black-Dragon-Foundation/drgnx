@@ -14,16 +14,21 @@ impl Queue {
     pub fn on_job_change(&self, bus: straumr::Bus) {
         // kept: a store that is opened again after a rebuild publishes there too
         *saman::lock(&self.bus) = Some(bus.clone());
-        self.lock().store.publish_to(bus);
+        // runs at once, before the restore: the hub's start registers it
+        self.setup_tell(move |_, st| st.store.publish_to(bus));
     }
 
     /// The checks that ended and were not told yet (the store's outbox), told to their callbacks and returned, then
-    /// acknowledged: one that dies between is told again at the next start. A stage's log is the job's own.
-    pub fn take_check_ends(&self) -> Vec<runstav::methods::runners::CheckEnded> {
-        let mut ends = self.lock().store.untold();
+    /// acknowledged: one that dies between is told again at the next start. A stage's log is the job's own. The tests'
+    /// call, which tells in one step what the job layer tells in two ([`Queue::untold_ends`], [`Queue::told`]).
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn take_check_ends_in(
+        &self,
+        st: &mut Core,
+    ) -> Vec<runstav::methods::runners::CheckEnded> {
+        let mut ends = st.store.untold();
         self.name_logs(&mut ends);
         self.fire_check_ends(&ends);
-        let mut st = self.lock();
         for e in &ends {
             if let Err(err) = st.store.told(&e.check) {
                 tracing::warn!(
@@ -33,7 +38,6 @@ impl Queue {
                 );
             }
         }
-        drop(st);
         ends
     }
 
@@ -52,9 +56,10 @@ impl Queue {
     /// (the job layer tells their callbacks off the owner, [`Queue::fire_check_ends`], then [`Queue::told`]).
     pub(super) fn untold_ends(
         &self,
+        st: &mut Core,
         sent: &mut BTreeSet<String>,
     ) -> Vec<runstav::methods::runners::CheckEnded> {
-        let mut ends = self.lock().store.untold();
+        let mut ends = st.store.untold();
         ends.retain(|e| sent.insert(e.check.clone()));
         self.name_logs(&mut ends);
         ends
@@ -81,22 +86,23 @@ impl Queue {
     }
 
     /// The job in flight with IDENTITY under ROLE: a job with that identity joins it.
-    pub(super) fn find_live_on_owner(
+    pub(super) fn find_live_in(
         &self,
+        st: &mut Core,
         identity: &str,
         role: forseti::Role,
     ) -> Option<super::checks::LiveJob> {
-        super::checks::join(&self.lock().in_flight(), identity, role)
+        super::checks::join(&st.in_flight(), identity, role)
     }
 
     /// A check under way. REUSED are the stages a reused pass answered; the rest end as their jobs do in the store (a
     /// fast one may have ended already): a check with none left ends at once, and the store tells it from its outbox.
-    pub(super) fn open_check_on_owner(
+    pub(super) fn open_check_in(
         &self,
+        st: &mut Core,
         rec: super::checks::CheckRec,
         reused: BTreeMap<String, super::checks::JobEnd>,
     ) {
-        let mut st = self.lock();
         let ctx = st.ctx(crate::clock::wall_secs() as u64);
         if let Err(e) = st.store.open_check(&rec, &reused, &ctx) {
             tracing::warn!("runners: check {}: {}", rec.check, e.message());
@@ -104,12 +110,12 @@ impl Queue {
     }
 
     /// `jobs/check-state`: where CHECK stands.
-    pub(super) fn check_state_on_owner(
+    pub(super) fn check_state_in(
         &self,
+        st: &mut Core,
         check: &str,
     ) -> Option<runstav::methods::runners::CheckState> {
         use runstav::methods::runners::{CheckState, StageState, Verdict};
-        let st = self.lock();
         // the stage's word: a red that was its time box running out says so
         let state_of = |v: Verdict, why: Option<&forseti::Verdict>| match (v, why) {
             (Verdict::Pass, _) => "pass".to_string(),
@@ -192,8 +198,7 @@ impl Queue {
     }
 
     /// Jobs waiting at least ten minutes that were not said yet, once each.
-    pub fn wait_notices(&self, now: u64) -> Vec<super::checks::Notice> {
-        let mut st = self.lock();
+    pub(super) fn wait_notices_in(&self, st: &mut Core, now: u64) -> Vec<super::checks::Notice> {
         let live = st.store.live();
         let waiting: Vec<(String, u64, String)> = live
             .iter()
@@ -324,14 +329,13 @@ impl Queue {
 
     /// Looks at the graph now: every edge that appeared or went since the last look is one event, kept in memory and
     /// written to `graph_event` (migration 19); the events older than 14 days are dropped daily.
-    pub fn graph_tick(&self, now: u64) {
-        let mut st = self.lock();
+    pub(super) fn graph_tick_in(&self, st: &mut Core, now: u64) {
         st.store.begin_view();
-        self.graph_in(&mut st, now);
+        self.graph_in(st, now);
         st.store.end_view();
     }
 
-    /// [`Queue::graph_tick`] over ST, which holds the look at the jobs it reads: the tick's own, or one made for it.
+    /// [`Queue::graph_tick_in`] over ST, which holds the look at the jobs it reads: the tick's own, or one made for it.
     pub(super) fn graph_in(&self, st: &mut Core, now: u64) {
         // the disk items are read every minute, the rest on every look
         let due = now.saturating_sub(st.graph_disk_at) >= 60;
@@ -372,8 +376,9 @@ impl Queue {
 
     /// This machine's switches ([`LocalRunner`]): the ones given are set (`heavy_for_min` 0 and `max_job_mib` 0 clear
     /// theirs), then all three are returned as they stand at NOW. Nothing given only reads.
-    pub(super) fn switches_on_owner(
+    pub(super) fn switches_in(
         &self,
+        st: &mut Core,
         battery_ok: Option<bool>,
         heavy_for_min: Option<u32>,
         max_job_mib: Option<u64>,
@@ -391,7 +396,7 @@ impl Queue {
         }
         let (b, until, ceiling) = self.local.switches();
         if battery_ok.is_some() || heavy_for_min.is_some() || max_job_mib.is_some() {
-            self.send_rules(&self.lock());
+            self.send_rules(st);
         }
         (b, until.filter(|u| *u > now), ceiling)
     }
@@ -410,8 +415,7 @@ impl Queue {
     }
 
     /// The graph now, or as it was at AT (replayed from the kept events).
-    pub(super) fn graph_at_on_owner(&self, at: Option<u64>) -> super::graph::Graph {
-        let st = self.lock();
+    pub(super) fn graph_at_in(&self, st: &mut Core, at: Option<u64>) -> super::graph::Graph {
         match at {
             None => st.graph.clone(),
             Some(t) => super::graph::at(&st.graph_events, t),
@@ -420,9 +424,14 @@ impl Queue {
 
     /// The progress guard stopped job ID (WHY: `stuck (stall)`) and kept its report at REPORT: one hub notice says so
     /// (the shell's `__DRGNX_NOTIFY__` of slot-guard stops), taken with the wait notices ([`Queue::wait_notices`]).
-    #[doc(hidden)]
-    pub fn guard_stop_on_owner(&self, id: &str, why: &str, report: &std::path::Path) {
-        self.lock().stops.push(super::checks::Notice {
+    pub(super) fn guard_stop_in(
+        &self,
+        st: &mut Core,
+        id: &str,
+        why: &str,
+        report: &std::path::Path,
+    ) {
+        st.stops.push(super::checks::Notice {
             job: id.to_string(),
             text: format!(
                 "job {id} was stopped: {why}; the report is at {}",
@@ -433,9 +442,7 @@ impl Queue {
 
     /// The progress guard's reading of local job ID (none: it is no longer under the guard): `jobs --once` shows it
     /// under the local machine.
-    #[doc(hidden)]
-    pub fn set_guard_line_on_owner(&self, id: &str, line: Option<String>) {
-        let mut st = self.lock();
+    pub(super) fn set_guard_line_in(&self, st: &mut Core, id: &str, line: Option<String>) {
         match line {
             Some(l) => st.guards.insert(id.to_string(), l),
             None => st.guards.remove(id),
@@ -443,12 +450,12 @@ impl Queue {
     }
 
     /// The wait history lines of job ID, for `jobs why`, and a note when it started on battery.
-    pub fn wait_lines(&self, id: &str, now: u64) -> Vec<String> {
-        let mut lines = Self::wait_history(&self.lock(), id, now);
+    pub(super) fn wait_lines_in(&self, st: &mut Core, id: &str, now: u64) -> Vec<String> {
+        let mut lines = Self::wait_history(st, id, now);
         if self.local.ran_on_battery(id) {
             lines.push("ran on battery (battery_ok is set)".to_string());
         }
-        lines.extend(Self::sizing_lines(&self.lock(), id));
+        lines.extend(Self::sizing_lines(st, id));
         lines
     }
 
@@ -501,8 +508,11 @@ impl Queue {
     }
 
     /// `jobs/why`: what job ID waits for, and what that waits for, to the end of the chain.
-    pub(super) fn why_on_owner(&self, id: &str) -> Vec<runstav::methods::runners::WhyStep> {
-        let st = self.lock();
+    pub(super) fn why_in(
+        &self,
+        st: &mut Core,
+        id: &str,
+    ) -> Vec<runstav::methods::runners::WhyStep> {
         let view = |j: &str| -> Option<super::checks::JobView> {
             let q = st.job(j)?;
             let needs: Vec<String> = match &q.phase {
@@ -526,7 +536,7 @@ impl Queue {
                 None => text,
             };
             // the waits it had before and has now (its phase history)
-            let waits = Self::wait_history(&st, j, crate::clock::wall_secs() as u64);
+            let waits = Self::wait_history(st, j, crate::clock::wall_secs() as u64);
             let text = if waits.is_empty() {
                 text
             } else {
@@ -543,12 +553,13 @@ impl Queue {
     }
 
     /// `jobs/status`'s machine block: each machine's memory, reservations, pressure, island and disk.
-    pub(super) fn machine_block_on_owner(
+    pub(super) fn machine_block_in(
         &self,
+        st: &mut Core,
         now: u64,
     ) -> Vec<runstav::methods::runners::MachineLine> {
         use runstav::methods::runners::MachineLine;
-        let disks = self.disk_view_on_owner(None, now);
+        let disks = self.disk_view_in(st, None, now);
         let disk_of = |name: &str| -> Vec<(String, u64)> {
             disks
                 .iter()
@@ -584,7 +595,6 @@ impl Queue {
             }
             notes
         };
-        let st = self.lock();
         let mut lines = vec![];
         let running = st.local_running_now();
         let reserved: u64 = running.iter().map(|r| r.reserve_mib).sum();
@@ -646,8 +656,10 @@ impl Queue {
     }
 
     /// `jobs/status`'s waiters: each queued job's place, oldest first, and what the head needs.
-    pub(super) fn waiter_lines_on_owner(&self) -> Vec<runstav::methods::runners::WaiterLine> {
-        let st = self.lock();
+    pub(super) fn waiter_lines_in(
+        &self,
+        st: &mut Core,
+    ) -> Vec<runstav::methods::runners::WaiterLine> {
         let queued: Vec<QJob> = st
             .store
             .live()
@@ -679,11 +691,11 @@ impl Queue {
     }
 
     /// `jobs/history`: the runs of the job named NAME on each machine: how many, how long, the p95 of its memory.
-    pub(super) fn history_by_name_on_owner(
+    pub(super) fn history_by_name_in(
         &self,
+        st: &mut Core,
         name: &str,
     ) -> Vec<runstav::methods::runners::HistoryLine> {
-        let st = self.lock();
         let mut by_machine: BTreeMap<String, Vec<&HistRow>> = BTreeMap::new();
         for (key, machines) in &st.history {
             let mut parts = key.split('\u{1f}');
@@ -717,11 +729,11 @@ impl Queue {
     }
 
     /// `jobs/artifacts`: the artifacts the queue knows, of KIND when given.
-    pub(super) fn artifact_lines_on_owner(
+    pub(super) fn artifact_lines_in(
         &self,
+        st: &mut Core,
         kind: Option<&str>,
     ) -> Vec<runstav::methods::runners::ArtifactLine> {
-        let st = self.lock();
         super::artifacts::listed(&st.store)
             .into_iter()
             .filter(|(r, _)| kind.is_none_or(|k| r.kind == k))
@@ -751,11 +763,10 @@ impl Queue {
 
     /// `jobs pin add|rm ID`: the user's pin on the artifacts whose key starts with ID (at least 6 digits), kept through the
     /// disk guard. False: no artifact has that key (the caller tries the disk's items).
-    pub(super) fn pin_artifact_on_owner(&self, id: &str, on: bool) -> villa::Result<bool> {
+    pub(super) fn pin_artifact_in(&self, st: &mut Core, id: &str, on: bool) -> villa::Result<bool> {
         if id.len() < 6 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
             return Ok(false);
         }
-        let mut st = self.lock();
         let keys: BTreeSet<String> = super::artifacts::listed(&st.store)
             .into_iter()
             .filter(|(r, _)| r.key.starts_with(id))
@@ -775,8 +786,7 @@ impl Queue {
     }
 
     /// The user's pins now: artifact keys.
-    pub(super) fn pins_on_owner(&self) -> Vec<String> {
-        let st = self.lock();
+    pub(super) fn pins_in(&self, st: &mut Core) -> Vec<String> {
         let keys: BTreeSet<String> = super::artifacts::listed(&st.store)
             .into_iter()
             .filter(|(r, _)| r.pins.contains(USER_PIN))
@@ -787,8 +797,7 @@ impl Queue {
 
     /// `jobs retire`: the queue lets go of what the retired worktrees held (a task's pins on its evidence, named by the
     /// worktree's path); how many pins went.
-    pub(super) fn retire_on_owner(&self, paths: &[String]) -> u32 {
-        let mut st = self.lock();
+    pub(super) fn retire_in(&self, st: &mut Core, paths: &[String]) -> u32 {
         super::artifacts::unpin_where(&mut st.store, |why| {
             paths
                 .iter()

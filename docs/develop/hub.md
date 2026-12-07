@@ -261,7 +261,6 @@ that does not answer is named ("no answer within N ms"), and the other parts are
 - every thread of the process (`/proc/self/task`: name, state, kernel wait channel);
 - the accept loops: the time of the last accept and the connections being served (both the main socket's loop and the
   agent sockets' loops count each connection through `stacks::counted`, from its accept until its serving ends);
-- the runners queue's lock: whether it is free, which thread holds it and for how long (a 500 ms probe);
 - the queue's owner thread (`Queue::owner_report`, atomics, so it answers while the thread works): its phase (idle,
   handling a batch's messages, running a tick) and its age, the mailbox's depth, how long the first message of the last
   batch waited, how long that batch took, and the batches taken. The times are on the hub's clock (`stund`'s, which a
@@ -4818,13 +4817,16 @@ honoured on the user's connections only (a session's is `invalid-params`); `job_
 `exec/bump {id}` (classes `[User]`) sets a queued job's priority to 1. `ExecRow` gained `machine`, `attempt`,
 `waiting` and `priority`.
 
-The queue's state is one `Core` (`runners/queue/core.rs`) behind the one mutex of `Queue`. It holds the job store and
-everything the queue keeps beside it. A tick and a runner's link event reach it as messages (`Msg::Tick`,
-`Msg::Link`) through `Core::handle`, which returns the effects for the job layer (starts, evictions, outcomes).
+The queue's state is one `Core` (`runners/queue/core.rs`). It holds the job store and everything the queue keeps beside
+it, and the owner thread below is the only thing that touches it: it is a local of the thread's loop, with no lock and no
+second handle. A tick and a runner's link event reach it as messages (`Msg::Tick`, `Msg::Link`) through `Core::handle`,
+which returns the effects for the job layer (starts, evictions, outcomes).
 
 The queue has one owner thread, `runners-queue` (`runners/queue/owner.rs`, over `saman::owner`: a mailbox bounded by
 permits, a reply for each ask, batches). Every change reaches it as a `Msg`: `Tick`, `Link`, `Submit`, `Ask` (a closure
-that sends its own reply), `Told`, `Restore` and `Stop`. The owner holds every message until `Restore` has run. It takes
+over the state that sends its own reply), `Setup` (an `Ask` that runs before the restore), `Told`, `Restore` and `Stop`.
+The owner holds every message but a `Setup` until `Restore` has run (the hub's start registers the local runner, adopts
+the jobs that run here and sets its readers through `Setup`). It takes
 a batch (one blocking take, then only what is already queued, at most 256: no timed wait), stamps one `now`, applies the
 messages in order, runs one tick when the batch needs one (a submit, a restore, a `Tick`, a link event that changes a
 state: never a `Logged` or a `Clock` frame, which also coalesce per attempt), answers each `Submit` with its own start
@@ -4834,9 +4836,12 @@ outcomes) and never asks the owner. A reply that nobody awaits leaves the start 
 job once. The owner never spawns a task and never asks its own mailbox (an `ask` on the owner thread is an error). The
 2 s timer and every `pump` send `Tick` through `Queue::tick_soon`, which keeps at most one in the mailbox. The link read
 loop answers `Ping` and writes logs first; `exec:queue-links` sends `Logged` and `Clock` with a permit and every other
-event with none. A `Slot` carries the queue's generation, so a release after a rebuild is ignored. Until every public
-method of `Queue` is a message, the state stays behind its mutex: the owner takes it for each message, and readers still
-take it briefly.
+event with none. A `Slot` carries the queue's generation, so a release after a rebuild is ignored. Every public method
+of `Queue` is an ask (`runners/queue/asks.rs`): its body is the method of the same name with the suffix `_in`, which
+takes the state as an argument and runs on the owner thread. The few readers that cannot wait (a session's running jobs)
+read the job store's file through a connection of their own (`Queue::read_jobs`): no ask, no copy of the state. The tests
+that feed the queue by hand call it through `runners/queue/hand.rs` (`test` and `test-support` only), which sends each call
+to the real owner thread and waits for its answer: there is no second door to the state.
 
 A panic in a batch (`catch_unwind` around the batch) does not end the thread. The asker of the message that panicked gets
 an error (its reply is dropped). `Queue::rebuild` opens the job store again and makes a new `Core` over it: what is not
