@@ -146,21 +146,21 @@ pub fn start(queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
         .unwrap_or_else(|| Arc::new(serve::platform::native));
     let first = link(&cfg, &platform)?;
     let session = Session::start(LOCAL, first.channels, queue.route(), queue.link_events());
-    // a registration made at the hub's start, before the owner restores: told, never asked
-    queue.tell_owner(move |q| {
-        q.add_runner_on_owner(
-            RemoteRunner {
-                name: LOCAL.into(),
-                trust: RunnerTrust::Mine,
-                accept: Accept::All,
-                os: Os::Linux,
-                arch: std::env::consts::ARCH.into(),
-                grace_s: 600,
-                image: None,
-            },
-            session,
-        );
-    });
+    // a registration made at the hub's start, before the owner takes any message (it holds them all until the queue is
+    // restored, and a queue nobody restores holds them for ever): made here, never asked or told. B5 moves it into
+    // the queue's own start.
+    queue.add_runner_on_owner(
+        RemoteRunner {
+            name: LOCAL.into(),
+            trust: RunnerTrust::Mine,
+            accept: Accept::All,
+            os: Os::Linux,
+            arch: std::env::consts::ARCH.into(),
+            grace_s: 600,
+            image: None,
+        },
+        session,
+    );
     let weak = Arc::downgrade(queue);
     crate::clock::spawn(
         "runners:local-runner",

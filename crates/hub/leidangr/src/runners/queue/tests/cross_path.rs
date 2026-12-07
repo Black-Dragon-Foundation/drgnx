@@ -192,6 +192,27 @@ impl Run {
     }
 }
 
+// [D] the hub's start registers this machine's own runner when `here::start` returns, not by a message the owner takes
+// later: a queue nobody restored (every hand-fed one) holds all its messages, so a registration told to it is lost and
+// the runner never gets ready (the cross-path row below then waits for ever)
+#[test]
+fn the_local_runner_is_registered_when_start_returns() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(d.path(), None, true);
+        here::start(
+            &q,
+            here::Spec {
+                root: d.path().join("runner"),
+                bundles: None,
+                platform: Some(platform()),
+            },
+        )
+        .unwrap();
+        assert!(q.runner_on_owner(LOCAL).is_some());
+    })
+}
+
 // [D] real serve on a fake platform (runners rebuild, item 3: one path): the same gate job run on this machine's own
 // runner and on another runner ends with the same verdict, the same unit passes, the same history (but for the
 // machine) and the same end told to the job layer; the only difference is where it says it ran
