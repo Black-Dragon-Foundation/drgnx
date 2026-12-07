@@ -49,6 +49,9 @@ proposals. It works in its own project only, and it follows the matrix like drgn
   layer reads as an Ask, and a Never stays a Never. Only the acceptance level and the rows no agent gets stay Never.
   It claims a task with `claim_task` (a card, like any change to a task it did not make) unless a task of the same
   wave that is claimed or dispatched owns a path it owns.
+- Every tier also has two tools that the bridge answers itself, from the hub's control socket: `hub_status` (each
+  beat's age and state, the queue, the sessions, the open files) and `hub_stacks` (one dump of the hub's threads, with
+  its path). They answer when the hub is stalled or restarting. Both only read.
 - A bridge started with `--tier core|process|full` serves fewer or more tools (`process` is the default): `core` is
   the reads, notes, reports and task tools, `process` adds the plans, records, queue, memory and the process loop, and
   `full` adds the debugger's six tools (`debug_read`, `debug_probe`, `debug_fork`, `debug_live`, `debug_hypothesis`,

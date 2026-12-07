@@ -197,6 +197,9 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
                 || matrix_ask::serve(&front, &out, &l).await
                 || browser_endpoint::serve(&out, &l)
                 || real_wait::serve(&out, &l)
+                || block_workers::serve(&out, &l)
+                || test_group::serve(&out, &l).await
+                || nofile::serve(&out, &l)
                 || buffer_views::serve(&front, &out, &l)
                 || barrier_refused(&out, &l)
             {
@@ -636,6 +639,152 @@ mod real_wait {
             let a = serde_json::to_string(&Answer {
                 id,
                 result: json!(true),
+                ignored: vec![],
+            })
+            .expect("an answer serializes");
+            out.push(format!("{a}\n").into());
+        }
+        true
+    }
+}
+
+/// `__test_block_workers {ms}` (test-hooks): both of the runtime's workers held in sync work (a blocking sleep) for MS of
+/// real time, from 100 ms after the answer (`true`) is written: the hub's main socket stops answering, and its control
+/// socket must not.
+#[cfg(feature = "test-hooks")]
+mod block_workers {
+    use super::Outbox;
+    use runstav::wire::{Answer, Request};
+    use serde_json::json;
+    use std::time::Duration;
+
+    /// The workers the hub's runtime has.
+    const WORKERS: usize = 2;
+
+    /// Serve LINE when it is a `__test_block_workers` request (true), else leave it to the dispatcher.
+    pub(super) fn serve(out: &Outbox, line: &str) -> bool {
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return false;
+        };
+        if req.method != "__test_block_workers" {
+            return false;
+        }
+        let ms = req.params["ms"].as_u64().unwrap_or(1000);
+        for _ in 0..WORKERS {
+            crate::clock::spawn_untracked(module_path!(), async move {
+                // the answer first, then the block
+                stund::real::sleep(Duration::from_millis(100)).await;
+                stund::real::sleep_blocking(Duration::from_millis(ms));
+            });
+        }
+        if let Some(id) = req.id {
+            let a = serde_json::to_string(&Answer {
+                id,
+                result: json!(true),
+                ignored: vec![],
+            })
+            .expect("an answer serializes");
+            out.push(format!("{a}\n").into());
+        }
+        true
+    }
+}
+
+/// `__test_nofile {spare}` (test-hooks): the soft limit of open files lowered to what the hub has open now plus SPARE;
+/// answered with the new limit. `{exhaust: true}`: every descriptor left is opened and kept, so no `accept` can succeed.
+#[cfg(feature = "test-hooks")]
+mod nofile {
+    use super::Outbox;
+    use runstav::wire::{Answer, Request};
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    use serde_json::json;
+
+    /// Serve LINE when it is a `__test_nofile` request (true), else leave it to the dispatcher.
+    pub(super) fn serve(out: &Outbox, line: &str) -> bool {
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return false;
+        };
+        if req.method != "__test_nofile" {
+            return false;
+        }
+        let result = if req.params["exhaust"].as_bool() == Some(true) {
+            // every descriptor the limit allows is opened and kept: the hub has none left for a new client
+            let mut taken = 0u64;
+            while let Ok(f) = std::fs::File::open("/dev/null") {
+                std::mem::forget(f);
+                taken += 1;
+            }
+            json!({"exhausted": taken})
+        } else {
+            let spare = req.params["spare"].as_u64().unwrap_or(8);
+            let open = std::fs::read_dir("/proc/self/fd").map_or(0, |d| d.count()) as u64;
+            let now = getrlimit(Resource::Nofile);
+            let limit = open + spare;
+            match setrlimit(
+                Resource::Nofile,
+                Rlimit {
+                    current: Some(limit),
+                    maximum: now.maximum,
+                },
+            ) {
+                Ok(()) => json!({"limit": limit}),
+                Err(e) => json!({"error": e.to_string()}),
+            }
+        };
+        if let Some(id) = req.id {
+            let a = serde_json::to_string(&Answer {
+                id,
+                result,
+                ignored: vec![],
+            })
+            .expect("an answer serializes");
+            out.push(format!("{a}\n").into());
+        }
+        true
+    }
+}
+
+/// `__test_group` (test-hooks): `sleep 600` started as a process group of its own through `draugr` (so the hub's forced
+/// end finds it in the registry), answered with its pid; the child is waited for by a task, as a job's is.
+#[cfg(feature = "test-hooks")]
+mod test_group {
+    use super::Outbox;
+    use runstav::wire::{Answer, Request};
+    use serde_json::json;
+
+    /// Serve LINE when it is a `__test_group` request (true), else leave it to the dispatcher.
+    pub(super) async fn serve(out: &Outbox, line: &str) -> bool {
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return false;
+        };
+        if req.method != "__test_group" {
+            return false;
+        }
+        let spec = draugr::Spec {
+            program: "sleep".into(),
+            args: vec!["600".into()],
+            env: std::env::var_os("PATH")
+                .map(|p| vec![("PATH".into(), p)])
+                .unwrap_or_default(),
+            cwd: None,
+            stdin_null: true,
+            pass_fds: vec![],
+            new_session: false,
+        };
+        let result = match draugr::spawn(spec).await {
+            Ok(mut child) => {
+                let pid = child.id();
+                crate::clock::spawn_untracked(module_path!(), async move {
+                    annall::done(child.wait().await, "test group");
+                });
+                json!({"pid": pid})
+            }
+            Err(e) => json!({"error": e.to_string()}),
+        };
+        if let Some(id) = req.id {
+            let a = serde_json::to_string(&Answer {
+                id,
+                result,
                 ignored: vec![],
             })
             .expect("an answer serializes");

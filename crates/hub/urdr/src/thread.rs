@@ -1,7 +1,8 @@
 //! The store thread: it owns the connection and runs closures sent over a bounded channel (design 5.2).
 
-use crate::{Connection, Error, Mode, Result, StoreSpec, open_store};
+use crate::{Connection, Error, Mode, Result, Stopper, StoreSpec, open_store};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use stund::Instant;
@@ -28,6 +29,8 @@ type Running = Arc<Mutex<Option<(&'static std::panic::Location<'static>, Instant
 pub struct Store {
     tx: mpsc::Sender<Job>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// Set by the thread as it ends (what [`Stopper::ended`] reads).
+    ended: Arc<AtomicBool>,
 }
 
 /// A cheap, cloneable way to send closures to the store thread.
@@ -46,12 +49,17 @@ impl Store {
         let (tx, mut rx) = mpsc::channel::<Job>(QUEUE);
         let running: Running = Arc::default();
         let seen = running.clone();
+        let ended = Arc::new(AtomicBool::new(false));
+        let done = ended.clone();
         let thread = saman::spawn_thread("urdr", move || {
             while let Some(Job::Run(at, job)) = rx.blocking_recv() {
                 *saman::lock(&seen) = Some((at, Instant::now()));
                 job(&conn);
                 *saman::lock(&seen) = None;
             }
+            // the connection closes with this thread; the stop is seen only after that
+            drop(conn);
+            done.store(true, Ordering::Release);
         })
         .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
         let handle = Handle {
@@ -63,9 +71,24 @@ impl Store {
             Store {
                 tx,
                 thread: Some(thread),
+                ended,
             },
             handle,
         ))
+    }
+
+    /// A handle that asks the thread to stop, and says when it has, with no runtime ([`Stopper`]): the hub's forced end.
+    pub fn stopper(&self) -> Stopper {
+        let tx = self.tx.clone();
+        Stopper::new(
+            move || {
+                // a full queue refuses: the caller asks again once the thread has taken some
+                if tx.try_send(Job::Stop).is_err() {
+                    tracing::debug!("the urdr store's queue is full: the stop is asked again");
+                }
+            },
+            self.ended.clone(),
+        )
     }
 
     /// Stop the thread and wait for it, which closes the connection. Blocking: not for an async worker.

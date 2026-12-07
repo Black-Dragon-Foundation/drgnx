@@ -113,6 +113,16 @@ pub fn systemd_args(unit: &str, exe: &Path, names: &[&str]) -> Vec<OsString> {
         "RestartPreventExitStatus=1 2 3",
         "-p",
         "KillMode=mixed",
+        // the hub says `READY=1` once its socket listens and pings `WATCHDOG=1` while its beats are live
+        // (`control::notify`): a hub that hangs is restarted, a start that never ends is stopped
+        "-p",
+        "Type=notify",
+        "-p",
+        "NotifyAccess=main",
+        "-p",
+        "WatchdogSec=60",
+        "-p",
+        "TimeoutStartSec=60",
     ]
     .iter()
     .map(OsString::from)
@@ -743,12 +753,15 @@ fn stop_ratatoskr(
     start: Option<u64>,
     timeout: Duration,
 ) -> i32 {
-    let asked = Client::user_at(socket, Duration::from_secs(5))
-        .and_then(|mut c| c.call("shutdown", json!({}), Duration::from_secs(5)));
-    if let Err(e) = asked {
-        annall::err_line(&format!(
-            "ratatoskr stop: the hub did not take a shutdown ({e})"
-        ));
+    // the control socket first: it answers when the hub's runtime is blocked, and its stop is forced after 10 s
+    if crate::control::client::try_ask(socket, "stop", Duration::from_secs(2)).is_none() {
+        let asked = Client::user_at(socket, Duration::from_secs(5))
+            .and_then(|mut c| c.call("shutdown", json!({}), Duration::from_secs(5)));
+        if let Err(e) = asked {
+            annall::err_line(&format!(
+                "ratatoskr stop: the hub did not take a shutdown ({e})"
+            ));
+        }
     }
     if wait_stopped(lock_path, timeout) {
         annall::out_line(&format!("stopped Ratatoskr{}", named(pid)));
@@ -976,6 +989,25 @@ mod tests {
         assert!(args.contains(&"Restart=on-failure".to_string()));
         assert!(args.contains(&"KillMode=mixed".to_string()));
         assert!(args.contains(&"--unit=u".to_string()));
+    }
+
+    // the unit is `Type=notify` with a watchdog: the hub says when it is ready and the manager restarts a hub that hangs;
+    // the exits that must never loop stay prevented
+    #[test]
+    fn systemd_argv_watches_the_hub() {
+        let args: Vec<String> = systemd_args("u", Path::new("/r"), &[])
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        for p in [
+            "Type=notify",
+            "NotifyAccess=main",
+            "WatchdogSec=60",
+            "TimeoutStartSec=60",
+            "RestartPreventExitStatus=1 2 3",
+        ] {
+            assert!(args.contains(&p.to_string()), "{p} missing in {args:?}");
+        }
     }
 
     #[test]

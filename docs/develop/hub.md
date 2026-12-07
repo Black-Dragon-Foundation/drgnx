@@ -769,6 +769,47 @@ holds (never a key), `keys_refused` why it takes none (only when it could not be
 gateway's methods, `gateway/{register,unregister,keys,set-budget}` and `spend`, the settings' (`config/settings`,
 `config/changed`) and `env/set`; the rest, next section.
 
+## The control plane
+
+The hub has a second socket, `hub-HASH.ctl.sock` (mode 0600, in the private folder), served by one thread of its own
+(`hub-control`, `crates/hub/ratatoskr/src/control/`). It uses `poll` and no runtime, so it answers while every worker of
+the main runtime is blocked. It takes at most 8 clients, one request line of at most 4 KiB each, and a client has 2 s to
+send its line. It checks the peer's uid. There is no `hello`. The table is the contract (`runstav::control`); the main
+socket never serves these methods, and the registry lists the main socket's methods only.
+
+<!-- hub-control:begin -->
+| Name | Kind | Params | Result | What it does |
+|---|---|---|---|---|
+| `health` | control method | `{}` | `{ok: boolean, late: string[]}` | Whether every critical beat is live: `ok`, and the beats that are late or dead. |
+| `ping` | control method | `{}` | `{pong: true, pid: integer}` | The hub's pid. Answers while the runtime is blocked. |
+| `restart` | control method | `{}` | `{restarting: true}` | Restart the hub (exit 75). When the normal stop does not end within 10 s, the forced end runs. |
+| `stacks` | control method | `{}` | `{path: string}` | Ask for one dump of the hub's threads and beats. Answers at once with the path the dump will have. |
+| `status` | control method | `{}` | `{pid: integer, uptime_ms: integer, build: string, beats: Beat[], runners_queue: integer, sessions: integer, fds: integer, fd_limit: integer}` | What the owners publish: pid, uptime, build, each beat's age, label and state, the queue length, the session count, the open fds and the fd limit. |
+| `stop` | control method | `{}` | `{stopping: true}` | Stop the hub (exit 0). When the normal stop does not end within 10 s, the forced end runs. |
+| `hub_stacks` | MCP tool (bridge) | `{}` | `text: the path and the dump` | Ask the hub for one dump of its threads and beats; answers the path and, when the file is written within 5 s, its text. Read-only. |
+| `hub_status` | MCP tool (bridge) | `{}` | `text: the status as JSON` | The control plane's status (each beat's age, label and state; the queue, the sessions, the fds). Answers while the hub is stalled. Read-only. |
+<!-- hub-control:end -->
+
+**Beats.** Each owner (the accept loop, the runners queue, the control thread, two canary tasks on the runtime's
+workers) has a `saman::beat::Beat`: atomics only, an idle, busy or dead state, a label and a progress counter. A beat
+is critical when its owner stopping means the hub is stuck. The control thread looks at the beats every 100 ms
+(`control::watch::Watch`, a pure function of the beats and the clock). A critical beat that is busy and does not move
+for its budget, or is dead, is a stall. One stall gives one stack dump, one warning and one notice (`hub-stall`). A gap
+of more than 5 s between two looks (the machine slept) judges nothing.
+
+**systemd.** The user unit is `Type=notify` with `WatchdogSec=60` and `TimeoutStartSec=60`. The hub sends `READY=1`
+after the main bind, `WATCHDOG=1` every 30 s, and `STOPPING=1` and `EXTEND_TIMEOUT_USEC` while it stops. While a stall
+lasts the pings stop, so systemd restarts the hub. The hang is counted in `<hub dir>/hang-restarts`; with three in an
+hour the hub only dumps and tells, and keeps pinging. A stall that ends before systemd acts takes its count back. A
+restart asked by the user clears the count.
+
+**The forced end.** A stop that is asked for and not done in 10 s ends the hub: the store threads get 5 s to drain
+(`urdr::Stopper`), the live process groups that `draugr` started are ended, and the process exits 75 on a restart and 0
+on a stop. A panic of the control thread exits 70.
+
+**The bridge's own tools.** `ratatoskr mcp-bridge --outside` adds `hub_status` and `hub_stacks` to every `tools/list`
+answer and answers their calls itself (`mimir::bridge::Local`), also while the hub is away.
+
 ## Every method is the hub's
 
 Ratatoskr serves every method of the registry itself: there is no second process behind it, so nothing is

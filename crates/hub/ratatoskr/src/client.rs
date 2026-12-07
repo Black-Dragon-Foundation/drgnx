@@ -25,7 +25,10 @@ pub struct Client {
 /// The longest line read back (a `status` is small; this bounds a hub that never ends a line).
 const MAX_LINE: u64 = 1 << 20;
 
-fn read_line(r: &mut BufReader<UnixStream>, deadline: Instant) -> Result<String, String> {
+pub(crate) fn read_line(
+    r: &mut BufReader<UnixStream>,
+    deadline: Instant,
+) -> Result<String, String> {
     use std::io::Read;
     let left = deadline.saturating_duration_since(crate::clock::real_now());
     if left.is_zero() {
@@ -69,7 +72,7 @@ fn name_of(socket: &Path) -> &Path {
     Path::new(socket.file_name().unwrap_or_default())
 }
 
-fn connect(socket: &Path, within: Duration) -> villa::Result<UnixStream> {
+pub(crate) fn connect(socket: &Path, within: Duration) -> villa::Result<UnixStream> {
     let dir = trusted(socket).map_err(|e| villa::Error::invalid(e.to_string()))?;
     match paths::owned_in_trusted(&dir, name_of(socket)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {

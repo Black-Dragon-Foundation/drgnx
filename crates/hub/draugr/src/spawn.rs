@@ -303,6 +303,10 @@ fn start_with(spec: Spec, opts: &Opts, after_move: impl FnOnce(&mut Moved)) -> i
             }
         })
     });
+    // the forced end of the hub kills the live groups (`groups`); a child in its parent's group is not one of them
+    if !opts.inherit_group {
+        crate::groups::register(pid);
+    }
     Ok(Child {
         inner,
         pid,
@@ -607,6 +611,7 @@ impl Child {
         }
         let status = self.inner.wait().await?;
         self.exited = true;
+        crate::groups::forget(self.pid);
         if let Some(reader) = self.reader.take() {
             // real time, whatever clock a test installed: the grandchild holding stderr open is a real process
             tokio::select! {

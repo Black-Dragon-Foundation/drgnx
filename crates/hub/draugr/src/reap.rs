@@ -106,38 +106,127 @@ pub async fn reap(records: &[Record], sig: &dyn Signaller) -> Vec<ReapOutcome> {
     out
 }
 
-async fn reap_one(r: &Record, boot: Option<&str>, sig: &dyn Signaller) -> ReapOutcome {
+/// What the rule of [`reap`] decides for one record, before any signal.
+enum Plan {
+    /// Nothing to signal: this is the outcome.
+    Done(ReapOutcome),
+    /// The group PGID is the record's: signal it.
+    Terminate(i32),
+}
+
+/// The rule of [`reap`], rules 1 to 7, up to the signal.
+fn plan(r: &Record, boot: Option<&str>, sig: &dyn Signaller) -> Plan {
     let (Some(pid), Some(start_time), Some(pgid), Some(rec_boot)) =
         (r.pid, r.start_time, r.pgid, r.boot_id.as_deref())
     else {
-        return ReapOutcome::Skipped(Skip::NoPid);
+        return Plan::Done(ReapOutcome::Skipped(Skip::NoPid));
     };
     if refused(pgid) || pid <= 1 || pid == std::process::id() as i32 {
-        return ReapOutcome::Skipped(Skip::Refused);
+        return Plan::Done(ReapOutcome::Skipped(Skip::Refused));
     }
     if boot != Some(rec_boot) {
-        return ReapOutcome::Skipped(Skip::OtherBoot);
+        return Plan::Done(ReapOutcome::Skipped(Skip::OtherBoot));
     }
     if probe(sig, pid) {
         match crate::starttime::stat(pid) {
             Ok(s) if !s.zombie => {
                 return if s.start_time == start_time {
-                    terminate(pgid, GRACE, sig).await
+                    Plan::Terminate(pgid)
                 } else {
-                    ReapOutcome::Reused
+                    Plan::Done(ReapOutcome::Reused)
                 };
             }
             // A zombie, or it exited after the probe: the leader is dead.
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             // Alive but unreadable: its start time cannot be checked, so nothing is signalled.
-            Err(e) => return ReapOutcome::Failed(e.kind()),
+            Err(e) => return Plan::Done(ReapOutcome::Failed(e.kind())),
         }
     }
     if probe(sig, -pgid) {
-        return terminate(pgid, GRACE, sig).await;
+        return Plan::Terminate(pgid);
     }
-    ReapOutcome::Gone
+    Plan::Done(ReapOutcome::Gone)
+}
+
+async fn reap_one(r: &Record, boot: Option<&str>, sig: &dyn Signaller) -> ReapOutcome {
+    match plan(r, boot, sig) {
+        Plan::Done(outcome) => outcome,
+        Plan::Terminate(pgid) => terminate(pgid, GRACE, sig).await,
+    }
+}
+
+/// [`reap`] for a thread with no runtime (the hub's forced end), with the same rule. The groups are signalled together:
+/// SIGTERM to each, [`GRACE`] for all of them, then SIGKILL to those left, and [`KILL_WAIT`] at most for all of them, so
+/// the whole takes `GRACE + KILL_WAIT` at most, whatever the number of records. Waits for real.
+pub fn reap_blocking(records: &[Record], sig: &dyn Signaller) -> Vec<ReapOutcome> {
+    let boot = crate::starttime::boot_id().ok();
+    let mut out: Vec<Option<ReapOutcome>> = Vec::with_capacity(records.len());
+    let mut groups: Vec<(usize, i32)> = Vec::new();
+    for (i, r) in records.iter().enumerate() {
+        match plan(r, boot.as_deref(), sig) {
+            Plan::Done(o) => out.push(Some(o)),
+            Plan::Terminate(pgid) => {
+                out.push(None);
+                match sig.kill(-pgid, libc::SIGTERM) {
+                    Ok(()) => groups.push((i, pgid)),
+                    Err(e) if e.raw_os_error() == Some(libc::ESRCH) => {
+                        out[i] = Some(ReapOutcome::Gone);
+                    }
+                    Err(e) => out[i] = Some(ReapOutcome::Failed(e.kind())),
+                }
+            }
+        }
+    }
+    let all: Vec<i32> = groups.iter().map(|&(_, pgid)| pgid).collect();
+    wait_all_gone(sig, &all, GRACE);
+    // the ones that went to SIGTERM alone were killed
+    for &(i, pgid) in &groups {
+        if !group_left(sig, pgid) {
+            out[i] = Some(ReapOutcome::Killed);
+        }
+    }
+    groups.retain(|&(i, _)| out[i].is_none());
+    for &(i, pgid) in &groups {
+        match sig.kill(-pgid, libc::SIGKILL) {
+            Ok(()) => {}
+            Err(e) if e.raw_os_error() == Some(libc::ESRCH) => out[i] = Some(ReapOutcome::Killed),
+            Err(e) => out[i] = Some(ReapOutcome::Failed(e.kind())),
+        }
+    }
+    let left: Vec<i32> = groups
+        .iter()
+        .filter(|(i, _)| out[*i].is_none())
+        .map(|&(_, pgid)| pgid)
+        .collect();
+    let gone = wait_all_gone(sig, &left, KILL_WAIT);
+    for &(i, _) in &groups {
+        if out[i].is_none() {
+            out[i] = Some(if gone {
+                ReapOutcome::Killed
+            } else {
+                ReapOutcome::Failed(io::ErrorKind::TimedOut)
+            });
+        }
+    }
+    out.into_iter()
+        .map(|o| o.unwrap_or(ReapOutcome::Gone))
+        .collect()
+}
+
+/// Whether every group of PGIDS is gone within LIMIT (probes POLL apart, in real time).
+fn wait_all_gone(sig: &dyn Signaller, pgids: &[i32], limit: Duration) -> bool {
+    let mut waited = Duration::ZERO;
+    loop {
+        if pgids.iter().all(|&g| !group_left(sig, g)) {
+            return true;
+        }
+        if waited >= limit {
+            return false;
+        }
+        stund::real::sleep_blocking(POLL);
+        waited += POLL;
+    }
 }
 
 /// SIGTERM to the group `-pgid`, SIGKILL after `grace`, then wait for it to go; with the refusals of [`reap`].

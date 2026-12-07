@@ -915,6 +915,7 @@ impl Runner<'_> {
             "http" => self.http(step),
             "expect_http" => self.expect_http(step),
             "file_grep" => self.file_grep(step),
+            "control" => self.control(step),
             v => Err(format!("verb {v} has no executor")),
         }
     }
@@ -2198,6 +2199,42 @@ impl Runner<'_> {
             .map_err(|e| format!("cannot start {prog}: {e}"))?;
         self.conns.insert(name, Conn::from_child(child)?);
         Ok(())
+    }
+
+    /// `control`: one request (`method`) on the hub's control socket, a line each way (the socket's own protocol, no
+    /// hello); its whole answer must match the pattern `expect` (default: any object with a `result`).
+    fn control(&mut self, step: &Step) -> R {
+        use std::io::{BufRead, Write};
+        let idx = self.hub_index(step.obj.get("hub").and_then(Value::as_str))?;
+        let socket = self
+            .vars_of(Some(idx))
+            .get("SOCKET")
+            .cloned()
+            .ok_or("the hub has no $SOCKET")?;
+        let ctl = runstav::paths::ctl_path(Path::new(&socket));
+        let method = self.text(Some(idx), step, "method")?;
+        let mut stream = std::os::unix::net::UnixStream::connect(&ctl)
+            .map_err(|e| format!("{}: {e}", ctl.display()))?;
+        let within = ms(&step.obj, "within_ms", 5000);
+        stream
+            .set_read_timeout(Some(within))
+            .map_err(|e| e.to_string())?;
+        let line = json!({"id": 1, "method": method}).to_string();
+        stream
+            .write_all(format!("{line}\n").as_bytes())
+            .map_err(|e| format!("send: {e}"))?;
+        let mut answer = String::new();
+        std::io::BufReader::new(&stream)
+            .read_line(&mut answer)
+            .map_err(|e| format!("no answer to {method} in {within:?}: {e}"))?;
+        let got: Value =
+            serde_json::from_str(&answer).map_err(|e| format!("{method}: {e}: {answer}"))?;
+        let pattern = self.subst(
+            Some(idx),
+            step.obj.get("expect").unwrap_or(&json!({"result": "$any"})),
+            false,
+        );
+        matcher::matches(&pattern, &got, &mut self.caps).map_err(|e| format!("{method}: {e}"))
     }
 
     /// `sql_expect`: a read-only query (`path`, default `$DATA/work.db`); its rows must match the pattern `rows`.

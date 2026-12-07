@@ -24,6 +24,7 @@
 
 use crate::cli::{AgentSocket, ServeArgs, Supervisor};
 use crate::conn;
+use crate::control;
 use crate::coord;
 use crate::front::Front;
 use crate::gateway;
@@ -46,6 +47,9 @@ use tokio::signal::unix::{Signal, SignalKind, signal};
 /// `sqlite3_libversion_number()` Ratatoskr needs: 3.51.3.
 pub const SQLITE_FLOOR: i32 = 3_051_003;
 
+/// The hub's runtime has this many workers (`ratatoskr serve`): the watchdog runs one canary on each.
+const RUNTIME_WORKERS: usize = 2;
+
 // how often work.db's schema is read (read-only while it is newer): beside work.db's writer, so the embedder's tests
 // (`muninn`) step at the same pace
 pub use vitni::coord::SCHEMA_TICK;
@@ -56,19 +60,16 @@ pub async fn run(args: ServeArgs) -> Exit {
     if args.test_clock {
         crate::clock::install_virtual();
     }
-    // the stall watchdog (`DRGNX_RATATOSKR_STALL_MS`; on in test builds off the virtual clock): tasks are named from
-    // here on, and its thread starts once the log does
-    let stall = crate::stall::threshold(
-        std::env::var("DRGNX_RATATOSKR_STALL_MS").ok().as_deref(),
-        cfg!(feature = "test-hooks"),
-        {
+    // the stall watchdog (`DRGNX_RATATOSKR_STALL_MS` sets its budget; on by default, off on the virtual clock): tasks are
+    // named from here on, and its thread starts once the log does
+    let stall =
+        crate::stall::threshold(std::env::var("DRGNX_RATATOSKR_STALL_MS").ok().as_deref(), {
             #[cfg(feature = "test-hooks")]
             let v = crate::clock::is_virtual();
             #[cfg(not(feature = "test-hooks"))]
             let v = false;
             v
-        },
-    );
+        });
     if stall.is_some() {
         crate::stall::enable();
     }
@@ -125,7 +126,7 @@ pub async fn run(args: ServeArgs) -> Exit {
         }
     };
     // held until the run returns: dropped then, before `main` shuts the runtime down (`stall::Watchdog`)
-    let _watchdog = stall.map(crate::stall::start);
+    let _watchdog = stall.map(|t| crate::stall::start(t, RUNTIME_WORKERS));
     let lock_path = paths::lock_path(&socket);
     // a hub a restart re-executed waits up to a second for the lock its predecessor's exec let go of
     let tries = if std::env::var_os(lock::RESTARTED).is_some() {
@@ -150,6 +151,26 @@ pub async fn run(args: ServeArgs) -> Exit {
             return Exit::CannotStart;
         }
     };
+    // the control plane: its own thread and socket, started right after the lock so a hub that stalls while it starts is
+    // watched too (docs/develop/hub.md, "The control plane")
+    let stop = Arc::new(crate::control::Stop::new());
+    let published = crate::control::Published::new(crate::version::COMMIT);
+    let control = match crate::control::start(&socket, &hub_dir, stop.clone(), published.clone()) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::error!("cannot start: the control socket: {e}");
+            return Exit::CannotStart;
+        }
+    };
+    #[cfg(feature = "test-hooks")]
+    {
+        if args.test_control_panic {
+            control.test_panic();
+        }
+        if args.ignore_shutdown {
+            stop.ignore_control_stop();
+        }
+    }
     // a recorded or replayed run: the recorder, or the replayer the providers are pointed at, before any setting is read
     if let Err(e) = crate::recording::start(&env, crate::version::COMMIT).await {
         tracing::error!("cannot start: {e}");
@@ -185,6 +206,8 @@ pub async fn run(args: ServeArgs) -> Exit {
             return Exit::CannotStart;
         }
     };
+    // the main socket listens: the service manager is told the hub is ready
+    control.ready();
     // the agent sockets (test-hooks: `--agent-socket SID[:JOB]`), bound under the lock too
     let (mut agents, mut agent_paths) = (Vec::new(), Vec::new());
     for a in &args.agent_sockets {
@@ -244,16 +267,39 @@ pub async fn run(args: ServeArgs) -> Exit {
     if let Err(e) = reap_recorded(&runtime).await {
         tracing::warn!("{e}");
     }
+    // the forced end drains these two threads (the stores opened after the lock, so they are added now)
+    control.add_drain(control::Drain::new("runtime.db's thread", store.stopper()));
+    control.add_drain(control::Drain::new(
+        "work.db's writer thread",
+        graph_writer.stopper(),
+    ));
     // what the hub's end reads of work.db's writer while it stops (its queue)
     let graph_queue = graph.writer.clone();
-    let front = Arc::new(Front::with_graph(
-        cap,
-        socket.clone(),
-        work_db,
-        coord_db,
-        Some(graph),
-        bus,
-    ));
+    let front = Arc::new(
+        Front::with_graph(cap, socket.clone(), work_db, coord_db, Some(graph), bus)
+            .with_stop(stop.clone()),
+    );
+    // the watchdog's notices reach the clients as `notice` events; the queue's depth and the session count are
+    // published for `status` once a second (real time: `status` is about the real hub)
+    if let Some(mut notices) = control.take_notices() {
+        let f = front.clone();
+        crate::clock::spawn("control:notices", async move {
+            while let Some(n) = notices.recv().await {
+                f.broadcast("notice", n);
+            }
+        });
+    }
+    {
+        let (f, p) = (front.clone(), published.clone());
+        crate::clock::spawn("control:publish", async move {
+            let mut every = crate::clock::real_interval(Duration::from_secs(1));
+            loop {
+                every.tick().await;
+                let depth = f.core.exec.queue().map_or(0, |q| q.owner_report().depth);
+                p.publish(depth, f.mcp.status().sessions as usize);
+            }
+        });
+    }
     front.tool_hub.bind(&front);
     // `debug stacks` reads the runners queue from here on (once the runner is open; a dump before says so)
     {
@@ -560,6 +606,11 @@ pub async fn run(args: ServeArgs) -> Exit {
             None => std::future::pending().await,
         }
     });
+    // the accept loop's beat (critical): its interval ticks inside the loop's `select!`, so a runtime that stops
+    // running this task stops the beat
+    let accept_beat = saman::beat::Beat::new("accept", &["serve"], Duration::from_secs(1), true);
+    accept_beat.busy(0);
+    let mut accept_tick = crate::clock::real_interval(Duration::from_millis(250));
     let exit = loop {
         let parent_gone = async {
             match &mut parent {
@@ -586,6 +637,7 @@ pub async fn run(args: ServeArgs) -> Exit {
                     crate::clock::sleep(Duration::from_millis(50)).await;
                 }
             },
+            _ = accept_tick.tick() => accept_beat.tick(),
             how = front.stopped() => {
                 tracing::info!(exit = how as u8, "shutdown or restart asked: stopping");
                 break how;
@@ -609,6 +661,10 @@ pub async fn run(args: ServeArgs) -> Exit {
         }
     };
     drop(listener);
+    // the stop began, whatever asked for it (a signal, the parent's end): the control thread starts its clock, tells the
+    // service manager, and forces the end if it does not come in time
+    stop.ask(exit == Exit::Restart);
+    accept_beat.idle();
     // each stage of the end is logged with the time since the stop began, so a slow stop names its stage
     let began = crate::clock::real_now();
     let stage = |what: &str| {
@@ -673,6 +729,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     )
     .await;
     stage("the store's threads ended");
+    control.remove_socket();
     if exit == Exit::Restart && args.supervisor == Supervisor::SelfDetached {
         // nothing supervises this hub, so `main` executes the binary again: the lock stays held until the exec
         // closes it (every descriptor is close-on-exec), and the new image takes it

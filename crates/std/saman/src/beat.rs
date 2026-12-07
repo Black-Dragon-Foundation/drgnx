@@ -1,0 +1,263 @@
+//! Heartbeats (docs/develop/standards/concurrency.md, "Beats"): what an owner thread, a loop or a canary task says of
+//! itself so that another thread can tell a stall from idle time, without a lock and without asking.
+//!
+//! A [`Beat`] has one writer, its owner, and one reader, the hub's control thread. It holds atomics only:
+//! - a state ([`State`]): `Idle` (waiting for work, never a stall), `Busy` (at work; a stall when its progress stands
+//!   still past its budget) or `Dead` (the owner panicked: [`Beat::guard`] sets it);
+//! - a label: an index into the names the owner gave at [`Beat::new`], so a reader names the operation with no lock;
+//! - a progress counter: every call of the owner's writers raises it, so a reader that sees the same number at two
+//!   looks knows that nothing moved between them;
+//! - the time of the last write, on the system's monotonic clock (a beat is about real stalls, never a virtual clock).
+//!
+//! The reader judges: a beat does not know whether it is late. [`listen`] hands the reader each beat, as a `Weak` that
+//! ends with its owner.
+
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::Duration;
+
+use stund::real::Instant;
+
+/// What a beat's owner is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Waiting for work: never a stall.
+    Idle,
+    /// At work: a stall when the progress does not move for the budget.
+    Busy,
+    /// The owner panicked.
+    Dead,
+}
+
+impl State {
+    fn of(code: u8) -> State {
+        match code {
+            1 => State::Busy,
+            2 => State::Dead,
+            _ => State::Idle,
+        }
+    }
+}
+
+/// The process's origin for the times of beats.
+fn origin() -> Instant {
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    *ORIGIN.get_or_init(stund::real::instant)
+}
+
+fn now_ms() -> u64 {
+    u64::try_from(
+        stund::real::instant()
+            .saturating_duration_since(origin())
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+/// One heartbeat: see the module.
+pub struct Beat {
+    name: &'static str,
+    labels: &'static [&'static str],
+    budget: Duration,
+    critical: bool,
+    state: AtomicU8,
+    label: AtomicUsize,
+    progress: AtomicU64,
+    since_ms: AtomicU64,
+}
+
+/// A [`Beat`] as it was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BeatNow {
+    pub name: &'static str,
+    pub state: State,
+    /// The operation the owner named at its last [`Beat::busy`] (empty when none).
+    pub label: &'static str,
+    /// Raised by each write of the owner.
+    pub progress: u64,
+    /// The time since the owner's last write.
+    pub age: Duration,
+    /// How long a `Busy` beat may stand still.
+    pub budget: Duration,
+    /// Whether the hub's liveness depends on this beat.
+    pub critical: bool,
+}
+
+struct Registry {
+    beats: Vec<Weak<Beat>>,
+    tx: Option<Sender<Weak<Beat>>>,
+}
+
+fn registry() -> &'static Mutex<Registry> {
+    static REG: OnceLock<Mutex<Registry>> = OnceLock::new();
+    REG.get_or_init(|| {
+        Mutex::new(Registry {
+            beats: Vec::new(),
+            tx: None,
+        })
+    })
+}
+
+impl Beat {
+    /// A beat NAME whose operations are LABELS, standing still at most BUDGET while `Busy`; CRITICAL when the hub's
+    /// liveness depends on it. It starts `Idle`. The listener, if one is installed, gets it as a `Weak`.
+    pub fn new(
+        name: &'static str,
+        labels: &'static [&'static str],
+        budget: Duration,
+        critical: bool,
+    ) -> Arc<Beat> {
+        let beat = Arc::new(Beat {
+            name,
+            labels,
+            budget,
+            critical,
+            state: AtomicU8::new(State::Idle as u8),
+            label: AtomicUsize::new(usize::MAX),
+            progress: AtomicU64::new(0),
+            since_ms: AtomicU64::new(now_ms()),
+        });
+        let mut reg = crate::lock(registry());
+        reg.beats.retain(|w| w.strong_count() > 0);
+        reg.beats.push(Arc::downgrade(&beat));
+        if let Some(tx) = &reg.tx {
+            // a listener that ended is no one to tell
+            crate::delivered(tx.send(Arc::downgrade(&beat)), "a beat's listener");
+        }
+        beat
+    }
+
+    fn wrote(&self) {
+        self.progress.fetch_add(1, Ordering::Relaxed);
+        self.since_ms.store(now_ms(), Ordering::Relaxed);
+    }
+
+    /// The owner starts the operation LABEL (an index into the labels given at [`Beat::new`]).
+    pub fn busy(&self, label: usize) {
+        self.label.store(label, Ordering::Relaxed);
+        self.state.store(State::Busy as u8, Ordering::Relaxed);
+        self.wrote();
+    }
+
+    /// The owner waits for work.
+    pub fn idle(&self) {
+        self.state.store(State::Idle as u8, Ordering::Relaxed);
+        self.wrote();
+    }
+
+    /// The owner made progress inside its operation.
+    pub fn tick(&self) {
+        self.wrote();
+    }
+
+    /// The beat as it is now.
+    pub fn now(&self) -> BeatNow {
+        let label = self.label.load(Ordering::Relaxed);
+        BeatNow {
+            name: self.name,
+            state: State::of(self.state.load(Ordering::Relaxed)),
+            label: self.labels.get(label).copied().unwrap_or(""),
+            progress: self.progress.load(Ordering::Relaxed),
+            age: Duration::from_millis(
+                now_ms().saturating_sub(self.since_ms.load(Ordering::Relaxed)),
+            ),
+            budget: self.budget,
+            critical: self.critical,
+        }
+    }
+
+    /// A guard for the owner's thread or task: dropped by a panic, it sets the beat `Dead`; dropped otherwise, `Idle`.
+    pub fn guard(self: &Arc<Self>) -> DeadOnPanic {
+        DeadOnPanic(self.clone())
+    }
+}
+
+/// See [`Beat::guard`].
+pub struct DeadOnPanic(Arc<Beat>);
+
+impl Drop for DeadOnPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.state.store(State::Dead as u8, Ordering::Relaxed);
+            self.0.wrote();
+        } else {
+            self.0.idle();
+        }
+    }
+}
+
+/// Every beat that lives now and each one made later, as `Weak` (a beat whose owner ended no longer upgrades). The
+/// reader is the hub's control thread; a second call takes over from the first.
+pub fn listen() -> Receiver<Weak<Beat>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut reg = crate::lock(registry());
+    reg.beats.retain(|w| w.strong_count() > 0);
+    for w in &reg.beats {
+        crate::delivered(tx.send(w.clone()), "a beat's listener");
+    }
+    reg.tx = Some(tx);
+    rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // a thread that holds the guard and panics leaves its beat Dead; one that ends normally leaves it Idle
+    #[test]
+    fn a_panicked_owner_reads_dead() {
+        let beat = Beat::new("t-dead", &["work"], Duration::from_secs(1), true);
+        let b = beat.clone();
+        let owner = crate::spawn_thread("t-owner", move || {
+            let _guard = b.guard();
+            b.busy(0);
+            panic!("the owner panics on purpose");
+        })
+        .expect("a thread");
+        assert!(owner.join().is_err(), "the owner panicked");
+        assert_eq!(beat.now().state, State::Dead);
+
+        let fine = Beat::new("t-fine", &["work"], Duration::from_secs(1), true);
+        let f = fine.clone();
+        let owner = crate::spawn_thread("t-owner", move || {
+            let _guard = f.guard();
+            f.busy(0);
+        })
+        .expect("a thread");
+        assert!(owner.join().is_ok());
+        assert_eq!(fine.now().state, State::Idle);
+    }
+
+    // every write of the owner moves the progress, and the label names the operation
+    #[test]
+    fn the_writers_move_progress_and_name_the_operation() {
+        let beat = Beat::new("t-progress", &["a", "b"], Duration::from_secs(1), false);
+        let start = beat.now();
+        assert_eq!((start.state, start.label), (State::Idle, ""));
+        beat.busy(1);
+        let busy = beat.now();
+        assert_eq!((busy.state, busy.label), (State::Busy, "b"));
+        assert!(busy.progress > start.progress);
+        beat.tick();
+        assert!(beat.now().progress > busy.progress);
+        beat.idle();
+        assert_eq!(beat.now().state, State::Idle);
+    }
+
+    // a listener gets the beats that live and the beats made later
+    #[test]
+    fn the_listener_gets_old_and_new_beats() {
+        let old = Beat::new("t-listen-old", &[], Duration::from_secs(1), false);
+        let rx = listen();
+        let new = Beat::new("t-listen-new", &[], Duration::from_secs(1), false);
+        let names: Vec<&str> = rx
+            .try_iter()
+            .filter_map(|w| w.upgrade())
+            .map(|b| b.now().name)
+            .collect();
+        assert!(names.contains(&"t-listen-old"), "{names:?}");
+        assert!(names.contains(&"t-listen-new"), "{names:?}");
+        drop((old, new));
+    }
+}

@@ -754,6 +754,25 @@ pub fn status(env: &Env, json_out: bool) -> i32 {
         annall::err_line(&format!("ratatoskr status: {why}"));
         return 1;
     }
+    // the control socket first (it answers while the hub's runtime is blocked): a hub it says is stalled is told at once,
+    // with the beats, instead of after the main socket's timeout
+    if let Some(c) = crate::control::client::try_ask(&socket, "status", Duration::from_secs(1))
+        && c["stalled"] == json!(true)
+    {
+        let late = stalled_beats(&c);
+        if json_out {
+            annall::out_line(
+                &(json!({"running": true, "pid": c["pid"], "stalled": true, "control": c}))
+                    .to_string(),
+            );
+        } else {
+            annall::out_line(&format!(
+                "running (pid {}), but the hub is stalled: {late}",
+                c["pid"]
+            ));
+        }
+        return 1;
+    }
     let asked = Client::user(env, ASK).and_then(|mut c| c.call("status", json!({}), ASK));
     match asked {
         Ok(mut v) => {
@@ -786,6 +805,29 @@ pub fn status(env: &Env, json_out: bool) -> i32 {
                 1
             }
         },
+    }
+}
+
+/// The beats the control socket's `status` C calls stale, one phrase (the `stale` ones, each with its label and age).
+fn stalled_beats(c: &Value) -> String {
+    let late: Vec<String> = c["beats"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| b["stale"] == json!(true))
+        .map(|b| {
+            format!(
+                "{} ({} for {} ms)",
+                b["name"].as_str().unwrap_or("?"),
+                b["label"].as_str().unwrap_or("?"),
+                b["age_ms"]
+            )
+        })
+        .collect();
+    if late.is_empty() {
+        "a beat stands still".into()
+    } else {
+        late.join(", ")
     }
 }
 
@@ -1105,6 +1147,12 @@ fn keys_refused_line(gateway: &Value) -> String {
 
 /// `restart`: ask the running hub to restart (it answers, then exits 75 or re-executes itself).
 pub fn restart(env: &Env) -> i32 {
+    // the control socket first: it answers while the hub's runtime is blocked, and ends the hub even then
+    let socket = paths::socket_path(env);
+    if crate::control::client::try_ask(&socket, "restart", Duration::from_secs(2)).is_some() {
+        annall::out_line("restarting");
+        return 0;
+    }
     match Client::user(env, ASK).and_then(|mut c| c.call("restart", json!({}), ASK)) {
         Ok(_) => {
             annall::out_line("restarting");

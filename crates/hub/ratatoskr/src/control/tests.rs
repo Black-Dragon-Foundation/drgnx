@@ -1,0 +1,274 @@
+use super::hangs::{self, Hangs};
+use super::notify::Notifier;
+use super::watch::{Act, Watch};
+use super::{Published, Stop, client};
+use saman::beat::{BeatNow, State};
+use std::os::unix::net::{UnixDatagram, UnixStream};
+use std::sync::Arc;
+use std::time::Duration;
+use stund::real::Instant;
+
+const BUDGET: Duration = Duration::from_millis(250);
+const LOOK: Duration = Duration::from_millis(100);
+
+fn beat(name: &'static str, state: State, progress: u64, critical: bool) -> BeatNow {
+    BeatNow {
+        name,
+        state,
+        label: "work",
+        progress,
+        age: Duration::ZERO,
+        budget: BUDGET,
+        critical,
+    }
+}
+
+/// The looks of WATCH at T0 + k * LOOK for k in 0..N, each given `beats(k)`: every act, with the look it came at.
+fn looks(
+    watch: &mut Watch,
+    t0: Instant,
+    n: u32,
+    beats: impl Fn(u32) -> Vec<BeatNow>,
+) -> Vec<(u32, Act)> {
+    (0..n)
+        .flat_map(|k| {
+            watch
+                .look(t0 + LOOK * k, &beats(k))
+                .into_iter()
+                .map(move |a| (k, a))
+        })
+        .collect()
+}
+
+fn count(acts: &[(u32, Act)], f: impl Fn(&Act) -> bool) -> usize {
+    acts.iter().filter(|(_, a)| f(a)).count()
+}
+
+// a critical beat that is busy and does not move for three budgets: one dump, one warning, one notice, whatever the
+// number of looks that find it
+#[test]
+fn a_stopped_beat_makes_one_dump_and_one_notice() {
+    let mut w = Watch::new(Duration::from_secs(30), false);
+    let acts = looks(&mut w, stund::real::instant(), 30, |_| {
+        vec![beat("accept", State::Busy, 5, true)]
+    });
+    assert_eq!(count(&acts, |a| *a == Act::Dump), 1, "{acts:?}");
+    assert_eq!(count(&acts, |a| matches!(a, Act::Warn(_))), 1, "{acts:?}");
+    assert_eq!(count(&acts, |a| matches!(a, Act::Notice(_))), 1, "{acts:?}");
+    let notice = acts
+        .iter()
+        .find_map(|(_, a)| match a {
+            Act::Notice(n) => Some(n.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(notice["key"], "hub-stall");
+    assert_eq!(notice["life"], "condition");
+}
+
+// pings go every period while every critical beat lives, stop at once when one stands still or is dead, and a beat that
+// is not critical changes nothing
+#[test]
+fn watchdog_ping_stops_when_a_critical_beat_stops() {
+    let ping = |a: &Act| *a == Act::Ping;
+    let every = Duration::from_secs(1);
+    let t0 = stund::real::instant();
+
+    let mut w = Watch::new(every, false);
+    let live = looks(&mut w, t0, 35, |k| {
+        vec![beat("accept", State::Busy, u64::from(k), true)]
+    });
+    // at 0 s, 1 s, 2 s and 3 s
+    assert_eq!(count(&live, ping), 4, "{live:?}");
+
+    // a critical beat that stops: no ping after the look that finds it (the stall needs its budget first)
+    let mut w = Watch::new(every, false);
+    let stopped = looks(&mut w, t0, 35, |k| {
+        let moving = k < 10;
+        vec![beat(
+            "accept",
+            State::Busy,
+            if moving { u64::from(k) } else { 10 },
+            true,
+        )]
+    });
+    let hold = stopped.iter().find(|(_, a)| *a == Act::HoldPing).unwrap().0;
+    assert!(
+        (10..=14).contains(&hold),
+        "held at look {hold}: {stopped:?}"
+    );
+    assert!(
+        stopped.iter().all(|(k, a)| !ping(a) || *k <= hold),
+        "{stopped:?}"
+    );
+
+    // a dead beat holds the ping at once
+    let mut w = Watch::new(every, false);
+    let dead = looks(&mut w, t0, 5, |_| vec![beat("queue", State::Dead, 3, true)]);
+    assert_eq!(dead.iter().find(|(_, a)| *a == Act::HoldPing).unwrap().0, 0);
+
+    // a beat that is not critical: no hold, the pings go on
+    let mut w = Watch::new(every, false);
+    let other = looks(&mut w, t0, 35, |_| {
+        vec![beat("housekeeping", State::Busy, 1, false)]
+    });
+    assert_eq!(count(&other, |a| *a == Act::HoldPing), 0);
+    assert_eq!(count(&other, ping), 4, "{other:?}");
+}
+
+// a look that comes long after the last (the machine slept, the container was stopped) judges nothing: the beats did not
+// stand still, the process did
+#[test]
+fn a_pause_of_the_whole_process_is_not_a_stall() {
+    let mut w = Watch::new(Duration::from_secs(30), false);
+    let t0 = stund::real::instant();
+    let beats = vec![beat("accept", State::Busy, 5, true)];
+    assert!(
+        w.look(t0, &beats).iter().all(|a| *a == Act::Ping),
+        "the first look is no stall"
+    );
+    assert_eq!(w.look(t0 + Duration::from_secs(30), &beats), vec![]);
+    // and the next looks start from there
+    let next = w.look(t0 + Duration::from_secs(30) + LOOK, &beats);
+    assert!(next.iter().all(|a| *a == Act::Ping), "{next:?}");
+}
+
+// a stall that clears before the service manager acts: the hang is counted when the pings stop and taken back when they
+// come back, so a hub that only stuttered leaves no count
+#[test]
+fn a_stall_that_clears_leaves_no_hang_count() {
+    let mut w = Watch::new(Duration::from_secs(1), false);
+    let t0 = stund::real::instant();
+    let acts = looks(&mut w, t0, 30, |k| {
+        // stands still from look 2 to look 11, then moves
+        let progress = if k < 2 {
+            u64::from(k)
+        } else if k < 12 {
+            2
+        } else {
+            u64::from(k)
+        };
+        vec![beat("accept", State::Busy, progress, true)]
+    });
+    let at = |f: fn(&Act) -> bool| acts.iter().find(|(_, a)| f(a)).map(|(k, _)| *k);
+    let counted = at(|a| *a == Act::CountHang).expect("counted");
+    let taken_back = at(|a| *a == Act::UncountHang).expect("taken back");
+    assert!(counted < taken_back, "{acts:?}");
+    assert_eq!(count(&acts, |a| *a == Act::CountHang), 1);
+    assert_eq!(count(&acts, |a| *a == Act::UncountHang), 1);
+    // the ping goes on at once when the beat moves again
+    let ping_after = acts
+        .iter()
+        .any(|(k, a)| *a == Act::Ping && *k == taken_back);
+    assert!(ping_after, "{acts:?}");
+}
+
+// with three restarts of hangs in the last hour the hub only dumps and tells: it keeps pinging, so its service manager
+// does not restart it a fourth time
+#[test]
+fn hang_restarts_stop_after_three_in_an_hour() {
+    let dir = tempfile::tempdir().unwrap();
+    let hangs = Hangs::new(dir.path());
+    let now = 1_000_000;
+    assert_eq!(hangs.recent(now), 0);
+    // one older than the window is not counted
+    hangs.add(now - hangs::WINDOW_SECS - 5);
+    for back in [3000, 2000, 10] {
+        hangs.add(now - back);
+    }
+    assert_eq!(hangs.recent(now), hangs::LIMIT);
+    hangs.remove_last();
+    assert_eq!(hangs.recent(now), hangs::LIMIT - 1);
+    hangs.add(now);
+    assert!(hangs.recent(now) >= hangs::LIMIT);
+
+    let mut w = Watch::new(Duration::from_secs(1), true);
+    let acts = looks(&mut w, stund::real::instant(), 30, |_| {
+        vec![beat("accept", State::Busy, 5, true)]
+    });
+    assert_eq!(count(&acts, |a| *a == Act::Dump), 1);
+    assert_eq!(count(&acts, |a| matches!(a, Act::Notice(_))), 1);
+    assert_eq!(count(&acts, |a| *a == Act::HoldPing), 0, "{acts:?}");
+    assert_eq!(count(&acts, |a| *a == Act::CountHang), 0);
+    // the pings go on through the stall: at 0 s, 1 s, 2 s
+    assert_eq!(count(&acts, |a| *a == Act::Ping), 3, "{acts:?}");
+
+    // a restart the user asks for starts the count again
+    hangs.clear();
+    assert_eq!(hangs.recent(now), 0);
+}
+
+// the datagrams of sd_notify: to a path, only with a socket named, and a watchdog meant for another pid is none
+#[test]
+fn a_notifier_sends_to_the_socket_it_is_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("n");
+    let rx = UnixDatagram::bind(&path).unwrap();
+    rx.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let n = Notifier::from_vars(path.to_str(), Some("60000000"), Some("42"), 42);
+    assert_eq!(n.watchdog(), Some(Duration::from_secs(60)));
+    assert_eq!(n.ping_every(), Some(Duration::from_secs(30)));
+    n.send("READY=1");
+    let mut buf = [0u8; 64];
+    let got = rx.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..got], b"READY=1");
+
+    let other = Notifier::from_vars(path.to_str(), Some("60000000"), Some("7"), 42);
+    assert_eq!(other.watchdog(), None);
+    let none = Notifier::from_vars(None, Some("60000000"), None, 42);
+    assert!(!none.active());
+    // nothing is sent, and nothing fails
+    none.send("READY=1");
+}
+
+fn running() -> (tempfile::TempDir, std::path::PathBuf, Arc<Stop>) {
+    let dir = tempfile::Builder::new().prefix("c").tempdir().unwrap();
+    // the socket's folder must be private
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let socket = dir.path().join("hub.sock");
+    let stop = Arc::new(Stop::new());
+    let published = Published::new("test-build");
+    super::start(&socket, dir.path(), stop.clone(), published).unwrap();
+    (dir, runstav::paths::ctl_path(&socket), stop)
+}
+
+// a client that sends nothing holds nothing: another one is answered, and a line over the limit is closed
+#[test]
+fn a_silent_client_does_not_hold_the_control_thread() {
+    let (_dir, ctl, _stop) = running();
+    let silent = UnixStream::connect(&ctl).unwrap();
+    let pong = client::ask(&ctl, "ping", Duration::from_secs(10)).unwrap();
+    assert_eq!(pong["pong"], true, "{pong}");
+    assert_eq!(pong["pid"], std::process::id());
+    let status = client::ask(&ctl, "status", Duration::from_secs(10)).unwrap();
+    assert_eq!(status["build"], "test-build");
+    let names: Vec<&str> = status["beats"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|b| b["name"].as_str())
+        .collect();
+    assert!(names.contains(&"control"), "{names:?}");
+    // a method it does not have is refused, not ignored
+    let err = client::ask(&ctl, "shutdown", Duration::from_secs(10)).unwrap_err();
+    assert!(err.message().contains("unknown-method"), "{err}");
+    drop(silent);
+}
+
+// `stop` and `restart` ask the hub's one stop request
+#[test]
+fn stop_and_restart_ask_the_hub_to_end() {
+    let (_dir, ctl, stop) = running();
+    assert_eq!(stop.asked(), None);
+    client::ask(&ctl, "stop", Duration::from_secs(10)).unwrap();
+    assert_eq!(stop.asked(), Some(false));
+    client::ask(&ctl, "restart", Duration::from_secs(10)).unwrap();
+    assert_eq!(stop.asked(), Some(true));
+    // a stop never takes a restart back
+    client::ask(&ctl, "stop", Duration::from_secs(10)).unwrap();
+    assert_eq!(stop.asked(), Some(true));
+}

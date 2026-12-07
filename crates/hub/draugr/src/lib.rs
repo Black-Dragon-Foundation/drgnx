@@ -6,16 +6,20 @@
 //! - [`starttime`]: a process's start time and the boot it belongs to, so a recorded pid is never confused with a
 //!   reused one.
 //! - [`reap`]: the orphan reaper, which kills the process groups a crashed hub left behind, and nothing else.
+//! - [`groups`]: the live process groups of the async children, which the hub's forced end kills.
 //! - [`git`]: git from a root-owned path, with overrides no repository can undo, and the trusted-repository check.
 
 pub mod env;
 pub mod git;
+pub mod groups;
 pub mod reap;
 pub mod run;
 pub mod spawn;
 pub mod starttime;
 
-pub use reap::{RealSignaller, ReapOutcome, Record, Signaller, Skip, alive, kill_group, reap};
+pub use reap::{
+    RealSignaller, ReapOutcome, Record, Signaller, Skip, alive, kill_group, reap, reap_blocking,
+};
 pub use run::{Output, run, run_with_input};
 pub use spawn::{
     Child, Opts, PassFd, Redirect, Spec, StderrTail, exec, spawn, spawn_pinned, spawn_std,

@@ -202,7 +202,11 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names.len(), 3, "socket, cap and lock only: {names:?}");
+    assert_eq!(
+        names.len(),
+        4,
+        "socket, control socket, cap and lock only: {names:?}"
+    );
     hub.term();
     let status = hub.wait_exit();
     assert_eq!(status.code(), Some(0), "{}", hub.stderr_text());

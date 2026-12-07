@@ -1,0 +1,283 @@
+//! The control plane against the real binary: a hub whose runtime is blocked still answers on its control socket, ends on
+//! `restart` in bounded time with its stores written and its process groups gone, accepts at the descriptor limit, and
+//! serves the two MCP tools to an outside agent through its bridge. Each hub is in its own temporary root (`support`).
+//! The rows need the test hooks (`__test_block_workers`, `__test_group`, `__test_nofile`, `--test-control-panic`).
+#![cfg(feature = "test-hooks")]
+
+use crate::support::{BIN, Client, FAILED_AFTER, Hub, Root};
+use ratatoskr::control::client::{ask, ctl_of};
+use ratatoskr::proc::{Command, Io};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
+
+/// How long a control answer may take while the runtime is blocked: the control thread polls at 100 ms, and waits for
+/// nothing else.
+const ANSWER_WITHIN: Duration = Duration::from_millis(100);
+
+fn started(root: &Root) -> (Hub, PathBuf, PathBuf) {
+    let socket = root.socket();
+    let mut hub = Hub::start(root, 1);
+    hub.wait_ready(&socket);
+    let ctl = ctl_of(&socket);
+    (hub, socket, ctl)
+}
+
+/// Both workers of the hub held in sync work for MS ms, from a moment after this returns.
+fn block_workers(socket: &Path, ms: u64) {
+    let mut c = Client::open(socket);
+    c.send(json!({"id": 1, "method": "__test_block_workers", "params": {"ms": ms}}));
+    let (answer, _) = c.answer(1);
+    assert_eq!(answer["result"], json!(true), "{answer}");
+}
+
+/// The control socket's `status` once both canaries read as stale, and how long that answer took.
+fn stale_status(ctl: &Path) -> (Value, Duration) {
+    skuld::wait_until("both canaries read as stale", 30, || {
+        let began = stund::real::instant();
+        let s = ask(ctl, "status", Duration::from_secs(5)).ok()?;
+        let took = began.elapsed();
+        let stale = s["beats"]
+            .as_array()?
+            .iter()
+            .filter(|b| b["name"].as_str().is_some_and(|n| n.starts_with("canary")))
+            .filter(|b| b["stale"] == json!(true))
+            .count();
+        (stale == 2).then_some((s, took))
+    })
+}
+
+#[test]
+fn status_answers_while_every_worker_is_blocked() {
+    let root = Root::new();
+    let (_hub, socket, ctl) = started(&root);
+    block_workers(&socket, 4000);
+    let (status, took) = stale_status(&ctl);
+    assert!(took < ANSWER_WITHIN, "status took {took:?}");
+    assert_eq!(status["stalled"], json!(true), "{status}");
+    assert_eq!(status["ready"], json!(true));
+    let ping_began = stund::real::instant();
+    let pong = ask(&ctl, "ping", Duration::from_secs(5)).unwrap();
+    assert!(ping_began.elapsed() < ANSWER_WITHIN);
+    assert_eq!(pong["pong"], json!(true));
+    let health = ask(&ctl, "health", Duration::from_secs(5)).unwrap();
+    assert_eq!(health["ok"], json!(false), "{health}");
+}
+
+/// Whether the process PID is gone: no such process, or a zombie its parent never waited for.
+fn gone(pid: u32) -> bool {
+    match eitri::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Err(_) => true,
+        Ok(stat) => stat
+            .rsplit(')')
+            .next()
+            .is_some_and(|rest| rest.trim_start().starts_with('Z')),
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn forced_restart_drains_stores_and_reaps_groups() {
+    let root = Root::new();
+    let socket = root.socket();
+    // the orderly stop takes a minute (`--test-slow-stop-ms`): it cannot end in the 10 s a stop gets
+    let mut hub = Hub::start_with(&root, 1, &["--test-slow-stop-ms", "60000"]);
+    hub.wait_ready(&socket);
+    let ctl = ctl_of(&socket);
+    let mut c = Client::open(&socket);
+    c.send(json!({"id": 1, "method": "__test_group"}));
+    let (answer, _) = c.answer(1);
+    let group = answer["result"]["pid"].as_u64().expect("a pid") as u32;
+    assert!(!gone(group), "the group runs");
+    let asked = stund::real::instant();
+    ask(&ctl, "restart", Duration::from_secs(5)).unwrap();
+    let status = hub.wait_exit();
+    // 10 s for the orderly stop, 5 s for the drains, and the process groups
+    assert_eq!(status.code(), Some(75), "{status:?}");
+    assert!(
+        asked.elapsed() < Duration::from_secs(25),
+        "ended after {:?}",
+        asked.elapsed()
+    );
+    // the hub's log says what the forced end did to each group
+    let logs: String = std::fs::read_dir(root.log_dir())
+        .unwrap()
+        .map(|e| eitri::fs::read_to_string(e.unwrap().path()).unwrap_or_default())
+        .collect();
+    assert!(
+        logs.contains("the forced end ended the process group"),
+        "the forced end found no group to end: {logs}"
+    );
+    skuld::wait_until("the process group is gone", 30, || {
+        gone(group).then_some(())
+    });
+    // the stores' files are whole: the hub that ends starts again on them
+    let mut again = Hub::start(&root, 2);
+    again.wait_ready(&root.socket());
+}
+
+#[test]
+fn control_socket_accepts_at_the_fd_limit() {
+    let root = Root::new();
+    let (_hub, socket, ctl) = started(&root);
+    let mut c = Client::open(&socket);
+    c.send(json!({"id": 1, "method": "__test_nofile", "params": {"spare": 6}}));
+    let (answer, _) = c.answer(1);
+    let limit = answer["result"]["limit"].as_u64().expect("a limit");
+    // the control thread has read the new limit
+    skuld::wait_until("status shows the new limit", 30, || {
+        let s = ask(&ctl, "status", Duration::from_secs(5)).ok()?;
+        (s["fd_limit"] == json!(limit)).then_some(s)
+    });
+    // the hub opens every descriptor the limit allows: no `accept` can succeed any more
+    c.send(json!({"id": 2, "method": "__test_nofile", "params": {"exhaust": true}}));
+    let (answer, _) = c.answer(2);
+    assert!(answer["result"]["exhausted"].is_u64(), "{answer}");
+    // and the control socket still answers: the reserve's descriptor is the client's
+    let status = ask(&ctl, "status", Duration::from_secs(5)).unwrap();
+    assert_eq!(status["fd_limit"], json!(limit), "{status}");
+    assert_eq!(status["ready"], json!(true), "{status}");
+}
+
+#[test]
+fn a_control_thread_panic_ends_the_process_with_70() {
+    let root = Root::new();
+    let mut hub = Hub::start_with(&root, 1, &["--test-control-panic"]);
+    assert_eq!(hub.wait_exit().code(), Some(70));
+}
+
+/// An outside agent's bridge on the hub, its stdio as lines.
+struct Bridge {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    lines: Receiver<Value>,
+}
+
+impl Bridge {
+    fn start(root: &Root) -> Bridge {
+        let mut child = Command::new(BIN)
+            .args(["mcp-bridge", "--outside", "--kind", "test"])
+            .env_clear()
+            .envs(root.vars())
+            .current_dir(root.dir.path())
+            .spawn(Io::Pipe, Io::Pipe, Io::Inherit)
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, lines) = channel();
+        saman::spawn_thread("bridge-lines", move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Ok(v) = serde_json::from_str::<Value>(&line)
+                    && tx.send(v).is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .unwrap();
+        Bridge {
+            child,
+            stdin,
+            lines,
+        }
+    }
+
+    fn send(&mut self, v: Value) {
+        writeln!(self.stdin, "{v}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    /// The answer with ID, within WITHIN; the lines before it are dropped.
+    fn answer(&mut self, id: u64, within: Duration) -> Option<Value> {
+        let end = stund::real::instant() + within;
+        loop {
+            let left = end.saturating_duration_since(stund::real::instant());
+            let v = self.lines.recv_timeout(left).ok()?;
+            if v["id"] == json!(id) {
+                return Some(v);
+            }
+        }
+    }
+
+    fn handshake(&mut self) -> Vec<String> {
+        self.send(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "control-test", "version": "0"}}}),
+        );
+        self.answer(1, FAILED_AFTER).expect("initialize answered");
+        self.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        self.send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
+        let list = self.answer(2, FAILED_AFTER).expect("tools/list answered");
+        list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(str::to_owned))
+            .collect()
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        annall::done(self.child.kill(), "bridge");
+        annall::done(self.child.wait(), "bridge");
+    }
+}
+
+fn tool_text(answer: &Value) -> String {
+    answer["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn hub_status_answers_while_every_worker_is_blocked() {
+    let root = Root::new();
+    let (_hub, socket, ctl) = started(&root);
+    let mut bridge = Bridge::start(&root);
+    let tools = bridge.handshake();
+    for n in ["hub_status", "hub_stacks"] {
+        assert!(tools.iter().any(|t| t == n), "{n} is not in {tools:?}");
+    }
+    block_workers(&socket, 6000);
+    stale_status(&ctl);
+    bridge.send(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "hub_status", "arguments": {}}}));
+    let answer = bridge
+        .answer(3, Duration::from_secs(1))
+        .expect("hub_status answers within a second of real time");
+    let text = tool_text(&answer);
+    let status: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+    assert_eq!(status["stalled"], json!(true), "{text}");
+    assert!(text.contains("canary-0"), "{text}");
+}
+
+#[test]
+fn hub_stacks_returns_a_dump_path_during_a_stall() {
+    let root = Root::new();
+    let (_hub, socket, ctl) = started(&root);
+    let mut bridge = Bridge::start(&root);
+    bridge.handshake();
+    block_workers(&socket, 8000);
+    stale_status(&ctl);
+    bridge.send(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+        "params": {"name": "hub_stacks", "arguments": {}}}));
+    let answer = bridge
+        .answer(4, Duration::from_secs(15))
+        .expect("hub_stacks answers");
+    let text = tool_text(&answer);
+    let path = text.lines().next().unwrap_or_default();
+    assert!(
+        Path::new(path).starts_with(root.log_dir()),
+        "{path} is not under {}",
+        root.log_dir().display()
+    );
+    assert!(Path::new(path).exists(), "{text}");
+    if cfg!(target_os = "linux") {
+        assert!(text.contains("ratatoskr stacks dump"), "{text}");
+    }
+}

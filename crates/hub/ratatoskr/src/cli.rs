@@ -280,6 +280,8 @@ pub struct ServeArgs {
     /// `--test-slow-stop-ms N` (test-hooks only): the hub's end waits N ms (its clock) before it marks its lock stopping,
     /// a stop slowed as a loaded machine can slow it.
     pub test_slow_stop_ms: Option<u64>,
+    /// `--test-control-panic` (test-hooks only): the control thread's loop panics, so the process ends with 70.
+    pub test_control_panic: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -370,6 +372,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
                     }
                     #[cfg(feature = "test-hooks")]
                     Long("test-hold-store") => a.test_hold_store = true,
+                    #[cfg(feature = "test-hooks")]
+                    Long("test-control-panic") => a.test_control_panic = true,
                     #[cfg(feature = "test-hooks")]
                     Long("test-slow-stop-ms") => {
                         a.test_slow_stop_ms = Some(p.value().map_err(e)?.parse().map_err(e)?);
@@ -1333,6 +1337,7 @@ mod tests {
         assert!(p(&["serve", "--test-sequencer"]).is_err());
         assert!(p(&["serve", "--test-hold-store"]).is_err());
         assert!(p(&["serve", "--test-slow-stop-ms", "1"]).is_err());
+        assert!(p(&["serve", "--test-control-panic"]).is_err());
     }
 
     #[cfg(feature = "test-hooks")]
