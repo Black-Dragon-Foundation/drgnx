@@ -67,6 +67,14 @@ Crates locked for the cursor theme (`Cargo.lock`; fetched from crates.io, vendor
   (`LICENSES/third-party/LICENSE-MIT-feather`); the adapted file is `GPL-3.0-or-later AND ISC AND MIT`
 - Files: `crates/ui/glitnir/src/icon/lucide.rs` (each icon's SVG shapes as Rust data, drawn by `glitnir::icon`)
 
+## https://github.com/zed-industries/zed@d31d1074a07b7bbaa43a52fef7847a00dd491baf crates/sum_tree
+
+- URL: https://github.com/zed-industries/zed
+- Commit: d31d1074a07b7bbaa43a52fef7847a00dd491baf
+- Licence: Apache-2.0 (`LICENSES/third-party/LICENSE-APACHE`); the adapted files are `GPL-3.0-or-later AND Apache-2.0`
+- Files: `crates/core/vefr/src/sum_tree/mod.rs` and `crates/core/vefr/src/sum_tree/cursor.rs` (the sum tree under vefr's
+  rope: the subset vefr uses, with no `TreeMap`, no tests and no tracing attributes; the rest is as upstream)
+
 Crates locked for SVG on macOS (the shell's feature `svg`; `Cargo.lock`;
 fetched from crates.io, vendored unmodified in the release's vendor tarball; each under a licence `deny.toml` accepts,
 which `cargo deny` checks): `resvg` 0.45.1 and `usvg` 0.45.1, with `arrayref` 0.3.9, `arrayvec`
