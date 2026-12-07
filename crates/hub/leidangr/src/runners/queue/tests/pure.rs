@@ -716,8 +716,14 @@ fn a_cycle_is_refused_at_submit() {
     );
 }
 
+/// The id of the build that makes `p`'s image artifact of key C (64 times the letter) for an author on MACHINE.
+fn image_build_on(c: char, machine: &str) -> String {
+    let k = c.to_string().repeat(64);
+    artifact_build_id("p", &k, forseti::artifact::Variant::Author, machine)
+}
+
 /// Consumer ID of project `p` in the tree `/w/tree`, running in the image artifact of key KEY (64 times the
-/// letter), which a tree build (`Containerfile`) makes; and its build job's id.
+/// letter), which a tree build (`Containerfile`) makes; and its key.
 fn image_consumer(id: &str, key: char) -> (Submit, String) {
     let k = forseti::ArtifactKey(key.to_string().repeat(64));
     let mut b = blank_spec("build");
@@ -748,8 +754,13 @@ fn image_consumer(id: &str, key: char) -> (Submit, String) {
         route: None,
         build: Some(Box::new(b)),
     }];
-    let art = artifacts::job_id(&s.spec.project, &k, s.spec.role).0;
-    (s, art)
+    (s, k.0)
+}
+
+/// Runner RUNNER commits `p`'s image artifact of key K (an author's build) at NOW.
+fn image_committed(q: &Queue, runner: &str, k: &str, now: u64) {
+    let f = super::artifact_copies::committed("p", k, forseti::artifact::Variant::Author, "image");
+    frame(q, runner, f, now);
 }
 
 // [D] pure (the org hub's step 9, 2026-11-28: a toolchain's image build was admitted here, where nothing built it,
@@ -762,7 +773,8 @@ fn this_machine_alone_builds_an_image_artifact_when_granted_then_runs_its_stage(
         let (q, _rx) = test_queue(dir.path(), None, false);
         local_runner(&q, &["podman"]);
         q.set_local_feature_on_owner(&ProjectId::from("p"), Feature::BuildNet, true);
-        let (s, art) = image_consumer("use", 'a');
+        let (s, k) = image_consumer("use", 'a');
+        let art = image_build_on('a', LOCAL);
         q.submit_on_owner(s, 100);
         assert!(q.tick(100).starts.is_empty(), "never started in place");
         assert_eq!(
@@ -774,6 +786,7 @@ fn this_machine_alone_builds_an_image_artifact_when_granted_then_runs_its_stage(
             Some(PathBuf::from("/w/tree")),
             "the build reads the consumer's tree"
         );
+        image_committed(&q, LOCAL, &k, 110);
         finished_on(&q, LOCAL, &art, "Pass", 110);
         q.tick(111);
         assert_eq!(
@@ -783,9 +796,9 @@ fn this_machine_alone_builds_an_image_artifact_when_granted_then_runs_its_stage(
     })
 }
 
-// [D] pure: with build-net not granted here, an image build never runs here: while its runner is away it waits
-// naming every machine (the grant here, the runner away), and goes to the runner once it is ready; its stage still
-// waits on it
+// [D] pure: with build-net not granted here, an image build never runs here: while its runner is away the consumer
+// waits naming every machine (the grant here, the runner away); once the runner is ready the consumer is held there
+// and its image is built there
 #[test]
 fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
     saman::block_on_current(async move {
@@ -793,13 +806,13 @@ fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
         let (q, _rx) = test_queue(dir.path(), None, false);
         local_runner(&q, &["podman"]);
         add(&q, "r1", 600);
-        let (s, art) = image_consumer("use", 'b');
+        let (s, _) = image_consumer("use", 'b');
         q.submit_on_owner(s, 100);
         assert!(
             q.tick(100).starts.is_empty(),
             "built here without build-net"
         );
-        let w = q.row_on_owner(&art).unwrap().waiting.unwrap_or_default();
+        let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
         assert!(
             w.contains("build-net")
                 && w.contains("runner feature local build-net on")
@@ -809,13 +822,14 @@ fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
         hello(&q, "r1", true, 101);
         ready(&q, "r1", 8000, &[], &[], 101);
         q.tick(102);
+        let art = image_build_on('b', "r1");
         assert_eq!(q.row_on_owner(&art).unwrap().machine.as_deref(), Some("r1"));
         assert!(q.row_on_owner("use").unwrap().machine.is_none());
     })
 }
 
-// [D] pure: an artifact job's id is fixed per key and role, so a rebuild after a failed build reuses it: entering it
-// clears the old end, and the rebuild's pass makes the artifact present here
+// [D] pure: a build's id is fixed per key, variant and machine, so a rebuild after a failed build reuses it: entering
+// it clears the old end, and the rebuild's commit makes the artifact present here
 #[test]
 fn a_rebuild_under_the_same_id_has_no_old_end() {
     saman::block_on_current(async move {
@@ -823,7 +837,8 @@ fn a_rebuild_under_the_same_id_has_no_old_end() {
         let (q, _rx) = test_queue(dir.path(), None, false);
         local_runner(&q, &["podman"]);
         q.set_local_feature_on_owner(&ProjectId::from("p"), Feature::BuildNet, true);
-        let (s, art) = image_consumer("use1", 'd');
+        let (s, k) = image_consumer("use1", 'd');
+        let art = image_build_on('d', LOCAL);
         q.submit_on_owner(s, 100);
         q.tick(100);
         finished_on(&q, LOCAL, &art, "Red", 105);
@@ -831,62 +846,36 @@ fn a_rebuild_under_the_same_id_has_no_old_end() {
         q.tick(106);
         let (s, _) = image_consumer("use2", 'd');
         q.submit_on_owner(s, 107);
+        q.tick(108);
         assert!(
             q.job_on_owner(&art)
                 .is_some_and(|j| j.phase.ended().is_none()),
             "the old end is gone"
         );
-        q.tick(108);
         assert_eq!(
             q.row_on_owner(&art).unwrap().machine.as_deref(),
             Some(LOCAL)
         );
+        image_committed(&q, LOCAL, &k, 110);
         finished_on(&q, LOCAL, &art, "Pass", 110);
-        assert_eq!(
-            q.core(|st| {
-                st.store
-                    .present("p", &"d".repeat(64), forseti::Role::Author)
-                    .map(|(r, _)| r)
-            }),
-            Some(LOCAL.to_string())
-        );
-    })
-}
-
-// [D] pure: an artifact stays on the machine that made it, so its stage runs there: one made on a runner keeps its
-// stage off this machine (it waits for the runner), one made here keeps it here
-#[test]
-fn a_stage_runs_where_its_artifact_is() {
-    saman::block_on_current(async move {
-        let (s, _) = image_consumer("use", 'e');
-        let mut row = present(&"e".repeat(64), "image", "r1", 1 << 30);
-        row.0.use_ = "toolchain".into();
-        let (_d, q) = with_artifacts(vec![row]);
-        add(&q, "r1", 600);
-        q.submit_on_owner(s, 100);
-        assert!(q.tick(100).starts.is_empty(), "ran here without its image");
-        let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
-        assert!(w.contains("r1"), "{w}");
-        // made here: a ready runner with room does not take it while this machine is busy
-        let (s, _) = image_consumer("use", 'f');
-        let mut row = present(&"f".repeat(64), "image", LOCAL, 1 << 30);
-        row.0.use_ = "toolchain".into();
-        let (_d, q) = with_artifacts(vec![row]);
-        q.adopt_on_owner("xbusy", Priority::P1, 100);
-        add(&q, "r1", 600);
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        q.submit_on_owner(s, 100);
-        q.tick(100);
-        assert_eq!(q.row_on_owner("use").unwrap().machine, None);
+        let at = q.core(move |st| {
+            let c = crate::runners::artifact::CopyId {
+                project: "p".into(),
+                key: k,
+                variant: forseti::artifact::Variant::Author,
+                machine: LOCAL.into(),
+            };
+            astore::copy(&st.store, &c).map(|c| c.name())
+        });
+        assert_eq!(at, Some("present"));
     })
 }
 
 use super::end_of;
 
 // [D] pure (the org hub's step 9, again: a fixture copy in no registered project waited 30 minutes, its image build
-// refused here and kept off every runner): a job no machine can ever take ends at once, saying both why's; its
-// stage then ends naming the artifact
+// refused here and kept off every runner): a job no machine can ever take ends at once, saying both why's: its image
+// can't be built here without build-net, and no runner takes a tree in no registered project
 #[test]
 fn a_job_no_machine_can_take_ends_at_once_saying_why() {
     saman::block_on_current(async move {
@@ -898,26 +887,15 @@ fn a_job_no_machine_can_take_ends_at_once_saying_why() {
         ready(&q, "r1", 8000, &[], &[], 100);
         let (mut s, _) = image_consumer("use", 'g');
         s.spec.project = ProjectId::default();
-        // the build's id names its project: this consumer's, the empty one
-        let art = artifacts::job_id(
-            &s.spec.project,
-            &forseti::ArtifactKey("g".repeat(64)),
-            s.spec.role,
-        )
-        .0;
         s.place.unregistered = Some("its tree is in no registered project".into());
         q.submit_on_owner(s, 100);
         let t = q.tick(100);
-        let end = end_of(&t, &art).unwrap_or_default();
-        assert!(
-            end.contains("build-net") && end.contains("no registered project"),
-            "the build ends at once, saying why: {end:?}"
-        );
-        // the build's end ends its consumer in the same transaction (the store's cascade): told at the same tick
         let end = end_of(&t, "use").unwrap_or_default();
         assert!(
-            end.contains("artifact image") && end.contains(&art),
-            "the stage ends naming its artifact: {end:?}"
+            end.contains("build-net")
+                && end.contains("no registered project")
+                && end.contains("ci"),
+            "the stage ends at once, naming its input and why: {end:?}"
         );
     })
 }
@@ -932,9 +910,9 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         local_runner(&q, &["podman"]);
-        let (s, art) = image_consumer("use", 'k');
+        let (s, _) = image_consumer("use", 'k');
         q.submit_on_owner(s, 100);
-        let end = end_of(&q.tick(100), &art).unwrap_or_default();
+        let end = end_of(&q.tick(100), "use").unwrap_or_default();
         assert!(
             end.contains("runner feature local build-net on") && end.contains("runner add"),
             "{end:?}"
@@ -949,9 +927,9 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
         q.core(|st| {
             st.runners.get_mut("r1").unwrap().state = RunnerState::Benched("infra: setup".into())
         });
-        let (s, art) = image_consumer("use", 'm');
+        let (s, _) = image_consumer("use", 'm');
         q.submit_on_owner(s, 101);
-        let end = end_of(&q.tick(101), &art).unwrap_or_default();
+        let end = end_of(&q.tick(101), "use").unwrap_or_default();
         assert!(
             end.contains("runner feature local build-net on")
                 && end.contains("r1: its runner is benched (`ratatoskr runner unbench r1`)"),
@@ -1023,7 +1001,8 @@ fn a_stop_of_a_build_offered_to_a_runner_answers_stopping() {
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
-        let (s, art) = image_consumer("use", 'n');
+        let (s, _) = image_consumer("use", 'n');
+        let art = image_build_on('n', "r1");
         q.submit_on_owner(s, 101);
         q.tick(101);
         assert_eq!(q.row_on_owner(&art).unwrap().machine.as_deref(), Some("r1"));
@@ -1090,52 +1069,6 @@ fn a_finished_checks_stages_name_their_log_and_their_end() {
     let stage = &s.stages[0];
     assert!(stage.log.is_some(), "{stage:?}");
     assert!(stage.state.contains("timeout"), "{stage:?}");
-}
-
-// [D] pure (the org hub's step 9, a third time: the rust fixture's lint, a light stage, waited 20 minutes "its
-// artifact rust-image is on desktop, not here" with the desktop idle): a stage whose artifact was made on a runner goes
-// to that runner whatever its class, though the project sends only heavy jobs and the runner accepts only heavy ones
-#[test]
-fn a_light_stage_goes_to_the_runner_its_artifact_is_on() {
-    saman::block_on_current(async move {
-        let (mut s, _) = image_consumer("lint", 'h');
-        s.spec.weight = forseti::Weight::Light;
-        s.place.send = SendMode::Heavy;
-        let mut row = present(&"h".repeat(64), "image", "r1", 1 << 30);
-        row.0.use_ = "toolchain".into();
-        let (_d, q) = with_artifacts(vec![row]);
-        super::prove(&q, "r1");
-        q.add_runner_on_owner(
-            RemoteRunner {
-                accept: Accept::Heavy,
-                ..remote("r1", 600)
-            },
-            Session::start("r1", idle(), q.route(), q.link_events()),
-        );
-        hello(&q, "r1", true, 100);
-        ready(&q, "r1", 8000, &[], &[], 100);
-        q.submit_on_owner(s, 100);
-        q.tick(101);
-        let row = q.row_on_owner("lint").unwrap();
-        assert_eq!(row.machine.as_deref(), Some("r1"), "{:?}", row.waiting);
-    })
-}
-
-// [D] pure: a stage whose artifact was made on a runner that is gone can run nowhere (no artifact moves): it ends at
-// once, saying so, instead of waiting for a runner that never comes back
-#[test]
-fn a_stage_whose_artifacts_runner_is_gone_ends_at_once() {
-    let (s, _) = image_consumer("use", 'i');
-    let mut row = present(&"i".repeat(64), "image", "gone", 1 << 30);
-    row.0.use_ = "toolchain".into();
-    let (_d, q) = with_artifacts(vec![row]);
-    q.submit_on_owner(s, 100);
-    let t = q.tick(100);
-    let end = end_of(&t, "use").unwrap_or_default();
-    assert!(
-        end.contains("gone") && end.contains("ci"),
-        "it ends at once, saying why: {end:?}"
-    );
 }
 
 /// A job of stage `lint` of project `drgnx` that declares HOSTS; its identity is `hash` (64 hex digits of C), the base's

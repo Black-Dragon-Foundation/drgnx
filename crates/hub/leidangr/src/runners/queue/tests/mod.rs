@@ -2390,48 +2390,49 @@ fn priority_of_is_the_designs_table() {
         }
     }
 }
-/// Artifact KEY of KIND, SIZE bytes, built on RUNNER: its row, and where its build passed.
-fn present(key: &str, kind: &str, runner: &str, size: u64) -> (jb::ArtifactRow, String) {
-    let row = jb::ArtifactRow {
-        key: key.into(),
-        role: forseti::Role::Author,
+/// Artifact KEY of KIND, SIZE bytes, held on RUNNER: its row, and where its copy is.
+fn present(key: &str, kind: &str, runner: &str, size: u64) -> (astore::ArtifactRow, String) {
+    let row = astore::ArtifactRow {
         project: "p".into(),
+        key: key.into(),
+        variant: forseti::artifact::Variant::Author,
         kind: kind.into(),
         use_: "ro".into(),
-        size,
-        builder: format!("b{}", &key[..8]),
+        digest: None,
+        bytes: size,
+        cost_s: 0.0,
+        trust: forseti::JobTrust::Private,
         pins: BTreeSet::new(),
         last_used: 2,
     };
     (row, runner.into())
 }
 
-/// A queue whose store holds ROWS, each present where its build job passed.
-fn with_artifacts(rows: Vec<(jb::ArtifactRow, String)>) -> (tempfile::TempDir, Arc<Queue>) {
+/// A queue whose artifact store holds ROWS, each with a present copy on its runner (the runner's committed word).
+fn with_artifacts(rows: Vec<(astore::ArtifactRow, String)>) -> (tempfile::TempDir, Arc<Queue>) {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
     q.core(move |st| {
         for (row, runner) in rows {
-            let ctx = jb::testkit::ctx(1);
-            let mut b = jb::testkit::job(&row.builder, &[]);
-            b.kind = jb::Kind::Build;
-            b.builds = Some(row.key.clone());
-            // a build is its consumer's project's, as the queue makes it: the pass holds the artifact there
-            b.spec.project = forseti::ProjectId(row.project.clone());
-            st.store.put_artifact(&row).unwrap();
-            st.store.submit(b, &ctx).unwrap();
-            let site = if runner == LOCAL {
-                jb::Site::Local
-            } else {
-                jb::Site::Runner(runner)
+            astore::ensure(&mut st.store, &row).unwrap();
+            let k = crate::runners::artifact::CopyId {
+                project: row.project.clone(),
+                key: row.key.clone(),
+                variant: row.variant,
+                machine: runner,
             };
-            for ev in [
-                crate::runners::job::testkit::placed(site, 1, ctx.now),
-                jb::Event::Accepted,
-                jb::Event::verdict(forseti::Verdict::Pass),
-            ] {
-                st.store.apply(&row.builder, ev, &ctx).unwrap();
-            }
+            let built = crate::runners::artifact::Built {
+                digest: format!("sha256:{}", &row.key[..8]),
+                bytes: row.bytes,
+                cost_s: 1.0,
+            };
+            astore::apply(
+                &mut st.store,
+                &k,
+                crate::runners::artifact::Event::Committed { built },
+                1,
+            )
+            .unwrap();
         }
     });
     (dir, q)
@@ -2491,8 +2492,9 @@ fn retire_lets_go_of_the_pins_a_worktree_held() {
     let (_d, q) = with_artifacts(vec![present(&a, "image", "box", 9)]);
     let key = a.clone();
     q.core(move |st| {
-        artifacts::pin(&mut st.store, &key, "/w/one", true);
-        artifacts::pin(&mut st.store, &key, "user", true);
+        let v = forseti::artifact::Variant::Author;
+        astore::pin(&mut st.store, "p", &key, v, "/w/one", true).unwrap();
+        astore::pin(&mut st.store, "p", &key, v, "user", true).unwrap();
     });
     assert_eq!(q.retire_on_owner(&["/w/two".into()]), 0);
     assert_eq!(q.retire_on_owner(&["/w/one".into()]), 1);

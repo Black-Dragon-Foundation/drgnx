@@ -10,7 +10,7 @@ use runstav::methods::runners::EndReason;
 /// The id of the fetch artifact's download job below.
 fn fetch_id() -> String {
     let k = forseti::ArtifactKey("f".repeat(64));
-    crate::runners::artifacts::job_id(&forseti::ProjectId::from("p"), &k, forseti::Role::Author).0
+    artifact_build_id("p", &k.0, forseti::artifact::Variant::Any, "r1")
 }
 
 /// The download job of a fetch artifact (its network reaching `github.com:443`), made for a consumer `use`, offered to
