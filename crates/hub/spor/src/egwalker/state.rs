@@ -406,7 +406,8 @@ impl State {
         let suffix = cur.suffix();
         let me = tie(first);
         let d = self.place(&scan, l, r, me, tie);
-        let at = win.len() + d;
+        // the new run goes after the piece that holds `l` (the first of `win`), and after the `d` runs of the scan
+        let at = usize::from(p > 0) + d;
         win.extend(scan);
         win.insert(
             at,
