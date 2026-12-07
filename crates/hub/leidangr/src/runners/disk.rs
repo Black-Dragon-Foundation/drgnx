@@ -517,9 +517,40 @@ impl DiskRegister {
                 Err(e) => tracing::warn!("runners: the disk source {}: {e}", s.name()),
             }
         }
-        let items: Vec<DiskItem> = owned.iter().map(|(i, _)| i.clone()).collect();
-        let ours = items.iter().map(|i| i.bytes).sum();
-        let plan = guard::plan(df, ours, &items, &Pins::default(), r, now);
+        // the engine's plan over the sources' items, under the built-in policy of the hub's disk with R's quota (the
+        // hub's own cleanups move onto the engine in full with the runner disk plan's W3)
+        let entries: Vec<forseti::disk::value::Entry> = owned
+            .iter()
+            .map(|(i, _)| forseti::disk::value::Entry {
+                item: i.clone(),
+                cost_s: None,
+                uses: 1.0,
+                decayed_at: i.last_used,
+            })
+            .collect();
+        let mut policy = forseti::disk::policy::resolve(
+            df.total,
+            forseti::Profile::Workstation,
+            &Default::default(),
+            Default::default(),
+        )
+        .0;
+        if let Some(q) = r.quota_gb {
+            policy.quota = Some(q.saturating_mul(guard::GB));
+        }
+        let pass = forseti::disk::plan::Pass {
+            df,
+            trash_pending: 0,
+            idle: false,
+            now,
+        };
+        let plan = forseti::disk::plan::plan(
+            &pass,
+            &entries,
+            &Default::default(),
+            &policy,
+            &Default::default(),
+        );
         let mut done = Vec::new();
         for e in plan {
             let Some((item, n)) = owned.iter().find(|(i, _)| i.id == e.id) else {
@@ -538,7 +569,7 @@ impl DiskRegister {
                 id: e.id.clone(),
                 kind: item.kind,
                 bytes,
-                why: e.why,
+                why: guard::wire_why(&e.why),
                 at: now,
                 refused,
                 freed: None,

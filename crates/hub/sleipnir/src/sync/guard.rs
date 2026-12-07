@@ -1,66 +1,37 @@
-//! The runner's disk guard (docs/develop/sleipnir.md, "Disk and caches"; editing-model design §4.8).
+//! The runner's disk guard (docs/develop/sleipnir.md, "Disk and caches"; runner disk spec §5.3, §6.1, §6.4).
 //!
-//! It removes only what the disk register ([`super::register`]) holds, never by path pattern. Below the evict floor
-//! ([`DiskRules::evict_below_gb`] free), or while what drgnx keeps is over the owner's quota, it evicts in §4.8's
-//! order:
+//! It removes only what the disk register ([`super::register`]) holds, never by path pattern. A pass plans with
+//! `forseti::disk::plan` over the items at rest (`Kept`), the register's policy and its observed ratios
+//! ([`plan_pass`]), and carries the plan out ([`carry_out`]). Free space comes from `statvfs` (`df`), never from adding
+//! up sizes; steps 1 and 3 re-read it before each removal and stop once their floor is met.
 //!
-//! 1. job folders the hub has collected (and their outputs);
-//! 2. artifacts no queued job needs;
-//! 3. idle build dirs, least recently used first;
-//! 4. idle slots;
-//! 5. caches over their budget, then the rest, lowest trust first;
-//! 6. unpinned images, keeping the newest two per name.
-//!
-//! Below the floor an item goes only once its kind's age has passed ([`forseti::disk::state_of`]); the quota takes
-//! young items too, never a pinned or an active one (a queued job's pin stays: artifact placement spec §7.2). The
-//! pass stops once the floor is met. Above it, only caches over
-//! their budget are trimmed. `plan` is pure; free space comes from `statvfs` (`df`), never from adding up sizes, and
-//! `apply` re-reads it before every eviction for the floor.
-//!
-//! `apply` re-checks each item before removing it (`live`: a running job, the hub's pins; a slot's and a build dir's
-//! locks) and records every refusal. It waits while IO is under pressure, at most `pace_max_s` per removal. It never
-//! leaves the runner folder and never follows a link: every path is opened component by component with `O_NOFOLLOW`,
-//! and a link is removed as a link. An `unknown` folder is reported and kept. An image the register doesn't hold (one
-//! we didn't pull) is never removed.
+//! A removal re-checks the item first (`live`: a running job, the hub's pins; a slot's locks; a pool folder's hold and
+//! its partition's lock) and records every refusal as the item's state. A folder goes in two halves (spec §6.1): the
+//! intent is recorded (`Trashed`, with a fresh `trash/<n>`) before any file moves, each of its paths is renamed into that
+//! trash folder, and the trash is emptied (`Gone`). A crash between the halves is finished at start ([`restart`]). An
+//! image goes by `podman image rm`, never through the trash. Nothing leaves the runner folder and no link is followed:
+//! a rename refuses a link in either path, and the trash is emptied by `eitri::remove_tree`. An `unknown` folder is
+//! reported and kept; an image the register doesn't hold (one we didn't pull) is never removed.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
+use std::collections::BTreeSet;
 use std::io;
-use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
 use forseti::disk::policy::DiskPolicy;
-use forseti::disk::{DiskItem, DiskRules, ItemKind, ItemState, names, state_of};
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fchmod, open, openat, statat, unlinkat};
+use forseti::disk::state::{Event, ItemState, RestartStep, on_restart};
+use forseti::disk::{DiskItem, ItemKind, names};
 
-pub use forseti::disk::{Evict, Evicted, Pins, Why};
+pub use forseti::disk::plan::Df;
+pub use forseti::disk::{Evicted, Pins, Why};
 
-use super::register::{Register, epoch_s};
-use super::slot::{Locks, SlotPaths};
+use super::register::{Change, Register, epoch_s};
+use super::slot::{Held, Locks, SlotPaths};
 use super::{Result, refused};
 
-/// A gigabyte, as §4.8's floors and quotas count it.
+/// A gigabyte, as the floors and quotas count it.
 pub const GB: u64 = 1_000_000_000;
-
-/// Build output idle this long (more than two hours) goes once the order has not met the floor.
-const FAST_IDLE_S: u64 = 2 * 3600;
-
-/// What `statvfs` says of the runner folder's filesystem, in bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Df {
-    pub total: u64,
-    pub avail: u64,
-}
-
-impl Df {
-    /// Whether the filesystem is below R's evict floor.
-    pub fn below_evict(&self, r: &DiskRules) -> bool {
-        self.avail < r.evict_below_gb.saturating_mul(GB)
-    }
-}
 
 /// `statvfs` of `path`.
 pub fn df(path: &Path) -> io::Result<Df> {
@@ -71,232 +42,66 @@ pub fn df(path: &Path) -> io::Result<Df> {
     })
 }
 
-/// The step of §4.8's order an item's kind is evicted in (the other lines' kinds, should a runner hold one, last).
-fn step(k: ItemKind) -> u8 {
-    match k {
-        ItemKind::JobFolder | ItemKind::Output => 1,
-        ItemKind::Artifact => 2,
-        ItemKind::BuildDir => 3,
-        ItemKind::Slot => 4,
-        ItemKind::Cache => 5,
-        ItemKind::Image => 6,
-        ItemKind::StreamWorktree
-        | ItemKind::StreamLog
-        | ItemKind::RecordsBackup
-        | ItemKind::StoreBackup
-        | ItemKind::Recording
-        | ItemKind::Version
-        | ItemKind::Telemetry
-        | ItemKind::Mirror
-        | ItemKind::Model
-        | ItemKind::Unknown => 7,
-    }
-}
-
-/// Lowest trust first: what a public job wrote is the cheapest to lose.
-fn rank(t: forseti::JobTrust) -> u8 {
-    match t {
-        forseti::JobTrust::Public => 0,
-        forseti::JobTrust::Private => 1,
-        forseti::JobTrust::PrivateKeys => 2,
-    }
-}
-
-fn over_budget(i: &DiskItem) -> bool {
-    i.kind == ItemKind::Cache && i.budget_bytes.is_some_and(|b| i.bytes > b)
-}
-
-/// The images that are among the newest `keep` of their name (an image with no name is its own name: kept).
-fn newest_images(items: &[DiskItem], keep: u32) -> BTreeSet<&str> {
-    let mut by_name: BTreeMap<&str, Vec<&DiskItem>> = BTreeMap::new();
-    for i in items.iter().filter(|i| i.kind == ItemKind::Image) {
-        by_name
-            .entry(i.name.as_deref().unwrap_or(&i.id))
-            .or_default()
-            .push(i);
-    }
-    let mut out = BTreeSet::new();
-    for (_, mut v) in by_name {
-        v.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| a.id.cmp(&b.id)));
-        out.extend(v.iter().take(keep as usize).map(|i| i.id.as_str()));
-    }
-    out
-}
-
-/// How much of an item's measured size an eviction really gave back, per kind: on btrfs `st_blocks` overcounts shared
-/// extents, so the `df` delta (`Evicted::freed`) is the truth and the plan counts with the observed share.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Ratios(BTreeMap<ItemKind, (u64, u64)>);
-
-impl Ratios {
-    /// An eviction of an item MEASURED bytes gave back FREED.
-    pub fn observe(&mut self, kind: ItemKind, measured: u64, freed: u64) {
-        let seen = self.0.entry(kind).or_default();
-        seen.0 = seen.0.saturating_add(freed);
-        seen.1 = seen.1.saturating_add(measured);
-    }
-
-    /// What an item of KIND measured at MEASURED bytes is expected to give back (all of it before any observation).
-    pub fn expected(&self, kind: ItemKind, measured: u64) -> u64 {
-        match self.0.get(&kind) {
-            Some(&(freed, seen)) if seen > 0 => {
-                (u128::from(measured) * u128::from(freed) / u128::from(seen)) as u64
-            }
-            _ => measured,
-        }
-    }
-}
-
-/// What a plan reads besides the items.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Extra<'a> {
-    /// Plan as if below the evict floor (btrfs under 16 GiB unallocated).
-    pub force_floor: bool,
-    pub ratios: Option<&'a Ratios>,
-}
-
-/// [`plan_with`] with nothing extra.
-pub fn plan(
-    df: Df,
-    ours: u64,
-    items: &[DiskItem],
-    pins: &Pins,
-    r: &DiskRules,
-    now: u64,
-) -> Vec<Evict> {
-    plan_with(df, ours, items, pins, r, now, &Extra::default())
-}
-
-/// The evictions for ITEMS at NOW, in §4.8's order: first what the owner's quota needs (OURS, the bytes drgnx keeps,
-/// down to `quota_gb`), then, below the evict floor, every item past its age (`apply` stops these once the floor is
-/// met), then caches over their budget. An active or `unknown` item is never planned.
-///
-/// Task 28's terms: the items of merged worktrees (`pins.merged`) go first, at any age, never an active or pinned one;
-/// after the order, build output idle over 2 h goes too, least recently used first (`apply` stops once the floor is
-/// met); the quota counts what an eviction is expected to give back ([`Ratios`]).
-pub fn plan_with(
-    df: Df,
-    ours: u64,
-    items: &[DiskItem],
-    pins: &Pins,
-    r: &DiskRules,
-    now: u64,
-    extra: &Extra,
-) -> Vec<Evict> {
-    let state = |i: &DiskItem| state_of(i, now, &pins.active, &pins.pinned, r);
-    // what a worktree leaves goes first once the hub calls the worktree merged or retired
-    let merged = |i: &DiskItem| {
-        matches!(
-            i.kind,
-            ItemKind::Slot | ItemKind::BuildDir | ItemKind::Output
-        ) && names(&pins.merged, &i.id)
-    };
-    let expected = |i: &DiskItem| {
-        extra
-            .ratios
-            .map_or(i.bytes, |r| r.expected(i.kind, i.bytes))
-    };
-    let below = df.below_evict(r) || extra.force_floor;
-    let newest = newest_images(items, r.keep_images_per_name);
-    let mut order: Vec<&DiskItem> = items
-        .iter()
-        .filter(|i| {
-            i.kind != ItemKind::Unknown
-                && state(i) != ItemState::Active
-                // a pool folder is trimmed by its own pass (`outputs::Pool::trim_pass`), never removed
-                && !i.id.starts_with(super::outputs::ID_PREFIX)
-        })
-        .collect();
-    order.sort_by_key(|i| {
-        let trust = if i.kind == ItemKind::Cache {
-            rank(i.trust)
-        } else {
-            0
-        };
-        let age_key = if i.kind == ItemKind::Image {
-            i.created
-        } else {
-            i.last_used
-        };
-        (
-            !merged(i),
-            step(i.kind),
-            !over_budget(i),
-            trust,
-            age_key,
-            i.id.clone(),
-        )
-    });
-    let mut out: Vec<Evict> = Vec::new();
-    let mut taken: BTreeSet<&str> = BTreeSet::new();
-    if let Some(q) = r.quota_gb {
-        let cap = q.saturating_mul(GB);
-        let mut kept = ours;
-        for i in order.iter().filter(|i| state(i) != ItemState::Pinned) {
-            if kept <= cap {
-                break;
-            }
-            kept = kept.saturating_sub(expected(i));
-            taken.insert(&i.id);
-            out.push(Evict {
-                id: i.id.clone(),
-                why: Why::Quota,
-            });
-        }
-    }
-    if below {
-        for i in &order {
-            let s = state(i);
-            let may = match i.kind {
-                ItemKind::Image => s != ItemState::Pinned && !newest.contains(i.id.as_str()),
-                ItemKind::Cache if over_budget(i) => s != ItemState::Pinned,
-                _ if merged(i) => s != ItemState::Pinned,
-                _ => s == ItemState::Evictable,
-            };
-            if may && taken.insert(&i.id) {
-                out.push(Evict {
-                    id: i.id.clone(),
-                    why: Why::Floor,
-                });
-            }
-        }
-        // still under the floor after the order: build output idle over two hours, least recently used first
-        let mut idle: Vec<&&DiskItem> = order
-            .iter()
-            .filter(|i| matches!(i.kind, ItemKind::BuildDir | ItemKind::Output))
-            .filter(|i| state(i) != ItemState::Pinned)
-            .filter(|i| now.saturating_sub(i.last_used) > FAST_IDLE_S)
-            .collect();
-        idle.sort_by(|a, b| a.last_used.cmp(&b.last_used).then_with(|| a.id.cmp(&b.id)));
-        for i in idle {
-            if taken.insert(&i.id) {
-                out.push(Evict {
-                    id: i.id.clone(),
-                    why: Why::Floor,
-                });
-            }
-        }
-    }
-    for i in &order {
-        if over_budget(i) && state(i) != ItemState::Pinned && taken.insert(&i.id) {
-            out.push(Evict {
-                id: i.id.clone(),
-                why: Why::CacheBudget,
-            });
-        }
-    }
-    out
-}
-
 /// The plan of one pass over REG's items at rest (`Kept`) under POLICY with PINS: `forseti`'s six steps, with REG's
 /// observed ratios (runner disk spec §5.3).
+///
+/// A cache its tool keeps at its share (`size-env`) that is still over twice that share (`budget_bytes`) goes whole at
+/// step 4, between jobs: the tool did not keep it.
 pub fn plan_pass(
-    _reg: &Register,
-    _policy: &DiskPolicy,
-    _pass: &Pass,
-    _pins: &PlanPins,
+    reg: &Register,
+    policy: &DiskPolicy,
+    pass: &Pass,
+    pins: &PlanPins,
 ) -> Vec<fplan::Evict> {
-    Vec::new()
+    let items = reg.kept();
+    let mut out = fplan::plan(pass, &items, pins, policy, &reg.ratios());
+    if !pass.idle {
+        return out;
+    }
+    for e in &items {
+        if out.len() >= policy.max_removals as usize {
+            break;
+        }
+        let i = &e.item;
+        let twice_over = i.kind == ItemKind::Cache
+            && i.budget_bytes
+                .is_some_and(|b| i.bytes > b.saturating_mul(2));
+        let young = pass.now.saturating_sub(i.last_used) < policy.kind(i.kind).min_age_s;
+        let pinned = [&pins.active, &pins.queued, &pins.user]
+            .iter()
+            .any(|set| names(set, &i.id));
+        if twice_over && !young && !pinned && !out.iter().any(|x| x.id == i.id) {
+            out.push(fplan::Evict {
+                id: i.id.clone(),
+                step: 4,
+                why: fplan::Why::Budget(ItemKind::Cache),
+                score: None,
+                rule: "disk.kinds.cache.size-env".into(),
+            });
+        }
+    }
+    out
+}
+
+/// The wire's reason for W (the `evicted` frame still carries the old words: the hub's view moves in W3).
+pub fn wire_why(w: &fplan::Why) -> Why {
+    match w {
+        fplan::Why::Step(_) => Why::Floor,
+        fplan::Why::Quota => Why::Quota,
+        fplan::Why::Budget(ItemKind::Cache) => Why::CacheBudget,
+        fplan::Why::Ordered(why) => Why::Ordered(why.clone()),
+        other => Why::Ordered(other.text()),
+    }
+}
+
+/// The free-space floor a removal of STEP stops at: the stop floor for step 1, `F_high` for step 3; none for the others
+/// (they do not count free space).
+fn floor_of(step: u8, policy: &DiskPolicy) -> Option<u64> {
+    match step {
+        1 => Some(policy.stop_floor),
+        3 => Some(policy.clean_to),
+        _ => None,
+    }
 }
 
 /// Carries out PLAN on REG's runner folder under POLICY (runner disk spec §6.1). Steps 1 and 3 re-read DF (plus the
@@ -305,73 +110,27 @@ pub fn plan_pass(
 /// LIVE names, one whose lock a job holds or one behind a link is kept, `Refuse` recorded. A folder goes into trash
 /// ([`trash`]) and is emptied ([`empty`]); an image goes by podman. Every outcome goes to LOG and is returned.
 pub fn carry_out(
-    _reg: &mut Register,
-    _plan: &[fplan::Evict],
-    _live: &dyn Fn(&str) -> bool,
-    _df: &mut dyn FnMut() -> villa::Result<Df>,
-    _io_full10: &mut dyn FnMut() -> f64,
-    _policy: &DiskPolicy,
-    _log: &mut dyn FnMut(&Evicted),
-) -> Vec<Evicted> {
-    Vec::new()
-}
-
-/// Removes item ID for EVICT: an image by RM_IMAGE (podman), never through trash; any other item by [`trash`] and
-/// [`empty`]. The outcome's refusal, if any.
-pub fn remove_one(
-    _reg: &mut Register,
-    _id: &str,
-    _evict: &fplan::Evict,
-    _rm_image: &dyn Fn(&str) -> io::Result<()>,
-) -> io::Result<()> {
-    Ok(())
-}
-
-/// The first half of a folder's removal (spec §6.1): `Doomed`, then the intent recorded (`Trashed` with a fresh trash
-/// folder) before any file moves, then each of the item's paths renamed into `<root>/trash/<n>/<i>` (a slot's three
-/// paths together, under its locks; a pool folder under its partition's lock). Returns the trash folder.
-pub fn trash(_reg: &mut Register, _id: &str, _evict: &fplan::Evict) -> io::Result<String> {
-    Err(io::Error::other("not built"))
-}
-
-/// The second half: item ID's trash folder emptied (the podman-unshare fallback for another uid's tree), then `Gone`.
-pub fn empty(_reg: &mut Register, _id: &str) -> io::Result<()> {
-    Ok(())
-}
-
-/// At start (spec §6.4): what each item's state asks, read from the register. `Making` goes into trash, `Doomed` is
-/// `Kept` again, `Trashed` renames what is still outside its trash folder and empties it. Returns how many items it
-/// acted on.
-pub fn restart(_reg: &mut Register) -> usize {
-    0
-}
-
-/// Carries out PLAN on REG's runner folder. Before an eviction for the floor it re-reads DF and skips the rest of
-/// those once the floor is met (or `df` fails). Before each removal it waits while IO_FULL10 is above
-/// `pace_io_full_pct`, at most `pace_max_s`, then re-checks the item: one not in the register, an `unknown` one, one
-/// LIVE says is in use, a slot or build dir whose lock a job holds, or one behind a link is kept and the refusal
-/// recorded. Every outcome goes to LOG and is returned.
-pub fn apply(
     reg: &mut Register,
-    plan: &[Evict],
+    plan: &[fplan::Evict],
     live: &dyn Fn(&str) -> bool,
     df: &mut dyn FnMut() -> villa::Result<Df>,
     io_full10: &mut dyn FnMut() -> f64,
-    r: &DiskRules,
+    policy: &DiskPolicy,
     log: &mut dyn FnMut(&Evicted),
 ) -> Vec<Evicted> {
     let mut out = Vec::new();
-    let mut floor_met = false;
+    // the steps whose floor is met: their other removals are skipped
+    let mut met: BTreeSet<u8> = BTreeSet::new();
     // the last `df` reading: the next removal's "before", so each removal costs one `statvfs`
     let mut last: Option<Df> = None;
     for e in plan {
-        if e.why == Why::Floor {
-            if floor_met {
+        if let Some(floor) = floor_of(e.step, policy) {
+            if met.contains(&e.step) {
                 continue;
             }
             last = last.take().or_else(|| df().ok());
-            if !last.is_some_and(|d| d.below_evict(r)) {
-                floor_met = true;
+            if !last.is_some_and(|d| d.avail < floor) {
+                met.insert(e.step);
                 continue;
             }
         }
@@ -387,47 +146,45 @@ pub fn apply(
                 item.bytes,
                 Some("an unknown folder: kept".to_string()),
             ),
-            Some((item, rel)) => {
-                pace(io_full10, r);
+            Some((item, _)) => {
+                if (4..=6).contains(&e.step) {
+                    pace(io_full10, policy);
+                }
                 let refused = if live(&e.id) {
+                    refuse(reg, &e.id, e, "in use");
                     Some("in use".to_string())
                 } else {
                     // what the filesystem gives back is the `df` delta around the removal, not the item's measured
                     // size (on btrfs `st_blocks` counts shared extents twice)
                     let before = last.take().or_else(|| df().ok());
-                    let removed = remove(reg.root(), &item, &rel).err().map(|e| e.to_string());
-                    if removed.is_none() {
-                        let after = df().ok();
-                        freed = before
-                            .zip(after)
-                            .map(|(b, a)| a.avail.saturating_sub(b.avail));
-                        last = after;
-                    } else {
-                        last = before;
+                    match remove_one(reg, &e.id, e, &remove_image) {
+                        Ok(()) => {
+                            let after = df().ok();
+                            freed = before
+                                .zip(after)
+                                .map(|(b, a)| a.avail.saturating_sub(b.avail));
+                            last = after;
+                            None
+                        }
+                        Err(err) => {
+                            last = before;
+                            Some(err.to_string())
+                        }
                     }
-                    removed
                 };
                 (item.kind, item.bytes, refused)
             }
         };
-        if refused.is_none() {
-            let mut ids = vec![e.id.clone()];
-            if kind == ItemKind::Slot
-                && let Some(sid) = e.id.strip_prefix("slot:")
-            {
-                ids.push(format!("build:{sid}"));
-            }
-            for id in ids {
-                if let Err(err) = reg.remove(&id) {
-                    tracing::warn!(id, error = %err, "the disk register: an evicted item stays listed");
-                }
-            }
+        if let Some(f) = freed
+            && let Err(err) = reg.observe(kind, bytes, f)
+        {
+            tracing::warn!(error = %err, "the disk register: a freed ratio is not kept");
         }
         let done = Evicted {
             id: e.id.clone(),
             kind,
             bytes,
-            why: e.why.clone(),
+            why: wire_why(&e.why),
             at: epoch_s(),
             refused,
             freed,
@@ -438,11 +195,312 @@ pub fn apply(
     out
 }
 
-/// Waits while IO_FULL10 is above R's pacing threshold, in steps of at most a second, `pace_max_s` at most.
-fn pace(io_full10: &mut dyn FnMut() -> f64, r: &DiskRules) {
-    let max = Duration::from_secs(r.pace_max_s);
+/// Item ID planned for EVICT: `Doomed` (from `Kept`; one already `Doomed` stays). Any other state refuses: a held item
+/// is in use, one being made or removed is not the plan's.
+fn doom(reg: &mut Register, id: &str, evict: &fplan::Evict) -> io::Result<()> {
+    match reg.state(id) {
+        Some(ItemState::Kept { .. }) => {
+            reg.transition(id, Change::State(Event::Plan(evict.clone())), epoch_s())
+                .map_err(io::Error::other)?;
+            Ok(())
+        }
+        Some(ItemState::Doomed { .. }) => Ok(()),
+        Some(s) => Err(io::Error::other(format!(
+            "{id} is not at rest: {}",
+            s.reason()
+        ))),
+        None => Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{id} is not in the disk register"),
+        )),
+    }
+}
+
+/// Item ID is kept for WHY: planned first when it was at rest, then `Refuse` recorded (`Kept`, with the reason).
+fn refuse(reg: &mut Register, id: &str, evict: &fplan::Evict, why: &str) {
+    let r = doom(reg, id, evict)
+        .map_err(|e| villa::Error::refused(e.to_string()))
+        .and_then(|()| reg.transition(id, Change::State(Event::Refuse(why.into())), epoch_s()));
+    if let Err(e) = r {
+        tracing::warn!(id, error = %e, "the disk register: a refusal is not recorded");
+    }
+}
+
+/// Removes item ID for EVICT: an image by RM_IMAGE (podman, with its bare id), never through trash; any other item by
+/// [`trash`] and [`empty`]. A refusal is recorded as the item's state and returned.
+pub fn remove_one(
+    reg: &mut Register,
+    id: &str,
+    evict: &fplan::Evict,
+    rm_image: &dyn Fn(&str) -> io::Result<()>,
+) -> io::Result<()> {
+    let Some((item, _)) = reg.get(id) else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{id} is not in the disk register"),
+        ));
+    };
+    if item.kind != ItemKind::Image {
+        trash(reg, id, evict)?;
+        return empty(reg, id);
+    }
+    doom(reg, id, evict)?;
+    match rm_image(id.strip_prefix("image:").unwrap_or("")) {
+        Ok(()) => reg
+            .transition(id, Change::State(Event::Emptied(epoch_s())), epoch_s())
+            .map(|_| ())
+            .map_err(io::Error::other),
+        Err(e) => {
+            refuse(reg, id, evict, &e.to_string());
+            Err(e)
+        }
+    }
+}
+
+/// What a removal holds while it moves an item's paths: a slot's locks, or a pool folder's partition lock and its
+/// `hold`, so no job takes the item meanwhile.
+struct Holds {
+    _slot: Vec<Held>,
+    _files: Vec<std::fs::File>,
+}
+
+/// Takes what keeps a job off ITEM (kept at REL under ROOT) while it moves, or says why it can't go now.
+fn hold_for_removal(root: &Path, item: &DiskItem, rel: &Path) -> io::Result<Holds> {
+    let (mut locks_held, mut files) = (vec![], vec![]);
+    let slot = match item.kind {
+        ItemKind::Slot => Some(slot_id(rel, "slots")?),
+        ItemKind::BuildDir => Some(slot_id(rel, "slots-target")?),
+        _ => None,
+    };
+    if let Some(sid) = slot {
+        let locks = Locks::of(&slot_paths(root, sid)?);
+        locks_held.push(take(sid, "checkout", locks.try_update())?);
+        locks_held.push(take(sid, "build dir", locks.try_target())?);
+    }
+    if item.id.starts_with(super::outputs::ID_PREFIX) {
+        let dir = root.join(rel);
+        let part = dir
+            .parent()
+            .ok_or_else(|| io::Error::other("a pool folder with no partition"))?;
+        for (file, what) in [
+            (part.join("lock"), "partition"),
+            (dir.join("hold"), "folder"),
+        ] {
+            let f = eitri::open_lock(&file, 0o600).map_err(io::Error::from)?;
+            match rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => files.push(f),
+                Err(rustix::io::Errno::WOULDBLOCK) => {
+                    return Err(io::Error::other(format!(
+                        "the pool {what} of {} is in use",
+                        item.id
+                    )));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok(Holds {
+        _slot: locks_held,
+        _files: files,
+    })
+}
+
+/// The paths of ITEM (kept at REL) under the runner folder: a slot is its checkout, its git dir and its build dir.
+fn paths_of(item: &DiskItem, rel: &Path) -> io::Result<Vec<PathBuf>> {
+    if item.kind != ItemKind::Slot {
+        return Ok(vec![rel.to_path_buf()]);
+    }
+    let sid = slot_id(rel, "slots")?;
+    Ok(["slots", "slots-git", "slots-target"]
+        .iter()
+        .map(|d| Path::new(d).join(sid))
+        .collect())
+}
+
+/// REL is a plain path under the runner folder: no root, no `..`, not empty.
+fn plain(rel: &Path) -> io::Result<()> {
+    let ok = rel.components().next().is_some()
+        && rel.components().all(|c| matches!(c, Component::Normal(_)));
+    if ok {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{}: not a plain relative path", rel.display()),
+        ))
+    }
+}
+
+/// Each of PATHS (under ROOT) can be moved: a plain path whose parents hold no link and which is no link itself (one
+/// that is not there is fine). Checked before the intent is recorded, so a refusal leaves the item `Kept`.
+fn movable(root: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    for rel in paths {
+        plain(rel)?;
+        let from = root.join(rel);
+        let md = match std::fs::symlink_metadata(&from) {
+            Ok(md) => md,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        if md.file_type().is_symlink() {
+            return Err(io::Error::other(format!("{} is a link", rel.display())));
+        }
+        let parent = from.parent().unwrap_or(root);
+        eitri::open_path(parent, eitri::Kind::Dir).map_err(io::Error::from)?;
+    }
+    Ok(())
+}
+
+/// Each of PATHS (under ROOT) renamed into `ROOT/TRASH/<i>`, in order; one no longer there is already moved. A link
+/// at a path or in its parents is refused (`eitri::rename_dir`, `rename_file`), so nothing outside the folder moves.
+fn move_into(root: &Path, paths: &[PathBuf], trash: &str) -> io::Result<()> {
+    let into = root.join(trash);
+    std::fs::create_dir_all(&into)?;
+    for (i, rel) in paths.iter().enumerate() {
+        plain(rel)?;
+        let from = root.join(rel);
+        let md = match std::fs::symlink_metadata(&from) {
+            Ok(md) => md,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let to = into.join(i.to_string());
+        let moved = if md.is_dir() {
+            eitri::rename_dir(&from, &to)
+        } else {
+            eitri::rename_file(&from, &to)
+        };
+        moved.map_err(io::Error::from)?;
+    }
+    Ok(())
+}
+
+/// The first half of a folder's removal (spec §6.1): `Doomed`, then the intent recorded (`Trashed` with a fresh trash
+/// folder) before any file moves, then each of the item's paths renamed into `<root>/trash/<n>/<i>` (a slot's three
+/// paths together, under its locks; a pool folder under its partition's lock). Returns the trash folder.
+pub fn trash(reg: &mut Register, id: &str, evict: &fplan::Evict) -> io::Result<String> {
+    let Some((item, rel)) = reg.get(id) else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{id} is not in the disk register"),
+        ));
+    };
+    let checked = if item.kind == ItemKind::Unknown {
+        Err(io::Error::other("an unknown folder: kept"))
+    } else if rel.as_os_str().is_empty() {
+        Err(io::Error::other("an image goes by podman, never by trash"))
+    } else {
+        plain(&rel)
+            .and_then(|()| paths_of(&item, &rel))
+            .and_then(|paths| {
+                let holds = hold_for_removal(reg.root(), &item, &rel)?;
+                movable(reg.root(), &paths)?;
+                Ok((paths, holds))
+            })
+    };
+    let (paths, _holds) = match checked {
+        Ok(c) => c,
+        Err(e) => {
+            refuse(reg, id, evict, &e.to_string());
+            return Err(e);
+        }
+    };
+    doom(reg, id, evict)?;
+    let name = reg.next_trash().map_err(io::Error::other)?;
+    // the intent first: a crash from here on is finished at start
+    reg.transition(id, Change::State(Event::Renamed(name.clone())), epoch_s())
+        .map_err(io::Error::other)?;
+    move_into(reg.root(), &paths, &name)?;
+    Ok(name)
+}
+
+/// Removes ROOT/REL whole: `eitri::remove_tree`, and through `podman unshare` a tree another uid of the user's range
+/// owns (a rootless container's). Gone already counts as removed.
+fn remove_tree(root: &Path, rel: &Path) -> io::Result<()> {
+    match remove_beneath(root, rel) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
+
+/// The second half: item ID's trash folder emptied (the podman-unshare fallback for another uid's tree), then `Gone`.
+/// A slot's build dir item goes with it.
+pub fn empty(reg: &mut Register, id: &str) -> io::Result<()> {
+    let Some(ItemState::Trashed { trash, .. }) = reg.state(id) else {
+        return Err(io::Error::other(format!("{id} is not in the trash")));
+    };
+    let kind = reg.get(id).map(|(i, _)| i.kind);
+    remove_tree(reg.root(), Path::new(&trash))?;
+    reg.transition(id, Change::State(Event::Emptied(epoch_s())), epoch_s())
+        .map_err(io::Error::other)?;
+    if kind == Some(ItemKind::Slot)
+        && let Some(sid) = id.strip_prefix("slot:")
+    {
+        reg.remove(&format!("build:{sid}"))
+            .map_err(io::Error::other)?;
+    }
+    Ok(())
+}
+
+/// At start (spec §6.4): what each item's state asks, read from the register. `Making` goes into trash, `Doomed` is
+/// `Kept` again, `Trashed` renames what is still outside its trash folder and empties it, `Held` is released (the
+/// holder was this runner's, which stopped). Returns how many items it acted on.
+pub fn restart(reg: &mut Register) -> usize {
+    let mut acted = 0;
+    let now = epoch_s();
+    for (id, state) in reg.states() {
+        let r = match on_restart(&state) {
+            RestartStep::Stay => continue,
+            RestartStep::Replan | RestartStep::CheckHolder => {
+                let ev = if matches!(state, ItemState::Held { .. }) {
+                    Event::Release
+                } else {
+                    Event::Restart
+                };
+                reg.transition(&id, Change::State(ev), now)
+                    .map(|_| ())
+                    .map_err(io::Error::other)
+            }
+            RestartStep::Trash => reg
+                .next_trash()
+                .and_then(|trash| {
+                    let evict = fplan::Evict {
+                        id: id.clone(),
+                        step: 0,
+                        why: fplan::Why::Ordered("unfinished at a restart".into()),
+                        score: None,
+                        rule: "restart".into(),
+                    };
+                    reg.transition(&id, Change::State(Event::MakeFailed { evict, trash }), now)
+                })
+                .map_err(io::Error::other)
+                .and_then(|_| finish(reg, &id)),
+            RestartStep::FinishRemoval(_) => finish(reg, &id),
+        };
+        acted += 1;
+        if let Err(e) = r {
+            tracing::warn!(id, error = %e, "the disk guard: an item's restart step failed");
+        }
+    }
+    acted
+}
+
+/// The rest of item ID's removal from `Trashed`: its paths renamed again (one already moved is skipped), the trash
+/// emptied.
+fn finish(reg: &mut Register, id: &str) -> io::Result<()> {
+    let (Some((item, rel)), Some(ItemState::Trashed { trash, .. })) = (reg.get(id), reg.state(id))
+    else {
+        return Err(io::Error::other(format!("{id} is not in the trash")));
+    };
+    move_into(reg.root(), &paths_of(&item, &rel)?, &trash)?;
+    empty(reg, id)
+}
+
+/// Waits while IO_FULL10 is above POLICY's `pace-io`, in steps of at most a second, `pace-max` at most.
+fn pace(io_full10: &mut dyn FnMut() -> f64, policy: &DiskPolicy) {
+    let max = Duration::from_secs(policy.pace_max_s);
     let start = stund::now();
-    while io_full10() > r.pace_io_full_pct {
+    while io_full10() > policy.pace_io_pct {
         let waited = stund::now().saturating_sub(start);
         if waited >= max {
             break;
@@ -465,31 +523,14 @@ fn slot_id<'a>(rel: &'a Path, parent: &str) -> io::Result<&'a str> {
     }
 }
 
-/// Removes ITEM, kept at REL under ROOT. Gone already counts as removed.
-fn remove(root: &Path, item: &DiskItem, rel: &Path) -> io::Result<()> {
-    if item.id.starts_with(super::outputs::ID_PREFIX) {
-        return Err(io::Error::other("a pool folder is trimmed, never removed"));
-    }
-    let r = match item.kind {
-        ItemKind::Image => remove_image(item.id.strip_prefix("image:").unwrap_or("")),
-        ItemKind::Slot => remove_slot(root, slot_id(rel, "slots")?),
-        ItemKind::BuildDir => remove_build_dir(root, slot_id(rel, "slots-target")?),
-        _ => remove_beneath(root, rel),
-    };
-    match r {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        r => r,
-    }
-}
-
-/// Removes `root/rel` whole. Each folder on the way is opened with `O_NOFOLLOW` (a link there fails the removal), and
-/// below it nothing is followed: a link is removed as a link.
+/// Removes `root/rel` whole (`eitri::remove_tree`): each folder on the way is opened with `O_NOFOLLOW` (a link there
+/// fails the removal), and below it nothing is followed: a link is removed as a link.
 ///
 /// A tree a rootless podman container wrote belongs to another uid of the user's range (a folder of mode 000 there is
 /// the common case): the user can't open or change it. That removal goes through `podman unshare`, which enters the
 /// user's namespace where those uids are the user's own ([`remove_unshared`]).
 pub(super) fn remove_beneath(root: &Path, rel: &Path) -> io::Result<()> {
-    match remove_beneath_own(root, rel) {
+    match eitri::remove_tree(root, rel) {
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => remove_unshared(root, rel)
             .map_err(|u| io::Error::new(e.kind(), format!("{e}; podman unshare: {u}"))),
         r => r,
@@ -503,7 +544,7 @@ fn unshare_rm_args(path: &str) -> Vec<String> {
         .to_vec()
 }
 
-/// Removes `root/rel` in the user's namespace. REL was checked plain (no `..`, no root) by [`remove_beneath_own`]; a link
+/// Removes `root/rel` in the user's namespace. REL was checked plain (no `..`, no root) by `eitri::remove_tree`; a link
 /// as its last name is removed as a link, as `rm` does.
 fn remove_unshared(root: &Path, rel: &Path) -> io::Result<()> {
     let path = root.join(rel);
@@ -520,62 +561,6 @@ fn remove_unshared(root: &Path, rel: &Path) -> io::Result<()> {
             String::from_utf8_lossy(&out.stderr).trim().to_string(),
         ))
     }
-}
-
-fn remove_beneath_own(root: &Path, rel: &Path) -> io::Result<()> {
-    let names = rel
-        .components()
-        .map(|c| match c {
-            Component::Normal(n) => Ok(n),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{}: not a plain relative path", rel.display()),
-            )),
-        })
-        .collect::<io::Result<Vec<&OsStr>>>()?;
-    let Some((last, parents)) = names.split_last() else {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "an empty path"));
-    };
-    let mut dir = open(
-        root,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
-    for n in parents {
-        dir = openat(&dir, *n, DIR_NOFOLLOW, Mode::empty())?;
-    }
-    remove_at(&dir, last)
-}
-
-const DIR_NOFOLLOW: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
-
-fn remove_at(dir: &OwnedFd, name: &OsStr) -> io::Result<()> {
-    let st = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
-    if FileType::from_raw_mode(st.st_mode as _) == FileType::Directory {
-        let sub = openat(dir, name, DIR_NOFOLLOW, Mode::empty())?;
-        // a read-only tree (Go's module cache, a read-only checkout) is made writable by its owner to be emptied
-        if st.st_mode & 0o700 != 0o700 {
-            fchmod(&sub, Mode::from_raw_mode((st.st_mode & 0o7777) | 0o700))?;
-        }
-        let mut names = Vec::new();
-        for e in Dir::read_from(&sub)? {
-            let e = e?;
-            let n = e.file_name().to_bytes();
-            if n != b"." && n != b".." {
-                names.push(OsStr::from_bytes(n).to_os_string());
-            }
-        }
-        for n in &names {
-            remove_at(&sub, n)?;
-        }
-        unlinkat(dir, name, AtFlags::REMOVEDIR)?;
-    } else {
-        unlinkat(dir, name, AtFlags::empty())?;
-    }
-    Ok(())
 }
 
 fn slot_paths(root: &Path, id: &str) -> io::Result<SlotPaths> {
@@ -597,30 +582,6 @@ fn take(
 ) -> io::Result<super::slot::Held> {
     l.map_err(|e| io::Error::other(e.to_string()))?
         .ok_or_else(|| io::Error::other(format!("slot {id}'s {what} is in use")))
-}
-
-/// A slot's checkout, git dir and build dir, under its update and target locks: a slot a job reads or builds in is kept.
-fn remove_slot(root: &Path, id: &str) -> io::Result<()> {
-    let p = slot_paths(root, id)?;
-    let locks = Locks::of(&p);
-    let _update = take(id, "checkout", locks.try_update())?;
-    let _target = take(id, "build dir", locks.try_target())?;
-    for d in ["slots-target", "slots", "slots-git"] {
-        match remove_beneath(root, &Path::new(d).join(id)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-/// A slot's build dir, under its update and target locks: one a job reads the slot of or builds into is kept.
-fn remove_build_dir(root: &Path, id: &str) -> io::Result<()> {
-    let p = slot_paths(root, id)?;
-    let locks = Locks::of(&p);
-    let _update = take(id, "checkout", locks.try_update())?;
-    let _target = take(id, "build dir", locks.try_target())?;
-    remove_beneath(root, &Path::new("slots-target").join(id))
 }
 
 /// How long a podman call that only reads or removes may take.
@@ -777,10 +738,6 @@ mod tests {
         }
     }
 
-    fn ids(p: &[Evict]) -> Vec<&str> {
-        p.iter().map(|e| e.id.as_str()).collect()
-    }
-
     /// The policy of a dedicated 500 GB disk: S 10 GB, F_low 40, F_high 60, total 250, reserve 25; image share 15 %.
     fn pol() -> DiskPolicy {
         forseti::disk::policy::resolve(
@@ -886,40 +843,45 @@ mod tests {
     // [D] tmpfs root; a fixture df
     #[test]
     fn it_stops_once_the_floor_is_met() {
-        let r = DiskRules::standard();
         let items = [
             item("jobs/a.1", ItemKind::JobFolder, 4 * DAY),
             item("jobs/b.1", ItemKind::JobFolder, 4 * DAY),
             item("jobs/c.1", ItemKind::JobFolder, 4 * DAY),
         ];
         let (t, mut reg) = folder(&items);
-        let p = plan(low(), 0, &items, &Pins::default(), &r, NOW);
+        let p = plan_pass(&reg, &pol(), &pass_at(0, false), &PlanPins::default());
         assert_eq!(p.len(), 3);
-        // the first removal frees enough: df reads above the floor from then on
-        let mut reads = vec![high(), high(), low()];
-        let done = apply(
+        // below the stop floor at first; the first removal frees enough: df reads above it from then on
+        let below = Df {
+            total: 500 * GB,
+            avail: GB,
+        };
+        let mut reads = vec![high(), high(), below];
+        let done = carry_out(
             &mut reg,
             &p,
             &|_| false,
             &mut || Ok(reads.pop().unwrap()),
             &mut calm,
-            &r,
+            &pol(),
             &mut |_| {},
         );
         assert_eq!(done.len(), 1);
         assert_eq!(done[0].refused, None);
-        assert!(!t.path().join("jobs/jobs_a.1").exists());
-        assert!(t.path().join("jobs/jobs_b.1/x").exists());
-        assert!(t.path().join("jobs/jobs_c.1/x").exists());
         assert_eq!(reg.items().len(), 2);
-        // a df that fails stops the floor's evictions too
-        let again = apply(
+        let left = items
+            .iter()
+            .filter(|i| t.path().join("jobs").join(i.id.replace('/', "_")).exists())
+            .count();
+        assert_eq!(left, 2);
+        // a df that fails stops the floor's removals too
+        let again = carry_out(
             &mut reg,
             &p[1..],
             &|_| false,
             &mut || Err(villa::Error::io("statvfs")),
             &mut calm,
-            &r,
+            &pol(),
             &mut |_| {},
         );
         assert!(again.is_empty());
@@ -1220,73 +1182,20 @@ mod tests {
         assert!(reg.get(&id).is_none());
     }
 
-    // [D] pure (RF2; placement spec §7.2): the quota takes young items, never a pinned or an active one
-    #[test]
-    fn the_owners_quota_takes_young_items_but_never_a_pin_or_an_active_item() {
-        let r = DiskRules {
-            quota_gb: Some(2),
-            ..DiskRules::standard()
-        };
-        let items = [
-            item("jobs/running.1", ItemKind::JobFolder, 4 * DAY),
-            item("jobs/pinned.1", ItemKind::JobFolder, 10),
-            item("build:young", ItemKind::BuildDir, 10),
-            item("slot:s", ItemKind::Slot, 10),
-        ];
-        let pins = Pins {
-            active: ["jobs/running.1".to_string()].into(),
-            pinned: ["jobs/pinned.1".to_string()].into(),
-            ..Pins::default()
-        };
-        // 4 GB kept, a 2 GB quota: two items go, in the order, young ones; the pin and the running job's never
-        let p = plan(high(), 4 * GB, &items, &pins, &r, NOW);
-        assert_eq!(ids(&p), ["build:young", "slot:s"]);
-        assert!(p.iter().all(|e| e.why == Why::Quota));
-        // whatever is over: never the active item, never the pin
-        let all = plan(low(), 100 * GB, &items, &pins, &r, NOW);
-        assert!(!ids(&all).contains(&"jobs/running.1"), "{all:?}");
-        assert!(!ids(&all).contains(&"jobs/pinned.1"), "{all:?}");
-        assert_eq!(all.len(), 2);
-        // under the quota and above the floor: nothing
-        assert!(plan(high(), 2 * GB, &items, &pins, &r, NOW).is_empty());
-    }
-
-    // [D] pure (placement spec §7.2; the switch-rel10 case): a queued job's artifact is pinned, 115 GB of caches sit
-    // beside it and the quota is 100 GB: the quota takes caches only, never the pinned artifact
-    #[test]
-    fn the_old_guards_quota_leaves_pinned_items() {
-        let r = DiskRules {
-            quota_gb: Some(100),
-            ..DiskRules::standard()
-        };
-        let art = DiskItem {
-            bytes: 5 * GB,
-            ..item("artifact:gate:p:k", ItemKind::Artifact, 4 * DAY)
-        };
-        let mut items = vec![art];
-        for n in 0..5 {
-            items.push(DiskItem {
-                budget_bytes: None,
-                ..cache(&format!("cache:c{n}"), JobTrust::Private, 23 * GB, 4 * DAY)
-            });
+    /// A removal the hub ordered (no floor: carried out whatever the free space).
+    fn ordered(id: &str) -> fplan::Evict {
+        fplan::Evict {
+            id: id.into(),
+            step: 0,
+            why: fplan::Why::Ordered("test".into()),
+            score: None,
+            rule: "reclaim".into(),
         }
-        let pins = Pins {
-            pinned: ["artifact:gate:p:k".to_string()].into(),
-            ..Pins::default()
-        };
-        let p = plan(high(), 120 * GB, &items, &pins, &r, NOW);
-        assert!(!p.is_empty());
-        assert!(
-            p.iter().all(|e| !e.id.starts_with("artifact:")),
-            "the quota took a pinned artifact: {p:?}"
-        );
-        assert!(p.iter().all(|e| e.why == Why::Quota), "{p:?}");
     }
 
     // [D] tmpfs root, real flocks (RF1)
     #[test]
     fn a_held_slot_is_never_evicted_even_when_ordered() {
-        let r = DiskRules::standard();
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         let mut reg = Register::open(root).unwrap();
@@ -1308,29 +1217,23 @@ mod tests {
         let p = |sid: &str| slot_paths(root, sid).unwrap();
         let reader = Locks::of(&p("read")).read().unwrap();
         let builder = Locks::of(&p("built")).target().unwrap();
-        let order: Vec<Evict> = ["read", "built", "live", "free"]
+        let order: Vec<fplan::Evict> = ["read", "built", "live", "free"]
             .iter()
             .flat_map(|sid| {
                 [
-                    Evict {
-                        id: format!("build:{sid}"),
-                        why: Why::Ordered("test".into()),
-                    },
-                    Evict {
-                        id: format!("slot:{sid}"),
-                        why: Why::Ordered("test".into()),
-                    },
+                    ordered(&format!("build:{sid}")),
+                    ordered(&format!("slot:{sid}")),
                 ]
             })
             .collect();
         let mut logged = Vec::new();
-        let done = apply(
+        let done = carry_out(
             &mut reg,
             &order,
             &|id| id.ends_with(":live"),
             &mut || Ok(low()),
             &mut calm,
-            &r,
+            &pol(),
             &mut |e| logged.push(e.clone()),
         );
         drop((reader, builder));
@@ -1366,7 +1269,6 @@ mod tests {
     // [D] tmpfs root
     #[test]
     fn an_item_behind_a_symlink_or_outside_the_root_is_never_removed() {
-        let r = DiskRules::standard();
         let t = tempfile::tempdir().unwrap();
         let root = t.path().join("runner");
         let outside = t.path().join("outside");
@@ -1435,20 +1337,17 @@ mod tests {
         .unwrap();
         reg = Register::open(&root).unwrap();
 
-        let order: Vec<Evict> = ["jobs/a.1", "artifacts/x", "slot:x", "abs"]
+        let order: Vec<fplan::Evict> = ["jobs/a.1", "artifacts/x", "slot:x", "abs"]
             .iter()
-            .map(|id| Evict {
-                id: id.to_string(),
-                why: Why::Floor,
-            })
+            .map(|id| ordered(id))
             .collect();
-        let done = apply(
+        let done = carry_out(
             &mut reg,
             &order,
             &|_| false,
             &mut || Ok(low()),
             &mut calm,
-            &r,
+            &pol(),
             &mut |_| {},
         );
         let refused: Vec<&str> = done
@@ -1496,7 +1395,6 @@ mod tests {
     // [D] tmpfs root, a fixture PSI, a test clock
     #[test]
     fn removal_waits_on_io_pressure_at_most_60s() {
-        let r = DiskRules::standard();
         let clock = Arc::new(Fast(AtomicU64::new(0)));
         let _c = stund::on_this_thread(clock.clone());
         let items = [
@@ -1510,14 +1408,15 @@ mod tests {
             reads.set(reads.get() + 1);
             90.0
         };
-        let p = plan(low(), 0, &items[..1], &Pins::default(), &r, NOW);
-        let done = apply(
+        // a removal of step 4 (between jobs) is paced; one for free space is not
+        let p = [evict("jobs/a.1", 4)];
+        let done = carry_out(
             &mut reg,
             &p,
             &|_| false,
             &mut || Ok(low()),
             &mut hot,
-            &r,
+            &pol(),
             &mut |_| {},
         );
         assert_eq!(done[0].refused, None);
@@ -1526,14 +1425,14 @@ mod tests {
         assert!(!t.path().join("jobs/jobs_a.1").exists());
         // IO calms after 3 s: the removal goes then
         let mut io = [10.0, 30.0, 30.0, 30.0].to_vec();
-        let p = plan(low(), 0, &items[1..], &Pins::default(), &r, NOW);
-        apply(
+        let p = [evict("jobs/b.1", 4)];
+        carry_out(
             &mut reg,
             &p,
             &|_| false,
             &mut || Ok(low()),
             &mut || io.pop().unwrap(),
-            &r,
+            &pol(),
             &mut |_| {},
         );
         assert_eq!(stund::now(), Duration::from_secs(63));
@@ -1543,40 +1442,31 @@ mod tests {
     // [D] tmpfs root
     #[test]
     fn an_unknown_item_is_never_removed_even_when_ordered() {
-        let r = DiskRules::standard();
         let t = tempfile::tempdir().unwrap();
         fs::create_dir_all(t.path().join("jobs/stray/x")).unwrap();
         let mut reg = Register::open(t.path()).unwrap();
         assert_eq!(reg.reconcile().len(), 1);
-        let order = [Evict {
-            id: "unknown:jobs/stray".into(),
-            why: Why::Ordered("test".into()),
-        }];
-        let done = apply(
+        let done = carry_out(
             &mut reg,
-            &order,
+            &[ordered("unknown:jobs/stray")],
             &|_| false,
             &mut || Ok(low()),
             &mut calm,
-            &r,
+            &pol(),
             &mut |_| {},
         );
         assert!(done[0].refused.is_some());
         assert!(t.path().join("jobs/stray/x").exists());
-        assert!(
-            plan(
-                low(),
-                1 << 50,
-                &reg.items(),
-                &Pins::default(),
-                &DiskRules {
-                    quota_gb: Some(0),
-                    ..r
-                },
-                NOW + 99 * DAY
-            )
-            .is_empty()
-        );
+        // no free space, a zero quota, every age past: still never planned
+        let quota = DiskPolicy {
+            quota: Some(0),
+            ..pol()
+        };
+        let pass = Pass {
+            now: NOW + 99 * DAY,
+            ..pass_at(0, true)
+        };
+        assert!(plan_pass(&reg, &quota, &pass, &PlanPins::default()).is_empty());
     }
 
     // [D] pure: an image artifact's pull of a digest the project's list lacks is refused, naming the list
@@ -1656,191 +1546,54 @@ mod tests {
     // [D] tmpfs root, a fixture df
     #[test]
     fn freed_is_the_statvfs_delta() {
-        let r = DiskRules::standard();
         let items = [item("jobs/a.1", ItemKind::JobFolder, 4 * DAY)];
         let (_t, mut reg) = folder(&items);
-        let p = plan(low(), 0, &items, &Pins::default(), &r, NOW);
+        let p = [ordered("jobs/a.1")];
         // the folder measured 1 GB; the filesystem gave back 4 GB around the removal (shared extents, say)
         let after = Df {
             total: 500 * GB,
             avail: 14 * GB,
         };
         let mut df = seq(vec![after, low()]);
-        let done = apply(
+        let done = carry_out(
             &mut reg,
             &p,
             &|_| false,
             &mut df,
             &mut calm,
-            &r,
+            &pol(),
             &mut |_| {},
         );
         assert_eq!(done.len(), 1);
         assert_eq!((done[0].bytes, done[0].freed), (GB, Some(4 * GB)));
+        // the register keeps what the kind really gives back, for the next plans
+        assert_eq!(reg.ratios().expected(ItemKind::JobFolder, GB), 4 * GB);
         // a refusal frees nothing and reads nothing
         let (_t2, mut reg2) = folder(&items);
-        let kept = apply(
+        let kept = carry_out(
             &mut reg2,
             &p,
             &|_| true,
             &mut seq(vec![low()]),
             &mut calm,
-            &r,
+            &pol(),
             &mut |_| {},
         );
         assert_eq!((kept[0].refused.is_some(), kept[0].freed), (true, None));
         // a failing statvfs leaves it unread, and the removal stands
         let (_t3, mut reg3) = folder(&items);
-        let p3 = plan(
-            high(),
-            0,
-            &[cache("jobs/a.1", JobTrust::Public, 11 * GB, 10)],
-            &Pins::default(),
-            &r,
-            NOW,
-        );
-        let unread = apply(
+        let unread = carry_out(
             &mut reg3,
-            &p3,
+            &p,
             &|_| false,
             &mut || Err(villa::Error::io("statvfs")),
             &mut calm,
-            &r,
+            &pol(),
             &mut |_| {},
         );
-        assert_eq!(unread[0].freed, None);
-    }
-
-    // [D] pure: observed shares scale what the quota expects an eviction to give back
-    #[test]
-    fn the_observed_freed_ratio_scales_the_expectation() {
-        let mut ra = Ratios::default();
         assert_eq!(
-            ra.expected(ItemKind::BuildDir, 100 * GB),
-            100 * GB,
-            "nothing observed: all of it"
-        );
-        ra.observe(ItemKind::BuildDir, 100 * GB, 40 * GB);
-        ra.observe(ItemKind::BuildDir, 100 * GB, 60 * GB);
-        assert_eq!(
-            ra.expected(ItemKind::BuildDir, 10 * GB),
-            5 * GB,
-            "50 % observed over two evictions"
-        );
-        assert_eq!(
-            ra.expected(ItemKind::Slot, 10 * GB),
-            10 * GB,
-            "another kind is unobserved"
-        );
-        // a quota counts the expectation: 4 GB measured but half of it freed needs two items to drop 2 GB
-        let r = DiskRules {
-            quota_gb: Some(2),
-            ..DiskRules::standard()
-        };
-        let mut half = Ratios::default();
-        half.observe(ItemKind::BuildDir, 2 * GB, GB);
-        let items = [
-            item("build:a", ItemKind::BuildDir, 10),
-            item("build:b", ItemKind::BuildDir, 20),
-            item("build:c", ItemKind::BuildDir, 30),
-            item("build:d", ItemKind::BuildDir, 40),
-        ];
-        let extra = Extra {
-            ratios: Some(&half),
-            ..Extra::default()
-        };
-        let with = plan_with(high(), 4 * GB, &items, &Pins::default(), &r, NOW, &extra);
-        let without = plan(high(), 4 * GB, &items, &Pins::default(), &r, NOW);
-        assert_eq!(without.len(), 2, "taken at face value");
-        assert_eq!(
-            with.len(),
-            4,
-            "a half-sized return needs everything: {with:?}"
-        );
-    }
-
-    fn merged(ids: &[&str]) -> Pins {
-        Pins {
-            merged: ids.iter().map(|s| s.to_string()).collect(),
-            ..Pins::default()
-        }
-    }
-
-    // [D] pure
-    #[test]
-    fn a_merged_worktrees_items_go_first_at_any_age() {
-        let r = DiskRules::standard();
-        let items = [
-            item("slot:old-0", ItemKind::Slot, 4 * DAY),
-            item("slot:m-0", ItemKind::Slot, 60),
-            item("build:m-0", ItemKind::BuildDir, 60),
-            item("jobs/done.1", ItemKind::JobFolder, 4 * DAY),
-            item("slot:m-1", ItemKind::Slot, 60),
-            item("slot:fresh-0", ItemKind::Slot, 60),
-        ];
-        // the family `m` is merged: its young instances and build dir lead the plan, then the stale rest
-        let mut pins = merged(&["slot:m", "build:m"]);
-        pins.active.insert("slot:m-1".into());
-        let p = plan(low(), 0, &items, &pins, &r, NOW);
-        assert_eq!(
-            ids(&p),
-            ["build:m-0", "slot:m-0", "jobs/done.1", "slot:old-0"]
-        );
-        // a merged item pinned by the queue stays; so does one that is active (above)
-        let mut pinned = merged(&["slot:m", "build:m"]);
-        pinned.pinned.insert("slot:m-0".into());
-        let p = plan(low(), 0, &items, &pinned, &r, NOW);
-        assert!(!ids(&p).contains(&"slot:m-0"), "{p:?}");
-        // above the floor nothing goes for being merged
-        assert!(plan(high(), 0, &items, &merged(&["slot:m", "build:m"]), &r, NOW).is_empty());
-    }
-
-    // [D] pure
-    #[test]
-    fn a_worktree_the_hub_did_not_call_merged_keeps_its_young_items() {
-        // the integration worktree's family is never in `merged` (the hub's `merged_ids` leaves it out): its young slot
-        // is not planned even below the floor
-        let r = DiskRules::standard();
-        let items = [
-            item("slot:rel-0", ItemKind::Slot, 60),
-            item("build:rel-0", ItemKind::BuildDir, 60),
-        ];
-        assert!(plan(low(), 0, &items, &merged(&["slot:other"]), &r, NOW).is_empty());
-    }
-
-    // [D] pure
-    #[test]
-    fn under_the_floor_build_output_idle_2h_goes() {
-        let r = DiskRules::standard();
-        let h = 3600;
-        let items = [
-            item("build:idle3h", ItemKind::BuildDir, 3 * h),
-            item("build:idle10h", ItemKind::BuildDir, 10 * h),
-            item("build:idle1h", ItemKind::BuildDir, h),
-            item("build:active", ItemKind::BuildDir, 5 * h),
-            item("build:pinned", ItemKind::BuildDir, 5 * h),
-            item("output:abc/target/o0", ItemKind::Output, 5 * h),
-            item("slot:idle3h", ItemKind::Slot, 3 * h),
-        ];
-        let pins = Pins {
-            active: ["build:active".to_string()].into(),
-            pinned: ["build:pinned".to_string()].into(),
-            ..Pins::default()
-        };
-        let p = plan(low(), 0, &items, &pins, &r, NOW);
-        // least recently used first; a slot, an active, a pinned or a young item is not in this class; a pool folder is
-        // trimmed by its own pass and never planned
-        assert_eq!(ids(&p), ["build:idle10h", "build:idle3h"]);
-        // above the floor the class is not used
-        assert!(plan(high(), 0, &items, &pins, &r, NOW).is_empty());
-        // btrfs's floor level plans as if below
-        let extra = Extra {
-            force_floor: true,
-            ..Extra::default()
-        };
-        assert_eq!(
-            ids(&plan_with(high(), 0, &items, &pins, &r, NOW, &extra)),
-            ["build:idle10h", "build:idle3h"]
+            (unread[0].refused.as_deref(), unread[0].freed),
+            (None, None)
         );
     }
 

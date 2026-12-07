@@ -12,10 +12,11 @@ use super::attempts::{COLLECTED, Found};
 use super::cleanup::Bundle;
 use super::{Event, Next, Serve};
 use crate::proto::Frame;
-use crate::sync::guard::{self as sg, Df, Evict, Evicted, Pins, Why};
+use crate::sync::guard::{self as sg, Df, Evicted, Pins};
 use crate::sync::outputs;
 use crate::sync::register::{Register, blocks_bytes, epoch_s};
 use crate::sync::slot::{self, SlotFamily};
+use forseti::disk::plan::{self as fplan, Pass, PlanPins};
 use forseti::disk::policy::{Check, DiskPolicy};
 use forseti::disk::{DiskItem, DiskReport, DiskRules, ItemKind, classes, owners_quota};
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,13 +66,11 @@ pub(super) struct DiskState {
     /// A pass runs on its thread.
     pub guarding: bool,
     /// The hub's orders that came while a pass ran.
-    pub pending: Vec<(u64, Vec<Evict>)>,
+    pub pending: Vec<(u64, Vec<fplan::Evict>)>,
     /// The items as the last report had them.
     pub reported: BTreeMap<String, DiskItem>,
     /// Items gone since the last report.
     pub gone: BTreeSet<String>,
-    /// What evictions really gave back, per kind (the plan counts with it).
-    pub ratios: sg::Ratios,
 }
 
 impl DiskState {
@@ -87,6 +86,18 @@ impl DiskState {
                 "sleipnir serve: the disk guard keeps the hub's pins of {at} until it hears again"
             );
         }
+        // what the last run left half done (a removal, an item being made) ends or goes back, read from the register
+        match Register::open(root) {
+            Ok(mut reg) => {
+                let n = sg::restart(&mut reg);
+                if n > 0 {
+                    annall::eline!(
+                        "sleipnir serve: the disk register: {n} item(s) finished after a restart"
+                    );
+                }
+            }
+            Err(e) => annall::eline!("sleipnir serve: the disk register at start: {e}"),
+        }
         DiskState {
             pins,
             last_pass: now,
@@ -94,7 +105,6 @@ impl DiskState {
             pending: vec![],
             reported: BTreeMap::new(),
             gone: BTreeSet::new(),
-            ratios: sg::Ratios::default(),
         }
     }
 }
@@ -148,6 +158,19 @@ fn pass_pins(root: &Path, pins: &Pins) -> Pins {
     out.active.extend(image_pins(root, &pins.active));
     out.pinned.extend(image_pins(root, &pins.pinned));
     out
+}
+
+/// The hub's PINS as the plan takes them (placement spec §7.2), with LIVE (what runs here now) active: what a queued
+/// job will need (the hub's `pinned`) yields only to the stop floor, after every unpinned item.
+fn plan_pins(root: &Path, pins: &Pins, live: BTreeSet<String>) -> PlanPins {
+    let p = pass_pins(root, pins);
+    let mut active = p.active;
+    active.extend(live);
+    PlanPins {
+        active,
+        queued: p.pinned,
+        user: BTreeSet::new(),
+    }
 }
 
 /// The bytes are GiB, rounded up.
@@ -212,22 +235,35 @@ pub fn old_px(_items: &[DiskItem], _current: &str) -> Vec<String> {
 pub const PX_NAME: &str = "localhost/drgnx-px";
 
 impl<W: Write> Serve<W> {
-    /// The rules this runner's passes keep: §4.8's, with the owner's cap from its own `runner.conf` (the hub's own
-    /// cap applies to its orders, [`owners_quota`]).
-    pub(super) fn disk_rules(&self) -> DiskRules {
-        let storage = self.platform.storage();
-        // a hosted runner's small disk gets floors that scale to it
-        // (read only for a hosted runner: a pass's own `df` reads are the guard's to count)
-        let total_gb = if storage.hosted {
-            self.platform
-                .df(&self.cfg.root)
-                .map_or(0, |d| d.total / sg::GB)
-        } else {
-            0
+    /// The policy this runner's passes keep (runner disk spec §5.2, §9): the hub's last `disk-policy`, else the built-in
+    /// one for this disk's size and profile; the owner's own cap (`runner.conf` `[disk] quota_gb`) lowers the quota.
+    pub(super) fn disk_policy(&self) -> DiskPolicy {
+        let root = &self.cfg.root;
+        let total = self.platform.df(root).map_or(0, |d| d.total);
+        let mut p = match Register::open(root) {
+            Ok(reg) => reg.policy_or_builtin(total, self.cfg.profile),
+            Err(_) => {
+                forseti::disk::policy::resolve(
+                    total,
+                    self.cfg.profile,
+                    &Default::default(),
+                    Default::default(),
+                )
+                .0
+            }
         };
+        if let Some(own) = owners_quota(self.platform.disk_quota_gb(), None) {
+            let own = own.saturating_mul(sg::GB);
+            p.quota = Some(p.quota.map_or(own, |q| q.min(own)));
+        }
+        p
+    }
+
+    /// The rules the `disk` report's per-kind figures still read (the hub's view moves onto the policy in W3).
+    fn report_rules(&self) -> DiskRules {
         DiskRules {
             quota_gb: owners_quota(self.platform.disk_quota_gb(), None),
-            ..DiskRules::for_machine(total_gb, storage.hosted)
+            ..DiskRules::standard()
         }
     }
 
@@ -287,16 +323,19 @@ impl<W: Write> Serve<W> {
     pub(super) fn evict(&mut self, order: u64, ids: Vec<String>, why: String) -> Next {
         let plan = ids
             .into_iter()
-            .map(|id| Evict {
+            .map(|id| fplan::Evict {
                 id,
-                why: Why::Ordered(why.clone()),
+                step: 0,
+                why: fplan::Why::Ordered(why.clone()),
+                score: None,
+                rule: "reclaim".into(),
             })
             .collect();
         self.guard_pass(Some((order, plan)))
     }
 
-    /// Before an admission: below the evict floor a pass runs first. True while it runs on its thread (the offer
-    /// waits for it).
+    /// Before an admission: below `clean-below` a pass runs first. True while it runs on its thread (the offer waits
+    /// for it).
     pub(super) fn guard_before_admission(&mut self) -> bool {
         if self.disk.guarding {
             return true;
@@ -304,7 +343,7 @@ impl<W: Write> Serve<W> {
         let low = self
             .platform
             .df(&self.cfg.root)
-            .is_ok_and(|d| d.below_evict(&self.disk_rules()));
+            .is_ok_and(|d| d.avail < self.disk_policy().clean_below);
         if low {
             self.guard_pass(None);
         }
@@ -332,7 +371,7 @@ impl<W: Write> Serve<W> {
 
     /// One pass: ORDER's evictions, or the plan for the register now. On a live link it runs on a thread of its own;
     /// in a test (no events) it runs here.
-    pub(super) fn guard_pass(&mut self, order: Option<(u64, Vec<Evict>)>) -> Next {
+    pub(super) fn guard_pass(&mut self, order: Option<(u64, Vec<fplan::Evict>)>) -> Next {
         if self.disk.guarding {
             if let Some(o) = order {
                 self.disk.pending.push(o);
@@ -340,7 +379,7 @@ impl<W: Write> Serve<W> {
             return Next::Go;
         }
         let root = self.cfg.root.clone();
-        let rules = self.disk_rules();
+        let policy = self.disk_policy();
         // a timer pass also trims the output pool: below the floor every unheld folder, above it one a day each
         let mut trim_below = None;
         let (number, plan) = match order {
@@ -352,45 +391,50 @@ impl<W: Write> Serve<W> {
                 let Ok(df) = self.platform.df(&root) else {
                     return Next::Go;
                 };
-                trim_below = Some(df.below_evict(&rules));
+                trim_below = Some(df.avail < policy.stop_floor);
                 // what slots left under `slots-target/` from before is registered idle and goes at the next pass
                 if let Err(e) = outputs::register_legacy_targets(&mut reg, epoch_s()) {
                     annall::eline!("sleipnir serve: the legacy build dirs: {e}");
                 }
-                let items = reg.items();
-                let ours = items.iter().map(|i| i.bytes).sum();
-                // btrfs under 16 GiB unallocated plans as if below the floor, whatever `df` says
+                // btrfs under 16 GiB unallocated plans as if below the stop floor, whatever `df` says
                 let forced = self.fs_now().iter().any(|r| {
                     r.btrfs.as_ref().is_some_and(|b| {
                         forseti::disk::btrfs_level(b) >= forseti::disk::BtrfsLevel::Floor
                     })
                 });
-                let extra = sg::Extra {
-                    force_floor: forced,
-                    ratios: Some(&self.disk.ratios),
+                let pass = Pass {
+                    df: Df {
+                        total: df.total,
+                        avail: if forced { 0 } else { df.avail },
+                    },
+                    trash_pending: 0,
+                    idle: self.live.is_empty(),
+                    now: epoch_s(),
                 };
-                let pins = pass_pins(&root, &self.disk.pins);
-                let mut plan = sg::plan_with(df, ours, &items, &pins, &rules, epoch_s(), &extra);
+                let pins = plan_pins(&root, &self.disk.pins, self.live_ids());
+                let mut plan = sg::plan_pass(&reg, &policy, &pass, &pins);
                 if forced {
-                    // `apply` stops a floor eviction once `df` says the floor is met: these are ordered by btrfs's
+                    // a removal for the stop floor stops once `df` says the floor is met: these are planned by btrfs's
                     // allocation, which `df` does not show
-                    for e in &mut plan {
-                        if e.why == Why::Floor {
-                            e.why = Why::Ordered("btrfs under 16 GiB unallocated".into());
-                        }
+                    for e in plan.iter_mut().filter(|e| e.step == 1) {
+                        e.step = 0;
+                        e.why = fplan::Why::Ordered("btrfs under 16 GiB unallocated".into());
                     }
                 }
-                plan.extend(
-                    items
-                        .iter()
-                        .filter(|i| i.kind == ItemKind::BuildDir && i.last_used == 0)
-                        .filter(|i| !plan.iter().any(|e| e.id == i.id))
-                        .map(|i| Evict {
-                            id: i.id.clone(),
-                            why: Why::Ordered("a build dir from before the output pool".into()),
-                        })
-                        .collect::<Vec<_>>(),
-                );
+                let legacy: Vec<fplan::Evict> = reg
+                    .items()
+                    .iter()
+                    .filter(|i| i.kind == ItemKind::BuildDir && i.last_used == 0)
+                    .filter(|i| !plan.iter().any(|e| e.id == i.id))
+                    .map(|i| fplan::Evict {
+                        id: i.id.clone(),
+                        step: 0,
+                        why: fplan::Why::Ordered("a build dir from before the output pool".into()),
+                        score: None,
+                        rule: "legacy".into(),
+                    })
+                    .collect();
+                plan.extend(legacy);
                 (None, plan)
             }
         };
@@ -409,7 +453,7 @@ impl<W: Write> Serve<W> {
                     &live,
                     &mut || sg::df(&root),
                     &mut io_full10_now,
-                    &rules,
+                    &policy,
                     pool,
                 );
                 // the loop may have ended meanwhile: nothing then waits for the answer
@@ -435,7 +479,7 @@ impl<W: Write> Serve<W> {
                     .machine(epoch_s(), limits)
                     .map_or(0.0, |m| m.psi.io_full10)
             },
-            &rules,
+            &policy,
             pool,
         );
         self.guarded(number, done)
@@ -447,9 +491,6 @@ impl<W: Write> Serve<W> {
         self.disk.guarding = false;
         self.disk.last_pass = Instant::now();
         for e in done.iter().filter(|e| e.refused.is_none()) {
-            if let Some(freed) = e.freed {
-                self.disk.ratios.observe(e.kind, e.bytes, freed);
-            }
             self.mark(&e.id, "evicted", &e.why.text());
             self.disk.gone.insert(e.id.clone());
             if let Some(sid) = e.id.strip_prefix("slot:") {
@@ -528,13 +569,13 @@ impl<W: Write> Serve<W> {
                 .cloned(),
         );
         gone.retain(|id| !now.contains_key(id));
-        let rules = self.disk_rules();
+        let rules = self.report_rules();
         let storage = self.platform.storage();
         let report = DiskReport {
             free: df.avail,
             total: df.total,
             ours: items.iter().map(|i| i.bytes).sum(),
-            quota: rules.quota_gb.map(|q| q.saturating_mul(sg::GB)),
+            quota: self.disk_policy().quota,
             btrfs_unallocated: self.platform.btrfs_unallocated(&root),
             classes: classes(&items, epoch_s(), &self.disk.pins, &rules),
             changed,
@@ -579,11 +620,11 @@ impl<W: Write> Serve<W> {
         super::note("the disk register", added);
     }
 
-    /// How many instances a slot family may have here: what the free disk above the evict floor holds at the p95 sizes
+    /// How many instances a slot family may have here: what the free disk above `clean-below` holds at the p95 sizes
     /// the register measured ([`slot::slot_limit`]), at most the runner's `max_slots`.
     pub(super) fn slot_limit(&self) -> u32 {
         let free = self.platform.df(&self.cfg.root).map_or(0, |d| d.avail);
-        let floor = self.disk_rules().evict_below_gb.saturating_mul(sg::GB);
+        let floor = self.disk_policy().clean_below;
         let (slot_p95, build_p95) = Register::open(&self.cfg.root).map_or((0, 0), |r| {
             (r.p95(ItemKind::Slot), r.p95(ItemKind::BuildDir))
         });
@@ -628,24 +669,24 @@ impl<W: Write> Serve<W> {
 /// PLAN carried out on ROOT's register, LIVE (and the job folders not collected yet) kept.
 fn run_pass(
     root: &Path,
-    plan: &[Evict],
+    plan: &[fplan::Evict],
     live: &BTreeSet<String>,
     df: &mut dyn FnMut() -> std::io::Result<Df>,
     io: &mut dyn FnMut() -> f64,
-    rules: &DiskRules,
+    policy: &DiskPolicy,
     pool: Option<(outputs::Pool, bool)>,
 ) -> Vec<Evicted> {
     let Ok(mut reg) = Register::open(root) else {
         return vec![];
     };
     let root: PathBuf = root.to_path_buf();
-    let done = sg::apply(
+    let done = sg::carry_out(
         &mut reg,
         plan,
         &|id| in_use(&root, live, id),
         &mut || df().map_err(|e| villa::Error::io(format!("statvfs: {e}"))),
         io,
-        rules,
+        policy,
         &mut |e| match &e.refused {
             None => annall::eline!(
                 "sleipnir serve: the disk guard removed {} ({} bytes, {})",
@@ -765,30 +806,37 @@ mod tests {
             image_pins(t.path(), &pinned),
             BTreeSet::from([format!("image:{image_id}")])
         );
-        let mut items = reg.items();
-        items.push(DiskItem {
-            bytes: 50 * sg::GB,
-            ..item("cache:c".into(), ItemKind::Cache)
-        });
+        std::fs::create_dir_all(t.path().join("cache/c")).unwrap();
+        reg.add(
+            DiskItem {
+                bytes: 50 * sg::GB,
+                ..item("cache:c".into(), ItemKind::Cache)
+            },
+            Path::new("cache/c"),
+        )
+        .unwrap();
         let pins = Pins {
             pinned,
             ..Pins::default()
         };
-        let rules = DiskRules {
-            quota_gb: Some(0),
-            ..DiskRules::standard()
+        let quota = DiskPolicy {
+            quota: Some(0),
+            ..builtin(1000 * GB)
         };
-        let high = Df {
-            total: 1000 * sg::GB,
-            avail: 900 * sg::GB,
+        let pass = Pass {
+            df: Df {
+                total: 1000 * GB,
+                avail: 900 * GB,
+            },
+            trash_pending: 0,
+            idle: false,
+            now: 10 * 86_400,
         };
-        let plan = sg::plan(
-            high,
-            1000 * sg::GB,
-            &items,
-            &pass_pins(t.path(), &pins),
-            &rules,
-            0,
+        let plan = sg::plan_pass(
+            &reg,
+            &quota,
+            &pass,
+            &plan_pins(t.path(), &pins, BTreeSet::new()),
         );
         let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
         assert!(ids.contains(&"cache:c"), "{ids:?}");

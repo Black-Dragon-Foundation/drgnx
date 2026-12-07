@@ -380,6 +380,14 @@ impl Register {
         self.entries.get(id).map(|e| e.state.clone())
     }
 
+    /// Every item's id and state, by id: what a restart reads (spec §6.4).
+    pub fn states(&self) -> Vec<(String, ItemState)> {
+        self.entries
+            .iter()
+            .map(|(id, e)| (id.clone(), e.state.clone()))
+            .collect()
+    }
+
     /// Every item with the numbers its value reads, as the plan takes them.
     pub fn entries(&self) -> Vec<value::Entry> {
         self.entries

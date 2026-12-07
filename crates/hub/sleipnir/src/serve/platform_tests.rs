@@ -1263,7 +1263,15 @@ fn the_runner_conf_quota_caps_the_hubs() {
     let d = tempfile::tempdir().unwrap();
     let (s, _, calls, _) = serve(d.path());
     calls.borrow_mut().quota_gb = Some(200);
-    assert_eq!(s.disk_rules().quota_gb, Some(200));
+    let gb = crate::sync::guard::GB;
+    let q = s.disk_policy().quota;
+    assert!(q.is_some_and(|q| q <= 200 * gb), "{q:?}");
+    calls.borrow_mut().quota_gb = Some(1);
+    assert_eq!(
+        s.disk_policy().quota,
+        Some(gb),
+        "the owner's cap lowers the policy's"
+    );
 }
 
 /// [D] (Tasks 9, 10b) `runner.conf` sets the slot family's most instances (`[slots] max_slots`, 16 without) and what the

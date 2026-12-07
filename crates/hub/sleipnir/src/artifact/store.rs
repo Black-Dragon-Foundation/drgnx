@@ -301,7 +301,6 @@ fn readonly(dir: &Path) -> villa::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use forseti::disk::{DiskRules, Pins};
     use std::collections::BTreeSet;
 
     fn key(c: char) -> ArtifactKey {
@@ -500,7 +499,8 @@ mod tests {
     // [D] tmpfs root
     #[test]
     fn a_needed_key_is_active_for_the_guard() {
-        use crate::sync::guard::{Df, GB, plan};
+        use crate::sync::guard::{Df, GB, plan_pass};
+        use forseti::disk::plan::{Pass, PlanPins};
         let t = tempfile::tempdir().unwrap();
         let store = Store::at(t.path());
         let mut reg = Register::open(t.path()).unwrap();
@@ -514,22 +514,31 @@ mod tests {
                 .commit(&mut reg, 0)
                 .unwrap();
         }
-        let items = reg.items();
-        let low = Df {
-            total: 500 * GB,
-            avail: 10 * GB,
+        let policy = forseti::disk::policy::resolve(
+            500 * GB,
+            forseti::Profile::Dedicated,
+            &Default::default(),
+            Default::default(),
+        )
+        .0;
+        // idle for a week, below the stop floor: both go
+        let pass = Pass {
+            df: Df {
+                total: 500 * GB,
+                avail: GB,
+            },
+            trash_pending: 0,
+            idle: false,
+            now: 7 * 24 * 3600,
         };
-        let week = 7 * 24 * 3600;
-        let r = DiskRules::standard();
-        // idle for a week, below the floor: both go
-        let all = plan(low, 0, &items, &Pins::default(), &r, week);
+        let all = plan_pass(&reg, &policy, &pass, &PlanPins::default());
         assert_eq!(all.len(), 2, "{all:?}");
         // the hub names one needed (active): only the other goes
-        let pins = Pins {
+        let pins = PlanPins {
             active: BTreeSet::from([item_id(Role::Gate, "p", &needed)]),
-            ..Pins::default()
+            ..PlanPins::default()
         };
-        let some = plan(low, 0, &items, &pins, &r, week);
+        let some = plan_pass(&reg, &policy, &pass, &pins);
         assert_eq!(
             some.iter().map(|e| e.id.clone()).collect::<Vec<_>>(),
             [item_id(Role::Gate, "p", &idle)]

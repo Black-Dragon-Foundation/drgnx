@@ -116,20 +116,30 @@ pub fn pass_on(
     now: u64,
     io: &mut dyn FnMut() -> f64,
 ) -> Vec<Evicted> {
-    let rules = DiskRules::standard();
     let Ok(first) = df() else {
         return vec![];
     };
-    let items = reg.items();
-    let ours = items.iter().map(|i| i.bytes).sum();
-    let plan = guard::plan(first, ours, &items, pins, &rules, now);
-    guard::apply(
+    // the hub's machine is a workstation: its register's policy, else the built-in one for this disk
+    let policy = reg.policy_or_builtin(first.total, Profile::Workstation);
+    let pass = forseti::disk::plan::Pass {
+        df: first,
+        trash_pending: 0,
+        idle: false,
+        now,
+    };
+    let plan_pins = forseti::disk::plan::PlanPins {
+        active: pins.active.clone(),
+        queued: pins.pinned.clone(),
+        user: Default::default(),
+    };
+    let plan = guard::plan_pass(reg, &policy, &pass, &plan_pins);
+    guard::carry_out(
         reg,
         &plan,
         &|id| pins.active.contains(id),
         df,
         io,
-        &rules,
+        &policy,
         &mut |e| match &e.refused {
             None => tracing::info!(
                 "runners: the disk guard removed {} ({})",
