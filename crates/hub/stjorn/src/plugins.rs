@@ -183,13 +183,55 @@ pub struct Plugins {
     /// The network plugins reach, made at the first [`host_io`].
     net: OnceLock<Arc<hub_io::Net>>,
     /// The plugin host, started at the first plugin call ([`Plugins::host`]).
-    host: OnceLock<villa::Result<brokkr::Host>>,
+    host: Arc<OnceLock<villa::Result<brokkr::Host>>>,
     /// The plugins loaded into it, by the hash the user approved: a plugin is read and checked once per approval.
-    loaded: Mutex<BTreeMap<[u8; 32], Arc<brokkr::Plugin>>>,
+    loaded: Arc<Mutex<BTreeMap<[u8; 32], Arc<brokkr::Plugin>>>>,
     /// The ability calls waiting for a card's answer.
     waits: Arc<Waits>,
     /// The ability tools of the last plugin set asked for, by its [`Plugins::set_key`].
     pub tools: Mutex<BTreeMap<String, Arc<Vec<crate::abilities::AbilityTool>>>>,
+}
+
+/// The hub's one plugin host, started at the first ask, or why it could not start.
+fn host_of(cell: &OnceLock<villa::Result<brokkr::Host>>) -> villa::Result<&brokkr::Host> {
+    cell.get_or_init(|| {
+        brokkr::Host::new(brokkr::Limits::default())
+            .map_err(|e| villa::Error::invalid(e.to_string()))
+    })
+    .as_ref()
+    .map_err(|e| {
+        villa::Error::unavailable(format!("the plugin host did not start: {}", e.message()))
+    })
+}
+
+/// What loading plugins needs of [`Plugins`], owned: so the load (reads, hashes, compiles) runs on a CPU thread.
+#[derive(Clone)]
+pub struct Loader {
+    host: Arc<OnceLock<villa::Result<brokkr::Host>>>,
+    loaded: Arc<Mutex<BTreeMap<[u8; 32], Arc<brokkr::Plugin>>>>,
+}
+
+impl Loader {
+    /// See [`Plugins::loaded`].
+    pub fn loaded(
+        &self,
+        plugins: &[Arc<Plugin>],
+    ) -> Vec<Result<Arc<brokkr::Plugin>, (String, String)>> {
+        plugins
+            .iter()
+            .map(|p| {
+                let name = p.manifest.name.as_str().to_owned();
+                if let Some(l) = lock(&self.loaded).get(&p.hash) {
+                    return Ok(l.clone());
+                }
+                let host =
+                    host_of(&self.host).map_err(|e| (name.clone(), e.message().to_owned()))?;
+                let l = Arc::new(host.load(p, p.hash).map_err(|e| (name, e.to_string()))?);
+                lock(&self.loaded).insert(p.hash, l.clone());
+                Ok(l)
+            })
+            .collect()
+    }
 }
 
 /// The ability calls waiting on matrix cards: who waits on which card, how many wait, and how many cards a call that
@@ -361,15 +403,7 @@ impl Plugins {
 
     /// The hub's one plugin host (its guest runtime and epoch ticker start with it), or why it could not start.
     pub fn host(&self) -> villa::Result<&brokkr::Host> {
-        self.host
-            .get_or_init(|| {
-                brokkr::Host::new(brokkr::Limits::default())
-                    .map_err(|e| villa::Error::invalid(e.to_string()))
-            })
-            .as_ref()
-            .map_err(|e| {
-                villa::Error::unavailable(format!("the plugin host did not start: {}", e.message()))
-            })
+        host_of(&self.host)
     }
 
     /// PLUGINS loaded into the host, in their order: each the first time its approved hash is asked for (its files
@@ -379,21 +413,15 @@ impl Plugins {
         &self,
         plugins: &[Arc<Plugin>],
     ) -> Vec<Result<Arc<brokkr::Plugin>, (String, String)>> {
-        plugins
-            .iter()
-            .map(|p| {
-                let name = p.manifest.name.as_str().to_owned();
-                if let Some(l) = lock(&self.loaded).get(&p.hash) {
-                    return Ok(l.clone());
-                }
-                let host = self
-                    .host()
-                    .map_err(|e| (name.clone(), e.message().to_owned()))?;
-                let l = Arc::new(host.load(p, p.hash).map_err(|e| (name, e.to_string()))?);
-                lock(&self.loaded).insert(p.hash, l.clone());
-                Ok(l)
-            })
-            .collect()
+        self.loader().loaded(plugins)
+    }
+
+    /// The parts of [`Plugins::loaded`] a blocking thread may own: the host and the loaded set (shared with this).
+    pub fn loader(&self) -> Loader {
+        Loader {
+            host: self.host.clone(),
+            loaded: self.loaded.clone(),
+        }
     }
 
     /// The folder is read again: the list, and what changed since the last look (every plugin at the first).

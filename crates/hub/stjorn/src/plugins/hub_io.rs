@@ -12,8 +12,8 @@
 //!   import's `Err` and a `status` event `{"proxy-denied": true, session | job, host, plugin}`, once per host per
 //!   [`HubIo`]; every one is logged.
 //! - KV: `plugin_kv` in `runtime.db` with the manifest's `kv_bytes` as the quota ([`super::io::kv_put`]). The host
-//!   calls it on its guest runtime's thread, which waits for the store there (`block_in_place`), never on the hub's
-//!   workers.
+//!   calls it on its guest runtime's thread, which waits there for the store's answer (a task of the hub's runtime),
+//!   never on the hub's workers and never by `block_in_place`.
 //! - Logs: the hub's log, with the plugin's name.
 
 use std::collections::HashSet;
@@ -130,32 +130,44 @@ struct PluginKv {
 }
 
 impl PluginKv {
-    /// F's answer, waited for on this thread: the guest runtime's (a multi-thread worker, which `block_in_place`
-    /// hands its other tasks to another thread first) or one outside any runtime.
-    fn wait<T>(&self, f: impl Future<Output = Result<T, KvError>>) -> Result<T, String> {
-        use tokio::runtime::{Handle, RuntimeFlavor};
-        let r = match Handle::try_current().map(|h| h.runtime_flavor()) {
-            Ok(RuntimeFlavor::MultiThread) => saman::block_in_place(|| self.hub.block_on(f)),
-            Err(_) => self.hub.block_on(f),
-            Ok(_) => return Err("the store cannot be waited for on this thread".into()),
-        };
-        r.map_err(|e| e.to_string())
+    /// F's answer, waited for on this thread: a thread of the guest runtime (which the host made for guest code, so it
+    /// holds no worker of the hub's) or one outside any runtime. F runs as a task of the hub's runtime and the thread
+    /// waits for its answer; no worker is told to hand its core to another.
+    fn wait<T: Send + 'static>(
+        &self,
+        f: impl Future<Output = Result<T, KvError>> + Send + 'static,
+    ) -> Result<T, String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let task = self.hub.spawn(async move {
+            let answer = f.await;
+            // the waiter left (the call timed out): nobody wants the answer
+            drop(tx.send(answer));
+        });
+        let answer = rx
+            .recv()
+            .map_err(|_| "the store's answer was lost".to_string())?;
+        drop(task);
+        answer.map_err(|e| e.to_string())
     }
 }
 
 impl Kv for PluginKv {
     fn get(&self, key: &str) -> Option<Vec<u8>> {
-        self.wait(kv_get(&self.db, &self.plugin, key))
+        let (db, plugin, key) = (self.db.clone(), self.plugin.clone(), key.to_owned());
+        self.wait(async move { kv_get(&db, &plugin, &key).await })
             .unwrap_or_else(|e| {
                 tracing::warn!(plugin = %self.plugin, "a plugin's key-value read failed: {e}");
                 None
             })
     }
     fn put(&self, key: &str, value: &[u8]) -> Result<(), String> {
-        self.wait(kv_put(&self.db, &self.plugin, key, value, self.quota))
+        let (db, plugin, key) = (self.db.clone(), self.plugin.clone(), key.to_owned());
+        let (value, quota) = (value.to_vec(), self.quota);
+        self.wait(async move { kv_put(&db, &plugin, &key, &value, quota).await })
     }
     fn delete(&self, key: &str) -> Result<(), String> {
-        self.wait(kv_delete(&self.db, &self.plugin, key))
+        let (db, plugin, key) = (self.db.clone(), self.plugin.clone(), key.to_owned());
+        self.wait(async move { kv_delete(&db, &plugin, &key).await })
     }
 }
 

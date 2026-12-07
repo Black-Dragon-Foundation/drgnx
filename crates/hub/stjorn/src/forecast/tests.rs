@@ -35,6 +35,6 @@ fn the_simulation_waits_for_the_cpu_class_without_blocking_a_worker() {
         "the simulation went on without a thread"
     );
     held.release();
-    assert_eq!(rt.block_on(work).unwrap(), 42);
+    assert_eq!(rt.block_on(work).unwrap().unwrap(), 42);
     assert_eq!(LEFT.load(Ordering::SeqCst), 0);
 }

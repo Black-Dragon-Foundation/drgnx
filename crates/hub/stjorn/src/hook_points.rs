@@ -352,14 +352,19 @@ impl hooks::HookHost for NoPlugins {
 type Loaded = (Vec<Arc<brokkr::Plugin>>, Vec<(Arc<Plugin>, String)>);
 
 /// PLUGINS loaded into the host (compiled once per approved hash; a first load reads, hashes and compiles off the
-/// hub's workers when they are a pool), and the ones that would not load, with why.
+/// hub's workers: in the CPU class), and the ones that would not load, with why.
 pub async fn load(plugins: &Plugins, list: &[Arc<Plugin>]) -> Loaded {
-    let multi = tokio::runtime::Handle::try_current()
-        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
-    let loaded = if multi {
-        saman::block_in_place(|| plugins.loaded(list))
-    } else {
-        plugins.loaded(list)
+    let (loader, owned) = (plugins.loader(), list.to_vec());
+    let loaded = match saman::blocking::CPU
+        .run("plugins-load", move || loader.loaded(&owned))
+        .await
+    {
+        Ok(l) => l,
+        // the class refused: every plugin of the call is named with why
+        Err(e) => list
+            .iter()
+            .map(|p| Err((p.manifest.name.as_str().to_owned(), e.message().to_owned())))
+            .collect(),
     };
     let (mut ok, mut failed) = (Vec::new(), Vec::new());
     for (p, l) in list.iter().zip(loaded) {
