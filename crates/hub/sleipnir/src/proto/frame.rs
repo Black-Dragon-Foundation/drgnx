@@ -707,10 +707,14 @@ pub enum Frame {
         #[serde(default)]
         have: u64,
     },
-    /// hub → runner: the copy's chunk at OFFSET (its bytes follow).
+    /// hub → runner: the copy's chunk at OFFSET of the source's stream of TOTAL bytes (its bytes follow). The stream
+    /// (a tar of a folder, an image's archive) is not the artifact's size on the disk: the target ends the import at
+    /// TOTAL.
     ImportChunk {
         copy: String,
         offset: u64,
+        #[serde(default)]
+        total: u64,
         #[serde(skip)]
         bytes: Vec<u8>,
     },

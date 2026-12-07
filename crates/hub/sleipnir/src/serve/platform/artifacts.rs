@@ -712,7 +712,7 @@ pub(super) fn done(
                 source: source.into(),
                 reference,
             };
-            commit_image(part, &rec, &i.repo, project, &mut reg, now)?;
+            commit_image(part, &rec, &mut reg, now)?;
         }
         _ => {}
     }
@@ -724,32 +724,10 @@ pub(super) fn done(
 fn commit_image(
     part: crate::artifact::store::PartDir,
     rec: &Recorded,
-    repo: &str,
-    project: &str,
     reg: &mut Register,
     now: u64,
 ) -> villa::Result<()> {
-    eitri::replace_file(
-        std::path::Path::new(&part.path().join(RECORD)),
-        AsRef::<[u8]>::as_ref(
-            &serde_json::to_vec_pretty(rec).map_err(|e| villa::Error::internal(e.to_string()))?,
-        ),
-    )
-    .map_err(|e| villa::Error::io(e.to_string()))?;
-    part.commit(reg, now)?;
-    // stub (red run): the image is still an item of its own
-    reg.add(
-        crate::sync::guard::image_item(
-            &rec.id,
-            rec.reference
-                .as_deref()
-                .unwrap_or(&format!("localhost/{repo}")),
-            project,
-            now,
-        ),
-        Path::new(""),
-    )?;
-    Ok(())
+    crate::artifact::image::commit(part, rec, reg, now).map(|_| ())
 }
 
 #[cfg(test)]
@@ -832,7 +810,7 @@ mod tests {
             source: "built".into(),
             reference: None,
         };
-        commit_image(part, &rec, "registry.example/p", "p", &mut reg, 5).unwrap();
+        commit_image(part, &rec, &mut reg, 5).unwrap();
         let reg = Register::open(&root).unwrap();
         let items = reg.items();
         let id = forseti::artifact::item_id(forseti::artifact::Variant::Gate, "p", &key);

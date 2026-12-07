@@ -342,11 +342,10 @@ impl Variant {
 
 /// The variant a build of KIND in ROLE makes (R-C): `any` for a `fetch`, the role for an `image` or a `command`.
 pub fn variant_of(kind: &str, role: crate::Role) -> Variant {
-    // stub (red run): the role for every kind
-    let _stub = kind;
-    match role {
-        crate::Role::Gate => Variant::Gate,
-        crate::Role::Author => Variant::Author,
+    match (kind, role) {
+        ("fetch", _) => Variant::Any,
+        (_, crate::Role::Gate) => Variant::Gate,
+        (_, crate::Role::Author) => Variant::Author,
     }
 }
 

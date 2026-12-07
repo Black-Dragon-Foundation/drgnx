@@ -1,12 +1,12 @@
 //! The runner's disk register (editing-model design §4.8): one entry per item drgnx made under the runner folder, so the
 //! guard reads what it may remove from here, never from path patterns (docs/develop/sleipnir.md, "Disk and caches").
 //!
-//! `<root>/register.json` holds `{"version": 2, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …}, …]}`
-//! with the hub's last policy, the observed freed ratios, each pool partition's borrow costs and the next trash number.
+//! `<root>/register.json` holds `{"version": 3, "items": [{"item": DiskItem, "rel": PATH, "state": …, "uses": …, "image": …},
+//! …]}` with the hub's last policy, the observed freed ratios, each pool partition's borrow costs and the next trash number.
 //! Every change is made under `<root>/register.lock` (an `flock`, so `serve` and other processes of the runner take
 //! turns): the file is read again, changed, and written whole as a new file renamed over the old one, so a crash
 //! mid-write leaves the old register. A register that does not parse is an error, never an empty register; a version 1
-//! register is read forward.
+//! or 2 register is read forward and written as version 3 at its first open.
 //!
 //! An entry changes only through [`Register::transition`] (runner disk spec §6.1): its one private `apply` is the only
 //! code that writes an entry, and an item's state changes only by `forseti::disk::state::transition`.
@@ -46,6 +46,11 @@ pub enum Change {
     State(Event),
     /// The register forgets it: its folder went outside a removal, or it was never there.
     Forget,
+    /// An `image` artifact's podman image (its id) is a part of the item: removed with it (artifact placement §7.1);
+    /// the image's id is the artifact's digest.
+    Image(String),
+    /// An artifact's content digest, as its commit computed it.
+    Digest(String),
 }
 
 /// The register's file under the runner folder.
@@ -53,7 +58,7 @@ pub const FILE: &str = "register.json";
 const LOCK: &str = "register.lock";
 /// The folder under the runner folder that removals rename into (`trash/<n>`) before they empty it.
 pub const TRASH: &str = "trash";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// The folders under the runner folder whose children are items, with the depth of the items below each: a cache is
 /// `cache/<project>/<trust>/<role>/<name>`, a pool folder `pool/<project>/<trust>/<role>/<toolchain>/<path>/<n>`. A
@@ -97,6 +102,9 @@ struct Entry {
     /// spec §7.1).
     #[serde(default)]
     image: Option<String>,
+    /// An artifact's content digest (`sha256:…`), recorded at its commit (artifact placement spec §4).
+    #[serde(default)]
+    digest: Option<String>,
 }
 
 fn one_use() -> f64 {
@@ -163,13 +171,17 @@ impl Register {
             partitions: BTreeMap::new(),
             trash_next: 0,
         };
-        r.load()?;
+        // a register of an older version is stepped forward under its lock and written at once
+        if r.load()? {
+            r.change(|_| Ok(()))?;
+        }
         Ok(r)
     }
 
     /// The register as on disk. A version 1 register is read forward: each entry `Kept` in budget, one use as of its
-    /// last use, no cost; the next write is version 2.
-    fn load(&mut self) -> villa::Result<()> {
+    /// last use, no cost. A version 1 or 2 register takes the artifact step ([`Register::step_variants`]). Returns
+    /// whether it was an older version (the next write is the current one).
+    fn load(&mut self) -> villa::Result<bool> {
         let text = match eitri::read_string(
             std::path::Path::new(&self.root.join(FILE)),
             eitri::SMALL_FILE,
@@ -182,14 +194,14 @@ impl Register {
                 self.ratios = d.ratios;
                 self.partitions = d.partitions;
                 self.trash_next = d.trash_next;
-                return Ok(());
+                return Ok(false);
             }
             r => r.map_err(|e| io_err("read", e))?,
         };
         let d: OnDisk = serde_json::from_str(&text).map_err(|e| {
             villa::Error::invalid(format!("the disk register {FILE} does not parse: {e}"))
         })?;
-        if d.version != VERSION && d.version != 1 {
+        if !(1..=VERSION).contains(&d.version) {
             return Err(villa::Error::invalid(format!(
                 "the disk register is version {}, not {VERSION}",
                 d.version
@@ -211,7 +223,90 @@ impl Register {
                 (e.item.id.clone(), e)
             })
             .collect();
-        Ok(())
+        let old = d.version < VERSION;
+        if old {
+            self.step_variants();
+        }
+        Ok(old)
+    }
+
+    /// The version 3 step (artifact placement spec §9.1, §7.1), idempotent, so a crash part way through is finished
+    /// by the next open: a `fetch` artifact's gate and author items become one `any` item (the gate's build kept, the
+    /// other folder removed); an `image` artifact's podman image, read from its record, becomes a part of its item and
+    /// its own `image:<id>` item goes.
+    fn step_variants(&mut self) {
+        use forseti::artifact::{Variant, item_id, parse_item_id};
+        // (project, kind, key) of each artifact entry, read from its id and its folder's name
+        let of = |e: &Entry| {
+            let (variant, project, key) = parse_item_id(&e.item.id)?;
+            let name = e.rel.file_name()?.to_str()?;
+            let mut it = name.rsplitn(3, '@');
+            let (k, kind) = (it.next()?, it.next()?);
+            (k == key.0).then(|| (variant, project, kind.to_string(), key))
+        };
+        let arts: Vec<(String, Variant, String, String, forseti::ArtifactKey)> = self
+            .entries
+            .values()
+            .filter_map(|e| of(e).map(|(v, p, kind, k)| (e.item.id.clone(), v, p, kind, k)))
+            .collect();
+        for (id, variant, project, kind, key) in &arts {
+            match kind.as_str() {
+                "fetch" if *variant != Variant::Any => {
+                    let any = item_id(Variant::Any, project, key);
+                    let gate_here = *variant == Variant::Author
+                        && self
+                            .entries
+                            .contains_key(&item_id(Variant::Gate, project, key));
+                    let Some(mut e) = self.entries.remove(id) else {
+                        continue;
+                    };
+                    let from = self.root.join(&e.rel);
+                    let to_rel = e.rel.with_file_name(format!(
+                        "{}@any@fetch@{}",
+                        crate::sync::cache::component(project),
+                        key.0
+                    ));
+                    let to = self.root.join(&to_rel);
+                    let keep = !gate_here && !self.entries.contains_key(&any);
+                    let moved = if keep && !to.exists() && from.exists() {
+                        eitri::rename_dir(&from, &to).map_err(|e| e.to_string())
+                    } else if from.exists() {
+                        fs::remove_dir_all(&from).map_err(|e| e.to_string())
+                    } else {
+                        Ok(())
+                    };
+                    if let Err(err) = moved {
+                        tracing::warn!(id = %id, error = %err, "the disk register: a fetch folder not moved");
+                    }
+                    if keep {
+                        e.item.id = any.clone();
+                        e.rel = to_rel;
+                        self.entries.insert(any, e);
+                    }
+                }
+                "image" => {
+                    let rec = eitri::read_string(
+                        &self
+                            .root
+                            .join(&self.entries[id].rel)
+                            .join(crate::artifact::image::RECORD),
+                        eitri::SMALL_FILE,
+                    )
+                    .ok()
+                    .and_then(|t| {
+                        serde_json::from_str::<crate::artifact::image::Recorded>(&t).ok()
+                    });
+                    if let Some(rec) = rec {
+                        self.entries.remove(&format!("image:{}", rec.id));
+                        if let Some(e) = self.entries.get_mut(id) {
+                            e.digest = Some(crate::artifact::image::digest_of(&rec.id));
+                            e.image = Some(rec.id);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     fn save(&self) -> villa::Result<()> {
@@ -314,6 +409,7 @@ impl Register {
                     cost_s: None,
                     uses: 1.0,
                     image: None,
+                    digest: None,
                     state: if making {
                         ItemState::Making
                     } else {
@@ -367,6 +463,11 @@ impl Register {
                 e.measured = round;
             }
             Change::Cost(s) => e.cost_s = Some(s),
+            Change::Image(id) => {
+                e.digest = Some(crate::artifact::image::digest_of(&id));
+                e.image = Some(id);
+            }
+            Change::Digest(d) => e.digest = Some(d),
             Change::State(ev) => {
                 let next = state::transition(&e.state, &ev)?;
                 if let ItemState::Gone { .. } = next {
@@ -383,6 +484,11 @@ impl Register {
     /// The podman image that is a part of artifact item ID (an `image` artifact's), none for any other item.
     pub fn image_of(&self, id: &str) -> Option<String> {
         self.entries.get(id).and_then(|e| e.image.clone())
+    }
+
+    /// Artifact item ID's content digest as its commit recorded it; none when it was not recorded.
+    pub fn digest_of(&self, id: &str) -> Option<String> {
+        self.entries.get(id).and_then(|e| e.digest.clone())
     }
 
     /// Item ID's state.

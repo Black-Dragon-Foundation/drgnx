@@ -219,6 +219,11 @@ impl PartDir {
         self.cost_s = cost_s;
     }
 
+    /// The register id the commit adds the artifact under ([`forseti::artifact::item_id`]).
+    pub fn item_id(&self) -> String {
+        item_id(self.variant, &self.project, &self.key)
+    }
+
     /// The artifact's committed place (it is not there before [`PartDir::commit`]).
     pub fn done(&self) -> &Path {
         &self.done
@@ -265,6 +270,8 @@ impl PartDir {
         if let Some(c) = self.cost_s {
             reg.transition(&id, Change::Cost(c), now)?;
         }
+        // its content digest, once: the inventory and the `committed` frame read it from the register
+        reg.transition(&id, Change::Digest(content_digest(&self.done)?), now)?;
         Ok(self.done.clone())
     }
 }
@@ -284,9 +291,92 @@ impl Drop for PartDir {
 /// its manifest, one line per entry in path order (the path, its mode, its size and the file's `sha256`), so two
 /// folders with the same files have one digest however they were written.
 pub fn content_digest(dir: &Path) -> villa::Result<String> {
-    // stub (red run): no digest
-    let _stub = dir;
-    Ok(String::new())
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for (rel, path, e) in entries(dir)? {
+        let line = match e {
+            Entry::Dir => format!("d\t{rel}\n"),
+            Entry::Link(target) => format!("l {}\t{rel}\n", target.to_string_lossy()),
+            Entry::File { mode, size } => {
+                let mut f = fs::File::open(&path).map_err(|e| io_err("reading", &path, e))?;
+                let mut fh = Sha256::new();
+                let mut buf = vec![0u8; 64 * 1024];
+                loop {
+                    let n = std::io::Read::read(&mut f, &mut buf)
+                        .map_err(|e| io_err("reading", &path, e))?;
+                    if n == 0 {
+                        break;
+                    }
+                    fh.update(&buf[..n]);
+                }
+                format!("f {mode:o} {size} {}\t{rel}\n", hex(&fh.finalize()))
+            }
+        };
+        h.update(line.as_bytes());
+    }
+    Ok(format!("sha256:{}", hex(&h.finalize())))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// One entry of an artifact's folder: what [`content_digest`] and the export's tar stream name.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Entry {
+    Dir,
+    /// A regular file: its permission bits and its size.
+    File {
+        mode: u32,
+        size: u64,
+    },
+    /// A link, by its target's text (never followed).
+    Link(PathBuf),
+}
+
+/// Every entry under DIR in path order: its relative `/`-separated path, its path, and what it is. Other file types
+/// (a socket, a device) are no part of an artifact and are left out.
+pub(crate) fn entries(dir: &Path) -> villa::Result<Vec<(String, PathBuf, Entry)>> {
+    fn walk(
+        dir: &Path,
+        rel: &str,
+        out: &mut std::collections::BTreeMap<String, (PathBuf, Entry)>,
+    ) -> villa::Result<()> {
+        for e in fs::read_dir(dir).map_err(|e| io_err("reading", dir, e))? {
+            let e = e.map_err(|e| io_err("reading", dir, e))?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let at = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            let p = e.path();
+            let m = fs::symlink_metadata(&p).map_err(|e| io_err("reading", &p, e))?;
+            if m.is_dir() {
+                out.insert(at.clone(), (p.clone(), Entry::Dir));
+                walk(&p, &at, out)?;
+            } else if m.is_symlink() {
+                let target = fs::read_link(&p).map_err(|e| io_err("reading", &p, e))?;
+                out.insert(at, (p, Entry::Link(target)));
+            } else if m.is_file() {
+                let mode = m.permissions().mode() & 0o7777;
+                out.insert(
+                    at,
+                    (
+                        p,
+                        Entry::File {
+                            mode,
+                            size: m.len(),
+                        },
+                    ),
+                );
+            }
+        }
+        Ok(())
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(dir, "", &mut out)?;
+    Ok(out.into_iter().map(|(rel, (p, e))| (rel, p, e)).collect())
 }
 
 /// Every file under DIR loses its write bits (a link is left as it is); folders stay as they are, so the guard can

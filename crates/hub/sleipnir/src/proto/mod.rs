@@ -19,8 +19,9 @@ pub use testprogress::{RunningTest, TestProgress};
 
 /// The protocol's version. A hub and a runner of different versions don't talk: the hub copies its own bundle to
 /// the runner first, and the old binaries stay while their attempts run. 2: `inventory` and `committed` name each
-/// artifact's project.
-pub const PROTO_VERSION: u32 = 2;
+/// artifact's project. 3: artifacts by variant with their kind and content digest; `evicting`; the copy frames
+/// (artifact placement spec §6, §7.2, §9.1).
+pub const PROTO_VERSION: u32 = 3;
 
 #[cfg(test)]
 mod tests {
@@ -468,6 +469,7 @@ mod tests {
             Frame::ImportChunk {
                 copy: "cp1".into(),
                 offset: 1 << 20,
+                total: 3 << 20,
                 bytes: vec![8; 32],
             },
             Frame::Imported {
