@@ -23,8 +23,29 @@ fn idle() -> Channels {
 const IMG: &str = "img@sha256:aa";
 
 /// A queue whose job store is `DIR/runtime.db` (its other tables on DB, or none), whose one local slot a job holds
-/// when BUSY.
+/// when BUSY, and which has run its restart story when the store was empty. The owner holds every plain ask until the
+/// restore has run, so a queue that never restored swallows them: this is the default, and a test that needs the
+/// restore not to have run (it makes the restore itself, or tests the hold) names [`test_queue_unrestored`]. A queue
+/// over a store that holds jobs is the test's own restart story: it is not restored here either.
 fn test_queue(
+    dir: &std::path::Path,
+    db: Option<urdr::Handle>,
+    busy: bool,
+) -> (Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>) {
+    let fresh = !dir.join("runtime.db").exists();
+    let (q, rx) = test_queue_unrestored(dir, db, busy);
+    if fresh {
+        let alive = busy.then(|| "xbusy".to_string()).into_iter().collect();
+        // no runtime: a test may call this inside its own `block_on`
+        let restored = super::hand::block(q.restore_owned(Kept::default(), alive));
+        assert!(restored.is_ok(), "the test queue's restore: {restored:?}");
+    }
+    (q, rx)
+}
+
+/// [`test_queue`] before its restart story has run: the owner holds every plain ask (only a setup is answered) until the
+/// test restores it.
+fn test_queue_unrestored(
     dir: &std::path::Path,
     db: Option<urdr::Handle>,
     busy: bool,

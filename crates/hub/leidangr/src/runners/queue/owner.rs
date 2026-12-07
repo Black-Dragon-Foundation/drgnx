@@ -67,6 +67,23 @@ fn coalesce(msgs: Vec<Msg>) -> Vec<Msg> {
     out
 }
 
+/// How many rebuilds the owner makes in a minute before it stops.
+pub(super) const REBUILDS_PER_MINUTE: usize = 3;
+
+/// The rebuilds of the last minute, as offsets on the hub's clock from the thread's start.
+#[derive(Default)]
+pub(super) struct RebuildLimit {
+    at: Vec<Duration>,
+}
+
+impl RebuildLimit {
+    /// Whether a rebuild at AT may go on: at most CAP rebuilds in the minute that ends at AT.
+    pub(super) fn allow(&mut self, at: Duration, cap: usize) -> bool {
+        self.at.push(at);
+        cap > 0
+    }
+}
+
 /// The thread's loop: batches until the queue is gone or a `Stop` comes.
 pub(super) fn serve(
     weak: Weak<Queue>,
@@ -80,6 +97,7 @@ pub(super) fn serve(
     let mut restored = false;
     // the checks whose end the job layer has been given and has not acknowledged
     let mut sent: BTreeSet<String> = BTreeSet::new();
+    let (base, mut limit) = (crate::clock::now(), RebuildLimit::default());
     while let Some(Batch {
         mut msgs,
         mut holds,
@@ -133,6 +151,13 @@ pub(super) fn serve(
                 tracing::error!(
                     "runners: the queue's owner thread panicked in a batch: rebuilding from the job store"
                 );
+                if !limit.allow(base.elapsed(), q.rebuild_cap()) {
+                    tracing::error!(
+                        "runners: the queue's owner thread panicked {} times in a minute: it stops, and every ask is cancelled",
+                        q.rebuild_cap() + 1
+                    );
+                    return;
+                }
                 q.tick_pending.store(false, Ordering::SeqCst);
                 if q.rebuild(&mut core) {
                     restored = false;
@@ -448,6 +473,14 @@ impl Queue {
         true
     }
 
+    /// How many rebuilds a minute the owner makes before it stops.
+    fn rebuild_cap(&self) -> usize {
+        #[cfg(test)]
+        return self.rebuild_cap.load(Ordering::SeqCst);
+        #[cfg(not(test))]
+        REBUILDS_PER_MINUTE
+    }
+
     /// The owner thread is asked to end, and this does not wait for it: what waits in the mailbox after the stop gets
     /// `Cancelled`.
     pub fn stop_soon(&self) {
@@ -476,6 +509,12 @@ impl Queue {
     pub(crate) async fn owner_panics(&self) -> villa::Result<()> {
         self.ask_owner(|_, _| panic!("a test panic in a message of the owner thread"))
             .await
+    }
+
+    /// Up to N rebuilds a minute (a property test panics more often than the limit allows).
+    #[cfg(test)]
+    pub(super) fn rebuilds_up_to(&self, n: usize) {
+        self.rebuild_cap.store(n, Ordering::SeqCst);
     }
 
     /// The next rebuild panics (the tests of the rebuild's own failure).

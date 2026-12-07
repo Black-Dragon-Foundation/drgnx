@@ -10,8 +10,9 @@ use super::*;
 use std::future::Future;
 use std::task::{Context, Poll, Wake, Waker};
 
-/// FUT to its end on this thread, with no runtime: the thread parks while the owner works.
-fn block<F: Future>(fut: F) -> F::Output {
+/// FUT to its end on this thread, with no runtime: the thread parks while the owner works. The wait is bounded (30 s of
+/// parks): an owner that never answers fails the test with a message and does not hang it.
+pub(super) fn block<F: Future>(fut: F) -> F::Output {
     struct Unpark(std::thread::Thread);
     impl Wake for Unpark {
         fn wake(self: Arc<Self>) {
@@ -21,12 +22,13 @@ fn block<F: Future>(fut: F) -> F::Output {
     let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
     let mut cx = Context::from_waker(&waker);
     let mut fut = std::pin::pin!(fut);
-    loop {
+    for _ in 0..300 {
         match fut.as_mut().poll(&mut cx) {
             Poll::Ready(v) => return v,
-            Poll::Pending => std::thread::park(),
+            Poll::Pending => std::thread::park_timeout(std::time::Duration::from_millis(100)),
         }
     }
+    panic!("the queue's owner did not answer within 30 s");
 }
 
 impl Queue {

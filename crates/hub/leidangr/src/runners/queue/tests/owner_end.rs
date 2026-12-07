@@ -38,7 +38,7 @@ fn busy_queue(
     rt: &saman::Executor,
     dir: &std::path::Path,
 ) -> (Arc<Queue>, Option<mpsc::UnboundedReceiver<Out>>) {
-    let (q, _rx) = rt.block_on(async { test_queue(dir, None, true) });
+    let (q, _rx) = rt.block_on(async { test_queue_unrestored(dir, None, true) });
     let out = q.take_out();
     let alive: std::collections::HashSet<String> = ["xbusy".to_string()].into();
     let restored = rt.block_on(q.restore_owned(Kept::default(), alive));
@@ -237,7 +237,7 @@ fn no_owner_thread_leaks() {
     let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     assert_eq!(owner_threads(), 0, "none before");
     let (restored, _out) = owned(&rt, a.path(), false);
-    let (never, _rx) = rt.block_on(async { test_queue(b.path(), None, false) });
+    let (never, _rx) = rt.block_on(async { test_queue_unrestored(b.path(), None, false) });
     assert_eq!(owner_threads(), 2, "one for each queue");
     for q in [&restored, &never] {
         assert!(
@@ -472,35 +472,47 @@ fn a_rebuild_drops_the_routes_of_jobs_without_an_attempt() {
     );
 }
 
-// a panic again and again does not loop: the fourth rebuild in a minute (on the hub's clock) stops the owner, and the
-// count starts again with the next minute
+// the limit on rebuilds: three in a minute are allowed, the fourth is not; a rebuild that came more than a minute before
+// does not count. The times are offsets on the hub's clock, so no clock is moved here.
 #[test]
-fn rebuilds_are_limited_to_three_in_a_minute() {
-    let clock = stund::Manual::default();
-    let _on = clock.on_this_thread();
+fn the_rebuild_limit_counts_the_last_minute() {
+    let s = Duration::from_secs;
+    let mut limit = owner::RebuildLimit::default();
+    assert!(limit.allow(s(0), 3), "the first");
+    assert!(limit.allow(s(1), 3), "the second");
+    assert!(limit.allow(s(2), 3), "the third");
+    assert!(!limit.allow(s(3), 3), "the fourth in a minute is refused");
+    assert!(
+        limit.allow(s(63), 3),
+        "the first three are more than a minute old"
+    );
+}
+
+// a panic again and again does not loop: the fourth rebuild in a minute stops the owner. Each wait is bounded, so a
+// queue that rebuilds without end fails the assertion and never hangs the test.
+#[test]
+fn a_fourth_rebuild_in_a_minute_stops_the_owner() {
     let rt = saman::Executor::new(2).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let (q, mut out) = busy_queue(&rt, dir.path());
     let first = q.generation();
-    let mut rebuild = |n: u64| {
+    for n in 1..=3 {
         assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
         rebuilt_and_restored(&rt, &q, &mut out, &["xbusy"]);
         assert_eq!(q.generation(), first + n, "rebuild {n}");
-    };
-    for n in 1..=3 {
-        rebuild(n);
-    }
-    clock.advance(Duration::from_secs(61));
-    for n in 4..=6 {
-        rebuild(n);
     }
     assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
-    let late = rt.block_on(q.ask_owner(|_, _| ()));
+    // an owner that rebuilt holds this ask until a restore, which never comes: the bound turns that into a failure
+    let late = rt.block_on(stund::real::timeout(
+        Duration::from_secs(5),
+        q.ask_owner(|_, _| ()),
+    ));
     assert_eq!(
-        late.map_err(|e| e.kind()),
-        Err(villa::Kind::Cancelled),
+        late.map(|r| r.map_err(|e| e.kind())),
+        Ok(Err(villa::Kind::Cancelled)),
         "the fourth rebuild in the minute stopped the owner"
     );
+    assert_eq!(q.generation(), first + 3, "no fourth state was made");
 }
 
 /// A check C1 whose one stage is job JOB.
@@ -656,22 +668,28 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-struct Run<'a> {
+/// FUT to its end, for at most 10 s of real time: a wait that never ends fails here, naming WHAT, and never hangs.
+fn bounded<T>(what: &str, fut: impl std::future::Future<Output = T>) -> T {
+    saman::block_on_current(stund::real::timeout(Duration::from_secs(10), fut))
+        .unwrap_or_else(|_| panic!("{what}: no answer within 10 s"))
+}
+
+struct Run {
     q: Arc<Queue>,
     _dir: tempfile::TempDir,
     _rx: mpsc::UnboundedReceiver<LinkEvent>,
     now: u64,
     submitted: BTreeSet<String>,
     ends: BTreeMap<String, String>,
-    /// The hub's clock: a minute passes between two panics, so the limit on rebuilds is not this property's concern.
-    clock: &'a stund::Manual,
     panics: u32,
 }
 
-impl<'a> Run<'a> {
-    fn new(clock: &'a stund::Manual) -> Run<'a> {
+impl Run {
+    fn new() -> Run {
         let dir = tempfile::tempdir().unwrap();
         let (q, rx) = test_queue(dir.path(), None, false);
+        // the limit on rebuilds is not this property's concern
+        q.rebuilds_up_to(1000);
         Run {
             q,
             _dir: dir,
@@ -679,7 +697,6 @@ impl<'a> Run<'a> {
             now: 100,
             submitted: BTreeSet::new(),
             ends: BTreeMap::new(),
-            clock,
             panics: 0,
         }
     }
@@ -775,19 +792,24 @@ impl<'a> Run<'a> {
                 let generation = self.q.generation();
                 self.panics += 1;
                 let lost = format!("lost{}", self.panics);
-                self.clock.advance(Duration::from_secs(61));
                 // a panic inside a message, on a half changed state: a view open, an end given outside a tick
                 let end = lost.clone();
-                let asked = saman::block_on_current(self.q.ask_owner(move |_, st| {
-                    st.store.begin_view();
-                    st.outbox.push(Outcome::Lost { id: end });
-                    panic!("a panic inside a message, on a half changed state");
-                }));
+                let asked = bounded(
+                    "Op::Panic's ask",
+                    self.q.ask_owner(move |_, st| {
+                        st.store.begin_view();
+                        st.outbox.push(Outcome::Lost { id: end });
+                        panic!("a panic inside a message, on a half changed state");
+                    }),
+                );
                 assert!(asked.is_err(), "the asker of the panic gets an error");
-                // the owner builds the state again before it takes the next message
-                self.q.restore_kept_on_owner(Kept::default());
-                self.q
-                    .restart_on_owner(here.iter().cloned().collect(), self.now);
+                // the owner built the state again and holds every message until the restart story has run
+                bounded(
+                    "Op::Panic's restore",
+                    self.q
+                        .restore_owned(Kept::default(), here.iter().cloned().collect()),
+                )
+                .expect("the restart story ran");
                 assert_eq!(self.q.generation(), generation + 1, "a new generation");
                 for id in &here {
                     assert!(
@@ -857,9 +879,7 @@ proptest! {
     // [D] property (a temp runtime.db per case): the rules hold after every step
     #[test]
     fn core_holds_the_four_rules(ops in proptest::collection::vec(op(), 1..30)) {
-        let clock = stund::Manual::default();
-        let _on = clock.on_this_thread();
-        let mut run = Run::new(&clock);
+        let mut run = Run::new();
         for op in &ops {
             run.step(op);
             run.check();

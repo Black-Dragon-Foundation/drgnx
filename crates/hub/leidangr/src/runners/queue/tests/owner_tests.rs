@@ -144,7 +144,7 @@ pub(super) fn owned(
     dir: &std::path::Path,
     busy: bool,
 ) -> (Arc<Queue>, Option<mpsc::UnboundedReceiver<Out>>) {
-    let (q, _rx) = rt.block_on(async { test_queue(dir, None, busy) });
+    let (q, _rx) = rt.block_on(async { test_queue_unrestored(dir, None, busy) });
     let out = q.take_out();
     let restored = rt.block_on(q.restore_owned(Kept::default(), Default::default()));
     assert!(restored.is_ok(), "the restore ran: {restored:?}");
@@ -550,7 +550,7 @@ fn a_dropped_submit_reply_launches_once() {
 fn hello_before_restore_waits() {
     let rt = saman::Executor::new(2).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = rt.block_on(async { test_queue(dir.path(), None, false) });
+    let (q, _rx) = rt.block_on(async { test_queue_unrestored(dir.path(), None, false) });
     rt.block_on(async { add(&q, "r1", 600) });
     let unsettled = |q: &Queue| {
         q.core(|st| {

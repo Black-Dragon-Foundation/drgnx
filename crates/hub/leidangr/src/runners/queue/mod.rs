@@ -1087,6 +1087,9 @@ pub struct Queue {
     /// A test makes the next rebuild panic ([`Queue::rebuild`]).
     #[cfg(test)]
     fail_rebuild: std::sync::atomic::AtomicBool,
+    /// How many rebuilds a minute the owner makes in a test ([`owner::REBUILDS_PER_MINUTE`] in the hub).
+    #[cfg(test)]
+    rebuild_cap: std::sync::atomic::AtomicUsize,
 }
 
 /// Keeps the machine (`local` or a runner's name) a session's next jobs go to, by session id.
@@ -1391,6 +1394,8 @@ impl Queue {
             launch_ended: tokio::sync::Notify::new(),
             #[cfg(test)]
             fail_rebuild: Default::default(),
+            #[cfg(test)]
+            rebuild_cap: std::sync::atomic::AtomicUsize::new(owner::REBUILDS_PER_MINUTE),
         };
         let q = Arc::new(q);
         let weak = Arc::downgrade(&q);
