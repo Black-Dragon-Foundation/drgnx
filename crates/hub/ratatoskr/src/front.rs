@@ -1339,7 +1339,8 @@ impl Front {
             | Params::CardsSettle(_)
             | Params::TasksReady(_)
             | Params::TasksFind(_)
-            | Params::TasksWrite(_)) => {
+            | Params::TasksWrite(_)
+            | Params::TasksApprove(_)) => {
                 // a card's answer that moves a mirror tells it (`mirror-state`), broadcast once the method answered
                 let told: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
                 let emit: stjorn::records::worker::Emit = {

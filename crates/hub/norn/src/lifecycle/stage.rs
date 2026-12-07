@@ -683,7 +683,19 @@ pub fn transition(
             write_gate(tx, &e, *gate, &format!("waived by {by_user}"))?;
             Ok(cur)
         }
-        Event::Approved { .. } => Ok(cur),
+        Event::Approved { by_user, gate } => {
+            if caller.class != urdr::graph::Class::User {
+                return Err(Refused::UserOnly { event: "approved" });
+            }
+            if !matches!(gate, GateName::SpecApproved | GateName::PlanApproved) {
+                return Err(Refused::BadTarget {
+                    what: "approval (a spec or a plan)",
+                    id: gate.word().to_owned(),
+                });
+            }
+            write_gate(tx, &e, *gate, &format!("approved by {by_user}"))?;
+            Ok(cur)
+        }
         Event::Stop => {
             if cur != Stage::Finish {
                 set(tx, &e, &Stage::Finish, json!({}))?;
@@ -750,8 +762,32 @@ pub fn transition(
 /// are met, and answer the stage it rests in. Build, review and fix move by their own records (a report, a finding, a
 /// review's end), never here. A brainstorm moves on only once the spec is approved. Called by the writers that record a
 /// gate (the hub's run gates, the user's approval) and by the process tools after their own move.
-pub fn settle(tx: &mut Tx<'_>, id: &str, _caller: &Caller) -> Result<Stage, Refused> {
-    read(tx.sql(), id)
+pub fn settle(tx: &mut Tx<'_>, id: &str, caller: &Caller) -> Result<Stage, Refused> {
+    let mut cur = read(tx.sql(), id)?;
+    loop {
+        let e = ent(tx.sql(), id)?;
+        let moves = match cur {
+            Stage::Brainstorm => has(&e, GateName::SpecApproved),
+            Stage::Spec | Stage::Plan | Stage::Debug | Stage::FinalReview => true,
+            _ => false,
+        };
+        if !moves {
+            return Ok(cur);
+        }
+        let kind = e.data["kind"]
+            .as_str()
+            .and_then(WorkKind::parse)
+            .ok_or_else(|| Refused::Missing {
+                kind: "stage",
+                id: id.to_owned(),
+            })?;
+        match advance(tx, &e, &cur, kind, caller) {
+            Ok(to) => cur = to,
+            // a gate not met yet: the stage rests here
+            Err(Refused::Gate(_)) => return Ok(cur),
+            Err(other) => return Err(other),
+        }
+    }
 }
 
 /// At the hub's start (read only): nothing is timed, so nothing moves.

@@ -7,6 +7,7 @@
 //! - `message send TO TEXT` and `message reply ID TEXT` write as the user (`messages/send`).
 //! - `task list`, `task ready` and `task show ID` read the tracker (`tasks/find`, `tasks/ready`, `graph/entity`).
 //! - `task status ID STATUS` sets a tracker task's status (`tasks/write update`, at the version just read).
+//! - `task approve ID spec|plan` approves a task's spec or plan (`tasks/approve`): the task moves on by itself.
 //! - `plan status PLAN TASK STATUS` sets a plan task's status (`plans/write`), the one way into a task of an imported
 //!   plan file; `done` ticks the task's steps too, so the file and the graph agree.
 //! - `records status [PATH]` lists the record view files and their conflicts, `records conflict ID` shows a conflicted
@@ -51,6 +52,7 @@ pub const USAGE: &str = "usage: ratatoskr card list [--open] [--json]\n\
     \x20      ratatoskr task ready [--label L]... [--project P] [--limit N] [--json]\n\
     \x20      ratatoskr task show ID [--history] [--json]\n\
     \x20      ratatoskr task status ID STATUS [--reason TEXT] [--json]\n\
+    \x20      ratatoskr task approve ID spec|plan [--json]\n\
     \x20      ratatoskr plan status PLAN TASK STATUS [--reason TEXT] [--json]\n\
     \x20      ratatoskr records status [PATH] [--json]\n\
     \x20      ratatoskr records conflict ID [--json]\n\
@@ -125,6 +127,11 @@ pub enum Sub {
         id: String,
         status: String,
         reason: Option<String>,
+    },
+    /// The user approves a task's spec or plan (`tasks/approve`).
+    TaskApprove {
+        id: String,
+        gate: String,
     },
     PlanStatus {
         plan: String,
@@ -383,6 +390,10 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             id: (*id).into(),
             status: status_word(status)?,
             reason: reason.take(),
+        },
+        ("task", ["approve", id, gate @ ("spec" | "plan")]) => Sub::TaskApprove {
+            id: (*id).into(),
+            gate: (*gate).into(),
         },
         ("plan", ["status", plan, task, status]) => Sub::PlanStatus {
             plan: (*plan).into(),
@@ -670,6 +681,14 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
                 }
                 _ => Ok(done),
             }
+        }
+        Sub::TaskApprove { id, gate } => {
+            let a = hub("tasks/approve", json!({"task": id, "gate": gate}))?;
+            let text = format!(
+                "{id}: {gate} approved; stage {}\n",
+                a["stage"].as_str().unwrap_or("?")
+            );
+            Ok((text, a, true))
         }
         Sub::PlanStatus {
             plan,

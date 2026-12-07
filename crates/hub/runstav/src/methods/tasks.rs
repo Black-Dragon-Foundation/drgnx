@@ -219,8 +219,37 @@ fn check_write(p: &WriteParams) -> Result<(), Error> {
     }
 }
 
+/// What the user approves of a task: its spec or its plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ApproveGate {
+    Spec,
+    Plan,
+}
+
+/// `tasks/approve`: the user approves TASK's spec or plan. The hub records the gate (`spec_approved` or
+/// `plan_approved`), and the task moves on from each stage that only gates decide.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApproveParams {
+    pub task: EntityId,
+    pub gate: ApproveGate,
+}
+
+/// `tasks/approve`'s answer: the stage the task rests in after it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApproveAnswer {
+    pub stage: String,
+}
+
 pub(crate) fn methods() -> Vec<Method> {
     vec![
+        method!(
+            "tasks/approve", TasksApprove(ApproveParams) -> ApproveAnswer,
+            classes: [User], writes: true,
+            doc: "the user approves a task's spec or plan: the gate is recorded and the task moves on from each stage that only gates decide (brainstorm, spec, plan); the answer is the stage it rests in",
+        ),
         method!(
             "tasks/ready", TasksReady(ReadyParams) -> TaskList,
             classes: [User], writes: false,

@@ -890,7 +890,9 @@ What the editor did and an outside agent may never do has a terminal door each, 
 implementation. `card list|settle` (`graph/sql` over the `card` table; `cards/settle`), `message send|reply`
 (`messages/send`; a reply reads the question's sender from `message` and sends with `answers`), `task list|ready|show`
 (the readers: `tasks/find`, `tasks/ready`, `graph/entity` with its links and notes), `task status ID STATUS`
-(`graph/entity` for the version, then `tasks/write update`) and `plan status PLAN TASK STATUS` (`plans/get`, then
+(`graph/entity` for the version, then `tasks/write update`), `task approve ID spec|plan` (`tasks/approve`: the gate
+through the task's stage, then `stage::settle` moves it on from brainstorm, spec and plan) and
+`plan status PLAN TASK STATUS` (`plans/get`, then
 `plans/write` with `base_version`; `done` sends every step ticked so the file and the graph agree). The CLI checks only
 the shape of a status word; the tracker's `STATUSES` is the one set and the hub names it when it refuses a word. A task
 of an imported or scanned plan file is read-only to `tasks/write` (`norn::tracker::is_parsed`: the file's view owns its

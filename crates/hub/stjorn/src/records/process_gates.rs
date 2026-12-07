@@ -23,6 +23,8 @@ struct Facts {
     /// The linked runs, oldest first: their entity number and view.
     runs: Vec<(i64, RunView)>,
     mutations: Vec<MutationRow>,
+    /// The task's stage, when it has one: a final review's branch gate is its newest run.
+    stage: Option<stage::Stage>,
 }
 
 fn facts(c: &urdr::Connection, task: &str) -> Result<Option<Facts>, CoordError> {
@@ -77,6 +79,7 @@ fn facts(c: &urdr::Connection, task: &str) -> Result<Option<Facts>, CoordError> 
         floor: e.data["green_floor"].as_i64().unwrap_or(0),
         runs,
         mutations,
+        stage: stage::read(c, task).ok(),
     }))
 }
 
@@ -148,11 +151,20 @@ fn newly(f: &Facts) -> Vec<(GateName, String)> {
             out.push((GateName::Mutations, (*first).to_owned()));
         }
     }
+    // a final review's branch is green when the newest run of the branch passed every stage
+    if has(GateName::BranchGreen).is_none()
+        && f.stage == Some(stage::Stage::FinalReview)
+        && let Some((_, newest)) = f.runs.last()
+        && newest.pass
+    {
+        out.push((GateName::BranchGreen, newest.id.clone()));
+    }
     out
 }
 
 /// The gates newly met for TASK by the runs linked to it, each recorded as met in its stage's owner; those already
-/// met are not sent again.
+/// met are not sent again. In the same tx the stage moves on from each stage that only gates decide
+/// ([`stage::settle`]).
 pub async fn refresh(db: &CoordDb, task: &str) -> Result<Vec<GateName>, CoordError> {
     let id = task.to_owned();
     let Some(met) = db
@@ -174,6 +186,7 @@ pub async fn refresh(db: &CoordDb, task: &str) -> Result<Vec<GateName>, CoordErr
             for (g, ev) in met {
                 stage::transition(tx, &id, Event::GateMet(g, ev), &hub, 0.0)?;
             }
+            stage::settle(tx, &id, &hub)?;
             Ok(())
         },
     )

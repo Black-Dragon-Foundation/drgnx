@@ -377,7 +377,9 @@ pub fn review_done(
         &hub,
         now,
     )?;
-    stage::transition(tx, task, Event::Advance, &hub, now)
+    stage::transition(tx, task, Event::Advance, &hub, now)?;
+    // a final review whose branch is already green finishes now
+    stage::settle(tx, task, &hub)
 }
 
 /// A ruling recorded; its id and, when it let a waiting round go on, the stage after it.

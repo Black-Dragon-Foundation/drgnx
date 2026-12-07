@@ -364,6 +364,7 @@
   "tasks/find": ["user"],
   "tasks/ready": ["user"],
   "tasks/write": ["user"],
+  "tasks/approve": ["user"],
   "term/attach": ["user"],
   "term/clipboard-reply": ["user"],
   "term/close": ["user"],

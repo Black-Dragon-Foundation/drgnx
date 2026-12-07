@@ -178,6 +178,7 @@ params! {
     TasksReady(tasks::ReadyParams),
     TasksFind(tasks::FindParams),
     TasksWrite(tasks::WriteParams),
+    TasksApprove(tasks::ApproveParams),
     McpSession(mcp::SessionParams),
     McpSessionClose(mcp::SessionCloseParams),
     McpAttach(mcp::AttachParams),

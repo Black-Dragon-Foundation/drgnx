@@ -229,6 +229,7 @@ ratatoskr task list --status open --label docs   # tracker tasks by words (--que
 ratatoskr task ready --project aa          # the tasks nothing blocks and nobody holds, by priority then age
 ratatoskr task show task:aa-00001 [--history]   # one task: its fields, links and notes (and every version)
 ratatoskr task status task:aa-00001 done   # set a task's status (a status the tracker knows)
+ratatoskr task approve task:aa-00001 plan  # approve a task's spec or plan: only you can; the task moves on by itself
 ratatoskr plan status plan:aa-00002 3 done # set a task of a plan; done also ticks its steps in the file
 ratatoskr records status                   # the record files and their conflicts
 ratatoskr records conflict spec:aa-00004   # a conflicted record: the file's text and the graph's
@@ -259,6 +260,10 @@ ratatoskr graph settings only-user-closes on          # "only I close my tasks" 
 - A task that comes from a plan file (imported or scanned) changes only through `plan status`, which writes the file's
   ticks as well; `task status` tells you which file it comes from.
 - A task changed by someone since `task status` read it is refused with a conflict: run it again.
+- A task of the process loop rests in its brainstorm, spec or plan stage until you approve: `task approve ID spec`
+  lets a design task go from brainstorm through spec to its plan, and `task approve ID plan` lets it go to its build.
+  The stages that the hub's own runs decide (a bugfix's debug, a final review) move on by themselves when the run is
+  recorded. No agent can approve.
 - `graph forget` retires what files that moved or were deleted still hold in the store (see `docs/develop/records.md`).
 
 ## Known limits
