@@ -408,6 +408,8 @@ pub fn trash(reg: &mut Register, id: &str, evict: &fplan::Evict) -> io::Result<S
     doom(reg, id, evict)?;
     let name = reg.next_trash().map_err(io::Error::other)?;
     // the intent first: a crash from here on is finished at start
+    reg.transition(id, Change::State(Event::Renamed(name.clone())), epoch_s())
+        .map_err(io::Error::other)?;
     move_into(reg.root(), &paths, &name)?;
     Ok(name)
 }

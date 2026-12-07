@@ -523,7 +523,7 @@ impl<W: Write> Serve<W> {
                 let Ok(df) = self.platform.df(&root) else {
                     return Next::Go;
                 };
-                let policy = self.disk_policy();
+                let policy = self.disk_policy_for(df.total);
                 // what slots left under `slots-target/` from before is registered idle and goes at the next pass
                 if let Err(e) = outputs::register_legacy_targets(&mut reg, epoch_s()) {
                     annall::eline!("sleipnir serve: the legacy build dirs: {e}");
@@ -563,7 +563,7 @@ impl<W: Write> Serve<W> {
                 };
                 let mut pins = plan_pins(&root, &self.disk.pins, self.live_ids());
                 pins.active.extend(running);
-                drop(uncollected);
+                pins.queued.extend(uncollected);
                 // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one,
                 // the newest older one) is never taken, not even at the stop floor
                 pins.active.extend(

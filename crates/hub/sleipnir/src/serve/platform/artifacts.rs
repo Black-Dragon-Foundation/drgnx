@@ -385,6 +385,8 @@ pub(super) fn prepare(
             pairs.extend(c.readonly_env.iter().cloned());
         }
     }
+    // each cache whose tool keeps its own size gets its share (`size-env`): the tool trims at write time
+    pairs.extend(cache::size_vars(&specs));
     pairs.extend(spec.derived.env.iter().cloned());
     let (env, key_vars) = if spec.derived.expand || !pairs.is_empty() {
         let e = expand::expand_env(&pairs, &ctx)?;
@@ -461,6 +463,8 @@ fn host_stage(
     for c in &spec.derived.caches {
         pairs.extend(c.env.iter().cloned());
     }
+    // as a container job: each cache whose tool keeps its own size gets its share
+    pairs.extend(cache::size_vars(&specs));
     pairs.extend(spec.derived.env.iter().cloned());
     let env = expand::expand_env(&pairs, &ctx)?.vars;
     let cwd = if spec.cwd == Path::new(".") || spec.cwd.as_os_str().is_empty() {
