@@ -18,7 +18,7 @@ pub fn watch(path: &Path, tell: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn S
         match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             match res {
                 Ok(ev) if matches!(ev.kind, EventKind::Access(_)) => {}
-                Ok(ev) if ev.paths.iter().any(|p| *p == file) => on_event(),
+                Ok(ev) if ev.paths.contains(&file) => on_event(),
                 Ok(_) => {}
                 // events were lost: the file may have grown
                 Err(_) => on_event(),
