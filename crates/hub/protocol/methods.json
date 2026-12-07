@@ -17850,16 +17850,319 @@
       },
       "result": {
         "$defs": {
+          "EndReason": {
+            "description": "Why a job ended, as data (`kind` names the case; the other fields are that case's own). The one map from the job\nstore's end is `leidangr::runners::job::end_reason`.",
+            "oneOf": [
+              {
+                "description": "It ran to its end and passed.",
+                "properties": {
+                  "kind": {
+                    "const": "passed",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Step STEP of STEPS ended with EXIT (or SIGNAL).",
+                "properties": {
+                  "exit": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "const": "step-failed",
+                    "type": "string"
+                  },
+                  "signal": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "step": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "step",
+                  "steps"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The download step of a fetch artifact failed; HOSTS are the hosts its network reaches.",
+                "properties": {
+                  "exit": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "hosts": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "fetch-failed",
+                    "type": "string"
+                  },
+                  "step": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "hosts",
+                  "step",
+                  "steps"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its tests ran and FAILED of RAN did not pass; FIRST names the first failing tests.",
+                "properties": {
+                  "failed": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "first": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "tests-failed",
+                    "type": "string"
+                  },
+                  "ran": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ran",
+                  "failed",
+                  "first"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The machine or the hub failed it, not the job: CLASS is the short name (`setup`, `proxy`, `stuck`), DETAIL the words.",
+                "properties": {
+                  "class": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "infra",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "class",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It ran past its time box of LIMIT_S seconds.",
+                "properties": {
+                  "kind": {
+                    "const": "timed-out",
+                    "type": "string"
+                  },
+                  "limit_s": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "limit_s"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "BY stopped it.",
+                "properties": {
+                  "by": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "stopped",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "by"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A job it needs ended VERDICT, not passed.",
+                "properties": {
+                  "job": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "need-failed",
+                    "type": "string"
+                  },
+                  "verdict": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "job",
+                  "verdict"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "No machine can take it.",
+                "properties": {
+                  "kind": {
+                    "const": "no-machine",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It waited past its limit of LIMIT_S seconds.",
+                "properties": {
+                  "kind": {
+                    "const": "waited-past",
+                    "type": "string"
+                  },
+                  "limit_s": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "limit_s"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The user denied its card.",
+                "properties": {
+                  "kind": {
+                    "const": "denied",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its runner went, and it could not run again.",
+                "properties": {
+                  "kind": {
+                    "const": "runner-lost",
+                    "type": "string"
+                  },
+                  "runner": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "runner"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The hub restarted while it ran here, and its unit was gone.",
+                "properties": {
+                  "kind": {
+                    "const": "hub-restarted",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It ran out of memory, and no larger attempt was left.",
+                "properties": {
+                  "kind": {
+                    "const": "oom",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "ExecKind": {
             "description": "What a job runs, for its summary's parser; `container` runs an allowed image (Task 11b).",
-            "enum": [
-              "cargo",
-              "ert",
-              "domr",
-              "other",
-              "container"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "cargo",
+                  "ert",
+                  "domr",
+                  "other",
+                  "container"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "input",
+                "description": "An input of a stage: a fetch, image or command artifact's build (`artifact` names it).",
+                "type": "string"
+              }
+            ]
           },
           "ExecStatus": {
             "description": "Where a job is.",
@@ -17937,6 +18240,25 @@
               "log"
             ],
             "type": "object"
+          },
+          "Unreachable": {
+            "additionalProperties": false,
+            "description": "A runner that cannot be heard: its name, and since when (seconds since the epoch).",
+            "properties": {
+              "runner": {
+                "type": "string"
+              },
+              "since": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "runner",
+              "since"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -17950,6 +18272,13 @@
             },
             "type": "array"
           },
+          "artifact": {
+            "description": "The artifact an input job builds (the pack's name for it).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "attempt": {
             "description": "Its attempt on a runner (1, then 2 after a requeue); absent for a job of this machine.",
             "format": "uint32",
@@ -17961,6 +18290,17 @@
           },
           "cwd": {
             "type": "string"
+          },
+          "end_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EndReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How an ended job ended, as data (the same reason `jobs/why` gives); none while it waits or runs."
           },
           "ended": {
             "format": "double",
@@ -18059,6 +18399,17 @@
               "string",
               "null"
             ]
+          },
+          "unreachable": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Unreachable"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its runner is not heard, and the attempt keeps running there until the grace ends."
           },
           "waiting": {
             "description": "Why a queued job waits, in words.",
@@ -18109,16 +18460,319 @@
       },
       "result": {
         "$defs": {
+          "EndReason": {
+            "description": "Why a job ended, as data (`kind` names the case; the other fields are that case's own). The one map from the job\nstore's end is `leidangr::runners::job::end_reason`.",
+            "oneOf": [
+              {
+                "description": "It ran to its end and passed.",
+                "properties": {
+                  "kind": {
+                    "const": "passed",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Step STEP of STEPS ended with EXIT (or SIGNAL).",
+                "properties": {
+                  "exit": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "const": "step-failed",
+                    "type": "string"
+                  },
+                  "signal": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "step": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "step",
+                  "steps"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The download step of a fetch artifact failed; HOSTS are the hosts its network reaches.",
+                "properties": {
+                  "exit": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "hosts": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "fetch-failed",
+                    "type": "string"
+                  },
+                  "step": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "hosts",
+                  "step",
+                  "steps"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its tests ran and FAILED of RAN did not pass; FIRST names the first failing tests.",
+                "properties": {
+                  "failed": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "first": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "tests-failed",
+                    "type": "string"
+                  },
+                  "ran": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ran",
+                  "failed",
+                  "first"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The machine or the hub failed it, not the job: CLASS is the short name (`setup`, `proxy`, `stuck`), DETAIL the words.",
+                "properties": {
+                  "class": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "infra",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "class",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It ran past its time box of LIMIT_S seconds.",
+                "properties": {
+                  "kind": {
+                    "const": "timed-out",
+                    "type": "string"
+                  },
+                  "limit_s": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "limit_s"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "BY stopped it.",
+                "properties": {
+                  "by": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "stopped",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "by"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A job it needs ended VERDICT, not passed.",
+                "properties": {
+                  "job": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "need-failed",
+                    "type": "string"
+                  },
+                  "verdict": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "job",
+                  "verdict"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "No machine can take it.",
+                "properties": {
+                  "kind": {
+                    "const": "no-machine",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It waited past its limit of LIMIT_S seconds.",
+                "properties": {
+                  "kind": {
+                    "const": "waited-past",
+                    "type": "string"
+                  },
+                  "limit_s": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "limit_s"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The user denied its card.",
+                "properties": {
+                  "kind": {
+                    "const": "denied",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its runner went, and it could not run again.",
+                "properties": {
+                  "kind": {
+                    "const": "runner-lost",
+                    "type": "string"
+                  },
+                  "runner": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "runner"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The hub restarted while it ran here, and its unit was gone.",
+                "properties": {
+                  "kind": {
+                    "const": "hub-restarted",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It ran out of memory, and no larger attempt was left.",
+                "properties": {
+                  "kind": {
+                    "const": "oom",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "ExecKind": {
             "description": "What a job runs, for its summary's parser; `container` runs an allowed image (Task 11b).",
-            "enum": [
-              "cargo",
-              "ert",
-              "domr",
-              "other",
-              "container"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "cargo",
+                  "ert",
+                  "domr",
+                  "other",
+                  "container"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "input",
+                "description": "An input of a stage: a fetch, image or command artifact's build (`artifact` names it).",
+                "type": "string"
+              }
+            ]
           },
           "ExecStatus": {
             "description": "Where a job is.",
@@ -18196,6 +18850,25 @@
               "log"
             ],
             "type": "object"
+          },
+          "Unreachable": {
+            "additionalProperties": false,
+            "description": "A runner that cannot be heard: its name, and since when (seconds since the epoch).",
+            "properties": {
+              "runner": {
+                "type": "string"
+              },
+              "since": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "runner",
+              "since"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -18209,6 +18882,13 @@
             },
             "type": "array"
           },
+          "artifact": {
+            "description": "The artifact an input job builds (the pack's name for it).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "attempt": {
             "description": "Its attempt on a runner (1, then 2 after a requeue); absent for a job of this machine.",
             "format": "uint32",
@@ -18220,6 +18900,17 @@
           },
           "cwd": {
             "type": "string"
+          },
+          "end_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EndReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How an ended job ended, as data (the same reason `jobs/why` gives); none while it waits or runs."
           },
           "ended": {
             "format": "double",
@@ -18318,6 +19009,17 @@
               "string",
               "null"
             ]
+          },
+          "unreachable": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Unreachable"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its runner is not heard, and the attempt keeps running there until the grace ends."
           },
           "waiting": {
             "description": "Why a queued job waits, in words.",
@@ -18380,16 +19082,319 @@
       },
       "result": {
         "$defs": {
+          "EndReason": {
+            "description": "Why a job ended, as data (`kind` names the case; the other fields are that case's own). The one map from the job\nstore's end is `leidangr::runners::job::end_reason`.",
+            "oneOf": [
+              {
+                "description": "It ran to its end and passed.",
+                "properties": {
+                  "kind": {
+                    "const": "passed",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Step STEP of STEPS ended with EXIT (or SIGNAL).",
+                "properties": {
+                  "exit": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "const": "step-failed",
+                    "type": "string"
+                  },
+                  "signal": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "step": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "step",
+                  "steps"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The download step of a fetch artifact failed; HOSTS are the hosts its network reaches.",
+                "properties": {
+                  "exit": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "hosts": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "fetch-failed",
+                    "type": "string"
+                  },
+                  "step": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "hosts",
+                  "step",
+                  "steps"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its tests ran and FAILED of RAN did not pass; FIRST names the first failing tests.",
+                "properties": {
+                  "failed": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "first": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "tests-failed",
+                    "type": "string"
+                  },
+                  "ran": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ran",
+                  "failed",
+                  "first"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The machine or the hub failed it, not the job: CLASS is the short name (`setup`, `proxy`, `stuck`), DETAIL the words.",
+                "properties": {
+                  "class": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "infra",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "class",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It ran past its time box of LIMIT_S seconds.",
+                "properties": {
+                  "kind": {
+                    "const": "timed-out",
+                    "type": "string"
+                  },
+                  "limit_s": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "limit_s"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "BY stopped it.",
+                "properties": {
+                  "by": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "stopped",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "by"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A job it needs ended VERDICT, not passed.",
+                "properties": {
+                  "job": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "need-failed",
+                    "type": "string"
+                  },
+                  "verdict": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "job",
+                  "verdict"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "No machine can take it.",
+                "properties": {
+                  "kind": {
+                    "const": "no-machine",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It waited past its limit of LIMIT_S seconds.",
+                "properties": {
+                  "kind": {
+                    "const": "waited-past",
+                    "type": "string"
+                  },
+                  "limit_s": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "limit_s"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The user denied its card.",
+                "properties": {
+                  "kind": {
+                    "const": "denied",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its runner went, and it could not run again.",
+                "properties": {
+                  "kind": {
+                    "const": "runner-lost",
+                    "type": "string"
+                  },
+                  "runner": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "runner"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The hub restarted while it ran here, and its unit was gone.",
+                "properties": {
+                  "kind": {
+                    "const": "hub-restarted",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It ran out of memory, and no larger attempt was left.",
+                "properties": {
+                  "kind": {
+                    "const": "oom",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "ExecKind": {
             "description": "What a job runs, for its summary's parser; `container` runs an allowed image (Task 11b).",
-            "enum": [
-              "cargo",
-              "ert",
-              "domr",
-              "other",
-              "container"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "cargo",
+                  "ert",
+                  "domr",
+                  "other",
+                  "container"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "input",
+                "description": "An input of a stage: a fetch, image or command artifact's build (`artifact` names it).",
+                "type": "string"
+              }
+            ]
           },
           "ExecRow": {
             "additionalProperties": false,
@@ -18402,6 +19407,13 @@
                 },
                 "type": "array"
               },
+              "artifact": {
+                "description": "The artifact an input job builds (the pack's name for it).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "attempt": {
                 "description": "Its attempt on a runner (1, then 2 after a requeue); absent for a job of this machine.",
                 "format": "uint32",
@@ -18413,6 +19425,17 @@
               },
               "cwd": {
                 "type": "string"
+              },
+              "end_reason": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/EndReason"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "How an ended job ended, as data (the same reason `jobs/why` gives); none while it waits or runs."
               },
               "ended": {
                 "format": "double",
@@ -18512,6 +19535,17 @@
                   "null"
                 ]
               },
+              "unreachable": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Unreachable"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Its runner is not heard, and the attempt keeps running there until the grace ends."
+              },
               "waiting": {
                 "description": "Why a queued job waits, in words.",
                 "type": [
@@ -18603,6 +19637,25 @@
             },
             "required": [
               "log"
+            ],
+            "type": "object"
+          },
+          "Unreachable": {
+            "additionalProperties": false,
+            "description": "A runner that cannot be heard: its name, and since when (seconds since the epoch).",
+            "properties": {
+              "runner": {
+                "type": "string"
+              },
+              "since": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "runner",
+              "since"
             ],
             "type": "object"
           }
@@ -18762,14 +19815,23 @@
           },
           "ExecKind": {
             "description": "What a job runs, for its summary's parser; `container` runs an allowed image (Task 11b).",
-            "enum": [
-              "cargo",
-              "ert",
-              "domr",
-              "other",
-              "container"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "cargo",
+                  "ert",
+                  "domr",
+                  "other",
+                  "container"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "input",
+                "description": "An input of a stage: a fetch, image or command artifact's build (`artifact` names it).",
+                "type": "string"
+              }
+            ]
           },
           "Id": {
             "description": "an id: ASCII letters, digits and ._:+- (not first), at most 128",
@@ -19141,16 +20203,319 @@
       },
       "result": {
         "$defs": {
+          "EndReason": {
+            "description": "Why a job ended, as data (`kind` names the case; the other fields are that case's own). The one map from the job\nstore's end is `leidangr::runners::job::end_reason`.",
+            "oneOf": [
+              {
+                "description": "It ran to its end and passed.",
+                "properties": {
+                  "kind": {
+                    "const": "passed",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Step STEP of STEPS ended with EXIT (or SIGNAL).",
+                "properties": {
+                  "exit": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "const": "step-failed",
+                    "type": "string"
+                  },
+                  "signal": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "step": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "step",
+                  "steps"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The download step of a fetch artifact failed; HOSTS are the hosts its network reaches.",
+                "properties": {
+                  "exit": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "hosts": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "fetch-failed",
+                    "type": "string"
+                  },
+                  "step": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "hosts",
+                  "step",
+                  "steps"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its tests ran and FAILED of RAN did not pass; FIRST names the first failing tests.",
+                "properties": {
+                  "failed": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "first": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "tests-failed",
+                    "type": "string"
+                  },
+                  "ran": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ran",
+                  "failed",
+                  "first"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The machine or the hub failed it, not the job: CLASS is the short name (`setup`, `proxy`, `stuck`), DETAIL the words.",
+                "properties": {
+                  "class": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "infra",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "class",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It ran past its time box of LIMIT_S seconds.",
+                "properties": {
+                  "kind": {
+                    "const": "timed-out",
+                    "type": "string"
+                  },
+                  "limit_s": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "limit_s"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "BY stopped it.",
+                "properties": {
+                  "by": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "stopped",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "by"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A job it needs ended VERDICT, not passed.",
+                "properties": {
+                  "job": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "need-failed",
+                    "type": "string"
+                  },
+                  "verdict": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "job",
+                  "verdict"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "No machine can take it.",
+                "properties": {
+                  "kind": {
+                    "const": "no-machine",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It waited past its limit of LIMIT_S seconds.",
+                "properties": {
+                  "kind": {
+                    "const": "waited-past",
+                    "type": "string"
+                  },
+                  "limit_s": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "limit_s"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The user denied its card.",
+                "properties": {
+                  "kind": {
+                    "const": "denied",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its runner went, and it could not run again.",
+                "properties": {
+                  "kind": {
+                    "const": "runner-lost",
+                    "type": "string"
+                  },
+                  "runner": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "runner"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The hub restarted while it ran here, and its unit was gone.",
+                "properties": {
+                  "kind": {
+                    "const": "hub-restarted",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It ran out of memory, and no larger attempt was left.",
+                "properties": {
+                  "kind": {
+                    "const": "oom",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "ExecKind": {
             "description": "What a job runs, for its summary's parser; `container` runs an allowed image (Task 11b).",
-            "enum": [
-              "cargo",
-              "ert",
-              "domr",
-              "other",
-              "container"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "cargo",
+                  "ert",
+                  "domr",
+                  "other",
+                  "container"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "input",
+                "description": "An input of a stage: a fetch, image or command artifact's build (`artifact` names it).",
+                "type": "string"
+              }
+            ]
           },
           "ExecStatus": {
             "description": "Where a job is.",
@@ -19228,6 +20593,25 @@
               "log"
             ],
             "type": "object"
+          },
+          "Unreachable": {
+            "additionalProperties": false,
+            "description": "A runner that cannot be heard: its name, and since when (seconds since the epoch).",
+            "properties": {
+              "runner": {
+                "type": "string"
+              },
+              "since": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "runner",
+              "since"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -19241,6 +20625,13 @@
             },
             "type": "array"
           },
+          "artifact": {
+            "description": "The artifact an input job builds (the pack's name for it).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "attempt": {
             "description": "Its attempt on a runner (1, then 2 after a requeue); absent for a job of this machine.",
             "format": "uint32",
@@ -19252,6 +20643,17 @@
           },
           "cwd": {
             "type": "string"
+          },
+          "end_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/EndReason"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How an ended job ended, as data (the same reason `jobs/why` gives); none while it waits or runs."
           },
           "ended": {
             "format": "double",
@@ -19350,6 +20752,17 @@
               "string",
               "null"
             ]
+          },
+          "unreachable": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Unreachable"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its runner is not heard, and the attempt keeps running there until the grace ends."
           },
           "waiting": {
             "description": "Why a queued job waits, in words.",
@@ -32070,16 +33483,342 @@
       },
       "result": {
         "$defs": {
+          "Cursor": {
+            "additionalProperties": false,
+            "description": "A subscriber's place in one store: every change after `version` of `instance_id` is still to come.",
+            "properties": {
+              "instance_id": {
+                "type": "string"
+              },
+              "store": {
+                "$ref": "#/$defs/StoreId"
+              },
+              "version": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "store",
+              "instance_id",
+              "version"
+            ],
+            "type": "object"
+          },
+          "EndReason": {
+            "description": "Why a job ended, as data (`kind` names the case; the other fields are that case's own). The one map from the job\nstore's end is `leidangr::runners::job::end_reason`.",
+            "oneOf": [
+              {
+                "description": "It ran to its end and passed.",
+                "properties": {
+                  "kind": {
+                    "const": "passed",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Step STEP of STEPS ended with EXIT (or SIGNAL).",
+                "properties": {
+                  "exit": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "const": "step-failed",
+                    "type": "string"
+                  },
+                  "signal": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "step": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "step",
+                  "steps"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The download step of a fetch artifact failed; HOSTS are the hosts its network reaches.",
+                "properties": {
+                  "exit": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "hosts": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "fetch-failed",
+                    "type": "string"
+                  },
+                  "step": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "hosts",
+                  "step",
+                  "steps"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its tests ran and FAILED of RAN did not pass; FIRST names the first failing tests.",
+                "properties": {
+                  "failed": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "first": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "tests-failed",
+                    "type": "string"
+                  },
+                  "ran": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ran",
+                  "failed",
+                  "first"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The machine or the hub failed it, not the job: CLASS is the short name (`setup`, `proxy`, `stuck`), DETAIL the words.",
+                "properties": {
+                  "class": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "infra",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "class",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It ran past its time box of LIMIT_S seconds.",
+                "properties": {
+                  "kind": {
+                    "const": "timed-out",
+                    "type": "string"
+                  },
+                  "limit_s": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "limit_s"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "BY stopped it.",
+                "properties": {
+                  "by": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "stopped",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "by"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A job it needs ended VERDICT, not passed.",
+                "properties": {
+                  "job": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "need-failed",
+                    "type": "string"
+                  },
+                  "verdict": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "job",
+                  "verdict"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "No machine can take it.",
+                "properties": {
+                  "kind": {
+                    "const": "no-machine",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It waited past its limit of LIMIT_S seconds.",
+                "properties": {
+                  "kind": {
+                    "const": "waited-past",
+                    "type": "string"
+                  },
+                  "limit_s": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "limit_s"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The user denied its card.",
+                "properties": {
+                  "kind": {
+                    "const": "denied",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its runner went, and it could not run again.",
+                "properties": {
+                  "kind": {
+                    "const": "runner-lost",
+                    "type": "string"
+                  },
+                  "runner": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "runner"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The hub restarted while it ran here, and its unit was gone.",
+                "properties": {
+                  "kind": {
+                    "const": "hub-restarted",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It ran out of memory, and no larger attempt was left.",
+                "properties": {
+                  "kind": {
+                    "const": "oom",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "ExecKind": {
             "description": "What a job runs, for its summary's parser; `container` runs an allowed image (Task 11b).",
-            "enum": [
-              "cargo",
-              "ert",
-              "domr",
-              "other",
-              "container"
-            ],
-            "type": "string"
+            "oneOf": [
+              {
+                "enum": [
+                  "cargo",
+                  "ert",
+                  "domr",
+                  "other",
+                  "container"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "input",
+                "description": "An input of a stage: a fetch, image or command artifact's build (`artifact` names it).",
+                "type": "string"
+              }
+            ]
           },
           "ExecRow": {
             "additionalProperties": false,
@@ -32092,6 +33831,13 @@
                 },
                 "type": "array"
               },
+              "artifact": {
+                "description": "The artifact an input job builds (the pack's name for it).",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "attempt": {
                 "description": "Its attempt on a runner (1, then 2 after a requeue); absent for a job of this machine.",
                 "format": "uint32",
@@ -32103,6 +33849,17 @@
               },
               "cwd": {
                 "type": "string"
+              },
+              "end_reason": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/EndReason"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "How an ended job ended, as data (the same reason `jobs/why` gives); none while it waits or runs."
               },
               "ended": {
                 "format": "double",
@@ -32201,6 +33958,17 @@
                   "string",
                   "null"
                 ]
+              },
+              "unreachable": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Unreachable"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Its runner is not heard, and the attempt keeps running there until the grace ends."
               },
               "waiting": {
                 "description": "Why a queued job waits, in words.",
@@ -32386,6 +34154,29 @@
             ],
             "type": "object"
           },
+          "StoreId": {
+            "description": "A store's name on the bus (`jobs`, `history`, `records`, a Hrafn index): the owner's, one per owner.",
+            "type": "string"
+          },
+          "Unreachable": {
+            "additionalProperties": false,
+            "description": "A runner that cannot be heard: its name, and since when (seconds since the epoch).",
+            "properties": {
+              "runner": {
+                "type": "string"
+              },
+              "since": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "runner",
+              "since"
+            ],
+            "type": "object"
+          },
           "WaiterLine": {
             "additionalProperties": false,
             "description": "A waiting job's place in the queue (`jobs --once`): `3rd of 7, oldest first; the head needs 8000 MiB`.",
@@ -32426,6 +34217,10 @@
         "additionalProperties": false,
         "description": "`jobs/status`'s answer: the live jobs and the machines.",
         "properties": {
+          "at": {
+            "$ref": "#/$defs/Cursor",
+            "description": "The `jobs` store's place when the rows were read: a client that applies bus changes drops each change at or\nbelow `at.version`."
+          },
           "jobs": {
             "default": [],
             "items": {
@@ -32449,6 +34244,9 @@
             "type": "array"
           }
         },
+        "required": [
+          "at"
+        ],
         "title": "JobsStatus",
         "type": "object"
       },
@@ -32484,6 +34282,328 @@
       },
       "result": {
         "$defs": {
+          "EndReason": {
+            "description": "Why a job ended, as data (`kind` names the case; the other fields are that case's own). The one map from the job\nstore's end is `leidangr::runners::job::end_reason`.",
+            "oneOf": [
+              {
+                "description": "It ran to its end and passed.",
+                "properties": {
+                  "kind": {
+                    "const": "passed",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Step STEP of STEPS ended with EXIT (or SIGNAL).",
+                "properties": {
+                  "exit": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "const": "step-failed",
+                    "type": "string"
+                  },
+                  "signal": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "step": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "step",
+                  "steps"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The download step of a fetch artifact failed; HOSTS are the hosts its network reaches.",
+                "properties": {
+                  "exit": {
+                    "format": "int32",
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "hosts": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "fetch-failed",
+                    "type": "string"
+                  },
+                  "step": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "steps": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "hosts",
+                  "step",
+                  "steps"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its tests ran and FAILED of RAN did not pass; FIRST names the first failing tests.",
+                "properties": {
+                  "failed": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "first": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "kind": {
+                    "const": "tests-failed",
+                    "type": "string"
+                  },
+                  "ran": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ran",
+                  "failed",
+                  "first"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The machine or the hub failed it, not the job: CLASS is the short name (`setup`, `proxy`, `stuck`), DETAIL the words.",
+                "properties": {
+                  "class": {
+                    "type": "string"
+                  },
+                  "detail": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "infra",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "class",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It ran past its time box of LIMIT_S seconds.",
+                "properties": {
+                  "kind": {
+                    "const": "timed-out",
+                    "type": "string"
+                  },
+                  "limit_s": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "limit_s"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "BY stopped it.",
+                "properties": {
+                  "by": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "stopped",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "by"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A job it needs ended VERDICT, not passed.",
+                "properties": {
+                  "job": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "need-failed",
+                    "type": "string"
+                  },
+                  "verdict": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "job",
+                  "verdict"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "No machine can take it.",
+                "properties": {
+                  "kind": {
+                    "const": "no-machine",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It waited past its limit of LIMIT_S seconds.",
+                "properties": {
+                  "kind": {
+                    "const": "waited-past",
+                    "type": "string"
+                  },
+                  "limit_s": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "limit_s"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The user denied its card.",
+                "properties": {
+                  "kind": {
+                    "const": "denied",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "Its runner went, and it could not run again.",
+                "properties": {
+                  "kind": {
+                    "const": "runner-lost",
+                    "type": "string"
+                  },
+                  "runner": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "runner"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "The hub restarted while it ran here, and its unit was gone.",
+                "properties": {
+                  "kind": {
+                    "const": "hub-restarted",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "It ran out of memory, and no larger attempt was left.",
+                "properties": {
+                  "kind": {
+                    "const": "oom",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "JobEnd": {
+            "additionalProperties": false,
+            "description": "How an ended job ended: the typed reason, when, and the last lines of its log.",
+            "properties": {
+              "at": {
+                "description": "Seconds since the epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "log_tail": {
+                "default": [],
+                "description": "The last lines of its log (at most 20, at most 4 KiB).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "reason": {
+                "$ref": "#/$defs/EndReason"
+              }
+            },
+            "required": [
+              "reason",
+              "at"
+            ],
+            "type": "object"
+          },
           "WhyStep": {
             "additionalProperties": false,
             "description": "One step of a wait chain.",
@@ -32514,8 +34634,20 @@
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
-        "description": "`jobs/why`'s answer: the job, then what it waits for, to the end of the chain.",
+        "description": "`jobs/why`'s answer: the job, then what it waits for, to the end of the chain; for a job that ended, its end.",
         "properties": {
+          "end": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/JobEnd"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How the job ended; none while it waits or runs, and for a job the hub does not know."
+          },
           "steps": {
             "default": [],
             "items": {
