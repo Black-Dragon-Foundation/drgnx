@@ -1,7 +1,8 @@
 //! The hub's disk register (editing-model design §4.8; docs/develop/hub.md, "Runners: the disk"): what drgnx keeps on
 //! each machine's disk, as the runners report it (`Frame::Disk`), the pins the hub sends them (`Frame::Pins`), the
-//! eviction orders it sends (`Frame::Evict`) and every eviction recorded with its reason (`Frame::Evicted`), in
-//! `runtime.db`'s `disk_items` and `disk_evictions` (migration 12).
+//! user's `runner reclaim` orders (`Frame::Evict`) and every eviction recorded with its reason (`Frame::Evicted`), in
+//! `runtime.db`'s `disk_items` and `disk_evictions` (migration 12). A runner plans its own disk; the hub plans no
+//! eviction after a report (artifact placement spec §7.1).
 //!
 //! The hub's own producers (B1's streams, urdr's backups and recordings) report the bytes they own through
 //! [`DiskSource`] (2026-11-23-parallel-lines.md §2.1): their items are planned with the rest, the register asks `live`
@@ -12,7 +13,7 @@ use std::sync::Arc;
 
 use forseti::disk::{
     ClassUse, DiskItem, DiskRules, Evict, Evicted, FsReading, ItemKind, ItemState, NoticeMemory,
-    NoticeStep, Pins, Why, classes, owners_quota, state_of,
+    NoticeStep, Pins, Why, classes, state_of,
 };
 use sleipnir::sync::guard::{self, Df};
 
@@ -59,9 +60,8 @@ pub struct MachineDisk {
     pub notices: NoticeMemory,
     /// How long the btrfs reclaim count has stood still at its last report, seconds.
     pub reclaim_still_s: Option<u64>,
-    /// The items the runner refused to remove, with its reason: no order names them again until the runner reports the
-    /// item changed or gone ([`DiskRegister::report`]). An order that is answered the same way again changes nothing, so
-    /// the hub would send it at every tick.
+    /// The items the runner refused to remove, with its reason, until the runner reports the item changed or gone
+    /// ([`DiskRegister::report`]); the same refusal again adds no `disk_evictions` row.
     pub refused: BTreeMap<String, String>,
 }
 
@@ -356,7 +356,7 @@ impl DiskRegister {
     }
 
     /// The pins for MACHINE: active what RUNNING jobs there use, pinned what NEEDED (queued jobs) name and the
-    /// user's pins. They are kept as the machine's last pins (what an order is planned with).
+    /// user's pins. They are kept as the machine's last pins (what `reclaim` is planned with).
     pub fn pins_for(
         &mut self,
         machine: &str,
@@ -378,42 +378,6 @@ impl DiskRegister {
         };
         m.pins = pins.clone();
         pins
-    }
-
-    /// The eviction order for MACHINE at NOW under R (the hub's rules; the quota is the smaller of the machine's own
-    /// and R's): none while its last report needs none. The hub's own machine's plan takes the sources' items too.
-    pub fn order(&mut self, machine: &str, r: &DiskRules, now: u64) -> Option<(u64, Vec<Evict>)> {
-        let m = self.machines.get(machine)?;
-        let rep = m.report.as_ref()?;
-        let rules = DiskRules {
-            quota_gb: owners_quota(rep.quota.map(|b| b / guard::GB), r.quota_gb),
-            ..*r
-        };
-        // what the runner refused is not ordered again until it changes
-        let items: Vec<DiskItem> = m
-            .items
-            .values()
-            .filter(|i| !m.refused.contains_key(&i.id))
-            .cloned()
-            .collect();
-        let df = Df {
-            total: rep.total,
-            avail: rep.free,
-        };
-        let plan = guard::plan(df, rep.ours, &items, &m.pins, &rules, now);
-        if plan.is_empty() {
-            return None;
-        }
-        let n = self.next_order;
-        self.next_order += 1;
-        self.open.insert(
-            n,
-            (
-                machine.to_string(),
-                plan.iter().map(|e| e.id.clone()).collect(),
-            ),
-        );
-        Some((n, plan))
     }
 
     /// The user's `runner reclaim`: everything on MACHINE past its age and not pinned or in use, as an order (none:
@@ -764,12 +728,10 @@ mod tests {
     fn an_open_order_names_the_items_it_evicts_until_it_is_answered() {
         let d = tempfile::tempdir().unwrap();
         let (mut reg, _c) = on_db(d.path());
-        let r = DiskRules::standard();
         let old = item("build:old", ItemKind::BuildDir, 3 * DAY);
         reg.report("desk", &report(500, vec![old], vec![]), NOW);
         assert!(reg.open_orders().is_empty());
-        reg.report("desk", &report(50, vec![], vec![]), NOW);
-        let (n, _) = reg.order("desk", &r, NOW).unwrap();
+        let (n, _) = reg.reclaim("desk", false, NOW).unwrap();
         assert_eq!(
             reg.open_orders(),
             vec![(format!("order:{n}"), "build:old".to_string())]
@@ -778,18 +740,13 @@ mod tests {
         assert!(reg.open_orders().is_empty(), "answered: nothing is open");
     }
 
-    // [D] an item the runner refused to remove is not ordered again, at each tick, until the runner reports it changed;
-    // the view says why it stays
+    // [D] an item the runner refused to remove: the view says why it stays, until the runner reports it changed
     #[test]
-    fn a_refused_item_is_not_ordered_again_until_it_changes() {
+    fn a_refused_item_shows_why_it_stays_until_it_changes() {
         let d = tempfile::tempdir().unwrap();
         let (mut reg, _c) = on_db(d.path());
-        let r = DiskRules::standard();
         let old = item("jobs/a.1", ItemKind::JobFolder, 9 * DAY);
-        reg.report("desk", &report(500, vec![old.clone()], vec![]), NOW);
-        reg.report("desk", &report(50, vec![], vec![]), NOW);
-        let (n, plan) = reg.order("desk", &r, NOW).unwrap();
-        assert_eq!(plan.len(), 1);
+        reg.report("desk", &report(50, vec![old.clone()], vec![]), NOW);
         let refused = Evicted {
             id: "jobs/a.1".into(),
             kind: ItemKind::JobFolder,
@@ -799,57 +756,52 @@ mod tests {
             refused: Some("Permission denied (os error 13)".into()),
             freed: None,
         };
-        reg.evicted("desk", Some(n), &[refused]);
-        assert!(
-            reg.order("desk", &r, NOW).is_none(),
-            "the same order again changes nothing"
-        );
+        reg.evicted("desk", None, &[refused]);
         let view = reg.view(Some("desk"), NOW);
         assert_eq!(
             view[0].refused.get("jobs/a.1").map(String::as_str),
             Some("Permission denied (os error 13)")
         );
-        // the runner reports the item used again: it is ordered again
+        // the same item sent again, its size alone moving: still refused
+        let mut again = old.clone();
+        again.bytes += 1;
+        reg.report("desk", &report(50, vec![again], vec![]), NOW);
+        assert!(
+            reg.view(Some("desk"), NOW)[0]
+                .refused
+                .contains_key("jobs/a.1")
+        );
+        // the runner reports the item used again: no longer refused
         let mut changed = old;
         changed.last_used += 1;
         reg.report("desk", &report(50, vec![changed], vec![]), NOW);
-        assert!(reg.order("desk", &r, NOW).is_some());
+        assert!(reg.view(Some("desk"), NOW)[0].refused.is_empty());
     }
 
     // [D] a fresh runtime.db: a runner that reports the same refused job folder again and again (its size alone moving, as a
-    // tree it cannot remove shrinks as far as it can) and refuses the order each time costs no new order and no new row:
-    // after 1,000 rounds, one order and one `disk_evictions` row, where it was one of each per round
+    // tree it cannot remove shrinks as far as it can) and refuses it at each of its own passes costs no new row: after
+    // 1,000 rounds, one `disk_evictions` row, where it was one per round
     #[test]
-    fn a_refused_item_sent_again_unchanged_costs_one_order_and_one_row() {
+    fn a_refused_item_sent_again_unchanged_costs_one_row() {
         let d = tempfile::tempdir().unwrap();
         let (mut reg, c) = on_db(d.path());
-        let r = DiskRules::standard();
         let old = item("jobs/a.1", ItemKind::JobFolder, 9 * DAY);
         reg.report("desk", &report(500, vec![old.clone()], vec![]), NOW);
-        let mut orders = 0;
         for round in 0..1_000u64 {
             let mut again = old.clone();
             again.bytes += round;
             reg.report("desk", &report(50, vec![again], vec![]), NOW);
-            let Some((n, plan)) = reg.order("desk", &r, NOW) else {
-                continue;
-            };
-            orders += 1;
-            let done: Vec<Evicted> = plan
-                .iter()
-                .map(|e| Evicted {
-                    id: e.id.clone(),
-                    kind: ItemKind::JobFolder,
-                    bytes: GB,
-                    why: e.why.clone(),
-                    at: NOW,
-                    refused: Some("Permission denied (os error 13)".into()),
-                    freed: None,
-                })
-                .collect();
-            reg.evicted("desk", Some(n), &done);
+            let done = [Evicted {
+                id: "jobs/a.1".into(),
+                kind: ItemKind::JobFolder,
+                bytes: GB,
+                why: Why::Floor,
+                at: NOW,
+                refused: Some("Permission denied (os error 13)".into()),
+                freed: None,
+            }];
+            reg.evicted("desk", None, &done);
         }
-        assert_eq!(orders, 1, "ordered once, then held");
         assert_eq!(count(&c, "select count(*) from disk_evictions"), 1);
         // the same refusal again (an old order's late answer) is no new row either
         let again = Evicted {
@@ -865,12 +817,12 @@ mod tests {
         assert_eq!(count(&c, "select count(*) from disk_evictions"), 1);
     }
 
-    // [D] a fresh runtime.db
+    // [D] a fresh runtime.db (placement spec §7.1: the runner plans, the hub keeps the view): a report's changed items
+    // join the register and `disk_items`, its gone ones leave both
     #[test]
-    fn a_report_updates_the_register_and_an_order_follows_below_the_floor() {
+    fn a_report_updates_the_register() {
         let d = tempfile::tempdir().unwrap();
         let (mut reg, c) = on_db(d.path());
-        let r = DiskRules::standard();
         let items = vec![
             item("build:old", ItemKind::BuildDir, 3 * DAY),
             item("build:young", ItemKind::BuildDir, 3600),
@@ -878,42 +830,12 @@ mod tests {
         ];
         reg.report("desk", &report(500, items, vec![]), NOW);
         assert_eq!(count(&c, "select count(*) from disk_items"), 3);
-        assert!(
-            reg.order("desk", &r, NOW).is_none(),
-            "above the floor: no order"
-        );
-        // a report below the floor: an order, in §4.8's order, past their ages only
         reg.report("desk", &report(50, vec![], vec!["jobs/a.1".into()]), NOW);
         assert_eq!(count(&c, "select count(*) from disk_items"), 2);
-        let (n, plan) = reg.order("desk", &r, NOW).unwrap();
-        assert_eq!(n, 1);
-        assert_eq!(
-            plan,
-            [Evict {
-                id: "build:old".into(),
-                why: Why::Floor
-            }]
-        );
-        // the machine's own quota caps the hub's
-        let mut q = report(500, vec![], vec![]);
-        q.ours = 3 * GB;
-        q.quota = Some(GB);
-        reg.report("desk", &q, NOW);
-        let (_, plan) = reg
-            .order(
-                "desk",
-                &DiskRules {
-                    quota_gb: Some(100),
-                    ..r
-                },
-                NOW,
-            )
-            .unwrap();
-        assert!(
-            plan.iter().all(|e| e.why == Why::Quota) && plan.len() == 2,
-            "{plan:?}"
-        );
-        assert!(reg.order("nobody", &r, NOW).is_none());
+        let m = reg.machine("desk").unwrap();
+        assert!(m.items.contains_key("build:old") && !m.items.contains_key("jobs/a.1"));
+        assert_eq!(m.report.as_ref().map(|r| r.free), Some(50 * GB));
+        assert!(reg.open_orders().is_empty(), "a report orders nothing");
     }
 
     // [D] pure
@@ -944,12 +866,9 @@ mod tests {
             ["artifacts/a".to_string(), "cache:c".to_string()].into()
         );
         // with these pins nothing past its age is free to go but what no one holds
-        let mut low = report(10, vec![], vec![]);
-        low.ours = 4 * GB;
-        reg.report("desk", &low, NOW);
-        assert!(reg.order("desk", &DiskRules::standard(), NOW).is_none());
+        assert!(reg.reclaim("desk", true, NOW).is_none());
         reg.user_pin("desk", "cache:c", false).unwrap();
-        let (_, plan) = reg.order("desk", &DiskRules::standard(), NOW).unwrap();
+        let (_, plan) = reg.reclaim("desk", true, NOW).unwrap();
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].id, "cache:c");
         assert!(reg.user_pin("desk", "nope", true).is_err());
@@ -1176,7 +1095,7 @@ mod tests {
             ),
             NOW,
         );
-        let (n, _) = reg.order("desk", &DiskRules::standard(), NOW).unwrap();
+        let (n, _) = reg.reclaim("desk", false, NOW).unwrap();
         let done = [
             Evicted {
                 id: "build:a".into(),
@@ -1299,11 +1218,6 @@ mod tests {
         );
         low.ours = 1000 * GB;
         reg.report("desk", &low, NOW);
-        let r = DiskRules {
-            quota_gb: Some(0),
-            ..DiskRules::standard()
-        };
-        assert!(reg.order("desk", &r, NOW).is_none());
         assert!(reg.reclaim("desk", false, NOW + 99 * DAY).is_none());
         assert!(reg.user_pin("desk", "unknown:jobs/x", true).is_err());
     }

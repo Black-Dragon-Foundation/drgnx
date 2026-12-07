@@ -5553,17 +5553,19 @@ report, its items, the pins it was sent and the user's pins.
 - **Reports.** A runner sends `disk` after `hello-ok` (every item) and after each guard pass (what changed, what is
   gone). `report` keeps them and writes `disk_items` in `runtime.db` (migration 12: machine, id, kind, owner, bytes,
   last used, state, who pinned it).
-- **Pins.** After `hello-ok` and after each report the runner hears `pins`: active, what its open attempts use (their
+- **Pins.** The runner hears `pins` at every change of what it must keep (artifact placement spec §7.2): after
+  `hello-ok`, after each report, when it commits an artifact (`committed`), and on every runner when a job enters the
+  queue or ends (`Queue::send_pins_all`). Active, what its open attempts use (their
   folders `jobs/<job>.<attempt>`, and `slot:`/`build:` of their slot family, `sleipnir::sync::slot::SlotFamily::of(spec).id()`; a pin on a family covers its instances `<family>-<n>`); pinned, the
-  slots queued jobs will check out, and the user's pins (`pins_for`).
-- **Orders.** After a report, below the evict floor or over the owner's quota (`forseti::disk::owners_quota`: the
-  smaller of the runner's `runner.conf` quota and the hub's), `order` plans from the register and the runner hears
-  `evict` with a number; `runner reclaim` orders every item past its age and not pinned or in use. The runner re-checks
+  slots queued jobs will check out, the artifacts they use, and the user's pins (`pins_for`).
+- **No order after a report.** The runner plans its own disk (its guard, with its pins and its owner's quota); the hub
+  keeps the view and plans no eviction after a report (artifact placement spec §7.1: two planners took a queued job's
+  artifact twice). Only the user's `runner reclaim` orders: `evict` with a number, every item past its age and not
+  pinned or in use. The runner re-checks
   each item and answers `evicted`; `evicted` records each outcome in `disk_evictions` (machine, id, kind, owner, bytes,
-  why, when, the refusal) and drops the removed items. An `unknown` item (a folder the runner's register doesn't hold)
-  is reported and never ordered. **A refused item is not ordered again** (`MachineDisk::refused`): the same order
-  answered the same way frees nothing, and a hub that sent it at every tick put the orders and the answers under the
-  queue's lock all the time. The item keeps its refusal text until the runner reports it gone or changed (its kind, owner or last use; its size
+  why, when, the refusal) and drops the removed items, for the runner's own passes too. An `unknown` item (a folder the
+  runner's register doesn't hold) is reported and never ordered. A refused item keeps its refusal text
+  (`MachineDisk::refused`) until the runner reports it gone or changed (its kind, owner or last use; its size
   alone moving is no change, as a tree it can't remove shrinks as far as it can; a new `hello-ok` reports every item
   again). The same refusal again adds no `disk_evictions` row; `runners/disk` shows its state as `refused: REASON`. `runner reclaim` is the
   user's own act and tries again.
@@ -5590,8 +5592,9 @@ refused; one on an item the hub hasn't heard of is not found. The CLI: `runner d
 free space, what drgnx keeps, the quota and btrfs's unallocated space; per kind its size and what may go; every item
 with its size and state), `runner reclaim NAME [--dry-run]`, `runner pin NAME ID on|off`.
 
-Tests: `runners::disk::` [D] (reports and orders, pins, every eviction recorded, a source item removed only through
-its source after `live`, a report-only item never ordered); `runners::local::` [D] (light jobs only, the 2 GiB and the
+Tests: `runners::disk::` [D] (reports, reclaim orders, pins, every eviction recorded, a source item removed only
+through its source after `live`, a report-only item never ordered); `runners::queue::tests::disk_pins` [D] (pins at a
+commit, an entry and an end; a report makes no order); `runners::local::` [D] (light jobs only, the 2 GiB and the
 app gate, the ladder, the local pass never removing what is in use); `runner_cli::runner_disk_prints_classes_sizes_and_states`
 [D]; conformance `runners/disk-user-only` [B]; `fleet_drills::drill::fleet_guard_evicts_an_idle_build_dir_on_order` [C].
 

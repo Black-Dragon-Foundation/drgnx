@@ -2,6 +2,7 @@ use super::*;
 
 mod canary_hold;
 mod cross_path;
+mod disk_pins;
 mod jobs_end;
 mod link_health;
 mod live_facts;
@@ -2931,11 +2932,9 @@ fn graph_nodes_body(dir: tempfile::TempDir) {
     let ordered = q.core(move |st| {
         st.disk.report("r1", &high, now);
         st.disk.report("r1", &low, now);
-        st.disk
-            .order("r1", &forseti::disk::DiskRules::standard(), now)
-            .is_some()
+        st.disk.reclaim("r1", false, now).is_some()
     });
-    assert!(ordered, "the machine is below its floor");
+    assert!(ordered, "the old build folder is past its age");
     q.graph_tick_on_owner(now);
     let g = q.graph_on_owner();
     let edge = |from: &str, rel: super::super::graph::Rel, to: &str| {

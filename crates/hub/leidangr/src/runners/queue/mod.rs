@@ -2664,6 +2664,8 @@ impl Queue {
             Err(e) => tracing::warn!("runners: job {}: {}", s.id, e.message()),
         }
         st.outbox.extend(out);
+        // what the queued job will need is kept on every runner from now on
+        Self::send_pins_all(st);
     }
 
     /// Wakes the queue's tick: a job may wait.

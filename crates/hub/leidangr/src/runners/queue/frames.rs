@@ -764,6 +764,8 @@ impl Queue {
                         e.message()
                     );
                 }
+                // a copy on that runner changed: it hears what to keep at once (placement spec §7.2)
+                Self::send_pins(st, runner);
                 return;
             }
             Frame::Draining => {
@@ -782,14 +784,9 @@ impl Queue {
                 }
                 st.disk.report(runner, &rep, now);
                 self.tell_disk_notices(st);
+                // the runner plans its own disk: the hub keeps the view and sends the pins, never an order
+                // (placement spec §7.1)
                 Self::send_pins(st, runner);
-                // below the floor or over the quota: the order follows the report
-                if let Some((order, plan)) =
-                    st.disk
-                        .order(runner, &forseti::disk::DiskRules::standard(), now)
-                {
-                    Self::send_order(st, runner, order, &plan);
-                }
                 return;
             }
             Frame::Evicted { order, done } => {
@@ -891,6 +888,15 @@ impl Queue {
         let pins = Self::disk_pins(st, runner);
         if let Some(r) = st.runners.get(runner) {
             r.session.send(Frame::Pins { pins });
+        }
+    }
+
+    /// Every runner hears its pins: a job entered the queue or ended, so what each must keep changed (placement spec
+    /// §7.2).
+    pub(super) fn send_pins_all(st: &mut Core) {
+        let runners: Vec<String> = st.runners.keys().cloned().collect();
+        for runner in runners {
+            Self::send_pins(st, &runner);
         }
     }
 

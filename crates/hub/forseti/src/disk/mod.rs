@@ -201,7 +201,7 @@ pub enum ItemState {
     Idle,
     /// Unused past its kind's age.
     Evictable,
-    /// Kept by a pin (a queued job's, the user's, or its kind's): only the owner's quota takes it.
+    /// Kept by a pin (a queued job's, the user's, or its kind's): the owner's quota never takes it.
     Pinned,
 }
 
