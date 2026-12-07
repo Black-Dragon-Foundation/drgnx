@@ -1,7 +1,7 @@
 {"scenario": "edit-history/second-revert-reads-the-history", "requires": ["v1", "test-hooks"], "doc": "An agent added a line to a.txt; the user then added a line of their own at the top in the editor; the agent's next turn added another line. A revert to the end of the first turn takes that line away, and the agent goes on in another file. A second revert, to before the first turn, in keep-mine mode, is decided by the history only if the first revert's writes are in it: the history then says the user's line is the user's, and it stays, while the agent's lines and its other file go. Decided by the checkpoints alone, the user's line goes too, since the agent's newest checkpoint holds it."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && cd $ROOT/work && git init -q && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && cd $ROOT/work && git init -q -b main && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--state\", \"$ROOT/state\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
@@ -14,10 +14,10 @@
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$sid", "step": {"seq": "$capture:s0", "class": "think"}}}, "within_ms": 15000}
 {"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$sid", "step": {"seq": "$capture:s1", "class": "think", "turn_id": "t1"}}}, "within_ms": 15000}
-{"do": "send", "conn": "c", "json": {"id": 3, "method": "history/register", "params": {"path": "a.txt", "worktree_root": "$ROOT/work", "buffer_id": "b1"}}}
-{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"tracked": true}}, "within_ms": 15000}
-{"do": "send", "conn": "c", "json": {"id": 4, "method": "history/batch", "params": {"buffer_id": "b1", "changes": [{"start": 0, "old_len": 0, "inserted": "user\n"}], "region_hash": "b01a4dbad9b171811c834837f82d215854178dcb2244cf7dd1c76228b9461278", "version": 1}}}
-{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"ok": true}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "streams/open", "params": {"root": "$ROOT/work", "branch": "main"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"trunk": "$capture:trunk"}}, "within_ms": 15000}
+{"do": "journal", "conn": "c", "id": 4, "root": "$ROOT/work", "path": "a.txt", "at": 0, "inserted": "user\n"}
+{"do": "poll", "conn": "c", "json": {"id": 14, "method": "streams/text", "params": {"stream": "$trunk", "path": "a.txt"}}, "expect": {"id": 14, "result": {"text": "user\nbase\nA\n"}}, "within_ms": 30000, "every_ms": 200}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/work && printf 'user\\nbase\\nA\\n' > a.new && mv a.new a.txt"], "expect_code": 0}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/send", "params": {"id": "$sid", "text": "say second\nfs:write a.txt user\\nbase\\nA\\nB\\n"}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": true}}

@@ -9,17 +9,23 @@
 //! - **Nothing is published before a commit**, and the change is the store's (`bus/change` of store `streams`): the
 //!   service sends no event of its own.
 
+pub(crate) mod branches;
 mod disk;
 mod edit;
 mod intake;
 pub(crate) mod methods;
 pub mod paths;
+pub(crate) mod revert;
+pub mod sessions;
+pub mod views;
 mod watch;
+pub(crate) mod work;
 mod worktrees;
 
 pub use disk::StreamsSource;
 pub use edit::Agent;
 pub use methods::Hub;
+pub use sessions::Sessions;
 pub use worktrees::{Need, Violation};
 
 use std::collections::BTreeMap;
@@ -30,8 +36,13 @@ use std::thread::JoinHandle;
 use hulda::Secret;
 use saman::owner::Mailbox;
 use skra::{StreamId, TaskId};
-use spor::Store;
+use spor::{Cause, Store};
 use straumr::{Bus, Cursor, StoreId};
+
+/// The streams service of the front, once the hub has started it.
+pub(crate) fn service_of(f: &crate::front::Front) -> Option<Arc<Service>> {
+    methods::service(f).ok().cloned()
+}
 
 /// A closure the owner thread runs on the store.
 type Job = Box<dyn FnOnce(&mut Store) + Send>;
@@ -97,6 +108,9 @@ pub struct Service {
     dir: PathBuf,
     /// The projects an editor opened since the hub started, and each one's branch: where intake looks.
     opened: Mutex<BTreeMap<PathBuf, String>>,
+    /// The cause the next batch of a project's editor journal carries (by journal folder): set by a session that is about
+    /// to write through an open buffer, dropped when a batch of that journal is taken.
+    noted: Arc<Mutex<BTreeMap<PathBuf, Cause>>>,
     hooks: Mutex<Hooks>,
     /// The OS watch on the journal folders and the agents' worktrees; made by [`Service::follow`].
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
@@ -111,6 +125,7 @@ impl Service {
             owner: Owner::start(store)?,
             dir: dir.to_path_buf(),
             opened: Mutex::new(BTreeMap::new()),
+            noted: Arc::default(),
             hooks: Mutex::new(Hooks::default()),
             watcher: Mutex::new(None),
         })
@@ -210,6 +225,17 @@ impl Service {
             .map(|b| format!("{b:02x}"))
             .collect();
         self.dir.join("journals").join(key)
+    }
+
+    /// The branch the editor opened the project at `root` on.
+    pub(crate) fn opened_branch(&self, root: &Path) -> Option<String> {
+        saman::lock(&self.opened).get(root).cloned()
+    }
+
+    /// The next batch of the editor journal of the project at `root` carries `cause` (a session's write through an open
+    /// buffer: the editor applies it and names only the session and step). Dropped when a batch of that journal is taken.
+    pub(crate) fn note_cause(&self, root: &Path, cause: Cause) {
+        saman::lock(&self.noted).insert(self.journal_dir(root), cause);
     }
 
     /// The branch each project that an editor opened follows, as the journal folder of each.

@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 
 use skra::{DocId, Event, EventId, Op, StreamId, Version};
 
+use crate::db;
 use crate::egwalker::XfOp;
 use crate::engine::DocEngine;
 use crate::store::{PathIndex, Store, doc_of, is_text, maximal, past_of};
+use crate::types::Cause;
 
 /// A document as a version of its stream had it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,7 +25,106 @@ pub struct DocAt {
     pub exists: bool,
 }
 
+/// One take of a stream: the batch of events one commit added, with its cause. A "record" of the stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakeRow {
+    /// The place of the take's first event in the stream's logical list.
+    pub index: usize,
+    /// How many events the take added.
+    pub count: usize,
+    pub cause: Cause,
+}
+
 impl Store {
+    /// How many events the logical list of stream `s` holds.
+    pub fn list_len(&mut self, s: StreamId) -> villa::Result<usize> {
+        Ok(self.list(s)?.len())
+    }
+
+    /// The version of stream `s` after its first `len` events (the maximal ones of them): a place in the list as a version.
+    /// A `len` past the end is the whole list.
+    pub fn version_at(&mut self, s: StreamId, len: usize) -> villa::Result<Version> {
+        let list = self.list(s)?;
+        let n = len.min(list.len());
+        Ok(maximal(list[..n].iter().map(|e| &**e)))
+    }
+
+    /// The takes of stream `s` in order: each with the place of its first event in the list and its cause. Events a fork
+    /// has from its parent's prefix are not takes of this stream (the first take's `index` counts them).
+    pub fn takes(&mut self, s: StreamId) -> villa::Result<Vec<TakeRow>> {
+        self.ensure_view(s)?;
+        let (prefix, _) = self.parts(s)?;
+        let mut start = prefix.events.len();
+        let mut st = self
+            .conn
+            .prepare("select count, cause_json from causes where stream = ?1 order by rowid")
+            .map_err(db)?;
+        let rows = st
+            .query_map([s.0 as i64], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(db)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (count, json) in rows {
+            let count = count as usize;
+            let cause = serde_json::from_str(&json).map_err(|e| {
+                villa::Error::invalid("a cause in streams.db does not read").with_source(e)
+            })?;
+            out.push(TakeRow {
+                index: start,
+                count,
+                cause,
+            });
+            start += count;
+        }
+        Ok(out)
+    }
+
+    /// The writer of the event at list index `at` of stream `s` (the writer of the take that starts there).
+    pub fn writer_at(&mut self, s: StreamId, at: usize) -> villa::Result<Option<skra::WriterId>> {
+        Ok(self.list(s)?.get(at).map(|e| e.id.writer))
+    }
+
+    /// The take of stream `s` (its first list index) that holds each of the events `ids`; none for an event the stream's
+    /// list does not hold, or one from a parent's prefix that no take of this stream added.
+    pub fn takes_of(&mut self, s: StreamId, ids: &[EventId]) -> villa::Result<Vec<Option<usize>>> {
+        let takes = self.takes(s)?;
+        let list = self.list(s)?;
+        let place: std::collections::HashMap<EventId, usize> =
+            list.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+        Ok(ids
+            .iter()
+            .map(|id| {
+                let at = *place.get(id)?;
+                let i = takes.partition_point(|t| t.index <= at).checked_sub(1)?;
+                (at < takes[i].index + takes[i].count).then_some(takes[i].index)
+            })
+            .collect())
+    }
+
+    /// The event that wrote each char of the document at `path` now (none for a char of a snapshot's base text); none when
+    /// no document is there.
+    pub fn char_authors(
+        &mut self,
+        s: StreamId,
+        path: &Path,
+    ) -> villa::Result<Option<Vec<Option<EventId>>>> {
+        self.paths_update(s)?;
+        let Some(doc) = self
+            .pathidx
+            .get(&s)
+            .and_then(|i| i.paths.get(path).copied())
+        else {
+            return Ok(None);
+        };
+        let eng = self.engine(s, doc)?;
+        let tip = eng.tip().clone();
+        let lvs = eng.ids_at(&tip)?;
+        Ok(Some(lvs.into_iter().map(|lv| eng.event_of(lv)).collect()))
+    }
+
     /// The events that a new `Create`, `Rename` or `Remove` of stream `s` names as its parents now: the maximal path
     /// events.
     pub fn path_parents(&mut self, s: StreamId) -> villa::Result<Vec<EventId>> {

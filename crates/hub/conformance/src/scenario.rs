@@ -2,7 +2,8 @@
 
 use serde_json::{Map, Value};
 
-pub const VERBS: [&str; 36] = [
+pub const VERBS: [&str; 37] = [
+    "journal",
     "control",
     "count_events",
     "start",
@@ -469,6 +470,7 @@ mod tests {
 {"do": "expect_http", "conn": "h", "status": 200, "headers": {"content-type": "$any"}, "body_contains": "x", "body_json": {}, "within_ms": 100}
 {"do": "file_grep", "paths": ["$ROOT/**"], "absent": "secret"}
 {"do": "db_digest", "capture": "d"}
+{"do": "journal", "conn": "u", "id": 3, "root": "$ROOT/p", "path": "n.txt", "at": 0, "inserted": "hello\n"}
 {"do": "control", "hub": "h", "method": "ping", "expect": {"result": {"pong": true}}}
 "#;
 

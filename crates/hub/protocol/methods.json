@@ -29898,7 +29898,7 @@
               },
               {
                 "const": "in-buffer",
-                "description": "An editor buffer holds the file: it applies EDITS, as the origin `revert:<op>`, when its text hashes to VERSION.",
+                "description": "An editor holds the file with unsaved text: the hub made the undo in the stream (the `revert` record is OP), the\neditor shows it and saves; the hub wrote no file. EDITS is empty (the editor reads the stream).",
                 "type": "string"
               },
               {
@@ -53827,6 +53827,14 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "paths": {
+            "default": [],
+            "description": "Files (absolute, or relative to the root) whose document ids to answer.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "root": {
             "type": "string"
           }
@@ -53839,6 +53847,36 @@
       },
       "result": {
         "$defs": {
+          "JournalDoc": {
+            "additionalProperties": false,
+            "description": "The document id the editor gives one file (`skra::doc_id_of`).",
+            "properties": {
+              "doc": {
+                "description": "The document of the file: the stream's own when it has one (a tool made it), else the editor's id of the path.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "parents": {
+                "description": "The ids of the document's text events now (the parents of the editor's next text event); none when the trunk has no\ndocument at the path, so the editor's first event is a create.",
+                "items": {
+                  "type": "string"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "doc"
+            ],
+            "type": "object"
+          },
           "Taken": {
             "additionalProperties": false,
             "description": "How far the hub has read one document's journal.",
@@ -53870,6 +53908,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
+          "docs": {
+            "description": "The document id of each path asked for, in the order asked.",
+            "items": {
+              "$ref": "#/$defs/JournalDoc"
+            },
+            "type": "array"
+          },
           "folder": {
             "description": "The folder of the editor's journals for the project (the editor is its one writer).",
             "type": "string"
@@ -53879,11 +53924,17 @@
               "$ref": "#/$defs/Taken"
             },
             "type": "array"
+          },
+          "writer": {
+            "description": "The user's writer in the hub's registry (32 hex digits): the editor writes its events as this writer.",
+            "type": "string"
           }
         },
         "required": [
           "folder",
-          "taken"
+          "taken",
+          "writer",
+          "docs"
         ],
         "title": "Journal",
         "type": "object"
@@ -54537,6 +54588,59 @@
               "state"
             ],
             "type": "object"
+          },
+          "TakeView": {
+            "additionalProperties": false,
+            "description": "One take of a stream (the events one commit added) and its cause.",
+            "properties": {
+              "count": {
+                "description": "The events the take added.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "decision": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "index": {
+                "description": "The place of the take's first event in the stream's list: the take's number.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "session": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "step": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "turn": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "index",
+              "count"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -54557,6 +54661,13 @@
           "stream": {
             "$ref": "#/$defs/StreamView"
           },
+          "takes": {
+            "description": "The stream's takes in order, each with its cause.",
+            "items": {
+              "$ref": "#/$defs/TakeView"
+            },
+            "type": "array"
+          },
           "version": {
             "description": "The store's version this was read at.",
             "format": "uint64",
@@ -54576,7 +54687,8 @@
           "version",
           "writers",
           "conflicts",
-          "coarse"
+          "coarse",
+          "takes"
         ],
         "title": "Status",
         "type": "object"

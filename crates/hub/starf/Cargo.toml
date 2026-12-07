@@ -30,7 +30,7 @@ norn = { path = "../norn", version = "0.1.0" }
 saga = { path = "../saga", version = "0.1.0" }  # the plans' and specs' text (task_effects, comments)
 gleipnir = { path = "../gleipnir", version = "0.1.0" }  # the shell tracer (trace::shell)
 vegvisir = { path = "../vegvisir", version = "0.1.0" }  # a runner's facts (machines)
-verdandi = { path = "../verdandi", version = "0.1.0" }  # a conclusion's cause (conclusions)
+spor = { path = "../spor", version = "0.1.0" }  # a conclusion's cause (conclusions)
 rusqlite.workspace = true
 similar = "2.7"
 sha2.workspace = true  # a comment anchor's key

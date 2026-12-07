@@ -12,6 +12,30 @@ fn p(s: &str) -> PathBuf {
 }
 
 #[test]
+fn ingest_dir_takes_the_given_cause() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut st = store(&dir.path().join("store"));
+    let ada = person(&mut st, "ada");
+    let s = st.trunk("main").unwrap();
+    put(&mut st, s, ada, "a.rs", b"one\n", false);
+    let root = dir.path().join("work");
+    let w = bru::materialise(&mut st, s, &root).expect("a materialise");
+    eitri::fs::write(root.join("a.rs"), b"one\ntwo\n").unwrap();
+    let agent = bru::outside_writer(&mut st, "agent").expect("a writer");
+    let cause = spor::Cause {
+        session: Some("a1".into()),
+        step: Some("3".into()),
+        task: Some("7".into()),
+        ..spor::Cause::default()
+    };
+    let got = bru::ingest_dir(&mut st, s, &root, &[p("a.rs")], agent, &w.at, &cause).unwrap();
+    assert_eq!(got.files, 1);
+    let new = st.events(s, None, &w.at).unwrap();
+    let first = new.first().expect("an event").id;
+    assert_eq!(st.cause_of(s, first).unwrap(), Some(cause));
+}
+
+#[test]
 fn ingest_formatter_then_snapshot_roundtrips() {
     let dir = tempfile::tempdir().unwrap();
     let mut st = store(&dir.path().join("store"));
@@ -32,8 +56,16 @@ fn ingest_formatter_then_snapshot_roundtrips() {
     eitri::fs::write(root.join("a.rs"), b"fn main() {\n    x();\n}\n").unwrap();
     eitri::fs::write(root.join("src/b.rs"), b"let y = 1;\nlet z = 2;\n").unwrap();
     let fmt = bru::outside_writer(&mut st, "fmt").expect("a writer");
-    let got = bru::ingest_dir(&mut st, s, &root, &[p("a.rs"), p("src/b.rs")], fmt, &w.at)
-        .expect("an ingest");
+    let got = bru::ingest_dir(
+        &mut st,
+        s,
+        &root,
+        &[p("a.rs"), p("src/b.rs")],
+        fmt,
+        &w.at,
+        &spor::Cause::default(),
+    )
+    .expect("an ingest");
     assert_eq!(got.files, 2);
     assert!(got.events > 0);
     assert!(got.became_bytes.is_empty());
@@ -112,7 +144,16 @@ fn a_utf8_file_rewritten_as_latin1_becomes_bytes_without_loss() {
     let latin1: &[u8] = b"caf\xe9\n\xff\x00";
     eitri::fs::write(root.join("c.txt"), latin1).unwrap();
     let tool = bru::outside_writer(&mut st, "iconv").unwrap();
-    let got = bru::ingest_dir(&mut st, s, &root, &[p("c.txt")], tool, &w.at).unwrap();
+    let got = bru::ingest_dir(
+        &mut st,
+        s,
+        &root,
+        &[p("c.txt")],
+        tool,
+        &w.at,
+        &spor::Cause::default(),
+    )
+    .unwrap();
     assert_eq!(got.became_bytes, vec![p("c.txt")]);
     assert_eq!(text(&mut st, s, "c.txt"), latin1);
     let now = st.paths(s).unwrap()[&p("c.txt")];
@@ -199,7 +240,16 @@ fn ingest_during_typing_loses_no_keystroke() {
     let formatted: String = (0..60).map(|k| format!("line {k:02};\n")).collect();
     eitri::fs::write(root.join("code.rs"), &formatted).unwrap();
     let fmt = bru::outside_writer(&mut st, "fmt").unwrap();
-    let got = bru::ingest_dir(&mut st, s, &root, &[p("code.rs")], fmt, &v).unwrap();
+    let got = bru::ingest_dir(
+        &mut st,
+        s,
+        &root,
+        &[p("code.rs")],
+        fmt,
+        &v,
+        &spor::Cause::default(),
+    )
+    .unwrap();
     assert_eq!(got.files, 1);
     let want: String = (0..60)
         .map(|k| {

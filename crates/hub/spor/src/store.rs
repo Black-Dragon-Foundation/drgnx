@@ -456,7 +456,7 @@ impl Store {
         Ok(id)
     }
 
-    fn next_stream_id(&self) -> villa::Result<StreamId> {
+    pub(crate) fn next_stream_id(&self) -> villa::Result<StreamId> {
         let max: i64 = self
             .conn
             .query_row("select coalesce(max(id), 0) from streams", [], |r| r.get(0))

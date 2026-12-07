@@ -10,9 +10,9 @@ use std::sync::{Arc, OnceLock};
 
 use runstav::methods::streams::{
     CoarseRow, ConflictRow, EditParams, Edited, Events, EventsParams, ForkParams, Journal,
-    JournalParams, ListParams, Listed, MergeParams, Merged, OpenParams, Opened, ResolveParams,
-    Resolved, SettingRow, SettingSet, SettingSetParams, Settings, Status, StreamRef, StreamView,
-    Taken, TextParams, UndoParams, Undone,
+    JournalDoc, JournalParams, ListParams, Listed, MergeParams, Merged, OpenParams, Opened,
+    ResolveParams, Resolved, SettingRow, SettingSet, SettingSetParams, Settings, Status, StreamRef,
+    StreamView, Taken, TextParams, UndoParams, Undone,
 };
 use runstav::registry::Class;
 use runstav::wire::{Error, ErrorCode};
@@ -221,12 +221,26 @@ impl Service {
                     }
                 })
                 .collect();
+            let takes = st
+                .takes(s)?
+                .into_iter()
+                .map(|t| runstav::methods::streams::TakeView {
+                    index: t.index as u64,
+                    count: t.count as u64,
+                    session: t.cause.session,
+                    turn: t.cause.turn,
+                    step: t.cause.step,
+                    decision: t.cause.decision,
+                    task: t.cause.task,
+                })
+                .collect();
             Ok(Status {
                 stream,
                 version,
                 writers: writers.into_iter().collect(),
                 conflicts,
                 coarse,
+                takes,
             })
         })
         .await?
@@ -346,24 +360,62 @@ impl Service {
     pub async fn journal(&self, p: JournalParams) -> villa::Result<Journal> {
         let folder = self.journal_dir(Path::new(&p.root));
         let at = folder.clone();
-        let taken = self
-            .call(move |st| -> villa::Result<Vec<Taken>> {
-                let mut out = Vec::new();
-                for doc in docs_in(&at)? {
-                    if let Some(pos) = st.journal_pos(&at, doc)? {
-                        out.push(Taken {
-                            doc: doc.0,
-                            segment: pos.segment,
-                            offset: pos.offset,
+        let root = PathBuf::from(&p.root);
+        let branch = self.opened_branch(&root);
+        let asked = p.paths.clone();
+        let (taken, writer, docs) = self
+            .call(
+                move |st| -> villa::Result<(Vec<Taken>, skra::WriterId, Vec<JournalDoc>)> {
+                    let mut out = Vec::new();
+                    for doc in docs_in(&at)? {
+                        if let Some(pos) = st.journal_pos(&at, doc)? {
+                            out.push(Taken {
+                                doc: doc.0,
+                                segment: pos.segment,
+                                offset: pos.offset,
+                            });
+                        }
+                    }
+                    let w = st.writer(WriterSpec {
+                        kind: WriterKind::Person,
+                        name: "user".into(),
+                        machine: "editor".into(),
+                    })?;
+                    // a file the trunk has already is its document (a tool made it); any other is the editor's own id
+                    let (stream, known) = match &branch {
+                        Some(b) => {
+                            let s = st.trunk(b)?;
+                            (Some(s), st.paths(s)?)
+                        }
+                        None => (None, Default::default()),
+                    };
+                    let mut docs = Vec::new();
+                    for path in &asked {
+                        let rel = Path::new(path);
+                        let rel = rel.strip_prefix(&root).unwrap_or(rel);
+                        let (doc, parents) = match (stream, known.get(rel)) {
+                            (Some(s), Some(d)) => {
+                                let v = st.stream_version(s)?;
+                                let at = st.doc_at(s, *d, &v)?;
+                                (d.0, Some(at.parents.iter().map(id_str).collect()))
+                            }
+                            _ => (skra::doc_id_of(&root.join(rel)).0, None),
+                        };
+                        docs.push(JournalDoc {
+                            path: path.clone(),
+                            doc,
+                            parents,
                         });
                     }
-                }
-                Ok(out)
-            })
+                    Ok((out, w, docs))
+                },
+            )
             .await??;
         Ok(Journal {
             folder: folder.display().to_string(),
             taken,
+            writer: writer.0.iter().map(|b| format!("{b:02x}")).collect(),
+            docs,
         })
     }
 
@@ -411,7 +463,7 @@ impl Service {
 // ---- the front's handlers ----
 
 /// A store's or the service's error as the wire says it.
-fn wire(e: villa::Error) -> Error {
+pub(super) fn wire(e: villa::Error) -> Error {
     let code = match e.kind() {
         villa::Kind::Refused => ErrorCode::NotAllowed,
         villa::Kind::NotFound | villa::Kind::Invalid | villa::Kind::Conflict => {
@@ -426,7 +478,7 @@ fn wire(e: villa::Error) -> Error {
     }
 }
 
-fn invalid(path: &str, message: impl ToString) -> Error {
+pub(super) fn invalid(path: &str, message: impl ToString) -> Error {
     Error {
         code: ErrorCode::InvalidParams,
         message: message.to_string(),
@@ -442,7 +494,7 @@ fn unavailable() -> Error {
     }
 }
 
-fn service(f: &Front) -> Result<&Arc<Service>, Error> {
+pub(super) fn service(f: &Front) -> Result<&Arc<Service>, Error> {
     f.streams.get().ok_or_else(unavailable)
 }
 

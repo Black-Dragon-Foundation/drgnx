@@ -523,9 +523,10 @@ pub async fn claim_steps(
     while let Some(c) = rx.recv().await {
         if let (true, Some(hub)) = (c.open.may_write(), &found) {
             let named = named_rels(&ctx.cwd, &c);
-            let cause = verdandi::Cause {
+            let cause = spor::Cause {
                 session: Some(ctx.session.clone()),
                 step: Some(c.open.key.to_string()),
+                task: ctx.task.clone(),
                 ..Default::default()
             };
             let (hub, sid, end) = (hub.clone(), ctx.session.clone(), c.end);

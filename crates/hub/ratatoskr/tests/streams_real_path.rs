@@ -7,7 +7,9 @@
 use crate::support;
 
 use erindi::{Hub as Link, Opts};
-use runstav::methods::streams::{Events, EventsParams, Journal, JournalParams, OpenParams, Opened};
+use runstav::methods::streams::{
+    Events, EventsParams, Journal, JournalDoc, JournalParams, OpenParams, Opened,
+};
 use skra::{DocId, Event, EventId, Journal as EditorJournal, Op, Version, WriterId};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -60,12 +62,24 @@ fn a_real_hub_takes_an_editor_journal_and_publishes_the_change() {
                 "streams/journal",
                 &JournalParams {
                     root: proj.display().to_string(),
+                    paths: vec!["a.txt".into()],
                 },
                 CALL,
             )
             .await;
         assert!(journal.is_ok(), "streams/journal: {journal:?}");
-        let folder = PathBuf::from(journal.unwrap().folder);
+        let journal = journal.unwrap();
+        // the answer gives the editor what it cannot know alone: the user's writer and the id of each path's document
+        assert_eq!(journal.writer.len(), 32, "the writer, 16 bytes in hex");
+        assert_eq!(
+            journal.docs,
+            [JournalDoc {
+                path: "a.txt".into(),
+                doc: skra::doc_id_of(&proj.join("a.txt")).0,
+                parents: None,
+            }]
+        );
+        let folder = PathBuf::from(journal.folder);
         assert!(
             folder.is_absolute(),
             "the journal folder: {}",

@@ -332,7 +332,8 @@ pub struct RevertHunkParams {
 pub enum HunkRevertState {
     /// The hub applied it and wrote the file.
     Applied,
-    /// An editor buffer holds the file: it applies EDITS, as the origin `revert:<op>`, when its text hashes to VERSION.
+    /// An editor holds the file with unsaved text: the hub made the undo in the stream (the `revert` record is OP), the
+    /// editor shows it and saves; the hub wrote no file. EDITS is empty (the editor reads the stream).
     InBuffer,
     /// The old text has no place to go back to: nothing changed.
     Conflict,

@@ -176,11 +176,13 @@ impl einherjar::host::Host for Front {
         &self.tool_hub.cell
     }
     fn edit_history(&self) -> Option<Arc<dyn einherjar::history::EditHistory>> {
-        let state = self.dirs.get()?.hub.clone();
-        Some(Arc::new(crate::history::wire::Histories {
-            hubs: self.core.history.clone(),
-            state,
-        }))
+        // the sessions write into the streams only; the old history is fed by its own watcher until it is deleted
+        let svc = self.streams.get()?.clone();
+        Some(Arc::new(crate::streams::Sessions::new(
+            svc,
+            // a session's tool call reaches the history only while its process runs, so no row says "ended" here
+            Arc::new(|_| false),
+        )))
     }
     fn watch_folder<'a>(&'a self, root: &'a Path) -> Boxed<'a, ()> {
         Box::pin(crate::history::wire::watch_folder(self, root))
@@ -404,16 +406,14 @@ impl History for Front {
         })
     }
     fn newest_write(&self, tree: &Path, rel: &str, sid: &str) -> Option<i64> {
-        let state = self.dirs.get()?.hub.clone();
-        let (hub, tree) = self.core.history.of_tree(&state, tree).ok()?;
-        let text = hub.text(&tree, rel).ok()??;
-        let len = text.chars().count();
-        let spans = hub.blame(&tree, rel, 0..len).ok()?;
-        spans
-            .iter()
-            .filter(|b| b.session.as_deref() == Some(sid))
-            .map(|b| b.record)
-            .max()
+        let svc = crate::streams::service_of(self)?;
+        let branch = svc
+            .opened_branch(tree)
+            .or_else(|| crate::streams::sessions::head_branch(tree))?;
+        let (rel, sid) = (rel.to_owned(), sid.to_owned());
+        svc.call_sync(move |st| crate::streams::work::newest_write(st, &branch, &rel, &sid))
+            .ok()?
+            .ok()?
     }
     fn edited_files<'a>(&'a self, sid: &'a str) -> Boxed<'a, Vec<String>> {
         Box::pin(async move {

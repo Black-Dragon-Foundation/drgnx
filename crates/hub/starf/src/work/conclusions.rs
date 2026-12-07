@@ -357,8 +357,8 @@ pub fn write_cause(
     turn: u64,
     step: Option<i64>,
     concluded: &TurnConclusions,
-) -> verdandi::Cause {
-    verdandi::Cause {
+) -> spor::Cause {
+    spor::Cause {
         session: Some(session.to_owned()),
         step: step.map(|s| s.to_string()),
         task: task.map(str::to_owned),

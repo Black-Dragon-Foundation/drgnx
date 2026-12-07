@@ -54,6 +54,13 @@ position it took in its own store. `retire_upto(taken, saved)` removes whole seg
 them and the document is saved or closed, and never the segment being written. A reader that holds the file open and
 reads nothing never slows the writer.
 
+`streams/journal {root, paths}` is the editor's door to what it cannot know alone: the journal folder, how far each
+document is taken, **the user's writer** (`user` on machine `editor`, registered in the hub, 32 hex digits) and, for each
+path asked, **its document**: the trunk's own document when a tool made the file (with the ids of its text events now, the
+parents of the editor's next text event), else the editor's id `skra::doc_id_of(path)` (FNV-1a of the path bytes; `skjal` and
+the hub share it) with no parents, so the editor's first event is a create. The conformance step `journal` types as the
+editor does through this answer.
+
 ## Checkpoints and the open path
 
 Every `CHECKPOINT_EVERY` (128) events of a document a checkpoint is made: a snapshot record in the log (`Text`), or,
@@ -112,6 +119,19 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
   `merge.coarse-above` bytes a file is judged by lines only (`MergeMode::Lines`); the report and the notice say so.
 - **Undo.** `undo_cause` and `undo_writer` write the inverse of a cause's or a writer's events: an insert is deleted, a
   delete is inserted again from the event's `text`, from the end of the text to its start.
+- **Takes, hunks and reverts.** `takes` lists each batch with its first place in the list and its cause (`session`,
+  `turn`, `step`, `decision`, `task`); `version_at(len)` is the version after the first `len` events, so `fork_at` makes a
+  fork at any place and `char_authors` names the event of each char of a file. `undo_group` takes back the events it is
+  given as new events of the writer it is given, with the caller's cause (marked `step: "undo"`, with the events it took
+  back in `decision`); a take of those inverse events is the redo, and the later undo of the original events works
+  again. `undo_preview` is the same dry: the text of each file now and after, and `overlap` when another writer's later
+  change met the chars. `take_hunks(take)` gives the lines a take wrote or the text it deleted, whether they are in the
+  file, and the takes that took them back.
+- **A revert's state.** One row of `reverts` (schema step 3) for each "revert to a step": its card (`plan`), its state
+  (`Planned`, `Running { step }`, `Done`, `Failed { reason }`) and the jobs whose returned patches it held (`held`, kept on
+  the row, never applied). `revert_next` is the pure table of what each `RevertEvent` does; `Store::revert_event` is its
+  one caller, through `StreamEvent::Revert` in `transition`. A restart finds the running reverts with
+  `reverts_running` and goes on from `step`.
 - **Compaction.** `compact_step` folds whole segments from the start of the log into a snapshot, at most a limit of events
   a step. It keeps every version to keep and the base of every fork, never folds an open conflict, and never splits what an
   event after the fold sees of a document.
@@ -121,6 +141,45 @@ effects (the outbox) and keeps the request key. The change goes on the bus after
 
 A crash between the file fold and the database commit leaves seals that do not match; `verify` fails, no event is lost.
 `streams.retention-days` (90) is the age of a merged or closed stream's log before its compaction.
+
+## Views of a stream (`ratatoskr::streams::views`)
+
+The history's methods read the streams; the old per-file history is not read by them. A **record** is a take, named by the list
+index of its first event, and its cause is the take's cause. The stream a request reads is the trunk of the branch the checkout
+follows (the branch the editor opened, else the one `.git/HEAD` names), or, when a record or a session names one, the open fork
+of a task that holds it. The text the editor holds of a file is the stream's text of it.
+
+- `history/blame`: one span for each run of one take in the document's chars (`char_authors` and `takes_of`); text no take
+  wrote (the base) is left out. An author is `{kind: user}`, `{kind: agent, session}` or `{kind: external, source}`, from the
+  writer's registry row; a session's writer is named by its session id.
+- `history/hunks`: what a stream changed since its first `since` events, as `git diff --unified=0` numbers the hunks. `branch`
+  is a trunk's git branch or `stream:<id>`.
+- `history/op/hunks`, `history/provenance`: `take_hunks` of a record (or of every record of a session), each with its cause and
+  the takes that took it back; provenance finds the take that wrote a line and names the session, task and conclusion.
+- `history/revert/hunk`: the inverse of the hunk's events as the user's new take (`undo_group`), then the file written from
+  the stream. Refused as stale when the disk is not what the stream holds; a conflict when a later writer's change met the
+  chars. A file an editor holds open (its journal folder has the document) is reverted in the stream only, never on disk: the
+  answer is `in-buffer`, and the editor takes the new take from its journal.
+- `history/revert/preview`, `history/revert/apply`, `history/redo`: one **revert row** (`reverts` of `streams.db`) is the
+  revert's one state: planned (the card), running (what the user chose is kept on it; each step is noted), done. The row's
+  one writer is `Store::revert_event`. Keep mine is `undo_preview` over the live hunks of the session's takes after the
+  step, as the hub's user writer. The revert's takes carry the cause `{session, turn: "revert:<row id>"}` (an undo take
+  keeps the turn; its step is `undo`), so a restart
+  that finds the row running writes the same takes once; the first take's list index is the revert's record (`op`). A
+  runner's patch that returns while the row runs is held on the row (`Hold`), listed in `kept_patches`, never applied. A
+  redo puts the files kept under `refs/drgnx/undone/<row id>` back as takes with the cause `redo:<row id>`.
+- `history/fork`, `history/fork/drop`, `history/compare`, `history/take` (`streams::branches`): a fork's checkout is opened on
+  its own branch, and that branch's trunk starts with the source's texts at the cut (the source's newest take of the session at
+  or before the step), written by the `disk` outside writer, so blame leaves them out. Compare is the text of each file in the
+  trunk of one branch against the other's, line by line, in characters; the author of a hunk is the writer of the other
+  branch's text. Take puts whole hunks across as one take of the user in the target trunk (cause step `take:<branch>`; its
+  first list index is the record) and the hub then writes the files; a part of a hunk is refused, and a file whose disk
+  differs from the stream is refused as stale. Dropping a fork removes its tree and keeps its stream.
+- `work/files`, `work/hunks`, `work/file-at` (`streams::work`): a session's own files are its live takes taken back
+  (`undo_preview`) against the text now, so the user's lines are context and never edits; a file at a step is the text after the
+  session's newest take at or before the step, else the base commit's file.
+- `git/blame`, `git/blame/line`, `git/stage-hunk`, `history/hunks/head`, `history/eol-fit`, `history/line-positions` take the
+  trunk's text of the file; the git side is `git_actions::views::Checkout`.
 
 ## Worktrees and the disk
 

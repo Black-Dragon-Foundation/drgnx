@@ -1,5 +1,5 @@
 //! A stream's life as one state type and one writer: [`transition`] is the only code that changes `streams`, `seals`,
-//! `causes`, `journal_pos`, `doc_index`, `seq_floor`, `stream_setting` and `stream_worktree`, in the transaction the caller
+//! `causes`, `journal_pos`, `doc_index`, `seq_floor`, `stream_setting`, `stream_worktree` and `reverts`, in the transaction the caller
 //! gives it. It bumps
 //! the store's version and writes the effects to the outbox in that same transaction.
 
@@ -9,6 +9,7 @@ use urdr::outbox::Delivery;
 use urdr::{Connection, Transaction};
 
 use crate::db;
+use crate::revert::{RevertCmd, RevertEvent, RevertState, read_row, revert_next, state_to_json};
 use crate::types::{Cause, CloseWhy, Stream, StreamState, WorktreeState, WtEvent};
 
 /// The store's name in the outbox, the version counter and the request table.
@@ -86,6 +87,8 @@ pub enum StreamEvent {
     },
     /// The stream's worktree on disk changed ([`crate::WorktreeState`]).
     Worktree(WtEvent),
+    /// A revert of the stream was planned, or something happened to one ([`crate::RevertState`]).
+    Revert(RevertCmd),
 }
 
 /// What a transition asks the outside to do, after its commit.
@@ -487,6 +490,11 @@ pub fn transition(
             write_worktree(tx, s, &next)?;
             st
         }
+        StreamEvent::Revert(cmd) => {
+            let st = state_of(tx, s)?;
+            write_revert(tx, s, cmd)?;
+            st
+        }
     };
     urdr::version::bump(tx, STORE).map_err(db)?;
     let now = now_ms();
@@ -530,6 +538,60 @@ pub(crate) fn parse_kept(body: &str) -> villa::Result<(StreamId, StreamState)> {
         .and_then(Value::as_u64)
         .ok_or_else(|| villa::Error::invalid("a kept outcome in streams.db names no stream"))?;
     Ok((StreamId(s), parse_state(body)?))
+}
+
+/// A revert of stream `s` planned, or an event of one: its row, by [`crate::revert_next`]'s table.
+fn write_revert(tx: &Transaction<'_>, s: StreamId, cmd: &RevertCmd) -> villa::Result<()> {
+    match cmd {
+        RevertCmd::Plan { session, seq, plan } => {
+            tx.execute(
+                "insert into reverts(session, stream, seq, plan, state_json) values (?1, ?2, ?3, ?4, ?5)",
+                (
+                    session,
+                    s.0 as i64,
+                    seq,
+                    plan,
+                    state_to_json(&RevertState::Planned),
+                ),
+            )
+            .map_err(db)?;
+        }
+        RevertCmd::Event { id, ev } => {
+            let row = read_row(tx, *id)?
+                .ok_or_else(|| villa::Error::not_found(format!("no revert {id}")))?;
+            if row.stream != s {
+                return Err(villa::Error::conflict(format!(
+                    "revert {id} is not of stream {}",
+                    s.0
+                )));
+            }
+            let next = revert_next(&row.state, ev)?;
+            let mut held = row.held;
+            if let RevertEvent::Hold { job } = ev
+                && !held.contains(job)
+            {
+                held.push(job.clone());
+            }
+            tx.execute(
+                "update reverts set state_json = ?2, held_json = ?3 where id = ?1",
+                (
+                    id,
+                    state_to_json(&next),
+                    serde_json::to_string(&held).map_err(|e| {
+                        villa::Error::internal("a held list does not write").with_source(e)
+                    })?,
+                ),
+            )
+            .map_err(db)?;
+            if let RevertEvent::Begin { saved, .. } = ev
+                && !saved.is_empty()
+            {
+                tx.execute("update reverts set plan = ?2 where id = ?1", (id, saved))
+                    .map_err(db)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn write_worktree(tx: &Transaction<'_>, s: StreamId, w: &WorktreeState) -> villa::Result<()> {

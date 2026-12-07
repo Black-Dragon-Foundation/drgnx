@@ -33,6 +33,18 @@ pub struct Journal {
     cur: Mutex<Cur>,
 }
 
+/// The document id of a file: a hash (FNV-1a, 64 bits) of its path, so the same file has the same id (and the same journal)
+/// after a restart. The editor and the hub both call this; the hub's stream assigns its own ids when the document joins one.
+pub fn doc_id_of(path: &Path) -> DocId {
+    use std::os::unix::ffi::OsStrExt;
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in path.as_os_str().as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    DocId(h)
+}
+
 fn doc_dir(root: &Path, doc: DocId) -> PathBuf {
     root.join(format!("{:016x}", doc.0))
 }

@@ -144,29 +144,76 @@ pub(super) fn whole_text_events(
             if old == text {
                 return Ok(evs);
             }
-            let mut parents = at.parents;
-            if !at.text.is_empty() {
-                let del = mk.make(
-                    parents,
-                    Op::Delete {
-                        doc,
-                        pos: 0,
-                        len: at.text.len(),
-                        text: old,
-                    },
-                );
-                parents = vec![del.id];
-                evs.push(del);
+            // the changed lines only (so the unchanged text keeps its authors), last first so an earlier position is not
+            // moved by a later change; one causal chain from the version the text was read at
+            use similar::{DiffOp, TextDiff};
+            let (old_lines, new_lines): (Vec<&str>, Vec<&str>) = (
+                old.split_inclusive('\n').collect(),
+                text.split_inclusive('\n').collect(),
+            );
+            let mut start = vec![0usize];
+            for l in &old_lines {
+                start.push(start[start.len() - 1] + l.chars().count());
             }
-            if !text.is_empty() {
-                evs.push(mk.make(
-                    parents,
-                    Op::Insert {
-                        doc,
-                        pos: 0,
-                        text: text.to_owned(),
-                    },
-                ));
+            let mut edits: Vec<(usize, String, String)> = Vec::new();
+            for op in TextDiff::from_lines(old.as_str(), text).ops() {
+                match *op {
+                    DiffOp::Equal { .. } => {}
+                    DiffOp::Delete {
+                        old_index, old_len, ..
+                    } => edits.push((
+                        start[old_index],
+                        old_lines[old_index..old_index + old_len].concat(),
+                        String::new(),
+                    )),
+                    DiffOp::Insert {
+                        old_index,
+                        new_index,
+                        new_len,
+                    } => edits.push((
+                        start[old_index],
+                        String::new(),
+                        new_lines[new_index..new_index + new_len].concat(),
+                    )),
+                    DiffOp::Replace {
+                        old_index,
+                        old_len,
+                        new_index,
+                        new_len,
+                    } => edits.push((
+                        start[old_index],
+                        old_lines[old_index..old_index + old_len].concat(),
+                        new_lines[new_index..new_index + new_len].concat(),
+                    )),
+                }
+            }
+            let mut parents = at.parents;
+            for (pos, del, ins) in edits.into_iter().rev() {
+                if !del.is_empty() {
+                    let ev = mk.make(
+                        parents,
+                        Op::Delete {
+                            doc,
+                            pos,
+                            len: del.chars().count(),
+                            text: del,
+                        },
+                    );
+                    parents = vec![ev.id];
+                    evs.push(ev);
+                }
+                if !ins.is_empty() {
+                    let ev = mk.make(
+                        parents,
+                        Op::Insert {
+                            doc,
+                            pos,
+                            text: ins,
+                        },
+                    );
+                    parents = vec![ev.id];
+                    evs.push(ev);
+                }
             }
         }
     }

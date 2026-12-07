@@ -125,6 +125,21 @@ pub struct CoarseRow {
     pub limit: u64,
 }
 
+/// One take of a stream (the events one commit added) and its cause.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TakeView {
+    /// The place of the take's first event in the stream's list: the take's number.
+    pub index: u64,
+    /// The events the take added.
+    pub count: u64,
+    pub session: Option<String>,
+    pub turn: Option<String>,
+    pub step: Option<String>,
+    pub decision: Option<String>,
+    pub task: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Status {
@@ -135,6 +150,8 @@ pub struct Status {
     pub writers: Vec<String>,
     pub conflicts: Vec<ConflictRow>,
     pub coarse: Vec<CoarseRow>,
+    /// The stream's takes in order, each with its cause.
+    pub takes: Vec<TakeView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -219,6 +236,22 @@ pub struct Resolved {
 #[serde(deny_unknown_fields)]
 pub struct JournalParams {
     pub root: String,
+    /// Files (absolute, or relative to the root) whose document ids to answer.
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+/// The document id the editor gives one file (`skra::doc_id_of`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JournalDoc {
+    pub path: String,
+    /// The document of the file: the stream's own when it has one (a tool made it), else the editor's id of the path.
+    pub doc: u64,
+    /// The ids of the document's text events now (the parents of the editor's next text event); none when the trunk has no
+    /// document at the path, so the editor's first event is a create.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parents: Option<Vec<String>>,
 }
 
 /// How far the hub has read one document's journal.
@@ -236,6 +269,10 @@ pub struct Journal {
     /// The folder of the editor's journals for the project (the editor is its one writer).
     pub folder: String,
     pub taken: Vec<Taken>,
+    /// The user's writer in the hub's registry (32 hex digits): the editor writes its events as this writer.
+    pub writer: String,
+    /// The document id of each path asked for, in the order asked.
+    pub docs: Vec<JournalDoc>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

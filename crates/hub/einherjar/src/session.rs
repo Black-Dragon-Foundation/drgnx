@@ -1755,7 +1755,7 @@ impl Session {
     /// What caused the agent's write at STEP (`step.seq`): this session, that step, the task it works on, and the
     /// newest conclusion it recorded in this turn at or before that step (none: "no reason recorded"; an older turn's
     /// is never borrowed).
-    pub fn write_cause(&self, step: Option<i64>) -> verdandi::Cause {
+    pub fn write_cause(&self, step: Option<i64>) -> spor::Cause {
         let st = lock(&self.state);
         crate::work::conclusions::write_cause(
             &self.id,
