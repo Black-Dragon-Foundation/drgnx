@@ -408,13 +408,19 @@ fn classify(
             plan.skipped.push((c.path, "gitlink".into()));
             continue;
         }
-        // the history holds this file as it is now (LF text, no outside change it has not seen): its keep mine
+        // the streams hold this file as it is now (LF text, no outside change they have not seen): their keep mine.  Not
+        // a file they took whole from the agent's claim (they never saw the text before it: keep mine would empty a file
+        // the checkpoint holds): its checkpoint is the base
+        let theirs = text(Some(&checkpoint), &p);
+        let based = |k: &crate::streams::revert::Kept| {
+            !(k.after.is_empty() && theirs.as_deref().is_some_and(|t| !t.is_empty()))
+        };
         if regular(c.from_mode)
             && regular(c.to_mode)
             && let Some(k) = kept.get(&c.path)
+            && based(k)
             && text(Some(&now), &p).as_deref() == Some(k.now.as_str())
         {
-            let theirs = text(Some(&checkpoint), &p);
             if k.overlap {
                 cards.push(w::RevertOverlap {
                     path: p,
@@ -439,7 +445,6 @@ fn classify(
         }
         // changed after the agent's last step: the user's
         let ours = text(Some(&now), &p);
-        let theirs = text(Some(&checkpoint), &p);
         if regular(c.from_mode)
             && regular(c.to_mode)
             && let (Some(base), Some(o), Some(t)) =

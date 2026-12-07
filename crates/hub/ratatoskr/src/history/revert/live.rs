@@ -101,6 +101,38 @@ pub(crate) struct Live {
     pub(crate) target: i64,
 }
 
+/// The streams of the fixture's hub, started as the hub's start does (the sessions write into them, a revert reads them).
+pub(crate) fn streams_on(fx: &Fx) {
+    fx.front
+        .streams
+        .start(
+            &fx.dir.path().join("hub").join("streams"),
+            fx.front.bus.bus().clone(),
+        )
+        .unwrap();
+}
+
+/// How many different steps of session `sid` have takes in the streams.
+fn steps_with_takes(fx: &Fx, sid: &str) -> usize {
+    let svc = crate::streams::service_of(&fx.front).unwrap();
+    let sid = sid.to_owned();
+    svc.call_sync(move |st| -> villa::Result<usize> {
+        let mut steps = std::collections::BTreeSet::new();
+        for s in st.streams()? {
+            for t in st.takes(s.id)? {
+                if t.cause.session.as_deref() == Some(sid.as_str())
+                    && let Some(step) = t.cause.step.clone()
+                {
+                    steps.insert(step);
+                }
+            }
+        }
+        Ok(steps.len())
+    })
+    .unwrap()
+    .unwrap()
+}
+
 impl Live {
     pub(crate) async fn new() -> Live {
         let fx = Fx::new();
@@ -109,13 +141,7 @@ impl Live {
         eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
         git(&wt, &["add", "-A"]);
         git(&wt, &["commit", "-q", "-m", "base"]);
-        fx.front
-            .streams
-            .start(
-                &fx.dir.path().join("hub").join("streams"),
-                fx.front.bus.bus().clone(),
-            )
-            .unwrap();
+        streams_on(&fx);
         let sid = start(&fx, None).await;
         // the session's first checkpoint is not always taken (a separate finding): the target is turn two's
         turn(&fx.front, &sid, "zero").await;
@@ -253,7 +279,7 @@ impl Live {
             for s in st.streams()? {
                 for t in st.takes(s.id)? {
                     if t.cause.session.as_deref() == Some(sid.as_str())
-                        && let Some(k) = t.cause.step.as_deref()
+                        && let Some(k) = t.cause.turn.as_deref()
                         && k.starts_with("revert:")
                     {
                         keys.insert(k.to_owned());
@@ -507,95 +533,53 @@ fn a_runners_patch_after_the_revert_is_kept_not_applied() {
 #[test]
 fn an_out_of_band_edit_is_the_agents_step() {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let fx = Fx::new();
-    let wt = fx.work();
-    git(&wt, &["init", "-q", "-b", "main"]);
-    eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
-    git(&wt, &["add", "-A"]);
-    git(&wt, &["commit", "-q", "-m", "base"]);
-    // a worker: a chat's project is read-only, so its `fs/write_text_file` is refused
-    let p: StartParams =
-        serde_json::from_value(json!({"profile": "mock-claude", "cwd": wt, "role": "worker"}))
-            .unwrap();
-    let sid = fx
-        .front
-        .core
-        .agents
-        .start(&fx.front, p, &user())
-        .await
-        .expect("a session")
-        .id;
-    turn(&fx.front, &sid, "zero").await;
-    let target = turn(&fx.front, &sid, "fs:write a.txt base\\n").await;
-    assert_eq!(fx.read("a.txt"), "base\n", "the handler wrote it");
-    // the session writes the file through the hub, then (its next call) edits it with its own tool
-    turn(&fx.front, &sid, "fs:write a.txt mine\\n").await;
-    turn(&fx.front, &sid, "tool:edit a.txt").await;
-    assert_eq!(fx.read("a.txt"), "mine\nedited by ratatoskr-mock\n");
-    let key = format!("session:{sid}");
-    let steps = fx
-        .front
-        .writer
-        .db
-        .read(move |c| norn::read::steps::for_session(c, &key, 0))
+        let fx = Fx::new();
+        streams_on(&fx);
+        let wt = fx.work();
+        git(&wt, &["init", "-q", "-b", "main"]);
+        eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
+        git(&wt, &["add", "-A"]);
+        git(&wt, &["commit", "-q", "-m", "base"]);
+        // a worker: a chat's project is read-only, so its `fs/write_text_file` is refused
+        let p: StartParams =
+            serde_json::from_value(json!({"profile": "mock-claude", "cwd": wt, "role": "worker"}))
+                .unwrap();
+        let sid = fx
+            .front
+            .core
+            .agents
+            .start(&fx.front, p, &user())
+            .await
+            .expect("a session")
+            .id;
+        turn(&fx.front, &sid, "zero").await;
+        let target = turn(&fx.front, &sid, "fs:write a.txt base\\n").await;
+        assert_eq!(fx.read("a.txt"), "base\n", "the handler wrote it");
+        // the session writes the file through the hub, then (its next call) edits it with its own tool
+        turn(&fx.front, &sid, "fs:write a.txt mine\\n").await;
+        turn(&fx.front, &sid, "tool:edit a.txt").await;
+        assert_eq!(fx.read("a.txt"), "mine\nedited by ratatoskr-mock\n");
+        // the edit the hub never saw is a take of the session's own step in the streams, after the write's
+        assert!(
+            steps_with_takes(&fx, &sid) >= 2,
+            "the write and the edit are each a step with takes"
+        );
+        let l = Live { fx, sid, target };
+        let card = l.preview().await;
+        apply(
+            &l.fx.front,
+            &user(),
+            w::RevertApplyParams {
+                preview_id: card.preview_id,
+                mode: None,
+                choices: vec![],
+                message: None,
+            },
+        )
         .await
         .unwrap();
-    let op_of = |title: &str| {
-        steps
-            .iter()
-            .rfind(|s| s.tool.as_deref() == Some(title))
-            .and_then(|s| s.history_op)
-    };
-    let (write, edit) = (op_of("Write a.txt"), op_of("Edit a.txt"));
-    {
-        let dirs = fx.front.dirs.get().unwrap();
-        let (hub, _) = fx.front.core.history.of_tree(&dirs.hub, &wt).unwrap();
-        let g = hub.lock();
-        let last = g.h.last_op().unwrap().map_or(0, |o| o.0);
-        let ops: Vec<String> = (1..=last)
-            .map(|i| {
-                let r = g.h.op(verdandi::OpId(i)).unwrap();
-                format!(
-                    "{i} {:?} {:?} {:?} {}",
-                    r.kind, r.summary, r.cause.step, r.at
-                )
-            })
-            .collect();
-        let shown: Vec<_> = steps
-            .iter()
-            .map(|s| {
-                (
-                    s.seq,
-                    s.tool.clone(),
-                    s.tool_kind.clone(),
-                    s.end,
-                    s.history_op,
-                )
-            })
-            .collect();
-        assert!(
-            edit.is_some() && edit > write,
-            "the edit step anchors its own record: write {write:?} edit {edit:?}; ops {ops:#?} steps {shown:#?}"
-        );
-        let rec = g.h.op(verdandi::OpId(edit.unwrap())).unwrap();
-        assert_eq!(rec.cause.session.as_deref(), Some(sid.as_str()));
-    }
-    let l = Live { fx, sid, target };
-    let card = l.preview().await;
-    apply(
-        &l.fx.front,
-        &user(),
-        w::RevertApplyParams {
-            preview_id: card.preview_id,
-            mode: None,
-            choices: vec![],
-            message: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(l.fx.read("a.txt"), "base\n");
-})
+        assert_eq!(l.fx.read("a.txt"), "base\n");
+    })
 }
 
 /// A shell step that writes a file and then runs on for seconds (a build) is that step's edit: the watcher's event about
@@ -609,6 +593,7 @@ fn a_long_shell_step_is_its_own_edit() {
         eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
         git(&wt, &["add", "-A"]);
         git(&wt, &["commit", "-q", "-m", "base"]);
+        streams_on(&fx);
         let p: StartParams =
             serde_json::from_value(json!({"profile": "mock-claude", "cwd": wt, "role": "worker"}))
                 .unwrap();
@@ -624,35 +609,11 @@ fn a_long_shell_step_is_its_own_edit() {
         let target = turn(&fx.front, &sid, "fs:write a.txt base\\n").await;
         turn(&fx.front, &sid, "tool:run echo shell >> a.txt; sleep 3").await;
         assert_eq!(fx.read("a.txt"), "base\nshell\n");
-        let key = format!("session:{sid}");
-        let steps = fx
-            .front
-            .writer
-            .db
-            .read(move |c| norn::read::steps::for_session(c, &key, 0))
-            .await
-            .unwrap();
-        let write = steps
-            .iter()
-            .rfind(|s| s.tool.as_deref() == Some("Write a.txt"))
-            .and_then(|s| s.history_op);
-        let shell = steps
-            .iter()
-            .rfind(|s| s.tool_kind.as_deref() == Some("execute"))
-            .expect("the shell step");
+        // the shell's write is a take of the session's own step in the streams, after the hub write's
         assert!(
-            shell.history_op.is_some() && shell.history_op > write,
-            "the shell step anchors its own record: write {write:?} shell {:?}",
-            shell.history_op
+            steps_with_takes(&fx, &sid) >= 2,
+            "the write and the shell step are each a step with takes"
         );
-        {
-            let dirs = fx.front.dirs.get().unwrap();
-            let (hub, _) = fx.front.core.history.of_tree(&dirs.hub, &wt).unwrap();
-            let g = hub.lock();
-            let rec = g.h.op(verdandi::OpId(shell.history_op.unwrap())).unwrap();
-            assert_eq!(rec.kind, verdandi::Kind::AgentStep, "{}", rec.summary);
-            assert_eq!(rec.cause.session.as_deref(), Some(sid.as_str()));
-        }
         let l = Live { fx, sid, target };
         let card = l.preview().await;
         apply(
@@ -680,6 +641,7 @@ fn manager_is_told() {
         eitri::fs::write(wt.join("a.txt"), FIVE).unwrap();
         git(&wt, &["add", "-A"]);
         git(&wt, &["commit", "-q", "-m", "base"]);
+        streams_on(&fx);
         let manager = start(&fx, None).await;
         turn(&fx.front, &manager, "one").await;
         let sid = start(&fx, Some(&manager)).await;

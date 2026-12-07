@@ -1,7 +1,7 @@
 {"scenario": "pair/write-carries-the-agents-step", "requires": ["v1", "test-hooks"], "doc": "Gated (B). A paired chat's write carries the step it was made in: pair-apply has the session's step, the editor applies it with the origin agent:SESSION#STEP, and once the typing settles (30 s, test clock) history/blame names the session and that step for the text it wrote."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/project && cd $ROOT/project && git init -q && echo readme > README && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/project && cd $ROOT/project && git init -q -b main && echo readme > README && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { preset = \"autonomous\" }\nagents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "args": ["--test-clock"]}
 {"do": "connect", "conn": "c", "hub": "h"}

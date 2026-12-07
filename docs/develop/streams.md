@@ -163,7 +163,8 @@ of a task that holds it. The text the editor holds of a file is the stream's tex
 - `history/revert/preview`, `history/revert/apply`, `history/redo`: one **revert row** (`reverts` of `streams.db`) is the
   revert's one state: planned (the card), running (what the user chose is kept on it; each step is noted), done. The row's
   one writer is `Store::revert_event`. Keep mine is `undo_preview` over the live hunks of the session's takes after the
-  step, as the hub's user writer. The revert's takes carry the cause `{session, step: "revert:<row id>"}`, so a restart
+  step, as the hub's user writer. The revert's takes carry the cause `{session, turn: "revert:<row id>"}` (an undo take
+  keeps the turn; its step is `undo`), so a restart
   that finds the row running writes the same takes once; the first take's list index is the revert's record (`op`). A
   runner's patch that returns while the row runs is held on the row (`Hold`), listed in `kept_patches`, never applied. A
   redo puts the files kept under `refs/drgnx/undone/<row id>` back as takes with the cause `redo:<row id>`.

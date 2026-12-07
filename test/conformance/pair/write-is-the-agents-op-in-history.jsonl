@@ -1,7 +1,7 @@
 {"scenario": "pair/write-is-the-agents-op-in-history", "requires": ["v1", "test-hooks"], "doc": "Gated (B). The editor has README open and registered with the edit history; a paired chat's edit_file reaches it as pair-apply, and the editor applies it with the history's origin bound to the agent (agent:SESSION#STEP, the step pair-apply carries), so the drained change goes in history/batch as the agent's: once the typing settles (30 s without a change, on the test clock) history/blame names the session for the text it wrote, not the user."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/project && cd $ROOT/project && git init -q && echo readme > README && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/project && cd $ROOT/project && git init -q -b main && echo readme > README && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { preset = \"autonomous\" }\nagents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h", "args": ["--test-clock"]}
 {"do": "connect", "conn": "c", "hub": "h"}

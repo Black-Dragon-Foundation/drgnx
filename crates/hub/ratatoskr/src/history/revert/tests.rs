@@ -261,7 +261,7 @@ fn a_revert_puts_its_files_into_the_streams() {
                     n += st
                         .takes(s.id)?
                         .iter()
-                        .filter(|t| t.cause.step.as_deref() == Some(key.as_str()))
+                        .filter(|t| t.cause.turn.as_deref() == Some(key.as_str()))
                         .count();
                 }
                 Ok(n)

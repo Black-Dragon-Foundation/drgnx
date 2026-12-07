@@ -5,7 +5,8 @@
 //! - The **scope** of a revert to step N of session S: the live hunks of the takes whose cause names S and a step after N.
 //! - **Keep mine** is `Store::undo_preview` over the scope as the user's writer: the agent's events taken back, the user's
 //!   typing kept, whatever checkpoint holds it.
-//! - A revert's takes carry the cause `{session: S, step: "revert:<row id>"}`; the first is the revert's record (`op`).
+//! - A revert's takes carry the cause `{session: S, turn: "revert:<row id>"}` (an undo take's step is "undo", so the key
+//!   is the turn); the first is the revert's record (`op`).
 //! - Every part is idempotent, so a restart that finds the row `Running` runs the step again and writes the same.
 
 use std::collections::{BTreeSet, HashMap};
@@ -158,7 +159,7 @@ pub(crate) async fn row_of_op(svc: &Service, sid: &str, op: i64) -> Option<(i64,
                         && t.cause.session.as_deref() == Some(sid.as_str())
                         && let Some(id) = t
                             .cause
-                            .step
+                            .turn
                             .as_deref()
                             .and_then(|k| k.strip_prefix("revert:"))
                             .and_then(|k| k.parse::<i64>().ok())
@@ -222,8 +223,10 @@ pub(crate) async fn record(
     svc.call(move |st| -> villa::Result<i64> {
         let user = user_writer(st)?;
         let key = format!("revert:{id}");
+        // the key is the cause's turn: the undo takes keep it (their step is "undo"), so every take of the revert has it
         let cause = Cause {
             session: Some(sid.clone()),
+            turn: Some(key.clone()),
             step: Some(key.clone()),
             ..Cause::default()
         };
@@ -232,7 +235,7 @@ pub(crate) async fn record(
             let done = st
                 .takes(s)?
                 .iter()
-                .any(|t| t.cause.step.as_deref() == Some(key.as_str()));
+                .any(|t| t.cause.turn.as_deref() == Some(key.as_str()));
             if !done {
                 st.undo_group(s, user, &evs, &cause)?;
             }
@@ -252,7 +255,7 @@ pub(crate) async fn record(
         let mut op = None;
         for s in &touched {
             for t in st.takes(*s)? {
-                if t.cause.step.as_deref() == Some(key.as_str()) {
+                if t.cause.turn.as_deref() == Some(key.as_str()) {
                     op = Some(op.map_or(t.index, |o: usize| o.min(t.index)));
                 }
             }
