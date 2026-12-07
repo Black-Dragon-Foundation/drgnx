@@ -173,7 +173,10 @@ pub fn rasterise(f: &Fonts, g: GlyphId, at: &mut Atlases) -> villa::Result<()> {
     let Some(face) = inner.faces.by_id(g.font) else {
         return Ok(());
     };
-    let kind = face.kind(raster::split(g.glyph).0);
+    let kind = match face.kind(raster::split(g.glyph).0) {
+        glitnir::atlas::AtlasKind::A8 if g.glyph & lcd::LCD != 0 => glitnir::atlas::AtlasKind::Lcd,
+        k => k,
+    };
     at.get_or_insert(kind, g, || raster::mask(&inner.faces, &g));
     Ok(())
 }

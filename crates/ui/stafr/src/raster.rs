@@ -10,7 +10,7 @@ use crate::fallback::{Face, Faces};
 use freetype::RenderMode;
 use freetype::bitmap::PixelMode;
 use freetype::face::LoadFlag;
-use glitnir::atlas::{GlyphId, Mask, MaskData, scale_strike};
+use glitnir::atlas::{GlyphId, Lcd, Mask, MaskData, scale_strike};
 
 /// The glyph key's font glyph id and subpixel bin.
 pub(crate) fn split(g: u32) -> (u32, u8) {
@@ -32,7 +32,88 @@ pub(crate) fn mask(faces: &Faces, key: &GlyphId) -> Option<Mask> {
     {
         return Some(m);
     }
+    if key.glyph & crate::lcd::LCD != 0 && face.strike.is_none() {
+        return outline_lcd(face, gid, bin, size, key.glyph & crate::lcd::BGR != 0);
+    }
     outline_or_strike(face, gid, bin, size)
+}
+
+/// FreeType's default LCD filter (`FT_LCD_FILTER_DEFAULT`): five taps over the subpixels, of 256.
+const LCD_FILTER: [u32; 5] = [8, 77, 86, 77, 8];
+
+/// An outline's LCD mask: rendered grey at three times the width (one coverage per subpixel, hinted vertically only, as
+/// the grey mask is), filtered with [`LCD_FILTER`] so no colour fringe is wider than a pixel, and packed three
+/// subpixels to a texel in the panel's order (BGR swaps red and blue).
+fn outline_lcd(face: &Face, gid: u32, bin: u8, size: f32, bgr: bool) -> Option<Mask> {
+    let ft = &face.ft;
+    let mut m = freetype::Matrix {
+        xx: 3 * 0x10000,
+        xy: 0,
+        yx: 0,
+        yy: 0x10000,
+    };
+    let mut d = freetype::Vector {
+        x: i64::from(bin) * 16 * 3,
+        y: 0,
+    };
+    ft.set_char_size((size * 64.0).round() as isize, 0, 72, 72)
+        .ok()?;
+    ft.set_transform(&mut m, &mut d);
+    // the face's transform is the face's state: the grey path sets its own before each load too
+    ft.load_glyph(gid, LoadFlag::TARGET_LIGHT).ok()?;
+    let slot = ft.glyph();
+    slot.render_glyph(RenderMode::Normal).ok()?;
+    let bm = slot.bitmap();
+    let (w3, h, pitch) = (
+        bm.width() as usize,
+        bm.rows() as usize,
+        bm.pitch().unsigned_abs() as usize,
+    );
+    let buf = bm.buffer();
+    // the filtered row has two subpixels more on each side; subpixel i of it sits at x3 = left3 - 2 + i
+    let left3 = slot.bitmap_left() - 2;
+    let base = left3.div_euclid(3);
+    let off = left3.rem_euclid(3) as usize;
+    let n = w3 + 4;
+    let w = (off + n).div_ceil(3);
+    let mut data = Vec::with_capacity(w * h);
+    let mut filtered = vec![0u32; n];
+    for r in 0..h {
+        let row = &buf[r * pitch..r * pitch + w3];
+        let src = |i: isize| -> u32 {
+            usize::try_from(i)
+                .ok()
+                .and_then(|i| row.get(i))
+                .map_or(0, |&v| u32::from(v))
+        };
+        for (i, f) in filtered.iter_mut().enumerate() {
+            let at = i as isize - 2;
+            *f = LCD_FILTER
+                .iter()
+                .enumerate()
+                .map(|(k, wk)| wk * src(at + k as isize - 2))
+                .sum::<u32>()
+                / 256;
+        }
+        for p in 0..w {
+            let sub = |c: usize| {
+                (3 * p + c)
+                    .checked_sub(off)
+                    .and_then(|i| filtered.get(i))
+                    .map_or(0, |&v| v.min(255))
+            };
+            let (r_, g_, b_) = (sub(0), sub(1), sub(2));
+            let (r_, b_) = if bgr { (b_, r_) } else { (r_, b_) };
+            data.push(Lcd(r_ << 16 | g_ << 8 | b_));
+        }
+    }
+    Some(Mask {
+        w: w as u32,
+        h: h as u32,
+        bearing_x: base,
+        bearing_y: slot.bitmap_top(),
+        data: MaskData::Lcd(data),
+    })
 }
 
 fn outline_or_strike(face: &Face, gid: u32, bin: u8, size: f32) -> Option<Mask> {

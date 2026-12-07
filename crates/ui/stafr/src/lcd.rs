@@ -99,5 +99,35 @@ pub fn mode(q: &TextQuality, p: &Place) -> Mode {
     order.map_or(Mode::Grey, Mode::Lcd)
 }
 
+/// A glyph key's bit (in `GlyphId::glyph`, above the glyph id and the subpixel bin) for an LCD mask.
+pub(crate) const LCD: u32 = 1 << 18;
+/// With [`LCD`]: the panel's subpixels run blue, green, red.
+pub(crate) const BGR: u32 = 1 << 19;
+
 /// Give RUN's coverage glyphs the masks of MODE: LCD masks in its order, or grey ones (a colour glyph stays as it is).
-pub fn apply(_run: &mut glitnir::text::TextRun, _mode: Mode) {}
+/// The masks run along x, so a vertical order (`VRgb`, `VBgr`) gets grey ones.
+pub fn apply(run: &mut glitnir::text::TextRun, mode: Mode) {
+    use glitnir::atlas::AtlasKind;
+    let bits = match mode {
+        Mode::Lcd(Order::Rgb) => LCD,
+        Mode::Lcd(Order::Bgr) => LCD | BGR,
+        Mode::Lcd(Order::VRgb | Order::VBgr) | Mode::Grey => 0,
+    };
+    let kind = if bits == 0 {
+        AtlasKind::A8
+    } else {
+        AtlasKind::Lcd
+    };
+    let set = |key: &mut glitnir::atlas::GlyphId, k: &mut AtlasKind| {
+        if *k != AtlasKind::Bgra {
+            key.glyph = (key.glyph & !(LCD | BGR)) | bits;
+            *k = kind;
+        }
+    };
+    for g in &mut run.glyphs {
+        set(&mut g.key, &mut g.kind);
+    }
+    if let Some(e) = &mut run.ellipsis {
+        set(&mut e.key, &mut e.kind);
+    }
+}

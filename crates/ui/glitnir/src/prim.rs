@@ -151,6 +151,26 @@ pub fn over(dst: u32, src: u32, cov: u32) -> u32 {
     (d(24, sa) << 24) | (d(16, sr) << 16) | (d(8, sg) << 8) | d(0, sb)
 }
 
+/// Source-over of premultiplied SRC onto DST with a coverage per channel (an LCD texel, `0x00RRGGBB`): each colour
+/// channel is covered by its own subpixel, the alpha by their mean.
+#[inline]
+pub fn over_lcd(dst: u32, src: u32, cov: u32) -> u32 {
+    if cov == 0 {
+        return dst;
+    }
+    let sa = (src >> 24) & 0xff;
+    let ch = |c: u32| {
+        let k = (cov >> c) & 0xff;
+        let s = ((src >> c) & 0xff) * k / 255;
+        let inv = 255 - sa * k / 255;
+        (s + ((dst >> c) & 0xff) * inv / 255).min(255)
+    };
+    let k = (((cov >> 16) & 0xff) + ((cov >> 8) & 0xff) + (cov & 0xff)) / 3;
+    let a = sa * k / 255;
+    let alpha = (a + ((dst >> 24) & 0xff) * (255 - a) / 255).min(255);
+    (alpha << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)
+}
+
 /// Multiply premultiplied ARGB by an alpha (0..=255): a coverage-tinted colour.
 #[inline]
 fn tint(argb: u32, a: u32) -> u32 {
@@ -308,7 +328,11 @@ fn draw_run(run: &TextRun, atlases: &mut Atlases, clip: Rect, t: &mut Target) {
                 let c = atlases.bgra.texel(&s, (x - gx) as u32, (y - gy) as u32);
                 t.px[i] = over(t.px[i], c, 255);
             }),
-            AtlasKind::Lcd => {}
+            // coverage per subpixel, tinted by the run's colour (an opaque layer's text only: `stafr::lcd`)
+            AtlasKind::Lcd => each_px(t, clip, r, |t, i, x, y| {
+                let c = atlases.lcd.texel(&s, (x - gx) as u32, (y - gy) as u32);
+                t.px[i] = over_lcd(t.px[i], run.color, c.0);
+            }),
         }
     }
 }
