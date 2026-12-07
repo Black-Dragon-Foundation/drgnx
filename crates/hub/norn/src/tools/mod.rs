@@ -486,7 +486,7 @@ pub const OUTSIDE_PROCESS_TOOLS: &[&str] = &[
 
 /// The tools the outside agent's bridge answers itself, in every tier, from the hub's control socket (`mimir::bridge::
 /// Local`): they work while the hub is stalled, so the hub never serves them (`runstav::control` holds their rows).
-pub const BRIDGE_TOOLS: &[&str] = &["hub_status", "hub_stacks"];
+pub const BRIDGE_TOOLS: &[&str] = &["hub_stacks", "hub_status"];
 
 /// Every tool name a bound outside agent gets on top of [`tools`]: the concatenation of each area's slice
 /// ([`OUTSIDE_RECORD_TOOLS`], [`OUTSIDE_WORK_TOOLS`], [`OUTSIDE_MEMORY_TOOLS`], [`OUTSIDE_PROCESS_TOOLS`]; an area adds

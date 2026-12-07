@@ -213,7 +213,9 @@ fn cancel_answers_waiting_asks() {
     );
 }
 
-/// How many threads of this process are named `runners-queue` (Linux: `/proc/self/task`).
+/// How many threads of this process are named `runners-queue` and still run (Linux: `/proc/self/task/TID/stat`). A
+/// thread that `join` returned for is gone for good, but the kernel keeps its task listed for a moment after it woke the
+/// joiner (state `Z` or `X`): such a task is not counted, so the count does not depend on how fast the kernel lets go.
 #[cfg(target_os = "linux")]
 fn owner_threads() -> usize {
     std::fs::read_dir("/proc/self/task")
@@ -221,8 +223,11 @@ fn owner_threads() -> usize {
         .flatten()
         .flatten()
         .filter(|t| {
-            eitri::fs::read_to_string(t.path().join("comm"))
-                .is_ok_and(|name| name.trim() == "runners-queue")
+            // "TID (COMM) STATE ...": COMM may hold spaces and brackets, so the line is cut at its last `)`
+            eitri::fs::read_to_string(t.path().join("stat")).is_ok_and(|stat| {
+                let (head, rest) = stat.rsplit_once(')').unwrap_or_default();
+                head.ends_with("(runners-queue") && !rest.trim_start().starts_with(['Z', 'X'])
+            })
         })
         .count()
 }

@@ -301,7 +301,7 @@ impl Server {
         self.clients.push(Client {
             stream: s,
             buf: Vec::new(),
-            since: stund::Pace::sent_at(stund::Instant::now()),
+            since: stund::Pace::sent_at(crate::clock::now()),
         });
     }
 
@@ -310,7 +310,7 @@ impl Server {
         for mut c in clients {
             match read_line(&mut c) {
                 Read1::More => {
-                    if c.since.since(stund::Instant::now()) < LINE_WITHIN {
+                    if c.since.since(crate::clock::now()) < LINE_WITHIN {
                         self.clients.push(c);
                     }
                 }
@@ -345,7 +345,7 @@ impl Server {
                 None => Err(("unavailable", "the hub's dump is not installed".into())),
             },
             "stop" => {
-                self.stop.ask(false);
+                self.stop.ask_by_control(false);
                 Ok(json!({"stopping": true}))
             }
             "restart" => {
@@ -466,7 +466,7 @@ impl Server {
         }
     }
 
-    /// The open descriptors, once a second. The reserve is closed for the count (the directory needs one) and opened again.
+    /// The open descriptors and the limit, once a second.
     fn count_fds(&mut self) {
         if self.last_count.is_some_and(|t| t.elapsed() < FD_EVERY) {
             return;
@@ -477,17 +477,28 @@ impl Server {
         } else {
             "/dev/fd"
         };
-        drop(self.reserve.take());
-        let n = std::fs::read_dir(dir).map(|d| d.count().saturating_sub(1));
-        self.reserve = File::open("/dev/null").ok();
-        if let Ok(n) = n {
-            self.published.fds.store(n, Ordering::Relaxed);
-        }
         // the limit is read again: a hub may change its own (and tests do)
-        let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile);
-        self.published
-            .fd_limit
-            .store(limit.current.unwrap_or(0), Ordering::Relaxed);
+        let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile)
+            .current
+            .unwrap_or(0);
+        self.published.fd_limit.store(limit, Ordering::Relaxed);
+        // the reserve stays open: another thread would take a descriptor freed for the count, and the next client could
+        // not be accepted. Without a descriptor for the directory, the process has all it may have open.
+        match std::fs::read_dir(dir) {
+            Ok(d) => self
+                .published
+                .fds
+                .store(d.count().saturating_sub(1), Ordering::Relaxed),
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE)) => {
+                self.published.fds.store(
+                    usize::try_from(limit).unwrap_or(usize::MAX),
+                    Ordering::Relaxed,
+                );
+            }
+            Err(e) => self
+                .log
+                .debug(format!("the open descriptors were not counted: {e}")),
+        }
     }
 
     /// The stop's clock: the service manager is told, and a stop that does not end in time is forced.

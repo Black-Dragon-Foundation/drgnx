@@ -43,11 +43,29 @@ pub struct Stop {
     notify: Notify,
     /// 0: not asked; 1: a stop; 2: a restart (it stays a restart once asked).
     asked: AtomicU8,
+    /// Test hooks (`--test-ignore-shutdown`): the control socket's `stop` is answered and ignored.
+    #[cfg(feature = "test-hooks")]
+    ignore_control_stop: AtomicBool,
 }
 
 impl Stop {
     pub fn new() -> Stop {
         Stop::default()
+    }
+
+    /// [`Stop::ask`] for a `stop` of the control socket.
+    pub fn ask_by_control(&self, restart: bool) {
+        #[cfg(feature = "test-hooks")]
+        if self.ignore_control_stop.load(Ordering::Relaxed) {
+            return;
+        }
+        self.ask(restart);
+    }
+
+    /// Test hooks: the control socket's `stop` is answered and ignored, so the CLI's `stop` reaches its signal.
+    #[cfg(feature = "test-hooks")]
+    pub fn ignore_control_stop(&self) {
+        self.ignore_control_stop.store(true, Ordering::Relaxed);
     }
 
     /// Ask the hub to end: with exit 75 when RESTART, else 0. A restart asked once stays a restart.

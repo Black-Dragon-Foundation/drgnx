@@ -223,6 +223,12 @@ fn a_notifier_sends_to_the_socket_it_is_given() {
 
 fn running() -> (tempfile::TempDir, std::path::PathBuf, Arc<Stop>) {
     let dir = tempfile::Builder::new().prefix("c").tempdir().unwrap();
+    // the socket's folder must be private
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
     let socket = dir.path().join("hub.sock");
     let stop = Arc::new(Stop::new());
     let published = Published::new("test-build");

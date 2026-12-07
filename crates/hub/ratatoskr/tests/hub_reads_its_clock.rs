@@ -205,6 +205,11 @@ const RAW_SPAWNS: &[(&str, usize, &str)] = &[
     ),
     // a listener's accept loop: what a connection it takes does is a clock task of its own (`sessions:mcp-connection`)
     ("sessions.rs", 1, "a session's MCP sockets: the accept loop"),
+    (
+        "conn.rs",
+        2,
+        "test hooks: the tasks that block the workers, and the wait for a test group's child; they answer no client",
+    ),
 ];
 
 #[test]

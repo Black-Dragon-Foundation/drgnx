@@ -81,14 +81,16 @@ fn gone(pid: u32) -> bool {
 #[test]
 fn forced_restart_drains_stores_and_reaps_groups() {
     let root = Root::new();
-    let (mut hub, socket, ctl) = started(&root);
+    let socket = root.socket();
+    // the orderly stop takes a minute (`--test-slow-stop-ms`): it cannot end in the 10 s a stop gets
+    let mut hub = Hub::start_with(&root, 1, &["--test-slow-stop-ms", "60000"]);
+    hub.wait_ready(&socket);
+    let ctl = ctl_of(&socket);
     let mut c = Client::open(&socket);
     c.send(json!({"id": 1, "method": "__test_group"}));
     let (answer, _) = c.answer(1);
     let group = answer["result"]["pid"].as_u64().expect("a pid") as u32;
     assert!(!gone(group), "the group runs");
-    block_workers(&socket, 60_000);
-    stale_status(&ctl);
     let asked = stund::real::instant();
     ask(&ctl, "restart", Duration::from_secs(5)).unwrap();
     let status = hub.wait_exit();
@@ -98,6 +100,15 @@ fn forced_restart_drains_stores_and_reaps_groups() {
         asked.elapsed() < Duration::from_secs(25),
         "ended after {:?}",
         asked.elapsed()
+    );
+    // the hub's log says what the forced end did to each group
+    let logs: String = std::fs::read_dir(root.log_dir())
+        .unwrap()
+        .map(|e| eitri::fs::read_to_string(e.unwrap().path()).unwrap_or_default())
+        .collect();
+    assert!(
+        logs.contains("the forced end ended the process group"),
+        "the forced end found no group to end: {logs}"
     );
     skuld::wait_until("the process group is gone", 30, || {
         gone(group).then_some(())
@@ -115,18 +126,19 @@ fn control_socket_accepts_at_the_fd_limit() {
     c.send(json!({"id": 1, "method": "__test_nofile", "params": {"spare": 6}}));
     let (answer, _) = c.answer(1);
     let limit = answer["result"]["limit"].as_u64().expect("a limit");
-    // more connections than the hub has descriptors for: the kernel takes them, the hub cannot accept them
-    let held: Vec<_> = (0..24)
-        .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
-        .collect();
-    let pong = ask(&ctl, "ping", Duration::from_secs(5)).unwrap();
-    assert_eq!(pong["pong"], json!(true));
-    let status = skuld::wait_until("status shows the new limit", 30, || {
+    // the control thread has read the new limit
+    skuld::wait_until("status shows the new limit", 30, || {
         let s = ask(&ctl, "status", Duration::from_secs(5)).ok()?;
         (s["fd_limit"] == json!(limit)).then_some(s)
     });
-    let fds = status["fds"].as_u64().unwrap();
-    assert!(fds > 0 && fds <= limit, "{fds} open of {limit}");
+    // more connections than the hub has descriptors for: the kernel takes them, the main socket takes what it can
+    let held: Vec<_> = (0..24)
+        .map(|_| std::os::unix::net::UnixStream::connect(&socket).unwrap())
+        .collect();
+    // the hub has no descriptor left, and the control socket still answers: its reserve is the client's
+    let status = ask(&ctl, "status", Duration::from_secs(5)).unwrap();
+    assert_eq!(status["fd_limit"], json!(limit), "{status}");
+    assert_eq!(status["ready"], json!(true), "{status}");
     drop(held);
 }
 

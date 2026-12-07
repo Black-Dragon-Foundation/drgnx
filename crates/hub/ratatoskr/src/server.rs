@@ -163,8 +163,13 @@ pub async fn run(args: ServeArgs) -> Exit {
         }
     };
     #[cfg(feature = "test-hooks")]
-    if args.test_control_panic {
-        control.test_panic();
+    {
+        if args.test_control_panic {
+            control.test_panic();
+        }
+        if args.ignore_shutdown {
+            stop.ignore_control_stop();
+        }
     }
     // a recorded or replayed run: the recorder, or the replayer the providers are pointed at, before any setting is read
     if let Err(e) = crate::recording::start(&env, crate::version::COMMIT).await {
