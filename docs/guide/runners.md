@@ -139,6 +139,13 @@ On an NVIDIA machine drgnx reads the card through the driver's own library (noth
 through the kernel's files: utilisation, memory used and total, temperature and power, for all the cards together. A
 runner with no GPU, no driver, or a Mac (not yet), shows no GPU series and says nothing is wrong.
 
+## The link to a runner
+
+`drgnx runner list` adds a line for a runner the hub has heard and read the clock of:
+`ping 24 ms · skew -0.35 s (±12 ms) · heard 5 s ago`. The ping is the round trip of the last check, the skew is the
+runner's clock minus the hub's (and how sure that is), and heard is when any message of the runner last came (in minutes
+after two minutes). A runner the hub has not heard since it started has no such line.
+
 ## Memory peaks
 
 Every runner job records its biggest processes by memory peak, sampled from its cgroup every 50 ms and read once more

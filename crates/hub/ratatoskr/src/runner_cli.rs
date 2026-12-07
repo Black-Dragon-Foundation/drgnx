@@ -715,11 +715,29 @@ fn wrap(text: &str, indent: usize) -> Vec<String> {
 /// name, trust, profile and accept; then its size, jobs, disk and last check; a runner that is out of rotation says why
 /// on a line of its own.
 pub fn format_list(list: &Value) -> String {
-    format_list_at(list, 0)
+    format_list_at(list, crate::clock::wall_secs() as u64)
+}
+
+/// The line of a runner's LINK (`runners/list`'s `link`): its round trip, its clock's skew (signed, in seconds, with how
+/// sure it is) and how long ago any frame of it came, at NOW.
+fn link_line(link: &Value, now: u64) -> Option<String> {
+    let ping = link["ping_ms"].as_u64()?;
+    let skew = link["skew_ms"].as_i64()?;
+    let within = link["skew_within_ms"].as_u64().unwrap_or(0);
+    let ago = now.saturating_sub(link["heard_at"].as_u64()?);
+    let ago = if ago < 120 {
+        format!("{ago} s")
+    } else {
+        format!("{} min", ago / 60)
+    };
+    Some(format!(
+        "  ping {ping} ms · skew {:+.2} s (±{within} ms) · heard {ago} ago",
+        skew as f64 / 1000.0
+    ))
 }
 
 /// [`format_list`] at NOW (seconds since the epoch): a runner with a link also says how long ago it was heard.
-pub fn format_list_at(list: &Value, _now: u64) -> String {
+pub fn format_list_at(list: &Value, now: u64) -> String {
     let runners = list["runners"].as_array().cloned().unwrap_or_default();
     if runners.is_empty() {
         return "no runners: drgnx runner add HOST --trust mine\n".into();
@@ -755,6 +773,10 @@ pub fn format_list_at(list: &Value, _now: u64) -> String {
         }
         out.push_str(&line.chars().take(WIDTH).collect::<String>());
         out.push('\n');
+        if let Some(l) = link_line(&r["link"], now) {
+            out.push_str(&l.chars().take(WIDTH).collect::<String>());
+            out.push('\n');
+        }
         if !ready {
             for l in wrap(&state, 2) {
                 out.push_str(&l);

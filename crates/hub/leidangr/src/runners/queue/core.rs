@@ -326,8 +326,16 @@ impl Core {
 
     /// Runner NAME's link as the hub last saw it: its round trip and clock skew from the last `pong`, and when any frame
     /// of it last came. None when it was never heard or never answered a `ping` (the state is not kept over a restart).
-    pub(super) fn link_health(&self, _name: &str) -> Option<runstav::methods::runners::LinkHealth> {
-        None
+    pub(super) fn link_health(&self, name: &str) -> Option<runstav::methods::runners::LinkHealth> {
+        let r = self.runners.get(name)?;
+        let (skew, heard_at) = (r.skew?, r.heard_at?);
+        Some(runstav::methods::runners::LinkHealth {
+            // the reading's `within` is half the round trip
+            ping_ms: skew.within_ms * 2,
+            skew_ms: skew.ms,
+            skew_within_ms: skew.within_ms,
+            heard_at,
+        })
     }
 
     /// How many jobs are on runner NAME (offered, running, detached or stopping there).
