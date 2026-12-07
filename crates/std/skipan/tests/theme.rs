@@ -53,3 +53,35 @@ fn theme_switch_redraws() {
     assert_eq!(e.kind(), villa::Kind::NotFound);
     assert_eq!(sw.current().name(), "dark");
 }
+
+#[test]
+fn a_switch_follows_a_theme_setting_the_shipped_table_defined() {
+    // the editor's settings define `ui.theme` from `settings/defaults.toml` before the switch starts
+    let settings = Arc::new(Settings::new());
+    settings
+        .define(THEME_KEY, skipan::Kind::Str, json!("dark"))
+        .expect("defines");
+    let sw = ThemeSwitch::new(Arc::clone(&settings), Theme::builtin());
+    assert!(
+        sw.is_ok(),
+        "a defined key refused the switch: {:?}",
+        sw.err()
+    );
+}
+
+#[test]
+fn an_unknown_theme_at_the_start_falls_back_to_the_default() {
+    // a typo in the user's file never stops the editor: it starts in the default theme
+    let settings = Arc::new(Settings::new());
+    settings
+        .define(THEME_KEY, skipan::Kind::Str, json!("dark"))
+        .expect("defines");
+    settings
+        .set_override(THEME_KEY, json!("nope"), None, "test")
+        .expect("sets");
+    let sw = ThemeSwitch::new(Arc::clone(&settings), Theme::builtin());
+    assert_eq!(
+        sw.ok().map(|s| s.current().name().to_owned()),
+        Some("dark".to_owned())
+    );
+}
