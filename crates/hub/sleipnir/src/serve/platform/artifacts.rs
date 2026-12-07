@@ -590,7 +590,7 @@ fn image_job(
 ) -> villa::Result<Vec<String>> {
     let b = spec.derived.build.as_ref().ok_or_else(|| bad("no build"))?;
     let mut argv = vec!["podman".to_string()];
-    argv.extend(image::job_argv(b, src, dir, ra)?);
+    argv.extend(image::job_argv(b, src, &dir.join("dnf"), dir, ra)?);
     Ok(argv)
 }
 
@@ -933,6 +933,83 @@ mod tests {
             r.outputs.iter().all(|o| !o.host.starts_with("/r/pool")),
             "a networked stage leased a pooled folder: {:?}",
             r.outputs
+        );
+    }
+
+    fn image_spec(c: char, role: Role) -> JobSpec {
+        let mut spec = crate::serve::tests_spec();
+        spec.role = role;
+        spec.derived.build = Some(forseti::artifact::ArtifactBuild {
+            kind: "image".into(),
+            key: ArtifactKey(c.to_string().repeat(64)),
+            name: "ci-rust-image".into(),
+            steps: vec![],
+            keep: None,
+            image: Some(forseti::artifact::ImageBuild {
+                containerfile: "Containerfile".into(),
+                context: ".".into(),
+                repo: "registry.example/p".into(),
+                digest: None,
+                index: None,
+                allow: vec![],
+            }),
+        });
+        spec
+    }
+
+    /// The host folder an image build's argv mounts at the recipe's cache path.
+    fn build_cache_of(plan: Plan) -> PathBuf {
+        let Plan::Host { argv, .. } = plan else {
+            panic!("an image build is a host command")
+        };
+        let v = argv
+            .iter()
+            .find_map(|a| a.strip_suffix(":/var/cache/drgnx-build:Z"))
+            .unwrap_or_else(|| panic!("no package cache in {argv:?}"));
+        PathBuf::from(v)
+    }
+
+    /// [D] tmpfs root. Every image build of one project, trust and role gets the same package cache, a folder of the
+    /// runner's cache tree (so downloads stay between builds and the disk rules bound it, registered as a cache); a
+    /// gate's build never gets an author's, and the cache is not the build's own job folder.
+    #[test]
+    fn image_builds_share_one_package_cache_per_role_under_the_runners_cache_tree() {
+        let t = tempfile::tempdir().unwrap();
+        let (root, dir_a, src) = folders(t.path());
+        let dir_b = t.path().join("job2");
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let plan = |dir: &Path, c: char, role: Role, id: &str| {
+            let at = Attempt {
+                id,
+                pooled: &[],
+                jobs: 1,
+            };
+            prepare(
+                &root,
+                dir,
+                &src,
+                &image_spec(c, role),
+                &at,
+                &RunnerArgs::local("0000aaaa"),
+            )
+            .unwrap()
+        };
+        let a = build_cache_of(plan(&dir_a, 'a', Role::Author, "a.1"));
+        let b = build_cache_of(plan(&dir_b, 'b', Role::Author, "b.1"));
+        let g = build_cache_of(plan(&dir_b, 'c', Role::Gate, "c.1"));
+        assert_eq!(a, b, "two builds of one role share the cache");
+        assert_ne!(a, g, "a gate never reads an author's cache");
+        assert!(a.starts_with(root.join("cache")) && a.is_dir(), "{a:?}");
+        assert!(!a.starts_with(&dir_a) && !a.starts_with(&dir_b), "{a:?}");
+        let rel = a.strip_prefix(&root).unwrap();
+        let id = format!("cache:{}", rel.display());
+        assert!(
+            Register::open(&root)
+                .unwrap()
+                .items()
+                .iter()
+                .any(|i| i.id == id),
+            "the disk register does not hold {id}"
         );
     }
 
