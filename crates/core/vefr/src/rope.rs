@@ -521,6 +521,30 @@ impl Rope {
         self.summary().chars as usize
     }
 
+    /// The char offset of byte `off` (the end when `off` is past it; inside a char, that char's start).
+    pub fn char_of_offset(&self, off: usize) -> usize {
+        if off >= self.len() {
+            return self.char_len();
+        }
+        let cx = self.cx();
+        let mut c = self.tree.cursor::<Dimensions<usize, CharOffset>>(cx);
+        c.seek(&off, Bias::Right);
+        let Some(item) = c.item() else {
+            return self.char_len();
+        };
+        let Dimensions(start, CharOffset(chars), ()) = *c.start();
+        let b = item.bytes(cx);
+        let upto = (off - start).min(b.len());
+        let head = &b[..upto];
+        if head.is_ascii() {
+            return chars + upto;
+        }
+        let started = (0..upto).filter(|&i| is_boundary(b, i)).count();
+        // inside a char: that char's start, so the char itself is not counted
+        let inside = upto < b.len() && !is_boundary(b, upto);
+        chars + started - usize::from(inside)
+    }
+
     /// The byte offset of char `ch` (the end when `ch` is past it).
     pub fn offset_of_char(&self, ch: usize) -> usize {
         let cx = self.cx();

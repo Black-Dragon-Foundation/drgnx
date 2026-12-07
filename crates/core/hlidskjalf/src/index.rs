@@ -383,35 +383,27 @@ fn chunked(lines: Vec<Line>) -> Vec<Chunk> {
     lines.chunks(per).map(|c| Chunk::new(c.to_vec())).collect()
 }
 
-/// Split TEXT (PARTS in order: the bytes of whole lines) into lines.  MULTIBYTE counts a character per UTF-8-style
-/// lead byte (Emacs's internal form), else one per byte; TAB_WIDTH sets the columns a tab reaches.  Text with no
-/// newline at its end ends with a line of its own; so does text TO_END (reaching the end of the buffer text), whose
+/// Split TEXT (PARTS in order: the bytes of whole lines) into lines.  A character is one UTF-8 lead byte (text that is
+/// not valid UTF-8 counts a char per lead byte, as `vefr` does); TAB_WIDTH sets the columns a tab reaches.  Text with
+/// no newline at its end ends with a line of its own; so does text TO_END (reaching the end of the buffer text), whose
 /// last line is empty after a final newline.  Every character has width 1 but ASCII's own ([`parse_with`]).
-pub fn parse(parts: &[&[u8]], multibyte: bool, tab_width: u16, to_end: bool) -> Vec<Line> {
-    parse_with(parts, multibyte, tab_width, to_end, &Widths::default())
+pub fn parse(parts: &[&[u8]], tab_width: u32, to_end: bool) -> Vec<Line> {
+    parse_with(parts, tab_width, to_end, &Widths::default())
 }
 
 /// [`parse`], each line's display width counted in the same pass: a printable ASCII byte 1 with no lookup, a tab to
-/// the next TAB_WIDTH stop, another control character 2 (`^X`), a unibyte text's byte past ASCII 4 (`\NNN`), any
-/// other character its width in WIDTHS.
-pub fn parse_with(
-    parts: &[&[u8]],
-    multibyte: bool,
-    tab_width: u16,
-    to_end: bool,
-    widths: &Widths,
-) -> Vec<Line> {
-    let tw = u32::from(tab_width.max(1));
+/// the next TAB_WIDTH stop, another control character 2 (`^X`), any other character its width in WIDTHS.
+pub fn parse_with(parts: &[&[u8]], tab_width: u32, to_end: bool, widths: &Widths) -> Vec<Line> {
+    let tw = tab_width.clamp(1, u32::from(u16::MAX));
     let mut out = Vec::new();
     let (mut len, mut col, mut lead, mut last_nl) = (0u32, 0u32, true, false);
     let mut lc = 0u32;
     // the display columns so far, and the character being decoded: its bits and the continuation bytes still due
     let (mut cols, mut cp, mut due) = (0u32, 0u32, 0u32);
-    let mut raw = false;
     for part in parts {
         for &b in *part {
             last_nl = false;
-            if !multibyte || b & 0xC0 != 0x80 {
+            if b & 0xC0 != 0x80 {
                 len += 1;
             }
             if b < 0x80 {
@@ -422,25 +414,17 @@ pub fn parse_with(
                     b'\n' => 0,
                     _ => 2,
                 });
-            } else if !multibyte {
-                cols = cols.saturating_add(4);
             } else if b & 0xC0 == 0x80 {
                 if due > 0 {
-                    cp = if raw {
-                        cp + u32::from(b & 0x3F)
-                    } else {
-                        cp << 6 | u32::from(b & 0x3F)
-                    };
+                    cp = cp << 6 | u32::from(b & 0x3F);
                     due -= 1;
                     if due == 0 {
                         cols = cols.saturating_add(widths.of(cp));
                     }
                 }
             } else {
-                raw = b < 0xC2;
                 (cp, due) = match b {
-                    // a raw byte (Emacs's eight-bit characters, #x3FFF80 up)
-                    0xC0..=0xC1 => (0x3F_FF80 + (u32::from(b & 1) << 6), 1),
+                    0xC0..=0xC1 => (0, 0),
                     0xC2..=0xDF => (u32::from(b & 0x1F), 1),
                     0xE0..=0xEF => (u32::from(b & 0x0F), 2),
                     0xF0..=0xF7 => (u32::from(b & 0x07), 3),
@@ -505,7 +489,7 @@ mod tests {
 
     #[test]
     fn parse_counts_characters_and_indent() {
-        let l = parse(&[b"  a\n\tb\xc3\xa9\n", b"\n  "], true, 8, true);
+        let l = parse(&[b"  a\n\tb\xc3\xa9\n", b"\n  "], 8, true);
         assert_eq!(
             l,
             vec![
@@ -538,7 +522,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            parse(&[b"x\n"], false, 8, false),
+            parse(&[b"x\n"], 8, false),
             vec![Line {
                 len: 2,
                 indent: 0,
@@ -552,7 +536,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            parse(&[b"x\n"], false, 8, true),
+            parse(&[b"x\n"], 8, true),
             vec![
                 Line {
                     len: 2,
@@ -564,7 +548,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            parse(&[], true, 8, false),
+            parse(&[], 8, false),
             vec![Line {
                 len: 0,
                 indent: BLANK,

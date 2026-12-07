@@ -2,6 +2,7 @@
 
 pub mod args;
 pub mod displays;
+pub mod folds;
 pub mod fonts;
 pub mod frame;
 pub mod frames;

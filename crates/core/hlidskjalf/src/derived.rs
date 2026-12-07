@@ -19,11 +19,11 @@ pub const KIND_HEADING: u8 = 8;
 
 /// The range of lines A..=B as positions: A's start to B's end, its newline left out.
 fn range(idx: &LineIndex, a: u64, b: u64, kind: u8) -> Fold {
-    let beg = idx.start_of(a) + 1;
+    let beg = idx.start_of(a);
     let len = u64::from(idx.line(b).len);
     // every line but the text's last ends in a newline
     let nl = u64::from(b + 1 < idx.lines());
-    let end = idx.start_of(b) + 1 + len - nl;
+    let end = idx.start_of(b) + len - nl;
     Fold {
         beg,
         end,
@@ -69,10 +69,10 @@ pub fn headings(idx: &LineIndex, headings: &[Section]) -> Vec<Fold> {
     let lines = idx.lines();
     let mut out = Vec::new();
     for (i, h) in headings.iter().enumerate() {
-        let a = idx.line_at(h.pos - 1);
+        let a = idx.line_at(h.pos);
         let next = headings[i + 1..].iter().find(|n| level(n) <= level(h));
         let b = match next {
-            Some(n) => idx.line_at(n.pos - 1).saturating_sub(1),
+            Some(n) => idx.line_at(n.pos).saturating_sub(1),
             None => lines.saturating_sub(1),
         };
         // a final empty line (the text's last newline) is not the section's

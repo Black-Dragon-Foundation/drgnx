@@ -45,6 +45,13 @@ When there is no socket, `ratatoskr ensure` runs once (`Opts::ensure` names the 
 environment, which carries the editor's profile (`DRGNX_PROFILE`), so the hub it starts is the profile's own. The editor
 option `--no-ensure` sets no binary, so no hub is started. The first frame never waits for it. The link goes on dialling by its backoff.
 
+The link also waits for the hub by an event (`appears.rs`). The OS watches the nearest folder that exists of the socket's
+path (`notify`; no standard owns file events, and the hub's own watches use it the same way). When the socket, its cap
+file or a folder on the way to them appears, the link dials at once: in `Backoff`, whatever the delay says, and in
+`GaveUp`, so a hub that starts after the 600 s is found without `Hub::retry`. The backoff timer stays as the fallback
+(where the OS gives no watch). With no hub and no change in the folder nothing wakes: there is no poll. `Hub::dials`
+counts the dials, for the idle row.
+
 ## Idle
 
 With no call in flight a `Ready` link waits on nothing timed: it wakes only for the socket or a command.

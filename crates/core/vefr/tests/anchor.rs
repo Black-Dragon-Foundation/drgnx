@@ -2,7 +2,7 @@
 //!
 //! test-pattern: pure (D). A buffer, edits and anchors in, positions and errors out; no clock, no files.
 
-use vefr::{ANCHOR_WINDOW, Anchor, Bias, Buffer, Edit, Stamp, WriterKey};
+use vefr::{ANCHOR_WINDOW, Anchor, Bias, Buffer, Edit, Moved, Stamp, WriterKey};
 
 fn stamp(w: u8, seq: u64) -> Stamp {
     Stamp {
@@ -128,6 +128,48 @@ fn bias_decides_an_insert_at_the_anchor() {
     assert_eq!(
         (b.resolve(&l2).expect("l"), b.resolve(&r2).expect("r")),
         (0, 2)
+    );
+}
+
+#[test]
+fn the_edits_since_a_version_are_the_kept_edits_after_it() {
+    let mut b = Buffer::from_bytes(b"0123456789");
+    b.apply(edit(0, 0, "abc"), stamp(1, 0)).expect("inside");
+    let at_one = b.local_version();
+    b.apply(edit(4, 2, "é"), stamp(1, 1)).expect("inside");
+    b.apply(edit(1, 0, "xy"), stamp(1, 2)).expect("inside");
+    assert_eq!(
+        b.edits_since(at_one).expect("kept"),
+        [
+            Moved {
+                at: 4,
+                del: 2,
+                ins: 1
+            },
+            Moved {
+                at: 1,
+                del: 0,
+                ins: 2
+            }
+        ]
+    );
+    assert!(b.edits_since(b.local_version()).expect("none").is_empty());
+    assert_eq!(b.edits_since(0).expect("all").len(), 3);
+    // a version the text has not reached is `Invalid`
+    assert_eq!(
+        b.edits_since(b.local_version() + 1)
+            .expect_err("future")
+            .kind(),
+        villa::Kind::Invalid
+    );
+    // a version older than the window is `Conflict`
+    for i in 0..ANCHOR_WINDOW {
+        b.apply(edit(0, 0, "a"), stamp(1, 3 + i as u64))
+            .expect("inside");
+    }
+    assert_eq!(
+        b.edits_since(0).expect_err("older").kind(),
+        villa::Kind::Conflict
     );
 }
 

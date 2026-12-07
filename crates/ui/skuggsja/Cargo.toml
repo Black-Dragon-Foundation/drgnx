@@ -1,0 +1,32 @@
+[package]
+name = "skuggsja"
+description = "The buffer's display layers: folds, tabs and wrap over vefr's text and skjal's view, only the visible lines shaped, and highlighting on the pool from the packs' grammars"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+villa.workspace = true
+saman.workspace = true
+tracing.workspace = true
+kvardi.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
+tree-sitter.workspace = true
+mot = { path = "../../std/mot", version = "0.1.0" }
+vefr = { path = "../../core/vefr", version = "0.1.0" }  # the text
+skjal = { path = "../skjal", version = "0.1.0" }  # the view: scroll, folds, wrap
+stafr = { path = "../stafr", version = "0.1.0" }  # the one line cache and the fonts
+glitnir = { path = "../glitnir", version = "0.1.0" }  # the text runs a layout hands out
+skald = { path = "../../hub/skald", version = "0.1.0" }  # the grammars the pack job built, loaded as the hub loads them
+
+[dev-dependencies]
+skra = { path = "../../core/skra", version = "0.1.0" }  # a document id for a view
+proptest.workspace = true
+tokio = { workspace = true, features = ["sync", "rt", "macros"] }
+
+[lints]
+workspace = true

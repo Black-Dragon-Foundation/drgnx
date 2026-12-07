@@ -27,22 +27,19 @@ bar's marks and folding. It keeps, for each buffer text a window shows with the 
   it and their names (the group `name`, else the first group, else the match), found at each build and in each edit's
   lines, kept sorted and shifted like the marks; the minimap draws them as labels (`sections.rs`).
 
-Positions are Emacs's: 1-based characters over the whole text, narrowing ignored. Emacs feeds the model from
-`src/nidhogg-lines.c`: the change hook at every buffer-text change site (beside the edit history's), a rebuild when the
-text is replaced as a whole, and the `nidhogg-lines-*` functions.
+Positions are `vefr` chars: 0-based, over the whole text (no narrowing, no BEGV or ZV). Lines count from 0. The model is
+built from a `vefr::Buffer` (`Model::build(&Buffer, tab_width)`) and is told each change with the buffer after it
+(`Model::edit(start, old_end, new_end, &Buffer)`). It is derived state: the folds a pane shows are the pane's own
+(`skjal::View.folds`), and the model is told the hidden ranges after each change (`docs/develop/display.md`).
 
 ## Crate rules
 
-- Standard library, and `regex-lite` (exact pin, no default features) for the MARK sections' expression, which
-  drgnx documents in Rust regex syntax, and the search's translated queries; nothing else.
+- Standard library, `vefr` for the text, and `regex-lite` (exact pin, no default features) for the MARK sections'
+  expression, which drgnx documents in Rust regex syntax, and the search's translated queries; nothing else.
 - The first build of a text of 1 MB or more runs on a thread of its own, from a copy of the text; the edits made
-  meanwhile are kept and replayed when it is installed. Everything else runs on the thread that holds Emacs's global
-  lock.
-- The C ABI is `include/hlidskjalf.h` (`src/abi.rs`); every entry point catches a panic.
-- Builds on Rust 1.93 (the glue's floor). Carried by the glitnir crate, so libglitnir.a and the glue's libnhglue.a
-  hold it.
+  meanwhile are kept and replayed when it is installed.
+- It has no C ABI: the crate is Rust, called from the UI's own code.
 
 ## Checks
 
-`check.sh --container fedora-45`: fmt, clippy (`-D warnings`), the tests (`tests/model.rs` replays random edits against
-a plain text), the licence policy.
+The crate's tests (`tests/model.rs` replays random edits against a plain text) run with the workspace's: `tooling/drgnx-check.sh WT tag=T fmt clippy build nextest`.

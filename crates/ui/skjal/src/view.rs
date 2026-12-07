@@ -48,6 +48,75 @@ impl Folds {
         }
         Ok(())
     }
+
+    /// Drops the folds whose first line the edits since their anchors changed; returns how many went. Call before
+    /// `rebase`, which puts the anchors at the buffer's version now.
+    ///
+    /// The rule, for each fold: the edits kept since its anchors are carried to the text now, and the fold goes when one
+    /// of them touches its head line (the line its range starts in). An insertion touches the line when it starts at or
+    /// before the line's end and ends after the line's start, so a whole line typed above the head touches nothing. A
+    /// deletion touches it when it leaves its cut inside the line, not at the line's start. A fold whose anchors are
+    /// older than the edits the text remembers goes too: it cannot be placed.
+    pub fn drop_edited(&mut self, buf: &Buffer) -> villa::Result<usize> {
+        let before = self.ranges.len();
+        let mut keep = Vec::with_capacity(before);
+        for (a, b) in std::mem::take(&mut self.ranges) {
+            let Ok(edits) = buf.edits_since(a.version) else {
+                continue;
+            };
+            let head = buf.resolve(&Anchor {
+                bias: Bias::Left,
+                ..a
+            })?;
+            let line = buf.line_chars(buf.line_of_char(head)).unwrap_or(head..head);
+            let touched = edits.iter().enumerate().any(|(i, m)| {
+                let at = carry(m.at, &edits[i + 1..]);
+                let end = carry(m.at + m.ins, &edits[i + 1..]);
+                if m.ins > 0 && at <= line.end && end > line.start {
+                    return true;
+                }
+                m.del > 0 && at > line.start && at <= line.end
+            });
+            if !touched {
+                keep.push((a, b));
+            }
+        }
+        self.ranges = keep;
+        Ok(before - self.ranges.len())
+    }
+
+    /// Drops every fold that lies inside the chars FROM..TO.
+    pub fn remove_within(&mut self, buf: &Buffer, from: usize, to: usize) -> villa::Result<()> {
+        let mut keep = Vec::with_capacity(self.ranges.len());
+        for (a, b) in std::mem::take(&mut self.ranges) {
+            let (x, y) = (buf.resolve(&a)?, buf.resolve(&b)?);
+            if !(from <= x && y <= to) {
+                keep.push((a, b));
+            }
+        }
+        self.ranges = keep;
+        Ok(())
+    }
+
+    /// Drops every fold.
+    pub fn clear(&mut self) {
+        self.ranges.clear();
+    }
+}
+
+/// The char P carried through the edits `later` (a position before the first of them): at or inside an edit goes to
+/// its start.
+fn carry(mut p: usize, later: &[vefr::Moved]) -> usize {
+    for m in later {
+        p = if p < m.at {
+            p
+        } else if p > m.at + m.del {
+            p + m.ins - m.del
+        } else {
+            m.at
+        };
+    }
+    p
 }
 
 #[derive(Clone, Debug)]
