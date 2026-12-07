@@ -39615,7 +39615,6 @@
         "$defs": {
           "MutationWrite": {
             "additionalProperties": false,
-            "description": "One row of a plan's mutations table: the mutation `m` of task `task` (`Task 3`, `3`), what it changes, and the\ntest row that must fail on it.",
             "properties": {
               "m": {
                 "maxLength": 16,
@@ -39790,7 +39789,7 @@
             ]
           },
           "mutations": {
-            "description": "The plan's mutations table (replaces it): each mutation, its task and the test row that must catch it.",
+            "description": "The plan's mutations table (replaces it).",
             "items": {
               "$ref": "#/$defs/MutationWrite"
             },

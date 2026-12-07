@@ -270,9 +270,16 @@ mod tests {
                     call(Some(false), "ext:claude:7-abcdef"),
                 ]
             );
-            match read.call(&(coord, outside(None)), read_args).await {
+            // a kind the user did not bind in the folder
+            let unbound = Identity::Outside {
+                id: "ext:codex:8-abcdef".into(),
+                kind: "codex".into(),
+                home: Some(dir.path().to_path_buf()),
+                role: None,
+            };
+            match read.call(&(coord, unbound), read_args).await {
                 ToolResult::Err(t) => assert!(
-                    t.contains("record_conflict_read needs the user's binding for claude agents"),
+                    t.contains("record_conflict_read needs the user's binding for codex agents"),
                     "{t}"
                 ),
                 _ => panic!("an unbound outside agent read a conflict"),
