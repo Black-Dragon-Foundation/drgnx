@@ -581,8 +581,9 @@ fn class_of(r: &WaitReason, runner: &str, state: Option<&RunnerState>) -> Class 
         WaitReason::Features(_) => Class::NeedsUser(format!("drgnx runner check {runner}")),
         WaitReason::Trust(_)
         | WaitReason::Os(_)
-        | WaitReason::Pinned
+        | WaitReason::Pinned(_)
         | WaitReason::Mode
+        | WaitReason::LightOnly
         | WaitReason::Matrix
         | WaitReason::NotRegistered(_)
         | WaitReason::NotAllowed(_)
@@ -654,6 +655,10 @@ struct Remote {
     /// offered to it again until the count of its probes can change, which is an attempt that finished there or a new
     /// link ([`Queue::probe_may_end`]). Event-driven: no timer clears it.
     probe_held: BTreeMap<String, WaitReason>,
+    /// The jobs it refused for a reason that does not end by itself ([`Class::Never`]: its light-only mode, a mode, an
+    /// OS), each with its reason: the job is no candidate there, and its `why` says so, until the runner's state
+    /// changes: a new link, or a change of its battery ([`Queue::never_may_end`]). Event-driven: no timer clears it.
+    never_held: BTreeMap<String, WaitReason>,
     /// The link ([`Session::id`]) its last `hello-ok` came on (0: none yet): before it, the runner is no candidate,
     /// no copy there is a source, and it hears no pins (artifact placement spec §12).
     hello_link: u64,
@@ -1259,7 +1264,9 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::Gap { secs } => format!("the next start is in {secs} s"),
         WaitReason::Threads => "every job slot of the machine is in use".into(),
         WaitReason::Trust(why) => why.clone(),
-        WaitReason::Pinned => "its machine can't take it now".into(),
+        WaitReason::Pinned(to) => {
+            format!("fixed to {to}, which can't take it now (a pin, not a limit of the others)")
+        }
         WaitReason::NeedsLogin => "its runner needs a login".into(),
         WaitReason::NeedsKeys => "its runner needs keys".into(),
         WaitReason::CloudCap(why) => why.clone(),
@@ -1267,6 +1274,9 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::OldProtocol => "its runner speaks an old protocol".into(),
         WaitReason::Unproven => "its runner's health check has not passed yet".into(),
         WaitReason::Mode => "the project's send mode keeps it on this machine".into(),
+        WaitReason::LightOnly => {
+            "the machine takes light jobs only now (its light-only mode); a heavy job waits for its window".into()
+        }
         WaitReason::Os(Os::Macos) => "needs a Mac runner".into(),
         WaitReason::Os(Os::Linux) => "needs a Linux machine".into(),
         WaitReason::Features(f) => {
@@ -2015,6 +2025,7 @@ impl Queue {
                 upgrade: None,
                 gap_until: 0,
                 probe_held: BTreeMap::new(),
+                never_held: BTreeMap::new(),
                 hello_link: 0,
             },
         );

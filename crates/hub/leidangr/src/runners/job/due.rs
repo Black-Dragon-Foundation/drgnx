@@ -60,7 +60,7 @@ mod tests {
             ),
             refusal(
                 "local",
-                WaitReason::Pinned,
+                WaitReason::Pinned("local".into()),
                 super::super::phase::Class::Never,
             ),
         ])

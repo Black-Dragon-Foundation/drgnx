@@ -615,8 +615,8 @@ pub enum WaitReason {
     Threads,
     /// The trust table forbids every runner that could take it; the text says why.
     Trust(String),
-    /// Pinned to a machine that can't take it now.
-    Pinned,
+    /// Fixed to the machine named, which can't take it now: a pin (`on`, or local only), not that machine's own limit.
+    Pinned(String),
     NeedsLogin,
     NeedsKeys,
     CloudCap(String),
@@ -627,6 +627,8 @@ pub enum WaitReason {
     Unproven,
     /// The project's send mode or the runner's accept mode keeps it off.
     Mode,
+    /// The machine takes light jobs only now (its light-only mode, until its window opens): a heavy job waits.
+    LightOnly,
     /// No runner offers the OS the job needs (`macos`: "needs a Mac runner").
     Os(Os),
     /// The runner lacks these features.

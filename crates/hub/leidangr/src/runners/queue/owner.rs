@@ -507,6 +507,7 @@ impl Queue {
             r.ready = None;
             r.gap_until = 0;
             r.probe_held.clear();
+            r.never_held.clear();
             fresh.runners.insert(name, r);
         }
         let old = std::mem::replace(st, fresh);

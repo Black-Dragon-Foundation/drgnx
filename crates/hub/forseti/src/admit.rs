@@ -154,7 +154,7 @@ pub fn admit_with_need(
     }
     // a machine admitted by count (no probe, or macOS) keeps the machine's own rules: light-only and the battery
     if limits.light_only_at(m.now) && job.spec.heavy() {
-        return Err(WaitReason::Mode);
+        return Err(WaitReason::LightOnly);
     }
     if limits.no_jobs_on_battery && !m.on_ac {
         return Err(WaitReason::OnBattery);

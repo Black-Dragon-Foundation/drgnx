@@ -213,7 +213,8 @@ fn check(
     let pinned_away =
         (spec.local_only && !c.local) || spec.on.as_ref().is_some_and(|on| *on != c.name);
     if pinned_away {
-        return Err((STAGE_TRUST, WaitReason::Pinned));
+        let to = spec.on.clone().unwrap_or_else(|| "this machine".into());
+        return Err((STAGE_TRUST, WaitReason::Pinned(to)));
     }
     if spec.os != c.os {
         return Err((STAGE_OS, WaitReason::Os(spec.os)));

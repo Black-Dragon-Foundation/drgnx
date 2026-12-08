@@ -368,6 +368,14 @@ impl Queue {
         }
     }
 
+    /// Runner NAME's state changed (a new link, its battery, its switches): what it refused for a reason that does not end
+    /// by itself ([`Class::Never`]) is offered to it again.
+    pub(super) fn never_may_end(st: &mut Core, name: &str) {
+        if let Some(r) = st.runners.get_mut(name) {
+            r.never_held.clear();
+        }
+    }
+
     /// Canary JOB of a health check that was dropped (its link lost or replaced) never ran to a verdict, and ends so (a
     /// no-op when the loss ended it already); the check is gone, so its end is no verdict on the runner.
     pub(super) fn dropped_canary(&self, st: &mut Core, job: &str, now: u64) {
@@ -384,6 +392,7 @@ impl Queue {
     fn link_lost(&self, st: &mut Core, runner: &str, now: u64, out: &mut Vec<Outcome>) {
         st.telemetry.lost(runner);
         Self::probe_may_end(st, runner);
+        Self::never_may_end(st, runner);
         // a copy from it ends; one to it waits for its next link
         self.relays_lost(st, runner, now);
         // a health check the loss cut short is no verdict on the runner: its canary's attempt is no job that ran
@@ -460,6 +469,7 @@ impl Queue {
             } => {
                 let health = st.store.health(runner);
                 Self::probe_may_end(st, runner);
+                Self::never_may_end(st, runner);
                 if let Some(r) = st.runners.get_mut(runner) {
                     // a benched runner stays out of rotation until a check passes or the user unbenches it; an
                     // unproven one until its check, due at once on every link, passes
@@ -536,6 +546,17 @@ impl Queue {
                     && let Some(rr) = st.runners.get_mut(runner)
                 {
                     rr.probe_held.insert(job.clone(), held.clone());
+                }
+                // a refusal that does not end by itself (its light-only mode, a mode, an OS): this job is offered to that
+                // runner no more until its state changes, and `jobs why` says why
+                if let Some(why) = &reason
+                    && current
+                    && !is_canary(&job)
+                    && let Some(rr) = st.runners.get(runner)
+                    && matches!(class_of(why, runner, Some(&rr.state)), Class::Never)
+                    && let Some(rr) = st.runners.get_mut(runner)
+                {
+                    rr.never_held.insert(job.clone(), why.clone());
                 }
                 let effects = st.attempts.step(
                     now,
@@ -642,6 +663,14 @@ impl Queue {
                 sampled_ms,
                 ..
             } => {
+                if st
+                    .runners
+                    .get(runner)
+                    .and_then(|r| r.ready.as_ref())
+                    .is_some_and(|was| was.on_battery != on_battery)
+                {
+                    Self::never_may_end(st, runner);
+                }
                 if let Some(r) = st.runners.get_mut(runner) {
                     // the runner's time to the hub's, by its last clock reading
                     let skew = r.skew.map_or(0, |s| s.ms);
