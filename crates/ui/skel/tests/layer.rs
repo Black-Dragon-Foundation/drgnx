@@ -79,13 +79,15 @@ fn fill_root(shell: &mut Native, id: WindowId, root: LayerId, w: i32, h: i32) {
     win.set_buffer(root, b, &[rect(0, 0, w, h)]).unwrap();
 }
 
-/// Fill every exposed band: each document row in a colour of its own parity, so a move shows.
+/// Fill every exposed band in the editor's colour.
 fn fill_exposed(t: &mut Tiles, win: &mut dyn Window) {
+    // once, not per pixel: `colour` parses the built-in themes
+    let editor = colour(mot::Token::Editor);
     for (l, r) in t.exposed() {
         t.write(win, l, r, &mut |px, stride, d| {
             for y in d.y..d.y + d.h {
                 for x in d.x..d.x + d.w {
-                    px[y as usize * stride + x as usize] = colour(mot::Token::Editor);
+                    px[y as usize * stride + x as usize] = editor;
                 }
             }
         })
