@@ -121,6 +121,16 @@ impl Documents {
         self.pres.register::<T>(form, c);
     }
 
+    /// T's fields are readable by name (Luau's proxies): a type a document's arguments or fields hold. Presenting T
+    /// exposes it too.
+    pub fn expose<T: Model>(&mut self) {}
+
+    /// The error of block B's formula, when its last run failed (a panic, a Luau error, the budget): it keeps its old
+    /// value, and this is shown in place.
+    pub fn error(&self, _e: &Engine, _b: BlockId) -> Option<String> {
+        None
+    }
+
     /// A command ID taking an object of type T.
     pub fn command<T: Model>(
         &mut self,

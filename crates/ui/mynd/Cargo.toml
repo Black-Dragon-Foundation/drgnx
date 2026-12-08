@@ -20,11 +20,19 @@ glitnir = { path = "../glitnir", version = "0.1.0" }
 stafr = { path = "../stafr", version = "0.1.0" }
 unicode-segmentation.workspace = true
 greidi = { path = "../greidi", version = "0.1.0" }
+# mynd::lua: the Luau binding of the UI API, hand-written once as tables with locked metatables (never UserData);
+# eitri reads a module's file, notify says when it changed (no polling), stund's real clock bounds a formula's run
+mlua.workspace = true
+notify.workspace = true
+eitri.workspace = true
+stund.workspace = true
 
 [dev-dependencies]
 raun.workspace = true
 saman.workspace = true
 stund = { workspace = true, features = ["test-hooks"] }
+# a canvas without its label does not compile (tests/compile)
+trybuild.workspace = true
 
 [lints]
 workspace = true

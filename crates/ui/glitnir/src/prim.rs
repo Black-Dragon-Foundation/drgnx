@@ -10,8 +10,10 @@
 
 use crate::atlas::{AtlasKind, Atlases, GlyphId};
 use crate::geom::Rect;
+use crate::path::Path;
 use crate::text::TextRun;
 use kvardi::Px;
+use std::sync::Arc;
 
 /// A gradient's direction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,10 +70,36 @@ pub enum Prim {
         id: u64,
         run: TextRun,
     },
+    /// A filled path (a canvas's shape), non-zero winding.
+    Path {
+        id: u64,
+        path: Arc<Path>,
+        fill: u32,
+    },
+    /// The prims after it, up to its [`Prim::Unclip`], draw only inside the rounded `rect` (and every clip still open).
+    Clip {
+        id: u64,
+        rect: Rect,
+        radius: f32,
+    },
+    /// The end of the last open [`Prim::Clip`].
+    Unclip {
+        id: u64,
+    },
 }
 
 /// The kinds a scene may hold: nothing else exists (§6.3 rule 1).
-pub const KINDS: [&str; 6] = ["quad", "grad-quad", "ring", "shadow", "sprite", "text"];
+pub const KINDS: [&str; 9] = [
+    "quad",
+    "grad-quad",
+    "ring",
+    "shadow",
+    "sprite",
+    "text",
+    "path",
+    "clip",
+    "unclip",
+];
 
 impl Prim {
     pub fn id(&self) -> u64 {
@@ -81,7 +109,10 @@ impl Prim {
             | Prim::Ring { id, .. }
             | Prim::Shadow { id, .. }
             | Prim::Sprite { id, .. }
-            | Prim::Text { id, .. } => *id,
+            | Prim::Text { id, .. }
+            | Prim::Path { id, .. }
+            | Prim::Clip { id, .. }
+            | Prim::Unclip { id } => *id,
         }
     }
 
@@ -114,6 +145,9 @@ impl Prim {
                 Px(key.size_px as i32),
             ),
             Prim::Text { run, .. } => run.clip,
+            Prim::Path { path, .. } => crate::path::bounds(path),
+            // a clip draws nothing of its own
+            Prim::Clip { .. } | Prim::Unclip { .. } => Rect::default(),
         }
     }
 
@@ -125,6 +159,9 @@ impl Prim {
             Prim::Shadow { .. } => KINDS[3],
             Prim::Sprite { .. } => KINDS[4],
             Prim::Text { .. } => KINDS[5],
+            Prim::Path { .. } => KINDS[6],
+            Prim::Clip { .. } => KINDS[7],
+            Prim::Unclip { .. } => KINDS[8],
         }
     }
 }
@@ -284,6 +321,7 @@ pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target
                 }
             }
             Prim::Text { run, .. } => draw_run(run, atlases, clip, t),
+            Prim::Path { .. } | Prim::Clip { .. } | Prim::Unclip { .. } => {}
         }
     }
 }

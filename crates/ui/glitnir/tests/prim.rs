@@ -366,7 +366,17 @@ fn every_prim_has_a_stable_id() {
 fn a_scene_holds_only_allowed_prim_kinds() {
     assert_eq!(
         KINDS,
-        ["quad", "grad-quad", "ring", "shadow", "sprite", "text"]
+        [
+            "quad",
+            "grad-quad",
+            "ring",
+            "shadow",
+            "sprite",
+            "text",
+            "path",
+            "clip",
+            "unclip"
+        ]
     );
     // no kind carries pixels: the source names no buffer field in the enum
     let src = include_str!("../src/prim.rs");

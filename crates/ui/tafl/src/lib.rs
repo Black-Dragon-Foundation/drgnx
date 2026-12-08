@@ -39,7 +39,7 @@ pub use cell::{CellId, Durability, Formula, Origin, Stage, State, Value};
 pub use engine::{Engine, FormulaError};
 pub use frame::FrameOut;
 pub use list::{AnyList, List, Monotone, Version, Window};
-pub use model::{AnyObj, FieldDef, FieldSet, Model, ModelRef, Obj, Schema};
+pub use model::{AnyObj, Dyn, FieldDef, FieldSet, IntoDyn, Model, ModelRef, Obj, Schema};
 pub use rd::{Rd, Wr};
 pub use reaction::{ReactionId, Source};
 pub use resource::{Load, Resource};
