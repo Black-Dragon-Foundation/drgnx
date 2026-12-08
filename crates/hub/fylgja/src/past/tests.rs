@@ -172,7 +172,7 @@ fn an_append_is_read_on_from_its_offset_and_found() {
     assert_eq!(hits[0].session.id, "5f0c");
     assert_eq!(hits[0].session.turns, 2);
     // read on, not again: the reader kept its place at the file's end
-    let i = lock(&h.history.inner);
+    let i = lock(&h.history.state);
     let (_, rd) = i.readers.iter().find(|(q, _)| *q == p).unwrap();
     assert_eq!(rd.offset(), std::fs::metadata(&p).unwrap().len());
 }

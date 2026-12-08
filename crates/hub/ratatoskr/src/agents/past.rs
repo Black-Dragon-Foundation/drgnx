@@ -7,7 +7,7 @@ use crate::dispatch::Caller;
 use crate::front::Front;
 use runstav::methods::past::{
     PastHits, PastOpened, PastProvider, PastRef, PastResume, PastResumed, PastScanned, PastSearch,
-    PastStatus,
+    PastSession, PastStatus,
 };
 use runstav::wire::Error;
 use serde_json::json;
@@ -248,16 +248,29 @@ pub async fn search(f: &Front, _: &Caller, p: PastSearch) -> Result<PastHits, Er
     if !ready(f)? {
         return Err(off());
     }
-    Ok(PastHits {
-        hits: f.core.past.search(&p.query.0).map_err(internal)?,
-    })
+    let me = f.core.past.clone();
+    let query = p.query.0;
+    let hits = crate::clock::blocking(move || me.search(&query))
+        .await
+        .map_err(|e| internal(format!("the search: {e}")))?
+        .map_err(internal)?;
+    Ok(PastHits { hits })
+}
+
+/// The session of REF and its file, read from the index on a blocking thread.
+async fn found(f: &Front, p: PastProvider, id: String) -> Result<(PastSession, PathBuf), Error> {
+    let me = f.core.past.clone();
+    crate::clock::blocking(move || me.find(p, &id))
+        .await
+        .map_err(|e| internal(format!("the session: {e}")))?
+        .map_err(err)
 }
 
 pub async fn open(f: &Front, _: &Caller, p: PastRef) -> Result<PastOpened, Error> {
     if !ready(f)? {
         return Err(off());
     }
-    let (session, _path) = f.core.past.find(p.provider, &p.id.0).map_err(err)?;
+    let (session, _path) = found(f, p.provider, p.id.0).await?;
     let provider = provider_of(p.provider);
     let view = format!("{VIEW}{}:{}", provider.name(), session.id);
     Ok(PastOpened {
@@ -326,7 +339,7 @@ pub async fn resume(f: &Front, c: &Caller, p: PastResume) -> Result<PastResumed,
     if !ready(f)? {
         return Err(off());
     }
-    let (session, path) = f.core.past.find(p.provider, &p.id.0).map_err(err)?;
+    let (session, path) = found(f, p.provider, p.id.0).await?;
     let provider = provider_of(p.provider);
     let roots = f.core.past.roots().unwrap_or_default();
     let root = roots
