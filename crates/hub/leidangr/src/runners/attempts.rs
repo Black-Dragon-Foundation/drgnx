@@ -480,12 +480,19 @@ impl Core {
     }
 
     /// RUNNER's `hello-ok`: each attempt it lists running or finished reattaches (its log resumes); each open one it
-    /// doesn't list, or lists lost, ends. A listed attempt the hub never gave it is ignored.
+    /// doesn't list, or lists lost, ends. A listed attempt the hub never gave it is ignored; once it no longer runs, the
+    /// runner is told `done`, so its folder goes (one that runs is left to end).
     fn hello(&mut self, runner: &str, listed: &[Listed], out: &mut Vec<Effect>) {
         let mut alive = Vec::new();
         for l in listed {
             if self.frame_ok(runner, &l.r).is_none() {
                 out.push(ignore(runner, &l.r, "a listed attempt"));
+                if l.state != ListedState::Running {
+                    out.push(Effect::SendDone {
+                        runner: runner.into(),
+                        r: l.r.clone(),
+                    });
+                }
                 continue;
             }
             if l.state != ListedState::Lost {
