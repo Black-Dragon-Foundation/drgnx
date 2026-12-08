@@ -5439,7 +5439,8 @@ benched runner as `RunnerState::Benched`, which `forseti`'s filter keeps every j
 **The check** runs every 300 s per runner (`CHECK_EVERY_S`; `Queue::check_now` makes it due), on a ready or benched one:
 a `probe` frame (its `probe-result`: the contract's missing items, `check_limits`, the free disk), a canary attempt
 offered straight to the runner (job `health<runner><at>`, letters and digits as a runner takes a job id, `true` in
-`RemoteRunner.image`, of `forseti::Kind::Canary`, the hub's own kind that only the check makes, priority 1, no grace;
+`RemoteRunner.image`, of `forseti::Kind::Canary`, the hub's own kind that only the check makes: a submitted job of that
+kind is refused, "canary is the hub's own kind" (`CANARY_IS_THE_HUBS`, `Queue::check_kind`), priority 1, no grace;
 the machine's own runner has no image, and its `serve` runs this one job, kind canary and command `true`, on the host
 (`artifacts::canary_on_host`); every other job with no image stays refused;
 offered again after a refusal, 2 s later at the soonest: when the runner's `ready` shows another battery state than at

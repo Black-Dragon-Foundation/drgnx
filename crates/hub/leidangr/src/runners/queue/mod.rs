@@ -2569,7 +2569,10 @@ impl Queue {
 
     /// Whether a user may submit a job of SPEC's kind: [`forseti::Kind::Canary`] is the hub's own kind, made only by the
     /// health check (which never submits), so a submitted one is refused with [`CANARY_IS_THE_HUBS`].
-    pub(super) fn check_kind(_spec: &JobSpec) -> villa::Result<()> {
+    pub(super) fn check_kind(spec: &JobSpec) -> villa::Result<()> {
+        if spec.kind == forseti::Kind::Canary {
+            return Err(villa::Error::invalid(CANARY_IS_THE_HUBS));
+        }
         Ok(())
     }
 
