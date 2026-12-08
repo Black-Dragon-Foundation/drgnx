@@ -1845,7 +1845,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `streams/edit` | user, agent | `{edits?: [{at: natnum, del?: natnum, ins?: string}], path: string, seen?: [string], stream: natnum, text?: string}` | `{added: natnum, version: [string]}` | no |
 | `streams/events` | user, agent | `{doc?: natnum, from?: [string], stream: natnum}` | `{events: [string], version: [string]}` | no |
 | `streams/fork` | user, agent | `{from: natnum, req: string, task: natnum}` | `StreamView` | yes |
-| `streams/journal` | user | `{paths?: [string], root: string}` | `{docs: [JournalDoc], folder: string, taken: [Taken], writer: string}` | no |
+| `streams/journal` | user | `{paths?: [string], root: string}` | `{docs: [JournalDoc], folder: string, next_seq: natnum, taken: [Taken], writer: string}` | no |
 | `streams/list` | user, agent | `{root: string}` | `{streams: [StreamView]}` | no |
 | `streams/merge` | user | `{from: natnum, into: natnum, req: string}` | `{conflicts: [string], into: StreamView}` | no |
 | `streams/open` | user | `{branch: string, root: string}` | `{current: natnum, cursor: Cursor, trunk: natnum}` | yes |
@@ -1854,7 +1854,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `streams/settings-set` | user | `{key: string, req: string, stream: natnum, value: SettingValue}` | `{version: natnum}` | no |
 | `streams/status` | user, agent | `{stream: natnum}` | `Status` | no |
 | `streams/text` | user, agent | `{path: string, stream: natnum}` | `{text?: string, version: [string]}` | no |
-| `streams/undo` | user | `{req: string, scope?: {group?: [string]}, stream: natnum, writer: string}` | `{events: natnum}` | no |
+| `streams/undo` | user | `{req: string, scope?: {group?: [string]}, stream: natnum}` | `{events: natnum}` | no |
 | `subscribe` | user | `{}` | `boolean` | no |
 | `tasks/approve` | user | `{gate: "spec" \| "plan", task: string}` | `{stage: string}` | yes |
 | `tasks/find` | user | `{assignee?: string, cursor?: natnum, labels?: [string], project?: string, query?: Text, status?: Status}` | `{cursor?: natnum, tasks?: [any]}` | no |

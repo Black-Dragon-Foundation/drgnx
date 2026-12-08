@@ -96,7 +96,8 @@ impl Service {
         }
         if intake {
             let (projects, noted) = (self.projects(), self.noted.clone());
-            if let Err(e) = self.call_sync(move |st| intake_all(st, &projects, &noted)) {
+            let told = self.hooks().quarantined;
+            if let Err(e) = self.call_sync(move |st| intake_all(st, &projects, &noted, &*told)) {
                 tracing::warn!("streams: a pass over the journals failed: {}", e.message());
             }
         }

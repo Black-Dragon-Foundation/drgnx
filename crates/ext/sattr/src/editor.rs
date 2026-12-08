@@ -375,6 +375,13 @@ impl api::buffers::Api for Editor {
                     "This extension has no writer from the hub yet.",
                 )
             })?;
+        // bounded like a read: a runaway extension cannot ask the editor for a text of any size
+        if ins.chars().take(MAX_READ_CHARS as usize + 1).count() as u64 > MAX_READ_CHARS {
+            return Err(err(
+                ErrorKind::Invalid,
+                "Insert at most 1048576 chars in one edit.",
+            ));
+        }
         let (at, del) = (index(at)?, index(del)?);
         match self.surface.as_deref_mut() {
             Some(s) => s.edit(doc, by, at, del, ins).map_err(fail),

@@ -18,6 +18,7 @@ mod port;
 mod projection;
 pub mod restore;
 mod scope;
+mod seq;
 pub mod surface;
 mod view;
 
@@ -31,4 +32,5 @@ pub use features::{Features, feature_key};
 pub use port::{ReqId, StreamPort, UndoScope};
 pub use projection::{Output, TextProjection};
 pub use scope::{PaneId, STREAM_VERSION_KEY, load_stream_level, scope_of};
+pub use seq::SeqSpace;
 pub use view::{Folds, Scroll, View, Wrap};

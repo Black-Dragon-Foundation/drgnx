@@ -5,6 +5,7 @@
 //! A guest is run only through [`Guest`], whose every call arms fuel and the epoch, says for whom the call is, and puts
 //! the origin back afterwards, as `LuauHost` does. The raw pieces are private.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -100,22 +101,56 @@ pub fn linker<A: Api + Send + 'static>(engine: &Engine) -> villa::Result<Linker<
     Ok(linker)
 }
 
-/// The epoch's clock: one tick a millisecond for as long as it lives; the guests hold it, so a deadline is never armed
-/// without a clock to reach it, and dropping the last holder stops the ticks.
+/// The epoch's clock: one tick a millisecond, but only while a guest runs a call ([`EpochClock::calling`]); an idle guest
+/// costs no wakeup. The guests hold it, so a deadline is never armed without a clock to reach it.
 #[derive(Clone)]
 pub struct EpochClock {
-    _task: Arc<saman::Task<()>>,
+    pool: saman::Handle,
+    engine: Engine,
+    /// How many calls run now.
+    calls: Arc<AtomicUsize>,
 }
 
-/// Start the epoch's clock for ENGINE on EXECUTOR.
+/// A running call's ticks: the epoch ticks until it is dropped.
+pub struct CallTicks {
+    calls: Arc<AtomicUsize>,
+    _task: saman::Task<()>,
+}
+
+impl Drop for CallTicks {
+    fn drop(&mut self) {
+        self.calls.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl EpochClock {
+    /// Whether a guest's call is running now, so the epoch is ticking.
+    pub fn ticking(&self) -> bool {
+        self.calls.load(Ordering::Acquire) > 0
+    }
+
+    /// The ticks of one call: hold the result for as long as the guest runs.
+    pub fn calling(&self) -> CallTicks {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        let engine = self.engine.clone();
+        CallTicks {
+            calls: Arc::clone(&self.calls),
+            _task: self.pool.spawn("epoch-ticker", async move {
+                for _ in 0..u64::MAX {
+                    stund::sleep(Duration::from_millis(1)).await;
+                    engine.increment_epoch();
+                }
+            }),
+        }
+    }
+}
+
+/// Make the epoch's clock for ENGINE on EXECUTOR: it ticks only while a call holds [`EpochClock::calling`].
 pub fn ticker(executor: &saman::Executor, engine: Engine) -> EpochClock {
     EpochClock {
-        _task: Arc::new(executor.spawn("epoch-ticker", async move {
-            for _ in 0..u64::MAX {
-                stund::sleep(Duration::from_millis(1)).await;
-                engine.increment_epoch();
-            }
-        })),
+        pool: executor.handle(),
+        engine,
+        calls: Arc::new(AtomicUsize::new(0)),
     }
 }
 
@@ -124,8 +159,8 @@ pub struct Guest<A: Send + 'static> {
     store: Store<State<A>>,
     ext: bindings::Extension,
     limits: Limits,
-    /// the epoch's clock: held for as long as the guest lives
-    _clock: EpochClock,
+    /// the epoch's clock: held for as long as the guest lives, ticking only while one of its calls runs
+    clock: EpochClock,
     /// the extension's resource handles, held to `limits.handles`
     handles: Arc<Mutex<HandleTable>>,
     /// drops every handle and tells the editor (see [`Guest::unload`])
@@ -175,13 +210,15 @@ impl<A: Api + Send + 'static> Guest<A> {
         store.limiter(|s| s);
         // the instantiation itself runs the guest's start code: armed like any call
         arm(&mut store, &limits)?;
+        let ticks = clock.calling();
         let ext = bindings::Extension::instantiate(&mut store, component, linker)
             .map_err(|e| guest_error("Instantiating the extension", e))?;
+        drop(ticks);
         Ok(Guest {
             store,
             ext,
             limits,
-            _clock: clock.clone(),
+            clock: clock.clone(),
             handles,
             unload,
         })
@@ -206,7 +243,9 @@ impl<A: Api + Send + 'static> Guest<A> {
     ) -> villa::Result<T> {
         arm(&mut self.store, &self.limits)?;
         let before = self.store.data().set_origin(origin);
+        let ticks = self.clock.calling();
         let r = f(&mut self.store, &self.ext);
+        drop(ticks);
         self.store.data().set_origin(before);
         r.map_err(|e| guest_error("The extension's call", e))
     }

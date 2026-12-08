@@ -52,18 +52,6 @@ fn hex(w: WriterId) -> String {
     w.0.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn unhex(s: &str) -> villa::Result<WriterId> {
-    let bad = || villa::Error::invalid(format!("{s:?} is not a writer id (32 hex digits)"));
-    if s.len() != 32 || !s.is_ascii() {
-        return Err(bad());
-    }
-    let mut out = [0u8; 16];
-    for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).map_err(|_| bad())?;
-    }
-    Ok(WriterId(out))
-}
-
 fn event_hex(ev: &Event) -> String {
     let mut bytes = Vec::new();
     skra::encode(&Record::Event(ev.clone()), &mut bytes);
@@ -289,7 +277,7 @@ impl Service {
                 |st| {
                     let s = StreamId(p.stream);
                     st.stream(s)?;
-                    let w = unhex(&p.writer)?;
+                    let w = writer_of_actor(st, &actor)?;
                     let scope = match &p.scope.group {
                         Some(ids) => UndoScope::Group(
                             ids.iter()
@@ -363,9 +351,9 @@ impl Service {
         let root = PathBuf::from(&p.root);
         let branch = self.opened_branch(&root);
         let asked = p.paths.clone();
-        let (taken, writer, docs) = self
+        let (taken, writer, next_seq, docs) = self
             .call(
-                move |st| -> villa::Result<(Vec<Taken>, skra::WriterId, Vec<JournalDoc>)> {
+                move |st| -> villa::Result<(Vec<Taken>, skra::WriterId, u64, Vec<JournalDoc>)> {
                     let mut out = Vec::new();
                     for doc in docs_in(&at)? {
                         if let Some(pos) = st.journal_pos(&at, doc)? {
@@ -389,6 +377,11 @@ impl Service {
                         }
                         None => (None, Default::default()),
                     };
+                    // the editor's one counter for this writer starts at or above the stream's next number
+                    let next_seq = match stream {
+                        Some(s) => st.next_seq(s, w)?,
+                        None => 0,
+                    };
                     let mut docs = Vec::new();
                     for path in &asked {
                         let rel = Path::new(path);
@@ -407,7 +400,7 @@ impl Service {
                             parents,
                         });
                     }
-                    Ok((out, w, docs))
+                    Ok((out, w, next_seq, docs))
                 },
             )
             .await??;
@@ -415,6 +408,7 @@ impl Service {
             folder: folder.display().to_string(),
             taken,
             writer: writer.0.iter().map(|b| format!("{b:02x}")).collect(),
+            next_seq,
             docs,
         })
     }
@@ -496,6 +490,24 @@ fn unavailable() -> Error {
 
 pub(super) fn service(f: &Front) -> Result<&Arc<Service>, Error> {
     f.streams.get().ok_or_else(unavailable)
+}
+
+/// The writer whose events an actor's undo takes back: the user's is the editor's writer (what the editor writes as), an
+/// agent session's is its own. The caller names no writer: it cannot undo another's events.
+fn writer_of_actor(st: &mut Store, actor: &str) -> villa::Result<WriterId> {
+    if actor == "user" {
+        return st.writer(WriterSpec {
+            kind: WriterKind::Person,
+            name: "user".into(),
+            machine: "editor".into(),
+        });
+    }
+    super::edit::agent_writer(
+        st,
+        &super::edit::Agent {
+            sid: actor.to_owned(),
+        },
+    )
 }
 
 /// The key's actor: the agent's session, or the user.

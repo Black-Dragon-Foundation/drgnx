@@ -4,7 +4,7 @@
 //! An edit goes to the buffer and the journal, never to the hub (a journal append only queues the frame; the syncer
 //! thread writes it). What others change comes back as remote events from the bus.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +14,7 @@ use skra::{DocId, Event, EventId, Journal, Op, StreamId, Version, WriterId};
 use vefr::{Buffer, Edit, Stamp, WriterKey};
 
 use crate::port::{ReqId, StreamPort, UndoScope};
+use crate::seq::SeqSpace;
 
 /// The settings key a document's language is saved under (`Level::Document`).
 pub const LANGUAGE_KEY: &str = "language";
@@ -59,6 +60,7 @@ impl LanguageId {
 #[derive(Default)]
 pub struct Docs {
     docs: BTreeMap<DocId, Document>,
+    space: SeqSpace,
 }
 
 impl Docs {
@@ -66,8 +68,17 @@ impl Docs {
         Docs::default()
     }
 
-    /// Adds a document (one open under the same id is replaced).
-    pub fn insert(&mut self, doc: Document) {
+    /// The event numbers of the set: one counter for each writer, shared by every document of the set. A caller that
+    /// learns a floor (the hub's next number for the user's writer) raises it here.
+    pub fn seq_space(&self) -> SeqSpace {
+        self.space.clone()
+    }
+
+    /// Adds a document (one open under the same id is replaced). From now on it draws its event numbers from the set's
+    /// counters; the numbers it has already used raise them.
+    pub fn insert(&mut self, mut doc: Document) {
+        self.space.absorb(&doc.space);
+        doc.space = self.space.clone();
         self.docs.insert(doc.id, doc);
     }
 
@@ -115,7 +126,11 @@ pub struct Document {
     /// The last event this document wrote to its journal (or found there at a restore): what a save point names.
     last_journaled: Option<EventId>,
     version: Version,
-    seqs: BTreeMap<WriterId, u64>,
+    /// Each writer's next event number: one counter for the writer over every document of the set (spec 4.7.1). A document
+    /// outside a [`Docs`] has a space of its own; [`Docs::insert`] gives it the set's.
+    space: SeqSpace,
+    /// The writers that have edited this document (the numbers are the space's).
+    writers: BTreeSet<WriterId>,
     next_req: u64,
 }
 
@@ -197,7 +212,8 @@ impl Document {
             journal_root: None,
             last_journaled: None,
             version: Version::default(),
-            seqs: BTreeMap::new(),
+            space: SeqSpace::new(),
+            writers: BTreeSet::new(),
             next_req: 0,
         })
     }
@@ -216,7 +232,8 @@ impl Document {
             journal_root: None,
             last_journaled: None,
             version: Version::default(),
-            seqs: BTreeMap::new(),
+            space: SeqSpace::new(),
+            writers: BTreeSet::new(),
             next_req: 0,
         }
     }
@@ -251,7 +268,7 @@ impl Document {
 
     /// Each writer's next event number, as a journal record holds them.
     fn seqs_list(&self) -> Vec<(WriterId, u64)> {
-        self.seqs.iter().map(|(w, n)| (*w, *n)).collect()
+        self.space.snapshot()
     }
 
     /// The receipt of a finished job lands. The job has written the file and, in the same worker step, the journal's save
@@ -315,8 +332,8 @@ impl Document {
             d.apply_event(ev)?;
         }
         for (w, n) in &unsaved.seqs {
-            let next = d.seqs.entry(*w).or_insert(0);
-            *next = (*next).max(*n);
+            d.space.raise(*w, *n);
+            d.writers.insert(*w);
         }
         d.last_journaled = unsaved.events.last().map(|e| e.id);
         // opened now, not at the first edit: a save job takes the handle (`save_job` cannot open it), and the replayed
@@ -333,7 +350,7 @@ impl Document {
 
     /// The writers that have edited the document since it was opened or restored.
     pub fn writers(&self) -> Vec<WriterId> {
-        self.seqs.keys().copied().collect()
+        self.writers.iter().copied().collect()
     }
 
     /// The folder of the editor's journals, from the port (`StreamPort::journal_root`, known at start). The journal of
@@ -391,6 +408,8 @@ impl Document {
         if self.journal.is_none()
             && let Some(root) = &self.journal_root
         {
+            // the numbers start above every journal under the root, also of the documents this process has not opened
+            self.space.seed(root)?;
             self.journal = Some(Arc::new(Journal::open(root, self.id)?));
         }
         Ok(self.journal.as_deref())
@@ -442,7 +461,13 @@ impl Document {
     /// change. A journal that refuses the event leaves the document as it was.
     fn edit_one(&mut self, by: WriterId, e: Edit) -> villa::Result<()> {
         self.check_range(&e)?;
-        let seq = self.seqs.get(&by).copied().unwrap_or(0);
+        // the journal opens first: that seeds the numbers from every journal under the root
+        self.journal()?;
+        let journal = self.journal.clone();
+        // the writer's one counter, held from the draw to the new value: two documents never draw the same number
+        let space = self.space.clone();
+        let mut numbers = space.lock();
+        let seq = numbers.next(by);
         let id = EventId { writer: by, seq };
         let op = if e.del > 0 {
             Op::Delete {
@@ -465,7 +490,7 @@ impl Document {
             time_ms: now_ms(),
             op,
         };
-        if let Some(j) = self.journal()? {
+        if let Some(j) = &journal {
             j.append(&ev)?;
         }
         self.buffer.apply(
@@ -475,7 +500,9 @@ impl Document {
                 seq,
             },
         )?;
-        self.seqs.insert(by, seq + 1);
+        numbers.raise(by, seq + 1);
+        drop(numbers);
+        self.writers.insert(by);
         self.version = Version(vec![id]);
         self.last_journaled = Some(id);
         Ok(())
@@ -529,8 +556,8 @@ impl Document {
                 seq: ev.id.seq,
             },
         )?;
-        let next = self.seqs.entry(ev.id.writer).or_insert(0);
-        *next = (*next).max(ev.id.seq + 1);
+        self.space.raise(ev.id.writer, ev.id.seq + 1);
+        self.writers.insert(ev.id.writer);
         self.version = Version(vec![ev.id]);
         Ok(())
     }

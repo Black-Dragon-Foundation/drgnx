@@ -203,7 +203,7 @@ pub struct UndoWhat {
 #[serde(deny_unknown_fields)]
 pub struct UndoParams {
     pub stream: u64,
-    pub writer: String,
+    /// Whose events to undo is the caller's: the user's editor writer, or the agent session's own writer.
     #[serde(default)]
     pub scope: UndoWhat,
     pub req: Req,
@@ -271,6 +271,9 @@ pub struct Journal {
     pub taken: Vec<Taken>,
     /// The user's writer in the hub's registry (32 hex digits): the editor writes its events as this writer.
     pub writer: String,
+    /// The next event number of that writer in the project's trunk (one more than the highest the stream holds, at least the
+    /// stream's floor; 0 when no branch is open): the editor's one counter for the writer starts at or above it.
+    pub next_seq: u64,
     /// The document id of each path asked for, in the order asked.
     pub docs: Vec<JournalDoc>,
 }

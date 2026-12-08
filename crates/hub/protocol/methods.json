@@ -53990,6 +53990,12 @@
             "description": "The folder of the editor's journals for the project (the editor is its one writer).",
             "type": "string"
           },
+          "next_seq": {
+            "description": "The next event number of that writer in the project's trunk (one more than the highest the stream holds, at least the\nstream's floor; 0 when no branch is open): the editor's one counter for the writer starts at or above it.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "taken": {
             "items": {
               "$ref": "#/$defs/Taken"
@@ -54005,6 +54011,7 @@
           "folder",
           "taken",
           "writer",
+          "next_seq",
           "docs"
         ],
         "title": "Journal",
@@ -54855,20 +54862,17 @@
           },
           "scope": {
             "$ref": "#/$defs/UndoWhat",
-            "default": {}
+            "default": {},
+            "description": "Whose events to undo is the caller's: the user's editor writer, or the agent session's own writer."
           },
           "stream": {
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
-          },
-          "writer": {
-            "type": "string"
           }
         },
         "required": [
           "stream",
-          "writer",
           "req"
         ],
         "title": "UndoParams",

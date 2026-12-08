@@ -72,6 +72,18 @@ parents of the editor's next text event), else the editor's id `skra::doc_id_of(
 the hub share it) with no parents, so the editor's first event is a create. The conformance step `journal` types as the
 editor does through this answer.
 
+The answer also gives `next_seq`: the user's writer's next event number in the trunk (0 when no branch is open). The
+editor's one counter for that writer, shared by all its documents (`skjal::SeqSpace`), starts at or above it, so a second
+document or a restart never draws a number the stream already has (the hub drops an event whose `(writer, seq)` it holds).
+
+**Intake skips what it cannot read.** `Journal::read_checked` skips a record that is whole but does not decode, with a
+typed reason; the position moves past it and the hub tells it once (`Hooks::quarantined`). A position that is past the
+end of its segment, or inside a frame (a power cut cut the file), restarts that segment at 0, and the store drops the
+events it has by id. A job that panics on the store's thread fails its own caller; the thread goes on.
+
+**One writer per journal.** `Journal::open` holds `flock` on `<doc dir>/lock`: a second process that opens the same
+journal gets `Conflict`.
+
 ## Checkpoints and the open path
 
 Every `CHECKPOINT_EVERY` (128) events of a document a checkpoint is made: a snapshot record in the log (`Text`), or,

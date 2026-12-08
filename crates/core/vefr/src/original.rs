@@ -15,7 +15,7 @@
 use std::fs::File;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use memmap2::Mmap;
@@ -43,7 +43,10 @@ impl Slot {
 }
 
 static REGISTRY: [Slot; SLOTS] = [const { Slot::new() }; SLOTS];
-static INSTALL: Once = Once::new();
+/// Whether the handler was installed: set once, by the first call of [`install_guard`], and the answer of every call.
+static INSTALL: OnceLock<bool> = OnceLock::new();
+/// The system's page size; 0 until the guard is installed (no file is mapped before that).
+static PAGE: AtomicUsize = AtomicUsize::new(0);
 static mut PREVIOUS: std::mem::MaybeUninit<libc::sigaction> = std::mem::MaybeUninit::uninit();
 
 #[cfg(target_os = "linux")]
@@ -56,8 +59,23 @@ unsafe fn fault_addr(info: *mut libc::siginfo_t) -> usize {
     unsafe { (*info).si_addr as usize }
 }
 
+/// Where this thread's `errno` is.
+#[cfg(target_os = "linux")]
+unsafe fn errno_ptr() -> *mut libc::c_int {
+    unsafe { libc::__errno_location() }
+}
+
+/// Where this thread's `errno` is.
+#[cfg(not(target_os = "linux"))]
+unsafe fn errno_ptr() -> *mut libc::c_int {
+    unsafe { libc::__error() }
+}
+
 extern "C" fn on_sigbus(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut libc::c_void) {
-    // async-signal-safe: atomics, mmap(2), and the previous handler
+    // async-signal-safe: atomics, mmap(2), and the previous handler. `mmap` can change `errno`, and the faulting code may
+    // read it after the handler returns (signal-safety(7)), so it is kept and put back.
+    // SAFETY: the pointer is this thread's own `errno`.
+    let saved_errno = unsafe { *errno_ptr() };
     let addr = unsafe { fault_addr(info) };
     for slot in REGISTRY.iter() {
         let (s, e) = (
@@ -78,6 +96,8 @@ extern "C" fn on_sigbus(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut 
             };
             if p != libc::MAP_FAILED {
                 slot.poisoned.store(true, Ordering::Release);
+                // SAFETY: as above.
+                unsafe { *errno_ptr() = saved_errno };
                 return;
             }
         }
@@ -100,21 +120,32 @@ extern "C" fn on_sigbus(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut 
     }
 }
 
+/// The system's page size: read once by [`install_guard`] before the handler is installed (4 KiB on x86-64, 16 KiB on
+/// Apple silicon, 4, 16 or 64 KiB on arm64 Linux). The handler reads the atomic; it calls no function that may allocate.
 fn page_size() -> usize {
-    4096
+    PAGE.load(Ordering::Relaxed)
 }
 
+/// Installs the SIGBUS handler once. Every caller gets the outcome of that one install: a failure is returned to each of
+/// them, so no file is mapped with no guard.
 fn install_guard() -> villa::Result<()> {
-    let mut failed = false;
-    INSTALL.call_once(|| unsafe {
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = on_sigbus as *const () as usize;
-        sa.sa_flags = libc::SA_SIGINFO | libc::SA_NODEFER;
-        libc::sigemptyset(&mut sa.sa_mask);
-        let prev = std::ptr::addr_of_mut!(PREVIOUS).cast::<libc::sigaction>();
-        failed = libc::sigaction(libc::SIGBUS, &sa, prev) != 0;
+    let ok = *INSTALL.get_or_init(|| {
+        // SAFETY: `sysconf` and `sigaction` are plain calls; `PREVIOUS` is written here once, before the handler can run.
+        unsafe {
+            let page = libc::sysconf(libc::_SC_PAGESIZE);
+            if page <= 0 {
+                return false;
+            }
+            PAGE.store(page as usize, Ordering::Relaxed);
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = on_sigbus as *const () as usize;
+            sa.sa_flags = libc::SA_SIGINFO | libc::SA_NODEFER;
+            libc::sigemptyset(&mut sa.sa_mask);
+            let prev = std::ptr::addr_of_mut!(PREVIOUS).cast::<libc::sigaction>();
+            libc::sigaction(libc::SIGBUS, &sa, prev) == 0
+        }
     });
-    if failed {
+    if !ok {
         return Err(villa::Error::io(
             "the text cannot guard a mapped file against truncation",
         ));
@@ -302,5 +333,23 @@ impl Drop for Original {
             let Watch::Inotify(fd) = &self.watch;
             unsafe { libc::close(*fd) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The handler zeroes the page the system has, not a 4 KiB one (16 KiB on Apple silicon, up to 64 KiB on arm64 Linux),
+    /// and every caller of the install gets its outcome.
+    #[test]
+    fn the_guard_uses_the_system_page_size_and_every_caller_gets_the_install_outcome() {
+        install_guard().expect("the first call installs");
+        install_guard().expect("a later call gets the same outcome");
+        // SAFETY: `sysconf` reads a constant of the system.
+        let os =
+            usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a page size");
+        assert_eq!(page_size(), os);
+        assert!(page_size().is_power_of_two());
     }
 }

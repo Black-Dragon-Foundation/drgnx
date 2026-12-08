@@ -4,7 +4,7 @@
 {"do": "hello", "conn": "a", "proof": "valid", "expect_class": "agent"}
 {"do": "send", "conn": "a", "json": {"id": 1, "method": "streams/merge", "params": {"into": 1, "from": 2, "req": "r1"}}}
 {"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "not-allowed"}}}
-{"do": "send", "conn": "a", "json": {"id": 2, "method": "streams/undo", "params": {"stream": 1, "writer": "00000000000000000000000000000000", "req": "r1"}}}
+{"do": "send", "conn": "a", "json": {"id": 2, "method": "streams/undo", "params": {"stream": 1, "req": "r1"}}}
 {"do": "expect", "conn": "a", "json": {"id": 2, "error": {"code": "not-allowed"}}}
 {"do": "send", "conn": "a", "json": {"id": 3, "method": "streams/open", "params": {"root": "$ROOT/p", "branch": "main"}}}
 {"do": "expect", "conn": "a", "json": {"id": 3, "error": {"code": "not-allowed"}}}

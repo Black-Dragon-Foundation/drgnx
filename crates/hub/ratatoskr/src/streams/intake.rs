@@ -8,10 +8,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use skra::{DocId, Event, Journal, TaskId};
+use skra::{DocId, Event, Intake, Journal, TaskId};
 use spor::{Cause, Store, TakeFrom, Taken};
 
-use super::Service;
+use super::{Quarantined, Service};
 
 /// The documents that have a journal under `root`: one folder for each, named by the document's id in 16 hex digits.
 pub(super) fn docs_in(root: &Path) -> villa::Result<Vec<DocId>> {
@@ -42,13 +42,24 @@ fn intake_doc(
     branch: &str,
     doc: DocId,
     cause: &Cause,
+    told: &(dyn Fn(&Quarantined) + Send + Sync),
 ) -> villa::Result<Taken> {
     let from = st.journal_pos(root, doc)?.unwrap_or_default();
-    let (events, pos) = Journal::read_from(root, doc, from)?;
+    let Intake { events, pos, bad } = Journal::read_checked(root, doc, from)?;
     let mut sum = Taken::default();
     if events.is_empty() && pos == from {
         return Ok(sum);
     }
+    // a record that is no record is skipped, and the position moves past it with the events: it is told once, here, after
+    // the take commits it
+    let quarantined: Vec<Quarantined> = bad
+        .into_iter()
+        .map(|record| Quarantined {
+            root: root.to_path_buf(),
+            doc,
+            record,
+        })
+        .collect();
     let mut groups: Vec<(Option<TaskId>, Vec<Event>)> = Vec::new();
     for ev in events {
         match groups.iter_mut().find(|g| g.0 == ev.task) {
@@ -77,6 +88,9 @@ fn intake_doc(
         sum.duplicates += t.duplicates;
         sum.version = sum.version.max(t.version);
     }
+    for q in &quarantined {
+        told(q);
+    }
     Ok(sum)
 }
 
@@ -87,6 +101,7 @@ pub(super) fn intake_all(
     st: &mut Store,
     projects: &[(PathBuf, String)],
     noted: &Mutex<BTreeMap<PathBuf, Cause>>,
+    told: &(dyn Fn(&Quarantined) + Send + Sync),
 ) -> Taken {
     let mut sum = Taken::default();
     for (root, branch) in projects {
@@ -99,7 +114,7 @@ pub(super) fn intake_all(
             }
         };
         for doc in docs {
-            match intake_doc(st, root, branch, doc, &cause) {
+            match intake_doc(st, root, branch, doc, &cause, told) {
                 Ok(t) => {
                     if t.added > 0 {
                         saman::lock(noted).remove(root);
@@ -124,6 +139,8 @@ impl Service {
     /// the take, its cause and the new position commit together, so a crash takes nothing twice. What it took.
     pub async fn intake_once(&self) -> villa::Result<Taken> {
         let (projects, noted) = (self.projects(), self.noted.clone());
-        self.call(move |st| intake_all(st, &projects, &noted)).await
+        let told = self.hooks().quarantined;
+        self.call(move |st| intake_all(st, &projects, &noted, &*told))
+            .await
     }
 }
