@@ -167,8 +167,12 @@ fn read_inner(root: &Path, doc: DocId, from: JournalPos, tolerant: bool) -> vill
         }
         let mut ended = false;
         for item in it.by_ref() {
-            match item?.1 {
-                Record::Event(ev) => out.events.push(ev),
+            let (off, record) = item?;
+            match record {
+                Record::Event(ev) => {
+                    out.events.push(ev);
+                    out.at.push((num, off));
+                }
                 Record::End => ended = true,
                 _ => {}
             }
@@ -460,6 +464,8 @@ impl Journal {
 #[derive(Debug, Default)]
 pub struct Intake {
     pub events: Vec<Event>,
+    /// Where each event of `events` is: its segment and the offset of its record.
+    pub at: Vec<(u32, u64)>,
     pub pos: JournalPos,
     pub bad: Vec<BadRecord>,
 }

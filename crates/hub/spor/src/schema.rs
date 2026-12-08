@@ -7,6 +7,7 @@
 ///
 /// - `streams.base_version`: the parent's version a fork was made at (a JSON list of `writer:seq`); `seg_num` and `seg_len`:
 ///   the last segment of the stream's log and the bytes of it a commit holds (a restart cuts what is past them).
+/// - `quarantine` (step 4): the journal records intake skipped.
 /// - `stream_worktree` (step 2): the state of a stream's worktree on disk (`WorktreeState`, as JSON); no row is `Absent`.
 /// - `doc_index.count`: the events of the document in the stream's own log; `segment` and `offset`: where its first one is.
 const SCHEMA: &str = "
@@ -49,11 +50,20 @@ create table reverts(\
  state_json text not null, held_json text not null default '[]');\
 create index reverts_session on reverts(session);";
 
+/// 3 to 4 (the quarantine, editing model Batch 10b): one row for each record of an editor journal that intake skipped, where
+/// it is (`root`, `doc`, `segment`, `offset`), why (`why`: `undecodable:<text>` or `missing-parent:<event id>`) and when
+/// (`at`, ms). Written only by a take (`StreamEvent::Take`), in the same transaction as the journal position that moves
+/// past the record.
+const STEP_4: &str = "\
+create table quarantine(\
+ root text not null, doc integer not null, segment integer not null, offset integer not null, why text not null,\
+ at integer not null, primary key(root, doc, segment, offset)) without rowid;";
+
 /// The tables, then urdr's general ones: the outbox (the effects a transition causes), the version counter (one more for
 /// each commit) and the kept outcomes of `(actor, req)` commands. One chain for the file; the steps' tables are in it too.
 fn create() -> String {
     format!(
-        "{SCHEMA}\n{STEP_2}\n{STEP_3}\n{}\n{}\n{}",
+        "{SCHEMA}\n{STEP_2}\n{STEP_3}\n{STEP_4}\n{}\n{}\n{}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
         urdr::req::SCHEMA
@@ -78,6 +88,11 @@ pub static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
         urdr::schema::Step {
             to: 3,
             up: urdr::schema::Up::Sql(STEP_3),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 4,
+            up: urdr::schema::Up::Sql(STEP_4),
             foreign_keys_off: false,
         },
     ],

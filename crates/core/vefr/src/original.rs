@@ -122,8 +122,7 @@ extern "C" fn on_sigbus(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut 
 
 /// The start of the page of size `page` (a power of two) that holds `addr`.
 fn page_of(addr: usize, page: usize) -> usize {
-    let _not_built_yet = page;
-    addr & !(4096 - 1)
+    addr & !(page - 1)
 }
 
 /// The system's page size: read once by [`install_guard`] before the handler is installed (4 KiB on x86-64, 16 KiB on

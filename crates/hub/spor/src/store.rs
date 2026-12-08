@@ -764,11 +764,30 @@ impl Store {
             batch.insert(ev.id);
             new.push(Arc::new(ev.clone()));
         }
-        let journal = match from {
-            TakeFrom::Journal { root, doc, upto } => {
-                Some((root.to_string_lossy().into_owned(), doc, upto))
-            }
-            _ => None,
+        let (journal, bad) = match from {
+            TakeFrom::Journal { root, doc, upto } => (
+                Some((root.to_string_lossy().into_owned(), doc, upto)),
+                Vec::new(),
+            ),
+            TakeFrom::JournalChecked {
+                root,
+                doc,
+                upto,
+                bad,
+            } => (Some((root.to_string_lossy().into_owned(), doc, upto)), bad),
+            _ => (None, Vec::new()),
+        };
+        // one notice for the document, however many records: the user's text that did not land
+        let notices: Vec<(String, String)> = match (&journal, bad.is_empty()) {
+            (Some((root, doc, _)), false) => vec![(
+                format!("quarantine:{root}:{}", doc.0),
+                format!(
+                    "{} record(s) of the journal of document {} could not be taken; the text they held did not land",
+                    bad.len(),
+                    doc.0
+                ),
+            )],
+            _ => Vec::new(),
         };
         let committed = self.logs.get(&s).map_or((0, 0), Log::committed);
         let fail_after_first = self.crash_at(Crash::InWrite);
@@ -789,7 +808,8 @@ impl Store {
             journal,
             docs: written.as_ref().map_or_else(Vec::new, |w| w.docs.clone()),
             committed: written.as_ref().map_or(committed, |w| (w.seg, w.end)),
-            notices: Vec::new(),
+            notices,
+            quarantined: bad,
         };
         Ok(Staged {
             s,
@@ -814,7 +834,11 @@ impl Store {
             tw,
             duplicates,
         } = staged;
-        let docs: BTreeSet<DocId> = tw.docs.iter().map(|d| d.0).collect();
+        let mut docs: BTreeSet<DocId> = tw.docs.iter().map(|d| d.0).collect();
+        // a skipped record is a change of its document, though no event of it was written
+        if let (Some((_, doc, _)), false) = (&tw.journal, tw.quarantined.is_empty()) {
+            docs.insert(*doc);
+        }
         if written.is_none() && tw.journal.is_none() {
             return Ok(Taken {
                 added: 0,
@@ -921,19 +945,67 @@ impl Store {
 
     /// The records of the editor journal of `doc` under `root` that intake skipped, oldest first.
     pub fn quarantined(&self, root: &Path, doc: DocId) -> villa::Result<Vec<skra::BadRecord>> {
-        let _not_built_yet = (root, doc, &self.conn);
-        Ok(Vec::new())
+        let mut st = self
+            .conn
+            .prepare(
+                "select segment, offset, why from quarantine where root = ?1 and doc = ?2 order by segment, offset",
+            )
+            .map_err(db)?;
+        let rows = st
+            .query_map((root.to_string_lossy().as_ref(), doc.0 as i64), |r| {
+                Ok((
+                    r.get::<_, u32>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(db)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(db)?;
+        rows.into_iter()
+            .map(|(segment, offset, why)| {
+                Ok(skra::BadRecord {
+                    segment,
+                    offset: offset as u64,
+                    why: crate::stream_state::parse_why(&why).ok_or_else(|| {
+                        villa::Error::invalid("a quarantine row in streams.db does not read")
+                    })?,
+                })
+            })
+            .collect()
     }
 
     /// Splits `evs` (in order) for stream `s` into the events it can take now and those that wait: an event with a parent
     /// that the stream does not have and an earlier ready event of `evs` does not make. A waiting event comes with its first
     /// missing parent. An event the stream has is ready (the take counts it as a duplicate).
     pub fn split_ready(&mut self, s: StreamId, evs: &[Event]) -> villa::Result<Split> {
-        let _not_built_yet = s;
-        Ok(Split {
-            ready: evs.to_vec(),
+        self.ensure_view(s)?;
+        let floors = self.floors(s)?;
+        let (prefix, log) = self.parts(s)?;
+        let has = |id: &EventId| {
+            log.known.contains(id)
+                || prefix.ids.contains(id)
+                || floors.get(&id.writer).is_some_and(|f| id.seq < *f)
+        };
+        let mut made: HashSet<EventId> = HashSet::new();
+        let mut out = Split {
+            ready: Vec::new(),
             held: Vec::new(),
-        })
+        };
+        for ev in evs {
+            if has(&ev.id) || made.contains(&ev.id) {
+                out.ready.push(ev.clone());
+                continue;
+            }
+            match ev.parents.0.iter().find(|p| !has(p) && !made.contains(p)) {
+                Some(p) => out.held.push((ev.clone(), *p)),
+                None => {
+                    made.insert(ev.id);
+                    out.ready.push(ev.clone());
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The bytes of a stream's log files.

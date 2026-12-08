@@ -1,17 +1,59 @@
-//! Journal intake: the editors' journals into the store. The hub reads (`skra::Journal::read_from`) and never writes.
+//! Journal intake: the editors' journals into the store. The hub reads (`skra::Journal::read_checked`) and never writes.
 //!
 //! Each document's journal is read from the position in the store's own `journal_pos` row. The events are grouped by task, each
 //! group goes to its stream, and the new position is committed with the last group. A hub that ended between two groups reads
 //! the earlier group again: the store drops an event it has, so nothing is taken twice.
+//!
+//! **What intake does not take, and where it goes** (spec 4.7.1):
+//! - A record that is whole but is no record is skipped: a `quarantine` row, written with the take that moves the position
+//!   past it, one notice for the document, and the document in the take's change on the bus.
+//! - An event whose parent the stream lacks waits (the parent can come later, from another writer) while the others are
+//!   taken. The wait keeps no state of its own that matters: the position stays before the journal's unread part, so the next
+//!   pass reads the event again; only the first time an event was seen is kept, in memory, for the time limit. When the
+//!   document has more waiting events than the bound, or one waited past the limit, it is quarantined as a missing parent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
-use skra::{DocId, Event, Intake, Journal, TaskId};
+use skra::{BadRecord, BadWhy, DocId, Event, EventId, Intake, Journal, TaskId};
 use spor::{Cause, Store, TakeFrom, Taken};
 
 use super::{Quarantined, Service};
+
+/// Events one document may have waiting for a parent, by default.
+const HOLD_MAX: usize = 1024;
+/// How long an event waits for its parent, by default.
+const HOLD_LIMIT: Duration = Duration::from_secs(30);
+
+/// The wait of events for their parents: its bounds, and when each waiting event was first seen (by journal folder, document
+/// and event). The times are derived, not truth: a hub that restarts reads the journal again and starts the clock again.
+pub(super) struct Waits {
+    bounds: Mutex<(usize, Duration)>,
+    seen: Mutex<BTreeMap<(PathBuf, DocId, EventId), u64>>,
+}
+
+impl Default for Waits {
+    fn default() -> Waits {
+        Waits {
+            bounds: Mutex::new((HOLD_MAX, HOLD_LIMIT)),
+            seen: Mutex::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl Waits {
+    pub(super) fn set(&self, max: usize, limit: Duration) {
+        *saman::lock(&self.bounds) = (max, limit);
+    }
+}
+
+fn now_ms() -> u64 {
+    stund::wall()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
 
 /// The documents that have a journal under `root`: one folder for each, named by the document's id in 16 hex digits.
 pub(super) fn docs_in(root: &Path) -> villa::Result<Vec<DocId>> {
@@ -42,23 +84,24 @@ fn intake_doc(
     branch: &str,
     doc: DocId,
     cause: &Cause,
+    waits: &Waits,
     told: &(dyn Fn(&Quarantined) + Send + Sync),
 ) -> villa::Result<Taken> {
     let from = st.journal_pos(root, doc)?.unwrap_or_default();
-    let Intake { events, pos, bad } = Journal::read_checked(root, doc, from)?;
+    let Intake {
+        events,
+        at,
+        pos,
+        mut bad,
+    } = Journal::read_checked(root, doc, from)?;
     let mut sum = Taken::default();
     if events.is_empty() && pos == from {
         return Ok(sum);
     }
-    // a record that is no record is skipped, and the position moves past it with the events: it is told once, here, after
-    // the take commits it
-    let quarantined: Vec<Quarantined> = bad
-        .into_iter()
-        .map(|record| Quarantined {
-            root: root.to_path_buf(),
-            doc,
-            record,
-        })
+    let place: HashMap<EventId, (u32, u64)> = events
+        .iter()
+        .map(|e| e.id)
+        .zip(at.iter().copied())
         .collect();
     let mut groups: Vec<(Option<TaskId>, Vec<Event>)> = Vec::new();
     for ev in events {
@@ -70,25 +113,71 @@ fn intake_doc(
     if groups.is_empty() {
         groups.push((None, Vec::new()));
     }
-    let last = groups.len() - 1;
-    for (i, (task, evs)) in groups.into_iter().enumerate() {
+    // what each group's stream can take now, and what waits for a parent
+    let (max, limit) = *saman::lock(&waits.bounds);
+    let now = now_ms();
+    let mut ready: Vec<(skra::StreamId, Vec<Event>)> = Vec::new();
+    let mut waiting: BTreeSet<EventId> = BTreeSet::new();
+    let mut seen = saman::lock(&waits.seen);
+    for (task, evs) in groups {
         let s = st.stream_for(task, branch)?;
-        let upto = if i == last { pos } else { from };
+        let split = st.split_ready(s, &evs)?;
+        for (ev, parent) in split.held {
+            let first = *seen.entry((root.to_path_buf(), doc, ev.id)).or_insert(now);
+            let over = waiting.len() >= max;
+            if over
+                || now.saturating_sub(first) >= u64::try_from(limit.as_millis()).unwrap_or(u64::MAX)
+            {
+                let (segment, offset) = place.get(&ev.id).copied().unwrap_or_default();
+                bad.push(BadRecord {
+                    segment,
+                    offset,
+                    why: BadWhy::MissingParent(parent),
+                });
+            } else {
+                waiting.insert(ev.id);
+            }
+        }
+        ready.push((s, split.ready));
+    }
+    // an event that is not waiting any more (it landed, or it was quarantined) needs no time kept
+    seen.retain(|k, _| k.0 != root || k.1 != doc || waiting.contains(&k.2));
+    drop(seen);
+    // the records that are rows already (a pass that did not move the position reads them again) are not told again
+    let known: Vec<BadRecord> = st.quarantined(root, doc)?;
+    let fresh: Vec<Quarantined> = bad
+        .iter()
+        .filter(|b| !known.contains(b))
+        .map(|record| Quarantined {
+            root: root.to_path_buf(),
+            doc,
+            record: record.clone(),
+        })
+        .collect();
+    // with an event waiting, the position stays: the next pass reads from it, and the store drops what it has by id
+    let upto = if waiting.is_empty() { pos } else { from };
+    let last = ready.len() - 1;
+    for (i, (s, evs)) in ready.into_iter().enumerate() {
         let t = st.take(
             s,
             &evs,
             cause,
-            TakeFrom::Journal {
+            TakeFrom::JournalChecked {
                 root: root.to_path_buf(),
                 doc,
-                upto,
+                upto: if i == last { upto } else { from },
+                bad: if i == last {
+                    std::mem::take(&mut bad)
+                } else {
+                    Vec::new()
+                },
             },
         )?;
         sum.added += t.added;
         sum.duplicates += t.duplicates;
         sum.version = sum.version.max(t.version);
     }
-    for q in &quarantined {
+    for q in &fresh {
         told(q);
     }
     Ok(sum)
@@ -101,6 +190,7 @@ pub(super) fn intake_all(
     st: &mut Store,
     projects: &[(PathBuf, String)],
     noted: &Mutex<BTreeMap<PathBuf, Cause>>,
+    waits: &Waits,
     told: &(dyn Fn(&Quarantined) + Send + Sync),
 ) -> Taken {
     let mut sum = Taken::default();
@@ -114,7 +204,7 @@ pub(super) fn intake_all(
             }
         };
         for doc in docs {
-            match intake_doc(st, root, branch, doc, &cause, told) {
+            match intake_doc(st, root, branch, doc, &cause, waits, told) {
                 Ok(t) => {
                     if t.added > 0 {
                         saman::lock(noted).remove(root);
@@ -139,8 +229,8 @@ impl Service {
     /// the take, its cause and the new position commit together, so a crash takes nothing twice. What it took.
     pub async fn intake_once(&self) -> villa::Result<Taken> {
         let (projects, noted) = (self.projects(), self.noted.clone());
-        let told = self.hooks().quarantined;
-        self.call(move |st| intake_all(st, &projects, &noted, &*told))
+        let (waits, told) = (self.waits.clone(), self.hooks().quarantined);
+        self.call(move |st| intake_all(st, &projects, &noted, &waits, &*told))
             .await
     }
 }
