@@ -34,7 +34,7 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
     }
     // the GPU driver's shader cache goes in the editor's cache folder, never `~/.cache/mesa_shader_cache`
     // SAFETY: nothing has started a thread yet (the log, the pool and the shell come after).
-    // MUTATION: the driver cache variable is not set.
+    unsafe { stig::own_driver_cache() };
     let _log = annall::init(annall::LogConfig::default())?;
     trace(Trace::ProcessStart);
     let fill = mot::Theme::builtin()

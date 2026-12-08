@@ -202,12 +202,7 @@ impl Documents {
             return;
         };
         let pairs = e.pull(*pairs);
-        // MUTATION m14: the split ignores the alignment model.
-        let other = Lp(if pairs.is_empty() {
-            follow(&pairs, side.min(1), to.0)
-        } else {
-            to.0
-        });
+        let other = Lp(follow(&pairs, side.min(1), to.0));
         let s = if side == 0 { (to, other) } else { (other, to) };
         self.lay.splits.insert(b, s);
     }
