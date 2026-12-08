@@ -1,16 +1,120 @@
 //! The `buffers` and `views` interfaces of the API, called from Luau against the real editor: an extension's edit is an
-//! event by its own writer, reads are bounded, and a view answers for the user's cursors and rows.
+//! event by the writer the hub's registry gave it, reads are bounded, and a view answers for the user's cursors and rows.
+//! The editor's documents are behind `sattr::surface::Surface`; the test implements it over a `skjal::Docs`.
 //!
 //! test-pattern: pure (D) over real files in the sandbox's temp HOME; the editor and the Luau host are the real ones.
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::io::Write;
+use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use sattr::luau::LuauHost;
-use skjal::{Document, Sel, View};
-use skra::{Journal, JournalPos, Op, WriterId};
+use sattr::surface::Surface;
+use skjal::{Docs, Document, Sel, TextProjection, View};
+use skra::{DocId, Journal, JournalPos, Op, WriterId};
+use vefr::Edit;
+
+const ME: WriterId = WriterId([5; 16]);
+
+#[derive(Default)]
+struct State {
+    docs: Docs,
+    doc_ids: BTreeMap<u64, DocId>,
+    views: BTreeMap<u64, View>,
+    next: u64,
+}
+
+/// The test's document owner: the editor's `Surface` and the test's own handle on the same documents.
+#[derive(Clone, Default)]
+struct Owner(Arc<Mutex<State>>);
+
+impl Owner {
+    fn add_doc(&self, d: Document) -> u64 {
+        let mut s = saman::lock(&self.0);
+        s.next += 1;
+        let n = s.next;
+        s.doc_ids.insert(n, d.id);
+        s.docs.insert(d);
+        n
+    }
+
+    fn add_view(&self, v: View) -> u64 {
+        let mut s = saman::lock(&self.0);
+        s.next += 1;
+        let n = s.next;
+        s.views.insert(n, v);
+        n
+    }
+
+    fn sync(&self, id: DocId) {
+        saman::lock(&self.0)
+            .docs
+            .get(id)
+            .expect("open")
+            .sync_journal()
+            .expect("sync");
+    }
+}
+
+fn doc_id(s: &State, doc: u64) -> villa::Result<DocId> {
+    s.doc_ids
+        .get(&doc)
+        .copied()
+        .ok_or_else(|| villa::Error::not_found("This document is not open."))
+}
+
+fn view_of(s: &State, view: u64) -> villa::Result<&View> {
+    s.views
+        .get(&view)
+        .ok_or_else(|| villa::Error::not_found("This view is not open."))
+}
+
+impl Surface for Owner {
+    fn text(&self, doc: u64, start: usize, end: usize) -> villa::Result<String> {
+        let s = saman::lock(&self.0);
+        Ok(s.docs.get(doc_id(&s, doc)?)?.buffer().slice(start..end))
+    }
+
+    fn language(&self, doc: u64) -> villa::Result<String> {
+        let s = saman::lock(&self.0);
+        Ok(s.docs.get(doc_id(&s, doc)?)?.language.0.clone())
+    }
+
+    fn writers(&self, doc: u64) -> villa::Result<Vec<WriterId>> {
+        let s = saman::lock(&self.0);
+        Ok(s.docs.get(doc_id(&s, doc)?)?.writers())
+    }
+
+    fn edit(
+        &mut self,
+        doc: u64,
+        by: WriterId,
+        at: usize,
+        del: usize,
+        ins: String,
+    ) -> villa::Result<()> {
+        let mut s = saman::lock(&self.0);
+        let id = doc_id(&s, doc)?;
+        s.docs.get_mut(id)?.edit(by, Edit { at, del, ins })
+    }
+
+    fn cursors(&self, view: u64) -> villa::Result<Vec<(usize, usize)>> {
+        let s = saman::lock(&self.0);
+        let v = view_of(&s, view)?;
+        let sels = v.cursors.get(ME, s.docs.get(v.doc)?.buffer())?;
+        Ok(sels.iter().map(|x| (x.anchor, x.head)).collect())
+    }
+
+    fn projection(&self, view: u64, rows: Range<usize>) -> villa::Result<String> {
+        let s = saman::lock(&self.0);
+        let v = view_of(&s, view)?;
+        Ok(s.docs.get(v.doc)?.text(rows))
+    }
+}
 
 fn file(sb: &raun::Sandbox, name: &str, text: &str) -> PathBuf {
     let p = sb.home().join(name);
@@ -19,22 +123,27 @@ fn file(sb: &raun::Sandbox, name: &str, text: &str) -> PathBuf {
     p
 }
 
+/// The editor with the test's owner behind it.
+fn editor_over(owner: &Owner) -> Arc<Mutex<sattr::editor::Editor>> {
+    let (api, _ex) = common::editor();
+    saman::lock(&api).set_surface(Box::new(owner.clone()));
+    api
+}
+
 #[test]
 fn luau_edit_lands_as_an_event_by_the_extension_writer() {
     let sb = raun::Sandbox::new();
     let root = sb.home().join("journals");
     let path = file(&sb, "a.txt", "hello");
-    let (api, _ex) = common::editor();
+    let owner = Owner::default();
+    let api = editor_over(&owner);
     let writer = WriterId([7; 16]);
-    let (doc, id) = {
-        let mut e = saman::lock(&api);
-        e.assign_extension_writer("shout", writer);
-        let d = Document::open_file(&path, false)
-            .expect("open")
-            .with_journal_root(root.clone());
-        let id = d.id;
-        (e.add_doc(d), id)
-    };
+    saman::lock(&api).assign_extension_writer("shout", writer);
+    let d = Document::open_file(&path, false)
+        .expect("open")
+        .with_journal_root(root.clone());
+    let id = d.id;
+    let doc = owner.add_doc(d);
     let host = LuauHost::new(&api, "shout", common::LIMITS).expect("starts");
     host.exec(
         common::user(),
@@ -51,12 +160,7 @@ fn luau_edit_lands_as_an_event_by_the_extension_writer() {
         ),
     )
     .unwrap_or_else(|e| panic!("the script: {e:?}"));
-    saman::lock(&api)
-        .docs()
-        .get(id)
-        .expect("open")
-        .sync_journal()
-        .expect("sync");
+    owner.sync(id);
     let (events, _) = Journal::read_from(&root, id, JournalPos::default()).expect("reads");
     assert_eq!(events.len(), 1, "one edit, one event");
     assert_eq!(events[0].id.writer, writer, "by the extension's writer");
@@ -67,8 +171,9 @@ fn luau_edit_lands_as_an_event_by_the_extension_writer() {
 fn an_extension_with_no_writer_from_the_registry_cannot_edit() {
     let sb = raun::Sandbox::new();
     let path = file(&sb, "a.txt", "hello");
-    let (api, _ex) = common::editor();
-    let doc = saman::lock(&api).add_doc(Document::open_file(&path, false).expect("open"));
+    let owner = Owner::default();
+    let api = editor_over(&owner);
+    let doc = owner.add_doc(Document::open_file(&path, false).expect("open"));
     assert_eq!(saman::lock(&api).extension_writer("shout"), None);
     let host = LuauHost::new(&api, "shout", common::LIMITS).expect("starts");
     host.exec(
@@ -95,18 +200,28 @@ fn an_extension_with_no_writer_from_the_registry_cannot_edit() {
 }
 
 #[test]
+fn an_editor_with_no_documents_answers_unavailable() {
+    let (api, _ex) = common::editor();
+    let host = LuauHost::new(&api, "shout", common::LIMITS).expect("starts");
+    host.exec(
+        common::user(),
+        "none",
+        "local t, e = drgnx.buffers.text(1, 0, 1)
+         assert(t == nil and e.kind == 'unavailable', 'no surface')",
+    )
+    .unwrap_or_else(|e| panic!("the script: {e:?}"));
+}
+
+#[test]
 fn a_read_only_document_and_a_bad_range_are_refused_not_raised() {
     let sb = raun::Sandbox::new();
     let path = file(&sb, "a.txt", "hello");
-    let (api, _ex) = common::editor();
-    let (ro, rw) = {
-        let mut e = saman::lock(&api);
-        e.assign_extension_writer("shout", WriterId([7; 16]));
-        let ro = e.add_doc(Document::open_file(&path, true).expect("open"));
-        let other = file(&sb, "b.txt", "abc");
-        let rw = e.add_doc(Document::open_file(&other, false).expect("open"));
-        (ro, rw)
-    };
+    let other = file(&sb, "b.txt", "abc");
+    let owner = Owner::default();
+    let api = editor_over(&owner);
+    saman::lock(&api).assign_extension_writer("shout", WriterId([7; 16]));
+    let ro = owner.add_doc(Document::open_file(&path, true).expect("open"));
+    let rw = owner.add_doc(Document::open_file(&other, false).expect("open"));
     let host = LuauHost::new(&api, "shout", common::LIMITS).expect("starts");
     host.exec(
         common::user(),
@@ -131,24 +246,24 @@ fn a_read_only_document_and_a_bad_range_are_refused_not_raised() {
 fn a_view_answers_with_the_users_cursors_and_rows() {
     let sb = raun::Sandbox::new();
     let path = file(&sb, "a.txt", "one\ntwo\nthree\n");
-    let (api, _ex) = common::editor();
+    let owner = Owner::default();
+    let api = editor_over(&owner);
+    let d = Document::open_file(&path, false).expect("open");
+    let id = d.id;
+    owner.add_doc(d);
     let view = {
-        let mut e = saman::lock(&api);
-        let me = WriterId([5; 16]);
-        e.set_local_writer(me);
-        let d = Document::open_file(&path, false).expect("open");
-        let id = d.id;
-        e.add_doc(d);
         let mut v = View::new(id);
-        let buf = e.docs().get(id).expect("open").buffer();
+        let s = saman::lock(&owner.0);
+        let buf = s.docs.get(id).expect("open").buffer();
         v.cursors.set(
-            me,
+            ME,
             buf,
             &[Sel { anchor: 4, head: 7 }, Sel { anchor: 0, head: 0 }],
         );
         v.cursors
             .set(WriterId([6; 16]), buf, &[Sel { anchor: 9, head: 9 }]);
-        e.add_view(v)
+        drop(s);
+        owner.add_view(v)
     };
     let host = LuauHost::new(&api, "shout", common::LIMITS).expect("starts");
     host.exec(
