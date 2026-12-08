@@ -30,6 +30,8 @@ pub const SCAN_RULES: &[&str] = &[
     "no-dependency-list-api",
     "prim-outside-owner",
     "no-tree-walk",
+    // the places rule (`scan.rs`): enforced on a crate marked `places`
+    "no-system-place",
     // the state rules (`state.rs`, data-flow design §5): enforced on a crate marked `state`
     "no-global-state",
     "no-poll",
@@ -71,6 +73,10 @@ pub struct Mark {
     /// crate not marked yet has them listed, with a count, and its plan's batch fixes them.
     #[serde(default)]
     pub state: bool,
+    /// The crate names no system place (`no-system-place`): the rule is enforced on it. A crate not marked yet has the
+    /// findings listed, with a count, and the audit's task fixes them (docs/develop/standards/places.md).
+    #[serde(default)]
+    pub places: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -129,6 +135,11 @@ impl Table {
     /// Whether the state rules are enforced on KRATE.
     pub fn is_state(&self, krate: &str) -> bool {
         self.crates.get(krate).is_some_and(|m| m.state)
+    }
+
+    /// Whether the places rule is enforced on KRATE.
+    pub fn is_places(&self, krate: &str) -> bool {
+        self.crates.get(krate).is_some_and(|m| m.places)
     }
 
     /// Every clippy lint the table denies: the rows' `lints`, and the disallowed-* lints when any row feeds them.

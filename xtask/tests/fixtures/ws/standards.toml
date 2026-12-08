@@ -116,6 +116,12 @@ scan = [
 conformance = "crates/owner/tests/conformance.rs"
 
 [[standard]]
+id = "places"
+owner = "villa"
+scan = ["no-system-place"]
+conformance = "crates/owner/tests/conformance.rs"
+
+[[standard]]
 id = "time"
 owner = "villa"
 clippy_types = ["std::time::Instant", "tokio::time::Instant"]

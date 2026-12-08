@@ -1,0 +1,66 @@
+.TH "PROG" 1 "" "prog" "prog manual"
+.SH NAME
+prog \- the prog command line
+.SH SYNOPSIS
+.B prog
+.I command
+[\fIarguments\fR]
+.SH DESCRIPTION
+Every command is a word, or a group word and a command word. Run \fBprog help\fR for the list, and \fBprog COMMAND \-\-help\fR for one command.
+.SH COMMAND GROUPS
+.TP
+\fBprog\-config\fR
+config: set. See \fBprog\-config(1)\fR.
+.TP
+\fBprog\-jobs\fR
+jobs: allow, list, show. See \fBprog\-jobs(1)\fR.
+.SH COMMANDS
+.SS "prog show"
+.PP
+.B prog show PATH... [\-\-a | \-\-b]
+.PP
+Show paths
+.PP
+\fBOptions\fR
+.TP
+\fIPATH...\fR
+paths
+.TP
+\fB\-\-a\fR
+one
+.TP
+\fB\-\-b\fR
+two
+.PP
+\fBExit status\fR
+.TP
+\fB2\fR
+a usage error
+.SS "prog version"
+.PP
+.B prog version
+.PP
+Print the version
+.PP
+Prints the version.
+.SS "Heading"
+.PP
+A line with a \fBcode\fR word, a backslash \e and a leading dot:
+\&.not a macro
+.PP
+\fBExit status\fR
+.TP
+\fB2\fR
+a usage error
+.SH EXIT STATUS
+.TP
+\fB0\fR
+success
+.TP
+\fB1\fR
+the command failed
+.TP
+\fB2\fR
+a usage error
+.SH SEE ALSO
+\fBprog\-config\fR(1), \fBprog\-jobs\fR(1)

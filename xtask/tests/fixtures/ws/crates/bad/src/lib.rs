@@ -9,6 +9,7 @@ mod home;
 mod keys;
 mod luau;
 mod open;
+mod place;
 mod prim;
 mod print;
 mod secret;

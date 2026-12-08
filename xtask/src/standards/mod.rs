@@ -31,6 +31,9 @@ const MAX_LINES: usize = 3000;
 /// The id of the standard whose scan rules are the state rules (`state.rs`).
 const STATE_ID: &str = "state";
 
+/// The id of the standard whose scan rule is `no-system-place`: enforced on a crate marked `places`.
+const PLACES_ID: &str = "places";
+
 /// One finding: `file:line: [<id>/<rule>] <message> (docs/develop/standards/<id>.md)`.
 pub struct Finding {
     pub file: PathBuf,
@@ -160,6 +163,8 @@ fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
         f.krate.as_deref().is_none_or(|k| {
             if f.id == STATE_ID {
                 table.is_state(k)
+            } else if f.id == PLACES_ID {
+                table.is_places(k)
             } else {
                 table.is_clean(k)
             }
@@ -168,6 +173,7 @@ fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
     let mut out = String::new();
     let mut later: BTreeMap<String, usize> = BTreeMap::new();
     let mut later_state: BTreeMap<String, usize> = BTreeMap::new();
+    let mut later_places: BTreeMap<String, usize> = BTreeMap::new();
     let mut failed = 0;
     for f in &findings {
         out.push_str(&format!("{f}\n"));
@@ -176,6 +182,8 @@ fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
         } else if let Some(k) = &f.krate {
             let counts = if f.id == STATE_ID {
                 &mut later_state
+            } else if f.id == PLACES_ID {
+                &mut later_places
             } else {
                 &mut later
             };
@@ -190,6 +198,11 @@ fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
     for (k, n) in &later_state {
         out.push_str(&format!(
             "standards: {n} state finding(s) in `{k}`, not marked `state` yet (not enforced; its plan's batch owns them)\n"
+        ));
+    }
+    for (k, n) in &later_places {
+        out.push_str(&format!(
+            "standards: {n} place finding(s) in `{k}`, not marked `places` yet (not enforced; the places audit owns them)\n"
         ));
     }
     out.push_str(&format!("standards: {failed} enforced finding(s)\n"));

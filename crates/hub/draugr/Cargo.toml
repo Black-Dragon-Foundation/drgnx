@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 stig.workspace = true
+villa.workspace = true
 tracing.workspace = true
 eitri = { path = "../eitri", version = "0.1.0" }
 tokio.workspace = true
