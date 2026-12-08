@@ -10,7 +10,7 @@
 use skra::{Event, EventId, Op, Record, StreamId, Version, WriterId};
 
 use crate::log::Rw;
-use crate::store::Store;
+use crate::store::{Crash, Store};
 use crate::stream_state::{RewriteWrite, StreamEvent};
 use crate::types::{Cause, TakeFrom};
 
@@ -47,21 +47,27 @@ pub fn redact(
             ));
         }
     };
-    if secret.is_empty() {
-        return Err(villa::Error::invalid("the event's text is empty"));
+    if secret.chars().count() < MIN_PART {
+        return Err(villa::Error::invalid(format!(
+            "the event's text is shorter than {MIN_PART} chars: it would match text that is not the secret"
+        )));
     }
     let marker: String = skra::REDACTED.to_string().repeat(secret.chars().count());
     let mut out = Redacted::default();
-    for id in st.all_streams()? {
+    // the target's own stream goes last: the secret is read from the target, so a crash between two streams leaves it
+    // there, and a repeat of the call finishes the streams that were left (each stream's rewrite is one commit)
+    let mut streams = st.all_streams()?;
+    streams.sort_by_key(|id| *id == s);
+    for id in streams {
         st.ensure_view(id)?;
         let holds = |text: &str| {
             text.contains(&secret) || (text.chars().count() >= MIN_PART && secret.contains(text))
         };
-        let (committed, (events, snapshots)) = st
+        let (prepared, (events, snapshots)) = st
             .logs
-            .get_mut(&id)
+            .get(&id)
             .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?
-            .rewrite(|rec| match rec {
+            .rewrite_prepare(|rec| match rec {
                 Record::Event(Event {
                     op: Op::Insert { text, .. } | Op::Delete { text, .. },
                     ..
@@ -85,23 +91,35 @@ pub fn redact(
             out.forks += events;
         }
         if events + snapshots > 0 {
-            let seals = st.reseal(id)?;
+            if st.crash_at(Crash::AfterNewFiles) {
+                return Err(Store::crashed(Crash::AfterNewFiles));
+            }
+            let seals = st.reseal(id, prepared.events())?;
             let docs = st
                 .logs
                 .get(&id)
                 .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?
-                .index()?;
-            st.run(
-                id,
-                &StreamEvent::Rewrite(RewriteWrite {
-                    seals,
-                    floors: Vec::new(),
-                    docs,
-                    committed,
-                }),
-                &[id],
-                std::collections::BTreeSet::new(),
-            )?;
+                .index_after(&prepared)?;
+            let rewrite = StreamEvent::Rewrite(RewriteWrite {
+                seals,
+                floors: Vec::new(),
+                docs,
+                committed: prepared.committed(),
+            });
+            if let Err(e) = st.run(id, &rewrite, &[id], std::collections::BTreeSet::new()) {
+                if let Some(log) = st.logs.get(&id) {
+                    log.discard(&prepared)?;
+                }
+                return Err(e);
+            }
+            if st.crash_at(Crash::AfterCommit) {
+                return Err(Store::crashed(Crash::AfterCommit));
+            }
+            let stop_mid = st.crash_at(Crash::MidApply);
+            st.logs
+                .get_mut(&id)
+                .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?
+                .apply(prepared, stop_mid)?;
         }
     }
     st.forget_reads();
@@ -124,18 +142,17 @@ pub fn redact(
 
 impl Store {
     /// The seals of stream `s` made again over the events its log holds now, in the batches the old seals name.
-    pub(crate) fn reseal(&mut self, s: StreamId) -> villa::Result<Vec<skra::Seal>> {
+    pub(crate) fn reseal(
+        &mut self,
+        s: StreamId,
+        events: &[std::sync::Arc<Event>],
+    ) -> villa::Result<Vec<skra::Seal>> {
         let old = self.seal_rows(s)?;
-        let log = self
-            .logs
-            .get(&s)
-            .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?;
         let mut at = 0usize;
         let mut out = Vec::with_capacity(old.len());
         for o in old {
             let end = at + o.count as usize;
-            let batch: Vec<&Event> = log
-                .events
+            let batch: Vec<&Event> = events
                 .get(at..end)
                 .ok_or_else(|| {
                     villa::Error::internal("the seals name more events than the log has")

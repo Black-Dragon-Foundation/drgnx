@@ -138,6 +138,24 @@ impl Segment {
         self.inner.file.metadata().map_or(0, |m| m.len())
     }
 
+    /// Whether the last record on disk is an `End` (the writer left this segment). Call it when nothing is queued: a freshly
+    /// opened segment, where a torn tail is already cut.
+    pub fn ends_with_end(&self) -> villa::Result<bool> {
+        let mut payload = Vec::new();
+        encode(&Record::End, &mut payload);
+        let mut want = Vec::new();
+        frame(&payload, &mut want);
+        let len = self.next_offset();
+        let n = want.len() as u64;
+        if len < n {
+            return Ok(false);
+        }
+        let mut f = eitri::open_read(&self.inner.path)?;
+        f.seek(SeekFrom::Start(len - n))?;
+        let mut got = vec![0u8; want.len()];
+        Ok(read_full(&mut f, &mut got)? && got == want)
+    }
+
     /// The records on disk from the offset `off` (a record's start), each with its offset. The first torn or corrupt
     /// frame ends the iteration; a record that frames but does not decode is an `Invalid` item, and the last.
     pub fn records_from(&self, off: u64) -> Records {
@@ -152,23 +170,28 @@ impl Segment {
 
 /// The valid length of a segment's file: whole frames from the start.
 fn scan(f: File) -> villa::Result<u64> {
+    let file_len = f.metadata()?.len();
     let mut r = BufReader::with_capacity(1 << 16, f);
     let mut valid = 0u64;
     let mut buf = Vec::new();
-    while let Some(n) = next_frame(&mut r, &mut buf)? {
+    while let Some(n) = next_frame(&mut r, &mut buf, file_len)? {
         valid += n as u64;
     }
     Ok(valid)
 }
 
-/// Reads the next whole frame into `buf`: its length, or `None` at the end or at a torn one.
-fn next_frame(r: &mut BufReader<File>, buf: &mut Vec<u8>) -> villa::Result<Option<usize>> {
+/// Reads the next whole frame into `buf`: its length, or `None` at the end or at a torn one. `file_len` is the file's
+/// size: a header that claims more than that is torn or corrupt, and nothing is allocated for it.
+fn next_frame(
+    r: &mut BufReader<File>,
+    buf: &mut Vec<u8>,
+    file_len: u64,
+) -> villa::Result<Option<usize>> {
     let mut head = [0u8; 8];
     if !read_full(r, &mut head)? {
         return Ok(None);
     }
     let len = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
-    let file_len = r.get_ref().metadata().map_or(u64::MAX, |m| m.len());
     if len > MAX_PAYLOAD || !frame_fits(len, file_len) {
         return Ok(None);
     }
@@ -184,8 +207,7 @@ fn next_frame(r: &mut BufReader<File>, buf: &mut Vec<u8>) -> villa::Result<Optio
 /// Whether a frame whose header says `len` payload bytes can be in a file of `file_len` bytes: a longer claim is a torn or
 /// corrupt header, and nothing is allocated for it.
 fn frame_fits(len: usize, file_len: u64) -> bool {
-    let _not_built_yet = (len, file_len);
-    true
+    len as u64 <= file_len
 }
 
 /// Fills `out`; `false` when the file ends first.
@@ -206,6 +228,8 @@ pub struct Records {
     reader: Option<BufReader<File>>,
     off: u64,
     buf: Vec<u8>,
+    /// The file's size when it was opened.
+    file_len: u64,
     first_error: Option<villa::Error>,
 }
 
@@ -215,19 +239,22 @@ impl Records {
             .map_err(villa::Error::from)
             .and_then(|mut f| {
                 f.seek(SeekFrom::Start(off))?;
-                Ok(f)
+                let len = f.metadata()?.len();
+                Ok((f, len))
             });
         match opened {
-            Ok(f) => Records {
+            Ok((f, file_len)) => Records {
                 reader: Some(BufReader::with_capacity(1 << 16, f)),
                 off,
                 buf: Vec::new(),
+                file_len,
                 first_error: None,
             },
             Err(e) => Records {
                 reader: None,
                 off,
                 buf: Vec::new(),
+                file_len: 0,
                 first_error: Some(e),
             },
         }
@@ -247,7 +274,7 @@ impl Iterator for Records {
             return Some(Err(e));
         }
         let reader = self.reader.as_mut()?;
-        let n = match next_frame(reader, &mut self.buf) {
+        let n = match next_frame(reader, &mut self.buf, self.file_len) {
             Ok(Some(n)) => n,
             Ok(None) => {
                 self.reader = None;

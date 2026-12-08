@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
-use skra::{DocId, Event, EventId, Journal, JournalPos, Op, StreamId, Version, WriterId};
+use skra::{DocId, Event, EventId, Journal, JournalPos, Op, Segment, StreamId, Version, WriterId};
 use vefr::{Buffer, Edit, Stamp, WriterKey};
 
 use crate::port::{ReqId, StreamPort, UndoScope};
@@ -126,12 +126,17 @@ pub struct SaveJob {
     path: PathBuf,
     bytes: Vec<u8>,
     upto: Option<EventId>,
+    /// The journal's segment that holds this save's `Saving` record: synced before the file is replaced.
+    sync: Option<Segment>,
 }
 
 impl SaveJob {
-    /// Writes the file (atomically: the old file stays whole until the new one is complete; the file's mode is kept). It
-    /// never touches the journal.
+    /// Waits until the `Saving` record is on disk, then writes the file (atomically: the old file stays whole until the new
+    /// one is complete; the file's mode is kept). It never writes a journal record itself.
     pub fn run(self) -> villa::Result<SaveReceipt> {
+        if let Some(seg) = &self.sync {
+            seg.sync()?;
+        }
         eitri::replace_file(&self.path, &self.bytes).map_err(|e| {
             villa::Error::io("The file could not be written.").with_detail(format!("{e:?}"))
         })?;
@@ -146,8 +151,10 @@ impl SaveJob {
     /// retire the segments the hub has. The ask is on this thread (the job's worker), never the UI thread; a hub that
     /// does not answer gives no position, and the save is the same.
     pub fn run_on(self, port: &dyn StreamPort) -> villa::Result<SaveReceipt> {
-        let _not_built_yet = port;
-        self.run()
+        let doc = self.doc;
+        let mut receipt = self.run()?;
+        receipt.taken = port.taken(doc);
+        Ok(receipt)
     }
 }
 
@@ -220,12 +227,30 @@ impl Document {
             ));
         };
         let rope = self.buffer.rope();
+        let bytes = rope.bytes_in(0..rope.len())?;
+        let (id, upto, hash, seqs) = (
+            self.id,
+            self.last_journaled,
+            skra::content_hash(&bytes),
+            self.seqs_list(),
+        );
+        // the intent goes into the journal now (queued, no wait); the job syncs it before the file is replaced
+        let sync = match self.journal()? {
+            Some(j) => Some(j.saving(id, upto, hash, seqs)?),
+            None => None,
+        };
         Ok(SaveJob {
-            doc: self.id,
+            doc: id,
             path,
-            bytes: rope.bytes_in(0..rope.len())?,
-            upto: self.last_journaled,
+            bytes,
+            upto,
+            sync,
         })
+    }
+
+    /// Each writer's next event number, as a journal record holds them.
+    fn seqs_list(&self) -> Vec<(WriterId, u64)> {
+        self.seqs.iter().map(|(w, n)| (*w, *n)).collect()
     }
 
     /// The file of a finished job is written: the journal gets its save point, at the event the job's text reached.
@@ -236,10 +261,13 @@ impl Document {
         if receipt.doc != self.id {
             return Err(villa::Error::invalid("This save is of another document."));
         }
-        let id = self.id;
-        let _not_built_yet = receipt.taken;
+        let (id, seqs) = (self.id, self.seqs_list());
         if let Some(j) = self.journal()? {
-            j.mark_saved(id, receipt.upto, Vec::new())?;
+            j.mark_saved(id, receipt.upto, seqs)?;
+            if let Some(taken) = receipt.taken {
+                // the hub has these segments and the file no longer needs them
+                j.retire(taken)?;
+            }
         }
         Ok(())
     }
@@ -286,9 +314,25 @@ impl Document {
         };
         d.id = id;
         d.journal_root = Some(root.to_path_buf());
-        let unsaved = Journal::read_unsaved(root, id, &|_| Ok(false))?;
-        d.apply_remote(&unsaved.events)?;
+        let unsaved = Journal::read_unsaved(root, id, &|hash| match binding {
+            Some(p) => Ok(skra::content_hash(&eitri::fs::read(p)?) == *hash),
+            None => Ok(false),
+        })?;
+        for ev in &unsaved.events {
+            d.apply_event(ev)?;
+        }
+        for (w, n) in &unsaved.seqs {
+            let next = d.seqs.entry(*w).or_insert(0);
+            *next = (*next).max(*n);
+        }
         d.last_journaled = unsaved.events.last().map(|e| e.id);
+        if let Some(upto) = unsaved.resolved {
+            // a save reached the file and the crash came before its save point: write the point now
+            let seqs = d.seqs_list();
+            if let Some(j) = d.journal()? {
+                j.mark_saved(id, upto, seqs)?;
+            }
+        }
         Ok(d)
     }
 
@@ -348,16 +392,6 @@ impl Document {
         Ok(())
     }
 
-    fn next_stamp(&mut self, by: WriterId) -> Stamp {
-        let seq = self.seqs.entry(by).or_insert(0);
-        let s = Stamp {
-            writer: WriterKey(by.0),
-            seq: *seq,
-        };
-        *seq += 1;
-        s
-    }
-
     fn journal(&mut self) -> villa::Result<Option<&Journal>> {
         if self.journal.is_none()
             && let Some(root) = &self.journal_root
@@ -396,30 +430,42 @@ impl Document {
         Ok(())
     }
 
+    /// The edit `e` is inside the text: the buffer would take it.
+    fn check_range(&self, e: &Edit) -> villa::Result<()> {
+        let len = self.buffer.len_chars();
+        if e.at.checked_add(e.del).is_none_or(|end| end > len) {
+            return Err(villa::Error::invalid(format!(
+                "the edit at {} for {} chars reaches past the end of the text ({len} chars)",
+                e.at, e.del
+            )));
+        }
+        Ok(())
+    }
+
+    /// One local edit: **the journal first, then the buffer** (spec 4.7.1). The edit is checked, its event is built and
+    /// queued in the journal, and only then do the buffer, the writer's number, the version and the save point's event
+    /// change. A journal that refuses the event leaves the document as it was.
     fn edit_one(&mut self, by: WriterId, e: Edit) -> villa::Result<()> {
-        let stamp = self.next_stamp(by);
-        let applied = self.buffer.apply(e, stamp)?;
-        let id = EventId {
-            writer: by,
-            seq: stamp.seq,
-        };
-        let op = if applied.edit.del > 0 {
+        self.check_range(&e)?;
+        let seq = self.seqs.get(&by).copied().unwrap_or(0);
+        let id = EventId { writer: by, seq };
+        let op = if e.del > 0 {
             Op::Delete {
                 doc: self.id,
-                pos: applied.edit.at,
-                len: applied.edit.del,
-                text: applied.deleted,
+                pos: e.at,
+                len: e.del,
+                text: self.buffer.slice(e.at..e.at + e.del),
             }
         } else {
             Op::Insert {
                 doc: self.id,
-                pos: applied.edit.at,
-                text: applied.edit.ins,
+                pos: e.at,
+                text: e.ins.clone(),
             }
         };
         let ev = Event {
             id,
-            parents: std::mem::replace(&mut self.version, Version(vec![id])),
+            parents: self.version.clone(),
             task: None,
             time_ms: now_ms(),
             op,
@@ -427,38 +473,70 @@ impl Document {
         if let Some(j) = self.journal()? {
             j.append(&ev)?;
         }
+        self.buffer.apply(
+            e,
+            Stamp {
+                writer: WriterKey(by.0),
+                seq,
+            },
+        )?;
+        self.seqs.insert(by, seq + 1);
+        self.version = Version(vec![id]);
         self.last_journaled = Some(id);
         Ok(())
     }
 
     /// Applies events from the bus: others' changes (positions are against this document's text now, as the hub
-    /// sends them). Events of other documents are skipped. They are not journaled: the hub has them.
+    /// sends them). Events of other documents are skipped. Each one is journaled first, as an `Applied` record (the hub
+    /// skips those: it has the event), so a replay has every position against the text it was made on.
     pub fn apply_remote(&mut self, evs: &[Event]) -> villa::Result<()> {
         for ev in evs {
-            let edit = match &ev.op {
-                Op::Insert { doc, pos, text } if *doc == self.id => Edit {
-                    at: *pos,
-                    del: 0,
-                    ins: text.clone(),
-                },
-                Op::Delete { doc, pos, len, .. } if *doc == self.id => Edit {
-                    at: *pos,
-                    del: *len,
-                    ins: String::new(),
-                },
-                _ => continue,
+            let Some(edit) = self.edit_of(ev) else {
+                continue;
             };
-            let next = self.seqs.entry(ev.id.writer).or_insert(0);
-            *next = (*next).max(ev.id.seq + 1);
-            self.buffer.apply(
-                edit,
-                Stamp {
-                    writer: WriterKey(ev.id.writer.0),
-                    seq: ev.id.seq,
-                },
-            )?;
-            self.version = Version(vec![ev.id]);
+            self.check_range(&edit)?;
+            if let Some(j) = self.journal()? {
+                j.append_applied(ev)?;
+            }
+            self.apply_event(ev)?;
+            self.last_journaled = Some(ev.id);
         }
+        Ok(())
+    }
+
+    /// The edit an event of this document makes; `None` for any other event.
+    fn edit_of(&self, ev: &Event) -> Option<Edit> {
+        match &ev.op {
+            Op::Insert { doc, pos, text } if *doc == self.id => Some(Edit {
+                at: *pos,
+                del: 0,
+                ins: text.clone(),
+            }),
+            Op::Delete { doc, pos, len, .. } if *doc == self.id => Some(Edit {
+                at: *pos,
+                del: *len,
+                ins: String::new(),
+            }),
+            _ => None,
+        }
+    }
+
+    /// Puts an event into the buffer, the writer's number and the version. It writes no journal record: a restart replays
+    /// the journal through it.
+    fn apply_event(&mut self, ev: &Event) -> villa::Result<()> {
+        let Some(edit) = self.edit_of(ev) else {
+            return Ok(());
+        };
+        self.buffer.apply(
+            edit,
+            Stamp {
+                writer: WriterKey(ev.id.writer.0),
+                seq: ev.id.seq,
+            },
+        )?;
+        let next = self.seqs.entry(ev.id.writer).or_insert(0);
+        *next = (*next).max(ev.id.seq + 1);
+        self.version = Version(vec![ev.id]);
         Ok(())
     }
 
