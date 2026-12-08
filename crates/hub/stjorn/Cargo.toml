@@ -39,7 +39,7 @@ sleipnir = { path = "../sleipnir", version = "0.1.0", default-features = false, 
 vordr = { path = "../vordr", version = "0.1.0" }  # the orchestration gates' pure core: job rows and failure classes
 forseti = { path = "../forseti", version = "0.1.0" }  # the scheduler core: a forecast's placement
 hrafn = { path = "../hrafn", version = "0.1.0" }  # the graph's code stores (graph)
-verdandi = { path = "../verdandi", version = "0.1.0" }  # the edit history's store (records' backups)
+spor = { path = "../spor", version = "0.1.0" }  # the line merge's conflict count (runner::predict)
 huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }
 gix-ignore = "0.24"
 toml_edit = "0.25"

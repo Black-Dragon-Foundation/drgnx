@@ -208,61 +208,55 @@ pub fn commits(git_dir: &Path, good: Option<&str>, since: f64) -> villa::Result<
     Ok(v)
 }
 
-/// The saves and agent steps of the history HUB's branch for TREE after the time SINCE (AFTER: after that record), each
-/// as the branch's base with the documents as they were then.
+/// The agent steps (the takes of a session) of the trunk of BRANCH in the streams SVC after the time SINCE (AFTER: after
+/// the take that starts at that list index), each as the base commit BASE with the files as they were after the take.
 fn records(
-    hub: &crate::history::Hub,
-    tree: &crate::history::Tree,
-    after: Option<i64>,
+    svc: &crate::streams::Service,
+    branch: &str,
+    base: Option<String>,
+    after: Option<usize>,
     since: f64,
 ) -> villa::Result<Vec<Pending>> {
-    use verdandi::{Kind, OpId};
-    hub.with(|h| {
-        let e = |e: verdandi::Error| e.to_string();
-        let Some(branch) = h
-            .find_branch(&tree.branch_name())
-            .map_err(e)
-            .map_err(|e| villa::Error::invalid(e.to_string()))?
-        else {
-            return Ok(Vec::new());
-        };
-        let base = h
-            .base_of(branch)
-            .map_err(e)
-            .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        let ops = h
-            .records_on(branch, after.map(OpId), &[Kind::Save, Kind::AgentStep])
-            .map_err(e)
-            .map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let branch = branch.to_owned();
+    svc.call_sync(move |st| {
+        let s = st.trunk(&branch)?;
+        let events = st.events(s, None, &skra::Version::default())?;
         let mut v = Vec::new();
-        for op in ops.into_iter().filter(|o| o.at > since) {
-            let texts = h
-                .texts_after(branch, op.id)
-                .map_err(e)
-                .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            let author = h
-                .author_of(op.author)
-                .map_err(e)
-                .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            let label = if op.summary.is_empty() {
-                match op.kind {
-                    Kind::AgentStep => "an agent's step".to_owned(),
-                    _ => "a save".to_owned(),
-                }
-            } else {
-                op.summary.clone()
+        for take in st.takes(s)? {
+            let Some(session) = take.cause.session.clone() else {
+                continue;
             };
+            if after.is_some_and(|a| take.index <= a) {
+                continue;
+            }
+            let at = events
+                .get(take.index)
+                .map_or(0.0, |e| e.time_ms as f64 / 1000.0);
+            if at <= since {
+                continue;
+            }
+            let version = st.version_at(s, take.index + take.count)?;
+            let mut texts = Vec::new();
+            for (path, doc) in st.paths(s)? {
+                let d = st.doc_at(s, doc, &version)?;
+                if d.exists {
+                    texts.push((
+                        path.to_string_lossy().into_owned(),
+                        d.text.into_iter().collect::<String>(),
+                    ));
+                }
+            }
             v.push(Pending {
                 cand: Candidate {
-                    id: format!("record-{}", op.id.0),
-                    kind: op.kind.as_str().to_owned(),
-                    at: op.at,
-                    label,
-                    author,
-                    session: op.cause.session.clone(),
-                    step: op.cause.step.clone(),
-                    decision: op.cause.decision.clone(),
-                    record: Some(op.id.0),
+                    id: format!("record-{}", take.index),
+                    kind: "agent_step".to_owned(),
+                    at,
+                    label: "an agent's step".to_owned(),
+                    author: Some(json!({"kind": "agent", "session": session})),
+                    session: Some(session),
+                    step: take.cause.step.clone(),
+                    decision: take.cause.decision.clone(),
+                    record: i64::try_from(take.index).ok(),
                     tree: String::new(),
                 },
                 make: Make::Texts {
@@ -272,7 +266,7 @@ fn records(
             });
         }
         Ok(v)
-    })
+    })?
 }
 
 /// The bisects of this hub, by id (the last ones' results kept for narrowing), and the front once it is in its `Arc`.
@@ -534,14 +528,23 @@ async fn gather(
     good: Option<&DebugBisectState>,
     now: Option<&str>,
 ) -> Result<Gathered, Error> {
-    let dirs = front
+    front
         .dirs
         .get()
         .ok_or_else(|| err(ErrorCode::Internal, "the store is not open yet"))?;
     let rootp = PathBuf::from(root);
-    let (git_dir, common) = crate::history::wire::git_dirs(&rootp)
+    let (git_dir, common) = stofn::gitdirs::git_dirs(&rootp)
         .ok_or_else(|| invalid(format!("{root} is not a git worktree")))?;
-    let (hub, tree) = front.core.history.of_tree_async(&dirs.hub, &rootp).await?;
+    let svc = crate::streams::service_of(front);
+    // the base the records are written over: the commit the folder's branch is on, and the branch's trunk
+    let branch = crate::streams::sessions::head_branch(&rootp);
+    let base = run_git(
+        &git_dir,
+        None,
+        None,
+        &["rev-parse", "--verify", "HEAD^{commit}"],
+    )
+    .ok();
     let rec = front.debug.debug(front).records();
     if let Some(r) = &rec {
         r.written().await;
@@ -553,6 +556,14 @@ async fn gather(
     let root = root.to_owned();
     let r = crate::clock::blocking(move || -> Result<Gathered, Error> {
         let mut objects = vec![common.join("objects"), repo_of(&cp, &rootp).join("objects")];
+        // the agent steps of the branch's trunk after a record (its take's list index), a state each
+        let records_of = |after: Option<i64>, since: f64| -> villa::Result<Vec<Pending>> {
+            let (Some(svc), Some(branch)) = (&svc, &branch) else {
+                return Ok(Vec::new());
+            };
+            let after = after.and_then(|a| usize::try_from(a).ok());
+            records(svc, branch, base.clone(), after, since)
+        };
         // the good state, and what comes after it
         let (first, since, good_commit, good_record) = match &good {
             None => (None, 0.0, None, None),
@@ -593,7 +604,7 @@ async fn gather(
                     let id: i64 =
                         g.id.parse()
                             .map_err(|_| invalid(format!("no record {}", g.id)))?;
-                    let p = records(&hub, &tree, Some(id - 1), f64::MIN)
+                    let p = records_of(Some(id - 1), f64::MIN)
                         .map_err(invalid)?
                         .into_iter()
                         .find(|p| p.cand.record == Some(id))
@@ -606,7 +617,7 @@ async fn gather(
             },
         };
         let mut later = commits(&git_dir, good_commit.as_deref(), since).unwrap_or_default();
-        later.extend(records(&hub, &tree, good_record, since).map_err(invalid)?);
+        later.extend(records_of(good_record, since).map_err(invalid)?);
         for m in runs.iter().filter(|m| m.started > since) {
             if let Some(p) = run_state(m) {
                 later.push(p);

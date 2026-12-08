@@ -10,7 +10,7 @@
 
 pub mod egwalker;
 
-mod coarse;
+pub mod coarse;
 mod engine;
 mod log;
 mod merge;

@@ -237,6 +237,22 @@ pub fn ingest_dir(
     apply(st, s, writer, seen, files, cause, TakeFrom::Ingest)
 }
 
+/// The files `files` (path and bytes; none: the file is gone) as `writer`'s edits against the text of stream `s` at `seen`:
+/// [`ingest_dir`] for bytes the caller holds already (a change that is not on disk yet).
+pub fn ingest_files(
+    st: &mut Store,
+    s: StreamId,
+    files: BTreeMap<PathBuf, Option<Vec<u8>>>,
+    writer: WriterId,
+    seen: &Version,
+    cause: &Cause,
+) -> villa::Result<Ingested> {
+    for path in files.keys() {
+        plain(path)?;
+    }
+    apply(st, s, writer, seen, files, cause, TakeFrom::Ingest)
+}
+
 /// The files of commit `c` as the git writer's edits against the stream now. A file of the stream that the commit has
 /// not is removed.
 pub fn ingest_commit(

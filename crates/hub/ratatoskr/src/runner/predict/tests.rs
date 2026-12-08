@@ -271,3 +271,23 @@ fn a_tree_whose_base_row_is_not_written_yet_has_a_base() {
     assert_eq!(got, want);
 })
 }
+
+/// [D] The count is the one `git merge-file` gives: each hunk both sides changed, in three fixtures carried from the old
+/// edit history's tests (two conflicts, one, none, and the same change on both sides) and a change on a line next to
+/// the other side's, which git also conflicts.
+#[test]
+fn predict_counts_the_same_conflicts_as_git_merge_file() {
+    const BASE: &str = "a\nb\nc\nd\ne\nf\ng\nh\n";
+    let ours = BASE.replace("b\n", "B ours\n").replace("g\n", "G ours\n");
+    let theirs = BASE
+        .replace("b\n", "B theirs\n")
+        .replace("g\n", "G theirs\n");
+    assert_eq!(check(BASE, &ours, &theirs).unwrap(), 2, "both hunks differ");
+    let one = BASE.replace("g\n", "G theirs\n");
+    assert_eq!(check(BASE, &ours, &one).unwrap(), 1, "one hunk differs");
+    let (left, right) = (BASE.replace("b\n", "B\n"), BASE.replace("g\n", "G\n"));
+    assert_eq!(check(BASE, &left, &right).unwrap(), 0, "far apart: clean");
+    assert_eq!(check(BASE, &left, &left).unwrap(), 0, "the same change");
+    let (next, over) = (BASE.replace("b\n", "B\n"), BASE.replace("c\n", "C\n"));
+    assert_eq!(check(BASE, &next, &over).unwrap(), 1, "next to each other");
+}

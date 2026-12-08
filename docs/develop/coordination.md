@@ -1038,8 +1038,8 @@ the two trees' base commits (`worktree_base.base_commit`, else the edit history'
 the row is written after a session starts, unordered with its agent's first edit; `git merge-base` and `git show` in the repository's main
 checkout, never in an agent's tree) and the two files on disk, read beneath each worktree without following links, so
 uncommitted work counts. A check runs only when both sides changed P from the merge base;
-`predict::check(merge_base, a, b)` is `verdandi::threeway::conflicts` (`git merge-file -p` in a private temporary
-folder, no repository, no config), its answer the number of conflicting hunks.
+`predict::check(merge_base, a, b)` is `spor::coarse::line_conflicts` (the line merge, counted as `git merge-file`
+counts), its answer the number of conflicting hunks.
 
 The predictions are data for the pure `clash::scan`, in `RunState::predictions`: a predicted conflict between two live
 sessions is one `conflict` clash per pair (key `conflict:A:B`, the files found so far, the two sessions as its sides),

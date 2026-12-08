@@ -262,5 +262,59 @@ pub(crate) fn newest_write(
     Ok(newest)
 }
 
+/// What an editor shows of one file: the trunk's text of it (the editor's journal is taken into the trunk, so unsaved typing
+/// is in it), the trunk's version (its list length: it grows with each take) and the lines each author wrote.
+pub(crate) struct Buffer {
+    pub text: String,
+    pub version: u64,
+    /// Author keys (`user`, `agent:<session>`, `external:<source>`) and the lines each wrote, sorted by key.
+    pub by: crate::editor::ranges::LinesBy,
+}
+
+/// The author key of a span's author, as the gutter names it.
+fn author_key(author: Option<&serde_json::Value>) -> String {
+    let text = |k: &str| author.and_then(|a| a[k].as_str()).unwrap_or("?");
+    match author.and_then(|a| a["kind"].as_str()) {
+        Some("agent") => format!("agent:{}", text("session")),
+        Some("external") => format!("external:{}", text("source")),
+        _ => "user".to_owned(),
+    }
+}
+
+/// The trunk of `branch`'s `rel` as an editor's buffer; none when the trunk has no such file.
+pub(crate) fn buffer_of(st: &mut Store, branch: &str, rel: &str) -> villa::Result<Option<Buffer>> {
+    let s = st.trunk(branch)?;
+    let path = Path::new(rel);
+    let Some(text) = st.text(s, path)? else {
+        return Ok(None);
+    };
+    let text = String::from_utf8_lossy(&text).into_owned();
+    let chars = text.chars().count();
+    let blame: Vec<(std::ops::Range<usize>, String)> = spans_of(st, s, path, 0..chars)?
+        .into_iter()
+        .filter_map(|sp| {
+            let (a, b) = (
+                usize::try_from(sp.start).ok()?,
+                usize::try_from(sp.end).ok()?,
+            );
+            Some((a..b, author_key(sp.author.as_ref())))
+        })
+        .collect();
+    let kept = crate::editor::ranges::AgentRanges::rebuild(&text, &blame);
+    let by = kept
+        .authors()
+        .into_iter()
+        .map(|a| {
+            let lines = kept.ranges(&a);
+            (a, lines)
+        })
+        .collect();
+    Ok(Some(Buffer {
+        text,
+        version: st.list_len(s)? as u64,
+        by,
+    }))
+}
+
 #[cfg(test)]
 mod tests;

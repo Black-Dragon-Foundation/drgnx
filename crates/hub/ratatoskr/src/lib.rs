@@ -4,7 +4,7 @@
 //! (`server`, `conn`, `hello`, `dispatch`, `sequencer`, `stall`), the front (`front`, with `front/hosts.rs`: the
 //! `Host` of `stjorn`, `starf` and `einherjar` and their ports) and every method handler that takes it, the command
 //! lines (`*_cli`, `cli`, `client`, `supervise`, `doctor`, `idle`), the gateway, the sessions' MCP sockets
-//! (`sessions`) and `mcp-bridge`, the edit history (`history`, until B1a Task 15b), the work facts that read it
+//! (`sessions`) and `mcp-bridge`, the streams the edit history is (`streams`), the work facts that read them
 //! (`work::{edits, changes, target}`), the hubs of search, extensions, debug and notebooks, the
 //! settings the hub serves, and the tests that build a front. Every other module lives in a split crate (`stofn`,
 //! `eykt`, `vitni`, `hattr`, `kall`, `spegill`, `las`, `kanna`, `dromi`, `bok`, `muninn`, `skyggna`, `leidangr`,
@@ -122,7 +122,6 @@ pub mod git_actions;
 pub use stjorn::graph;
 pub mod graph_cli;
 pub mod hello;
-pub mod history;
 pub use stjorn::hook_points;
 pub mod idle;
 pub mod job_cli;
@@ -175,6 +174,7 @@ pub mod supervise;
 pub use stjorn::supervisor;
 pub mod term;
 pub mod timeline;
+pub mod undo;
 pub mod update;
 pub mod version;
 pub mod work;

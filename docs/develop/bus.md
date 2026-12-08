@@ -39,7 +39,7 @@ write keeps its `tx` row, because a repeat replays the answer stored there, so i
 The stores whose truth is the hub's memory (`machines`, `runners`) are `straumr::Volatile` owners: the instance is made when the
 hub starts, so a subscriber of an earlier hub gets one resync, and the version counts changes since. `machines/list` and
 `runners/list` are the reads; the events `machines-changed` and `runners-changed` are gone. Also on the bus:
-`history/<project>` (verdandi: the documents a record wrote), `hrafn/<project>` (the code index's published snapshots),
+`hrafn/<project>` (the code index's published snapshots),
 `hrafn-state/<project>` (the root's state: a `Volatile` owner, since the state is the hub's memory and the user's pause;
 a pause, a resume, a stop or a change of the reason is one change with the delta kind `state`, from
 `muninn::search::project::Inner::announce`; see [hrafn-index.md](hrafn-index.md)) and `settings` (what is in effect

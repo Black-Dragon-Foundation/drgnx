@@ -3,6 +3,7 @@
 //! once and sends `scm-remote` when it starts and ends.  No view reads the repository again: a client asks for the
 //! status it wants.
 
+pub mod blob;
 pub mod run;
 #[cfg(test)]
 mod tests;

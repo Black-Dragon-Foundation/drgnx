@@ -30,7 +30,7 @@ impl Checkout {
         text: Option<&str>,
         agents: Vec<w::AgentLines>,
     ) -> villa::Result<w::GitBlamed> {
-        use crate::history::blob;
+        use crate::git_actions::blob;
         let blamed =
             match blob::blame_porcelain(&self.git_dir, &self.root, rel, text.map(str::as_bytes)) {
                 Ok(out) => parse_blame(&out).ok_or_else(|| {
@@ -69,7 +69,7 @@ impl Checkout {
     /// Stage the hunk of TEXT (REL's open buffer) that starts at line NEW_START: the index gets its text with that hunk
     /// applied to what the index holds; the work tree is not touched. False when there is no such hunk against the index.
     pub fn stage_hunk(&self, rel: &str, text: &str, new_start: i64) -> villa::Result<bool> {
-        use crate::history::blob;
+        use crate::git_actions::blob;
         let (mode, index) = match blob::index_entry(&self.git_dir, &self.root, rel) {
             Some((m, b)) => (m, String::from_utf8_lossy(&b).into_owned()),
             None => ("100644".to_owned(), String::new()),

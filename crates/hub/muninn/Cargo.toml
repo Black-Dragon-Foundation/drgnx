@@ -31,7 +31,6 @@ draugr = { path = "../draugr", version = "0.1.0" }
 eitri = { path = "../eitri", version = "0.1.0" }
 skald = { path = "../skald", version = "0.1.0" }  # the language packs the parse worker loads
 huginn = { path = "../../core/huginn", version = "0.1.0", features = ["serde"] }
-verdandi = { path = "../verdandi", version = "0.1.0" }  # a worktree's id, as the edit history keys it
 annall.workspace = true
 saman.workspace = true
 villa.workspace = true

@@ -16,7 +16,7 @@ mod snapshot;
 
 use std::path::{Component, Path};
 
-pub use ingest::{Ingested, git_writer, ingest_commit, ingest_dir, outside_writer};
+pub use ingest::{Ingested, git_writer, ingest_commit, ingest_dir, ingest_files, outside_writer};
 pub use materialise::{Written, materialise};
 pub use mirror::{Pushed, mirror, push_mirror};
 pub use snapshot::snapshot;

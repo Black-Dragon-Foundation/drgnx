@@ -102,7 +102,6 @@ skuggsja = { clean = true, ui = true, state = true }
 erindi = { clean = true, ui = true, state = true }
 drgnx ={ clean = true, ui = true, state = true }
 skald = { clean = true, state = true }
-verdandi = { clean = true, state = true }
 vag = { clean = true, state = true }
 rodd = { clean = true, state = true }
 xtask = { clean = true, state = true }
@@ -681,18 +680,6 @@ migrations = ["crates/hub/vitni/src/runtime_db.rs"]
 version = "the op's id"
 restart = "ops not done end as failed"
 
-# history.db (one per project): the edit history, one writer thread
-[[store]]
-name = "edit-history"
-owner = "verdandi"
-class = "source"
-db = "history/<project>/history.db"
-tables = ["anchor", "branch", "doc", "doc_cut", "doc_snapshot", "doc_update", "op", "op_parent", "peer", "pending", "preview", "provenance"]
-writers = ["crates/hub/verdandi/src/"]
-migrations = ["crates/hub/verdandi/src/schema.rs"]
-version = "the op's id"
-restart = "read from the file; previews are dropped"
-
 # streams.db: the event streams' index, seals, causes and the writers' registry; the events themselves are in the segments
 [[store]]
 name = "streams"
@@ -804,43 +791,43 @@ may_not_depend = ["huginn"]
 # comes back through saman's UiQueue.
 [[layer]]
 crate = "mot"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "glitnir"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "sja"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "smidja"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "skel"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "ritari"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "tafl"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "stafr"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "skuggsja"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "erindi"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 # The editor's hub client is async and its own (docs/develop/hub-client.md): it never takes the hub's blocking client,
 # which is the CLI's.
@@ -851,11 +838,11 @@ dev = true
 
 [[layer]]
 crate = "hlidskjalf"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 [[layer]]
 crate = "rodd"
-may_not_depend = ["rusqlite", "urdr", "verdandi", "norn", "hrafn", "muninn", "vitni"]
+may_not_depend = ["rusqlite", "urdr", "norn", "hrafn", "muninn", "vitni"]
 
 # The ratatoskr split (docs/plans/drgnx/2026-11-24-ratatoskr-split.md, section 3): the base crates depend on nothing above
 # them in the table, so a crate that is cut out never calls back into ratatoskr or a later crate. `dev = true`: a

@@ -533,6 +533,9 @@ pub async fn open(f: &Front, _c: &Caller, p: OpenParams) -> Result<Opened, Error
     }
     let (trunk, cursor) = svc.open_project(&root, &p.branch).await.map_err(wire)?;
     svc.follow(&root).map_err(wire)?;
+    // the hub watches the project an editor opens, as it does a folder a session starts in: the index's overlays and the
+    // merge queue's ref watcher
+    super::tap::watch_folder(f, &root).await;
     record(f, "streams/open", trunk.0, Some(p.branch), None).await?;
     Ok(Opened {
         trunk: trunk.0,

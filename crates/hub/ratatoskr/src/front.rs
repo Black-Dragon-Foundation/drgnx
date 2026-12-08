@@ -268,7 +268,6 @@ impl Front {
                     machines.publish_to(bus.bus(), urdr::new_instance());
                     machines
                 },
-                history: Arc::new(crate::history::wire::Hubs::with_bus(bus.bus().clone())),
                 ..Default::default()
             },
             bus,
@@ -638,7 +637,6 @@ impl Front {
             wal_bytes: None,
             last_backup: None,
             backup_ok: None,
-            history_backup: crate::backup_timer::last_history().map(|(_, ok)| ok),
             batches: None,
             replays: None,
             readers: None,
@@ -1093,10 +1091,6 @@ impl Front {
             | Params::RunnersBench(_)
             | Params::RunnersUpgrade(_)
             | Params::RunnersSet(_)
-            | Params::HistoryRegister(_)
-            | Params::HistoryBatch(_)
-            | Params::HistoryResync(_)
-            | Params::HistoryUnregister(_)
             | Params::HistoryRevertPreview(_)
             | Params::HistoryRevertApply(_)
             | Params::HistoryFork(_)

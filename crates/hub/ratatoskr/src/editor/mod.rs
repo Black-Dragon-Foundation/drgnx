@@ -622,45 +622,46 @@ impl Buffers {
     }
 }
 
-/// What the edit history holds of FILE, when its project's history is open: the lines each author wrote, and the
-/// text of the editor's tracked buffer of it (the mirror).
-async fn history_of(
-    front: &Front,
-    file: &str,
-) -> (Option<ranges::LinesBy>, Option<String>, Option<u64>) {
-    let hubs = front.core.history.clone();
-    let file = file.to_string();
-    crate::clock::blocking(move || {
-        let top = presence::checkout_top(Path::new(&file))?;
-        let rel = Path::new(&file)
-            .strip_prefix(&top)
-            .ok()?
-            .to_string_lossy()
-            .into_owned();
-        let (hub, tree) = hubs.open_of(&top)?;
-        let kept = hub.lines_by(&tree, &rel).ok().flatten();
-        let mirror = hub.mirror_text(&tree, &rel).ok().flatten();
-        let version = hub.mirror_version(&tree, &rel).ok().flatten();
-        Some((kept, mirror, version))
-    })
-    .await
-    .ok()
-    .flatten()
-    .unwrap_or((None, None, None))
-}
-
-/// The lines of FILE (an absolute path) as the buffer positions of the editor's tracked buffer of it (the edit
-/// history's mirror); none when no buffer of it is tracked or its text is over the marks' limit (`marks::Lines::of`).
-pub(crate) fn mirror_lines(front: &Front, file: &str) -> Option<marks::Lines> {
+/// The streams and the trunk's branch FILE (an absolute path) is in, when its project is open there, and its path in it.
+fn stream_of(front: &Front, file: &str) -> Option<(Arc<crate::streams::Service>, String, String)> {
     let top = presence::checkout_top(Path::new(file))?;
     let rel = Path::new(file)
         .strip_prefix(&top)
         .ok()?
         .to_string_lossy()
         .into_owned();
-    let (hub, tree) = front.core.history.open_of(&top)?;
-    let text = hub.mirror_text(&tree, &rel).ok().flatten()?;
-    marks::Lines::of(&text)
+    let svc = crate::streams::service_of(front)?;
+    let branch = svc.opened_branch(&top)?;
+    Some((svc, branch, rel))
+}
+
+/// What the streams hold of FILE, when its project is open there: the lines each author wrote, the text of the editor's
+/// buffer of it (its journal is taken into the trunk) and the trunk's version.
+async fn history_of(
+    front: &Front,
+    file: &str,
+) -> (Option<ranges::LinesBy>, Option<String>, Option<u64>) {
+    let Some((svc, branch, rel)) = stream_of(front, file) else {
+        return (None, None, None);
+    };
+    match svc
+        .call(move |st| crate::streams::work::buffer_of(st, &branch, &rel))
+        .await
+    {
+        Ok(Ok(Some(b))) => (Some(b.by), Some(b.text), Some(b.version)),
+        _ => (None, None, None),
+    }
+}
+
+/// The lines of FILE (an absolute path) as the buffer positions of the editor's buffer of it (the trunk's text); none when
+/// the streams hold no such file or its text is over the marks' limit (`marks::Lines::of`).
+pub(crate) fn mirror_lines(front: &Front, file: &str) -> Option<marks::Lines> {
+    let (svc, branch, rel) = stream_of(front, file)?;
+    let b = svc
+        .call_sync(move |st| crate::streams::work::buffer_of(st, &branch, &rel))
+        .ok()?
+        .ok()??;
+    marks::Lines::of(&b.text)
 }
 
 /// FILE's text, CRLF and all; none past [`crate::work::detail::EDIT_TEXT_MAX`] bytes, empty when it is not there.

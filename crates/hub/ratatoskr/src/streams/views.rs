@@ -29,7 +29,7 @@ use crate::agents::session::internal;
 use crate::dispatch::Caller;
 use crate::front::Front;
 use crate::git_actions::views::{Checkout, head_hunks};
-use crate::history::revert::{refused, user_only};
+use crate::undo::revert::{refused, user_only};
 
 fn n(v: usize) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
@@ -674,7 +674,7 @@ pub async fn revert_hunk(
         ));
     }
     let (svc, root, branch) = at(f, &p.worktree)?;
-    let Some(_held) = f.core.history.reverts.hold(&root) else {
+    let Some(_held) = f.core.reverts.hold(&root) else {
         return Err(refused(
             "busy",
             "a revert, a redo or a take of this tree runs",
@@ -948,7 +948,7 @@ pub async fn hunks_head(
             marks: Vec::new(),
         });
     };
-    let old = crate::history::blob::text_at(&root.join(".git"), &root, "HEAD", &p.path)
+    let old = crate::git_actions::blob::text_at(&root.join(".git"), &root, "HEAD", &p.path)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
     let hunks = head_hunks(&old, &now);

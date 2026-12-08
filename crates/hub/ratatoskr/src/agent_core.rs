@@ -77,8 +77,10 @@ pub struct Core {
     pub predict: std::sync::Arc<crate::runner::predict::Live>,
     /// The huddles: two agents' positions on a clash, for the user ([`crate::runner::huddle`]).
     pub huddles: std::sync::Arc<crate::runner::huddle::Huddles>,
-    /// The edit history of each open project ([`crate::history`]).
-    pub history: std::sync::Arc<crate::history::wire::Hubs>,
+    /// The worktrees a revert, a redo or a take runs in, one at a time each ([`crate::undo`]).
+    pub reverts: crate::undo::revert::Reverts,
+    /// The watchers of the trees sessions work in, served once each ([`crate::streams::tap`]).
+    pub taps: crate::streams::tap::Taps,
     /// The planning sessions of Say it and the channel to their shell ([`crate::say`]).
     pub say: crate::say::Say,
     /// The terminals' workers and where their patches go ([`crate::term`]).
@@ -273,23 +275,17 @@ pub async fn serve(
         Params::RunnersBench(p) => arm!(answer(runners::methods::bench(f, c, p).await)),
         Params::RunnersUpgrade(p) => arm!(answer(runners::methods::upgrade(f, c, p).await)),
         Params::RunnersSet(p) => arm!(answer(runners::methods::set(f, c, p).await)),
-        Params::HistoryRegister(p) => arm!(answer(crate::history::wire::register(f, c, p).await)),
-        Params::HistoryBatch(p) => arm!(answer(crate::history::wire::batch(f, c, p).await)),
-        Params::HistoryResync(p) => arm!(answer(crate::history::wire::resync(f, c, p).await)),
-        Params::HistoryUnregister(p) => {
-            arm!(answer(crate::history::wire::unregister(f, c, p).await))
-        }
         Params::HistoryRevertPreview(p) => {
-            arm!(answer(crate::history::revert::preview(f, c, p).await))
+            arm!(answer(crate::undo::revert::preview(f, c, p).await))
         }
         Params::HistoryRevertApply(p) => {
-            arm!(answer(crate::history::revert::apply(f, c, p).await))
+            arm!(answer(crate::undo::revert::apply(f, c, p).await))
         }
-        Params::HistoryFork(p) => arm!(answer(crate::history::branches::fork(f, c, p).await)),
+        Params::HistoryFork(p) => arm!(answer(crate::undo::branches::fork(f, c, p).await)),
         Params::HistoryForkDrop(p) => {
-            arm!(answer(crate::history::branches::drop_fork(f, c, p).await))
+            arm!(answer(crate::undo::branches::drop_fork(f, c, p).await))
         }
-        Params::HistoryCompare(p) => arm!(answer(crate::history::branches::compare(f, c, p).await)),
+        Params::HistoryCompare(p) => arm!(answer(crate::undo::branches::compare(f, c, p).await)),
         Params::HistoryBlame(p) => arm!(answer(crate::streams::views::blame(f, c, p).await)),
         Params::HistoryHunks(p) => arm!(answer(crate::streams::views::hunks(f, c, p).await)),
         Params::GitBlame(p) => arm!(answer(crate::streams::views::git_blame(f, c, p).await)),
@@ -304,8 +300,8 @@ pub async fn serve(
         Params::HistoryHunksHead(p) => {
             arm!(answer(crate::streams::views::hunks_head(f, c, p).await))
         }
-        Params::HistoryTake(p) => arm!(answer(crate::history::branches::take(f, c, p).await)),
-        Params::HistoryRedo(p) => arm!(answer(crate::history::branches::redo(f, c, p).await)),
+        Params::HistoryTake(p) => arm!(answer(crate::undo::branches::take(f, c, p).await)),
+        Params::HistoryRedo(p) => arm!(answer(crate::undo::branches::redo(f, c, p).await)),
         Params::HistoryOpHunks(p) => arm!(answer(crate::streams::views::op_hunks(f, c, p).await)),
         Params::HistoryProvenance(p) => {
             arm!(answer(crate::streams::views::provenance(f, c, p).await))
