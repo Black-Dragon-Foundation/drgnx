@@ -789,6 +789,12 @@ impl Hub {
         Some(self.projects.try_lock().ok()?.get(id)?.project.clone())
     }
 
+    /// How many projects were ended since the hub started (test-hooks: `__test_projects_ended`).
+    #[cfg(feature = "test-hooks")]
+    pub fn projects_ended(&self) -> u64 {
+        self.dirs().map_or(0, |d| d.caches.ended())
+    }
+
     /// The project of ROOT, opened if it is not (and opened again when its embedders changed).
     pub async fn project(&self, front: &Front, root: &Path) -> Result<Arc<Project>, Error> {
         let dirs = self.dirs()?;

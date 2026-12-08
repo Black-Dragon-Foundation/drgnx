@@ -30,6 +30,9 @@ pub struct Caches {
     last_sweep: Mutex<Option<stund::Pace>>,
     /// The repo stores open now: the one owner of which handle is on a store's file.
     stores: hrafn::CodeStores,
+    /// Projects of this state that were ended ([`Project::close`](super::project::Project::close)), for the hub's test
+    /// hook `__test_projects_ended`.
+    ended: std::sync::atomic::AtomicU64,
 }
 
 /// Several states' caches in one process, by state directory (a test hub with more than one state): one owner, whose
@@ -64,7 +67,18 @@ impl Caches {
             cap: Mutex::new(None),
             last_sweep: Mutex::new(None),
             stores: Default::default(),
+            ended: Default::default(),
         })
+    }
+
+    /// A project of this state was ended.
+    pub(super) fn note_ended(&self) {
+        self.ended.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How many projects of this state were ended since the caches were made.
+    pub fn ended(&self) -> u64 {
+        self.ended.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Project ID's repo store of this state, the one open handle on its file when there is one

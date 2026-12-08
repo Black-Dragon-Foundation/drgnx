@@ -1051,6 +1051,9 @@ impl Project {
         for h in jobs {
             annall::done(h.await, "project");
         }
+        if !self.inner.store.is_closed() {
+            self.inner.caches.note_ended();
+        }
         let closer = self.inner.store.closer();
         annall::done(
             crate::clock::blocking(move || closer.close()).await,

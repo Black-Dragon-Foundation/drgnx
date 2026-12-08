@@ -84,3 +84,70 @@ fn ending_a_project_closes_its_store_under_a_held_clone_before_a_reopen() {
         );
     })
 }
+
+/// The projects the hub ended so far (`__test_projects_ended`).
+fn ended(c: &mut crate::support::Client, id: u64) -> u64 {
+    c.send(serde_json::json!({"id": id, "method": "__test_projects_ended"}));
+    c.answer(id).0["result"]["ended"].as_u64().unwrap()
+}
+
+/// A hub with the project at PROJ open (`search/index` opens it).
+fn hub_with_open_project(
+    root: &crate::support::Root,
+    proj: &Path,
+) -> (crate::support::Hub, crate::support::Client) {
+    let mut hub = crate::support::Hub::start(root, 1);
+    let socket = root.socket();
+    hub.wait_ready(&socket);
+    let mut c = crate::support::Client::open(&socket);
+    c.hello(&socket);
+    c.send(serde_json::json!({"id": 1, "method": "search/index", "params": {"root": proj}}));
+    assert_eq!(c.answer(1).0["result"]["started"], true);
+    (hub, c)
+}
+
+/// [D] `search/delete` ends the open project (its store closed and awaited) before the files go: one end, counted after
+/// the answer. Without the call the project is only dropped, which asks the thread to stop and waits for nothing.
+#[test]
+fn a_delete_ends_the_open_project_once() {
+    let root = crate::support::Root::new();
+    let proj = repo(&root.dir.path().join("h"));
+    let (_hub, mut c) = hub_with_open_project(&root, &proj);
+    assert_eq!(ended(&mut c, 2), 0, "nothing ended yet");
+    c.send(serde_json::json!({"id": 3, "method": "search/delete",
+        "params": {"root": proj, "confirm": true}}));
+    let a = c.answer(3).0;
+    assert!(a.get("error").is_none(), "{a}");
+    assert_eq!(ended(&mut c, 4), 1, "the delete ended the project");
+}
+
+/// [D] Another `search.base` is another project: the old one ends before the new one opens the file; one end, counted
+/// after the call that opened the new project answered.
+#[test]
+fn another_base_ends_the_old_project_once() {
+    let root = crate::support::Root::new();
+    let proj = repo(&root.dir.path().join("h"));
+    let next = root.dir.path().join("h/src/p-next");
+    git(
+        &proj,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "next",
+            next.to_str().unwrap(),
+        ],
+    );
+    let (_hub, mut c) = hub_with_open_project(&root, &proj);
+    assert_eq!(ended(&mut c, 2), 0, "nothing ended yet");
+    c.send(serde_json::json!({"id": 3, "method": "config/settings",
+        "params": {"project": "p",
+            "overrides": [{"name": "search.base", "source": "test", "value": next}]}}));
+    let a = c.answer(3).0;
+    assert!(a.get("error").is_none(), "{a}");
+    c.send(serde_json::json!({"id": 4, "method": "search/status", "params": {"root": proj}}));
+    let a = c.answer(4).0;
+    assert!(a.get("error").is_none(), "{a}");
+    assert_eq!(ended(&mut c, 5), 1, "the base change ended the old project");
+}
