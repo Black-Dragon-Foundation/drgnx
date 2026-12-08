@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
-use skra::{DocId, Event, EventId, Journal, Op, StreamId, Version, WriterId};
+use skra::{DocId, Event, EventId, Journal, JournalPos, Op, StreamId, Version, WriterId};
 use vefr::{Buffer, Edit, Stamp, WriterKey};
 
 use crate::port::{ReqId, StreamPort, UndoScope};
@@ -138,7 +138,16 @@ impl SaveJob {
         Ok(SaveReceipt {
             doc: self.doc,
             upto: self.upto,
+            taken: None,
         })
+    }
+
+    /// [`Self::run`], then asks the hub through `port` how far it has taken this document's journal, so the save can
+    /// retire the segments the hub has. The ask is on this thread (the job's worker), never the UI thread; a hub that
+    /// does not answer gives no position, and the save is the same.
+    pub fn run_on(self, port: &dyn StreamPort) -> villa::Result<SaveReceipt> {
+        let _not_built_yet = port;
+        self.run()
     }
 }
 
@@ -148,6 +157,8 @@ impl SaveJob {
 pub struct SaveReceipt {
     doc: DocId,
     upto: Option<EventId>,
+    /// How far the hub had taken the journal when the job asked (see [`SaveJob::run_on`]).
+    taken: Option<JournalPos>,
 }
 
 fn now_ms() -> u64 {
@@ -199,7 +210,7 @@ impl Document {
 
     /// What a save writes, taken now: the document's file and text. `Refused` on a read-only document, `Invalid` on one
     /// with no file. The job is `Send`: run it on any thread (`SaveJob::run`), then hand its receipt to [`Self::saved`].
-    pub fn save_job(&self) -> villa::Result<SaveJob> {
+    pub fn save_job(&mut self) -> villa::Result<SaveJob> {
         if self.read_only {
             return Err(villa::Error::refused("This document is read-only."));
         }
@@ -227,7 +238,7 @@ impl Document {
         }
         let id = self.id;
         if let Some(j) = self.journal()? {
-            j.mark_saved(id, receipt.upto)?;
+            j.mark_saved(id, receipt.upto, Vec::new())?;
         }
         Ok(())
     }
@@ -235,6 +246,12 @@ impl Document {
     /// The save for a caller that may wait on the disk (a test, a command line): the job, run here, then its receipt.
     pub fn save(&mut self) -> villa::Result<()> {
         let receipt = self.save_job()?.run()?;
+        self.saved(receipt)
+    }
+
+    /// [`Self::save`], and the job asks `port` how far the hub has taken the journal ([`SaveJob::run_on`]).
+    pub fn save_on(&mut self, port: &dyn StreamPort) -> villa::Result<()> {
+        let receipt = self.save_job()?.run_on(port)?;
         self.saved(receipt)
     }
 
@@ -268,9 +285,9 @@ impl Document {
         };
         d.id = id;
         d.journal_root = Some(root.to_path_buf());
-        let events = Journal::read_unsaved(root, id)?;
-        d.apply_remote(&events)?;
-        d.last_journaled = events.last().map(|e| e.id);
+        let unsaved = Journal::read_unsaved(root, id, &|_| Ok(false))?;
+        d.apply_remote(&unsaved.events)?;
+        d.last_journaled = unsaved.events.last().map(|e| e.id);
         Ok(d)
     }
 

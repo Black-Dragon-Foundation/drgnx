@@ -98,6 +98,20 @@ impl PathIndex {
     }
 }
 
+/// Where a test makes the store stop as a crash would, with the disk left as it is at that point (see
+/// [`Store::inject_crash`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Crash {
+    /// A compaction or redaction has written its new segment files under temporary names; nothing is committed.
+    AfterNewFiles,
+    /// The transaction of a compaction or redaction is committed; no file has been renamed or removed yet.
+    AfterCommit,
+    /// The first rename of the new files is done; the rest and the removal of the old files are not.
+    MidApply,
+    /// A write has put its first event in the active segment and has not synced or committed.
+    InWrite,
+}
+
 /// The store of streams.
 pub struct Store {
     pub(crate) root: PathBuf,
@@ -213,6 +227,13 @@ impl Store {
     /// effects that were never acknowledged.
     pub fn open(root: &Path, key: Secret<[u8; 32]>, bus: Bus) -> villa::Result<Store> {
         Store::open_with(root, key, bus, true)
+    }
+
+    /// Makes the next compaction, redaction or write stop at `at`, as a crash would: the call returns an error and the
+    /// disk is left as it is at that point, and the store is then dropped and opened again. It works once. `None` clears it.
+    /// For tests of the crash model (spec 4.7.1).
+    pub fn inject_crash(&mut self, at: Option<Crash>) {
+        let _not_built_yet = at;
     }
 
     /// [`Store::open`], with `synchronous_full` for the SQL file chosen (a test's store skips the sync at each commit).

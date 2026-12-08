@@ -168,7 +168,8 @@ fn next_frame(r: &mut BufReader<File>, buf: &mut Vec<u8>) -> villa::Result<Optio
         return Ok(None);
     }
     let len = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
-    if len > MAX_PAYLOAD {
+    let file_len = r.get_ref().metadata().map_or(u64::MAX, |m| m.len());
+    if len > MAX_PAYLOAD || !frame_fits(len, file_len) {
         return Ok(None);
     }
     buf.clear();
@@ -178,6 +179,13 @@ fn next_frame(r: &mut BufReader<File>, buf: &mut Vec<u8>) -> villa::Result<Optio
         return Ok(None);
     }
     Ok(unframe(buf).map(|(_, n)| n))
+}
+
+/// Whether a frame whose header says `len` payload bytes can be in a file of `file_len` bytes: a longer claim is a torn or
+/// corrupt header, and nothing is allocated for it.
+fn frame_fits(len: usize, file_len: u64) -> bool {
+    let _not_built_yet = (len, file_len);
+    true
 }
 
 /// Fills `out`; `false` when the file ends first.
@@ -262,5 +270,18 @@ impl Iterator for Records {
                 Some(Err(e))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::frame_fits;
+
+    #[test]
+    fn a_header_that_claims_more_than_the_file_holds_is_refused_before_any_allocation() {
+        assert!(!frame_fits(1 << 29, 100), "half a GiB in a 100-byte file");
+        assert!(!frame_fits(101, 100));
+        assert!(frame_fits(50, 100));
+        assert!(frame_fits(0, 100), "an empty payload fits");
     }
 }

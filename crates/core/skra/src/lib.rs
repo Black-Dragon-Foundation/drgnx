@@ -21,10 +21,10 @@ pub use checkpoint::{
 };
 pub use event::{
     DocId, Event, EventId, FLAG_REDACTED, FORMAT_VERSION, Op, REDACTED, Record, Seal, Snapshot,
-    StreamId, TaskId, Version, WriterId, decode, encode, redact_payload, text_span,
+    StreamId, TaskId, Version, WriterId, content_hash, decode, encode, redact_payload, text_span,
 };
 pub use frame::{FRAME, frame, unframe};
-pub use journal::{Journal, JournalPos, SEGMENT_BYTES, doc_id_of};
+pub use journal::{Journal, JournalPos, SEGMENT_BYTES, Unsaved, doc_id_of};
 pub use open::{Opened, open_document};
 pub use segment::{Records, Segment};
 pub use syncer::{BATCH, BATCH_WAIT};

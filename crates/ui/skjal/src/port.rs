@@ -22,4 +22,9 @@ pub trait StreamPort: Send + Sync {
 
     /// The folder of the editor's journals: known at start, never asked per edit.
     fn journal_root(&self) -> PathBuf;
+
+    /// How far the hub has taken the journal of `doc` (the `taken` rows of the hub's `streams/journal` answer). This asks
+    /// the hub and waits: only a save job's worker calls it, never the UI thread. `None`: the hub has not taken any of it,
+    /// or it did not answer; the caller then retires nothing.
+    fn taken(&self, doc: skra::DocId) -> Option<skra::JournalPos>;
 }

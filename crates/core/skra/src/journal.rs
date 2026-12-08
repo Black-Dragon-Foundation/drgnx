@@ -7,10 +7,11 @@
 //! `append` never waits on the disk or on a reader (it hands the frame to the syncer thread); a reader that holds the
 //! file open and reads nothing costs the writer nothing.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::event::{DocId, Event, EventId, Record};
+use crate::event::{DocId, Event, EventId, Record, WriterId};
 use crate::segment::Segment;
 
 /// A segment is full at this many bytes; the next record starts the next segment.
@@ -104,9 +105,14 @@ impl Journal {
     /// Writes the save point of `doc`: its file holds the text up to the event `upto` (the last event of the journal when
     /// the save took the text; events appended since come after the record and stay unsaved). Starts the next segment,
     /// so the segments before it can be retired once the hub has taken them. Never waits on the disk.
-    pub fn mark_saved(&self, doc: DocId, upto: Option<EventId>) -> villa::Result<()> {
+    pub fn mark_saved(
+        &self,
+        doc: DocId,
+        upto: Option<EventId>,
+        seqs: Vec<(WriterId, u64)>,
+    ) -> villa::Result<()> {
         let mut cur = saman::lock(&self.cur);
-        cur.seg.append(&Record::Saved { doc, upto })?;
+        cur.seg.append(&Record::Saved { doc, upto, seqs })?;
         let num = cur.num + 1;
         cur.seg = Segment::open(&self.dir, &seg_name(num))?;
         cur.num = num;
@@ -116,7 +122,15 @@ impl Journal {
     /// The events of `doc` that the file does not hold, in order: what a restart replays on the file's text. At a save
     /// point, the events up to its `upto` are dropped (an `upto` not among the events read was dropped by an earlier
     /// point or retired: nothing more goes); a journal with no save point gives all of its events.
-    pub fn read_unsaved(root: &Path, doc: DocId) -> villa::Result<Vec<Event>> {
+    ///
+    /// A `Saving` record with no `Saved` after it is a save that may have reached the file: `file_has` is asked whether the
+    /// file's content hash is the record's; if so the save counts. The result also gives each writer's next event number.
+    pub fn read_unsaved(
+        root: &Path,
+        doc: DocId,
+        file_has: &dyn Fn(&[u8; 32]) -> villa::Result<bool>,
+    ) -> villa::Result<Unsaved> {
+        let _not_built_yet = file_has;
         let dir = doc_dir(root, doc);
         let mut events = Vec::new();
         for num in segments_in(&dir)? {
@@ -133,7 +147,30 @@ impl Journal {
                 }
             }
         }
-        Ok(events)
+        Ok(Unsaved {
+            events,
+            seqs: BTreeMap::new(),
+            resolved: None,
+        })
+    }
+
+    /// Writes the intent of a save: the file is about to hold the text up to `upto`, whose bytes have the hash `hash`.
+    /// Waits until it is on disk (the save job's worker calls this, never the editing path).
+    pub fn saving(
+        &self,
+        doc: DocId,
+        upto: Option<EventId>,
+        hash: [u8; 32],
+        seqs: Vec<(WriterId, u64)>,
+    ) -> villa::Result<()> {
+        let _not_built_yet = (doc, upto, hash, seqs);
+        Ok(())
+    }
+
+    /// Queues `ev`, an event from the bus that the document applied: kept for a replay, skipped by the hub's reader.
+    pub fn append_applied(&self, ev: &Event) -> villa::Result<()> {
+        let _not_built_yet = ev;
+        Ok(())
     }
 
     /// Waits until everything appended so far is on disk (shutdown; a save).
@@ -180,24 +217,21 @@ impl Journal {
         Ok((events, pos))
     }
 
-    /// Removes the whole segments before `taken.segment`, when `saved` (the document is saved or closed). The segment
-    /// being written is never removed. Returns how many were removed. The editor is the journal's one remover.
-    pub fn retire_upto(&self, taken: JournalPos, saved: bool) -> villa::Result<u32> {
-        if !saved {
-            return Ok(0);
-        }
-        let current = saman::lock(&self.cur).num;
-        let dir = eitri::open_path(&self.dir, eitri::Kind::Dir)?;
-        let mut removed = 0;
-        for num in segments_in(&self.dir)? {
-            if num < taken.segment && num < current {
-                eitri::remove_beneath(
-                    std::os::fd::AsFd::as_fd(&dir.fd),
-                    Path::new(&seg_name(num)),
-                )?;
-                removed += 1;
-            }
-        }
-        Ok(removed)
+    /// Removes the whole segments the hub has taken (before `taken.segment`) and that the file no longer needs: those
+    /// before the segment of the newest save point's `upto` event. With no save point nothing goes. The segment being
+    /// written is never removed. Returns how many were removed. The editor is the journal's one remover.
+    pub fn retire(&self, taken: JournalPos) -> villa::Result<u32> {
+        let _not_built_yet = taken;
+        Ok(0)
     }
+}
+
+/// What a restart replays: the events the file does not hold, in order, and each writer's next event number.
+#[derive(Debug, Default)]
+pub struct Unsaved {
+    pub events: Vec<Event>,
+    pub seqs: BTreeMap<WriterId, u64>,
+    /// Set when the restart found a save that reached the file but has no `Saved` record: the event it reached. The
+    /// caller writes the `Saved` record that was missing.
+    pub resolved: Option<Option<EventId>>,
 }
