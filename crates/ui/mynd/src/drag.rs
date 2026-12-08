@@ -17,6 +17,18 @@ pub struct Drag {
     pub obj: AnyObj,
     pub text: String,
     pub uris: Vec<String>,
+    /// A canvas shape's drag: the shape follows the pointer on a layer of its own.
+    pub shape: Option<ShapeDrag>,
+}
+
+/// A canvas shape dragged: its canvas, its index there, where the drag started and where the pointer is (window
+/// logical px).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ShapeDrag {
+    pub canvas: BlockId,
+    pub index: usize,
+    pub from: (Lp, Lp),
+    pub to: (Lp, Lp),
 }
 
 impl Documents {
@@ -47,9 +59,11 @@ impl Documents {
             .collect()
     }
 
-    /// Start dragging the object block B shows; the targets light. False when B shows none.
-    pub(crate) fn start_drag(&mut self, e: &mut Engine, b: BlockId) -> bool {
-        let Some(obj) = self.object(b) else {
+    /// Start dragging the object block B shows (on a canvas, the shape under AT, where the press was); the targets
+    /// light. False when B shows none.
+    pub(crate) fn start_drag(&mut self, e: &mut Engine, b: BlockId, at: (Lp, Lp)) -> bool {
+        let shape = self.shape_index_at(b, at);
+        let Some(obj) = shape.map(|(_, o)| o).or_else(|| self.object(b)) else {
             return false;
         };
         let source = self.hit_of(b).blocks.into_iter().find(|x| {
@@ -70,12 +84,27 @@ impl Documents {
             obj,
             text,
             uris: Vec::new(),
+            shape: shape.map(|(index, _)| ShapeDrag {
+                canvas: b,
+                index,
+                from: at,
+                to: at,
+            }),
         });
         true
     }
 
-    /// Drop the drag at AT in window WINDOW: on a lit target, its one command runs, or a menu of its commands opens.
+    /// The pointer of the drag in progress is at AT: a dragged shape follows it.
+    pub(crate) fn drag_to(&mut self, at: (Lp, Lp)) {
+        if let Some(s) = self.inp.drag.as_mut().and_then(|d| d.shape.as_mut()) {
+            s.to = at;
+        }
+    }
+
+    /// Drop the drag at AT in window WINDOW: on a lit target, its one command runs, or a menu of its commands opens; a
+    /// canvas shape dropped on no target runs its type's `move` by the drag's offset.
     pub(crate) fn drop_at(&mut self, e: &mut Engine, window: u64, at: (Lp, Lp)) {
+        self.drag_to(at);
         let lit = std::mem::take(&mut self.inp.lit);
         let Some(d) = self.inp.drag.take() else {
             return;
@@ -84,6 +113,7 @@ impl Documents {
             .hit(window, at)
             .and_then(|h| h.blocks.into_iter().find(|b| lit.contains(b)))
         else {
+            self.move_shape(e, &d);
             return;
         };
         let Some(on) = self.object(target) else {

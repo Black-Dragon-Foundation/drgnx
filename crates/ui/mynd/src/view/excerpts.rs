@@ -14,12 +14,27 @@ impl Documents {
     /// document through the one writer. `Invalid` when it reaches outside the excerpt.
     pub fn edit_excerpt(
         &mut self,
-        _e: &mut Engine,
-        _x: Obj<ExcerptsModel>,
-        _at: ExcerptPos,
-        _by: WriterId,
-        _ed: Edit,
+        e: &mut Engine,
+        x: Obj<ExcerptsModel>,
+        at: ExcerptPos,
+        by: WriterId,
+        ed: Edit,
     ) -> villa::Result<()> {
-        Ok(())
+        let set = self
+            .text
+            .sets
+            .get(&x.key())
+            .ok_or_else(|| villa::Error::not_found("That excerpt set is not open."))?;
+        let (doc, range) = set.x.range(at.0, &self.text.docs)?;
+        if ed.at + ed.del > range.end - range.start {
+            return Err(villa::Error::invalid(
+                "The edit reaches outside its excerpt.",
+            ));
+        }
+        let ed = Edit {
+            at: range.start + ed.at,
+            ..ed
+        };
+        self.write_text(e, doc, by, vec![ed], None)
     }
 }

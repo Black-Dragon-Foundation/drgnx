@@ -32,9 +32,12 @@ impl Documents {
     /// Whether B takes the focus: a field, a button, a list, or a presentation whose type has a default command.
     pub(crate) fn focusable(&self, b: BlockId) -> bool {
         match self.tree.get(b).map(|n| &n.kind) {
-            Some(Kind::Input { .. } | Kind::Button { .. } | Kind::Each { windowed: true, .. }) => {
-                true
-            }
+            Some(
+                Kind::Input { .. }
+                | Kind::Button { .. }
+                | Kind::Each { windowed: true, .. }
+                | Kind::View(_),
+            ) => true,
             Some(Kind::Show { obj, .. }) => self
                 .pres
                 .by_type

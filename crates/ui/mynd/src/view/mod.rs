@@ -17,6 +17,7 @@ mod rows;
 use std::collections::HashMap;
 use std::time::Duration;
 
+use kvardi::Lp;
 use skjal::{Docs, Document, Excerpts, Sel, View};
 use skra::{DocId, WriterId};
 use skuggsja::DisplayMap;
@@ -24,6 +25,8 @@ use tafl::{AnyList, AnyObj, Engine, Formula, Key, List, Obj, Origin, SlabId, Sta
 use vefr::Edit;
 
 pub use deco::{Deco, Ranged, TextPos};
+pub(crate) use deco::{RangeFn, range_fn};
+pub(crate) use rows::{ViewIn, row_id};
 
 use crate::block::{BlockId, Kind, Size, Tree};
 use crate::host::Documents;
@@ -48,6 +51,8 @@ pub(crate) struct Pane {
     pub obj: Obj<ViewModel>,
     pub view: View,
     pub map: Option<DisplayMap>,
+    /// What the map was made for (a new width or cell makes it again).
+    pub cfg: Option<skuggsja::DisplayCfg>,
     pub preedit: Option<String>,
 }
 
@@ -202,6 +207,7 @@ impl Documents {
                 obj,
                 view: View::new(doc),
                 map: None,
+                cfg: None,
                 preedit: None,
             },
         );
@@ -218,28 +224,101 @@ impl Documents {
     /// The one writer: edit ED by BY in the document of view V.
     pub fn edit(
         &mut self,
-        _e: &mut Engine,
-        _v: Obj<ViewModel>,
-        _by: WriterId,
-        _ed: Edit,
+        e: &mut Engine,
+        v: Obj<ViewModel>,
+        by: WriterId,
+        ed: Edit,
     ) -> villa::Result<()> {
+        let doc = self.pane(v)?.view.doc;
+        self.write_text(e, doc, by, vec![ed], None)
+    }
+
+    /// View V's pane.
+    pub(crate) fn pane(&self, v: Obj<ViewModel>) -> villa::Result<&Pane> {
+        self.text
+            .panes
+            .get(&v.key())
+            .ok_or_else(|| villa::Error::not_found("That view is not open."))
+    }
+
+    /// The one writer's body: the edits EDS by BY in document DOC, in order (each at the text the one before left);
+    /// every view's cursors and every excerpt set over it are moved through them, and their models' versions bumped in
+    /// one write. CARETS puts BY's cursors of a pane (by its model's key) after the edits (the IME's commit).
+    pub(crate) fn write_text(
+        &mut self,
+        e: &mut Engine,
+        doc: DocId,
+        by: WriterId,
+        eds: Vec<Edit>,
+        carets: Option<(Key, Vec<Sel>)>,
+    ) -> villa::Result<()> {
+        let d = self.text.docs.get_mut(doc)?;
+        for ed in eds {
+            d.edit(by, ed)?;
+        }
+        self.text.writes += 1;
+        let Texts {
+            docs, panes, sets, ..
+        } = &mut self.text;
+        let buf = docs.get(doc)?.buffer();
+        let mut views = Vec::new();
+        for (k, p) in panes.iter_mut().filter(|(_, p)| p.view.doc == doc) {
+            p.view.rebase(buf)?;
+            if let Some((at, sels)) = &carets
+                && at == k
+            {
+                p.view.cursors.set(by, buf, sels);
+            }
+            views.push(p.obj);
+        }
+        let mut xs = Vec::new();
+        for s in sets.values_mut() {
+            let shows = (0..s.x.len()).any(|i| s.x.range(i, docs).is_ok_and(|(d, _)| d == doc));
+            if shows {
+                s.x.rebase(docs)?;
+                xs.push(s.obj);
+            }
+        }
+        let moved = carets.is_some();
+        e.write(Origin::User, |w| {
+            for v in views {
+                v.update(w, |m| {
+                    m.version += 1;
+                    if moved {
+                        m.cursors += 1;
+                    }
+                });
+            }
+            for x in xs {
+                x.update(w, |m| m.version += 1);
+            }
+        });
         Ok(())
     }
 
     /// Put BY's selections in view V.
     pub fn set_cursors(
         &mut self,
-        _e: &mut Engine,
-        _v: Obj<ViewModel>,
-        _by: WriterId,
-        _sels: &[Sel],
+        e: &mut Engine,
+        v: Obj<ViewModel>,
+        by: WriterId,
+        sels: &[Sel],
     ) -> villa::Result<()> {
+        let Texts { docs, panes, .. } = &mut self.text;
+        let p = panes
+            .get_mut(&v.key())
+            .ok_or_else(|| villa::Error::not_found("That view is not open."))?;
+        let buf = docs.get(p.view.doc)?.buffer();
+        p.view.cursors.set(by, buf, sels);
+        e.write(Origin::User, |w| v.update(w, |m| m.cursors += 1));
         Ok(())
     }
 
     /// BY's selections in view V now.
-    pub fn cursors_of(&self, _v: Obj<ViewModel>, _by: WriterId) -> villa::Result<Vec<Sel>> {
-        Ok(Vec::new())
+    pub fn cursors_of(&self, v: Obj<ViewModel>, by: WriterId) -> villa::Result<Vec<Sel>> {
+        let p = self.pane(v)?;
+        let buf = self.text.docs.get(p.view.doc)?.buffer();
+        p.view.cursors.get(by, buf)
     }
 
     /// The user's writer: the IME's and the keys' edits are its.
@@ -287,6 +366,21 @@ impl Documents {
     /// How many edits the one writer wrote.
     pub fn edits_written(&self) -> u64 {
         self.text.writes
+    }
+
+    /// The object of the presented decoration of view block B under AT (window logical px), in the last frame.
+    pub(crate) fn deco_at(&self, b: BlockId, at: (Lp, Lp)) -> Option<AnyObj> {
+        self.text
+            .drawn
+            .get(&b)?
+            .decos
+            .iter()
+            .rev()
+            .find_map(|(d, r, o)| {
+                (*d == Deco::Presented && r.contains(at))
+                    .then_some(*o)
+                    .flatten()
+            })
     }
 
     /// View block B's source.

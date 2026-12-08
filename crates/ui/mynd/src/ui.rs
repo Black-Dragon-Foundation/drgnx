@@ -9,7 +9,10 @@ use std::sync::Arc;
 use kvardi::Lp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tafl::{AnyList, AnyObj, Engine, List, Model, Obj, Rd, SlabId, Stage, State, StateKey, Value};
+use tafl::{
+    AnyList, AnyObj, Engine, InstanceKey, List, Model, Obj, Rd, SlabId, Stage, State, StateKey,
+    Value,
+};
 
 use crate::block::{Axis, BlockId, BuildArm, BuildItem, InstanceId, Kind, Role, Size, Style, Tree};
 use crate::present::{Form, Level, Table};
@@ -33,6 +36,7 @@ pub struct Ui<'a> {
     pub(crate) doc: Arc<str>,
     pub(crate) path: Arc<[u32]>,
     pub(crate) parent: BlockId,
+    pub(crate) shared: &'a mut Shared,
 }
 
 /// A block just built: its modifiers are set through this.
@@ -163,7 +167,31 @@ impl<'a> Ui<'a> {
         name: &str,
         init: T,
     ) -> State<T> {
-        self.state(name, init)
+        let key = (self.doc.clone(), Arc::<str>::from(name));
+        if let Some(s) = self
+            .shared
+            .cells
+            .get(&key)
+            .and_then(|b| b.downcast_ref::<State<T>>())
+        {
+            return *s;
+        }
+        let doc = self.doc.clone();
+        let e = &mut *self.e;
+        let slab = *self.shared.slabs.entry(doc.clone()).or_insert_with(|| {
+            e.slab(InstanceKey {
+                doc: doc.clone(),
+                path: Arc::from(&[][..]),
+            })
+        });
+        let k = StateKey {
+            doc,
+            path: Arc::from(&[][..]),
+            name: key.1.clone(),
+        };
+        let s = self.e.named_state(slab, k, init);
+        self.shared.cells.insert(key, Box::new(s));
+        s
     }
 
     /// The items of L for which F holds, in order (an incremental filter).

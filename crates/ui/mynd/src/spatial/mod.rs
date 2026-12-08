@@ -180,6 +180,23 @@ impl Ui<'_> {
         self.track(Kind::Split { pairs }, f)
     }
 
+    /// A split over ALIGN, whose item type is known by name only (Luau's), its pairs read through PAIR.
+    pub(crate) fn split_any(
+        &mut self,
+        align: tafl::AnyList,
+        pair: crate::lua::types::PairFn,
+        f: impl FnOnce(&mut Ui),
+    ) -> BlockRef<'_> {
+        let pairs = self.e.formula(self.slab, Stage::Formula, move |r| {
+            align
+                .window(r, 0..align.len(r))
+                .into_iter()
+                .filter_map(|o| pair(o, r))
+                .collect()
+        });
+        self.track(Kind::Split { pairs }, f)
+    }
+
     /// Children at free positions, in z order: a [`Ui::place`]d child sits where its position says.
     pub fn stack(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
         self.track(Kind::Stack, f)
@@ -229,19 +246,53 @@ impl Documents {
     /// T's `move` command ID: a T dragged inside a canvas and dropped on no target moves by the drag's offset.
     pub fn move_command<T: Model>(
         &mut self,
-        _id: &str,
-        _f: impl Fn(&mut Wr, Obj<T>, (Lp, Lp)) -> villa::Result<()> + 'static,
+        id: &str,
+        f: impl Fn(&mut Wr, Obj<T>, (Lp, Lp)) -> villa::Result<()> + 'static,
     ) {
+        let name = id.to_string();
+        let run: MoveFn = std::rc::Rc::new(move |w, o, by| {
+            let it = o.downcast::<T>().ok_or_else(|| {
+                villa::Error::invalid(format!("The command `{name}` moves a {}.", T::TYPE))
+            })?;
+            f(w, it, by)
+        });
+        self.cmds
+            .moves
+            .insert(T::TYPE, (bod::CommandId::from(id), run));
+    }
+
+    /// Run the `move` of the shape dragged by D (when its type has one), by its offset.
+    pub(crate) fn move_shape(&mut self, e: &mut tafl::Engine, d: &crate::drag::Drag) {
+        let (Some(s), Some((id, run))) = (d.shape, self.cmds.moves.get(d.ty).cloned()) else {
+            return;
+        };
+        let by = (Lp(s.to.0.0 - s.from.0.0), Lp(s.to.1.0 - s.from.1.0));
+        if let Err(err) = e.write(tafl::Origin::User, |w| run(w, d.obj, by)) {
+            tracing::warn!("the command `{id}` failed: {err}");
+        }
+    }
+
+    /// The shape of canvas B under AT (window logical px) that presents an object: its index and its object.
+    pub(crate) fn shape_index_at(&self, b: BlockId, at: (Lp, Lp)) -> Option<(usize, AnyObj)> {
+        let p = self.placed(b)?;
+        let shapes = self.lay.shapes.get(&b)?;
+        let (x, y) = (at.0.0 - p.rect.x.0, at.1.0 - p.rect.y.0);
+        shapes
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, s)| s.geom.holds(x, y))
+            .find_map(|(i, s)| Some((i, s.obj?)))
     }
 
     /// T's alignment pairs are readable by name: Luau's `ui.split` over a collection of T. T is exposed too.
     pub fn expose_pairs<T: Pair + Send + Sync>(&mut self) {
-        self.expose::<T>();
+        self.types.borrow_mut().expose_pairs::<T>();
     }
 
     /// T's ranges are readable by name: Luau's decorations of T. T is exposed too.
     pub fn expose_ranged<T: crate::view::Ranged + Send + Sync>(&mut self) {
-        self.expose::<T>();
+        self.types.borrow_mut().expose_ranged::<T>();
     }
 }
 
@@ -285,14 +336,6 @@ impl Documents {
 
     /// The object of the topmost shape of canvas B under AT (window logical px) that presents one.
     pub(crate) fn shape_at(&self, b: BlockId, at: (Lp, Lp)) -> Option<AnyObj> {
-        let p = self.placed(b)?;
-        let shapes = self.lay.shapes.get(&b)?;
-        let (x, y) = (at.0.0 - p.rect.x.0, at.1.0 - p.rect.y.0);
-        shapes
-            .iter()
-            .rev()
-            .filter(|s| s.obj.is_some())
-            .find(|s| s.geom.holds(x, y))
-            .and_then(|s| s.obj)
+        self.shape_index_at(b, at).map(|(_, o)| o)
     }
 }
