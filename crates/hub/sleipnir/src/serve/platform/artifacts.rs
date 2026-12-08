@@ -251,8 +251,13 @@ pub(super) fn files_job(
 
 /// The host plan of a health check's canary that the hub gave no image (this machine's own runner has none): the
 /// canary `true`, run with no container. None for any other job: a job with no image stays a container job, refused.
-pub(super) fn canary_on_host(_spec: &JobSpec, _image: Option<&str>) -> Option<Plan> {
-    None
+pub(super) fn canary_on_host(spec: &JobSpec, image: Option<&str>) -> Option<Plan> {
+    let canary = spec.kind == forseti::Kind::Canary && spec.command == ["true"];
+    (canary && image.is_none()).then(|| Plan::Host {
+        argv: spec.command.clone(),
+        env: vec![],
+        cwd: None,
+    })
 }
 
 /// Resolves SPEC for `launch`: ATTEMPT is `<job>.<attempt>`, SRC the source the job reads, DIR its folder under ROOT.
