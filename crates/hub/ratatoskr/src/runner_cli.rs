@@ -744,6 +744,19 @@ fn ready_age_line(link: &Value, now: u64) -> Option<String> {
     (age_ms > 2000).then(|| format!("  ready {} s old", age_ms / 1000))
 }
 
+/// The call the runner's `serve` has run past the hub's bound (serve frame loop design, item 5): its label, its attempt
+/// and its age. None when the link shows none.
+fn slow_line(link: &Value) -> Option<String> {
+    let s = &link["slow"];
+    let label = s["label"].as_str()?;
+    let attempt = s["attempt"]
+        .as_str()
+        .map(|a| format!(" ({a})"))
+        .unwrap_or_default();
+    let age_s = s["age_ms"].as_u64()? / 1000;
+    Some(format!("  serve's `{label}`{attempt} runs for {age_s} s"))
+}
+
 /// [`format_list`] at NOW (seconds since the epoch): a runner with a link also says how long ago it was heard.
 pub fn format_list_at(list: &Value, now: u64) -> String {
     let runners = list["runners"].as_array().cloned().unwrap_or_default();
@@ -787,6 +800,10 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
         }
         if let Some(l) = ready_age_line(&r["link"], now) {
             out.push_str(&l);
+            out.push('\n');
+        }
+        if let Some(l) = slow_line(&r["link"]) {
+            out.push_str(&l.chars().take(WIDTH).collect::<String>());
             out.push('\n');
         }
         if !ready {
@@ -1391,6 +1408,23 @@ mod tests {
         fresh["link"] = link(50_004_000);
         let text = format_list_at(&json!({"runners": [fresh]}), 50_005);
         assert!(!text.contains("s old"), "{text}");
+    }
+
+    /// Pattern D (serve frame loop design, item 5): a runner whose `serve` has a call stuck past the hub's bound says
+    /// which, for which attempt and for how long, in at most 60 columns; a link with none says nothing of it.
+    #[test]
+    fn runner_list_shows_a_slow_call() {
+        let mut r = runner("desktop", "ready");
+        r["link"] = json!({"ping_ms": 24, "skew_ms": 0, "skew_within_ms": 12, "heard_at": 50_004,
+                           "slow": {"label": "launch", "attempt": "j1.2", "age_ms": 75_400}});
+        let text = format_list_at(&json!({"runners": [r]}), 50_005);
+        assert!(
+            text.contains("serve's `launch` (j1.2) runs for 75 s"),
+            "{text}"
+        );
+        assert!(text.lines().all(|l| l.chars().count() <= WIDTH), "{text}");
+        let text = format_list_at(&json!({"runners": [runner("desktop", "ready")]}), 50_005);
+        assert!(!text.contains("runs for"), "{text}");
     }
 
     /// Pattern D: the list is the design's columns, in at most 60 columns, a runner that is out of rotation says why.

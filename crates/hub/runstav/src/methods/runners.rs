@@ -233,8 +233,19 @@ pub struct Runner {
     pub link: Option<LinkHealth>,
 }
 
+/// A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the
+/// attempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SlowCall {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<String>,
+    pub age_ms: u64,
+}
+
 /// A runner's link as the hub last saw it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LinkHealth {
     /// The round trip of its last `ping`, in milliseconds.
@@ -249,6 +260,10 @@ pub struct LinkHealth {
     /// absent when it did not say. `runner list` shows its age when it is older than one `ready` period (2 s).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_at_ms: Option<u64>,
+    /// The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner
+    /// answers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slow: Option<SlowCall>,
 }
 
 /// `runners/list`'s answer.

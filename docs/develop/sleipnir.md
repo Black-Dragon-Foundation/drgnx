@@ -1057,6 +1057,37 @@ says; its stderr (the hub's ssh session) gets only warnings, through the log's o
 machine was read for it (`sampled_ms`, the runner's clock); the hub keeps it on its own clock (less the skew), and
 `runner list` shows the age of a `ready` older than 2 s.
 
+### Blocking calls (`serve::calls`, `serve::work`)
+
+The loop is the one owner of `serve`'s state, and it never waits on the machine. Each call that may block runs on a
+`saman` blocking class with owned inputs (a `work::Ctx` snapshot: the config, the platform, the limits), and its result
+comes back to the loop as `Event::Done`, which the owner applies. The classes (their sizes are start values):
+
+| Class | Threads | Queue | Calls |
+|---|---|---|---|
+| `serve-probe` | 1 | 4 | `hello`'s attempt scan, the contract probe, the inventory, the disk report and disk event |
+| `serve-sample` | 1 | 2 | `ready`'s machine read, the telemetry targets, the watchdog's files |
+| `serve-admit` | 1 | 16 | an offer's admission, a grow |
+| `serve-attempt` | 2 | 32 | a start (checkout, slot, launch), a units-plan launch, an end (`finish`), a setup failure |
+| `serve-control` | 2 | 64 | kills, pauses, weights, IO caps, the island, keys to a helper, marks, `attach`, `done`, pins, the heartbeat |
+| `serve-sync` | 2 | 32 | blobs, bundle chunks and their unpack, the sync need, the origin fetch |
+| `serve-pump` | 1 | 1 | one pass over every attempt's log |
+
+- **One call at a time per attempt.** A call for an attempt holds it: a frame for that attempt waits in the attempt's
+  own queue, in order, and the owner hands it on when the call ends. Frames for other attempts, and pings, go on.
+- **A full class refuses at once.** The owner turns the refusal into the frame's normal answer (an offer's `refuse`, a
+  start's setup failure), never a wait. A periodic call (`ready`, telemetry, the pump, the watchdog) is skipped while
+  one of its own runs.
+- **Owner updates first.** A control that changes the owner's view (a pause, a weight, an IO cap, the island) sets it
+  at once and sets it back when the call fails.
+- **A stuck call shows.** Each `pong` names the oldest call in flight (`slow`: its label, its attempt, its age); the
+  hub warns once per call past 60 s and `runner list` shows it. The loop's own beat (`serve-owner`: frame, event or
+  tick, budget 1 s) is read by a watchdog thread, which writes one line to `serve`'s log for each stand-still.
+- **No loop, no thread.** A `Serve` driven by hand (a unit test, no event channel) runs each call where it is asked
+  for, in order.
+- The hub may see `ready`, `inventory` and the disk report after `hello-ok` in any order. Key-use lines are counted
+  as sent before their frames go out.
+
 ### Resource telemetry (`serve::telemetry`, `serve::telemetry_store`, `serve::telemetry_link`)
 
 A thread of its own samples the runner (started at the first `hello` on a platform with the files; a Mac has none yet:

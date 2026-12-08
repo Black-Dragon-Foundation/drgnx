@@ -154,7 +154,9 @@ runner with no GPU, no driver, or a Mac (not yet), shows no GPU series and says 
 runner's clock minus the hub's (and how sure that is), and heard is when any message of the runner last came (in minutes
 after two minutes). A runner the hub has not heard since it started has no such line. When the runner's last report of
 its free memory and CPU was read more than 2 s ago (a busy machine answers late), a second line says how old it is:
-`ready 7 s old`.
+`ready 7 s old`. When one of the runner's own calls (an admission, a start, a sync, a read of the machine) has run for
+60 s or more, a line names it: `serve's `start` (j1.1) runs for 75 s`. The hub's log gets one warning for each such
+call.
 
 ## Memory peaks
 

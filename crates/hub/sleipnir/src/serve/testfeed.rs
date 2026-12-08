@@ -3,7 +3,6 @@
 //! ends. The feed lives in memory only: a `serve` that restarts, or a hub that reattaches, reads the log again from its
 //! start ([`TestFeed::prime`]), so the progress is never kept anywhere else.
 
-use super::Live;
 use super::attempts::{LOG, Meta};
 use super::now_ms;
 use crate::linux::jobexec;
@@ -99,25 +98,10 @@ pub(super) struct Attempt {
     active_sent: u128,
 }
 
-/// The test feed of attempt L, taken out for one pump; made at the first one, from the stage's `progress`. An attempt
-/// the hub reattaches at OFFSET (a new hub, a new link) has the log's start read again.
-pub(super) fn take(l: Option<&mut Live>, dir: &Path, meta: &Meta, offset: u64) -> Option<TestFeed> {
-    l?.tests.take(dir, meta, offset)
-}
-
-/// The frames this pump owes the hub for attempt L ([`Attempt::frames`]).
-pub(super) fn frames(
-    l: Option<&mut Live>,
-    feed: Option<TestFeed>,
-    dir: &Path,
-    r: &JobRef,
-    finished: bool,
-) -> Vec<Frame> {
-    l.map_or(vec![], |l| l.tests.frames(feed, dir, r, finished))
-}
-
 impl Attempt {
-    fn take(&mut self, dir: &Path, meta: &Meta, offset: u64) -> Option<TestFeed> {
+    /// The test feed, taken out for one pump; made at the first one, from the stage's `progress`. An attempt the hub
+    /// reattaches at OFFSET (a new hub, a new link) has the log's start read again.
+    pub(super) fn take(&mut self, dir: &Path, meta: &Meta, offset: u64) -> Option<TestFeed> {
         if !self.made {
             self.made = true;
             self.feed = meta
@@ -135,7 +119,7 @@ impl Attempt {
 
     /// The frames this pump owes the hub: the tests (FEED, given back here) when due, and `active` when job-exec's file
     /// says a time the hub was not told. FINISHED: the attempt's log is all sent and it has its result.
-    fn frames(
+    pub(super) fn frames(
         &mut self,
         mut feed: Option<TestFeed>,
         dir: &Path,

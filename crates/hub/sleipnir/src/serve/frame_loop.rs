@@ -1,8 +1,9 @@
-//! `serve`'s loop (serve frame loop design): one thread reads the hub's frames, the loop handles them and the events
-//! of `serve`'s own threads and ticks, and one writer thread writes its frames ([`super::outbox`]).
+//! `serve`'s loop (serve frame loop design): one thread reads the hub's frames, the loop handles them, the ends of its
+//! calls and the events of `serve`'s own threads, and ticks; one writer thread writes its frames ([`super::outbox`]).
+//! The loop's beat (`serve-owner`) is busy while it handles one; a watchdog thread says when it stands still.
 
 use super::platform::{self, Platform};
-use super::{Config, Event, Next, Serve, TICK, outbox};
+use super::{Config, Event, Next, Serve, TICK, calls, outbox};
 use crate::proto::FrameReader;
 use std::io::{BufReader, Read, Write};
 use std::sync::mpsc;
@@ -90,9 +91,21 @@ fn run_with<R: Read + Send + 'static>(
         }
     };
     s.events = Some(ended);
+    // the owner's beat: a watchdog thread says when the loop stands still in one frame, event or tick
+    let beat = calls::owner_beat();
+    if let Err(e) = calls::watch_owner(std::sync::Arc::downgrade(&beat)) {
+        annall::eline!("sleipnir serve: {e}");
+    }
     s.cleanup();
     loop {
-        match rx.recv_timeout(TICK) {
+        beat.idle();
+        let got = rx.recv_timeout(TICK);
+        beat.busy(match &got {
+            Ok(Event::Frame(_)) => 0,
+            Ok(_) => 1,
+            Err(_) => 2,
+        });
+        match got {
             Ok(Event::Frame(f)) => {
                 s.last_frame = Instant::now();
                 s.heard(&f);
@@ -100,8 +113,8 @@ fn run_with<R: Read + Send + 'static>(
                     return 0;
                 }
             }
-            Ok(Event::Fetched(r, result)) => {
-                if s.fetched(&r, result) == Next::Stop {
+            Ok(Event::Done(id, done)) => {
+                if s.call_done(id, done) == Next::Stop {
                     return 0;
                 }
             }
@@ -129,6 +142,7 @@ fn run_with<R: Read + Send + 'static>(
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
+        beat.busy(2);
         if s.tick() == Next::Stop {
             return 0;
         }
