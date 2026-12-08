@@ -461,7 +461,11 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
                 None => Ok(Command::Version { json }),
             }
         }
-        "update" => crate::update::parse(p.raw_args().map_err(e)?).map(Command::Update),
+        "update" => {
+            let cwd = std::env::current_dir()
+                .map_err(|e| villa::Error::invalid(format!("no working directory: {e}")))?;
+            crate::update::parse(&cwd, p.raw_args().map_err(e)?).map(Command::Update)
+        }
         "methods" => {
             let mut markdown = None;
             while let Some(arg) = p.next().map_err(e)? {

@@ -115,7 +115,7 @@ impl Default for Args {
 
 /// `update [--commit C | --from DIR] [--force] [--accept-loss] [--wait MIN] [--runners now|later] [--json]` and
 /// `update --back [--accept-loss] [--wait MIN] [--runners now|later] [--json]`.
-pub fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> villa::Result<Args> {
+pub fn parse(cwd: &Path, args: impl Iterator<Item = std::ffi::OsString>) -> villa::Result<Args> {
     use lexopt::prelude::*;
     let e = |e: lexopt::Error| villa::Error::invalid(e.to_string());
     let mut p = lexopt::Parser::from_args(args);
@@ -123,7 +123,8 @@ pub fn parse(args: impl Iterator<Item = std::ffi::OsString>) -> villa::Result<Ar
     while let Some(arg) = p.next().map_err(e)? {
         match arg {
             Long("commit") => a.commit = Some(p.value().map_err(e)?.string().map_err(e)?),
-            Long("from") => a.from = Some(PathBuf::from(p.value().map_err(e)?)),
+            // as the user typed it, read from the folder the command runs in (eitri takes absolute paths only)
+            Long("from") => a.from = Some(cwd.join(p.value().map_err(e)?)),
             Long("force") => a.force = true,
             Long("accept-loss") => a.accept_loss = true,
             Long("wait") => {
