@@ -27,7 +27,10 @@ has one:
   when its hub ends (`support::Hub` drop) or the scenario ends (conformance). The line names the top 8 frames of each
   thread held past the threshold (`frames of THREAD: a <- b <- c`, Linux): the watchdog sends the held thread a signal
   (`SIGPROF`), and the handler keeps the return addresses. This runs only when the stall file is set, never in the
-  user's hub. A thread in disk sleep takes the signal when its call returns and shows the frames that called it.
+  user's hub. A thread in disk sleep takes the signal when its call returns and shows the frames that called it. The
+  watchdog waits 200 ms at most; a thread that does not answer gives `no frames (the thread did not answer the signal)`.
+  The handler keeps only addresses in a static array (no lock, no allocation); the unwinder's lookup is
+  `_dl_find_object`, so the capture is made on glibc 2.35 and later only.
 - **Blocking work.** To prove that a call waits for a blocking class as a task, hold the class with
   `raun::hold(&handle, &GIT)`, start the call on a one-worker `saman::Executor`, wait with `raun::wait_for` until
   `GIT.now().waiting >= 1`, and check that a probe task on the same pool still runs. `saman::wait::set_leave` with a

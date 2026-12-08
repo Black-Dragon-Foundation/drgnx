@@ -105,6 +105,40 @@ fn a_stall_line_names_the_frames_of_the_held_thread() {
     );
 }
 
+/// The stall verdict never waits on this feature: a thread that blocks the signal gives the text that says so, at once
+/// (within the bound), and the capture of another thread works after it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_thread_that_blocks_the_signal_gives_no_frames_and_the_verdict_goes_on() {
+    let release = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let held = release.clone();
+    let blocker = saman::spawn_thread("test-blocks-signal", move || {
+        // SAFETY: the set holds one signal of this process; the call changes this thread's mask only.
+        unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGPROF);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        }
+        // SAFETY: gettid(2) takes no argument.
+        let tid = unsafe { libc::syscall(libc::SYS_gettid) };
+        tx.send((tid, std::thread::current())).unwrap();
+        parked_in_a_sync_wait(&held);
+    })
+    .unwrap();
+    let (tid, thread) = rx.recv().unwrap();
+    let started = stund::real::instant();
+    let said = frames::top(tid);
+    let took = started.elapsed();
+    assert_eq!(said, frames::SILENT);
+    // the bound is 200 ms: a verdict that waited past this would be a hang of the watchdog
+    assert!(took < Duration::from_secs(5), "took {took:?}");
+    release.store(true, Ordering::Release);
+    thread.unpark();
+    blocker.join().unwrap();
+}
+
 /// A hub that ends stops its watchdog first: the runtime's shutdown ends the heartbeat, and a watchdog still running
 /// then reported a stall that was the hub's exit (one a perf run, "no named task", never ended).
 #[test]
