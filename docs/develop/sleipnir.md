@@ -1151,7 +1151,9 @@ emptied. The hub stores btrfs readings in `disk_fs` (30 days) and `disk_eviction
   state (the level, the held facts, the settle) in `Serve`. The level state applies at once (no admissions at tight and
   above; the pool at its floor at pressure and above); then one pause or one eviction (a workstation: one kill), and
   the next step only after the settle. A trigger and its settle are settings per machine (`jobs.sizing.*`).
-  An evicted job above its reservation leaves a censored row, so its next attempt reserves more.
+  An evicted job above its reservation leaves a censored row, so its next attempt reserves more. The hub's health
+  canary (`forseti::Kind::Canary`) is never one of the jobs it weighs: it frees nothing, and its end would fail the
+  runner's health check (`the_ladder_never_evicts_a_health_canary`).
 - **The ladder resumes one job per tick.** A paused job goes on after 3 calm ticks in a row (the ladder at Normal and
   memory pressure under half its limit, `forseti::calm`), the oldest pause first (`forseti::Resume`). Everything paused
   also resumes when `serve` starts (an attempt whose `disturbed` file says `paused`) and when it stops (`Drop`).
