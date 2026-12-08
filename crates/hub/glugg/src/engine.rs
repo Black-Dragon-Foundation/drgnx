@@ -7,7 +7,7 @@ use crate::style::{Cell, Wide, colour_of};
 use ghostty_vt_sys::bindings::*;
 use rodd::{CursorShape, Style};
 use std::ffi::c_void;
-use std::ptr::{null, null_mut};
+use std::ptr::{NonNull, null, null_mut};
 
 pub use crate::rows::RowId;
 
@@ -41,7 +41,8 @@ pub enum Effect {
     Hold(bool),
 }
 
-/// Where the engine's callbacks write. Boxed, so its address is stable for the callbacks' userdata.
+/// Where the engine's callbacks write. Heap-allocated and held by a raw pointer, so its address is stable for the
+/// callbacks' userdata.
 #[derive(Debug, Default)]
 pub struct Sink {
     /// Bytes the terminal answers the program with (device reports, DECRQM, ...), for the PTY.
@@ -75,7 +76,9 @@ pub struct Engine {
     kev: GhosttyKeyEvent,
     menc: GhosttyMouseEncoder,
     mev: GhosttyMouseEvent,
-    sink: Box<Sink>,
+    /// From `Box::into_raw`, freed in `Drop`: the terminal's callbacks hold this address, so it is never a `Box` that a
+    /// move or a `&mut` of the box could retag.
+    sink: NonNull<Sink>,
     palette: [[u8; 3]; 256],
     cols: u16,
     rows_n: u16,
@@ -383,7 +386,9 @@ impl Engine {
             kev: null_mut(),
             menc: null_mut(),
             mev: null_mut(),
-            sink: Box::default(),
+            // the box becomes a raw pointer here and is a box again only in `Drop`
+            // SAFETY: `Box::into_raw` never returns null
+            sink: unsafe { NonNull::new_unchecked(Box::into_raw(Box::<Sink>::default())) },
             palette: [[0; 3]; 256],
             cols,
             rows_n: rows,
@@ -425,7 +430,7 @@ impl Engine {
                 ghostty_mouse_event_new(null(), &mut e.mev),
                 "mouse_event_new",
             )?;
-            let u: *mut Sink = &mut *e.sink;
+            let u: *mut Sink = e.sink.as_ptr();
             let t = e.term;
             ok(
                 ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_USERDATA, u as *const c_void),
@@ -487,7 +492,9 @@ impl Engine {
     }
 
     pub fn sink(&mut self) -> &mut Sink {
-        &mut self.sink
+        // SAFETY: made by `new`, freed only in `Drop`; `&mut self` makes this the only access from Rust, and the
+        // terminal's callbacks run only inside calls on `self`.
+        unsafe { self.sink.as_mut() }
     }
 
     /// The program's output.  DECCOLM is refused, as in xterm's default: mode 40 (allow 80 ⇄ 132 columns) stays off,
@@ -698,7 +705,7 @@ impl Engine {
         self.cols = cols;
         self.rows_n = rows;
         self.cell = cell;
-        self.sink.size = GhosttySizeReportSize {
+        self.sink().size = GhosttySizeReportSize {
             rows,
             columns: cols,
             cell_width: cell.0,
@@ -1252,6 +1259,8 @@ impl Drop for Engine {
             if !self.term.is_null() {
                 ghostty_terminal_free(self.term);
             }
+            // the terminal is gone: nothing calls back into the sink any more
+            drop(Box::from_raw(self.sink.as_ptr()));
         }
     }
 }
