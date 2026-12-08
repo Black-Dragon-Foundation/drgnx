@@ -286,6 +286,8 @@ impl Journal {
     /// before the segment of the newest save point's `upto` event. With no save point nothing goes. The segment being
     /// written is never removed. Returns how many were removed. The editor is the journal's one remover.
     pub fn retire(&self, taken: JournalPos) -> villa::Result<u32> {
+        // the records are read from the files: what is queued must be on disk first, or the newest save point is missed
+        self.sync()?;
         let current = saman::lock(&self.cur).num;
         let nums = segments_in(&self.dir)?;
         // the newest save point: the last `Saved` of the newest segment that has one
