@@ -281,9 +281,38 @@ fn back_up(host: &dyn Host, plan: &StorePlan, layout: &Layout, commit: &str) -> 
     Ok(n)
 }
 
+/// The allow-lists the current files of kind FILE at PATH hold, to carry over a restore: the file's own table, and for
+/// `runtime.db` those of the `jobs.db` beside it too (the lists live there since runtime.db's step 12; a list in both is
+/// jobs.db's). A file of another kind holds none.
+fn allow_to_carry(
+    file: &str,
+    path: &Path,
+) -> Option<villa::Result<Vec<leidangr::runners::job::tables::AllowRow>>> {
+    use leidangr::runners::job::Store;
+    let runtime = file == vitni::runtime_db::SCHEMA.file;
+    if !runtime && file != vitni::jobs_db::SCHEMA.file {
+        return None;
+    }
+    let read = || -> villa::Result<Vec<_>> {
+        let mut rows = Store::allow_rows_at(path)?;
+        if runtime {
+            let jobs = path.with_file_name(vitni::jobs_db::SCHEMA.file);
+            for (project, class, values) in Store::allow_rows_at(&jobs)? {
+                match rows.iter_mut().find(|r| r.0 == project && r.1 == class) {
+                    Some(r) => r.2 = values,
+                    None => rows.push((project, class, values)),
+                }
+            }
+        }
+        Ok(rows)
+    };
+    Some(read())
+}
+
 /// Every backed up file of PLAN put back from `backup/pre-COMMIT/`; the WARNING lines name what that loses. The user's
-/// allow-lists are not lost: the rows of `runtime.db` are read before it is put back and written into the file that
-/// comes back ([`carry_allow`]).
+/// allow-lists are not lost: the rows of the current files are read before one is put back and written into the file
+/// that comes back, when that file has the table ([`carry_allow`]; `runtime.db`'s own table went to `jobs.db` at its
+/// step 12, and a `runtime.db` put back at a number below it has the table again).
 fn restore_all(plan: &StorePlan, layout: &Layout, commit: &str) -> villa::Result<Vec<String>> {
     let mut lines = Vec::new();
     for r in plan.backups() {
@@ -291,12 +320,7 @@ fn restore_all(plan: &StorePlan, layout: &Layout, commit: &str) -> villa::Result
         if !snap.exists() {
             continue;
         }
-        let runtime = r.file == vitni::runtime_db::SCHEMA.file;
-        let kept = if runtime {
-            Some(leidangr::runners::job::Store::allow_rows_at(&r.path))
-        } else {
-            None
-        };
+        let kept = allow_to_carry(&r.file, &r.path);
         urdr::schema::restore(&snap, &r.path)
             .map_err(|e| villa::Error::io(format!("{}: {e}", r.path.display())))?;
         lines.push(format!(
@@ -304,7 +328,9 @@ fn restore_all(plan: &StorePlan, layout: &Layout, commit: &str) -> villa::Result
             r.file,
             snap.display()
         ));
-        if let Some(kept) = kept {
+        if let Some(kept) = kept
+            && leidangr::runners::job::Store::holds_allow_at(&r.path)
+        {
             carry_allow(&r.path, kept, &mut lines);
         }
     }

@@ -374,7 +374,7 @@ mod tests {
         assert!(!sql_writes("insert into t").is_empty());
     }
 
-    /// [D] pure (the repository's standards.toml): the two artifact tables of `runtime.db` have one store, whose only
+    /// [D] pure (the repository's standards.toml): the two artifact tables of `jobs.db` have one store, whose only
     /// writer is the artifact store's module (placement spec §5.2); the tables they replace are named by no store.
     #[test]
     fn only_apply_writes_the_tables() {
@@ -386,9 +386,7 @@ mod tests {
             table
                 .store
                 .iter()
-                .filter(|s| {
-                    s.db.as_deref() == Some("runtime.db") && s.tables.iter().any(|x| x == t)
-                })
+                .filter(|s| s.db.as_deref() == Some("jobs.db") && s.tables.iter().any(|x| x == t))
                 .collect()
         };
         for t in ["artifact", "artifact_copy"] {

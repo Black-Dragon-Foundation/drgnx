@@ -59,6 +59,7 @@
 //!   `ratatoskr-mock llm --replay`).
 //! - [`log`]: tracing to `<state>/hub/log/hub-YYYY-MM-DD.jsonl` and warnings to stderr.
 //! - [`runtime_db`]: `<state>/hub/runtime.db`, the hub's own recovery state.
+//! - [`jobs_db`]: `<state>/hub/jobs.db`, the runners' own store (the job store, the artifacts, the queue's history).
 //! - [`sandbox`]: Gleipnir as Ratatoskr uses it: the context of closed paths, the helper, the spawn, `sandbox run`.
 //! - [`settings`]: the hub's settings (`hattr`: the shipped `defaults.toml` and the user's, machine's and projects'
 //!   TOML files through `skipan`): the runtime settings only, their fallbacks, `status.settings`.
@@ -153,7 +154,7 @@ pub mod runners;
 pub mod store_cli;
 pub use dromi as sandbox;
 pub use dromi::sandbox_settings;
-pub use vitni::runtime_db;
+pub use vitni::{jobs_db, runtime_db};
 pub mod say;
 pub mod search;
 pub mod search_cli;

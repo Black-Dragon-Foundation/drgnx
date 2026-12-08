@@ -52,7 +52,7 @@ snapshot, whatever you edit meanwhile.
   as infra, naming each machine with when it was last heard from. A job queued behind others (a machine full, the
   head of the queue holding its room, a drain) waits as long as they run: each of them has its own time box, so the
   wait ends when they do, and the job then runs.
-- The hub keeps every job in one store (`runtime.db`), so a restart reads back exactly what waited and what ran. The
+- The hub keeps every job in one store (`jobs.db`), so a restart reads back exactly what waited and what ran. The
   jobs queued when you upgrade to this store are not carried over: start them again.
 - Waits are announced: `--wait` says why a stage waits when the wait starts, when its reason changes to another kind, and
   every five minutes while it lasts; a job that waits ten minutes is also said so, once. The hub keeps each job's waits

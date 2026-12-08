@@ -14,7 +14,7 @@ use dromi as sandbox;
 use eykt::clock;
 use stofn::{proc, shell_env};
 #[cfg(test)]
-use vitni::runtime_db;
+use vitni::{jobs_db, runtime_db};
 
 mod agents {
     pub use dromi::launch;

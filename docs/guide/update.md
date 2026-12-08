@@ -89,8 +89,10 @@ px). The manifest lists them like every other file, so `ratatoskr version --mani
 `--back` swaps `current` and `previous`, puts back the source stores from `backup/pre-COMMIT/` and starts the older
 build. Every write to those stores since the update is lost, so it needs `--accept-loss` when no terminal is there.
 The allow-lists are the exception, as in step 10: your consent to a pull, a tool, a host or a network entry stays. The
-update writes the lists of the current `runtime.db` into the restored file, at the schema number that file has (nothing
-is migrated). A list in both files comes from the current file; a list only in the backup stays.
+update writes the lists of the current files into the restored file, at the schema number that file has (nothing is
+migrated). Since `runtime.db` step 12 the lists live in `jobs.db`: when `--back` puts back a `runtime.db` from before
+that step, the update reads the lists from `jobs.db` and writes them into the restored `runtime.db`, where the older
+build keeps them. A list in both files comes from the current file; a list only in the backup stays.
 
 ## What is kept
 

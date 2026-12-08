@@ -5,5 +5,6 @@
 pub use eykt::clock;
 
 pub mod coord;
+pub mod jobs_db;
 pub mod kv;
 pub mod runtime_db;

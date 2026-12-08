@@ -351,7 +351,7 @@ restart = "read from the file; the writer thread starts empty"
 name = "outbox"
 owner = "urdr"
 class = "live"
-db = "runtime.db and history.db"
+db = "runtime.db, jobs.db and history.db"
 tables = ["outbox"]
 writers = ["crates/hub/urdr/src/outbox.rs"]
 migrations = ["crates/hub/urdr/src/outbox.rs"]
@@ -362,7 +362,7 @@ restart = "unsent rows are sent again, in order"
 name = "versions"
 owner = "urdr"
 class = "source"
-db = "runtime.db and history.db"
+db = "runtime.db, jobs.db and history.db"
 tables = ["version"]
 writers = ["crates/hub/urdr/src/version.rs"]
 migrations = ["crates/hub/urdr/src/version.rs"]
@@ -373,7 +373,7 @@ restart = "read from the file"
 name = "commands"
 owner = "urdr"
 class = "source"
-db = "runtime.db and history.db"
+db = "runtime.db, jobs.db and history.db"
 tables = ["req"]
 writers = ["crates/hub/urdr/src/req.rs"]
 migrations = ["crates/hub/urdr/src/req.rs"]
@@ -580,12 +580,12 @@ writers = ["crates/hub/norn/src/lifecycle/merge.rs"]
 version = "the graph's tx.id"
 restart = "read from the graph"
 
-# runtime.db: vitni creates the schema, each store's owner writes its tables
+# jobs.db (since runtime.db's step 12): vitni creates the schema, the runners' owner writes its tables
 [[store]]
 name = "runners"
 owner = "leidangr"
 class = "source"
-db = "runtime.db"
+db = "jobs.db"
 tables = [
     "job", "job_event", "job_input", "job_units", "job_check", "job_tests", "job_listing",
     "job_unit_pass", "attempt", "runner_health", "runner_allow",
@@ -593,7 +593,7 @@ tables = [
     "rq_rows", "rq_history",
 ]
 writers = ["crates/hub/leidangr/src/runners/"]
-migrations = ["crates/hub/vitni/src/runtime_db.rs"]
+migrations = ["crates/hub/vitni/src/jobs_db.rs", "crates/hub/vitni/src/runtime_db.rs"]
 version = "the job row's own version, bumped by transition()"
 restart = "queued jobs are kept; running attempts end as lost and are requeued by their rule"
 
@@ -603,10 +603,10 @@ restart = "queued jobs are kept; running attempts end as lost and are requeued b
 name = "runner-artifacts"
 owner = "leidangr"
 class = "source"
-db = "runtime.db"
+db = "jobs.db"
 tables = ["artifact", "artifact_copy"]
 writers = ["crates/hub/leidangr/src/runners/artifact/store.rs"]
-migrations = ["crates/hub/vitni/src/runtime_db.rs"]
+migrations = ["crates/hub/vitni/src/jobs_db.rs", "crates/hub/vitni/src/runtime_db.rs"]
 retired = ["job_artifact", "job_presence"]
 version = "the copy row's state, changed by transition() in one transaction"
 restart = "rows are kept; a copy that waits on a job follows that job's restart story; the next hello lists the rest"

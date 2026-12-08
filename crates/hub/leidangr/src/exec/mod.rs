@@ -319,7 +319,10 @@ pub struct Hooks {
     /// How this machine admits the queue's jobs (`runners::local`): live on Linux, else by count.  The user's servers
     /// (no time box) never queue.
     pub admission: Admission,
-    /// `runtime.db`, where the queue is kept; none: in memory only.
+    /// `jobs.db`, where the queue is kept; none: in memory only.
+    pub jobs: Option<urdr::Handle>,
+    /// `runtime.db`: what the queue reads of the sessions' rows once, at its restart story (the machine a session was
+    /// moved to, `asession.machine`); none: no such preference.
     pub runtime: Option<urdr::Handle>,
     /// The login shell's variables (`env/set`): the base environment of every job and podman the hub starts.
     pub shell_env: crate::shell_env::ShellEnv,
@@ -424,6 +427,7 @@ impl Default for Hooks {
             } else {
                 Admission::default()
             },
+            jobs: None,
             runtime: None,
             shell_env: crate::shell_env::ShellEnv::default(),
             nevers: None,
@@ -751,6 +755,8 @@ const PEAKS: &str = "peaks";
 /// The jobs the hub runs.
 pub struct Runner {
     inner: OnceLock<Arc<Inner>>,
+    /// `jobs.db`'s store thread, set by the hub before the runner opens ([`Runner::set_jobs`]).
+    jobs: OnceLock<urdr::Handle>,
     live: Arc<Live>,
     events: tokio::sync::broadcast::Sender<JobEvent>,
     /// The worktrees of the sessions whose `exec/start` is on its way (one entry per start; [`Runner::starting`]).
@@ -773,6 +779,7 @@ impl Runner {
     pub fn with_bus(bus: straumr::Bus) -> Runner {
         Runner {
             inner: OnceLock::new(),
+            jobs: OnceLock::new(),
             live: Arc::new(Live::with_bus(bus)),
             events: tokio::sync::broadcast::channel(256).0,
             starting: Mutex::default(),
@@ -980,7 +987,7 @@ impl Runner {
                 hub_id: "hub".into(),
                 exec_root: root.clone(),
                 local: LocalRunner::new(hooks.admission, &root),
-                db: hooks.runtime.clone(),
+                db: hooks.jobs.clone(),
                 store: crate::runners::job::store::file_beside(&root),
             });
             queue.on_job_change(self.live.bus.clone());
@@ -1051,6 +1058,17 @@ impl Runner {
             inner.reattach();
             Inner::run_queue(Arc::downgrade(inner), links);
         }
+    }
+
+    /// `jobs.db`'s store thread: the queue's rows are written through it, once the runner is open. Set once, before
+    /// [`Runner::open`] (a second call changes nothing).
+    pub fn set_jobs(&self, jobs: urdr::Handle) {
+        annall::done(self.jobs.set(jobs).map_err(|_| "set"), "jobs.db's handle");
+    }
+
+    /// `jobs.db`'s store thread, once [`Runner::set_jobs`] was called.
+    pub fn jobs_db(&self) -> Option<urdr::Handle> {
+        self.jobs.get().cloned()
     }
 
     /// The running jobs, by starter.

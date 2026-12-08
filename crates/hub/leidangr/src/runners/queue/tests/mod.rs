@@ -30,7 +30,7 @@ fn idle() -> Channels {
 
 const IMG: &str = "img@sha256:aa";
 
-/// A queue whose job store is `DIR/runtime.db` (its other tables on DB, or none), whose one local slot a job holds
+/// A queue whose job store is `DIR/jobs.db` (its other tables on DB, or none), whose one local slot a job holds
 /// when BUSY, and which has run its restart story when the store was empty. The owner holds every plain ask until the
 /// restore has run, so a queue that never restored swallows them: this is the default, and a test that needs the
 /// restore not to have run (it makes the restore itself, or tests the hold) names [`test_queue_unrestored`]. A queue
@@ -40,7 +40,7 @@ fn test_queue(
     db: Option<urdr::Handle>,
     busy: bool,
 ) -> (Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>) {
-    let fresh = !dir.join("runtime.db").exists();
+    let fresh = !dir.join("jobs.db").exists();
     let (q, rx) = test_queue_unrestored(dir, db, busy);
     if fresh {
         let alive = busy.then(|| "xbusy".to_string()).into_iter().collect();
@@ -63,7 +63,7 @@ fn test_queue_unrestored(
         exec_root: dir.to_path_buf(),
         local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir),
         db,
-        store: dir.join("runtime.db"),
+        store: dir.join("jobs.db"),
     });
     if busy {
         q.adopt_on_owner("xbusy", Priority::P1, 100);
@@ -536,13 +536,13 @@ fn a_link_lost_during_the_check_abandons_it_and_the_next_passes() {
     })
 }
 
-// [D] pure (a link fed by hand, runtime.db in a folder): once its runner says `started`, the attempt is kept
-// `running` in runtime.db, not `offered`
+// [D] pure (a link fed by hand, jobs.db in a folder): once its runner says `started`, the attempt is kept
+// `running` in jobs.db, not `offered`
 #[test]
-fn a_started_attempt_is_kept_running_in_runtime_db() {
+fn a_started_attempt_is_kept_running_in_jobs_db() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+        let (_store, db) = crate::jobs_db::open(dir.path()).unwrap();
         let (q, _rx) = test_queue(dir.path(), Some(db.clone()), true);
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
@@ -2303,13 +2303,14 @@ fn move_on_a_session_sets_its_next_jobs_machine() {
     })
 }
 
-// [D] pure (runtime.db in a folder): the machine the user moved a session to is kept with the session's recorded
-// row and comes back after a hub restart: the session's next job goes there
+// [D] pure (runtime.db and jobs.db in a folder): the machine the user moved a session to is kept with the session's
+// recorded row (runtime.db) and comes back after a hub restart: the session's next job goes there
 #[test]
 fn a_sessions_machine_comes_back_after_a_restart() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+        let (_jobs_store, jobs) = crate::jobs_db::open(dir.path()).unwrap();
         db.write(|c| {
             Ok(c.execute(
                 "insert into asession(sid, name, profile, at) values ('s1', 'a', 'p', 1.0)",
@@ -2318,7 +2319,7 @@ fn a_sessions_machine_comes_back_after_a_restart() {
         })
         .await
         .unwrap();
-        let (q, _rx) = test_queue(dir.path(), Some(db.clone()), true);
+        let (q, _rx) = test_queue(dir.path(), Some(jobs.clone()), true);
         two_runners(&q, 100);
         // the hub keeps the word with the session's row (the sessions' store); the test is that store here
         // (the callback that keeps it runs in the caller of `prefer`, after the ask: this test is that caller)
@@ -2338,7 +2339,7 @@ fn a_sessions_machine_comes_back_after_a_restart() {
         }
         q.flush().await;
         let (again, _rx2) = test_queue(dir.path(), None, true);
-        again.restore_kept_on_owner(kept(&db).await);
+        again.restore_kept_on_owner(kept(&jobs, Some(&db)).await);
         two_runners(&again, 200);
         again.submit_on_owner(job("x1", Priority::P3, 64), 200);
         again.tick(200);

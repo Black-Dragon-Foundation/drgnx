@@ -713,9 +713,9 @@ mod tests {
     }
 
     fn db(dir: &std::path::Path) -> urdr::Connection {
-        let (store, _h) = crate::runtime_db::open(dir).unwrap();
+        let (store, _h) = crate::jobs_db::open(dir).unwrap();
         store.shutdown();
-        urdr::Connection::open(dir.join("runtime.db")).unwrap()
+        urdr::Connection::open(dir.join("jobs.db")).unwrap()
     }
 
     /// [D] a fresh runtime.db: events older than 14 days go, and an edge still true then is carried, so the graph of

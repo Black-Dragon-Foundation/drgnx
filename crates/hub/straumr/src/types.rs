@@ -31,7 +31,7 @@ impl From<&str> for StoreId {
 pub enum Delta {
     /// work.db: records (entities of the graph) written.
     Records { ids: BTreeSet<String> },
-    /// runtime.db job store: jobs written.
+    /// jobs.db job store: jobs written.
     Jobs { ids: BTreeSet<String> },
     /// runtime.db sessions: sessions written.
     Sessions { ids: BTreeSet<String> },

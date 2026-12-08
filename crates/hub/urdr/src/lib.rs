@@ -27,7 +27,8 @@ pub use open::{
     Mode, StoreSpec, open_fixture, open_readonly, open_scratch, open_store, open_store_within,
     query_json, run_script,
 };
-pub use rusqlite::{Connection, Transaction};
+pub use rusqlite::types::Value;
+pub use rusqlite::{Connection, Transaction, params_from_iter};
 pub use schema::Schema;
 pub use stopper::Stopper;
 pub use thread::{Handle, Store};

@@ -21,7 +21,7 @@ A subscriber reads the owner for the rest. Nothing on the bus is state.
 
 | Store | Owner | Version | Instance |
 |---|---|---|---|
-| `jobs` | leidangr's job store (`Store::publish_to`) | `urdr::version` in runtime.db | `meta.instance` of runtime.db |
+| `jobs` | leidangr's job store (`Store::publish_to`) | `urdr::version` in jobs.db | `meta.instance` of jobs.db |
 | `records` | urdr's graph writer (`graph::publish`, `WriterOpts.bus`) | the write's `tx` id | `kv.instance` of work.db |
 | `streams` | spor's `Store` (`stream_state::transition`, then `Store::publish`) | `urdr::version` `streams` in streams.db | the store's `instance` row |
 

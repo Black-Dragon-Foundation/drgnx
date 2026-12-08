@@ -519,36 +519,15 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     };
     // a fetch's build is given the files it names, never the whole tree (`Frozen::for_fetch`)
     // (it reads the base commit's `config` files from git: on a git thread)
-    let frozen = {
-        let blobs = frozen.blobs.clone();
-        let (top, at, files) = (top.clone(), at.clone(), files.clone());
-        let (base_listing, uses) = (
-            base_listing.clone(),
-            planned
-                .iter()
-                .map(|pl| pl.job.artifacts.clone())
-                .collect::<Vec<_>>(),
-        );
-        let mut kept = frozen;
-        saman::blocking::GIT
-            .run(
-                "check-keep-fetches",
-                move || -> villa::Result<sync::Frozen> {
-                    let config = |p: &str| sync::base_file_entry(&top, &at, &blobs, p);
-                    let base = base_listing.as_deref().map(|listing| sync::Base {
-                        listing,
-                        config: &config,
-                    });
-                    for artifacts in &uses {
-                        kept.keep_fetches(artifacts, files.listing(), base)?;
-                    }
-                    Ok(kept)
-                },
-            )
-            .await
-            .map_err(villa_err)?
-            .map_err(villa_err)?
-    };
+    let frozen = keep_fetches_of(
+        frozen,
+        planned.iter().map(|pl| pl.job.artifacts.clone()).collect(),
+        (top.clone(), at.clone()),
+        files.listing().into(),
+        base_listing.clone(),
+    )
+    .await
+    .map_err(villa_err)?;
     saman::lock(&inner.frozen).insert(check.clone(), Arc::new(frozen.clone()));
     let mut jobs: BTreeMap<String, String> = BTreeMap::new();
     let mut stages = vec![];
@@ -753,10 +732,113 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     })
 }
 
+/// FROZEN with the inputs of every fetch artifact among USES (one list per planned job) kept, so a fetch's build is given
+/// the files it names, never the whole tree ([`sync::Frozen::for_fetch`]). WHERE is the worktree and the commit a gate's
+/// `config` files are read at: that is git, so it runs on a git thread. LISTING is the tree's files; BASE_LISTING the
+/// base commit's (a gate).
+async fn keep_fetches_of(
+    frozen: sync::Frozen,
+    uses: Vec<Vec<forseti::ArtifactUse>>,
+    (top, at): (std::path::PathBuf, String),
+    listing: std::sync::Arc<[(String, String)]>,
+    base_listing: Option<Vec<(String, String)>>,
+) -> villa::Result<sync::Frozen> {
+    let blobs = frozen.blobs.clone();
+    let mut kept = frozen;
+    saman::blocking::GIT
+        .run(
+            "check-keep-fetches",
+            move || -> villa::Result<sync::Frozen> {
+                let config = |p: &str| sync::base_file_entry(&top, &at, &blobs, p);
+                let base = base_listing.as_deref().map(|listing| sync::Base {
+                    listing,
+                    config: &config,
+                });
+                for artifacts in &uses {
+                    kept.keep_fetches(artifacts, &listing, base)?;
+                }
+                Ok(kept)
+            },
+        )
+        .await
+        .and_then(|kept| kept)
+}
+
 /// `HH:MM UTC` of T seconds since the epoch.
 fn utc(t: u64) -> String {
     let day = t % 86400;
     format!("{:02}:{:02} UTC", day / 3600, day % 3600 / 60)
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::*;
+
+    /// A use of the artifact built by a job that keeps KEEP.
+    fn fetch_use(key: &str, keep: forseti::FetchKeep) -> forseti::ArtifactUse {
+        let mut spec = leidangr::runners::queue::blank_spec("deps");
+        spec.derived.fetch = Some(keep);
+        forseti::ArtifactUse {
+            name: "deps".into(),
+            kind: "command".into(),
+            use_: "ro".into(),
+            at: None,
+            key: forseti::ArtifactKey(key.into()),
+            route: None,
+            build: Some(Box::new(spec)),
+        }
+    }
+
+    /// [D] pure (a temp blob store): the check path keeps the inputs of a fetch artifact among a planned job's uses
+    /// (`check.rs::start` calls [`keep_fetches_of`]): the fetch's build is then given the files it names, never the whole
+    /// tree. Without the `keep_fetches` call, `fetched` stays empty.
+    #[test]
+    fn the_check_path_keeps_the_inputs_of_a_fetch_artifact() {
+        saman::block_on_current(async move {
+            let t = tempfile::tempdir().unwrap();
+            let l = |p: &str, b: &str| (p.to_string(), b.to_string());
+            let listing: Vec<(String, String)> = vec![
+                l("Cargo.lock", "lock"),
+                l("Cargo.toml", "toml"),
+                l("scripts/x.sh", "x"),
+                l("src/lib.rs", "lib"),
+            ];
+            let frozen = sync::Frozen {
+                worktree: "/w".into(),
+                repo: "p".into(),
+                commit: "a".repeat(40),
+                tree: "b".repeat(40),
+                manifest: vec![],
+                extras: vec![],
+                input_key: "k".into(),
+                blobs: t.path().join("blobs"),
+                pack_overlay: vec![],
+                origin_url: None,
+                not_on_origin: 0,
+                visibility: sync::Visibility::Private,
+                shared_overlay: false,
+                tree_bytes: 0,
+                fetched: vec![],
+            };
+            let key = "b".repeat(64);
+            let keep = forseti::FetchKeep {
+                pins: vec!["Cargo.lock".into(), "Cargo.toml".into()],
+                tree: vec!["src/lib.rs".into()],
+                config: vec![],
+            };
+            let kept = keep_fetches_of(
+                frozen,
+                vec![vec![fetch_use(&key, keep)]],
+                ("/w".into(), "a".repeat(40)),
+                listing.into(),
+                None,
+            )
+            .await
+            .unwrap();
+            let keys: Vec<&str> = kept.fetched.iter().map(|f| f.key.as_str()).collect();
+            assert_eq!(keys, [key.as_str()], "the fetch's inputs are kept");
+        })
+    }
 }
 
 #[cfg(test)]
