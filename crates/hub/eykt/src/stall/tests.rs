@@ -131,7 +131,9 @@ fn a_thread_that_blocks_the_signal_gives_no_frames_and_the_verdict_goes_on() {
     let started = stund::real::instant();
     let said = frames::top(tid);
     let took = started.elapsed();
-    assert_eq!(said, frames::SILENT);
+    // the text that says so, and the function of the thread's instruction pointer when the kernel gives it
+    assert!(said.starts_with(frames::SILENT), "{said}");
+    assert!(said.contains("its instruction pointer is in"), "{said}");
     // the bound is 200 ms: a verdict that waited past this would be a hang of the watchdog
     assert!(took < Duration::from_secs(5), "took {took:?}");
     release.store(true, Ordering::Release);

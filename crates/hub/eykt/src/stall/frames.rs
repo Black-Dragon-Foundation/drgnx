@@ -123,6 +123,22 @@ mod linux {
         }
     }
 
+    /// The function that holds the thread's user-space instruction pointer, from the kernel's own line (`/proc/self/task/TID/
+    /// syscall`: the last field, kept for a thread that sleeps in a call or on a page fault): the one frame that a
+    /// thread in uninterruptible disk sleep gives while it cannot run a handler.
+    fn innermost(tid: i64) -> Option<String> {
+        let line = eitri::fs::read_to_string(format!("/proc/self/task/{tid}/syscall")).ok()?;
+        let pc =
+            usize::from_str_radix(line.split_whitespace().last()?.strip_prefix("0x")?, 16).ok()?;
+        let mut name = None;
+        backtrace::resolve(pc as *mut c_void, |sym| {
+            if name.is_none() {
+                name = sym.name().map(|n| format!("{n:#}"));
+            }
+        });
+        Some(name.unwrap_or_else(|| format!("{pc:#x}")))
+    }
+
     /// The names of the addresses the handler kept, the handler's own frames dropped.
     fn names(len: usize) -> Vec<String> {
         let all: Vec<String> = (0..len)
@@ -178,7 +194,10 @@ mod linux {
         if STATE.load(Ordering::Acquire) != DONE {
             // a late handler finds the state idle and does nothing
             STATE.store(IDLE, Ordering::Release);
-            return SILENT.into();
+            return match innermost(tid) {
+                Some(at) => format!("{SILENT}; its instruction pointer is in {at}"),
+                None => SILENT.into(),
+            };
         }
         let names = names(LEN.load(Ordering::Relaxed));
         STATE.store(IDLE, Ordering::Release);
