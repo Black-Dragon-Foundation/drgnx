@@ -7,8 +7,10 @@
 //!   reused one.
 //! - [`reap`]: the orphan reaper, which kills the process groups a crashed hub left behind, and nothing else.
 //! - [`groups`]: the live process groups of the async children, which the hub's forced end kills.
+//! - [`cores`]: no core dumps from a test process and its children, for tests that crash a worker on purpose.
 //! - [`git`]: git from a root-owned path, with overrides no repository can undo, and the trusted-repository check.
 
+pub mod cores;
 pub mod env;
 pub mod git;
 pub mod groups;
@@ -17,6 +19,7 @@ pub mod run;
 pub mod spawn;
 pub mod starttime;
 
+pub use cores::limit_cores;
 pub use reap::{
     RealSignaller, ReapOutcome, Record, Signaller, Skip, alive, kill_group, reap, reap_blocking,
 };
