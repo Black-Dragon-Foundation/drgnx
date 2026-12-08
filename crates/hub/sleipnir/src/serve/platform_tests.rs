@@ -824,6 +824,49 @@ fn the_platforms_pressure_event_sets_the_ladder() {
     );
 }
 
+/// [D] The memory ladder never weighs the hub's health canary (the fault of 2026-12-08: "the canary `true` ended
+/// evicted" on the desktop, under pressure from other load): at danger a running canary, this hub's only attempt, is
+/// neither evicted nor killed. It frees nothing, and its end would fail the runner's health check.
+#[test]
+fn the_ladder_never_evicts_a_health_canary() {
+    let d = tempfile::tempdir().unwrap();
+    let pressure = Rc::new(Cell::new(Some(Level::Normal)));
+    let (mut s, out, calls, _) = serve_with(d.path(), Profile::Dedicated, pressure.clone());
+    s.handle(Frame::Hello {
+        version: PROTO_VERSION,
+        hub_id: "hubA".into(),
+    });
+    s.ready();
+    out.take();
+    let mut spec = super::tests_spec();
+    spec.kind = forseti::Kind::Canary;
+    spec.command = vec!["true".into()];
+    s.handle(Frame::Offer {
+        r: jr(),
+        spec: Box::new(spec),
+        priority: forseti::Priority::P1,
+        expected: None,
+        input_key: String::new(),
+        grant_hint: None,
+        sizing: None,
+    });
+    assert!(matches!(out.take().first(), Some(Frame::Admit { .. })));
+    s.handle(Frame::Start {
+        r: jr(),
+        image: Some("img".into()),
+        env: vec![],
+        net_hosts: vec![],
+        net: vec![],
+        pins: vec![],
+        parser: String::new(),
+    });
+    pressure.set(Some(Level::Danger));
+    s.ready();
+    assert_eq!(calls.borrow().killed, Vec::<String>::new());
+    let dir = attempts::dir(&d.path().join("root"), "j1", 1);
+    assert_eq!(crate::linux::jobexec::read_kill_reason(&dir), None);
+}
+
 /// Offers timing job ID (attempt 1) to S.
 fn offer_timing(s: &mut Serve<Out>, id: &str) -> JobRef {
     let r = JobRef {

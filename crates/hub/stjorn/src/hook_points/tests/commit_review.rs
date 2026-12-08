@@ -113,6 +113,15 @@ fn a_commit_hooks_http_is_judged_under_the_job() {
                 net: Arc::new(Net::system()),
             },
         ));
+        // the writer makes work.db (its schema, its syncs) on its first request: that open is done before the point is
+        // asked, so the hook's own 5 s budget holds the hook's work, not the file's making on a loaded disk
+        let ready: i64 = writer
+            .write(&crate::runner::service(), "test/open", |tx| {
+                Ok(tx.sql().query_row("select 1", [], |r| r.get(0))?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(ready, 1);
         let out = ask_job_point(
             &r.plugins,
             None,

@@ -23,6 +23,37 @@ A `View` is one pane's look at a document: cursors, scroll, folds, wrap and the 
 document are two views. Cursors and folds are held as anchors, so an edit by anyone moves every writer's cursors;
 call `View::rebase` after each batch of edits so no anchor gets older than the window.
 
+## What survives a restart
+
+- **Unsaved and untitled text** come back from the editor's own journal; no hub is asked. `Document::restore(root, id,
+  binding)` opens the file at `binding` (an empty text for an untitled document) and replays the journal's events since
+  the last save point on it. `Document::untitled(id)` makes a document with no file.
+- **The save point** is a `Record::Saved { doc, upto }` in the journal itself (one record of the journal's state, one
+  writer): the file holds the text up to the event `upto`. A save has three steps, so the UI thread never writes a file:
+  1. `Document::save_job()` takes the file's path and the text now (`Refused` on a read-only document, `Invalid` on one
+     with no file). The job is `Send`.
+  2. `SaveJob::run()` writes the file on any thread (atomically, bytes as they are, the file's mode kept). It never
+     touches the journal. It gives a `SaveReceipt`, which has no public constructor.
+  3. `Document::saved(receipt)` (on the document's owner) writes the record and starts the next segment, so the
+     segments before it can be retired once the hub has taken them. A save point never comes without the file write.
+
+  A restart replays the events after `upto`: an edit made while the job ran is replayed once, and none twice.
+  `Document::save()` is the three steps in a row, for a caller that may wait on the disk. Nothing else writes a
+  document's file.
+- **Scratch documents** (`Document::scratch(user)`) are untitled, with a new id each, and belong to the per-user stream
+  named by `scratch_stream(user)` (`scratch:<user>`), so they survive and sync like any other document.
+- **Views** are saved per window preset by the editor, as one file `<state>/views/<preset>.toml` (`restore::write`, an
+  atomic write; `restore::read` gives no views for a preset never saved). Per view: the document (its file's path, or
+  its id when it has no file), each writer's selections in chars, the scroll, the folds in chars, the wrap and the
+  followed writer. `restore::save` and `restore::load` are the text of the file; `load` needs the documents open first,
+  and anchors the cursors and folds in them.
+
+## The extension API's view of documents
+
+`surface::Surface` is what the extension API (`sattr`) needs from the editor's document owner: read text, language and
+writers of a document by number, edit as a writer, read a view's cursors and projection. The owner (`mynd::Documents`)
+implements it, so it needs no dependency on the extension host. `sattr` calls through it and keeps no list of documents.
+
 ## Excerpts and the text projection
 
 `Excerpts` are live ranges of real documents (search hits, diagnostics, a review). An excerpt holds a pair of anchors,

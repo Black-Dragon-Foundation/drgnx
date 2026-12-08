@@ -1,0 +1,19 @@
+{"scenario": "locks/kimi-user-login-hides-the-users-home", "requires": ["v1", "test-hooks"], "doc": "A Kimi Code profile on the user's own sign-in (`login = \"user\"`) runs in the hub-owned per-session home `$STATE/agents/kimi-code-user`, never `~/.kimi-code`. The hub's `config.toml` there carries only the sign-in's part of the user's own file: the default model, the provider that has an `oauth` table (without its `api_key`) and its model. The user's other provider and its key, and the user's hooks, are not in it. (What the sandbox shows of `~/.kimi-code/credentials` needs the bwrap tier: this row's launch is unsandboxed; `las`'s `a_kimi_user_login_plan_has_its_own_home_and_no_gateway_env` and `the_kimi_user_config_carries_only_the_sign_in` hold the rest.)"}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $HOME/.kimi-code/credentials"], "expect_code": 0}
+{"do": "write_file", "path": "$HOME/.kimi-code/credentials/managed-kimi-code.json", "mode": "600", "text": "{\"access_token\": \"user-kimi-token-canary\"}\n"}
+{"do": "write_file", "path": "$HOME/.kimi-code/config.toml", "mode": "600", "text": "default_model = \"kimi-code/kimi-for-coding\"\n\n[providers.\"managed:kimi-code\"]\ntype = \"kimi\"\nbase_url = \"https://api.kimi.com/coding/v1\"\napi_key = \"should-not-be-copied\"\n\n[providers.\"managed:kimi-code\".oauth]\nstorage = \"file\"\nkey = \"managed-kimi-code\"\n\n[providers.mine]\ntype = \"openai\"\napi_key = \"other-key-canary\"\n\n[models.\"kimi-code/kimi-for-coding\"]\nprovider = \"managed:kimi-code\"\nmodel = \"kimi-for-coding\"\n\n[[hooks]]\nevent = \"PreToolUse\"\ncommand = \"/opt/tools/user-hook.sh\"\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { kimi-me = { login = \"user\", command = [\"$MOCK\", \"acp\", \"--as\", \"kimi\", \"--log\", \"$ROOT/me.log\"], provider = \"kimi\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "kimi-me", "cwd": "$ROOT/work", "role": "chat"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
+{"do": "file", "path": "$ROOT/me.log", "contains": "\"config\":true", "within_ms": 15000}
+{"do": "file", "path": "$STATE/agents/kimi-code-user/config.toml", "contains": "managed:kimi-code"}
+{"do": "file", "path": "$STATE/agents/kimi-code-user/config.toml", "contains": "default_model"}
+{"do": "file", "path": "$STATE/agents/kimi-code-user/config.toml", "contains": "managed-kimi-code"}
+{"do": "file", "path": "$STATE/agents/kimi-code-user/config.toml", "lacks": "other-key-canary"}
+{"do": "file", "path": "$STATE/agents/kimi-code-user/config.toml", "lacks": "should-not-be-copied"}
+{"do": "file", "path": "$STATE/agents/kimi-code-user/config.toml", "lacks": "user-hook.sh"}
+{"do": "file", "path": "$STATE/agents/kimi-code-user/config.toml", "lacks": "user-kimi-token-canary"}

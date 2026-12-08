@@ -106,6 +106,12 @@ pub fn provider_hosts(
     for h in cli.map(|(_, h)| *h).unwrap_or_default() {
         add(parse_target(h).ok());
     }
+    // Kimi Code on the user's own sign-in talks to Kimi's model service and sign-in host itself
+    if las::kimi_user_login(p) {
+        for h in las::KIMI_LOGIN_HOSTS {
+            add(parse_target(h).ok());
+        }
+    }
     for h in crate::sandbox::allowed_hosts(net, hosts) {
         add(parse_target(&h).ok());
     }

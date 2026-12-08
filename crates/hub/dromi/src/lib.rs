@@ -1338,6 +1338,37 @@ fn copy_private(from: &Path, to: &Path) -> villa::Result<()> {
         .map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))
 }
 
+/// The bind of the user's own Kimi Code sign-in (`HOME/.kimi-code/credentials`, the one folder of the real home that the
+/// session sees) read-write at DEST, its place in the session's own home (the CLI refreshes its token in place). HOME
+/// is the user's, as the process has it; a missing or empty HOME, a missing folder or a link is refused with the reason.
+fn user_login_bind(
+    home: Option<&std::ffi::OsStr>,
+    dest: PathBuf,
+) -> Result<gleipnir::Bind, Refusal> {
+    let source = home
+        .filter(|h| !h.is_empty())
+        .map(|h| las::kimi_user_credentials(Path::new(h)));
+    match source {
+        Some(source)
+            if source.is_dir()
+                && source
+                    .symlink_metadata()
+                    .is_ok_and(|m| !m.file_type().is_symlink()) =>
+        {
+            Ok(gleipnir::Bind {
+                mode: gleipnir::Mode::Rw,
+                source,
+                dest,
+            })
+        }
+        other => Err(Refusal {
+            rule: Rule::Setup,
+            path: other,
+            message: "Kimi Code has no sign-in of yours here: sign in with Kimi Code first".into(),
+        }),
+    }
+}
+
 /// [`login_grants`] before a resumed session's file.
 fn login_grants_base(
     dir: &Path,
@@ -1416,6 +1447,12 @@ fn login_grants_base(
                 });
             }
             LoginUse::Own => {}
+            // the user's own sign-in: the one folder of the real home that the session sees, read-write (the CLI
+            // refreshes its token in place), at this place of the session's own home
+            LoginUse::User => g.binds.push(user_login_bind(
+                std::env::var_os(stig::HOME_VAR).as_deref(),
+                p,
+            )?),
         }
     }
     let Some(project) = las::claude_project(dir, &shape.cwd) else {

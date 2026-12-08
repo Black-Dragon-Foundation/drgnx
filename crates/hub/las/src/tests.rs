@@ -1303,6 +1303,121 @@ fn a_job_refuses_a_user_login_codex_profile() {
     assert_eq!(job_login_refusal(&claude, true), None);
 }
 
+// A Kimi Code profile on the user's own sign-in (`login = "user"`) has a hub-owned per-session home of its own, with the
+// user's `credentials` folder as its one shared entry that is the user's; no gateway variable reaches it.
+#[test]
+fn a_kimi_user_login_plan_has_its_own_home_and_no_gateway_env() {
+    let gateway = profile(&["kimi", "acp"], Some("kimi-moonshot"), &[], None);
+    let mut mine = profile(&["kimi", "acp"], None, &[], Some(Provider::Kimi));
+    mine.login = Some(hattr::profiles::Login::User);
+    assert!(kimi_user_login(&mine));
+    assert!(!kimi_user_login(&gateway));
+    let plan = super::plan(&mine, Role::Chat, &Effective::default());
+    let home = plan.login_dir.clone().expect("a home");
+    assert!(home.ends_with("agents/kimi-code-user"), "{home:?}");
+    assert_eq!(
+        env_of(&plan, "KIMI_CODE_HOME"),
+        Some(home.to_str().unwrap())
+    );
+    assert_eq!(home_root(&home), HomeRoot::PerSession);
+    let entries = login_entries(&home);
+    assert!(
+        entries.contains(&("credentials", LoginUse::User)),
+        "{entries:?}"
+    );
+    for (name, used) in entries.iter().filter(|(n, _)| *n != "credentials") {
+        assert_ne!(
+            *used,
+            LoginUse::User,
+            "only the credentials are the user's: {name}"
+        );
+    }
+    let plan = plan.with_gateway_env(&mine);
+    assert!(
+        plan.env.iter().all(|(n, _)| !n.starts_with("KIMI_MODEL_")),
+        "{:?}",
+        plan.env
+    );
+    assert_eq!(
+        kimi_user_credentials(Path::new("/h")),
+        PathBuf::from("/h/.kimi-code/credentials")
+    );
+}
+
+// A job never runs on the user's own Kimi Code sign-in.
+#[test]
+fn a_job_refuses_a_user_login_kimi_profile() {
+    let gateway = profile(&["kimi", "acp"], Some("kimi-moonshot"), &[], None);
+    let mut mine = profile(&["kimi", "acp"], None, &[], Some(Provider::Kimi));
+    mine.login = Some(hattr::profiles::Login::User);
+    assert_eq!(
+        job_login_refusal(&mine, true).as_deref(),
+        Some("a job never runs on your Kimi Code sign-in: use a gateway Kimi profile")
+    );
+    assert_eq!(job_login_refusal(&mine, false), None);
+    assert_eq!(job_login_refusal(&gateway, true), None);
+}
+
+// Only the sign-in's part of the user's `config.toml` goes into the session's: the default model, the providers that
+// have an `oauth` table (never their `api_key`) and those providers' models; not the hooks, the MCP servers or another
+// provider's key.
+#[test]
+fn the_kimi_user_config_carries_only_the_sign_in() {
+    let user = r#"
+default_model = "kimi-code/kimi-for-coding"
+theme = "dark"
+
+[providers."managed:kimi-code"]
+type = "kimi"
+base_url = "https://api.kimi.com/coding/v1"
+api_key = "should-not-be-copied"
+[providers."managed:kimi-code".oauth]
+storage = "file"
+key = "managed-kimi-code"
+
+[providers.mine]
+type = "openai"
+api_key = "other-key-canary"
+
+[models."kimi-code/kimi-for-coding"]
+provider = "managed:kimi-code"
+model = "kimi-for-coding"
+
+[models.other]
+provider = "mine"
+model = "x"
+
+[[hooks]]
+event = "PreToolUse"
+command = "/opt/tools/hook.sh"
+"#;
+    let base = "[permission]\nmode = \"manual\"\n";
+    let out = kimi_user_tables(user, base);
+    let t: Value = serde_json::to_value(out.parse::<toml::Table>().unwrap()).unwrap();
+    assert_eq!(t["default_model"], "kimi-code/kimi-for-coding");
+    assert_eq!(
+        t["permission"]["mode"], "manual",
+        "the hub's own part stays"
+    );
+    let p = &t["providers"]["managed:kimi-code"];
+    assert_eq!(p["base_url"], "https://api.kimi.com/coding/v1");
+    assert_eq!(p["oauth"]["key"], "managed-kimi-code");
+    assert!(p.get("api_key").is_none(), "{p}");
+    assert!(t["providers"].get("mine").is_none(), "{t}");
+    assert!(t["models"].get("other").is_none(), "{t}");
+    assert_eq!(
+        t["models"]["kimi-code/kimi-for-coding"]["model"],
+        "kimi-for-coding"
+    );
+    assert!(t.get("hooks").is_none() && t.get("theme").is_none(), "{t}");
+    assert!(
+        !out.contains("canary") && !out.contains("should-not"),
+        "{out}"
+    );
+    // a file that is not TOML gives the hub's own part alone
+    assert_eq!(kimi_user_tables("not [ toml", base), base);
+}
+
 /// The hub tools' pins (`etc/agents/tools`).
 fn tools_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../etc/agents/tools")

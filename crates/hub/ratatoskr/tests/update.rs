@@ -1171,6 +1171,34 @@ fn update_back_needs_accept_loss_without_a_terminal() {
     assert!(fake.running.get());
 }
 
+// ---- the arguments
+
+/// `--from` names a folder as the user typed it: a relative one is read from the folder the command runs in, so the
+/// stage never meets a path `eitri` refuses ("open_path needs an absolute path").
+#[test]
+fn a_relative_from_is_resolved_against_the_current_folder() {
+    let args = |words: &[&str]| {
+        words
+            .iter()
+            .map(std::ffi::OsString::from)
+            .collect::<Vec<_>>()
+    };
+    let cwd = Path::new("/work/tree");
+    let a = ratatoskr::update::parse(
+        cwd,
+        args(&["--from", ".claude/tmp/hub-install-X", "--force"]).into_iter(),
+    )
+    .unwrap();
+    assert_eq!(
+        a.from.as_deref(),
+        Some(Path::new("/work/tree/.claude/tmp/hub-install-X"))
+    );
+    assert!(a.force);
+    // an absolute one stays as it is
+    let a = ratatoskr::update::parse(cwd, args(&["--from", "/opt/build"]).into_iter()).unwrap();
+    assert_eq!(a.from.as_deref(), Some(Path::new("/opt/build")));
+}
+
 // ---- the runners
 
 #[test]

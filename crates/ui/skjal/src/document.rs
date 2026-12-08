@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 use skra::{DocId, Event, EventId, Journal, Op, StreamId, Version, WriterId};
@@ -15,6 +16,15 @@ use crate::port::{ReqId, StreamPort, UndoScope};
 
 /// The settings key a document's language is saved under (`Level::Document`).
 pub const LANGUAGE_KEY: &str = "language";
+
+/// The name of the per-user stream that holds USER's scratch documents.
+pub fn scratch_stream(user: WriterId) -> String {
+    let hex: String = user.0.iter().map(|b| format!("{b:02x}")).collect();
+    format!("scratch:{hex}")
+}
+
+/// How many scratch documents this process made: part of each one's id, so two never share a journal.
+static SCRATCH_MADE: AtomicU64 = AtomicU64::new(0);
 
 /// A language's id (`rust`, `markdown`, `text`).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -76,15 +86,51 @@ impl Docs {
 pub struct Document {
     pub id: DocId,
     pub stream: Option<StreamId>,
+    /// The name of the stream the document belongs to before the hub assigns a [`StreamId`] (a scratch document's
+    /// per-user stream, see [`scratch_stream`]).
+    pub stream_name: Option<String>,
     pub binding: Option<PathBuf>,
     pub language: LanguageId,
     pub read_only: bool,
     buffer: Buffer,
     journal: Option<Journal>,
     journal_root: Option<PathBuf>,
+    /// The last event this document wrote to its journal (or found there at a restore): what a save point names.
+    last_journaled: Option<EventId>,
     version: Version,
     seqs: BTreeMap<WriterId, u64>,
     next_req: u64,
+}
+
+/// A save, ready to run: the file's path and the bytes to write. It holds no document, so it runs on any thread.
+#[derive(Debug)]
+pub struct SaveJob {
+    doc: DocId,
+    path: PathBuf,
+    bytes: Vec<u8>,
+    upto: Option<EventId>,
+}
+
+impl SaveJob {
+    /// Writes the file (atomically: the old file stays whole until the new one is complete; the file's mode is kept). It
+    /// never touches the journal.
+    pub fn run(self) -> villa::Result<SaveReceipt> {
+        eitri::replace_file(&self.path, &self.bytes).map_err(|e| {
+            villa::Error::io("The file could not be written.").with_detail(format!("{e:?}"))
+        })?;
+        Ok(SaveReceipt {
+            doc: self.doc,
+            upto: self.upto,
+        })
+    }
+}
+
+/// What a finished [`SaveJob`] gives: the proof that the file is written, and the event its text reached.
+/// [`Document::saved`] takes it. It has no public constructor.
+#[derive(Debug)]
+pub struct SaveReceipt {
+    doc: DocId,
+    upto: Option<EventId>,
 }
 
 fn now_ms() -> u64 {
@@ -101,16 +147,119 @@ impl Document {
         Ok(Document {
             id: skra::doc_id_of(path),
             stream: None,
+            stream_name: None,
             binding: Some(path.to_path_buf()),
             language: LanguageId::detect(path),
             read_only,
             buffer,
             journal: None,
             journal_root: None,
+            last_journaled: None,
             version: Version::default(),
             seqs: BTreeMap::new(),
             next_req: 0,
         })
+    }
+
+    /// A document with no file and no text.
+    pub fn untitled(id: DocId) -> Document {
+        Document {
+            id,
+            stream: None,
+            stream_name: None,
+            binding: None,
+            language: LanguageId("text".to_string()),
+            read_only: false,
+            buffer: Buffer::from_bytes(b""),
+            journal: None,
+            journal_root: None,
+            last_journaled: None,
+            version: Version::default(),
+            seqs: BTreeMap::new(),
+            next_req: 0,
+        }
+    }
+
+    /// What a save writes, taken now: the document's file and text. `Refused` on a read-only document, `Invalid` on one
+    /// with no file. The job is `Send`: run it on any thread (`SaveJob::run`), then hand its receipt to [`Self::saved`].
+    pub fn save_job(&self) -> villa::Result<SaveJob> {
+        if self.read_only {
+            return Err(villa::Error::refused("This document is read-only."));
+        }
+        let Some(path) = self.binding.clone() else {
+            return Err(villa::Error::invalid(
+                "This document has no file to save to.",
+            ));
+        };
+        let rope = self.buffer.rope();
+        Ok(SaveJob {
+            doc: self.id,
+            path,
+            bytes: rope.bytes_in(0..rope.len())?,
+            upto: self.last_journaled,
+        })
+    }
+
+    /// The file of a finished job is written: the journal gets its save point, at the event the job's text reached.
+    /// Edits made since the job took its text come after the point and are replayed once. Only a [`SaveReceipt`] can make
+    /// a save point, so one never comes without the file write. `Invalid` for another document's receipt. Without a
+    /// journal root nothing is kept.
+    pub fn saved(&mut self, receipt: SaveReceipt) -> villa::Result<()> {
+        if receipt.doc != self.id {
+            return Err(villa::Error::invalid("This save is of another document."));
+        }
+        let id = self.id;
+        if let Some(j) = self.journal()? {
+            j.mark_saved(id, receipt.upto)?;
+        }
+        Ok(())
+    }
+
+    /// The save for a caller that may wait on the disk (a test, a command line): the job, run here, then its receipt.
+    pub fn save(&mut self) -> villa::Result<()> {
+        let receipt = self.save_job()?.run()?;
+        self.saved(receipt)
+    }
+
+    /// A scratch document of USER: untitled, in the user's own stream (`scratch:<user>`), so it survives a restart and
+    /// syncs like any other document. Its id is new each time.
+    pub fn scratch(user: WriterId) -> Document {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let n = SCRATCH_MADE.fetch_add(1, Ordering::Relaxed);
+        for b in user
+            .0
+            .iter()
+            .copied()
+            .chain(n.to_le_bytes())
+            .chain(now_ms().to_le_bytes())
+        {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let mut d = Document::untitled(DocId(h));
+        d.stream_name = Some(scratch_stream(user));
+        d
+    }
+
+    /// The document as it was before a restart: the file at BINDING (an empty text for an untitled document) with the
+    /// events typed since its last save replayed on it, from its journal under ROOT. No hub is asked. The journal stays
+    /// open for what is typed next.
+    pub fn restore(root: &Path, id: DocId, binding: Option<&Path>) -> villa::Result<Document> {
+        let mut d = match binding {
+            Some(p) => Document::open_file(p, false)?,
+            None => Document::untitled(id),
+        };
+        d.id = id;
+        d.journal_root = Some(root.to_path_buf());
+        let events = Journal::read_unsaved(root, id)?;
+        d.apply_remote(&events)?;
+        d.last_journaled = events.last().map(|e| e.id);
+        Ok(d)
+    }
+
+    /// The writers that have edited the document since it was opened or restored.
+    pub fn writers(&self) -> Vec<WriterId> {
+        self.seqs.keys().copied().collect()
     }
 
     /// The folder of the editor's journals, from the port (`StreamPort::journal_root`, known at start). The journal of
@@ -237,6 +386,7 @@ impl Document {
         if let Some(j) = self.journal()? {
             j.append(&ev)?;
         }
+        self.last_journaled = Some(id);
         Ok(())
     }
 
