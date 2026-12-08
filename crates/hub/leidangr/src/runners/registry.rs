@@ -89,6 +89,23 @@ const BUNDLE_TRIES: u32 = 3;
 /// How often a runner whose bundle copy failed is given the hub's bundle again ([`Registry::retry_stale`]).
 const STALE_RETRY: Duration = Duration::from_secs(600);
 
+/// What [`Registry::redial_lost`] keeps from one second to the next: each runner's backoff clock, and when the failed
+/// bundle copies are tried again.
+struct RedialRound {
+    clocks: std::collections::HashMap<String, super::transport::RedialClock>,
+    next_retry: u64,
+}
+
+impl RedialRound {
+    /// A round started at NOW: the first retry of a failed copy is one [`STALE_RETRY`] later.
+    fn new(now: u64) -> Self {
+        Self {
+            clocks: Default::default(),
+            next_retry: now + STALE_RETRY.as_secs(),
+        }
+    }
+}
+
 /// The marker the last line of a command's output carries: its exit code.
 const EXIT: &str = "drgnx-exit:";
 
@@ -1470,41 +1487,52 @@ impl Registry {
     /// Every runner whose link is lost dialled again on the backoff of [`super::transport::Redial`], for as long as
     /// the hub runs; a login or a host key it needs stays the user's to do (those runners are not `unreachable`).
     pub async fn redial_lost(self: Arc<Self>) {
-        let mut clocks: std::collections::HashMap<String, super::transport::RedialClock> =
-            Default::default();
         // each runner's backoff runs its own clock; this is the second they are looked at on
         let mut every_second = stund::Schedule::every(
             "lost runners are dialled on their own backoff",
             std::time::Duration::from_secs(1),
         );
-        // a failed bundle copy is tried again on its own, every STALE_RETRY (placement spec §11 M8)
-        let mut next_retry = crate::clock::wall_secs() as u64 + STALE_RETRY.as_secs();
+        let mut round = RedialRound::new(crate::clock::wall_secs() as u64);
         loop {
             every_second.next().await;
-            let now = crate::clock::wall_secs() as u64;
-            if now >= next_retry {
-                next_retry = now + STALE_RETRY.as_secs();
-                self.retry_stale().await;
-            }
-            let Ok(recs) = self.cfg.store.list().await else {
+            self.redial_round(&mut round, crate::clock::wall_secs() as u64)
+                .await;
+        }
+    }
+
+    /// One second of [`Self::redial_lost`] at NOW: a failed bundle copy tried again when its time is due, then every lost
+    /// runner whose backoff is up dialled again.
+    async fn redial_round(&self, round: &mut RedialRound, now: u64) {
+        // a failed bundle copy is tried again on its own, every STALE_RETRY (placement spec §11 M8)
+        if now >= round.next_retry {
+            round.next_retry = now + STALE_RETRY.as_secs();
+            self.retry_stale().await;
+        }
+        let Ok(recs) = self.cfg.store.list().await else {
+            return;
+        };
+        round
+            .clocks
+            .retain(|n, _| recs.iter().any(|r| &r.name == n));
+        for rec in recs {
+            let out = self
+                .cfg
+                .queue
+                .needs_redial(&rec.name)
+                .await
+                .unwrap_or(false);
+            if !round
+                .clocks
+                .entry(rec.name.clone())
+                .or_default()
+                .tick(out, now)
+            {
                 continue;
-            };
-            clocks.retain(|n, _| recs.iter().any(|r| &r.name == n));
-            for rec in recs {
-                let out = self
-                    .cfg
-                    .queue
-                    .needs_redial(&rec.name)
-                    .await
-                    .unwrap_or(false);
-                if !clocks.entry(rec.name.clone()).or_default().tick(out, now) {
-                    continue;
-                }
-                let _g = self.busy.lock().await;
-                match self.connect(&rec).await {
-                    Ok(_) => tracing::info!("runners: {} is dialled again", rec.name),
-                    Err(e) => tracing::info!("runners: {} is still out of reach: {e}", rec.name),
-                }
+            }
+            let _g = self.busy.lock().await;
+            match self.connect(&rec).await {
+                Ok(_) => tracing::info!("runners: {} is dialled again", rec.name),
+                Err(e) => tracing::info!("runners: {} is still out of reach: {e}", rec.name),
             }
         }
     }
@@ -2600,6 +2628,29 @@ mod tests {
             );
             until_ready(&r.q).await;
             assert_eq!(r.reg.list().await.unwrap().remove(0).stale_bundle, None);
+        })
+    }
+
+    // [D] (placement spec §11 M8): the redial loop is what tries a failed copy again: not before STALE_RETRY has passed,
+    // and on its own once it has
+    #[test]
+    fn the_redial_loop_retries_a_failed_copy_every_stale_retry() {
+        saman::block_on_current(async move {
+            let r = rig_with(Some(b"the new sleipnir"), Some("No space left on device")).await;
+            let rec = with_choices(&r).await;
+            r.reg.connect(&rec).await.unwrap();
+            *saman::lock(&r.sh_fail) = None;
+            let mut round = RedialRound::new(0);
+            r.reg
+                .redial_round(&mut round, STALE_RETRY.as_secs() - 1)
+                .await;
+            assert_eq!(stored(&r).await.bundle, "b", "not yet");
+            r.reg.redial_round(&mut round, STALE_RETRY.as_secs()).await;
+            assert_eq!(
+                stored(&r).await.bundle,
+                bundle_version(b"the new sleipnir"),
+                "tried again by the loop"
+            );
         })
     }
 
