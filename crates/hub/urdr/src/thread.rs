@@ -31,8 +31,6 @@ pub struct Store {
     thread: Option<std::thread::JoinHandle<()>>,
     /// Set by the thread as it ends (what [`Stopper::ended`] reads).
     ended: Arc<AtomicBool>,
-    /// Set by the drop: the thread ends after the request it runs, even when the queue was too full to take a stop.
-    stopping: Arc<AtomicBool>,
     /// The thread's heartbeat (see [`Store::beat`]).
     beat: Arc<saman::beat::Beat>,
 }
@@ -64,8 +62,6 @@ impl Store {
         let seen = running.clone();
         let ended = Arc::new(AtomicBool::new(false));
         let done = ended.clone();
-        let stopping = Arc::new(AtomicBool::new(false));
-        let asked = stopping.clone();
         let beat = beat_of(spec.schema.map_or("urdr-store", |s| s.file));
         let mine = beat.clone();
         let thread = saman::spawn_thread("urdr", move || {
@@ -77,9 +73,6 @@ impl Store {
                 job(&conn);
                 mine.idle();
                 *saman::lock(&seen) = None;
-                if asked.load(Ordering::Acquire) {
-                    break;
-                }
             }
             // the connection closes with this thread; the stop is seen only after that
             drop(conn);
@@ -96,7 +89,6 @@ impl Store {
                 tx,
                 thread: Some(thread),
                 ended,
-                stopping,
                 beat,
             },
             handle,
@@ -134,28 +126,10 @@ impl Store {
     }
 }
 
-/// A drop ends the thread and waits for it: the connection is closed (its WAL checkpointed and removed) before the drop
-/// returns, so a store opened on the same file next has no second writer to meet. The stop queues behind the requests
-/// already queued, which run first. A drop on the store thread itself (a request that holds the last owner) cannot wait
-/// for itself: the thread ends after that request.
 impl Drop for Store {
     fn drop(&mut self) {
-        let Some(t) = self.thread.take() else {
-            return;
-        };
-        // a full queue refuses the stop: the thread ends after its next request instead (the queued ones fail as closed)
-        // (the second try covers a thread that emptied the queue between the first and the flag: it either takes the stop
-        // or was still full, and then runs a request after the flag)
-        if self.tx.try_send(Job::Stop).is_err() {
-            self.stopping.store(true, Ordering::Release);
-            if self.tx.try_send(Job::Stop).is_err() {
-                tracing::debug!(
-                    "the urdr store's queue is full: the thread ends after its next request"
-                );
-            }
-        }
-        if t.thread().id() != std::thread::current().id() && t.join().is_err() {
-            tracing::warn!("the urdr store thread panicked outside a request");
+        if self.thread.is_some() {
+            saman::delivered(self.tx.try_send(Job::Stop), "urdr store stop");
         }
     }
 }
@@ -333,55 +307,6 @@ mod tests {
             saman::spawn_blocking("urdr-test", move || store.shutdown())
                 .await
                 .unwrap();
-        })
-    }
-
-    /// A dropped store is closed when the drop returns: with a request still running, the drop waits for it and for the
-    /// connection's close, so a store opened on the same file next never meets the old one (a `database is locked`
-    /// at the reopen of a restart). The order is forced: the request holds the thread until the stop is queued behind it.
-    #[test]
-    fn a_dropped_store_is_closed_when_the_drop_returns() {
-        saman::block_on_current(async {
-            let dir = tempfile::tempdir().unwrap();
-            let spec = StoreSpec {
-                path: dir.path().join("t.db"),
-                mode: Mode::ReadWrite {
-                    file_mode: 0o600,
-                    synchronous_full: false,
-                },
-                schema: Some(&TABLE_T),
-            };
-            let (store, h) = Store::spawn(spec).unwrap();
-            let stopper = store.stopper();
-            let (held, holding) = std::sync::mpsc::channel::<()>();
-            let (release, released) = std::sync::mpsc::channel::<()>();
-            let h2 = h.clone();
-            let job = saman::spawn("urdr-test", async move {
-                h2.read(move |_| {
-                    saman::delivered(held.send(()), "test: the job started");
-                    released.recv().expect("the test releases the job");
-                    Ok(())
-                })
-                .await
-            });
-            saman::spawn_blocking("urdr-test", move || holding.recv().unwrap())
-                .await
-                .unwrap();
-            // the job runs; once the drop has queued its stop behind it, the job ends
-            let h3 = h.clone();
-            let releaser = saman::spawn_blocking("urdr-test", move || {
-                skuld::wait_until("the drop queued its stop", 30, || {
-                    (h3.queued() >= 1).then_some(())
-                });
-                saman::delivered(release.send(()), "test: release the job");
-            });
-            drop(store);
-            assert!(
-                stopper.ended(),
-                "the connection is closed when the drop returns"
-            );
-            releaser.await.unwrap();
-            job.await.unwrap().unwrap();
         })
     }
 
