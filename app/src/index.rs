@@ -247,51 +247,12 @@ fn cursor_of(delivery: Delivery) -> Cursor {
 /// Where one read answers for FIRST and the deliveries that came while the last read ran (WAITING takes the next one,
 /// none when none is queued): the newest of them. A read answers at least as new as the change it follows, so the ones in
 /// between need none of their own.
-fn latest(first: Delivery, _waiting: impl FnMut() -> Option<Delivery>) -> Cursor {
-    cursor_of(first)
-}
-
-#[cfg(test)]
-mod tests {
-    //! test-pattern: pure (memory only).
-    use super::*;
-    use straumr::{Change, Delta, Reason, Resync, StoreId};
-
-    fn change(version: u64) -> Delivery {
-        Delivery::Change(Change::new(
-            StoreId::from("hrafn-state/abc"),
-            "i".to_owned(),
-            version,
-            None,
-            Delta::Snapshot,
-        ))
+fn latest(first: Delivery, mut waiting: impl FnMut() -> Option<Delivery>) -> Cursor {
+    let mut at = cursor_of(first);
+    while let Some(next) = waiting() {
+        at = cursor_of(next);
     }
-
-    /// The deliveries that piled up behind one are one read, at the newest of them (a resync's head included).
-    #[test]
-    fn the_deliveries_that_wait_are_one_read_at_the_newest() {
-        let mut queue: std::collections::VecDeque<Delivery> = (2..=5).map(change).collect();
-        let at = latest(change(1), || queue.pop_front());
-        assert_eq!(at.version, 5);
-        assert!(queue.is_empty(), "all of them were taken");
-        let head = Cursor {
-            store: StoreId::from("hrafn-state/abc"),
-            instance_id: "j".to_owned(),
-            version: 1,
-        };
-        let mut queue = std::collections::VecDeque::from([Delivery::Resync(Resync {
-            store: StoreId::from("hrafn-state/abc"),
-            reason: Reason::InstanceChanged,
-            head: head.clone(),
-        })]);
-        assert_eq!(latest(change(9), || queue.pop_front()), head);
-        let none = || None;
-        assert_eq!(
-            latest(change(3), none).version,
-            3,
-            "nothing waits: the first"
-        );
-    }
+    at
 }
 
 fn view(root: &str, a: StatusAnswer, version: Option<Cursor>) -> View {
@@ -368,4 +329,47 @@ fn said(notices: &Notices, verb: Verb, why: &str) {
         key: Some(DedupTag("index-control".into())),
         ..Notice::default()
     });
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: pure (memory only).
+    use super::*;
+    use straumr::{Change, Delta, Reason, Resync, StoreId};
+
+    fn change(version: u64) -> Delivery {
+        Delivery::Change(Change::new(
+            StoreId::from("hrafn-state/abc"),
+            "i".to_owned(),
+            version,
+            None,
+            Delta::Snapshot,
+        ))
+    }
+
+    /// The deliveries that piled up behind one are one read, at the newest of them (a resync's head included).
+    #[test]
+    fn the_deliveries_that_wait_are_one_read_at_the_newest() {
+        let mut queue: std::collections::VecDeque<Delivery> = (2..=5).map(change).collect();
+        let at = latest(change(1), || queue.pop_front());
+        assert_eq!(at.version, 5);
+        assert!(queue.is_empty(), "all of them were taken");
+        let head = Cursor {
+            store: StoreId::from("hrafn-state/abc"),
+            instance_id: "j".to_owned(),
+            version: 1,
+        };
+        let mut queue = std::collections::VecDeque::from([Delivery::Resync(Resync {
+            store: StoreId::from("hrafn-state/abc"),
+            reason: Reason::InstanceChanged,
+            head: head.clone(),
+        })]);
+        assert_eq!(latest(change(9), || queue.pop_front()), head);
+        let none = || None;
+        assert_eq!(
+            latest(change(3), none).version,
+            3,
+            "nothing waits: the first"
+        );
+    }
 }
