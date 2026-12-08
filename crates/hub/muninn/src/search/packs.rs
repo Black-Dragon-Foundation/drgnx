@@ -222,7 +222,7 @@ fn row_fits(r: &QuantRow, dims: usize) -> bool {
 /// fingerprints this machine's sources and engines can make query vectors for; a pack of another one is refused unless
 /// KEEP_ALL. NOW_MS stamps the holders' refresh.
 pub async fn import(
-    caches: &Caches,
+    caches: &Arc<Caches>,
     file: &Path,
     open: &[HeldStore<'_>],
     known: &[Fingerprint],
@@ -236,7 +236,7 @@ pub async fn import(
 /// of them has is kept, and its history holds the vector; a row of a commit none has is dropped, and a vector only such
 /// rows use stays out, even with KEEP_ALL.
 pub async fn import_with(
-    caches: &Caches,
+    caches: &Arc<Caches>,
     file: &Path,
     open: &[HeldStore<'_>],
     histories: &[&super::history::History],
@@ -367,7 +367,7 @@ pub async fn import_with(
 /// (files under `<state>/code/`) opened for it and closed again, held with no checkout (as the first open of a cache
 /// registers them: never released as gone).
 async fn hold_all(
-    caches: &Caches,
+    caches: &Arc<Caches>,
     cache: &hrafn::VectorCache,
     open: &[HeldStore<'_>],
     now_ms: i64,
@@ -380,16 +380,20 @@ async fn hold_all(
         if open_ids.contains(&id) {
             continue;
         }
-        // opened only to report its keys: nothing here chunks, so no parsers
-        let state = caches.state().to_path_buf();
+        // opened only to report its keys: nothing here chunks, so no parsers. It opens through the caches' registry:
+        // a store that is open already is that one handle, never a second thread on its file
+        let opener = caches.clone();
         let store = joined(
             crate::clock::blocking(move || {
-                CodeStore::open_project(&state, &id, Arc::new(hrafn::chunk::Parsers::text_only()))
+                opener.open_store(&id, Arc::new(hrafn::chunk::Parsers::text_only()))
             })
             .await,
         )??;
         let held = hrafn::hold(&store, cache, Path::new(""), now_ms).await;
-        joined(crate::clock::blocking(move || store.shutdown()).await)?;
+        // this sweep ends the store it opened; one another holds (a project opened meanwhile) stays open
+        if let Ok(only) = Arc::try_unwrap(store) {
+            joined(crate::clock::blocking(move || only.shutdown()).await)?;
+        }
         held?;
     }
     Ok(())
