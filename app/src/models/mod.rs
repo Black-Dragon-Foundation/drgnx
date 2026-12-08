@@ -6,8 +6,10 @@
 //! | the workbench: windows, groups, tabs, focus, selection, overlays | [`workbench`]'s models | [`crate::frame::App`]'s intents, through [`workbench::Models::write`] |
 //! | the hub link | [`hub::Link`]'s cell | `App::poll_hub`, on each message of the link |
 //! | the index of the open project | [`crate::index`]'s cell | `App::poll_hub` |
+//! | the chrome's view models (title row, status bar, breadcrumb, dock headers) | [`chrome`]'s cells: views of the rows above, never a source | [`chrome::Chrome::sync`], in the transition that changes a source |
 //! | the notices | `tidindi::Notices` (its `version`); [`notices`] holds only the window the chrome shows | `tidindi`; [`notices::Rows::sync`] rebuilds the window at a new version |
 
+pub mod chrome;
 pub mod hub;
 pub mod notices;
 pub mod workbench;

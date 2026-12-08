@@ -32,7 +32,7 @@ mod ui;
 mod value;
 pub mod view;
 
-pub use block::{Axis, BlockId, BlockName, InstanceId, Role, Size, Style};
+pub use block::{Axis, BlockId, BlockName, InstanceId, Pad, Role, Size, Style};
 pub use drag::{Drag, ShapeDrag};
 pub use form::{Form, Level};
 pub use frame::{Counters, WindowFrame};

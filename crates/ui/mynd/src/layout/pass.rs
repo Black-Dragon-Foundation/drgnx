@@ -88,6 +88,20 @@ pub(crate) fn text_style(style: Style, heading: bool) -> (TextRole, mot::Token) 
         Style::Subtle => (TextRole::Caption, mot::Token::Subtle),
         Style::Code => (TextRole::Code, mot::Token::Fg),
         Style::Heading => (TextRole::Heading, mot::Token::Fg),
+        Style::Italic => (TextRole::UiItalic, mot::Token::Fg),
+    }
+}
+
+/// The padding of block B's node, or none: left, top, right, bottom (logical px).
+fn pad_of(tree: &Tree, b: BlockId) -> crate::block::Pad {
+    tree.get(b).and_then(|n| n.mods.pad).unwrap_or_default()
+}
+
+/// C inside the padding P: what a track gives its blocks.
+fn inner(c: Cons, p: crate::block::Pad) -> Cons {
+    Cons {
+        w: c.w.map(|w| (w - p.left - p.right).max(0.0)),
+        h: c.h.map(|h| (h - p.top - p.bottom).max(0.0)),
     }
 }
 
@@ -337,8 +351,11 @@ impl<'a> Pass<'a> {
 
     /// A row: fixed and content widths first, then the drop order hides blocks (lowest first) until the rest fits,
     /// then the fills share what is left. Its height is its tallest block's.
-    fn row(&mut self, b: BlockId, c: Cons) -> Out {
+    fn row(&mut self, b: BlockId, outer: Cons) -> Out {
         let tree = self.tree;
+        let p = pad_of(tree, b);
+        let c = inner(outer, p);
+        let centre = tree.get(b).is_some_and(|n| n.mods.centre);
         let kids = tree.children(b);
         let gap = tree.get(b).and_then(|n| n.mods.gap).map_or(0.0, |g| g.0);
         let n = kids.len();
@@ -410,8 +427,12 @@ impl<'a> Pass<'a> {
                 },
             );
         }
+        let tall = (0..n)
+            .filter(|i| !hidden[*i])
+            .map(|i| size[i].1)
+            .fold(0.0f32, f32::max);
+        let room = c.h.unwrap_or(tall);
         let mut x = 0.0f32;
-        let mut tall = 0.0f32;
         let mut out = Vec::with_capacity(n);
         let mut shown = 0;
         for (i, k) in kids.iter().enumerate() {
@@ -423,12 +444,19 @@ impl<'a> Pass<'a> {
                 x += gap;
             }
             shown += 1;
-            out.push((*k, Some((x, 0.0))));
+            let dy = if centre {
+                ((room - size[i].1) / 2.0).max(0.0)
+            } else {
+                0.0
+            };
+            out.push((*k, Some((p.left + x, p.top + dy))));
             x += size[i].0;
-            tall = tall.max(size[i].1);
         }
         Out {
-            size: (c.w.unwrap_or(x), c.h.unwrap_or(tall)),
+            size: (
+                outer.w.unwrap_or(x + p.left + p.right),
+                outer.h.unwrap_or(tall + p.top + p.bottom),
+            ),
             kids: out,
             baseline: None,
             list: None,
@@ -509,8 +537,10 @@ impl<'a> Pass<'a> {
 
     /// A column (and a card, a branch, an item, a presentation, a root): its blocks stretch to its width unless they
     /// say otherwise; content heights first, then the fills share what is left of a height it was given.
-    fn column(&mut self, b: BlockId, c: Cons) -> Out {
+    fn column(&mut self, b: BlockId, outer: Cons) -> Out {
         let tree = self.tree;
+        let p = pad_of(tree, b);
+        let c = inner(outer, p);
         let kids = tree.children(b);
         let gap = tree.get(b).and_then(|n| n.mods.gap).map_or(0.0, |g| g.0);
         let n = kids.len();
@@ -570,12 +600,15 @@ impl<'a> Pass<'a> {
             if i > 0 {
                 y += gap;
             }
-            out.push((*k, Some((0.0, y))));
+            out.push((*k, Some((p.left, p.top + y))));
             y += size[i].1;
             wide = wide.max(size[i].0);
         }
         Out {
-            size: (c.w.unwrap_or(wide), c.h.unwrap_or(y)),
+            size: (
+                outer.w.unwrap_or(wide + p.left + p.right),
+                outer.h.unwrap_or(y + p.top + p.bottom),
+            ),
             kids: out,
             baseline: None,
             list: None,

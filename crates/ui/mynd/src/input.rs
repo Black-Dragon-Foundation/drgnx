@@ -184,14 +184,14 @@ impl Documents {
 
     /// A button among BLOCKS (innermost first) runs its command with its argument; whether there was one.
     fn press_button(&mut self, e: &mut Engine, blocks: &[BlockId]) -> bool {
-        let Some((cmd, arg)) =
-            blocks
-                .iter()
-                .find_map(|x| match self.tree.get(*x).map(|n| &n.kind) {
-                    Some(Kind::Button { cmd, arg, .. }) => Some((cmd.clone(), *arg)),
-                    _ => None,
-                })
-        else {
+        let Some((cmd, arg)) = blocks.iter().find_map(|x| {
+            let n = self.tree.get(*x)?;
+            match &n.kind {
+                Kind::Button { cmd, arg, .. } => Some((cmd.clone(), *arg)),
+                // a row, a card or a text that says what a click on it runs
+                _ => n.mods.press.clone(),
+            }
+        }) else {
             return false;
         };
         if self.cmds.by_id.contains_key(&cmd) {
