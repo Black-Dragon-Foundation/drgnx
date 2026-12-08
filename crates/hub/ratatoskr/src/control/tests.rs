@@ -373,6 +373,24 @@ fn the_control_thread_keeps_pinging_through_a_slow_commit() {
     drop(slow);
 }
 
+// a stall makes the stall record file, written by the record thread (the control thread reads and writes no file)
+#[test]
+fn a_stall_writes_the_stall_record_with_the_beats() {
+    let (dir, _ctl, _stop) = running();
+    // a critical beat that is busy and does not move past its budget
+    let stuck = saman::beat::Beat::new("test-stuck", &["work"], Duration::from_millis(50), true);
+    stuck.busy(0);
+    let path = dir.path().join("last-stall.txt");
+    let text = skuld::wait_until("the stall record", 10, || {
+        eitri::read_string(&path, 1 << 16)
+            .ok()
+            .filter(|t| t.contains("test-stuck"))
+    });
+    assert!(text.starts_with("stall at unix "), "{text}");
+    assert!(text.contains("\"stale\":true"), "{text}");
+    drop(stuck);
+}
+
 // a client that sends nothing holds nothing: another one is answered, and a line over the limit is closed
 #[test]
 fn a_silent_client_does_not_hold_the_control_thread() {
