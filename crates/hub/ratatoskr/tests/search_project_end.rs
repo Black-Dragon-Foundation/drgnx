@@ -127,7 +127,8 @@ fn a_delete_ends_the_open_project_once() {
 fn another_base_ends_the_old_project_once() {
     let root = crate::support::Root::new();
     let proj = repo(&root.dir.path().join("h"));
-    let next = root.dir.path().join("h/src/p-next");
+    // `search.base` must name a folder inside the project
+    let next = proj.join("next");
     git(
         &proj,
         &[
@@ -144,10 +145,26 @@ fn another_base_ends_the_old_project_once() {
     c.send(serde_json::json!({"id": 3, "method": "config/settings",
         "params": {"project": "p",
             "overrides": [{"name": "search.base", "source": "test", "value": next}]}}));
-    let a = c.answer(3).0;
-    assert!(a.get("error").is_none(), "{a}");
-    c.send(serde_json::json!({"id": 4, "method": "search/status", "params": {"root": proj}}));
+    let set = c.answer(3).0;
+    assert!(set.get("error").is_none(), "{set}");
+    // the base is a trust key: the user's connection allows the held change
+    let id = set["result"]["pending"][0]["id"]
+        .as_str()
+        .expect("held")
+        .to_owned();
+    c.send(
+        serde_json::json!({"id": 6, "method": "config/settings-confirm",
+        "params": {"id": id, "allow": true}}),
+    );
+    let a = c.answer(6).0;
+    assert_eq!(a["result"]["applied"], true, "{a}");
+    // a call that names the root opens its project again: the base differs, so the old project ends first
+    c.send(serde_json::json!({"id": 4, "method": "search/index", "params": {"root": proj}}));
     let a = c.answer(4).0;
     assert!(a.get("error").is_none(), "{a}");
-    assert_eq!(ended(&mut c, 5), 1, "the base change ended the old project");
+    assert_eq!(
+        ended(&mut c, 5),
+        1,
+        "the base change ended the old project; the settings answer: {set}"
+    );
 }
