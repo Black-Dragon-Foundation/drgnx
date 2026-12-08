@@ -1416,7 +1416,29 @@ fn login_grants_base(
                 });
             }
             LoginUse::Own => {}
-            LoginUse::User => {}
+            // the user's own sign-in: the one folder of the real home that the session sees, read-write (the CLI
+            // refreshes its token in place), at this place of the session's own home
+            LoginUse::User => {
+                let source = std::env::var_os(stig::HOME_VAR)
+                    .filter(|h| !h.is_empty())
+                    .map(|h| las::kimi_user_credentials(Path::new(&h)));
+                match source {
+                    Some(source) if real(&source) && source.is_dir() => {
+                        g.binds.push(gleipnir::Bind {
+                            mode: gleipnir::Mode::Rw,
+                            source,
+                            dest: p,
+                        });
+                    }
+                    other => {
+                        return Err(Refusal {
+                            rule: Rule::Setup,
+                            path: other,
+                            message: "Kimi Code has no sign-in of yours here: sign in with Kimi Code first".into(),
+                        });
+                    }
+                }
+            }
         }
     }
     let Some(project) = las::claude_project(dir, &shape.cwd) else {
