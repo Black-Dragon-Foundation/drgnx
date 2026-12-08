@@ -223,7 +223,7 @@ impl Document {
 
     /// What a save writes, taken now: the document's file and text. `Refused` on a read-only document, `Invalid` on one
     /// with no file. The job is `Send`: run it on any thread (`SaveJob::run`), then hand its receipt to [`Self::saved`].
-    pub fn save_job(&mut self) -> villa::Result<SaveJob> {
+    pub fn save_job(&self) -> villa::Result<SaveJob> {
         if self.read_only {
             return Err(villa::Error::refused("This document is read-only."));
         }
@@ -237,7 +237,7 @@ impl Document {
         // the owner only takes what the job needs: the bytes, the event they reach and the writers' numbers. The hash, the
         // journal records, the disk waits and the file write are all the job's, on its worker (spec 4.7.1).
         let (doc, upto, seqs) = (self.id, self.last_journaled, self.seqs_list());
-        self.journal()?;
+        // a document that was never edited has no journal open, and nothing of it to save a point in
         let journal = self.journal.clone();
         Ok(SaveJob {
             doc,
