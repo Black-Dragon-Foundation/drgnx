@@ -237,7 +237,8 @@ impl Document {
         // the owner only takes what the job needs: the bytes, the event they reach and the writers' numbers. The hash, the
         // journal records, the disk waits and the file write are all the job's, on its worker (spec 4.7.1).
         let (doc, upto, seqs) = (self.id, self.last_journaled, self.seqs_list());
-        let journal = self.journal()?.cloned();
+        self.journal()?;
+        let journal = self.journal.clone();
         Ok(SaveJob {
             doc,
             path,
