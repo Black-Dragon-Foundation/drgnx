@@ -30,6 +30,7 @@ mod search_history;
 mod search_manage;
 mod search_packs;
 mod search_prefer;
+mod search_project_end;
 mod search_query;
 mod search_rerank;
 mod search_sources;

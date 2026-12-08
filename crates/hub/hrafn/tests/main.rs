@@ -39,6 +39,7 @@ mod snapshot;
 mod speed;
 mod state;
 mod store;
+mod store_end;
 mod structural;
 mod symbol_at;
 mod symbols;

@@ -28,6 +28,8 @@ pub struct Caches {
     open: tokio::sync::Mutex<HashMap<String, Arc<VectorCache>>>,
     cap: Mutex<Option<u64>>,
     last_sweep: Mutex<Option<stund::Pace>>,
+    /// The repo stores open now: the one owner of which handle is on a store's file.
+    stores: hrafn::CodeStores,
 }
 
 /// Several states' caches in one process, by state directory (a test hub with more than one state): one owner, whose
@@ -61,7 +63,18 @@ impl Caches {
             open: Default::default(),
             cap: Mutex::new(None),
             last_sweep: Mutex::new(None),
+            stores: Default::default(),
         })
+    }
+
+    /// Project ID's repo store of this state, the one open handle on its file when there is one
+    /// ([`hrafn::CodeStores::open_project`]).
+    pub fn open_store(
+        &self,
+        id: &str,
+        parsers: Arc<hrafn::chunk::Parsers>,
+    ) -> Result<Arc<hrafn::CodeStore>, StoreError> {
+        self.stores.open_project(&self.state, id, parsers)
     }
 
     /// `<state>/vectors/`.

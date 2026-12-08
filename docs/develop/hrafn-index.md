@@ -120,3 +120,18 @@ Size-tiered, in steps (`ngram::merge::step`), each one transaction: `begin` pick
 deleting those blobs' rows in the same transaction, so a blob that comes back is indexed afresh under a new id); the swap
 makes it `live` and the inputs `dropped`; later chunks delete the dropped rows. No epoch moves. A `building` segment a
 kill left is deleted at open.
+
+## A project's end and its one handle
+
+A project's store file has one thread and one handle in the process while it is open.
+- The state's `Caches` owns a `hrafn::CodeStores` and `Caches::open_store` is the opener the project and the manager use:
+  while a store of the file is open, a second open gets that store. A closed store is never handed out again. (The packs'
+  sweep opens and shuts down its own short-lived store for the key report; it never ends a project's.)
+- `Project::close` is the one place that ends a project (a reinstall's reopen, `search/delete`, a replaced base). It stops
+  tier 2 and the trees' work, then ends the store's thread (`CodeStore::closer`) on the blocking pool and waits for it.
+  When it returns, the file is free, whoever still holds a clone of the project or of its store: every call on such a
+  clone answers `Closed`, and the project opened next has the only connection. A second call finds nothing to do.
+- `Store::drop` does not join (a drop on an async worker must not block); only `Closer::close` joins.
+
+A start that finds a store file held by another process (the old hub still closing) gets `urdr::Error::Busy`, which names
+the store and the wait. `urdr::retry_busy` tries again by a stated rule (runtime.db: three tries of the open's own wait).

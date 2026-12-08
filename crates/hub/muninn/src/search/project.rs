@@ -509,7 +509,7 @@ impl Project {
             }
             None => root.clone(),
         };
-        let store = CodeStore::open_project_shared(&spec.state, &id, spec.parsers)?;
+        let store = spec.caches.open_store(&id, spec.parsers)?;
         // another base: the base is built again from it, and every tree re-seeds against it
         let named = base.to_string_lossy().into_owned();
         if store.meta_get(META_BASE_ROOT).await?.as_deref() != Some(named.as_str()) {
@@ -1040,7 +1040,22 @@ impl Project {
     /// or of its store. When this returns the file is free: a project opened on it next has the only connection. A
     /// second call finds nothing to do.
     pub async fn close(&self) {
-        // STUB: nothing ends
+        let running = saman::lock(&self.tier2).take();
+        let jobs: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.jobs));
+        for h in jobs.iter().chain(running.iter()) {
+            h.abort();
+        }
+        if let Some(h) = running {
+            annall::done(h.await, "project");
+        }
+        for h in jobs {
+            annall::done(h.await, "project");
+        }
+        let closer = self.inner.store.closer();
+        annall::done(
+            crate::clock::blocking(move || closer.close()).await,
+            "project",
+        );
     }
 
     /// The root's state as the user sees it: the user's pause or stop first, then what tier 2's one state says.

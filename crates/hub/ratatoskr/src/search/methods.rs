@@ -2217,9 +2217,10 @@ impl Hub {
                 }
                 .map_err(project_error)?,
                 None => {
-                    let store =
-                        hrafn::CodeStore::open_project_shared(&state, &id, dirs.parsers.clone())
-                            .map_err(internal)?;
+                    let store = dirs
+                        .caches
+                        .open_store(&id, dirs.parsers.clone())
+                        .map_err(internal)?;
                     // the user's state written, `index now` kept
                     let was = store
                         .meta_get(super::manage::META_STATE)

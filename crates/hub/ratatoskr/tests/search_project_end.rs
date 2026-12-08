@@ -72,7 +72,10 @@ fn ending_a_project_closes_its_store_under_a_held_clone_before_a_reopen() {
             "the held clone answers nothing"
         );
         let again = open(home.path(), state.path(), &root).await;
-        assert!(!again.store().is_closed(), "the new project has a live store");
+        assert!(
+            !again.store().is_closed(),
+            "the new project has a live store"
+        );
         assert!(again.store().meta_get("k").await.is_ok());
         first.close().await;
         assert!(

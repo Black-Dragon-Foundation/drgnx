@@ -48,20 +48,6 @@ impl crate::CodeStore {
         crate::CodeStore::open_with(&path, parsers)
     }
 
-    /// [`CodeStore::open_project`] through the process's one registry: while a store of this file is open anywhere in the
-    /// process (the project's own, the manager's, the packs' sweep), a second open gets that store and not a second
-    /// thread on the file. A closed store ([`CodeStore::closer`]) is never handed out.
-    pub fn open_project_shared(
-        state: &std::path::Path,
-        id: &str,
-        parsers: std::sync::Arc<crate::chunk::Parsers>,
-    ) -> Result<std::sync::Arc<crate::CodeStore>, crate::StoreError> {
-        // STUB: a new store each time
-        Ok(std::sync::Arc::new(crate::CodeStore::open_project(
-            state, id, parsers,
-        )?))
-    }
-
     /// The ids (file stems) of the projects' stores under STATE, sorted.
     pub fn projects(state: &std::path::Path) -> Vec<String> {
         let Ok(rd) = std::fs::read_dir(state.join(CODE_DIR)) else {

@@ -140,9 +140,15 @@ pub fn is_busy(e: &Error) -> bool {
 /// F, and again while it says [`Error::Busy`], up to ATTEMPTS calls in all: the rule of a start that meets a store
 /// another process holds (each call has waited the busy bound already, so no pause is added). Any other result is
 /// returned at once; the last `Busy` is returned when the attempts are spent.
-pub fn retry_busy<T>(_attempts: u32, mut f: impl FnMut() -> Result<T>) -> Result<T> {
-    // STUB: one call
-    f()
+pub fn retry_busy<T>(attempts: u32, mut f: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut left = attempts.max(1);
+    loop {
+        left -= 1;
+        match f() {
+            Err(Error::Busy { .. }) if left > 0 => {}
+            other => return other,
+        }
+    }
 }
 
 /// `sqlite3_libversion_number()` of the linked (bundled) SQLite, e.g. 3051003.

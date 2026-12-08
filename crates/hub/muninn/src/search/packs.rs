@@ -384,17 +384,12 @@ async fn hold_all(
         let state = caches.state().to_path_buf();
         let store = joined(
             crate::clock::blocking(move || {
-                CodeStore::open_project_shared(
-                    &state,
-                    &id,
-                    Arc::new(hrafn::chunk::Parsers::text_only()),
-                )
+                CodeStore::open_project(&state, &id, Arc::new(hrafn::chunk::Parsers::text_only()))
             })
             .await,
         )??;
         let held = hrafn::hold(&store, cache, Path::new(""), now_ms).await;
-        let closer = store.closer();
-        joined(crate::clock::blocking(move || closer.close()).await)?;
+        joined(crate::clock::blocking(move || store.shutdown()).await)?;
         held?;
     }
     Ok(())

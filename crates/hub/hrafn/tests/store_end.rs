@@ -42,13 +42,14 @@ fn a_closed_store_ends_under_a_held_clone_and_its_file_opens_again() {
 #[test]
 fn a_second_code_store_open_gets_the_first_handle() {
     let state = tempfile::tempdir().unwrap();
-    let a = CodeStore::open_project_shared(state.path(), "p1", parsers()).unwrap();
-    let b = CodeStore::open_project_shared(state.path(), "p1", parsers()).unwrap();
+    let stores = hrafn::CodeStores::default();
+    let a = stores.open_project(state.path(), "p1", parsers()).unwrap();
+    let b = stores.open_project(state.path(), "p1", parsers()).unwrap();
     assert!(Arc::ptr_eq(&a, &b), "the same file, the same store");
-    let other = CodeStore::open_project_shared(state.path(), "p2", parsers()).unwrap();
+    let other = stores.open_project(state.path(), "p2", parsers()).unwrap();
     assert!(!Arc::ptr_eq(&a, &other), "another file, another store");
     a.closer().close();
-    let c = CodeStore::open_project_shared(state.path(), "p1", parsers()).unwrap();
+    let c = stores.open_project(state.path(), "p1", parsers()).unwrap();
     assert!(!Arc::ptr_eq(&a, &c), "a closed store is not handed out");
     assert!(!c.is_closed());
     assert!(saman::block_on_current(c.meta_get("k")).is_ok());

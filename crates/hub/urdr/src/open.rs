@@ -134,7 +134,18 @@ pub fn open_store_within(spec: &StoreSpec, busy: Duration) -> Result<Connection>
         synchronous_full,
         busy,
     };
-    match schema::open_with(chain, &spec.path, &install, cfg)? {
+    // a file another connection holds past the wait is the typed `Busy`, naming the store and the wait
+    let opened = schema::open_with(chain, &spec.path, &install, cfg).map_err(|e| {
+        if crate::is_busy(&e) {
+            Error::Busy {
+                store: chain.file.to_string(),
+                waited: busy,
+            }
+        } else {
+            e
+        }
+    })?;
+    match opened {
         (Some(conn), _) => Ok(conn),
         (None, opened) => Err(Error::Refused(format!(
             "{} at {}: {opened:?}",
