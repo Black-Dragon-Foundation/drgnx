@@ -40,6 +40,24 @@ pub fn run_on<R: Read + Send + 'static, W: Write + Send + 'static>(
     output: W,
     make: impl FnOnce(&Config) -> villa::Result<Box<dyn Platform>>,
 ) -> i32 {
+    run_said(
+        cfg,
+        input,
+        output,
+        make,
+        Box::new(|line| annall::eline!("{line}")),
+    )
+}
+
+/// [`run_on`], with the owner's watchdog saying each stand-still of the loop to SAY (`serve`'s log in [`run_on`]).
+pub(super) fn run_said<R: Read + Send + 'static, W: Write + Send + 'static>(
+    cfg: Config,
+    input: R,
+    output: W,
+    make: impl FnOnce(&Config) -> villa::Result<Box<dyn Platform>>,
+    say: calls::Say,
+) -> i32 {
+    drop(say);
     let (out, writer) = match outbox::start(output, outbox::FRAMES) {
         Ok(o) => o,
         Err(e) => {

@@ -243,6 +243,9 @@ impl<W: Write + 'static> Serve<W> {
     }
 }
 
+/// Where the owner's watchdog says a stand-still of the loop.
+pub(super) type Say = Box<dyn Fn(&str) + Send>;
+
 /// The owner's beat: busy with a label while the loop handles a frame, an event or a tick, idle while it waits.
 pub(super) fn owner_beat() -> Arc<saman::beat::Beat> {
     saman::beat::Beat::new("serve-owner", OWNER_LABELS, OWNER_BUDGET, false)
