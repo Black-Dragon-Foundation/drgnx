@@ -178,3 +178,46 @@ fn a_detached_job_row_says_its_runner_is_unreachable() {
     };
     assert_eq!(queued::unreachable_of(&j), None);
 }
+
+/// [D] (D2) The row the runner gives for a job in the store's Detached phase carries the mark and still says running: a
+/// hub that started again over a store whose job lost its runner lists the job with `unreachable`, not as a ghost and not
+/// as ended (the grace has not ended: no runner is configured here to list it again).
+#[test]
+fn the_row_of_a_detached_job_carries_the_unreachable_mark() {
+    use crate::runners::job::{Event, Site, testkit};
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        {
+            let mut s = testkit::store(d.path());
+            let mut j = testkit::job("xin", &[]);
+            j.kind = crate::runners::job::Kind::Build;
+            s.submit(j, &testkit::ctx(100)).unwrap();
+            s.apply(
+                "xin",
+                testkit::placed(Site::Runner("r1".into()), 1, 101),
+                &testkit::ctx(101),
+            )
+            .unwrap();
+            // the link is lost at 300 with a grace far past any clock the test sees
+            s.apply(
+                "xin",
+                Event::LinkLost {
+                    grace_until: Some(4_000_000_000),
+                },
+                &testkit::ctx(300),
+            )
+            .unwrap();
+        }
+        let r = open(d.path());
+        let row = r.get("xin").await.expect("the job");
+        assert_eq!(row.status, ExecStatus::Running, "{row:?}");
+        assert_eq!(
+            row.unreachable,
+            Some(runstav::methods::exec::Unreachable {
+                runner: "r1".into(),
+                since: 300
+            }),
+            "{row:?}"
+        );
+    })
+}
