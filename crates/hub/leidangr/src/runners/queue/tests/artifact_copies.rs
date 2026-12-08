@@ -909,3 +909,123 @@ fn a_base_not_allowed_names_the_allow_command() {
         assert_eq!(copy_on(&q, 'c', v, "r1"), None, "no pull off the list");
     })
 }
+
+// ---- An input's build goes where it can start (the W3 row's fault 2)
+
+/// S with its input's build marked heavy: a light runner (this machine's) never starts it.
+fn heavy_build(mut s: Submit) -> Submit {
+    if let Some(b) = s.spec.artifacts[0].build.as_mut() {
+        b.weight = forseti::Weight::Heavy;
+    }
+    s
+}
+
+/// S with its input's build needing MIB of memory to start.
+fn build_needs(mut s: Submit, mib: u64) -> Submit {
+    if let Some(b) = s.spec.artifacts[0].build.as_mut() {
+        b.mem_mib = forseti::Range {
+            min: mib,
+            max: mib * 2,
+        };
+    }
+    s
+}
+
+/// Consumer X1 is held on this machine for input C, whose build can't start here: the build runs on r1 (its copy there
+/// is building, none here), and once r1 commits it, the copy comes here from r1; X1 never ends.
+fn built_on_r1_and_copied_here(q: &Arc<Queue>, c: char, v: Variant) {
+    assert!(
+        !matches!(copy_on(q, c, v, LOCAL), Some(CopyState::Building { .. })),
+        "a build here that can't start: {:?}",
+        copies(q, c, v)
+    );
+    assert!(
+        matches!(copy_on(q, c, v, "r1"), Some(CopyState::Building { .. })),
+        "{:?}",
+        copies(q, c, v)
+    );
+    assert_eq!(held_on(q, "x1").map(|(m, _)| m).as_deref(), Some(LOCAL));
+    build_passes(q, "r1", c, v, "command", 105);
+    q.tick(106);
+    assert!(
+        matches!(
+            copy_on(q, c, v, LOCAL),
+            Some(CopyState::Copying { ref from, .. }) if from == "r1"
+        ),
+        "{:?}",
+        copies(q, c, v)
+    );
+    assert!(phase(q, "x1").ended().is_none(), "{:?}", phase(q, "x1"));
+}
+
+// [D] pure (placement spec §5.3 step 2; the W3 row, try 3): a consumer pinned to this machine needs an input whose build
+// is heavy; this machine is a light runner, so the build can never start here. It is built on r1 and copied here; the
+// consumer never waits on a build pinned where it can't run
+#[test]
+fn a_heavy_build_the_light_runner_cant_start_is_made_on_another_and_copied() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        local_runner(&q, &[]);
+        up(&q, "r1");
+        let s = heavy_build(consumer(
+            "x1",
+            'h',
+            "command",
+            Machine::Runner(LOCAL.into()),
+        ));
+        let v = variant_of(&s, "command");
+        q.submit_on_owner(s, 100);
+        q.tick(100);
+        built_on_r1_and_copied_here(&q, 'h', v);
+    })
+}
+
+// [D] pure (placement spec §5.3 step 2): the same when this machine lacks the memory the build needs to start (its last
+// `ready`): the build runs on r1, which has it, and is copied here
+#[test]
+fn a_build_short_of_memory_here_is_made_on_another_and_copied() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        local_runner(&q, &[]);
+        ready(&q, LOCAL, 300, &[], &[], 100);
+        up(&q, "r1");
+        let s = build_needs(
+            consumer("x1", 'm', "command", Machine::Runner(LOCAL.into())),
+            512,
+        );
+        let v = variant_of(&s, "command");
+        q.submit_on_owner(s, 100);
+        q.tick(100);
+        built_on_r1_and_copied_here(&q, 'm', v);
+    })
+}
+
+// [D] pure (placement spec §5.3 step 2, the pick): a consumer free to move, whose heavy input this machine can't build,
+// goes to r1 with its build there (a build there costs less than the build there and a copy here); nothing is built
+// here
+#[test]
+fn a_consumer_free_to_move_goes_where_its_input_can_be_built() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        local_runner(&q, &[]);
+        up(&q, "r1");
+        let s = heavy_build(consumer("x1", 'g', "command", Machine::Auto));
+        let v = variant_of(&s, "command");
+        q.submit_on_owner(s, 100);
+        q.tick(100);
+        assert!(
+            !matches!(copy_on(&q, 'g', v, LOCAL), Some(CopyState::Building { .. })),
+            "{:?}",
+            copies(&q, 'g', v)
+        );
+        assert!(
+            matches!(copy_on(&q, 'g', v, "r1"), Some(CopyState::Building { .. })),
+            "{:?}",
+            copies(&q, 'g', v)
+        );
+        assert_eq!(held_on(&q, "x1").map(|(m, _)| m).as_deref(), Some("r1"));
+    })
+}
