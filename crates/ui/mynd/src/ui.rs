@@ -15,6 +15,14 @@ use crate::block::{Axis, BlockId, BuildArm, BuildItem, InstanceId, Kind, Role, S
 use crate::present::{Form, Level, Table};
 use crate::value::{Icon, Val};
 
+/// The states shared by every instance of a document: one slab per document, and each shared state by (document,
+/// name). `Ui::state_shared` is its only writer; a rebuild keeps it.
+#[derive(Default)]
+pub(crate) struct Shared {
+    pub slabs: std::collections::HashMap<Arc<str>, SlabId>,
+    pub cells: std::collections::HashMap<(Arc<str>, Arc<str>), Box<dyn std::any::Any>>,
+}
+
 /// The builder of one instance: its engine, its slab and the block under construction.
 pub struct Ui<'a> {
     pub(crate) e: &'a mut Engine,
@@ -148,6 +156,16 @@ impl<'a> Ui<'a> {
         self.e.named_state(self.slab, k, init)
     }
 
+    /// A state found by NAME that every instance of this document shares (it lives with the documents, not with one
+    /// instance): two Explorers with a shared filter show the same filter.
+    pub fn state_shared<T: Value + Serialize + DeserializeOwned>(
+        &mut self,
+        name: &str,
+        init: T,
+    ) -> State<T> {
+        self.state(name, init)
+    }
+
     /// The items of L for which F holds, in order (an incremental filter).
     pub fn filter<T: Model>(
         &mut self,
@@ -198,6 +216,16 @@ impl<'a> Ui<'a> {
         self.add(Kind::Button {
             cmd: bod::CommandId::from(cmd),
             arg: Some(arg.erase()),
+            label: cmd.to_string(),
+            icon: None,
+        })
+    }
+
+    /// A button that runs CMD with ARG, whose type is known by name only (Luau's).
+    pub(crate) fn button_any(&mut self, cmd: &str, arg: Option<AnyObj>) -> BlockRef<'_> {
+        self.add(Kind::Button {
+            cmd: bod::CommandId::from(cmd),
+            arg,
             label: cmd.to_string(),
             icon: None,
         })

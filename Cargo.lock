@@ -4847,12 +4847,17 @@ dependencies = [
  "raun",
  "saman",
  "serde",
+ "skjal",
+ "skra",
+ "skuggsja",
  "stafr",
  "stund",
  "tafl",
  "tracing",
  "trybuild",
  "unicode-segmentation",
+ "vag",
+ "vefr",
  "villa",
 ]
 

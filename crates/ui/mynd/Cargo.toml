@@ -26,6 +26,11 @@ mlua.workspace = true
 notify.workspace = true
 eitri.workspace = true
 stund.workspace = true
+# the view block: the documents (skjal) over the text (vefr), their writers (skra), and the display rows (skuggsja)
+skjal = { path = "../skjal", version = "0.1.0" }
+skuggsja = { path = "../skuggsja", version = "0.1.0" }
+vefr = { path = "../../core/vefr", version = "0.1.0" }
+skra = { path = "../../core/skra", version = "0.1.0" }
 
 [dev-dependencies]
 raun.workspace = true
@@ -33,6 +38,7 @@ saman.workspace = true
 stund = { workspace = true, features = ["test-hooks"] }
 # a canvas without its label does not compile (tests/compile)
 trybuild.workspace = true
+vag = { path = "../../std/vag", version = "0.1.0" }
 
 [lints]
 workspace = true

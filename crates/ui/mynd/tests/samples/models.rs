@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use mynd::{Commands, Level, Obj, Present, Style, Ui};
+use kvardi::Lp;
+use mynd::spatial::Pair;
+use mynd::view::{Ranged, TextPos};
+use mynd::{Commands, Level, Obj, Present, Rd, Style, Ui};
 
 mynd::model! {
     /// A file of the project.
@@ -22,6 +25,28 @@ mynd::model! {
 mynd::model! {
     /// A segment of the status bar.
     pub struct Segment { pub text: Arc<str> }
+}
+
+mynd::model! {
+    /// A hunk of a diff: where it starts on the old side and on the new side (logical px).
+    pub struct Hunk { pub old: f64, pub new: f64 }
+}
+
+mynd::model! {
+    /// A range of a document: a diff's removed or added lines, a comment.
+    pub struct Mark { pub from: TextPos, pub to: TextPos }
+}
+
+impl Pair for Hunk {
+    fn pair(it: Obj<Self>, r: &Rd) -> (Lp, Lp) {
+        (Lp(it.old(r) as f32), Lp(it.new(r) as f32))
+    }
+}
+
+impl Ranged for Mark {
+    fn range(it: Obj<Self>, r: &Rd) -> (TextPos, TextPos) {
+        (it.from(r), it.to(r))
+    }
 }
 
 impl Present for File {

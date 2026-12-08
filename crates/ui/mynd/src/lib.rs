@@ -28,6 +28,7 @@ mod present;
 pub mod spatial;
 mod ui;
 mod value;
+pub mod view;
 
 pub use block::{Axis, BlockId, BlockName, InstanceId, Role, Size, Style};
 pub use drag::Drag;

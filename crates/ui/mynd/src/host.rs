@@ -104,6 +104,10 @@ pub struct Documents {
     pub(crate) mean: crate::meaning::Meaning,
     /// The types readable by name (`expose`): the one table, shared with every Luau state.
     pub(crate) types: Rc<RefCell<crate::lua::types::Types>>,
+    /// The documents' text: the app's one document set, its views and excerpt sets (`crate::view`).
+    pub(crate) text: crate::view::Texts,
+    /// The states shared by every instance of a document (`Ui::state_shared`), kept across a rebuild.
+    pub(crate) shared: crate::ui::Shared,
 }
 
 impl Documents {

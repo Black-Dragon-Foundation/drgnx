@@ -239,7 +239,8 @@ impl Emit<'_> {
         for (i, shape) in shapes.iter().enumerate() {
             let id = name.item(u8::try_from(i + 1).unwrap_or(254).min(254));
             let fill = t.colour(shape.token.unwrap_or(Token::Fg)).to_argb();
-            let p = match shape.geom {
+            let p = match shape.geom.clone() {
+                Geom::Path(_) | Geom::Text(..) => continue,
                 Geom::Rect((x, y), (w, h)) => Prim::Quad {
                     id,
                     rect: rect(x, y, w, h),

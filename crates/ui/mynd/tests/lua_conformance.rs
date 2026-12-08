@@ -12,10 +12,12 @@ use std::sync::Arc;
 
 use greidi::accesskit::{NodeId, TreeId};
 use kvardi::{Lp, Scale};
-use models::{Command, File, Message, Segment};
+use models::{Command, File, Hunk, Mark, Message, Segment};
 use mynd::lua::{Lua, Trust};
+use mynd::view::{TextPos, ViewModel};
 use mynd::{Args, BlockId, Documents, InstanceId, LpRect, Placement, WindowFrame};
 use tafl::{Engine, List, Model, Obj, Origin, Splice};
+use vefr::Bias;
 
 /// An engine on the sandbox's virtual clock.
 fn engine() -> (raun::Sandbox, Engine) {
@@ -50,6 +52,9 @@ fn documents() -> Documents {
     docs.expose::<Message>();
     docs.expose::<Command>();
     docs.expose::<Segment>();
+    docs.expose::<ViewModel>();
+    docs.expose_pairs::<Hunk>();
+    docs.expose_ranged::<Mark>();
     docs
 }
 
@@ -141,26 +146,28 @@ fn place() -> Placement {
     }
 }
 
-/// Sample NAME opened with ARGS (made on each side's engine) in Rust and in Luau: the two projections.
-fn both(name: &str, args: impl Fn(&mut Engine) -> Args) -> [(Vec<String>, Vec<String>); 2] {
+/// Sample NAME opened with ARGS (made on each side's engine and documents, files in the sandbox's HOME) in Rust and in
+/// Luau: the two projections.
+fn both(name: &str, args: &MakeArgs) -> [(Vec<String>, Vec<String>); 2] {
     let rust = {
-        let (_sb, mut e) = engine();
+        let (sb, mut e) = engine();
         let mut docs = documents();
         let f = match name {
             "files" => samples::files,
             "message" => samples::message,
             "palette" => samples::palette,
+            "diff" => samples::diff,
             _ => samples::status_bar,
         };
         docs.register(name, f);
-        let a = args(&mut e);
+        let a = args(&mut e, &mut docs, sb.home());
         let i = docs
             .open(&mut e, name, a, place())
             .expect("open the Rust sample");
         project(&mut docs, &mut e, i)
     };
     let luau = {
-        let (_sb, mut e) = engine();
+        let (sb, mut e) = engine();
         let mut docs = documents();
         let mut l = Lua::new(&mut e, &mut docs, Trust::User).expect("the Luau state");
         let src = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -168,7 +175,7 @@ fn both(name: &str, args: impl Fn(&mut Engine) -> Args) -> [(Vec<String>, Vec<St
             .join(format!("{name}.luau"));
         l.load(&mut e, &mut docs, &src)
             .expect("load the Luau sample");
-        let a = args(&mut e);
+        let a = args(&mut e, &mut docs, sb.home());
         let i = docs
             .open(&mut e, name, a, place())
             .expect("open the Luau sample");
@@ -177,8 +184,47 @@ fn both(name: &str, args: impl Fn(&mut Engine) -> Args) -> [(Vec<String>, Vec<St
     [rust, luau]
 }
 
-/// What makes a sample's arguments on an engine.
-type MakeArgs = Box<dyn Fn(&mut Engine) -> Args>;
+/// What makes a sample's arguments on an engine and its documents, with files under a folder.
+type MakeArgs = Box<dyn Fn(&mut Engine, &mut Documents, &Path) -> Args>;
+
+/// The diff sample's arguments: two views of two files, the hunks, and a removed, an added and a commented range.
+fn diff_args(e: &mut Engine, docs: &mut Documents, home: &Path) -> Args {
+    let mut view = |name: &str, text: &str| {
+        let p = home.join(name);
+        eitri::replace_file(&p, text.as_bytes()).expect("the file");
+        let d = skjal::Document::open_file(&p, false).expect("the document");
+        let id = docs.open_text(d);
+        (id, docs.open_view(e, id).expect("the view"))
+    };
+    let (old_doc, old) = view("old.rs", "fn a() {}\nfn b() {}\n");
+    let (new_doc, new) = view("new.rs", "fn a() {}\nfn c() {}\nfn b() {}\n");
+    let mark = |docs: &Documents, d, from, to| {
+        let b = docs.text_doc(d).expect("the document").buffer();
+        Mark {
+            from: TextPos(b.anchor(from, Bias::Right)),
+            to: TextPos(b.anchor(to, Bias::Left)),
+        }
+    };
+    let removed = vec![mark(docs, old_doc, 10, 19)];
+    let (added, comments) = (
+        vec![mark(docs, new_doc, 10, 19)],
+        vec![mark(docs, new_doc, 0, 4)],
+    );
+    let hunks = vec![
+        Hunk { old: 0.0, new: 0.0 },
+        Hunk {
+            old: 20.0,
+            new: 40.0,
+        },
+    ];
+    Args::new()
+        .with_obj(old)
+        .with_obj(new)
+        .with_list(list(e, hunks))
+        .with_list(list(e, removed))
+        .with_list(list(e, added))
+        .with_list(list(e, comments))
+}
 
 #[test]
 fn mynd_lua_matches_the_rust_api() {
@@ -190,11 +236,12 @@ fn mynd_lua_matches_the_rust_api() {
     let cases: Vec<(&str, MakeArgs)> = vec![
         (
             "files",
-            Box::new(move |e| Args::new().with_list(list(e, (0..5).map(file).collect()))),
+            Box::new(move |e, _, _| Args::new().with_list(list(e, (0..5).map(file).collect()))),
         ),
+        ("diff", Box::new(diff_args)),
         (
             "message",
-            Box::new(|e| {
+            Box::new(|e, _, _| {
                 Args::new().with_obj(obj(
                     e,
                     Message {
@@ -207,7 +254,7 @@ fn mynd_lua_matches_the_rust_api() {
         ),
         (
             "palette",
-            Box::new(|e| {
+            Box::new(|e, _, _| {
                 let cmds = ["Open file", "Close tab", "Split right"]
                     .into_iter()
                     .map(|l| Command {
@@ -219,7 +266,7 @@ fn mynd_lua_matches_the_rust_api() {
         ),
         (
             "status_bar",
-            Box::new(move |e| {
+            Box::new(move |e, _, _| {
                 ["main", "hub ready", "Ln 1, Col 1", "Rust", "2 notices"]
                     .into_iter()
                     .fold(Args::new(), |a, t| a.with_obj(obj(e, seg(t))))

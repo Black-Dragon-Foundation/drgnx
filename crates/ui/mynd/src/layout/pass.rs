@@ -272,6 +272,8 @@ impl<'a> Pass<'a> {
             | Kind::Button { .. }
             | Kind::Input { .. }
             | Kind::Canvas { .. }
+            | Kind::View(_)
+            | Kind::Minimap { .. }
             | Kind::Spacer => self.leaf(b, c),
             Kind::Track(Axis::Row) => self.row(b, c),
             Kind::Split { .. } => self.split(b, c),
