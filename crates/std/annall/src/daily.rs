@@ -54,8 +54,7 @@ pub fn init(dir: &Path) -> io::Result<Guard> {
 /// through the log's own worker, never straight to a stderr that may not drain (a runner's `serve`, whose stderr is the
 /// hub's ssh pipe). Call it once the log is up ([`init_named`]).
 pub fn route_lines() {
-    // stub
-    crate::ROUTED.store(false, std::sync::atomic::Ordering::SeqCst);
+    crate::ROUTED.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// [`init`] for another process than the hub (a runner's `serve`): its files are `<dir>/NAME-YYYY-MM-DD.jsonl`, the
