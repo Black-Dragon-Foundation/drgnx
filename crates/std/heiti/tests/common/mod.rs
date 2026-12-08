@@ -153,6 +153,9 @@ pub fn golden_dir() -> PathBuf {
 pub fn golden(name: &str, actual: &str) {
     let path = golden_dir().join(name);
     if golden_dir().join("UPDATE").exists() {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
         eitri::replace_file(&path, actual.as_bytes()).unwrap();
         panic!("golden file {name} written: review it, then remove tests/golden/UPDATE");
     }
