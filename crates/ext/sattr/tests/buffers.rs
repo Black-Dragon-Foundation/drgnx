@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use sattr::luau::LuauHost;
-use sattr::surface::Surface;
+use skjal::surface::Surface;
 use skjal::{Docs, Document, Sel, TextProjection, View};
 use skra::{DocId, Journal, JournalPos, Op, WriterId};
 use vefr::Edit;

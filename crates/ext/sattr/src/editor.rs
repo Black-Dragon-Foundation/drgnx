@@ -21,10 +21,10 @@ use serde_json::Value;
 
 use crate::Caller;
 use crate::generated::drgnx_api_v0_1_0 as api;
-use crate::surface::Surface;
 use api::commands::{ArgKind, ArgSpec, CommandSpec, Exposure};
 use api::entry::AnsweredHow;
 use api::types::{Error, ErrorKind};
+use skjal::surface::Surface;
 
 /// The longest an extension's question waits for the user.
 pub const MAX_QUESTION_MS: u32 = 300_000;

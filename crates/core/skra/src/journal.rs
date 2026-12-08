@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::event::{DocId, Event, Record};
+use crate::event::{DocId, Event, EventId, Record};
 use crate::segment::Segment;
 
 /// A segment is full at this many bytes; the next record starts the next segment.
@@ -101,19 +101,21 @@ impl Journal {
         Ok(())
     }
 
-    /// Writes the save point of `doc` (its text is the file's text now) and starts the next segment, so the segments
-    /// before it can be retired once the hub has taken them. Never waits on the disk.
-    pub fn mark_saved(&self, doc: DocId) -> villa::Result<()> {
+    /// Writes the save point of `doc`: its file holds the text up to the event `upto` (the last event of the journal when
+    /// the save took the text; events appended since come after the record and stay unsaved). Starts the next segment,
+    /// so the segments before it can be retired once the hub has taken them. Never waits on the disk.
+    pub fn mark_saved(&self, doc: DocId, upto: Option<EventId>) -> villa::Result<()> {
         let mut cur = saman::lock(&self.cur);
-        cur.seg.append(&Record::Saved(doc))?;
+        cur.seg.append(&Record::Saved { doc, upto })?;
         let num = cur.num + 1;
         cur.seg = Segment::open(&self.dir, &seg_name(num))?;
         cur.num = num;
         Ok(())
     }
 
-    /// The events of `doc` since its last save point, in order: what a restart replays on the file's text. Events
-    /// before the point are dropped; a journal with no save point gives all of its events.
+    /// The events of `doc` that the file does not hold, in order: what a restart replays on the file's text. At a save
+    /// point, the events up to its `upto` are dropped (an `upto` not among the events read was dropped by an earlier
+    /// point or retired: nothing more goes); a journal with no save point gives all of its events.
     pub fn read_unsaved(root: &Path, doc: DocId) -> villa::Result<Vec<Event>> {
         let dir = doc_dir(root, doc);
         let mut events = Vec::new();
@@ -121,7 +123,12 @@ impl Journal {
             for item in Segment::reader(&dir, &seg_name(num), 0) {
                 match item?.1 {
                     Record::Event(ev) => events.push(ev),
-                    Record::Saved(_) => events.clear(),
+                    Record::Saved { upto, .. } => {
+                        if let Some(i) = upto.and_then(|id| events.iter().position(|e| e.id == id))
+                        {
+                            events.drain(..=i);
+                        }
+                    }
                     _ => {}
                 }
             }

@@ -140,9 +140,13 @@ pub enum Record {
     Event(Event),
     Snapshot(Snapshot),
     Seal(Seal),
-    /// The editor's journal only: the document was saved here. Its text is the file's text now, so a restart replays only
-    /// the events after the last one.
-    Saved(DocId),
+    /// The editor's journal only: the file of `doc` holds the text up to the event `upto` (the last event the journal had
+    /// when the save took its text; none: it had none). A restart replays the events after `upto` only, so an edit made
+    /// while the save ran is replayed, and none twice.
+    Saved {
+        doc: DocId,
+        upto: Option<EventId>,
+    },
 }
 
 pub const KIND_EVENT: u8 = 1;
@@ -220,9 +224,16 @@ pub fn encode(r: &Record, out: &mut Vec<u8>) {
             out.extend_from_slice(&s.hash);
             out.extend_from_slice(&s.sig);
         }
-        Record::Saved(d) => {
+        Record::Saved { doc, upto } => {
             put_head(out, KIND_SAVED);
-            put_var(out, d.0);
+            put_var(out, doc.0);
+            match upto {
+                Some(id) => {
+                    out.push(1);
+                    put_id(out, id);
+                }
+                None => out.push(0),
+            }
         }
     }
 }
@@ -514,7 +525,14 @@ fn decode_body(r: &mut Reader<'_>, kind: u8, red: bool) -> Option<Record> {
             hash: r.take(32)?.try_into().ok()?,
             sig: r.take(64)?.try_into().ok()?,
         })),
-        KIND_SAVED => Some(Record::Saved(DocId(r.var()?))),
+        KIND_SAVED => Some(Record::Saved {
+            doc: DocId(r.var()?),
+            upto: match r.u8()? {
+                0 => None,
+                1 => Some(r.id()?),
+                _ => return None,
+            },
+        }),
         _ => None,
     }
 }

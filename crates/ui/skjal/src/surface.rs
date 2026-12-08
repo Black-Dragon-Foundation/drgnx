@@ -1,6 +1,7 @@
-//! What the `buffers` and `views` interfaces need from the editor: the open documents and views, which the editor's
-//! document owner holds (one owner; the API keeps no list of its own). The API names a document or a view by the number
-//! the owner gave it. The editor implements this on its document owner; tests implement it over a `skjal::Docs`.
+//! What the extension API's `buffers` and `views` interfaces need from the editor: the open documents and views, which the
+//! editor's document owner holds (one owner; the API keeps no list of its own). The API names a document or a view by the
+//! number the owner gave it. The document owner (`mynd::Documents`) implements this, so the owner needs no dependency on
+//! the extension host (`sattr`, which calls it); tests implement it over a [`crate::Docs`].
 
 use std::ops::Range;
 
