@@ -5514,8 +5514,12 @@ link's state, not the `unreachable` of a dial not yet answered. **The bundle fol
 bundle, hashed as `add` names it) and, when they differ, copies the hub's (`Registry::copy_bundle`, the same checked
 copy as `add`'s), records it, and starts `serve` from it (`Registry::upgrade_bundle`; trust, profile, features, island
 and IO limit are the record's and stay). A failed copy is kept by name (`Registry::stale`), shown as the row's
-`stale_bundle`, and the runner is linked from the bundle it has; `runners/upgrade` (`runner upgrade NAME`) links it
-again, which tries the copy again, and answers the copy's failure as its error. The old bundle goes at the runner's
+`stale_bundle`, and the runner is linked from the bundle it has. The copy resumes (placement spec §11 M8): for each
+file `Registry::send_file` asks the runner the size of its `FILE.part`, sends only the rest (appended), and checks the
+whole part against its sum (a bad sum removes the part); a file is tried `BUNDLE_TRIES` times in a row. A runner with a
+stale mark is given the bundle again by `Registry::retry_stale`, which `redial_lost` runs every `STALE_RETRY` (ten
+minutes). `runners/upgrade` (`runner upgrade NAME`) stays as the override: it links it again, which tries the copy
+again, and answers the copy's failure as its error. The old bundle goes at the runner's
 next cleanup (`serve::cleanup::plan`: older than its own and not in use). At the hub's start every record is linked in the background (`runners::methods::start`); one that can't be
 reached stays recorded and shows `not connected`, and `Registry::redial_lost` dials a lost link again on its backoff.
 The list's `checked` is the last passing health check, as the job store keeps the runner's health ("Runners: health").
@@ -6360,8 +6364,13 @@ builds and copies start when placement holds the consumer on a machine.
   placement's machine.
 - **Where a build runs.** A `command` artifact is built on a runner only. An `image` one is built on this machine too
   (`exec`'s `build_image`, through `sleipnir::artifact::image::job_argv`, the builder `sleipnir serve` uses) when podman
-  is here and, for a build from the tree, the project has `build-net` here (`runner feature local build-net on
-  --project P`, kept in `kv` as `local-feature/<project>`); otherwise the build waits naming that, or goes to a runner.
+  is here and, for a build from the tree, `Queue::build_net_refusal` lets it: this machine's own grant (`runner feature
+  local build-net on --project P`, the job store's `local_feature` table), or the project's one consent for every `mine`
+  machine (`jobs allow P build-net mine`, the `build-net` allow class; placement spec decision 2). A runner is read the
+  same way (its `runner feature NAME` grant, or the consent when it is `mine`), and its probe's `build-net-off` (its
+  `runner.conf`) refuses it whatever is granted. Otherwise the build waits naming the command, or goes to a runner. A
+  pull (a base image by digest, `check::bases`, or a registry's image) is made only where the project's `image` list
+  allows its digest (`Unreach::NoAllow`).
   The build job carries its consumer's tree and project. Its dnf cache and image ID are in `<state>/hub/artifacts/<key>/`.
 - **An artifact stays where it was made** (none moves between machines): a stage that uses one made on a runner never
   runs here, and one made here never leaves. A stage bound so goes to that runner whatever its class (a light stage

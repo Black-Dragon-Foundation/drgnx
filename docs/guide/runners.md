@@ -186,11 +186,21 @@ history, even under the same name. `ratatoskr jobs project remove ID` forgets on
 projects; an agent's connection is refused.
 
 Feature opt-ins (`sandbox`, `udmabuf`, `render`, `kvm`, `build-net`, `ptrace`; `ptrace` and the others are only for a
-`mine` runner) and allow-lists (`ratatoskr jobs allow PROJECT image|tool|host|fetch VALUE`: what a project's jobs may pull
+`mine` runner) and allow-lists (`ratatoskr jobs allow PROJECT image|tool|host|net|build-net VALUE`: what a project's jobs may pull
 or run; an image digest not on the list makes its job wait and say the command that allows it) name a project by its
-id. Budgets, caches and fairness do too. This machine is the runner `local`, a program of its own (`sleipnir serve`) that the hub keeps: if it stops, the hub starts it again, and after 4 stops inside 60 seconds it stays down until the hub restarts, with a notice (see [When the hub stops answering](hub-stops-answering.md)). `ratatoskr runner feature local build-net
-on --project P` lets it build P's images from the tree (a stage's toolchain image), with the network; without it, and
-without podman, an image build waits saying so, or goes to a runner.
+id. Budgets, caches and fairness do too. This machine is the runner `local`, a program of its own (`sleipnir serve`) that the hub keeps: if it stops, the hub starts it again, and after 4 stops inside 60 seconds it stays down until the hub restarts, with a notice (see [When the hub stops answering](hub-stops-answering.md)). 
+
+**Building images with the network: one consent per project.** An image built from the tree (a stage's toolchain
+image) reaches the network while it builds. `ratatoskr jobs allow P build-net mine` lets every `mine` machine (this one
+and your own runners) build P's images so; `mine` is the class's one value. A `my-cloud` or `shared` runner needs its
+own grant, `ratatoskr runner feature NAME build-net on --project P` (`runner feature local …` is this machine's own).
+A machine's owner may keep its builds off the network whatever you allow: `build-net = "off"` under `[features]` of its
+`runner.conf`. Without a way to build, an image build waits saying which command allows it.
+
+**Base images are artifacts too.** A Containerfile line `FROM REPO@sha256:DIGEST` makes that base an input of the
+image's build: it is copied from a machine that has it, or pulled where its digest is on P's `image` list (else the row
+names `ratatoskr jobs allow P image sha256:DIGEST`). No base is pulled by hand. A `FROM` by tag is no input. When the
+base is there, the build starts from it (`podman build --from`), so only the first `FROM` by digest is the base.
 
 **Artifacts go where the job runs.** drgnx first picks the machine for the job that uses an artifact (a stage and its
 toolchain image, a build and its fetched packages), then makes the artifact present there: it is already there, or it

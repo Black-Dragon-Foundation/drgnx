@@ -3,7 +3,8 @@
 //! - **Classes:** `image` (a registry digest a job may pull: an index digest, or a platform digest; an index entry
 //!   allows every platform it lists), `tool` (a pinned tool), `host` (a `host` stage: the job runs on the machine, not
 //!   in a container) and `net` (a host a networked job may reach, as `host:port` or `*.suffix:port`; or `NAME@HASH`,
-//!   the full SHA-256 of a changed networked entry the user lets run).
+//!   the full SHA-256 of a changed networked entry the user lets run) and `build-net` (its one value `mine`: every
+//!   `mine` runner may build the project's images from the tree with the network; placement spec, decision 2).
 //! - **Per project.** A project's list never applies to another's: the lookup is keyed by the project first.
 //! - **Only the user** edits a list (`jobs/allow` is a user-class method): a connection that is an agent's is refused
 //!   at the dispatch, whatever the class, `host` included.
@@ -16,7 +17,7 @@ use forseti::ProjectId;
 use gleipnir::net::host::{AllowEntry, Target, parse_allow, suffix_warning};
 
 /// The classes of an allow-list.
-pub const CLASSES: [&str; 4] = ["image", "tool", "host", "net"];
+pub const CLASSES: [&str; 5] = ["image", "tool", "host", "net", "build-net"];
 
 /// Every project's lists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -55,7 +56,13 @@ impl Allow {
     ) -> villa::Result<Vec<String>> {
         if !CLASSES.contains(&class) {
             return Err(villa::Error::invalid(format!(
-                "{class:?} is not an allow class: image, tool, host or net"
+                "{class:?} is not an allow class: image, tool, host, net or build-net"
+            )));
+        }
+        if class == "build-net" && on && value != "mine" {
+            return Err(villa::Error::invalid(format!(
+                "{value:?} is not a build-net entry: its one value is `mine` (every `mine` runner may build the \
+                 project's images from the tree with the network)"
             )));
         }
         if value.is_empty() || value.contains(['\0', '\n']) {
@@ -263,7 +270,7 @@ mod tests {
     // [D] pure: the old reserved class is not read as a list
     #[test]
     fn a_fetch_row_is_dropped_on_read() {
-        assert_eq!(CLASSES, ["image", "tool", "host", "net"]);
+        assert_eq!(CLASSES, ["image", "tool", "host", "net", "build-net"]);
         let back =
             Allow::from_rows([("drgnx".to_string(), "fetch".to_string(), vec!["x:1".into()])]);
         assert_eq!(back, Allow::default());

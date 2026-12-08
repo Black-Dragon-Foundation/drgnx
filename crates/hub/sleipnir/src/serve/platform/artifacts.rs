@@ -99,6 +99,9 @@ fn image_of(dir: &Path, key: &ArtifactKey) -> villa::Result<(String, Option<Stri
         "built" => image::label_of(&rec.id)?,
         // pulled by digest from the allow-listed registry, which this runner checked and recorded for this key
         "pulled" => Some(key.0.clone()),
+        // copied from another runner, its image ID checked against the source's digest at the import: the source's proof
+        // holds (placement spec §6.2)
+        "copied" => Some(key.0.clone()),
         other => return Err(bad(format!("an image record of source {other:?}"))),
     };
     Ok((rec.id, label))
@@ -633,8 +636,28 @@ fn image_job(
     std::fs::create_dir_all(host)
         .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
     cache::register(&mut Register::open(root)?, &job, &specs, &mounts, epoch_s())?;
+    // its first base input (the Containerfile's first `FROM` by digest), made present here by a pull or a copy: the
+    // build's base by image ID, since a copied image has no repository digest for its `FROM` to find
+    let store = Store::at(root);
+    let from = match spec
+        .artifacts
+        .iter()
+        .find(|u| u.kind == "image" && u.use_ == "base")
+    {
+        Some(u) => {
+            let at = committed(&store, spec.project.as_str(), spec.role, &u.kind, &u.key)
+                .ok_or_else(|| {
+                    villa::Error::unavailable(format!(
+                        "the base {} ({}) is not on this runner",
+                        u.name, u.key.0
+                    ))
+                })?;
+            Some(image_of(&at, &u.key)?.0)
+        }
+        None => None,
+    };
     let mut argv = vec!["podman".to_string()];
-    argv.extend(image::job_argv(b, src, host, dir, ra)?);
+    argv.extend(image::job_argv(b, src, host, dir, ra, from.as_deref())?);
     Ok(argv)
 }
 
@@ -734,6 +757,27 @@ fn commit_image(
 mod tests {
     use super::*;
     use forseti::{OutputDecl, Point, Reuse, TrimDecl};
+
+    /// [D] tmpfs (placement spec §6.2, §11 M2): an image copied from another runner (its record's source `copied`, its ID
+    /// checked against the source's digest at the import) is used by its key, as a pulled one is: a base or a
+    /// toolchain copied here runs
+    #[test]
+    fn a_copied_image_is_used_by_its_key() {
+        let t = tempfile::tempdir().unwrap();
+        let key = ArtifactKey("c".repeat(64));
+        let rec = Recorded {
+            id: "0123456789ab".into(),
+            source: "copied".into(),
+            reference: None,
+        };
+        eitri::replace_file(
+            &t.path().join(RECORD),
+            serde_json::to_string(&rec).unwrap().as_bytes(),
+        )
+        .unwrap();
+        let (id, label) = image_of(t.path(), &key).unwrap();
+        assert_eq!((id.as_str(), label), ("0123456789ab", Some(key.0.clone())));
+    }
 
     /// [D] tmpfs root. A second build of a key the store holds is the same artifact (a key names its content): it
     /// passes as `already-present`, and the store is left as it was: no second commit, no infra (w5f step 9, where the

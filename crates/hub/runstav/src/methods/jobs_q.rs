@@ -42,8 +42,8 @@ pub struct Projects {
     pub projects: Vec<Project>,
 }
 
-/// `jobs/allow`'s params: PROJECT's CLASS allow-list (`image`, `tool`, `host` or `net`). With a `value` it is added
-/// (`on`) or removed; without one the list is only read.
+/// `jobs/allow`'s params: PROJECT's CLASS allow-list (`image`, `tool`, `host`, `net` or `build-net`). With a `value` it is
+/// added (`on`) or removed; without one the list is only read.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AllowParams {
@@ -90,7 +90,7 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "jobs/allow", JobsAllow(AllowParams) -> Allowed,
             classes: [User], writes: true,
-            doc: "what a project's jobs may pull or run: a value added to or removed from its image, tool, host or net allow-list, or the list read; only the user's own connection may, an agent is refused",
+            doc: "what a project's jobs may pull or run: a value added to or removed from its image, tool, host, net or build-net allow-list, or the list read; only the user's own connection may, an agent is refused",
         ),
     ]
 }

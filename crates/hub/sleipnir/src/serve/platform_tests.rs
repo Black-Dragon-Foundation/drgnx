@@ -1561,6 +1561,35 @@ fn the_runner_conf_sets_the_storage_kind() {
     assert_eq!(storage("[slots]\nephemeral = true\n"), Storage::default());
 }
 
+/// [D] (placement spec, decision 2): `build-net = "off"` under `[features]` of `runner.conf` keeps image builds here off
+/// the network: the grant the hub sends for every project (`*`, a `mine` runner's) and one for the project are both
+/// dropped; another value or another table counts for nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn build_net_off_in_runner_conf_drops_the_grant() {
+    use super::platform::build_net_off;
+    use crate::linux::podman::{Feature, allowed_for};
+    let off = "[features]\nkvm = [\"a\"]\nbuild-net = \"off\"\n";
+    assert!(build_net_off(off));
+    for on in [
+        "",
+        "[features]\nbuild-net = \"on\"\n",
+        "[disk]\nbuild-net = \"off\"\n",
+    ] {
+        assert!(!build_net_off(on), "{on:?}");
+    }
+    let rows = vec![
+        ("*".to_string(), Feature::BuildNet),
+        ("p".to_string(), Feature::BuildNet),
+        ("p".to_string(), Feature::Render),
+    ];
+    assert_eq!(
+        allowed_for("p", &rows, &[], false),
+        vec![Feature::BuildNet, Feature::Render]
+    );
+    assert_eq!(allowed_for("p", &rows, &[], true), vec![Feature::Render]);
+}
+
 /// [D] The `disk` frame carries every filesystem the adapters read and the storage kind.
 #[test]
 fn the_disk_report_carries_the_filesystems_and_the_storage_kind() {

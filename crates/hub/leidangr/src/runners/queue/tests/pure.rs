@@ -796,9 +796,9 @@ fn this_machine_alone_builds_an_image_artifact_when_granted_then_runs_its_stage(
     })
 }
 
-// [D] pure: with build-net not granted here, an image build never runs here: while its runner is away the consumer
-// waits naming every machine (the grant here, the runner away); once the runner is ready the consumer is held there
-// and its image is built there
+// [D] pure: with build-net not granted here (r1 has its own grant for the project), an image build never runs here: while
+// its runner is away the consumer waits naming every machine (the project's consent here, the runner away); once the
+// runner is ready the consumer is held there and its image is built there
 #[test]
 fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
     saman::block_on_current(async move {
@@ -806,6 +806,7 @@ fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
         let (q, _rx) = test_queue(dir.path(), None, false);
         local_runner(&q, &["podman"]);
         add(&q, "r1", 600);
+        enable(&q, &[(Feature::BuildNet, "p")]);
         let (s, _) = image_consumer("use", 'b');
         q.submit_on_owner(s, 100);
         assert!(
@@ -815,7 +816,7 @@ fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
         let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
         assert!(
             w.contains("build-net")
-                && w.contains("runner feature local build-net on")
+                && w.contains("drgnx jobs allow p build-net mine")
                 && w.contains("r1: its runner can't be reached"),
             "{w}"
         );
@@ -825,6 +826,115 @@ fn without_local_build_net_an_image_build_waits_then_goes_to_a_runner() {
         let art = image_build_on('b', "r1");
         assert_eq!(q.row_on_owner(&art).unwrap().machine.as_deref(), Some("r1"));
         assert!(q.row_on_owner("use").unwrap().machine.is_none());
+    })
+}
+
+/// Whether the build of `p`'s image of key C entered on MACHINE.
+fn image_build_entered(q: &Queue, c: char, machine: &str) -> bool {
+    q.row_on_owner(&image_build_on(c, machine)).is_some()
+}
+
+/// A queue whose machine here is busy, with runner `r9` added but never heard (a refusal that passes: the consumers
+/// wait, never end) and the runners NAMES linked and ready, their probes finding podman.
+fn build_net_queue(dir: &std::path::Path, names: &[&str]) -> Arc<Queue> {
+    let (q, _rx) = test_queue(dir, None, true);
+    add(&q, "r9", 600);
+    for n in names {
+        add(&q, n, 600);
+        hello(&q, n, true, 100);
+        ready(&q, n, 8000, &[], &[], 100);
+        q.set_features_on_owner(n, vec!["podman".into()]);
+    }
+    q
+}
+
+// [D] pure (placement spec decision 2, §11 M3): `drgnx jobs allow p build-net mine` is the one consent for every `mine`
+// runner. Before it no runner builds the project's image from the tree, and the wait names that command for each; after
+// it a mine runner builds it. The class's one value is `mine`.
+#[test]
+fn one_allow_covers_every_mine_runner() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let q = build_net_queue(dir.path(), &["r1", "r2"]);
+        let (s, _) = image_consumer("use", 'n');
+        q.submit_on_owner(s, 100);
+        q.tick(100);
+        assert!(
+            !image_build_entered(&q, 'n', "r1") && !image_build_entered(&q, 'n', "r2"),
+            "built without the consent"
+        );
+        let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
+        for m in ["r1", "r2"] {
+            assert!(
+                w.split("; ")
+                    .any(|r| r.starts_with(m) && r.contains("`drgnx jobs allow p build-net mine`")),
+                "{m}: {w}"
+            );
+        }
+        let p = ProjectId::from("p");
+        assert!(
+            q.set_allow_on_owner(&p, "build-net", "all", true).is_err(),
+            "the value is `mine`"
+        );
+        q.set_allow_on_owner(&p, "build-net", "mine", true).unwrap();
+        q.tick(101);
+        assert!(
+            image_build_entered(&q, 'n', "r1") || image_build_entered(&q, 'n', "r2"),
+            "{:?}",
+            q.row_on_owner("use").unwrap().waiting
+        );
+    })
+}
+
+// [D] pure (placement spec decision 2): the project's consent covers `mine` runners only: a my-cloud runner builds the
+// project's image from the tree only with its own grant for the project (`runner feature r1 build-net on --project p`),
+// which the wait names
+#[test]
+fn a_shared_runner_never_gets_build_net_from_the_allow() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let q = build_net_queue(dir.path(), &["r1"]);
+        q.set_runner_on_owner("r1", RunnerTrust::MyCloud, Accept::All);
+        q.set_allow_on_owner(&ProjectId::from("p"), "build-net", "mine", true)
+            .unwrap();
+        let (s, _) = image_consumer("use", 'q');
+        q.submit_on_owner(s, 100);
+        q.tick(100);
+        assert!(
+            !image_build_entered(&q, 'q', "r1"),
+            "the allow reached a my-cloud runner"
+        );
+        let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
+        assert!(
+            w.contains("ratatoskr runner feature r1 build-net on --project p"),
+            "{w}"
+        );
+        enable(&q, &[(Feature::BuildNet, "p")]);
+        q.tick(101);
+        assert!(image_build_entered(&q, 'q', "r1"), "its own grant");
+    })
+}
+
+// [D] pure (placement spec decision 2): a runner whose own `runner.conf` says `build-net = "off"` (its probe lists
+// `build-net-off`) builds no image from the tree, whatever the project allows; the wait says it is that runner's choice
+#[test]
+fn a_runner_may_opt_out_in_its_conf() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let q = build_net_queue(dir.path(), &["r1"]);
+        q.set_features_on_owner("r1", vec!["podman".into(), "build-net-off".into()]);
+        q.set_allow_on_owner(&ProjectId::from("p"), "build-net", "mine", true)
+            .unwrap();
+        enable(&q, &[(Feature::BuildNet, "p")]);
+        let (s, _) = image_consumer("use", 's');
+        q.submit_on_owner(s, 100);
+        q.tick(100);
+        assert!(
+            !image_build_entered(&q, 's', "r1"),
+            "built against its own conf"
+        );
+        let w = q.row_on_owner("use").unwrap().waiting.unwrap_or_default();
+        assert!(w.contains("r1") && w.contains("runner.conf"), "{w}");
     })
 }
 
@@ -914,7 +1024,7 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
         q.submit_on_owner(s, 100);
         let end = end_of(&q.tick(100), "use").unwrap_or_default();
         assert!(
-            end.contains("runner feature local build-net on") && end.contains("runner add"),
+            end.contains("drgnx jobs allow p build-net mine") && end.contains("runner add"),
             "{end:?}"
         );
         // its one runner benched
@@ -924,6 +1034,8 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
+        // r1 has its own build-net grant: what keeps it from the build is the bench alone
+        enable(&q, &[(Feature::BuildNet, "p")]);
         q.core(|st| {
             st.runners.get_mut("r1").unwrap().state = RunnerState::Benched("infra: setup".into())
         });
@@ -931,7 +1043,7 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
         q.submit_on_owner(s, 101);
         let end = end_of(&q.tick(101), "use").unwrap_or_default();
         assert!(
-            end.contains("runner feature local build-net on")
+            end.contains("drgnx jobs allow p build-net mine")
                 && end.contains("r1: its runner is benched (`ratatoskr runner unbench r1`)"),
             "{end:?}"
         );
@@ -1001,6 +1113,7 @@ fn a_stop_of_a_build_offered_to_a_runner_answers_stopping() {
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
+        enable(&q, &[(Feature::BuildNet, "p")]);
         let (s, _) = image_consumer("use", 'n');
         let art = image_build_on('n', "r1");
         q.submit_on_owner(s, 101);
@@ -1209,6 +1322,7 @@ fn a_fetch_build_job_gets_its_own_hosts_not_its_consumers() {
         let (q, _rx) = test_queue(dir.path(), None, true);
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
+        enable(&q, &[(Feature::BuildNet, "p")]);
         let (mut s, _) = image_consumer("use", 'i');
         s.place.net_hosts = vec!["consumer.example:443".into()];
         s.spec.artifacts[0].build.as_mut().unwrap().derived.hosts = vec!["crates.io:443".into()];

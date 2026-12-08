@@ -638,8 +638,9 @@ fn a_failed_way_replans() {
     })
 }
 
-// [D] pure (spec §6.3 verify, Review Focus 5): a copy from r1 to r2 whose target computes another digest is gone (a
-// mismatch); the stage stays held, and the next plan rebuilds on r2: r1 is never its source again, though it is cheaper
+// [D] pure (spec §6.3 verify, Review Focus 5; the manager's ruling, 2026-12-08): a copy from r1 to r2 whose target
+// computes another digest is gone (a mismatch); r1's copy is marked in the store. The hub restarts; the stage stays
+// held, and the next plan rebuilds on r2: r1 is never its source again, though it is cheaper
 #[test]
 fn a_digest_mismatch_rebuilds_and_never_copies_from_that_source_again() {
     saman::block_on_current(async move {
@@ -678,6 +679,19 @@ fn a_digest_mismatch_rebuilds_and_never_copies_from_that_source_again() {
             "{:?}",
             copies(&q, 'c', v)
         );
+        assert!(
+            copy_on(&q, 'c', v, "r1").is_some_and(|c| c.suspect()),
+            "{:?}",
+            copies(&q, 'c', v)
+        );
+        // the hub restarts: the mark is the store's, so it stays
+        drop(q);
+        let (q, _rx) = test_queue_unrestored(dir.path(), None, true);
+        assert!(
+            super::super::hand::block(q.restore_owned(Kept::default(), Default::default())).is_ok()
+        );
+        up(&q, "r1");
+        up(&q, "r2");
         for now in [111, 112] {
             q.tick(now);
             assert!(
@@ -812,7 +826,7 @@ fn an_input_no_machine_may_make_names_the_consent() {
         );
         assert_eq!(
             local.class,
-            Class::NeedsUser("ratatoskr runner feature local build-net on --project p".into())
+            Class::NeedsUser("drgnx jobs allow p build-net mine".into())
         );
         let builds = q.core(|st| {
             st.store
@@ -822,5 +836,76 @@ fn an_input_no_machine_may_make_names_the_consent() {
                 .count()
         });
         assert_eq!(builds, 0, "no build that can't run");
+    })
+}
+
+// ---- Task 11: base images are pull artifacts
+
+/// The base inputs of a Containerfile whose one `FROM` names `registry.example/fedora` by the digest of key C, for an
+/// author ([`crate::runners::check::bases`]), with `p`'s IMAGE allow-list.
+fn base_of(c: char, allow: &[String]) -> Vec<forseti::ArtifactUse> {
+    let text = format!("FROM registry.example/fedora@sha256:{}\nRUN true\n", key(c));
+    crate::runners::check::bases(&text, forseti::Role::Author, false, allow)
+}
+
+/// Stage ID of project `p` on ON, whose inputs are BASES.
+fn base_consumer(id: &str, on: Machine, bases: Vec<forseti::ArtifactUse>) -> Submit {
+    let mut s = stage_job(id, Priority::P3, 64);
+    s.place.machine = on;
+    s.spec.project = ProjectId::from(P);
+    s.spec.artifacts = bases;
+    s
+}
+
+// [D] pure (spec §11 M2): a base image a Containerfile names by digest is an `image` input of kind pull. Present on r1
+// (pulled there before), it is copied to r2, where its user runs: no one pulls it there by hand.
+#[test]
+fn a_base_on_one_runner_is_copied_to_the_other() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        up(&q, "r1");
+        up(&q, "r2");
+        let bases = base_of('b', &[]);
+        assert_eq!(bases.len(), 1, "{bases:?}");
+        let s = base_consumer("x1", Machine::Runner("r2".into()), bases);
+        let v = variant_of(&s, "image");
+        ensure(&q, row('b', v, "image"));
+        frame(&q, "r1", committed(P, &key('b'), v, "image"), 100);
+        q.submit_on_owner(s, 101);
+        q.tick(101);
+        assert!(
+            matches!(
+                copy_on(&q, 'b', v, "r2"),
+                Some(CopyState::Copying { ref from, .. }) if from == "r1"
+            ),
+            "{:?}",
+            copies(&q, 'b', v)
+        );
+    })
+}
+
+// [D] pure (spec §11 M2, M4): a base no machine holds is pulled only where its digest is on the project's `image` list:
+// off it, the stage waits naming the command that allows it, and no pull is made
+#[test]
+fn a_base_not_allowed_names_the_allow_command() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        up(&q, "r1");
+        add(&q, "r9", 600);
+        let bases = base_of('c', &[]);
+        assert_eq!(bases.len(), 1, "{bases:?}");
+        let s = base_consumer("x1", Machine::Auto, bases);
+        let v = variant_of(&s, "image");
+        q.submit_on_owner(s, 101);
+        q.tick(101);
+        let w = q.row_on_owner("x1").unwrap().waiting.unwrap_or_default();
+        let digest = digest_of(&key('c'));
+        assert!(
+            w.contains(&format!("drgnx jobs allow p image {digest}")),
+            "{w}"
+        );
+        assert_eq!(copy_on(&q, 'c', v, "r1"), None, "no pull off the list");
     })
 }
