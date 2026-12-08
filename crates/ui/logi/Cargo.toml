@@ -20,6 +20,19 @@ tidindi = { path = "../../std/tidindi", version = "0.1.0" }  # the one notice th
 [dev-dependencies]
 mot = { path = "../../std/mot", version = "0.1.0" }
 kvardi = { path = "../../std/kvardi", version = "0.1.0" }
+stund = { workspace = true, features = ["test-hooks"] }
+# the gate benches' report (tafl's benches/common: a vag::Report, said through annall)
+vag = { path = "../../std/vag", version = "0.1.0" }
+annall.workspace = true
+
+# The measured gates (spec §17): each writes a vag::Report and exits 1 on a missed bar
+[[bench]]
+name = "plan_oracle"
+harness = false
+
+[[bench]]
+name = "ui_gpu_effect"
+harness = false
 
 [lints]
 workspace = true

@@ -2529,6 +2529,27 @@
                   "kind"
                 ],
                 "type": "object"
+              },
+              {
+                "description": "The editor's open documents (`mynd::DocStore`, in the editor's own process): the documents (by id) edited.",
+                "properties": {
+                  "ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "kind": {
+                    "const": "docs",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ids"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -42748,6 +42769,17 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "slow": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SlowCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
               }
             },
             "required": [
@@ -42765,6 +42797,31 @@
               "workstation"
             ],
             "type": "string"
+          },
+          "SlowCall": {
+            "additionalProperties": false,
+            "description": "A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the\nattempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.",
+            "properties": {
+              "age_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "attempt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "age_ms"
+            ],
+            "type": "object"
           },
           "Trust": {
             "description": "What a runner may see of the user's work.",
@@ -43157,6 +43214,17 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "slow": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SlowCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
               }
             },
             "required": [
@@ -43174,6 +43242,31 @@
               "workstation"
             ],
             "type": "string"
+          },
+          "SlowCall": {
+            "additionalProperties": false,
+            "description": "A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the\nattempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.",
+            "properties": {
+              "age_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "attempt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "age_ms"
+            ],
+            "type": "object"
           },
           "Trust": {
             "description": "What a runner may see of the user's work.",
@@ -43433,6 +43526,17 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "slow": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SlowCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
               }
             },
             "required": [
@@ -43450,6 +43554,31 @@
               "workstation"
             ],
             "type": "string"
+          },
+          "SlowCall": {
+            "additionalProperties": false,
+            "description": "A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the\nattempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.",
+            "properties": {
+              "age_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "attempt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "age_ms"
+            ],
+            "type": "object"
           },
           "Trust": {
             "description": "What a runner may see of the user's work.",
@@ -44142,6 +44271,17 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "slow": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SlowCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
               }
             },
             "required": [
@@ -44159,6 +44299,31 @@
               "workstation"
             ],
             "type": "string"
+          },
+          "SlowCall": {
+            "additionalProperties": false,
+            "description": "A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the\nattempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.",
+            "properties": {
+              "age_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "attempt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "age_ms"
+            ],
+            "type": "object"
           },
           "Trust": {
             "description": "What a runner may see of the user's work.",
@@ -44622,6 +44787,17 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "slow": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SlowCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
               }
             },
             "required": [
@@ -44797,6 +44973,31 @@
               "state",
               "strikes",
               "jobs"
+            ],
+            "type": "object"
+          },
+          "SlowCall": {
+            "additionalProperties": false,
+            "description": "A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the\nattempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.",
+            "properties": {
+              "age_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "attempt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "age_ms"
             ],
             "type": "object"
           },
@@ -45322,6 +45523,17 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "slow": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SlowCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
               }
             },
             "required": [
@@ -45339,6 +45551,31 @@
               "workstation"
             ],
             "type": "string"
+          },
+          "SlowCall": {
+            "additionalProperties": false,
+            "description": "A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the\nattempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.",
+            "properties": {
+              "age_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "attempt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "age_ms"
+            ],
+            "type": "object"
           },
           "Trust": {
             "description": "What a runner may see of the user's work.",
@@ -45934,6 +46171,17 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "slow": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SlowCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
               }
             },
             "required": [
@@ -45951,6 +46199,31 @@
               "workstation"
             ],
             "type": "string"
+          },
+          "SlowCall": {
+            "additionalProperties": false,
+            "description": "A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the\nattempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.",
+            "properties": {
+              "age_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "attempt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "age_ms"
+            ],
+            "type": "object"
           },
           "Trust": {
             "description": "What a runner may see of the user's work.",
@@ -46210,6 +46483,17 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "slow": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/SlowCall"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The runner's oldest call in flight at its last `pong`, when it had run past the hub's bound (60 s): the runner\nanswers, but that call is stuck. Not a strike and not a lost link. Absent: none runs that long."
               }
             },
             "required": [
@@ -46227,6 +46511,31 @@
               "workstation"
             ],
             "type": "string"
+          },
+          "SlowCall": {
+            "additionalProperties": false,
+            "description": "A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the\nattempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.",
+            "properties": {
+              "age_ms": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "attempt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "label",
+              "age_ms"
+            ],
+            "type": "object"
           },
           "Trust": {
             "description": "What a runner may see of the user's work.",

@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
@@ -81,6 +82,21 @@ impl Docs {
             .get_mut(&id)
             .ok_or_else(|| villa::Error::not_found("This document is not open."))
     }
+
+    /// The open documents, in id order.
+    pub fn iter(&self) -> impl Iterator<Item = &Document> {
+        self.docs.values()
+    }
+}
+
+/// A wait for one document's journal to reach the disk, held apart from the document ([`Document::journal_sync`]).
+pub struct JournalSync(Arc<Journal>);
+
+impl JournalSync {
+    /// Waits until every event queued so far is on disk.
+    pub fn sync(&self) -> villa::Result<()> {
+        self.0.sync()
+    }
 }
 
 pub struct Document {
@@ -93,7 +109,8 @@ pub struct Document {
     pub language: LanguageId,
     pub read_only: bool,
     buffer: Buffer,
-    journal: Option<Journal>,
+    /// Shared with a [`JournalSync`], so a wait for the disk is made off the document set's lock.
+    journal: Option<Arc<Journal>>,
     journal_root: Option<PathBuf>,
     /// The last event this document wrote to its journal (or found there at a restore): what a save point names.
     last_journaled: Option<EventId>,
@@ -291,6 +308,12 @@ impl Document {
         }
     }
 
+    /// A handle that waits for this document's journal to be on disk, for a caller that must not hold the document
+    /// while it waits (the editor's document store, whose lock is never held for IO). None before the first edit.
+    pub fn journal_sync(&self) -> Option<JournalSync> {
+        self.journal.clone().map(JournalSync)
+    }
+
     /// Saves the document's language as its document-level setting `language`.
     pub fn set_language(
         &mut self,
@@ -321,9 +344,9 @@ impl Document {
         if self.journal.is_none()
             && let Some(root) = &self.journal_root
         {
-            self.journal = Some(Journal::open(root, self.id)?);
+            self.journal = Some(Arc::new(Journal::open(root, self.id)?));
         }
-        Ok(self.journal.as_ref())
+        Ok(self.journal.as_deref())
     }
 
     /// Applies `e` by writer `by`: to the buffer and, as events, to the journal. A replacement is two events (the

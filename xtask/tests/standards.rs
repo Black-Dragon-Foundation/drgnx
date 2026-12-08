@@ -564,6 +564,39 @@ fn prim_outside_owner_fails_the_scan() {
     );
 }
 
+/// A string that names a system place is a finding of `no-system-place`; it is enforced only on a crate marked
+/// `places`, and listed with a count on the others.
+#[test]
+fn a_system_place_literal_fails_on_a_crate_marked_places() {
+    let ws = fixture();
+    let (_, out) = run(ws.path(), &[]);
+    let hits = lines(&out, "crates/bad/src/place.rs", "[places/no-system-place]");
+    let at: Vec<&str> = hits.iter().map(|l| l.split(':').nth(1).unwrap()).collect();
+    // /usr/…, /etc/…, .zshrc, hicolor, /run/current-system…, share/applications, fpath; not "usr/share", not "/home/x"
+    assert_eq!(at, ["1", "2", "3", "4", "6", "7", "8"], "{out}");
+    assert!(
+        out.contains("place finding(s) in `bad`, not marked `places` yet"),
+        "{out}"
+    );
+    let table = ws.path().join("standards.toml");
+    let text = get(&table).unwrap();
+    put(
+        &table,
+        text.replace(
+            "bad = { clean = true }",
+            "bad = { clean = true, places = true }",
+        ),
+    )
+    .unwrap();
+    let (_, out) = run(ws.path(), &[]);
+    assert!(!out.contains("place finding(s) in `bad`"), "{out}");
+    assert!(
+        !out.lines()
+            .any(|l| l.starts_with("crates/villa/") && l.contains("no-system-place")),
+        "the owner is not scanned for its own rule: {out}"
+    );
+}
+
 #[test]
 fn colour_literal_fails() {
     let ws = fixture();

@@ -76,6 +76,7 @@ tokio = { workspace = true, features = ["test-util"] }
 saman = { workspace = true, features = ["test-util"] }
 stund = { path = "../stund", version = "0.1.0", features = ["test-hooks"] }  # `Manual`: the owner report's test moves a virtual clock
 skuld = { path = "../skuld", version = "0.1.0" }  # waits in tests; ratatoskr-mock, built once
+annall = { workspace = true, features = ["test-support"] }  # the queue owner's log lines (`daily::capture`)
 raun.workspace = true  # a full blocking class (`raun::hold`): the git, file and log work waits for its class
 tempfile.workspace = true
 proptest.workspace = true  # runners::job's invariants over random sequences

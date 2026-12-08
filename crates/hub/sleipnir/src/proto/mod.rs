@@ -13,15 +13,16 @@ mod testprogress;
 pub use codec::{CodecError, FrameReader, FrameWriter, MAX_CHUNK, MAX_LINE};
 pub use frame::{
     AttemptInfo, AttemptState, Facts, Frame, Held, JobRef, Key, KeyValue, ManifestEntry, Missing,
-    Nonce, Sha256,
+    Nonce, Sha256, SlowCall,
 };
 pub use testprogress::{RunningTest, TestProgress};
 
 /// The protocol's version. A hub and a runner of different versions don't talk: the hub copies its own bundle to
 /// the runner first, and the old binaries stay while their attempts run. 2: `inventory` and `committed` name each
 /// artifact's project. 3: artifacts by variant with their kind and content digest; `evicting`; the copy frames
-/// (artifact placement spec §6, §7.2, §9.1).
-pub const PROTO_VERSION: u32 = 3;
+/// (artifact placement spec §6, §7.2, §9.1). 4: `ready`'s sample time and `pong`'s slow call (serve frame loop
+/// design, item 5).
+pub const PROTO_VERSION: u32 = 4;
 
 #[cfg(test)]
 mod tests {
@@ -545,6 +546,18 @@ mod tests {
                 at: 8,
                 ms: 8_001,
                 now_ms: 8_050,
+                slow: None,
+            },
+            Frame::Pong {
+                at: 9,
+                ms: 9_001,
+                now_ms: 9_050,
+                slow: Some(SlowCall {
+                    label: "launch".into(),
+                    attempt: Some("j1.2".into()),
+                    age_ms: 75_000,
+                    call: 12,
+                }),
             },
             Frame::Bye { why: "done".into() },
         ]

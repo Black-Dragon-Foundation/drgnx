@@ -131,7 +131,7 @@ fn room_words(e: &str) -> String {
     }
 }
 
-impl<W: Write> Serve<W> {
+impl<W: Write + 'static> Serve<W> {
     /// A frame that is a copy's, or one this end does not take (logged).
     pub(super) fn copy_frame(&mut self, f: Frame) -> Next {
         match f {

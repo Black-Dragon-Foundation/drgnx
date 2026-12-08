@@ -272,6 +272,8 @@ impl<'a> Pass<'a> {
             | Kind::Button { .. }
             | Kind::Input { .. }
             | Kind::Canvas { .. }
+            | Kind::View(_)
+            | Kind::Minimap { .. }
             | Kind::Spacer => self.leaf(b, c),
             Kind::Track(Axis::Row) => self.row(b, c),
             Kind::Split { .. } => self.split(b, c),
@@ -462,17 +464,41 @@ impl<'a> Pass<'a> {
         let kids = self.tree.children(b);
         let (mut wide, mut tall) = (0.0f32, 0.0f32);
         let mut out = Vec::with_capacity(kids.len());
-        for k in kids {
-            let placed = matches!(self.tree.get(k).map(|n| &n.kind), Some(Kind::Place { .. }));
+        let fixed = |s: Option<Size>, room: Option<f32>| match s {
+            Some(Size::Fixed(l)) => Some(l.0),
+            Some(Size::Percent(p)) => room.map(|r| r * p / 100.0),
+            _ => room,
+        };
+        // a minimap takes the stack's height, or its tallest block's: it is laid out after the others
+        let (maps, rest): (Vec<BlockId>, Vec<BlockId>) = kids.iter().partition(|k| {
+            matches!(
+                self.tree.get(**k).map(|n| &n.kind),
+                Some(Kind::Minimap { .. })
+            )
+        });
+        for k in rest.into_iter().chain(maps.iter().copied()) {
+            let kind = self.tree.get(k).map(|n| &n.kind);
+            let placed = matches!(kind, Some(Kind::Place { .. }));
             let s = if placed {
                 self.lay(k, Cons { w: None, h: None })
+            } else if maps.contains(&k) {
+                let h = c.h.unwrap_or(tall);
+                self.lay(k, Cons { w: c.w, h: Some(h) })
             } else {
-                self.lay(k, Cons { w: c.w, h: None })
+                let sz = self.sizing(k);
+                let w = fixed(sz.width, c.w);
+                let h = match sz.height {
+                    None => None,
+                    some => fixed(some, c.h),
+                };
+                self.lay(k, Cons { w, h })
             };
             wide = wide.max(s.0);
             tall = tall.max(s.1);
             out.push((k, Some((0.0, 0.0))));
         }
+        // in z order again
+        out.sort_by_key(|(k, _)| kids.iter().position(|x| x == k));
         Out {
             size: (c.w.unwrap_or(wide), c.h.unwrap_or(tall)),
             kids: out,

@@ -402,7 +402,7 @@ pub async fn list(f: &Front, _: &Caller, _: Empty) -> Result<Runners, Error> {
         && let Ok(links) = q.link_health().await
     {
         for r in &mut runners {
-            r.link = links.get(&r.name).copied();
+            r.link = links.get(&r.name).cloned();
         }
     }
     Ok(Runners {

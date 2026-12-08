@@ -233,3 +233,12 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.rayon-core]
 opt-level = 3
+
+# the same for the crates whose model tests run 65-80 s in a debug build (spor: 65,536 events in a graph; the runners'
+# model test: 10,000 proptest cases); only crates with a measured gain are listed
+[profile.dev.package.spor]
+opt-level = 3
+[profile.dev.package.proptest]
+opt-level = 3
+[profile.dev.package.rand_xorshift]
+opt-level = 3

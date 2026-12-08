@@ -46,9 +46,7 @@ impl Documents {
                 top.push_child(node_id(k));
             }
             for b in self.tree.subtree(*r) {
-                if let Some(n) = self.node_of(e, b, &places) {
-                    nodes.push(n);
-                }
+                self.node_of(e, b, &places, &mut nodes);
             }
         }
         nodes.push((WINDOW_NODE, top));
@@ -92,17 +90,22 @@ impl Documents {
         out
     }
 
-    /// Block B's node, or none for a block with no meaning (a spacer). PLACES: the list items' rows.
+    /// Block B's node into OUT, none for a block with no meaning (a spacer); a view's text runs and a canvas's presented
+    /// shapes are nodes of their own under it. PLACES: the list items' rows.
     fn node_of(
         &self,
         e: &mut Engine,
         b: BlockId,
         places: &HashMap<BlockId, (usize, usize)>,
-    ) -> Option<(NodeId, Node)> {
-        let n = self.tree.get(b)?;
+        out: &mut Vec<(NodeId, Node)>,
+    ) {
+        let Some(n) = self.tree.get(b) else {
+            return;
+        };
         let parent = n.parent.and_then(|p| self.tree.get(p));
         let role = match &n.kind {
-            Kind::Spacer => return None,
+            Kind::Spacer => return,
+            Kind::View(_) => AkRole::MultilineTextInput,
             Kind::Text { heading: true, .. } => AkRole::Heading,
             Kind::Text { .. } => AkRole::Label,
             Kind::Icon(_) => AkRole::Image,
@@ -148,15 +151,50 @@ impl Documents {
             node.set_position_in_set(i + 1);
             node.set_size_of_set(len);
         }
-        let kids: Vec<NodeId> = n
+        let mut kids: Vec<NodeId> = n
             .children
             .iter()
             .filter(|c| !matches!(self.tree.get(**c).map(|x| &x.kind), Some(Kind::Spacer)))
             .filter_map(|c| self.key_of(*c))
             .map(node_id)
             .collect();
+        match &n.kind {
+            Kind::View(_) => self.view_meaning(b, &mut node, &mut kids, out),
+            Kind::Canvas { .. } => self.shape_nodes(b, &mut kids, out),
+            _ => {}
+        }
         node.set_children(kids);
-        Some((node_id(n.key), node))
+        out.push((node_id(n.key), node));
+    }
+
+    /// Canvas B's presented shapes as nodes (KIDS gets their ids, OUT the nodes): a button when the object's type has a
+    /// default command, else an image; named by the shape's label or the type's name.
+    fn shape_nodes(&self, b: BlockId, kids: &mut Vec<NodeId>, out: &mut Vec<(NodeId, Node)>) {
+        let (Some(n), Some(shapes)) = (self.tree.get(b), self.lay.shapes.get(&b)) else {
+            return;
+        };
+        for (i, s) in shapes.iter().enumerate() {
+            let Some(o) = s.obj else { continue };
+            let Ok(sub) = u8::try_from(i + 1) else { break };
+            if sub == u8::MAX {
+                break;
+            }
+            let role = if self
+                .pres
+                .by_type
+                .get(o.ty())
+                .is_some_and(|p| p.default.is_some())
+            {
+                AkRole::Button
+            } else {
+                AkRole::Image
+            };
+            let mut node = Node::new(role);
+            node.set_label(greidi::text::name(s.label.as_deref().unwrap_or(o.ty())));
+            let id = NodeId(n.key.item(sub));
+            kids.push(id);
+            out.push((id, node));
+        }
     }
 
     /// Block B's name: its `.label()`, a field's hint, a button's label, or its text projection.

@@ -832,6 +832,30 @@ fn command_has_doc(mac: &syn::Macro) -> bool {
     })
 }
 
+/// The folders that a system keeps its files in: a string that starts with one of them is a system place.
+const PLACE_PREFIXES: &[&str] = &[
+    "/usr/",
+    "/etc/",
+    "/opt/",
+    "/Library/",
+    "/run/current-system",
+];
+
+/// Names that belong to a place (a shell's start file, zsh's `fpath`, the icon theme, the desktop-file folder).
+const PLACE_NAMES: &[&str] = &[
+    ".zshrc",
+    ".bashrc",
+    "fpath",
+    "hicolor",
+    "share/applications",
+];
+
+/// A string literal that names a system place (`no-system-place`, the places standard): it starts with a system
+/// folder, or holds a name that belongs to one.
+fn names_system_place(v: &str) -> bool {
+    PLACE_PREFIXES.iter().any(|p| v.starts_with(p)) || PLACE_NAMES.iter().any(|n| v.contains(n))
+}
+
 /// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`.
 fn is_hex_colour(v: &str) -> bool {
     v.strip_prefix('#').is_some_and(|h| {
@@ -1117,6 +1141,16 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
                 format!(
                     "\"{v}\" is a colour literal: colours come from the kit's tokens (themes/)"
                 ),
+            );
+        }
+        if names_system_place(&v)
+            && let Some(id) = self.rule("no-system-place")
+        {
+            self.hit(
+                s.span(),
+                &id,
+                "no-system-place",
+                format!("\"{v}\" names a place on the system: ask stig::places"),
             );
         }
         // the names stig owns: `HOME`, and the `XDG_` family (the prefix of any of its variables)

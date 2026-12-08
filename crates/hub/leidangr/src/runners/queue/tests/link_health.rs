@@ -29,6 +29,7 @@ fn runners_list_shows_ping_skew_and_last_heard() {
                     ms: -350,
                     within_ms: 12,
                 },
+                slow: None,
             },
             100,
         );
@@ -42,6 +43,7 @@ fn runners_list_shows_ping_skew_and_last_heard() {
                 skew_within_ms: 12,
                 heard_at: 250,
                 ready_at_ms: None,
+                slow: None,
             })
         );
         // a log position is a frame of the runner too: it was heard
@@ -76,6 +78,7 @@ fn a_ready_carries_its_sample_time_to_the_list() {
                     ms: -350,
                     within_ms: 12,
                 },
+                slow: None,
             },
             100,
         );
@@ -97,6 +100,58 @@ fn a_ready_carries_its_sample_time_to_the_list() {
             Some(1_700_000_000_350),
             "the runner's clock is 350 ms behind the hub's"
         );
+    })
+}
+
+// [D] pure (serve frame loop design, item 5): a runner whose `serve` has had a call in flight past `SLOW_CALL_S` names it
+// in its pongs; the hub warns once per call (two such pongs, one WARN), the runner's link shows the call, and the link
+// shows none once a pong names none
+#[test]
+fn a_slow_call_past_the_bound_is_one_warn_and_shown() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        // the WARN is the owner thread's: its lines are captured there
+        let log = q.core(|_| annall::daily::capture());
+        let clock = |age_ms: Option<u64>| LinkEvent::Clock {
+            runner: "r1".into(),
+            skew: health::Skew {
+                ms: 0,
+                within_ms: 5,
+            },
+            slow: age_ms.map(|age_ms| sleipnir::proto::SlowCall {
+                label: "disk-report".into(),
+                attempt: None,
+                age_ms,
+                call: 7,
+            }),
+        };
+        hello(&q, "r1", true, 100);
+        q.on_link(clock(Some(5_000)), 100);
+        assert_eq!(
+            link_of(&q, "r1").and_then(|l| l.slow),
+            None,
+            "a call of 5 s is not slow"
+        );
+        q.on_link(clock(Some(75_000)), 170);
+        q.on_link(clock(Some(85_000)), 180);
+        let text = String::from_utf8_lossy(&saman::lock(&log)).to_string();
+        assert_eq!(text.matches("runs for").count(), 1, "{text}");
+        assert!(
+            text.contains("disk-report") && text.contains("r1"),
+            "{text}"
+        );
+        assert_eq!(
+            link_of(&q, "r1").and_then(|l| l.slow),
+            Some(runstav::methods::runners::SlowCall {
+                label: "disk-report".into(),
+                attempt: None,
+                age_ms: 85_000,
+            })
+        );
+        q.on_link(clock(None), 190);
+        assert_eq!(link_of(&q, "r1").and_then(|l| l.slow), None);
     })
 }
 

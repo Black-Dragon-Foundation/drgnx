@@ -1,9 +1,28 @@
-//! The §5.3 samples in Rust: the file list, an agent's message, the palette and the status bar. Their Luau twins are
-//! the `.luau` files beside this one.
+//! The §5.3 samples in Rust: the file list, an agent's message, the palette, the status bar and the diff view. Their
+//! Luau twins are the `.luau` files beside this one.
 
+use mynd::view::{Deco, ViewModel};
 use mynd::{Args, Level, Role, Style, Ui};
 
-use super::models::{Command, File, Message, Segment};
+use super::models::{Command, File, Hunk, Mark, Message, Segment};
+
+/// Two linked views with their diff marks and a minimap over the new side (the views, the hunks, the removed and the
+/// added lines and the comments are the arguments: a document reads model fields only in its formulas).
+pub fn diff(ui: &mut Ui, a: &Args) -> villa::Result<()> {
+    let (old, new) = (a.obj::<ViewModel>(0)?, a.obj::<ViewModel>(1)?);
+    let (hunks, removed) = (a.list::<Hunk>(2)?, a.list::<Mark>(3)?);
+    let (added, comments) = (a.list::<Mark>(4)?, a.list::<Mark>(5)?);
+    ui.stack(|ui| {
+        ui.split(hunks, |ui| {
+            ui.view(old).read_only().decorate(removed, Deco::Removed);
+            ui.view(new)
+                .decorate(added, Deco::Added)
+                .decorate(comments, Deco::Presented);
+        });
+        ui.minimap(new);
+    });
+    Ok(())
+}
 
 pub fn files(ui: &mut Ui, a: &Args) -> villa::Result<()> {
     let all = a.list::<File>(0)?;

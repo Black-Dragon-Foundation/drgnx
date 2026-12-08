@@ -2241,7 +2241,12 @@ mod tests {
                     missing: vec![],
                 }],
                 // its clock is the hub's
-                Frame::Ping { at, ms } => vec![Frame::Pong { at, ms, now_ms: ms }],
+                Frame::Ping { at, ms } => vec![Frame::Pong {
+                    at,
+                    ms,
+                    now_ms: ms,
+                    slow: None,
+                }],
                 Frame::Probe => vec![Frame::ProbeResult {
                     facts: Some(sleipnir::proto::Facts {
                         disk_free_gb: 100,

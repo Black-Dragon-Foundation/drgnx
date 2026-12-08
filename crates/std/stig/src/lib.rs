@@ -9,6 +9,7 @@
 //! This crate owns the `paths` standard: nothing else reads `HOME` or an `XDG_` variable.
 
 mod env;
+pub mod places;
 
 pub use env::{Env, Xdg};
 

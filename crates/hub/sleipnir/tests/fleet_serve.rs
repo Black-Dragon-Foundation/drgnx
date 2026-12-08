@@ -191,7 +191,12 @@ impl Link {
                     && let Some(w) = saman::lock(&pong).as_mut()
                 {
                     // a link already cut has nobody to answer
-                    drop(w.write(&Frame::Pong { at, ms, now_ms: 0 }));
+                    drop(w.write(&Frame::Pong {
+                        at,
+                        ms,
+                        now_ms: 0,
+                        slow: None,
+                    }));
                 }
                 if tx.send(f).is_err() {
                     break;
@@ -521,7 +526,8 @@ mod serve {
             ms: 777_000,
         });
         b.next("the pong after B's cleanup", |f| {
-            matches!(f, Frame::Pong { at: 777, ms: 777_000, now_ms } if *now_ms > 0).then_some(())
+            matches!(f, Frame::Pong { at: 777, ms: 777_000, now_ms, .. } if *now_ms > 0)
+                .then_some(())
         });
         b.bye();
         // B cleaned its own and nothing of A's

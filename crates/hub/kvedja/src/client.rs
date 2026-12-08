@@ -30,7 +30,7 @@ pub(crate) fn read_line(
     deadline: Instant,
 ) -> Result<String, String> {
     use std::io::Read;
-    let left = deadline.saturating_duration_since(crate::clock::real_now());
+    let left = deadline.saturating_duration_since(eykt::clock::real_now());
     if left.is_zero() {
         return Err("no answer in time".into());
     }
@@ -72,7 +72,7 @@ fn name_of(socket: &Path) -> &Path {
     Path::new(socket.file_name().unwrap_or_default())
 }
 
-pub(crate) fn connect(socket: &Path, within: Duration) -> villa::Result<UnixStream> {
+pub fn connect(socket: &Path, within: Duration) -> villa::Result<UnixStream> {
     let dir = trusted(socket).map_err(|e| villa::Error::invalid(e.to_string()))?;
     match paths::owned_in_trusted(&dir, name_of(socket)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
@@ -89,7 +89,7 @@ pub(crate) fn connect(socket: &Path, within: Duration) -> villa::Result<UnixStre
 
 /// Does a hub answer `ping` on SOCKET?  Its pid.  (A v1 hub sends its challenge first; a v0 hub answers at once.)
 pub fn ping(socket: &Path, within: Duration) -> Option<u32> {
-    let deadline = crate::clock::real_now() + within;
+    let deadline = eykt::clock::real_now() + within;
     let mut s = connect(socket, within).ok()?;
     s.write_all(b"{\"id\":0,\"method\":\"ping\"}\n").ok()?;
     let mut r = BufReader::new(s);
@@ -108,7 +108,7 @@ pub fn ping(socket: &Path, within: Duration) -> Option<u32> {
 /// A v0 line to a Lisp hub, which serves it without a hello: METHOD with no params.  Whether it answered.  The
 /// connection stays until the answer is read: a Lisp hub that finds its client gone does not carry out a `shutdown`.
 pub fn v0_call(socket: &Path, method: &str) -> bool {
-    let deadline = crate::clock::real_now() + Duration::from_secs(2);
+    let deadline = eykt::clock::real_now() + Duration::from_secs(2);
     let Ok(mut s) = connect(socket, Duration::from_secs(2)) else {
         return false;
     };
@@ -133,7 +133,7 @@ impl Client {
     }
 
     pub fn user_at(socket: &Path, within: Duration) -> villa::Result<Client> {
-        let deadline = crate::clock::real_now() + within;
+        let deadline = eykt::clock::real_now() + within;
         let cap_file: PathBuf = paths::cap_path(socket);
         let dir = trusted(socket)?;
         let cap = paths::open_in_trusted(&dir, name_of(&cap_file))
@@ -169,7 +169,7 @@ impl Client {
         let reply = c.call(
             "hello",
             hello,
-            deadline.saturating_duration_since(crate::clock::real_now()),
+            deadline.saturating_duration_since(eykt::clock::real_now()),
         )?;
         let theirs = reply["proof"].as_str().unwrap_or_default();
         if !proof::verify(&proof::hub_proof(&cap, &mine, &hub_nonce), theirs) {
@@ -189,7 +189,7 @@ impl Client {
     /// The next event the hub sends, as its name and data; none when WITHIN passes without one. (A call drops the
     /// events that come while it waits for its answer.)
     pub fn event(&mut self, within: Duration) -> villa::Result<Option<(String, Value)>> {
-        let deadline = crate::clock::real_now() + within;
+        let deadline = eykt::clock::real_now() + within;
         loop {
             let text = match read_line(&mut self.reader, deadline) {
                 Ok(t) => t,
@@ -217,7 +217,7 @@ impl Client {
         within: Duration,
         keep: &mut dyn FnMut(String, Value),
     ) -> villa::Result<Value> {
-        let deadline = crate::clock::real_now() + within;
+        let deadline = eykt::clock::real_now() + within;
         let id = self.next;
         self.next += 1;
         let line = json!({"id": id, "method": method, "params": params}).to_string();

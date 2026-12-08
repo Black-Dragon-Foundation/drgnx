@@ -18,10 +18,11 @@ pub(crate) struct Typed {
     pub run: Run,
 }
 
-/// The typed commands by id.
+/// The typed commands by id, and each type's `move` (a canvas shape dragged and dropped on no target).
 #[derive(Default)]
 pub(crate) struct Table {
     pub by_id: BTreeMap<CommandId, Typed>,
+    pub moves: std::collections::HashMap<&'static str, (CommandId, crate::spatial::MoveFn)>,
 }
 
 fn arg<T: Model>(args: &[AnyObj], i: usize, id: &str) -> villa::Result<Obj<T>> {

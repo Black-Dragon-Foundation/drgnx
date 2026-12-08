@@ -330,6 +330,8 @@ fn power(on_ac: bool) -> TempDir {
 /// the request again, once.
 #[test]
 fn worker_crash_is_reported_and_retried_once() {
+    // the workers crash on purpose: no core dump for the kernel to write (a piped `core_pattern` takes seconds each)
+    draugr::limit_cores().unwrap();
     saman::Executor::new(2).unwrap().block_on(async move {
         let (cache, ac) = (tempfile::tempdir().unwrap(), power(true));
         let marker = cache.path().join("crashed");
@@ -376,6 +378,8 @@ fn worker_crash_is_reported_and_retried_once() {
 #[test]
 fn the_embed_worker_runs_under_the_supervisor() {
     use saman::supervise::{ChildState, DownReason, INTENSITY, WINDOW};
+    // the workers crash on purpose: no core dump for the kernel to write (a piped `core_pattern` takes seconds each)
+    draugr::limit_cores().unwrap();
     saman::Executor::new(2).unwrap().block_on(async move {
         let (cache, ac) = (tempfile::tempdir().unwrap(), power(true));
         let always = WorkerEmbedder::new(spec(

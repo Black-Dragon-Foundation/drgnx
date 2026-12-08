@@ -428,6 +428,7 @@ fn logged_and_clock_frames_coalesce_per_attempt() {
                     ms: 0,
                     within_ms: 1,
                 },
+                slow: None,
             })
             .await;
         }

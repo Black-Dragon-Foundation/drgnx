@@ -123,6 +123,7 @@ tracing-appender.workspace = true
 lexopt.workspace = true
 sha2.workspace = true  # the merge gate's diff hashes
 stofn = { path = "../stofn", version = "0.1.0" }  # the process shim (proc), the shell environment, the unpacker and the helpers that need no clock
+kvedja = { path = "../kvedja", version = "0.1.0" }  # the command-line client: the hub lock, the blocking client, the control socket's client (`lock`, `client`, `control::client` re-export it)
 eykt = { path = "../eykt", version = "0.1.0" }  # the clock (one virtual clock per process), the stall watchdog, the ordered disk writer, the step snapshots, the project of a folder
 vitni = { path = "../vitni", version = "0.1.0" }  # the hub log, runtime.db (schema and opener) and its kv calls
 hattr = { path = "../hattr", version = "0.1.0" }  # the settings the hub reads itself (`settings` re-exports it)

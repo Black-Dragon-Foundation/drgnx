@@ -180,12 +180,24 @@ pub fn place(
     sprites: &Sprites,
     out: &mut Vec<Label>,
 ) {
+    place_by(layer, layer_rect, anchors, &|k| sprites.peek(k), out);
+}
+
+/// [`place`] with each label's size (width, height, generation) from SIZE instead of a sprite cache: a label drawn as
+/// primitives (a name tag's chip and text) has no sprite. A key SIZE gives nothing for gets no label.
+pub fn place_by(
+    layer: u64,
+    layer_rect: Rect,
+    anchors: &[Anchor],
+    size: &dyn Fn(u64) -> Option<(i32, i32, u64)>,
+    out: &mut Vec<Label>,
+) {
     let extent = Rect::new(Px(0), Px(0), Px(layer_rect.w), Px(layer_rect.h));
     let mut order: Vec<&Anchor> = anchors.iter().collect();
     order.sort_by_key(|a| (a.glyph.y, a.glyph.x, a.sprite));
     let mut placed: Vec<Rect> = Vec::new();
     for a in order {
-        let Some((sw, sh, generation)) = sprites.peek(a.sprite) else {
+        let Some((sw, sh, generation)) = size(a.sprite) else {
             continue;
         };
         let below = a.glyph.y <= a.row_top;

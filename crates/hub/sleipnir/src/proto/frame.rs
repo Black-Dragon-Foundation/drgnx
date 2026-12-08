@@ -246,6 +246,20 @@ impl<'de> Deserialize<'de> for KeyValue {
     }
 }
 
+/// A blocking call of `serve` that runs now (serve frame loop design, item 5), as a `pong` names its oldest: what it
+/// is (LABEL: `contract`, `launch`, `disk-report`...), the attempt it is for (`<job>.<attempt>`; none: the runner's
+/// own), how long it has run (AGE_MS), and its number in this `serve` (CALL: the hub warns once per call).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlowCall {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<String>,
+    #[serde(default)]
+    pub age_ms: u64,
+    #[serde(default)]
+    pub call: u64,
+}
+
 /// A key the hub sends for a running attempt: never logged, sent only after `started`, and only where the runner's
 /// trust allows it.
 #[derive(PartialEq, Serialize, Deserialize)]
@@ -783,6 +797,7 @@ pub enum Frame {
     },
     /// The answer to a `ping`: its AT and MS echoed, and NOW_MS the answerer's clock (ms) as it answered. The hub reads
     /// the runner's clock from it NTP-style: the runner's NOW_MS against the midpoint of its own send (MS) and receipt.
+    /// SLOW: a runner's oldest blocking call in flight (serve frame loop design, item 5); none: no call runs.
     Pong {
         #[serde(default)]
         at: u64,
@@ -790,6 +805,8 @@ pub enum Frame {
         ms: u64,
         #[serde(default)]
         now_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slow: Option<SlowCall>,
     },
     /// A clean end; an EOF without it is `link-lost`.
     Bye {

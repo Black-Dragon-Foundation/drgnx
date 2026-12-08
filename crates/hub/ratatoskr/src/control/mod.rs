@@ -15,7 +15,7 @@
 //! its own log through a lossy channel ([`Log`]). A panic in its loop ends the process with 70: a hub without its
 //! control plane is not one that systemd should keep.
 
-pub mod client;
+pub use kvedja::control::client;
 pub mod forced;
 pub mod hangs;
 pub mod mcp;

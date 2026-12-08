@@ -1596,6 +1596,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "villa",
 ]
 
 [[package]]
@@ -3546,6 +3547,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "heiti"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "draugr",
+ "eitri",
+ "inventory",
+ "proptest",
+ "stig",
+ "tempfile",
+ "villa",
+]
+
+[[package]]
 name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4336,6 +4351,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "kvedja"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "draugr",
+ "eitri",
+ "eykt",
+ "libc",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde_json",
+ "stofn",
+ "stund",
+ "tempfile",
+ "tracing",
+ "villa",
+]
+
+[[package]]
 name = "landlock"
 version = "0.4.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4522,6 +4557,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 name = "logi"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "bytemuck",
  "glitnir",
  "kvardi",
@@ -4530,6 +4566,7 @@ dependencies = [
  "saman",
  "stund",
  "tidindi",
+ "vag",
  "villa",
  "wgpu",
 ]
@@ -4836,6 +4873,7 @@ dependencies = [
 name = "mynd"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "bod",
  "eitri",
  "glitnir",
@@ -4845,15 +4883,24 @@ dependencies = [
  "mlua",
  "mot",
  "notify",
+ "proptest",
  "raun",
  "saman",
  "serde",
+ "serde_json",
+ "skjal",
+ "skra",
+ "skuggsja",
  "stafr",
+ "straumr",
  "stund",
  "tafl",
+ "tidindi",
  "tracing",
  "trybuild",
  "unicode-segmentation",
+ "vag",
+ "vefr",
  "villa",
 ]
 
@@ -5925,6 +5972,7 @@ dependencies = [
  "hyper-util",
  "kall",
  "kanna",
+ "kvedja",
  "las",
  "leidangr",
  "lexopt",
@@ -7499,6 +7547,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 name = "stig"
 version = "0.1.0"
 dependencies = [
+ "eitri",
  "rustix",
  "tempfile",
  "villa",
@@ -7645,6 +7694,7 @@ name = "stund"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "rustix",
  "skuld",
  "stund",
  "tokio",

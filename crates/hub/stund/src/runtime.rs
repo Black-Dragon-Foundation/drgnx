@@ -283,6 +283,17 @@ pub mod real {
         Instant::now()
     }
 
+    /// The CPU time the calling thread has used so far: for a budget of CPU work (a Luau formula's), which a thread
+    /// that waits for a core on a loaded machine must not use up. Only differences between two readings on one thread
+    /// mean anything.
+    pub fn thread_cpu() -> Duration {
+        let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+        Duration::new(
+            u64::try_from(t.tv_sec).unwrap_or(0),
+            u32::try_from(t.tv_nsec).unwrap_or(0),
+        )
+    }
+
     /// F, or [`super::Elapsed`] once D has passed on tokio's clock (the system's, or the paused one inside a test that
     /// paused tokio's time), whatever clock is installed: for a limit on something outside the process.
     pub async fn timeout<F: std::future::Future>(

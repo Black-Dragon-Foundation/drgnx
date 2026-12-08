@@ -3,8 +3,10 @@
 //! `s.q`) goes to the reader of the formula being run, which reads through the engine's `Rd` and so records the read;
 //! with no formula running, a read raises. `rawget`, `rawset`, `rawlen` and `rawequal` on a proxy raise.
 //!
-//! A formula runs its Luau function with the reader set and the 8 ms budget armed. A Luau error (the budget's, a write,
-//! a raw read) ends the run as a panic of the formula: the engine keeps the old value and the error, shown in place.
+//! A formula runs its Luau function with the reader set and the 8 ms budget armed: 8 ms of the UI thread's CPU time in
+//! Luau itself. A wait for a core (a loaded machine) uses none of it, and neither does a read of a proxy (the engine's
+//! own work, timed and given back). A Luau error (the budget's, a write, a raw read) ends the run as a panic of the
+//! formula: the engine keeps the old value and the error, shown in place.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -12,12 +14,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use mlua::{Function, Lua as Vm, Table, Value, VmState};
-use stund::real::Instant;
+use stund::real::thread_cpu;
 use tafl::{AnyList, AnyObj, CellId, Dyn, Key, Rd, State};
 
 use super::types::Types;
 
-/// How long one formula's Luau may run: real time, as it bounds CPU work, never a wait.
+/// How long one formula's Luau may run: the thread's CPU time, as it bounds CPU work, never a wait.
 pub(crate) const BUDGET: Duration = Duration::from_millis(8);
 
 /// The registry key of the reader of the formula being run.
@@ -62,7 +64,8 @@ pub(crate) struct Ctx {
     pub types: Rc<RefCell<Types>>,
     handles: RefCell<Vec<Handle>>,
     slots: RefCell<HashMap<HKey, usize>>,
-    deadline: Rc<Cell<Option<Instant>>>,
+    /// The thread CPU time at which the running formula's budget ends (none outside a formula).
+    deadline: Rc<Cell<Option<Duration>>>,
     /// The proxies' metamethods: made once.
     index: Function,
     newindex: Function,
@@ -71,10 +74,10 @@ pub(crate) struct Ctx {
 
 impl Ctx {
     pub fn new(vm: Vm, types: Rc<RefCell<Types>>) -> mlua::Result<Rc<Ctx>> {
-        let deadline: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+        let deadline: Rc<Cell<Option<Duration>>> = Rc::new(Cell::new(None));
         let d = deadline.clone();
         vm.set_interrupt(move |_| match d.get() {
-            Some(at) if Instant::now() >= at => Err(mlua::Error::runtime(format!(
+            Some(at) if thread_cpu() >= at => Err(mlua::Error::runtime(format!(
                 "the function ran past its {} ms budget and was stopped",
                 BUDGET.as_millis()
             ))),
@@ -200,8 +203,16 @@ impl Ctx {
     /// F with R as the reader of every proxy read (the formula being run); the outer reader is back after.
     pub fn with_reader<T>(&self, r: &Rd, f: impl FnOnce() -> mlua::Result<T>) -> mlua::Result<T> {
         self.vm.scope(|s| {
-            let rd =
-                s.create_function(|lua, (t, k): (Table, Value)| self.read_in(lua, r, &t, k))?;
+            let rd = s.create_function(|lua, (t, k): (Table, Value)| {
+                // the engine's work for the read is not the formula's Luau: its CPU time is given back
+                let t0 = thread_cpu();
+                let out = self.read_in(lua, r, &t, k);
+                if let Some(at) = self.deadline.get() {
+                    self.deadline
+                        .set(Some(at + thread_cpu().saturating_sub(t0)));
+                }
+                out
+            })?;
             let old: Value = self.vm.named_registry_value(READER)?;
             self.vm.set_named_registry_value(READER, rd)?;
             let out = f();
@@ -213,7 +224,7 @@ impl Ctx {
     /// Run RUN (a call of Luau) as a formula read through R, under the budget. An error ends the run as the formula's
     /// panic: the engine keeps the old value and shows the error in place.
     pub fn formula<T>(&self, r: &Rd, run: impl FnOnce() -> mlua::Result<T>) -> T {
-        let outer = self.deadline.replace(Instant::now().checked_add(BUDGET));
+        let outer = self.deadline.replace(thread_cpu().checked_add(BUDGET));
         let out = self.with_reader(r, run);
         self.deadline.set(outer);
         match out {

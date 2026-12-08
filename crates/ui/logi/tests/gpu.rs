@@ -189,17 +189,31 @@ fn a_device_failure_disables_the_gpu_with_one_notice() {
 
 #[test]
 fn the_first_frame_never_waits_for_the_device() {
-    let (mut g, _, _) = gpu();
-    let t0 = stund::Instant::now();
-    g.wake();
-    let ready_now = g.ready();
-    let took = t0.elapsed();
-    assert!(
-        took < Duration::from_millis(2),
-        "waking took {took:?} on the caller's thread"
+    // The pool's one worker is held while `wake` runs, so the device cannot be made on the pool: a `wake` that made it
+    // on the caller's thread is ready at once. No wall-clock bound: a loaded machine pauses a thread, it does not wait.
+    let pool = Arc::new(saman::Executor::new(1).expect("the work pool"));
+    let mut g = Gpu::new(
+        pool.clone(),
+        Arc::new(stund::Manual::default()),
+        Arc::new(tidindi::Notices::new()),
     );
-    assert!(!ready_now, "a device made inside wake");
+    let (started, on) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let _hold = pool.spawn("test:hold", async move {
+        saman::delivered(started.send(()), "the test");
+        // the worker blocks here until the test lets it go
+        held.recv().unwrap_or(());
+    });
+    on.recv().expect("the hold never started");
+    g.wake();
+    assert!(!g.ready(), "a device was made inside wake");
     assert_eq!(*g.state(), State::Waking);
     // until it is ready, a raster is refused and the CPU draws
     assert!(draw(&mut g).is_err());
+    saman::delivered(release.send(()), "the hold");
+    assert!(
+        g.wait_ready(Duration::from_secs(30)),
+        "no device once the pool was free: {:?}",
+        g.state()
+    );
 }

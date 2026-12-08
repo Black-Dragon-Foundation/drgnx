@@ -17,7 +17,7 @@ use forseti::{Limits, Profile, Verdict};
 use std::collections::{BTreeSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 /// State the fake shares with the test, behind a lock: the fake is `Send + Sync` as every platform is.
 pub type Shared<T> = Arc<Mutex<T>>;
@@ -61,6 +61,38 @@ pub struct Calls {
 /// The units the fake says are up, shared with the test.
 pub type Up = Shared<BTreeSet<String>>;
 
+/// A gate on some of the fake's calls (`contract`, `reservations`, `launch`, `kill`): each says its name as it begins,
+/// and the one the gate holds waits until the test lets it through, so a test sees what `serve` does while a call of
+/// the machine is slow.
+pub struct Gate {
+    held: &'static str,
+    open: Mutex<mpsc::Receiver<()>>,
+    said: Mutex<mpsc::Sender<&'static str>>,
+}
+
+impl Gate {
+    /// A gate that holds the calls named HELD: the test lets one through for each `()` it sends on the first end, and
+    /// every one for good when it drops it; it hears each call's name, held or not, on the second.
+    pub fn new(held: &'static str) -> (Arc<Gate>, mpsc::Sender<()>, mpsc::Receiver<&'static str>) {
+        let (open_tx, open) = mpsc::channel();
+        let (said, heard) = mpsc::channel();
+        let gate = Gate {
+            held,
+            open: Mutex::new(open),
+            said: Mutex::new(said),
+        };
+        (Arc::new(gate), open_tx, heard)
+    }
+
+    fn at(&self, call: &'static str) {
+        saman::delivered(saman::lock(&self.said).send(call), "the test's ear");
+        if call == self.held {
+            // a gate the test dropped is open for good
+            let _opened = saman::lock(&self.open).recv().is_ok();
+        }
+    }
+}
+
 /// The fake machine: a 32 GB, 8-core workstation with 500 of 1000 GB free, where every launched attempt passes.
 pub struct Fake {
     /// The folder of the reservation files.
@@ -80,9 +112,18 @@ pub struct Fake {
     /// What the host lacks of the runner contract (`hello-ok`'s `missing`, the health check's judgement); empty: it
     /// meets the contract. One item by default, so a test of `serve` alone sees the answer of a host that lacks one.
     pub missing: Vec<Missing>,
+    /// The gate on its calls, when a test holds one ([`Gate`]).
+    pub gate: Option<Arc<Gate>>,
 }
 
 impl Fake {
+    /// The call NAME begins: said to the gate, and held there when it holds that call.
+    fn at(&self, name: &'static str) {
+        if let Some(g) = &self.gate {
+            g.at(name);
+        }
+    }
+
     /// A fake that meets the runner contract: what the hub's tests of the in-process runner run `serve` on, so the
     /// runner's health check passes.
     pub fn healthy(runtime: PathBuf) -> Fake {
@@ -106,6 +147,7 @@ impl Fake {
                 what: "fake item".into(),
                 fix: "nothing to do".into(),
             }],
+            gate: None,
         }
     }
 }
@@ -146,6 +188,7 @@ impl Platform for Fake {
         self.boot_id.clone()
     }
     fn contract(&self) -> Result<Facts, Vec<Missing>> {
+        self.at("contract");
         if !self.missing.is_empty() {
             return Err(self.missing.clone());
         }
@@ -168,6 +211,7 @@ impl Platform for Fake {
         (None, features)
     }
     fn reservations(&self) -> Reservations {
+        self.at("reservations");
         Reservations::at(&self.runtime)
     }
     fn start_time(&self, _pid: u32) -> io::Result<u64> {
@@ -184,6 +228,7 @@ impl Platform for Fake {
             .ok_or_else(|| villa::Error::unavailable("the fake's units command fails"))
     }
     fn launch(&self, req: &LaunchReq) -> villa::Result<(String, u32)> {
+        self.at("launch");
         let unit = format!("fake-{}", req.meta.r.job);
         {
             let mut c = saman::lock(&self.calls);
@@ -235,6 +280,7 @@ impl Platform for Fake {
         saman::lock(&self.up).contains(unit)
     }
     fn kill(&self, id: &str) -> villa::Result<()> {
+        self.at("kill");
         saman::lock(&self.calls).killed.push(id.to_string());
         Ok(())
     }
