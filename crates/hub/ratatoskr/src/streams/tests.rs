@@ -567,7 +567,7 @@ fn the_seal_key_is_made_only_when_there_is_none() {
 
     // a key file that is cut short is damage, not a missing key: it is refused and not replaced
     let path = d.path().join("seal.key");
-    eitri::fs::write(&path, &[1u8; 10]).unwrap();
+    eitri::fs::write(&path, [1u8; 10]).unwrap();
     let refused = seal_key(d.path()).expect_err("a key of the wrong length");
     assert_eq!(refused.kind(), villa::Kind::Invalid);
     assert_eq!(
