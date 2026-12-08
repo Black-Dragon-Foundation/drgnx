@@ -1069,9 +1069,21 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 | `serve-sample` | 1 | 2 | `ready`'s machine read, the telemetry targets, the watchdog's files |
 | `serve-admit` | 1 | 16 | an offer's admission, a grow |
 | `serve-attempt` | 2 | 32 | a start (checkout, slot, launch), a units-plan launch, an end (`finish`), a setup failure |
-| `serve-control` | 2 | 64 | kills, pauses, weights, IO caps, the island, keys to a helper, marks, `attach`, `done`, pins, the heartbeat |
+| `serve-control` | 2 | 64 | kills, pauses, weights, IO caps, the island, keys to a helper, marks, `attach`, `done`, pins, the heartbeat, the jobserver's pool (made, sized) |
 | `serve-sync` | 2 | 32 | blobs, bundle chunks and their unpack, the sync need, the origin fetch |
 | `serve-pump` | 1 | 1 | one pass over every attempt's log |
+| `serve-guard` | 1 | 2 | the disk guard: the free-space check's reconcile and sizing, a pass's plan and its removals |
+| `serve-copy` | 2 | 32 | artifact copies: an export's staging and chunk reads, an import's begin, chunk writes and end |
+
+- **The owner never waits on the disk or a pipe in its steady state.** Every read or write of a file, a fifo, a
+  command or the machine after the first frame is a call. Only what runs once may stay on the owner: the read of
+  `runner.conf` when the telemetry sampler starts, `resume_all` at the start and at the end, and the making of the
+  cleanup pass (a closure; the pass itself runs on a thread of its own).
+- **A copy is held as an attempt is.** A copy's frames (`export`, `import-begin`, `import-chunk`, `copy-cancel`)
+  wait for the call that holds the copy (`copy:<id>`, attempt 0), so chunks are written in order. A resume's new
+  offset drops the chunks read for the old one.
+- **The jobserver's pool** is made with the first job that takes part; the starts that come while it is made wait for
+  it, in order, and start without it when it can't be made.
 
 - **One call at a time per attempt.** A call for an attempt holds it: a frame for that attempt waits in the attempt's
   own queue, in order, and the owner hands it on when the call ends. Frames for other attempts, and pings, go on.
@@ -1081,8 +1093,9 @@ comes back to the loop as `Event::Done`, which the owner applies. The classes (t
 - **Owner updates first.** A control that changes the owner's view (a pause, a weight, an IO cap, the island) sets it
   at once and sets it back when the call fails.
 - **A stuck call shows.** Each `pong` names the oldest call in flight (`slow`: its label, its attempt, its age); the
-  hub warns once per call past 60 s and `runner list` shows it. The loop's own beat (`serve-owner`: frame, event or
-  tick, budget 1 s) is read by a watchdog thread, which writes one line to `serve`'s log for each stand-still.
+  hub warns once per call past 60 s and `runner list` shows it. The loop's own beat (`serve-owner`: its start, then
+  frame, event or tick, budget 1 s) is read by a watchdog thread, which writes one line to `serve`'s log for each
+  stand-still (test: `serve::loop_tests::the_watchdog_says_when_the_loop_stands_still`).
 - **No loop, no thread.** A `Serve` driven by hand (a unit test, no event channel) runs each call where it is asked
   for, in order.
 - The hub may see `ready`, `inventory` and the disk report after `hello-ok` in any order. Key-use lines are counted

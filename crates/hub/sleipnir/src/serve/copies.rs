@@ -1,16 +1,20 @@
 //! `serve`'s side of an artifact copy (artifact placement spec §6.2): the hub relays the bytes between two runners;
-//! this runner is the source of some copies and the target of others.
+//! this runner is the source of some copies and the target of others. Every read and write of a copy runs on the
+//! `serve-copy` class ([`super::calls::COPY`]), and a copy's frames wait their turn as an attempt's do
+//! ([`super::calls::copy_key`]): the loop never waits on the disk for a copy.
 //!
 //! - **Source.** `export` makes the artifact's stream a staging file under `exports/` (a folder's tar, an image's
-//!   `podman save`), on a thread, as its own register item; the artifact and the file are held while the copy reads
-//!   them. Each tick sends the next chunks from the asked offset (`export-chunk`, with the stream's size and the
-//!   artifact's digest); after the last one the holds go and so does the file. A resume asks again from its offset.
+//!   `podman save`) as its own register item; the artifact and the file are held while the copy reads them. Each tick
+//!   reads the next chunks of every export from the asked offset in one call (`export-chunk`, with the stream's size
+//!   and the artifact's digest); after the last one the holds go and so does the file. A resume asks again from its
+//!   offset, and chunks read for the old offset are dropped.
 //! - **Target.** `import-begin` answers what the target has (`import-part`); each `import-chunk` at that offset is
-//!   added; at the stream's end the artifact is unpacked or loaded, checked against the digest and committed, on a
-//!   thread, and `imported` says how it ended. A lost link keeps the bytes for the resume.
+//!   added; at the stream's end the artifact is unpacked or loaded, checked against the digest and committed, and
+//!   `imported` says how it ended. A lost link keeps the bytes for the resume.
 //! - `copy-cancel` ends either side (an import keeps its bytes).
 
-use super::{Event, Next, Serve};
+use super::calls::{self, copy_key};
+use super::{Next, Serve};
 use crate::artifact::export::{self, Staged};
 use crate::artifact::import::Import;
 use crate::artifact::store::{KINDS, Store, content_digest};
@@ -20,7 +24,7 @@ use forseti::ArtifactKey;
 use forseti::artifact::{Variant, item_id};
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The most chunks one export sends per tick, so one copy never starves the loop.
 const CHUNKS_PER_TICK: usize = 8;
@@ -34,15 +38,24 @@ struct Export {
     digest: String,
 }
 
-/// The copies of this runner: the exports asked for (staging, or being sent) and the imports coming in.
+/// The copies of this runner: the exports being sent and the imports coming in (an import is out of the map while a
+/// call writes to it; its copy's frames wait for the call).
 #[derive(Default)]
 pub(crate) struct Copies {
-    /// Exports whose staging file is being made: the artifact's id, the offset the hub asked for, and whether the copy
-    /// was cancelled meanwhile.
-    staging: BTreeMap<String, (String, u64, bool)>,
     exports: BTreeMap<String, Export>,
     imports: BTreeMap<String, Import>,
 }
+
+/// What a call made of an import's chunk.
+enum Chunked {
+    /// Kept (or not this stream's): the import waits for the next chunk.
+    Kept(Import),
+    /// The import ended: its `imported` frame.
+    Ended(Frame),
+}
+
+/// The chunks one export's read gave, from the offset asked: each at its offset, or why the read failed.
+type Reads = Vec<Result<(u64, Vec<u8>), String>>;
 
 /// The artifact's stream made into a staging file in ROOT for copy COPY: a folder's tar, an image's archive. The
 /// artifact (ITEM) and the file are held for the copy.
@@ -122,6 +135,55 @@ fn finish(root: &Path, copy: String, imp: Import) -> Frame {
     }
 }
 
+/// Import IMP of copy COPY in ROOT takes the chunk at OFFSET of a stream of TOTAL bytes: added; at the stream's end
+/// the artifact is made.
+fn take_chunk(
+    root: &Path,
+    copy: String,
+    mut imp: Import,
+    (offset, total, bytes): (u64, u64, Vec<u8>),
+) -> Chunked {
+    if total > 0 {
+        imp.expect(total);
+    }
+    // a chunk an older stream still sends is not this one's
+    if offset != imp.have() {
+        return Chunked::Kept(imp);
+    }
+    if let Err(e) = imp.write(offset, &bytes) {
+        return Chunked::Ended(Frame::Imported {
+            copy,
+            digest: None,
+            error: Some(room_words(&e.to_string())),
+        });
+    }
+    if !imp.complete() {
+        return Chunked::Kept(imp);
+    }
+    Chunked::Ended(finish(root, copy, imp))
+}
+
+/// The next chunks of the staging file at PATH (TOTAL bytes) from OFFSET, up to [`CHUNKS_PER_TICK`]; a failed read
+/// ends them.
+fn read_chunks(path: &Path, offset: u64, total: u64) -> Reads {
+    let mut out = vec![];
+    let mut at = offset;
+    while out.len() < CHUNKS_PER_TICK && at < total {
+        match read_at(path, at, MAX_CHUNK) {
+            Ok(bytes) => {
+                let n = bytes.len() as u64;
+                out.push(Ok((at, bytes)));
+                at += n;
+            }
+            Err(e) => {
+                out.push(Err(e.to_string()));
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// An error's words, with "no room" when the disk was full (the hub reads it so).
 fn room_words(e: &str) -> String {
     if e.contains("No space left") {
@@ -154,33 +216,43 @@ impl<W: Write + 'static> Serve<W> {
             } => {
                 let store = Store::at(&self.cfg.root);
                 let key = ArtifactKey(key);
-                match Import::begin(&store, &project, variant, &kind, &key, total, &digest) {
-                    Ok(i) => {
-                        let have = i.have();
-                        self.disk.copies.imports.insert(copy.clone(), i);
-                        self.send(&Frame::ImportPart { copy, have })
-                    }
-                    Err(e) => self.send(&Frame::Imported {
-                        copy,
-                        digest: None,
-                        error: Some(e.to_string()),
-                    }),
-                }
+                let hold = copy_key(&copy);
+                self.call(
+                    &calls::COPY,
+                    "import-begin",
+                    Some(hold),
+                    move || {
+                        Import::begin(&store, &project, variant, &kind, &key, total, &digest).map(
+                            |i| {
+                                let have = i.have();
+                                (i, have)
+                            },
+                        )
+                    },
+                    move |s, done| match done.and_then(|r| r) {
+                        Ok((i, have)) => {
+                            s.disk.copies.imports.insert(copy.clone(), i);
+                            s.send(&Frame::ImportPart { copy, have })
+                        }
+                        Err(e) => s.send(&Frame::Imported {
+                            copy,
+                            digest: None,
+                            error: Some(e.to_string()),
+                        }),
+                    },
+                )
             }
             Frame::ImportChunk {
                 copy,
                 offset,
                 total,
                 bytes,
-            } => self.import_chunk(copy, offset, total, &bytes),
+            } => self.import_chunk(copy, offset, total, bytes),
             Frame::CopyCancel { copy } => {
                 // an import keeps its bytes for a resume; an export lets its artifact and its file go
                 self.disk.copies.imports.remove(&copy);
-                if let Some(s) = self.disk.copies.staging.get_mut(&copy) {
-                    s.2 = true;
-                }
                 if let Some(x) = self.disk.copies.exports.remove(&copy) {
-                    self.export_end(&x);
+                    self.export_end(x);
                 }
                 Next::Go
             }
@@ -193,7 +265,8 @@ impl<W: Write + 'static> Serve<W> {
         }
     }
 
-    /// The hub asks for copy COPY of an artifact from OFFSET: sent from its staging file, made first when there is none.
+    /// The hub asks for copy COPY of an artifact from OFFSET: sent from its staging file, made first when there is none
+    /// (on the copy class, holding the copy: its next frames wait for the file).
     fn export(
         &mut self,
         copy: String,
@@ -207,80 +280,37 @@ impl<W: Write + 'static> Serve<W> {
             x.offset = offset;
             return Next::Go;
         }
-        if let Some(s) = self.disk.copies.staging.get_mut(&copy) {
-            (s.1, s.2) = (offset, false);
-            return Next::Go;
-        }
-        let item = item_id(variant, project, &key);
         if !KINDS.contains(&kind) {
             return self.export_failed(copy, format!("{kind:?} is no artifact kind"));
         }
-        self.disk
-            .copies
-            .staging
-            .insert(copy.clone(), (item.clone(), offset, false));
+        let item = item_id(variant, project, &key);
         let root = self.cfg.root.clone();
         let (project, kind, c) = (project.to_string(), kind.to_string(), copy.clone());
-        let what = move || stage(&root, &c, &item, (&project, variant, &kind, &key));
-        match self.events.clone() {
-            Some(tx) => {
-                let id = copy.clone();
-                let started = saman::spawn_thread("sleipnir-export", move || {
-                    let r = what();
-                    if tx.send(Event::Staged(id, r)).is_err() {
-                        tracing::debug!("an export was staged after serve ended");
-                    }
-                });
-                match started {
-                    Ok(_) => Next::Go,
-                    Err(e) => {
-                        self.disk.copies.staging.remove(&copy);
-                        self.export_failed(copy, format!("the export did not start: {e}"))
-                    }
-                }
-            }
-            None => {
-                let r = what();
-                self.staged(&copy, r)
-            }
-        }
-    }
-
-    /// The staging file of copy COPY is made (or why not): its chunks go from the next tick.
-    pub(super) fn staged(&mut self, copy: &str, r: villa::Result<Staged>) -> Next {
-        let Some((item, offset, cancelled)) = self.disk.copies.staging.remove(copy) else {
-            return Next::Go;
-        };
-        if cancelled {
-            if let Ok(staged) = r {
-                self.export_end(&Export {
-                    item,
-                    staged,
-                    offset,
-                    digest: String::new(),
-                });
-            }
-            return Next::Go;
-        }
-        match r {
-            Ok(staged) => {
-                let digest = Register::open(&self.cfg.root)
+        self.call(
+            &calls::COPY,
+            "export-stage",
+            Some(copy_key(&copy)),
+            move || {
+                let staged = stage(&root, &c, &item, (&project, variant, &kind, &key))?;
+                let digest = Register::open(&root)
                     .ok()
                     .and_then(|reg| reg.digest_of(&item))
                     .unwrap_or_default();
-                self.disk.copies.exports.insert(
-                    copy.to_string(),
-                    Export {
-                        item,
-                        staged,
-                        offset,
-                        digest,
-                    },
-                );
-                Next::Go
-            }
-            Err(e) => self.export_failed(copy.to_string(), room_words(&e.to_string())),
-        }
+                Ok::<_, villa::Error>(Export {
+                    item,
+                    staged,
+                    offset,
+                    digest,
+                })
+            },
+            move |s, done| match done.and_then(|r| r) {
+                Ok(x) => {
+                    s.disk.copies.exports.insert(copy, x);
+                    Next::Go
+                }
+                Err(e) => s.export_failed(copy, room_words(&e.to_string())),
+            },
+        )
     }
 
     fn export_failed(&mut self, copy: String, error: String) -> Next {
@@ -294,38 +324,88 @@ impl<W: Write + 'static> Serve<W> {
         })
     }
 
-    /// Export X ended: its artifact is at rest again, and its staging file goes.
-    fn export_end(&self, x: &Export) {
-        match Register::open(&self.cfg.root) {
-            Ok(mut reg) => {
-                super::note("the export", export::release(&mut reg, &x.item, epoch_s()));
-                export::unstage(&mut reg, &x.staged);
-            }
-            Err(e) => annall::eline!("sleipnir serve: the export's end: {e}"),
-        }
+    /// Export X ended: its artifact is at rest again, and its staging file goes (on the copy class).
+    fn export_end(&mut self, x: Export) {
+        let root = self.cfg.root.clone();
+        self.call(
+            &calls::COPY,
+            "export-end",
+            None,
+            move || match Register::open(&root) {
+                Ok(mut reg) => {
+                    super::note("the export", export::release(&mut reg, &x.item, epoch_s()));
+                    export::unstage(&mut reg, &x.staged);
+                }
+                Err(e) => annall::eline!("sleipnir serve: the export's end: {e}"),
+            },
+            |_, done| {
+                if let Err(e) = done {
+                    annall::eline!("sleipnir serve: the export's end: {e}");
+                }
+                Next::Go
+            },
+        );
     }
 
-    /// Each export's next chunks, up to [`CHUNKS_PER_TICK`]; an export whose last chunk went ends.
+    /// Each export's next chunks, read in one call on the copy class (one at a time); an export whose last chunk went
+    /// ends.
     pub(super) fn copies_tick(&mut self) -> Next {
-        let copies: Vec<String> = self.disk.copies.exports.keys().cloned().collect();
-        for copy in copies {
-            for _ in 0..CHUNKS_PER_TICK {
-                let Some(x) = self.disk.copies.exports.get(&copy) else {
+        if self.disk.copies.exports.is_empty() || self.running("copies") {
+            return Next::Go;
+        }
+        let asks: Vec<(String, PathBuf, u64, u64)> = self
+            .disk
+            .copies
+            .exports
+            .iter()
+            .filter(|(c, _)| !self.busy(&copy_key(c)))
+            .map(|(c, x)| (c.clone(), x.staged.path.clone(), x.offset, x.staged.total))
+            .collect();
+        if asks.is_empty() {
+            return Next::Go;
+        }
+        self.call(
+            &calls::COPY,
+            "copies",
+            None,
+            move || {
+                asks.into_iter()
+                    .map(|(copy, path, offset, total)| {
+                        (copy, offset, read_chunks(&path, offset, total))
+                    })
+                    .collect::<Vec<_>>()
+            },
+            |s, done| match done {
+                Ok(read) => s.copies_read(read),
+                Err(e) => {
+                    annall::eline!("sleipnir serve: the exports' chunks: {e}");
+                    Next::Go
+                }
+            },
+        )
+    }
+
+    /// The chunks READ gave each export, from the offset it was read at: sent, unless the hub asked for another offset
+    /// meanwhile; an export at its end, or whose read failed, ends.
+    fn copies_read(&mut self, read: Vec<(String, u64, Reads)>) -> Next {
+        for (copy, from, chunks) in read {
+            if self
+                .disk
+                .copies
+                .exports
+                .get(&copy)
+                .is_none_or(|x| x.offset != from)
+            {
+                continue;
+            }
+            for chunk in chunks {
+                let Some(x) = self.disk.copies.exports.get_mut(&copy) else {
                     break;
                 };
-                if x.offset >= x.staged.total {
-                    if let Some(x) = self.disk.copies.exports.remove(&copy) {
-                        self.export_end(&x);
-                    }
-                    break;
-                }
-                let read = read_at(&x.staged.path, x.offset, MAX_CHUNK);
-                let (offset, total, digest) = (x.offset, x.staged.total, x.digest.clone());
-                let f = match read {
-                    Ok(bytes) => {
-                        if let Some(x) = self.disk.copies.exports.get_mut(&copy) {
-                            x.offset += bytes.len() as u64;
-                        }
+                let (total, digest) = (x.staged.total, x.digest.clone());
+                let f = match chunk {
+                    Ok((offset, bytes)) => {
+                        x.offset = offset + bytes.len() as u64;
                         Frame::ExportChunk {
                             copy: copy.clone(),
                             offset,
@@ -336,15 +416,16 @@ impl<W: Write + 'static> Serve<W> {
                         }
                     }
                     Err(e) => {
+                        let offset = x.offset;
                         if let Some(x) = self.disk.copies.exports.remove(&copy) {
-                            self.export_end(&x);
+                            self.export_end(x);
                         }
                         Frame::ExportChunk {
                             copy: copy.clone(),
                             offset,
                             total,
                             digest,
-                            error: Some(e.to_string()),
+                            error: Some(e),
                             bytes: vec![],
                         }
                     }
@@ -353,56 +434,46 @@ impl<W: Write + 'static> Serve<W> {
                     return Next::Stop;
                 }
             }
+            if self
+                .disk
+                .copies
+                .exports
+                .get(&copy)
+                .is_some_and(|x| x.offset >= x.staged.total)
+                && let Some(x) = self.disk.copies.exports.remove(&copy)
+            {
+                self.export_end(x);
+            }
         }
         Next::Go
     }
 
-    /// Copy COPY's chunk at OFFSET of a stream of TOTAL bytes: added; at the stream's end the artifact is made.
-    fn import_chunk(&mut self, copy: String, offset: u64, total: u64, bytes: &[u8]) -> Next {
-        let Some(imp) = self.disk.copies.imports.get_mut(&copy) else {
+    /// Copy COPY's chunk at OFFSET of a stream of TOTAL bytes: added on the copy class, holding the copy; at the
+    /// stream's end the artifact is made.
+    fn import_chunk(&mut self, copy: String, offset: u64, total: u64, bytes: Vec<u8>) -> Next {
+        let Some(imp) = self.disk.copies.imports.remove(&copy) else {
             tracing::debug!(copy = %copy, "a chunk of no import here");
             return Next::Go;
         };
-        if total > 0 {
-            imp.expect(total);
-        }
-        // a chunk an older stream still sends is not this one's
-        if offset != imp.have() {
-            return Next::Go;
-        }
-        if let Err(e) = imp.write(offset, bytes) {
-            self.disk.copies.imports.remove(&copy);
-            return self.send(&Frame::Imported {
-                copy,
-                digest: None,
-                error: Some(room_words(&e.to_string())),
-            });
-        }
-        if !imp.complete() {
-            return Next::Go;
-        }
-        let Some(imp) = self.disk.copies.imports.remove(&copy) else {
-            return Next::Go;
-        };
-        let root = self.cfg.root.clone();
-        match self.events.clone() {
-            Some(tx) => {
-                let started = saman::spawn_thread("sleipnir-import", move || {
-                    let f = finish(&root, copy, imp);
-                    if tx.send(Event::Telemetry(f)).is_err() {
-                        tracing::debug!("an import ended after serve ended");
-                    }
-                });
-                if let Err(e) = started {
-                    annall::eline!("sleipnir serve: the import did not finish: {e}");
+        let (root, c) = (self.cfg.root.clone(), copy.clone());
+        self.call(
+            &calls::COPY,
+            "import-chunk",
+            Some(copy_key(&copy)),
+            move || take_chunk(&root, c, imp, (offset, total, bytes)),
+            move |s, done| match done {
+                Ok(Chunked::Kept(imp)) => {
+                    s.disk.copies.imports.insert(copy, imp);
+                    Next::Go
                 }
-                Next::Go
-            }
-            None => {
-                let f = finish(&root, copy, imp);
-                self.send(&f)
-            }
-        }
+                Ok(Chunked::Ended(f)) => s.send(&f),
+                Err(e) => s.send(&Frame::Imported {
+                    copy,
+                    digest: None,
+                    error: Some(room_words(&e.to_string())),
+                }),
+            },
+        )
     }
 }
 

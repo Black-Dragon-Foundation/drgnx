@@ -355,7 +355,7 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
             .collect::<Vec<_>>(),
     );
     assert_eq!(want.len(), 2, "{want:?}");
-    let ids = s.live_ids();
+    let ids = s.live_held();
     for id in &want {
         assert!(ids.contains(id), "{id} is not kept: {ids:?}");
     }
@@ -1471,14 +1471,15 @@ fn an_active_image_artifacts_image_is_live() {
     let (mut s, _out, _calls, _) = serve(d.path());
     hello(&mut s);
     let (art, image) = image_artifact(d.path());
-    assert!(!s.live_ids().contains(&image));
+    let live = |s: &Serve<Out>| disk::live_ids(&s.cfg.root, &s.disk.pins, s.live_held());
+    assert!(!live(&s).contains(&image));
     s.handle(Frame::Pins {
         pins: forseti::disk::Pins {
             active: [art].into(),
             ..Default::default()
         },
     });
-    assert!(s.live_ids().contains(&image), "{:?}", s.live_ids());
+    assert!(live(&s).contains(&image), "{:?}", live(&s));
 }
 
 /// [D] The `disk` frame at hello carries the disk (free, total, the quota, btrfs's unallocated), the use per kind and

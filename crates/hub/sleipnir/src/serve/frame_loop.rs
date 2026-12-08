@@ -57,7 +57,6 @@ pub(super) fn run_said<R: Read + Send + 'static, W: Write + Send + 'static>(
     make: impl FnOnce(&Config) -> villa::Result<Box<dyn Platform>>,
     say: calls::Say,
 ) -> i32 {
-    drop(say);
     let (out, writer) = match outbox::start(output, outbox::FRAMES) {
         Ok(o) => o,
         Err(e) => {
@@ -65,7 +64,7 @@ pub(super) fn run_said<R: Read + Send + 'static, W: Write + Send + 'static>(
             return 2;
         }
     };
-    let rc = run_with(cfg, input, out, make);
+    let rc = run_with(cfg, input, out, make, say);
     // the loop and its end of the queue are gone: the writer writes what is queued, then ends
     annall::done(
         writer.join().map_err(|_| "it panicked"),
@@ -74,12 +73,13 @@ pub(super) fn run_said<R: Read + Send + 'static, W: Write + Send + 'static>(
     rc
 }
 
-/// [`run_on`]'s loop, writing to OUTPUT.
+/// [`run_on`]'s loop, writing to OUTPUT; its watchdog says to SAY.
 fn run_with<R: Read + Send + 'static>(
     cfg: Config,
     input: R,
     output: outbox::Outbox,
     make: impl FnOnce(&Config) -> villa::Result<Box<dyn Platform>>,
+    say: calls::Say,
 ) -> i32 {
     let (tx, rx) = mpsc::channel();
     let ended = tx.clone();
@@ -109,11 +109,12 @@ fn run_with<R: Read + Send + 'static>(
         }
     };
     s.events = Some(ended);
-    // the owner's beat: a watchdog thread says when the loop stands still in one frame, event or tick
+    // the owner's beat: a watchdog thread says when the loop stands still at its start or in one frame, event or tick
     let beat = calls::owner_beat();
-    if let Err(e) = calls::watch_owner(std::sync::Arc::downgrade(&beat)) {
+    if let Err(e) = calls::watch_owner(std::sync::Arc::downgrade(&beat), say) {
         annall::eline!("sleipnir serve: {e}");
     }
+    beat.busy(3);
     s.cleanup();
     loop {
         beat.idle();
@@ -136,18 +137,8 @@ fn run_with<R: Read + Send + 'static>(
                     return 0;
                 }
             }
-            Ok(Event::Guarded(order, done)) => {
-                if s.guarded(order, done) == Next::Stop {
-                    return 0;
-                }
-            }
             Ok(Event::Telemetry(f)) => {
                 if s.send(&f) == Next::Stop {
-                    return 0;
-                }
-            }
-            Ok(Event::Staged(copy, staged)) => {
-                if s.staged(&copy, staged) == Next::Stop {
                     return 0;
                 }
             }

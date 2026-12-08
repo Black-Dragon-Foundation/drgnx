@@ -445,18 +445,28 @@ const KEY_USE_SENT: &str = "key-use.sent";
 #[cfg(target_os = "linux")]
 const NET_ALLOW: &str = "net-allow";
 
+/// The machine's jobserver pool ([`crate::linux::jobserver::Pool`]): made with the first job that takes part, then sized
+/// on every `ready`; both on the control class (its fifo and its count file are written there).
+enum JobPool {
+    /// None made yet.
+    Closed,
+    /// Being made; the starts that wait for its fifo, in order.
+    Opening(Vec<(JobRef, launch::StartAsk)>),
+    /// Made: its fifo, and the pool, which only the control class's calls lock.
+    Open(
+        PathBuf,
+        std::sync::Arc<std::sync::Mutex<crate::linux::jobserver::Pool>>,
+    ),
+}
+
 enum Event {
     Frame(Frame),
     End,
     Broken(String),
     /// A call on a blocking class ended ([`calls`]): its number and its result (or why it never ran).
     Done(u64, villa::Result<Box<dyn std::any::Any + Send>>),
-    /// A disk guard pass ended (for the hub's order, when one asked): what went and what stayed.
-    Guarded(Option<u64>, Vec<forseti::disk::Evicted>),
-    /// A thread (the telemetry sampler, the disk guard, a copy's import) made a frame for the hub.
+    /// A thread (the telemetry sampler, a disk guard pass's `evicting`) made a frame for the hub.
     Telemetry(Frame),
-    /// The staging file of export COPY is made, or why not ([`copies`]).
-    Staged(String, villa::Result<crate::artifact::export::Staged>),
     /// A cleanup pass on its thread ended.
     Cleaned,
 }
@@ -510,8 +520,8 @@ pub struct Serve<W: Write + 'static> {
     p12_waiting: bool,
     /// The most cores such a refused offer needs (the jobserver leaves them tokens first).
     p12_cores: u32,
-    /// The machine's jobserver, made when the first job that takes part starts ([`Serve::jobserver_for`]).
-    jobserver: Option<crate::linux::jobserver::Pool>,
+    /// The machine's jobserver, made when the first job that takes part starts ([`launch`]).
+    jobserver: JobPool,
     /// The jobs whose IO the runner capped under pressure, and the cap's device (`io.max`).
     io_capped: Vec<JobId>,
     last_ready: Instant,
@@ -629,7 +639,7 @@ impl<W: Write + 'static> Serve<W> {
             io_weights: BTreeMap::new(),
             p12_waiting: false,
             p12_cores: 0,
-            jobserver: None,
+            jobserver: JobPool::Closed,
             io_capped: Vec::new(),
             last_ready: now,
             last_ping: now,
@@ -1243,39 +1253,72 @@ impl<W: Write + 'static> Serve<W> {
         );
     }
 
-    /// The machine's jobserver fifo for a job of SPEC that takes part in it (its pack says `jobserver`); the pool is
-    /// made with the first such job and sized by a `ready` read at once, then on every `ready`
-    /// ([`Serve::jobserver_tick`]).
-    fn jobserver_for(&mut self, spec: &forseti::JobSpec) -> Option<PathBuf> {
-        if !spec.derived.jobserver {
-            return None;
+    /// The machine's jobserver pool made on the control class for the start of R (ASK), the first job that takes part
+    /// in it (its pack says `jobserver`); the starts that come meanwhile wait for it too. Then sized by a `ready` read at
+    /// once, then on every `ready` ([`Serve::jobserver_tick`]). A pool that can't be made is said, and its starts go
+    /// without it.
+    fn jobserver_open(&mut self, r: JobRef, ask: launch::StartAsk) -> Next {
+        if let JobPool::Opening(waiting) = &mut self.jobserver {
+            waiting.push((r, ask));
+            return Next::Go;
         }
-        if self.jobserver.is_none() {
-            // jobs of a `serve` before that still run may hold its tokens
-            let alive = self
-                .live
-                .values()
-                .any(|l| l.meta.started.is_some() && l.meta.spec.derived.jobserver);
-            match crate::linux::jobserver::Pool::open(&self.cfg.root.join("jobserver"), alive) {
-                Ok(pool) => self.jobserver = Some(pool),
-                Err(e) => {
-                    annall::eline!("sleipnir serve: {e}");
-                    return None;
+        // jobs of a `serve` before that still run may hold its tokens
+        let alive = self
+            .live
+            .values()
+            .any(|l| l.meta.started.is_some() && l.meta.spec.derived.jobserver);
+        let dir = self.cfg.root.join("jobserver");
+        self.jobserver = JobPool::Opening(vec![(r, ask)]);
+        self.call(
+            &calls::CONTROL,
+            "jobserver-open",
+            None,
+            move || crate::linux::jobserver::Pool::open(&dir, alive),
+            |s, done| {
+                let waiting = match std::mem::replace(&mut s.jobserver, JobPool::Closed) {
+                    JobPool::Opening(w) => w,
+                    _ => vec![],
+                };
+                let fifo = match done.and_then(|made| made) {
+                    Ok(pool) => {
+                        let fifo = pool.path().to_path_buf();
+                        s.jobserver = JobPool::Open(
+                            fifo.clone(),
+                            std::sync::Arc::new(std::sync::Mutex::new(pool)),
+                        );
+                        // sized by the machine as read now (a `ready`), never by a read on the loop
+                        s.last_ready = Instant::now();
+                        if s.ready() == Next::Stop {
+                            return Next::Stop;
+                        }
+                        Some(fifo)
+                    }
+                    Err(e) => {
+                        annall::eline!("sleipnir serve: {e}");
+                        None
+                    }
+                };
+                for (r, ask) in waiting {
+                    if s.start_with(&r, ask, fifo.clone()) == Next::Stop {
+                        return Next::Stop;
+                    }
                 }
-            }
-            // sized by the machine as read now (a `ready`), never by a read on the loop
-            self.last_ready = Instant::now();
-            self.ready();
-        }
-        self.jobserver.as_ref().map(|p| p.path().to_path_buf())
+                Next::Go
+            },
+        )
     }
 
     /// Sizes the jobserver's pool to the budget now ([`forseti::jobserver::tokens`]): the CPU and memory the machine can
     /// still give it plus what its own jobs hold, less the cores a refused P1–P2 offer needs. A rise is tokens at once;
-    /// a fall takes tokens back only as the jobs return them.
+    /// a fall takes tokens back only as the jobs return them. The fifo's tokens and the count file are written on the
+    /// control class, one size at a time (the next `ready` sizes it again).
     fn jobserver_tick(&mut self, m: &forseti::MachineState, b: &forseti::Budget) {
         let cores = std::mem::take(&mut self.p12_cores);
-        if self.jobserver.is_none() {
+        let JobPool::Open(_, pool) = &self.jobserver else {
+            return;
+        };
+        let pool = pool.clone();
+        if self.running("jobserver") {
             return;
         }
         let mine: BTreeSet<String> = self
@@ -1313,11 +1356,18 @@ impl<W: Write + 'static> Serve<W> {
             unit_mib,
             waiting_p12_cores: cores,
         });
-        if let Some(pool) = self.jobserver.as_mut()
-            && let Err(e) = pool.set_target(n)
-        {
-            annall::eline!("sleipnir serve: {e}");
-        }
+        self.call(
+            &calls::CONTROL,
+            "jobserver",
+            None,
+            move || saman::lock(&pool).set_target(n),
+            |_, done| {
+                if let Err(e) = done.and_then(|set| set) {
+                    annall::eline!("sleipnir serve: {e}");
+                }
+                Next::Go
+            },
+        );
     }
 
     /// IO as a budget: every running job's `IOWeight` follows its priority, and under IO pressure the lowest-priority
