@@ -646,7 +646,7 @@ mod tests {
         heavy.spec.weight = crate::model::Weight::Heavy;
         assert_eq!(
             admit(&heavy, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Err(WaitReason::Mode)
+            Err(WaitReason::LightOnly)
         );
         lim.light_only = false;
         assert_eq!(
@@ -669,7 +669,7 @@ mod tests {
         let b = budget(&m, &lim);
         assert_eq!(
             admit(&heavy, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Err(WaitReason::Mode)
+            Err(WaitReason::LightOnly)
         );
         let lifted = lim.with_heavy_until(Some(m.now + 60));
         let b = budget(&m, &lifted);
@@ -852,7 +852,7 @@ mod tests {
         m.now = until;
         assert_eq!(
             admit(&j, Priority::P3, &known(1.0, 100), &m, &b, &lim),
-            Err(WaitReason::Mode)
+            Err(WaitReason::LightOnly)
         );
         assert!(!heavy_by_leave(&lim, &m));
     }
