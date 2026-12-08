@@ -16,7 +16,7 @@ pub fn ctl_of(socket: &Path) -> PathBuf {
 /// METHOD asked on the control socket CTL, answered within WITHIN (sync: for the commands). An `Err` is a socket that is
 /// missing or refuses, no answer in time, or the hub's refusal of the method.
 pub fn ask(ctl: &Path, method: &str, within: Duration) -> villa::Result<Value> {
-    let deadline = crate::clock::real_now() + within;
+    let deadline = eykt::clock::real_now() + within;
     let mut s = crate::client::connect(ctl, within)?;
     s.write_all(format!("{}\n", request_line(1, method)).as_bytes())
         .map_err(|e| villa::Error::io(format!("{}: {e}", ctl.display())))?;
@@ -33,7 +33,7 @@ pub fn ask(ctl: &Path, method: &str, within: Duration) -> villa::Result<Value> {
 /// [`ask`] from a task: the call runs on a blocking thread, so the runtime that awaits it is never held.
 pub async fn ask_async(ctl: &Path, method: &str, within: Duration) -> villa::Result<Value> {
     let (ctl, method) = (ctl.to_path_buf(), method.to_owned());
-    crate::clock::blocking(move || ask(&ctl, &method, within)).await?
+    eykt::clock::blocking(move || ask(&ctl, &method, within)).await?
 }
 
 /// [`ask`] for a command that has a fallback: none when there is no control socket to ask (no hub, an older hub, a socket

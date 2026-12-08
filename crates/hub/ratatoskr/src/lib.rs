@@ -8,8 +8,9 @@
 //! (`work::{edits, changes, target}`), the hubs of search, extensions, debug and notebooks, the
 //! settings the hub serves, and the tests that build a front. Every other module lives in a split crate (`stofn`,
 //! `eykt`, `vitni`, `hattr`, `kall`, `spegill`, `las`, `kanna`, `dromi`, `bok`, `muninn`, `skyggna`, `leidangr`,
-//! `stjorn`, `starf`, `fylgja`, `einherjar`) and is re-exported here under its old path; a `pub use` below, or the
-//! re-export at the top of a module, names where its code is.
+//! `stjorn`, `starf`, `fylgja`, `einherjar`, and `kvedja`: the hub lock, the blocking client and the control socket's
+//! client, with the command-line modules that follow them there) and is re-exported here under its old path; a
+//! `pub use` below, or the re-export at the top of a module, names where its code is.
 //!
 //! - [`cli`]: the command line (`serve`, `ensure`, `stop`, `status`, `doctor`, `restart`, `version`, `methods`,
 //!   `mcp-bridge`, `store`) and
@@ -98,7 +99,7 @@ pub mod budget;
 pub mod bus;
 pub use muninn::chain;
 pub mod cli;
-pub mod client;
+pub use kvedja::client;
 pub mod clock;
 pub mod conn;
 pub mod control;
@@ -127,8 +128,8 @@ pub mod idle;
 pub mod job_cli;
 pub mod jobs_cli;
 pub mod jobs_log;
-pub mod lock;
 pub use annall::daily as log;
+pub use kvedja::lock;
 pub mod machines_cli;
 pub use stjorn::manager;
 pub mod matrix_gate;
