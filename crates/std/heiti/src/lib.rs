@@ -109,7 +109,8 @@ impl Kind {
     }
 
     /// Whether a value of this kind must be UTF-8 (the others keep the bytes exact).
-    pub(crate) fn needs_utf8(self) -> bool {
+    #[doc(hidden)]
+    pub fn needs_utf8(self) -> bool {
         !matches!(
             self,
             Kind::Path | Kind::Dir | Kind::File | Kind::Rest | Kind::Secret
@@ -262,7 +263,8 @@ impl Table {
         self.entries.iter().map(|(c, _)| *c)
     }
 
-    pub(crate) fn find(&self, path: &[&str]) -> Option<(&'static Cmd, Option<Handler>)> {
+    #[doc(hidden)]
+    pub fn find(&self, path: &[&str]) -> Option<(&'static Cmd, Option<Handler>)> {
         self.entries
             .iter()
             .find(|(c, _)| c.path == path)
@@ -270,8 +272,18 @@ impl Table {
     }
 
     /// The commands that are listed: not hidden.
-    pub(crate) fn visible(&self) -> impl Iterator<Item = &'static Cmd> + '_ {
+    #[doc(hidden)]
+    pub fn visible(&self) -> impl Iterator<Item = &'static Cmd> + '_ {
         self.cmds().filter(|c| !c.hidden)
+    }
+}
+
+impl std::fmt::Debug for Table {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Table")
+            .field("program", &self.program)
+            .field("commands", &self.entries.len())
+            .finish()
     }
 }
 
@@ -281,6 +293,17 @@ pub struct Matches {
     pub(crate) opts: Vec<(&'static str, Vec<OsString>)>,
     pub(crate) args: Vec<(&'static str, Vec<OsString>)>,
     pub(crate) rest: Vec<OsString>,
+}
+
+/// Shows the command and the names given, never a value: an option can hold a secret.
+impl std::fmt::Debug for Matches {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let given: Vec<&str> = self.opts.iter().map(|(n, _)| *n).collect();
+        f.debug_struct("Matches")
+            .field("path", &self.cmd.path)
+            .field("options", &given)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Matches {
