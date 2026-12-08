@@ -109,8 +109,7 @@ impl Kind {
     }
 
     /// Whether a value of this kind must be UTF-8 (the others keep the bytes exact).
-    #[doc(hidden)]
-    pub fn needs_utf8(self) -> bool {
+    pub(crate) fn needs_utf8(self) -> bool {
         !matches!(
             self,
             Kind::Path | Kind::Dir | Kind::File | Kind::Rest | Kind::Secret
@@ -234,6 +233,12 @@ impl Table {
     ) -> villa::Result<Table> {
         let mut entries: Vec<(&'static Cmd, Option<Handler>)> = Vec::new();
         for (cmd, handler) in commands {
+            if entries.iter().any(|(c, _)| c.path == cmd.path) {
+                return Err(villa::Error::conflict(format!(
+                    "two commands have the path `{}`",
+                    cmd.path.join(" ")
+                )));
+            }
             entries.push((cmd, handler));
         }
         entries.sort_by(|a, b| a.0.path.cmp(b.0.path));
@@ -263,8 +268,7 @@ impl Table {
         self.entries.iter().map(|(c, _)| *c)
     }
 
-    #[doc(hidden)]
-    pub fn find(&self, path: &[&str]) -> Option<(&'static Cmd, Option<Handler>)> {
+    pub(crate) fn find(&self, path: &[&str]) -> Option<(&'static Cmd, Option<Handler>)> {
         self.entries
             .iter()
             .find(|(c, _)| c.path == path)
@@ -272,8 +276,7 @@ impl Table {
     }
 
     /// The commands that are listed: not hidden.
-    #[doc(hidden)]
-    pub fn visible(&self) -> impl Iterator<Item = &'static Cmd> + '_ {
+    pub(crate) fn visible(&self) -> impl Iterator<Item = &'static Cmd> + '_ {
         self.cmds().filter(|c| !c.hidden)
     }
 }
