@@ -73,6 +73,16 @@ pub struct Editor {
     /// The notices that offer to rebind a wanted binding: the notice, its extension's command and the chord it asked for.
     rebinds: BTreeMap<u64, (String, Vec<lykill::KeyEvent>)>,
     invocations: Arc<Mutex<Vec<Invocation>>>,
+    /// The open documents (the one owner); the API names one by the number [`Editor::add_doc`] gave it.
+    docs: skjal::Docs,
+    doc_ids: BTreeMap<u64, skra::DocId>,
+    views: BTreeMap<u64, skjal::View>,
+    next_handle: u64,
+    /// The writer of the user's own edits and cursors.
+    local: skra::WriterId,
+    /// The writer of each extension, and the name each writer is shown under.
+    extension_writers: BTreeMap<String, skra::WriterId>,
+    writer_names: BTreeMap<skra::WriterId, String>,
 }
 
 fn err(kind: ErrorKind, message: &str) -> Error {
@@ -179,7 +189,55 @@ impl Editor {
             owners: BTreeMap::new(),
             rebinds: BTreeMap::new(),
             invocations: Arc::new(Mutex::new(Vec::new())),
+            docs: skjal::Docs::new(),
+            doc_ids: BTreeMap::new(),
+            views: BTreeMap::new(),
+            next_handle: 1,
+            local: skra::WriterId([0; 16]),
+            extension_writers: BTreeMap::new(),
+            writer_names: BTreeMap::new(),
         }
+    }
+
+    /// Opens DOC to extensions: the number they name it by.
+    pub fn add_doc(&mut self, doc: skjal::Document) -> u64 {
+        let n = self.next_handle;
+        self.next_handle += 1;
+        self.doc_ids.insert(n, doc.id);
+        self.docs.insert(doc);
+        n
+    }
+
+    /// Opens VIEW to extensions: the number they name it by.
+    pub fn add_view(&mut self, view: skjal::View) -> u64 {
+        let n = self.next_handle;
+        self.next_handle += 1;
+        self.views.insert(n, view);
+        n
+    }
+
+    /// The document set, for the editor's own use.
+    pub fn docs(&self) -> &skjal::Docs {
+        &self.docs
+    }
+
+    /// The writer of the user's edits and cursors.
+    pub fn set_local_writer(&mut self, writer: skra::WriterId) {
+        self.local = writer;
+        self.writer_names.insert(writer, "user".to_string());
+    }
+
+    /// The writer of EXTENSION's edits: the one the hub's writer registry gave it (`assign_extension_writer`); none
+    /// until then. The editor makes no id of its own.
+    pub fn extension_writer(&self, extension: &str) -> Option<skra::WriterId> {
+        self.extension_writers.get(extension).copied()
+    }
+
+    /// Tells the editor which writer EXTENSION is, from the hub's registry (`WriterKind::Extension`), when the extension
+    /// loads.
+    pub fn assign_extension_writer(&mut self, extension: &str, writer: skra::WriterId) {
+        self.extension_writers.insert(extension.to_string(), writer);
+        self.writer_names.insert(writer, format!("ext/{extension}"));
     }
 
     /// Lay a key profile over the keymap (the user's, a later one). An extension's binding that would now shadow a
@@ -298,8 +356,46 @@ impl Editor {
 }
 
 impl api::types::Api for Editor {}
-impl api::buffers::Api for Editor {}
-impl api::views::Api for Editor {}
+impl api::buffers::Api for Editor {
+    fn text(&mut self, _caller: &Caller, _doc: u64, _from: u64, _to: u64) -> Result<String, Error> {
+        Err(err(ErrorKind::Internal, "Not built yet."))
+    }
+
+    fn edit(
+        &mut self,
+        _caller: &Caller,
+        _doc: u64,
+        _at: u64,
+        _del: u64,
+        _ins: String,
+    ) -> Result<(), Error> {
+        Err(err(ErrorKind::Internal, "Not built yet."))
+    }
+
+    fn language(&mut self, _caller: &Caller, _doc: u64) -> Result<String, Error> {
+        Err(err(ErrorKind::Internal, "Not built yet."))
+    }
+
+    fn writers(&mut self, _caller: &Caller, _doc: u64) -> Result<Vec<String>, Error> {
+        Err(err(ErrorKind::Internal, "Not built yet."))
+    }
+}
+
+impl api::views::Api for Editor {
+    fn cursors(&mut self, _caller: &Caller, _view: u64) -> Result<Vec<api::views::Range>, Error> {
+        Err(err(ErrorKind::Internal, "Not built yet."))
+    }
+
+    fn projection(
+        &mut self,
+        _caller: &Caller,
+        _view: u64,
+        _from: u32,
+        _to: u32,
+    ) -> Result<String, Error> {
+        Err(err(ErrorKind::Internal, "Not built yet."))
+    }
+}
 
 impl api::commands::Api for Editor {
     fn register(&mut self, caller: &Caller, command: CommandSpec) -> Result<(), Error> {

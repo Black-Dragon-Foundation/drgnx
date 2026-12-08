@@ -140,11 +140,15 @@ pub enum Record {
     Event(Event),
     Snapshot(Snapshot),
     Seal(Seal),
+    /// The editor's journal only: the document was saved here. Its text is the file's text now, so a restart replays only
+    /// the events after the last one.
+    Saved(DocId),
 }
 
 pub const KIND_EVENT: u8 = 1;
 pub const KIND_SNAPSHOT: u8 = 2;
 pub const KIND_SEAL: u8 = 3;
+pub const KIND_SAVED: u8 = 4;
 pub const FLAG_REDACTED: u8 = 1;
 /// What a redacted char decodes to.
 pub const REDACTED: char = '\u{fffd}';
@@ -215,6 +219,10 @@ pub fn encode(r: &Record, out: &mut Vec<u8>) {
             put_var(out, u64::from(s.count));
             out.extend_from_slice(&s.hash);
             out.extend_from_slice(&s.sig);
+        }
+        Record::Saved(d) => {
+            put_head(out, KIND_SAVED);
+            put_var(out, d.0);
         }
     }
 }
@@ -506,6 +514,7 @@ fn decode_body(r: &mut Reader<'_>, kind: u8, red: bool) -> Option<Record> {
             hash: r.take(32)?.try_into().ok()?,
             sig: r.take(64)?.try_into().ok()?,
         })),
+        KIND_SAVED => Some(Record::Saved(DocId(r.var()?))),
         _ => None,
     }
 }

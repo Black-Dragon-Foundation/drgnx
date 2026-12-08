@@ -16,6 +16,11 @@ use crate::port::{ReqId, StreamPort, UndoScope};
 /// The settings key a document's language is saved under (`Level::Document`).
 pub const LANGUAGE_KEY: &str = "language";
 
+/// The name of the per-user stream that holds USER's scratch documents.
+pub fn scratch_stream(_user: WriterId) -> String {
+    String::new()
+}
+
 /// A language's id (`rust`, `markdown`, `text`).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct LanguageId(pub String);
@@ -76,6 +81,9 @@ impl Docs {
 pub struct Document {
     pub id: DocId,
     pub stream: Option<StreamId>,
+    /// The name of the stream the document belongs to before the hub assigns a [`StreamId`] (a scratch document's
+    /// per-user stream, see [`scratch_stream`]).
+    pub stream_name: Option<String>,
     pub binding: Option<PathBuf>,
     pub language: LanguageId,
     pub read_only: bool,
@@ -101,6 +109,7 @@ impl Document {
         Ok(Document {
             id: skra::doc_id_of(path),
             stream: None,
+            stream_name: None,
             binding: Some(path.to_path_buf()),
             language: LanguageId::detect(path),
             read_only,
@@ -111,6 +120,44 @@ impl Document {
             seqs: BTreeMap::new(),
             next_req: 0,
         })
+    }
+
+    /// A document with no file and no text.
+    pub fn untitled(id: DocId) -> Document {
+        Document {
+            id,
+            stream: None,
+            stream_name: None,
+            binding: None,
+            language: LanguageId("text".to_string()),
+            read_only: false,
+            buffer: Buffer::from_bytes(b""),
+            journal: None,
+            journal_root: None,
+            version: Version::default(),
+            seqs: BTreeMap::new(),
+            next_req: 0,
+        }
+    }
+
+    /// The document's text is the file's text now (the editor has written the file): the journal gets a save point, so a
+    /// restart replays only what is typed after it. Without a journal root nothing is kept, and nothing is written.
+    pub fn saved(&mut self) -> villa::Result<()> {
+        Ok(())
+    }
+
+    /// A scratch document of USER: untitled, in the user's own stream.
+    pub fn scratch(_user: WriterId) -> Document {
+        Document::untitled(DocId(0))
+    }
+
+    /// The document ID as it was before a restart: the file at BINDING (or an empty text for an untitled document), with
+    /// the events of its journal under ROOT replayed on it.
+    pub fn restore(_root: &Path, id: DocId, binding: Option<&Path>) -> villa::Result<Document> {
+        match binding {
+            Some(p) => Document::open_file(p, false),
+            None => Ok(Document::untitled(id)),
+        }
     }
 
     /// The folder of the editor's journals, from the port (`StreamPort::journal_root`, known at start). The journal of

@@ -20,6 +20,9 @@ skipan = { path = "../../std/skipan", version = "0.1.0" }
 lykill = { path = "../../std/lykill", version = "0.1.0" }
 tidindi = { path = "../../std/tidindi", version = "0.1.0" }
 spurn = { path = "../../std/spurn", version = "0.1.0" }
+skjal = { path = "../../ui/skjal", version = "0.1.0" }
+skra = { path = "../../core/skra", version = "0.1.0" }
+vefr = { path = "../../core/vefr", version = "0.1.0" }
 
 [build-dependencies]
 villa.workspace = true
