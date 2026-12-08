@@ -19,6 +19,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+mod frames;
+
 // The task names live with the concurrency standard (`saman::stall`); the watchdog and the hub's spawn read them here.
 use saman::stall::holders;
 pub use saman::stall::{Named, enable, on, polling};
@@ -163,14 +165,18 @@ impl Drop for Watchdog {
 /// Start one canary for each of WORKERS workers on the current runtime (at most [`CANARY_NAMES`]'s length) and the
 /// checking thread, with THRESHOLD.  Each stall is logged once, when it is found, and its end with how long it lasted.
 pub fn start(threshold: Duration, workers: usize) -> Watchdog {
-    start_to(threshold, workers, None)
+    // the frames wake a thread once with a signal: only where a stall file was asked for (a test, a conformance row)
+    let frames = std::env::var_os("DRGNX_RATATOSKR_STALL_FILE").is_some();
+    start_to(threshold, workers, None, frames)
 }
 
-/// [`start`], each line also pushed to SEEN (tests).
+/// [`start`], each line also pushed to SEEN (tests); FRAMES: a stall's line names the top frames of each thread held
+/// past THRESHOLD.
 fn start_to(
     threshold: Duration,
     workers: usize,
     seen: Option<Arc<Mutex<Vec<String>>>>,
+    frames: bool,
 ) -> Watchdog {
     let stopped = Arc::new(AtomicBool::new(false));
     let stop = stopped.clone();
@@ -223,8 +229,17 @@ fn start_to(
                 // one late look is a thread that was not scheduled: a stall is two in a row
                 (None, Some(_)) if late_looks >= 2 => {
                     // every poll in progress, however short: a task waiting on a lock names the one holding it
-                    let line = report(Duration::MAX, threshold, &holders(Duration::ZERO))
+                    let mut line = report(Duration::MAX, threshold, &holders(Duration::ZERO))
                         .unwrap_or_default();
+                    if frames {
+                        // where each long-held thread is now: the code that holds it, not only its kernel wait
+                        for (thread, tid, _, _) in holders(threshold) {
+                            line.push_str(&format!(
+                                "; frames of {thread}: {}",
+                                self::frames::top(tid)
+                            ));
+                        }
+                    }
                     stalled = Some(crate::clock::real_now());
                     let late_ms = late.as_millis();
                     tracing::warn!(late_ms = late_ms as u64, held = line, "the runtime stalled");
