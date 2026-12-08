@@ -100,6 +100,36 @@ pins = ["crates/hub/ghostty-vt-sys/pin.toml", "crates/hub/ghostty-vt-sys/fetch.s
 hosts = ["release.files.ghostty.org:443"]
 steps = [["bash", "crates/hub/ghostty-vt-sys/fetch.sh", "{out}"]]
 
+# The hub's own agent tools (docs/develop/agent-tools.md): codex-acp with its locked packages, and DeepSeek Harness at the
+# fork's pinned commit, each on the pinned Node. etc/agents/tools/fetch.sh checks every download against its pin; the
+# build of DeepSeek Harness has no network.
+[[artifact]]
+name = "agents-codex-acp"
+kind = "fetch"
+toolchain = "ci-rust"
+pins = ["etc/agents/tools/fetch.sh", "etc/agents/tools/node.toml", "etc/agents/tools/codex-acp/package.json", "etc/agents/tools/codex-acp/package-lock.json"]
+hosts = ["nodejs.org:443", "registry.npmjs.org:443"]
+steps = [["bash", "etc/agents/tools/fetch.sh", "codex-acp", "{out}"]]
+
+[[artifact]]
+name = "agents-dsh-src"
+kind = "fetch"
+toolchain = "ci-rust"
+pins = ["etc/agents/tools/fetch.sh", "etc/agents/tools/node.toml", "etc/agents/tools/dsh/pin.toml"]
+hosts = ["nodejs.org:443", "github.com:443", "registry.npmjs.org:443"]
+steps = [["bash", "etc/agents/tools/fetch.sh", "dsh-src", "{out}"]]
+
+[[artifact]]
+name = "agents-dsh"
+kind = "command"
+toolchain = "ci-rust"
+inputs = ["etc/agents/tools/fetch.sh"]
+uses = [{ artifact = "agents-dsh-src", use = "cow" }]
+steps = [["bash", "etc/agents/tools/fetch.sh", "dsh-build", "{art:agents-dsh-src}", "{build}"]]
+keep = { from = "{build}", paths = ["."] }
+class = "io-heavy"
+mem = [1024, 8192]
+
 [[artifact]]
 name = "test-models"
 kind = "fetch"

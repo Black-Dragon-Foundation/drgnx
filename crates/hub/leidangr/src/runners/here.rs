@@ -162,22 +162,7 @@ pub fn start(queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
     std::fs::create_dir_all(&spec.root)
         .map_err(|e| villa::Error::io(format!("{}: {e}", spec.root.display())).with_source(e))?;
     let exe = install(&spec)?;
-    let cfg = Config {
-        root: spec.root,
-        prefix: LOCAL.into(),
-        hub_id: queue.hub_id().into(),
-        profile: Profile::Workstation,
-        name: LOCAL.into(),
-        watchdog: None,
-        allow: Default::default(),
-        reserve_mib: None,
-        io_pct: None,
-        island: None,
-        features: vec![],
-        exe,
-        scheduler: Some(SCHEDULER.into()),
-        light: true,
-    };
+    let cfg = local_cfg(spec.root, queue.hub_id(), exe);
     let weak = Arc::downgrade(queue);
     let runner = RemoteRunner {
         name: LOCAL.into(),
@@ -212,6 +197,28 @@ pub fn start(queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
         std::future::pending::<()>().await;
     });
     Ok(())
+}
+
+/// The `serve` config of this machine's runner, in ROOT, for the hub HUB_ID, from the installed EXE.
+fn local_cfg(root: PathBuf, hub_id: &str, exe: Option<PathBuf>) -> Config {
+    Config {
+        root,
+        prefix: LOCAL.into(),
+        hub_id: hub_id.into(),
+        profile: Profile::Workstation,
+        name: LOCAL.into(),
+        watchdog: None,
+        allow: Default::default(),
+        reserve_mib: None,
+        io_pct: None,
+        island: None,
+        // this machine is the user's own: its image builds from the tree may reach the network when the hub sends them,
+        // which it does only with the project's consent or this machine's grant (placement spec decision 2)
+        features: vec!["*:build-net".into()],
+        exe,
+        scheduler: Some(SCHEDULER.into()),
+        light: true,
+    }
 }
 
 /// One run of the runner process under the supervisor: the process FIRST started at the hub's start, or a new one on
@@ -249,4 +256,21 @@ async fn run_child(
         normal: matches!(status, Ok(Some(s)) if s.success()),
         stop: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // [D] (placement spec decision 2): this machine's runner serves with `*:build-net`, so an image build the hub sends
+    // it (only with the project's consent or this machine's grant) reaches the network
+    #[test]
+    fn the_local_runner_serves_with_build_net() {
+        let cfg = local_cfg(PathBuf::from("/r"), "hub", None);
+        assert!(
+            cfg.features.iter().any(|f| f == "*:build-net"),
+            "{:?}",
+            cfg.features
+        );
+    }
 }

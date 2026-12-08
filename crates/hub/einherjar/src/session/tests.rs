@@ -69,6 +69,7 @@ fn a_subscription_sessions_steps_name_its_cli() {
         provider,
         job_safe: false,
         acp_v2: None,
+        login: None,
     };
     let gemini = p(None, Some(Provider::Gemini), "/bin/mock");
     assert_eq!(step_provider(&gemini).as_deref(), Some("gemini"));
@@ -1387,4 +1388,62 @@ fn a_rejection_prefers_reject_once() {
     assert_eq!(pick_reject(&opts).as_deref(), Some("r"));
     assert_eq!(pick_reject(&opts[..2]).as_deref(), Some("ra"));
     assert_eq!(pick_reject(&opts[..1]), None);
+}
+
+/// Doc B §1.1: a gateway Codex session signs in at the relay's port inside the sandbox (`127.0.0.1:GATEWAY_PORT/v1`),
+/// whatever the plan's environment says; unsandboxed, at the gateway's own URL (the last `ANTHROPIC_BASE_URL`, its
+/// trailing `/` dropped) with `/v1`. Either way its own token is the `Authorization`, and `drgnx` the provider's name.
+#[test]
+fn the_gateway_sign_in_url_is_the_relay_inside_the_sandbox() {
+    let env = vec![
+        (
+            "ANTHROPIC_BASE_URL".to_string(),
+            "http://127.0.0.1:1/".to_string(),
+        ),
+        (
+            "ANTHROPIC_BASE_URL".to_string(),
+            "http://127.0.0.1:4242/".to_string(),
+        ),
+    ];
+    let meta = |relayed: bool, env: &[(String, String)]| signin_meta(relayed, env, "tok-1");
+    let at = |m: Option<Value>| m.map(|m| m["gateway"]["baseUrl"].clone());
+    assert_eq!(
+        at(meta(true, &env)),
+        Some(json!(format!(
+            "http://127.0.0.1:{}/v1",
+            dromi::GATEWAY_PORT
+        )))
+    );
+    assert_eq!(at(meta(true, &[])), at(meta(true, &env)));
+    assert_eq!(
+        at(meta(false, &env)),
+        Some(json!("http://127.0.0.1:4242/v1"))
+    );
+    // unsandboxed with no gateway URL: no sign-in to give
+    assert_eq!(meta(false, &[]), None);
+    let m = meta(true, &env).unwrap();
+    assert_eq!(
+        m["gateway"]["headers"],
+        json!({"Authorization": "Bearer tok-1"})
+    );
+    assert_eq!(m["gateway"]["providerName"], json!("drgnx"));
+}
+
+/// Doc B §1.1: a codex-acp that offers no `gateway` method cannot sign a gateway Codex session in; the refusal names
+/// the agent and its version, so a wrong pin is plain. One that offers it (among others) is not refused.
+#[test]
+fn a_codex_acp_without_the_gateway_method_is_refused_by_version() {
+    let none = json!([{"id": "chatgpt", "name": "ChatGPT"}, {"id": "apikey", "name": "API key"}]);
+    let why = gateway_offer_refusal(Some("codex-acp"), Some("2.12.0"), &none)
+        .expect("no gateway method: refused");
+    assert!(why.contains("codex-acp 2.12.0"), "{why}");
+    assert!(why.contains("gateway"), "{why}");
+    let why = gateway_offer_refusal(None, None, &json!(null)).expect("no methods at all: refused");
+    assert!(why.contains("(no version)"), "{why}");
+    let offered =
+        json!([{"id": "chatgpt", "name": "ChatGPT"}, {"id": "gateway", "name": "Gateway"}]);
+    assert_eq!(
+        gateway_offer_refusal(Some("codex-acp"), Some("2.13.0"), &offered),
+        None
+    );
 }

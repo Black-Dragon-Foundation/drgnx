@@ -65,13 +65,77 @@ pub fn overrides(argv: &[String]) -> Vec<String> {
 }
 
 /// What `session/new` logs for Codex (`codex_config`): `CODEX_CONFIG` as JSON (null when unset or not JSON),
-/// `INITIAL_AGENT_MODE`, and the argv overrides codex-acp 2.x ignores.
+/// `INITIAL_AGENT_MODE`, the argv overrides codex-acp 2.x ignores, the home it runs in (`CODEX_HOME`, null: `~/.codex`)
+/// and `NO_BROWSER`.
 pub fn config(argv: &[String]) -> Value {
     let config = std::env::var("CODEX_CONFIG")
         .ok()
         .and_then(|c| serde_json::from_str::<Value>(&c).ok());
     json!({"config": config, "mode": std::env::var("INITIAL_AGENT_MODE").ok(),
-        "argv_overrides": overrides(argv)})
+        "argv_overrides": overrides(argv), "home": std::env::var("CODEX_HOME").ok(),
+        "no_browser": std::env::var("NO_BROWSER").ok()})
+}
+
+/// Whether the client's `initialize` PARAMS say it can sign in through a gateway (`auth._meta.gateway: true` in its
+/// capabilities, v1 `clientCapabilities` or v2 `capabilities`): codex-acp then offers its `gateway` method.
+pub fn gateway_asked(params: &Value) -> bool {
+    [
+        "/clientCapabilities/auth/_meta/gateway",
+        "/capabilities/auth/_meta/gateway",
+    ]
+    .iter()
+    .any(|p| params.pointer(p) == Some(&json!(true)))
+}
+
+/// codex-acp's auth methods for a client that can sign in through a gateway (README, "Custom gateway"); with
+/// `NO_BROWSER` set the ChatGPT method is not offered.
+pub fn auth_methods() -> Value {
+    let mut methods = vec![json!({"id": "gateway", "name": "Custom gateway",
+        "description": "Use a custom gateway to authenticate and access models"})];
+    if std::env::var_os("NO_BROWSER").is_none() {
+        methods.push(json!({"id": "chatgpt", "name": "Login with ChatGPT"}));
+    }
+    Value::Array(methods)
+}
+
+/// Codex keeps the gateway's headers as its provider's `http_headers` and may write them in its log: the mock writes
+/// them to `$CODEX_HOME/log/gateway.json` (`{"headers": …}`), so a row can see where they land.
+pub fn keep_headers(meta: &Value) {
+    let Some(home) = std::env::var_os("CODEX_HOME") else {
+        return;
+    };
+    let log = std::path::PathBuf::from(home).join("log");
+    annall::done(std::fs::create_dir_all(&log), "the Codex log folder");
+    annall::done(
+        eitri::fs::write(
+            log.join("gateway.json"),
+            json!({"headers": meta["headers"]}).to_string(),
+        ),
+        "the gateway headers",
+    );
+}
+
+/// One Responses request through the gateway the client signed in with (META: `baseUrl`, `headers`), as Codex sends
+/// it: `POST {baseUrl}/responses`; the status, or 0 with no sign-in.
+pub fn gateway_call(meta: Option<&Value>, prompt: &str) -> u16 {
+    let Some(meta) = meta else { return 0 };
+    let Some(base) = meta["baseUrl"].as_str() else {
+        return 0;
+    };
+    let headers: String = meta["headers"]
+        .as_object()
+        .map(|h| {
+            h.iter()
+                .filter_map(|(k, v)| v.as_str().map(|v| format!("{k}: {v}\r\n")))
+                .collect()
+        })
+        .unwrap_or_default();
+    let body = json!({"model": "mock", "input": prompt, "stream": false}).to_string();
+    super::post(
+        &format!("{}/responses", base.trim_end_matches('/')),
+        &headers,
+        &body,
+    )
 }
 
 pub fn after_turn(sid: &str, turn: u64, prompt_len: usize) -> Vec<(&'static str, Value)> {

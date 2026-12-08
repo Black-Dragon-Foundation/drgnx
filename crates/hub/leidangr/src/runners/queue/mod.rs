@@ -9,7 +9,7 @@
 //! [`Queue::on_link`]; its verdicts, losses and late results are the store's events, and go to the job layer as
 //! [`Outcome`]s.
 
-use super::artifacts;
+use super::artifact::store as astore;
 use super::attempts::{self, Effect, Event as AEvent, Listed, Rows};
 use super::health::{self, Facts, Health, StrikeCtx, Strikes};
 use super::job::{self as jb, Class, End, Held, How, Job as QJob, Phase, Refusal, Site, Why};
@@ -45,6 +45,7 @@ mod failure;
 mod frames;
 #[cfg(any(test, feature = "test-support"))]
 mod hand;
+mod inputs;
 mod jobs;
 mod live;
 mod owner;
@@ -56,6 +57,7 @@ mod watch;
 
 use self::core::{Core, Msg};
 use self::routes::{QRoute, Routes};
+pub use inputs::build_id as artifact_build_id;
 pub use live::{Activity, LiveRow, quiet_since};
 pub use owner::Out;
 pub use tests_feed::{Sink as TestsSink, TestsFeed};
@@ -643,6 +645,20 @@ struct Remote {
     /// offered to it again until the count of its probes can change, which is an attempt that finished there or a new
     /// link ([`Queue::probe_may_end`]). Event-driven: no timer clears it.
     probe_held: BTreeMap<String, WaitReason>,
+    /// The link ([`Session::id`]) its last `hello-ok` came on (0: none yet): before it, the runner is no candidate,
+    /// no copy there is a source, and it hears no pins (artifact placement spec §12).
+    hello_link: u64,
+}
+
+impl Remote {
+    /// Whether it said hello on its current link and is heard: what it holds is known, and it may take work.
+    fn up(&self) -> bool {
+        self.hello_link == self.session.id()
+            && !matches!(
+                self.state,
+                RunnerState::Unreachable { .. } | RunnerState::Sleeping { .. }
+            )
+    }
 }
 
 /// `runner upgrade`'s drain of a runner: since its first tick, and the upgrade's answer, once, when its jobs have
@@ -1285,6 +1301,86 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::DiskReadOnly => {
             "the runner's work disk went read-only (a remount after errors): it waits".into()
         }
+        WaitReason::InputsMaking { machine, inputs } => {
+            let each: Vec<String> = inputs
+                .iter()
+                .map(|(name, w)| format!("{name} {}", way_text(w)))
+                .collect();
+            format!("held on {machine} while its inputs are made there: {}", each.join("; "))
+        }
+        WaitReason::InputUnreachable { name, why } => {
+            format!("its input {name} can't be made: {}", unreach_text(why))
+        }
+        WaitReason::InputEvicted { name, machine } => {
+            format!("its input {name} was evicted on {machine}; it is made again")
+        }
+    }
+}
+
+/// How one input is made present, in words.
+fn way_text(w: &forseti::Way) -> String {
+    let mins = |s: f64| (s / 60.0).ceil().max(1.0);
+    match w {
+        forseti::Way::Present => "is there".into(),
+        forseti::Way::Copying {
+            from,
+            done,
+            total,
+            eta_s,
+        } => format!(
+            "is copied from {from} ({} of {} MiB, about {:.0} min)",
+            done >> 20,
+            total >> 20,
+            mins(*eta_s)
+        ),
+        forseti::Way::Building { job, eta_s } => {
+            format!("is built by job {job} (about {:.0} min)", mins(*eta_s))
+        }
+        forseti::Way::Waiting { job, on } => {
+            format!("is copied once job {job} on {on} has built it")
+        }
+    }
+}
+
+/// Why an input can't be made present, in words. The command that ends a refusal is its class's ([`unreach_class`]),
+/// which the refusal's words add once (`job::render::refusal`).
+fn unreach_text(u: &forseti::Unreach) -> String {
+    match u {
+        forseti::Unreach::NoGrant { feature, .. } => {
+            format!("its build needs {feature}, not granted")
+        }
+        forseti::Unreach::NoAllow { class, value, .. } => {
+            format!("{value} is not on the project's {class} list")
+        }
+        forseti::Unreach::TrustForbids { machine, trust } => {
+            format!("{machine} ({trust}) may not hold it")
+        }
+        forseti::Unreach::BuildFails { job, error } => {
+            format!("its build (job {job}) failed: {error}")
+        }
+        forseti::Unreach::NoRoom {
+            machine,
+            need,
+            free,
+        } => format!(
+            "{machine} has room for {} MiB more, it needs {} MiB",
+            free >> 20,
+            need >> 20
+        ),
+        forseti::Unreach::NoSource => "no machine holds it and none may build it".into(),
+    }
+}
+
+/// How a machine's refusal for input reason U ends.
+fn unreach_class(u: &forseti::Unreach) -> Class {
+    match u {
+        forseti::Unreach::NoGrant { command, .. } | forseti::Unreach::NoAllow { command, .. } => {
+            Class::NeedsUser(command.clone())
+        }
+        forseti::Unreach::NoRoom { .. } => Class::Transient,
+        forseti::Unreach::TrustForbids { .. }
+        | forseti::Unreach::BuildFails { .. }
+        | forseti::Unreach::NoSource => Class::Never,
     }
 }
 
@@ -1906,6 +2002,7 @@ impl Queue {
                 upgrade: None,
                 gap_until: 0,
                 probe_held: BTreeMap::new(),
+                hello_link: 0,
             },
         );
     }
@@ -2135,6 +2232,10 @@ impl Queue {
             )));
         }
         st.runners.remove(name);
+        // its copies are gone with it; a copy from or to it ends
+        let now = crate::clock::wall_secs() as u64;
+        self.copies_removed(st, name, now);
+        self.relays_lost(st, name, now);
         Ok(())
     }
 
@@ -2513,145 +2614,12 @@ impl Queue {
             // the tree's size class keys the job's history (design §5.3 item 5)
             s.spec.derived.tree_bucket = Some(forseti::tree_bucket(f.tree_bytes));
         }
-        // each artifact the job uses: present, building (the job needs that job) or to make (a job of its own, which the
-        // job needs): looked up and claimed in one step under the queue's lock, so two consumers of one key make one job
-        let mut builds: Vec<Submit> = vec![];
-        let mut out = vec![];
-        {
-            for u in s.spec.artifacts.clone() {
-                let st = &mut *st;
-                let want = artifacts::want(
-                    &mut st.store,
-                    &st.entering,
-                    &u,
-                    &s.spec.project,
-                    s.spec.role,
-                    now,
-                );
-                match want {
-                    artifacts::Want::Present { .. } => {}
-                    artifacts::Want::Building { job } => s.spec.needs.push(job),
-                    artifacts::Want::Create { job } => {
-                        s.spec.needs.push(job.clone());
-                        match u.build {
-                            Some(b) => {
-                                let mut spec = *b;
-                                spec.role = s.spec.role;
-                                spec.name = job.0.clone();
-                                // the build reads its consumer's tree (the Containerfile is in it)
-                                if spec.tree.as_os_str().is_empty() {
-                                    spec.tree.clone_from(&s.spec.tree);
-                                }
-                                // the artifact is its consumer's project's (the runner files it under the build's
-                                // project, and the consumer's lookup asks for its own)
-                                spec.project.clone_from(&s.spec.project);
-                                // the build's id is its project's, key's and role's: the store starts it over, a
-                                // failed build's end not this one's
-                                st.entering.insert(job.0.clone());
-                                // a build reaches the hosts of its own entry, never its consumer's; a fetch's inputs are
-                                // the files it names, never the whole tree
-                                let net_hosts = spec.derived.hosts.clone();
-                                let inputs = match &spec.derived.build {
-                                    Some(b) if b.kind == "fetch" => {
-                                        s.inputs.as_ref().map(|f| f.for_fetch(&b.key.0))
-                                    }
-                                    _ => s.inputs.clone(),
-                                };
-                                builds.push(Submit {
-                                    id: job.0.clone(),
-                                    session: s.session.clone(),
-                                    own: s.own,
-                                    spec,
-                                    // a build is no stage of a check: nothing joins it or reuses it by a stage's identity
-                                    place: Placement {
-                                        pack: None,
-                                        net_hosts,
-                                        ..s.place.clone()
-                                    },
-                                    pending: Value::Null,
-                                    inputs,
-                                });
-                            }
-                            // nothing says how to build it: its build ends at once, and the consumer as infra,
-                            // naming the artifact
-                            None => {
-                                let text = format!(
-                                    "nothing says how to build artifact {} {}",
-                                    u.kind, u.key.0
-                                );
-                                let mut b = new_job(
-                                    &Submit {
-                                        id: job.0.clone(),
-                                        session: s.session.clone(),
-                                        own: s.own,
-                                        spec: blank_spec(&job.0),
-                                        place: Placement::default(),
-                                        pending: Value::Null,
-                                        inputs: None,
-                                    },
-                                    now,
-                                );
-                                b.kind = jb::Kind::Build;
-                                b.builds = Some(u.key.0.clone());
-                                b.spec.role = s.spec.role;
-                                let end = End {
-                                    verdict: forseti::Verdict::Infra(text.clone()),
-                                    at: now,
-                                    how: How::Cancelled(jb::Stop {
-                                        by: format!("the hub: {text}"),
-                                        at: now,
-                                    }),
-                                    failure: None,
-                                };
-                                match st.store.submit_ended(b, end) {
-                                    Ok(fx) => self.carry(st, fx, None, now, &mut out),
-                                    Err(e) => {
-                                        tracing::warn!("runners: job {}: {}", job.0, e.message())
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            st.outbox.extend(out);
-        }
-        // the builds first: the store takes a job only once every job it needs is in it
-        for b in builds {
-            self.enter_in(st, b, now);
-        }
+        // each artifact the job uses has its row from now on; placement makes it present where the job goes (artifact
+        // placement spec §5.3), so nothing is built at entry
         let j = new_job(&s, now);
-        // a build its consumer claimed has its row ([`artifacts::want`]); one entered by itself claims its own
-        if let Some(key) = j.builds.clone()
-            && st
-                .store
-                .artifact_row(&j.spec.project.0, &key, j.spec.role)
-                .is_none()
-        {
-            let row = jb::ArtifactRow {
-                key,
-                role: j.spec.role,
-                project: j.spec.project.0.clone(),
-                kind: s
-                    .spec
-                    .derived
-                    .build
-                    .as_ref()
-                    .map(|b| b.kind.clone())
-                    .unwrap_or_default(),
-                use_: String::new(),
-                size: 0,
-                builder: j.id.clone(),
-                pins: BTreeSet::new(),
-                last_used: now,
-            };
-            if let Err(e) = st.store.put_artifact(&row) {
-                tracing::warn!("runners: artifact {}: {}", row.key, e.message());
-            }
-        }
+        Self::ensure_rows(st, &j, now);
         let ctx = st.ctx(now);
         let fx = st.store.enter(j, s.inputs.as_ref(), &ctx);
-        st.entering.remove(&s.id);
         let mut out = vec![];
         match fx {
             Ok(fx) => {

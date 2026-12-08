@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod inputs;
+
 use crate::history::HistRow;
 use crate::learn::{Learned, Warmth};
 use crate::model::{Job, JobId, JobTrust, Os, Priority, RunnerTrust, Verdict, WaitReason};

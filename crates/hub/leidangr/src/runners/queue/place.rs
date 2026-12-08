@@ -47,6 +47,8 @@ impl Queue {
             Ok(fx) => self.carry(st, fx, None, now, &mut t.outcomes),
             Err(e) => tracing::warn!("runners: the job store's clock: {}", e.message()),
         }
+        // the jobs held for their inputs: each whose inputs are all there is placed below, in this tick
+        self.review_held(st, now, &mut t.outcomes);
         // a job's needs before anything else (design §5.2 item 2): the store holds a job whose need hasn't ended, and
         // ends one whose need failed; a path held exclusively (a `locked` cache, `state`): one job at a time; of two
         // queued jobs naming one, the first by id goes on and the other waits for it, as it waits for a running holder
@@ -106,6 +108,11 @@ impl Queue {
                 st.disk.report(LOCAL, &report, now);
                 self.tell_disk_notices(st);
                 if !done.is_empty() {
+                    let each: Vec<(String, Option<String>, String)> = done
+                        .iter()
+                        .map(|d| (d.id.clone(), d.refused.clone(), d.why.text()))
+                        .collect();
+                    self.evicted_copies(st, LOCAL, &each, now);
                     st.disk.evicted(LOCAL, None, &done);
                 }
             }
@@ -149,6 +156,21 @@ impl Queue {
             let job = by_id[id];
             let e = eff.get(id).copied().unwrap_or(job.own);
             self.place(st, job, (e, &eff), now, &mut t);
+        }
+        // the builds a held consumer's inputs started in this tick are placed in it too (each is pinned to its machine)
+        let late: Vec<Job> = st
+            .store
+            .live()
+            .iter()
+            .filter(|j| {
+                j.kind == jb::Kind::Build
+                    && matches!(j.phase, Phase::Ready { .. })
+                    && !by_id.contains_key(&JobId(j.id.clone()))
+            })
+            .map(Self::forseti_job)
+            .collect();
+        for job in &late {
+            self.place(st, job, (job.own, &eff), now, &mut t);
         }
         let need = st.reservation.as_ref().map(|r| need_of(by_id[&r.job]));
         Self::tell_head(st, need);
@@ -363,9 +385,9 @@ impl Queue {
     }
 
     /// The machines that might take JOB (QJOB in the store): this machine (a keyed job's keys reach it through the
-    /// hub's key socket, `exec::keys`), then every runner that holds every artifact it uses (an artifact never moves),
-    /// but a `shared` one its overlay may not reach. The second value is every machine kept off before placement, each
-    /// with its refusal. Each runner's transfer counts its overlay's bytes unless an attempt there synced these inputs
+    /// hub's key socket, `exec::keys`), then every runner, but a `shared` one its overlay may not reach; each waits the
+    /// time its inputs take to be made present there, and one where an input can't be is kept off
+    /// ([`Self::cost_inputs`]). The second value is every machine kept off before placement, each with its refusal. Each runner's transfer counts its overlay's bytes unless an attempt there synced these inputs
     /// before. With FIT a runner whose last `ready` has no room for the job's need now is passed by too (the third
     /// value: why it waits there): the hub offers only what fits.
     pub(super) fn candidates(
@@ -395,8 +417,8 @@ impl Queue {
                 state: RunnerState::Ready,
                 accept: Accept::All,
                 link_bps: None,
-                // an artifact built on a runner is bytes this machine lacks
-                missing_bytes: artifact_gap(st, job, LOCAL),
+                // the inputs' copies are costed apart ([`Self::cost_inputs`])
+                missing_bytes: 0,
                 start_s: 0.0,
                 wait_s: 0.0,
                 speed: 1.0,
@@ -453,9 +475,6 @@ impl Queue {
                 return (cands, off, no_room);
             }
         }
-        // an artifact made on a runner keeps the job to that runner, whatever its class: the runner takes it as if
-        // everything were sent and accepted there (place's `send` too), since nowhere else can run it
-        let bound = Self::bound_to(st, job);
         let inputs = st.frozen(q);
         for (name, r) in &st.runners {
             // this machine's own runner is the in-place candidate's other half: one or the other, by the job's kind
@@ -465,12 +484,6 @@ impl Queue {
             }
             if let Some(why) = wrong_arch(name, &r.r.arch) {
                 off.push(arch_wait(name, why));
-                continue;
-            }
-            if let Some(hosts) = &bound
-                && !hosts.contains(name)
-            {
-                off.push(never(name, Self::artifacts_elsewhere(st, job, name)));
                 continue;
             }
             if r.r.trust == RunnerTrust::Shared
@@ -524,7 +537,7 @@ impl Queue {
             let missing_bytes = match &inputs {
                 Some(f) if !r.synced.contains(&f.input_key) => overlay_bytes(f),
                 _ => 0,
-            } + artifact_gap(st, job, name);
+            };
             cands.push(Candidate {
                 name: name.clone(),
                 // this machine's runner takes no transfer and no trust check: the tree is here
@@ -541,11 +554,7 @@ impl Queue {
                 } else {
                     r.state.clone()
                 },
-                accept: if bound.is_some() {
-                    Accept::All
-                } else {
-                    r.r.accept
-                },
+                accept: r.r.accept,
                 link_bps: None,
                 missing_bytes,
                 start_s: 0.0,
@@ -555,15 +564,8 @@ impl Queue {
                 cloud: None,
             });
         }
-        // the runner its artifacts are on, gone: named too
-        for on in bound.iter().flatten() {
-            if on != LOCAL && !st.runners.contains_key(on) {
-                off.push(never(
-                    on,
-                    format!("runner {on}, where its artifact is, is gone"),
-                ));
-            }
-        }
+        // each candidate waits for its inputs to be made present there, or is refused where they can't be
+        Self::cost_inputs(st, job, &mut cands, &mut off);
         (cands, off, no_room)
     }
 
@@ -611,9 +613,8 @@ impl Queue {
     }
 
     /// Why this machine may not take JOB, with how that ends: a container job without podman here
-    /// ([`Self::no_podman_here`]), an image build it can't make (it needs podman here and, built from the tree,
-    /// build-net granted here for the project: the user's grant), or an artifact JOB uses that is elsewhere (no
-    /// artifact moves between machines). None: it may.
+    /// ([`Self::no_podman_here`]), or an image build it can't make (it needs podman here and, built from the tree,
+    /// build-net for the project here: [`Self::build_net_refusal`]). None: it may.
     fn local_refusal(st: &Core, job: &Job) -> Option<(WaitReason, Class)> {
         if let Some(r) = Self::no_podman_here(st, &job.spec) {
             return Some(r);
@@ -627,50 +628,19 @@ impl Queue {
             let from_tree = b.image.as_ref().is_none_or(|i| i.digest.is_none());
             let project = &job.spec.project;
             if from_tree
-                && !st
-                    .local_enabled
-                    .contains(&(Feature::BuildNet, project.clone()))
+                && let Some(forseti::Unreach::NoGrant { command, .. }) =
+                    Self::build_net_refusal(st, LOCAL, project)
             {
                 return Some((
                     WaitReason::Trust(format!(
                         "the image build of {} needs build-net, not granted here",
                         b.name
                     )),
-                    Class::NeedsUser(format!(
-                        "ratatoskr runner feature local build-net on --project {project}"
-                    )),
+                    Class::NeedsUser(command),
                 ));
             }
         }
-        Self::bound_to(st, job)
-            .filter(|hosts| !hosts.contains(LOCAL))
-            .map(|_| {
-                (
-                    WaitReason::Trust(Self::artifacts_elsewhere(st, job, LOCAL)),
-                    Class::Never,
-                )
-            })
-    }
-
-    /// The machines that hold every artifact JOB uses (no artifact moves between machines), if it uses one the store
-    /// has: the job runs there or nowhere ([`jb::Store::hosts_of`], the rule the store's placement keeps too).
-    fn bound_to(st: &Core, job: &Job) -> Option<BTreeSet<String>> {
-        st.store.hosts_for(&job.spec)
-    }
-
-    /// Why MACHINE can't run JOB for its artifacts: the first it uses that is elsewhere, and where.
-    fn artifacts_elsewhere(st: &Core, job: &Job, machine: &str) -> String {
-        job.spec
-            .artifacts
-            .iter()
-            .find_map(|a| {
-                let (on, _) = st
-                    .store
-                    .present(&job.spec.project.0, &a.key.0, job.spec.role)?;
-                let here = if machine == LOCAL { "here" } else { machine };
-                (on != machine).then(|| format!("its artifact {} is on {on}, not {here}", a.name))
-            })
-            .unwrap_or_else(|| "its artifacts are on different machines".into())
+        None
     }
 
     /// Every machine, this one first, with why it doesn't take JOB (QJOB in the store) now and how that ends: what kept
@@ -687,10 +657,7 @@ impl Queue {
         seen: &BTreeMap<String, WaitReason>,
         picked: &WaitReason,
     ) -> Vec<Refusal> {
-        let send = match q.place.send {
-            SendMode::Heavy if Self::bound_to(st, job).is_some() => SendMode::All,
-            s => s,
-        };
+        let send = q.place.send;
         let ahead = st
             .frozen(q)
             .as_deref()
@@ -821,11 +788,7 @@ impl Queue {
         cands.retain(|c| st.drains.get(&c.name).is_none_or(|j| *j == id));
         let place = q.place.clone();
         let all = cands.clone();
-        // a job bound to its artifact's runner goes there whatever its class, unless its project sends nothing
-        let send = match q.place.send {
-            SendMode::Heavy if Self::bound_to(st, job).is_some() => SendMode::All,
-            s => s,
-        };
+        let send = q.place.send;
         let inputs = st.frozen(&q);
         let ctx = PlaceCtx {
             eff,
@@ -921,6 +884,12 @@ impl Queue {
         {
             tracing::warn!("runners: job {id}: {}", e.message());
         }
+        // the machine chosen lacks an input: the job is held there while each is made (artifact placement spec §5.3)
+        if let Some(on) = chosen
+            && self.hold_inputs(st, &id, on, now, &mut t.outcomes)
+        {
+            return;
+        }
         match placed {
             Placed::Here(g, e) => {
                 // its room is the store's, kept with its phase: it holds it until its process exits
@@ -941,7 +910,7 @@ impl Queue {
                     now,
                 );
                 if st.job(&id).is_none_or(|j| !j.phase.here()) {
-                    // the store refused it (an artifact it uses is not here): it waits as the store says
+                    // the store refused it: it waits as the store says
                     self.carry(st, fx, None, now, &mut t.outcomes);
                     return;
                 }
@@ -1017,7 +986,7 @@ impl Queue {
             },
             now,
         );
-        // the store refused it (an artifact it uses is not there): it waits as the store says
+        // the store refused it: it waits as the store says
         if st
             .job(&id)
             .and_then(|j| j.phase.runner().map(String::from))
@@ -1163,7 +1132,7 @@ enum Placed {
 /// device or a GPU, only on a `mine` runner. `kvm` on a `mine` runner stays a probe fact for every project; on a
 /// `my-cloud` or `shared` one it needs the hub's opt-in for PROJECT **and** the runner's own, which its probe lists as
 /// `kvm-for:PROJECT` (its `runner.conf`).
-fn advertised(
+pub(super) fn advertised(
     probed: &[String],
     enabled: &BTreeSet<(Feature, ProjectId)>,
     project: &ProjectId,
@@ -1211,23 +1180,6 @@ fn need_of(job: &Job) -> forseti::Need {
 /// Whether NEED fits budget B.
 fn fits(need: &forseti::Need, b: &forseti::Budget) -> bool {
     b.mem_mib >= need.mem_mib as i64 && b.cpu >= need.cpu
-}
-
-/// The bytes of the artifacts JOB uses that are present on a runner other than ON: what ON lacks for them.
-fn artifact_gap(st: &Core, job: &Job, on: &str) -> u64 {
-    job.spec
-        .artifacts
-        .iter()
-        .filter_map(|a| {
-            let p = &job.spec.project.0;
-            let (runner, built) = st.store.present(p, &a.key.0, job.spec.role)?;
-            (runner != on).then(|| {
-                st.store
-                    .artifact_row(p, &a.key.0, built)
-                    .map_or(0, |r| r.size)
-            })
-        })
-        .sum()
 }
 
 /// The bytes of F's overlay and extras: what a runner that never synced these inputs lacks at least.

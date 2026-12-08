@@ -661,6 +661,70 @@ pub enum WaitReason {
     DiskNetwork,
     /// The work disk went read-only (an `errors=remount-ro` flip): every job that writes there waits.
     DiskReadOnly,
+    /// It is held on MACHINE while the artifacts it uses are made present there, each NAME by its way (artifact
+    /// placement spec §8). Ends when every one is present: then it is offered.
+    InputsMaking {
+        machine: String,
+        inputs: Vec<(String, Way)>,
+    },
+    /// No machine can make its input NAME present, for WHY. Ends when the user gives the consent `why` names, or never
+    /// (`BuildFails`).
+    InputUnreachable {
+        name: String,
+        why: Box<Unreach>,
+    },
+    /// For one tick: a copy of its input NAME it had on MACHINE was evicted; the next plan makes it again.
+    InputEvicted {
+        name: String,
+        machine: String,
+    },
+}
+
+/// How one input of a held job is made present on its machine (artifact placement spec §8).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Way {
+    /// It is there.
+    Present,
+    /// A copy from FROM: DONE of TOTAL bytes, ETA_S seconds left.
+    Copying {
+        from: String,
+        done: u64,
+        total: u64,
+        eta_s: f64,
+    },
+    /// Built there by job JOB, ETA_S seconds left.
+    Building { job: String, eta_s: f64 },
+    /// Copied once job JOB on ON (its build) ends.
+    Waiting { job: String, on: String },
+}
+
+/// Why no machine (or one machine, in a refusal) can make an input present (artifact placement spec §8).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Unreach {
+    /// A build needs FEATURE, which MACHINES lack for the project; COMMAND grants it.
+    NoGrant {
+        feature: String,
+        machines: Vec<String>,
+        command: String,
+    },
+    /// The project's CLASS allow-list lacks VALUE; COMMAND adds it.
+    NoAllow {
+        class: String,
+        value: String,
+        command: String,
+    },
+    /// MACHINE's trust (TRUST) may not hold it.
+    TrustForbids { machine: String, trust: String },
+    /// Its build JOB failed with ERROR: nothing the user grants changes it.
+    BuildFails { job: String, error: String },
+    /// MACHINE may keep FREE bytes more, and it needs NEED (with what is reserved there).
+    NoRoom {
+        machine: String,
+        need: u64,
+        free: u64,
+    },
+    /// No machine holds it and none may build it.
+    NoSource,
 }
 
 /// The pressure names [`WaitReason::Pressure`] carries.

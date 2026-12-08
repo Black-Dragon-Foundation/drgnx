@@ -84,6 +84,9 @@ pub enum Held {
     Needs(Vec<String>),
     /// A path it holds exclusively is held by HOLDER.
     StatePath { path: PathBuf, holder: String },
+    /// Placement chose MACHINE for it; the artifacts it uses named in WAITS are made present there first (artifact
+    /// placement spec §5.3): a copy or a build of each runs.
+    Inputs { machine: String, waits: Vec<String> },
 }
 
 /// Why a job that may be placed is not placed yet.
@@ -303,6 +306,9 @@ pub enum Kind {
     Stage,
     /// The build of an artifact (its key in [`Job::builds`]).
     Build,
+    /// The copy of an artifact from one machine to another, relayed by the hub (artifact placement spec §6): its
+    /// state is the artifact store's `Copying` row, its relay [`crate::runners::artifact::copy::Relay`].
+    Copy,
     /// A runner's health check or canary.
     Canary,
     /// The user's server (no time box: the editor's, which run for days): it runs here from its start, is never

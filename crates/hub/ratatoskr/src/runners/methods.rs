@@ -86,7 +86,7 @@ pub async fn allow(f: &Front, _: &Caller, p: AllowParams) -> Result<Allowed, Err
             if !crate::runners::allow::CLASSES.contains(&class.as_str()) {
                 return Err(invalid_at(
                     villa::Error::invalid(format!(
-                        "{class:?} is not an allow class: image, tool, host or net"
+                        "{class:?} is not an allow class: image, tool, host, net or build-net"
                     )),
                     "class",
                 ));

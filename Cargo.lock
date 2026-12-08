@@ -7788,6 +7788,7 @@ dependencies = [
  "skuld",
  "stig",
  "stund",
+ "tar",
  "tempfile",
  "tokio",
  "tracing",

@@ -89,6 +89,9 @@ pub fn phase(p: &Phase) -> String {
         Phase::Held(Held::StatePath { path, holder }) => {
             format!("waits for job {holder}, which holds {}", path.display())
         }
+        Phase::Held(Held::Inputs { machine, waits }) => {
+            format!("held on {machine} while {} is made there", waits.join(", "))
+        }
         Phase::Ready { why: w, .. } => format!("queued: {}", why(w)),
         Phase::Offered { runner, .. } => format!("offered to {runner}"),
         Phase::Running { site, .. } => format!("running on {}", site.name()),

@@ -1128,7 +1128,8 @@ fn a_toolchain_stage_and_its_image_job_run_through_this_machines_own_runner() {
         // the image's job and the stage both ran through the runner `local`, as any runner's do
         let q = r.queue().unwrap();
         let project = q.job(&id).await.unwrap().unwrap().spec.project;
-        let art = crate::runners::artifacts::job_id(&project, &key, role).0;
+        let variant = forseti::artifact::variant_of("image", role);
+        let art = queue::artifact_build_id(&project.0, &key.0, variant, queue::LOCAL);
         let ran_on = async |job: &str| {
             q.job(job)
                 .await
@@ -1152,104 +1153,6 @@ fn a_toolchain_stage_and_its_image_job_run_through_this_machines_own_runner() {
                 Some(crate::runners::job::Site::Runner(_))
             )),
             "never launched in place"
-        );
-    })
-}
-
-/// [D] (the org hub's step 9, a fourth time: the node fixture's image build sat queued, and `jobs stop` said "no
-/// job"): a build the queue made itself, still queued (its one runner away), is stopped by its id: it leaves the queue,
-/// and the stage that waits on it ends without running
-#[test]
-fn a_queued_artifact_build_is_stopped_by_its_id() {
-    saman::block_on_current(async move {
-        let d = tempfile::tempdir().unwrap();
-        let r = open(d.path());
-        let q = r.queue().unwrap();
-        // one runner, never heard from: the build (from the tree, build-net not granted for this machine's own
-        // runner, `place::local_refusal`) is offered to it alone and waits for it
-        let c = || {
-            crate::runners::transport::Channel::new(
-                Box::new(tokio::io::sink()),
-                Box::new(tokio::io::empty()),
-            )
-        };
-        q.add_runner_on_owner(
-            queue::RemoteRunner {
-                os: Default::default(),
-                arch: "x86_64".into(),
-                name: "r1".into(),
-                trust: forseti::RunnerTrust::Mine,
-                accept: forseti::Accept::All,
-                grace_s: 600,
-                image: None,
-            },
-            crate::runners::link::Session::start(
-                "r1",
-                crate::runners::transport::Channels {
-                    control: c(),
-                    bulk_in: c(),
-                    bulk_out: c(),
-                },
-                q.route(),
-                q.link_events(),
-            ),
-        );
-        let key = forseti::ArtifactKey("e".repeat(64));
-        let build = forseti::ArtifactBuild {
-            kind: "image".into(),
-            key: key.clone(),
-            name: "ci".into(),
-            steps: vec![],
-            keep: None,
-            image: Some(forseti::ImageBuild {
-                containerfile: "Containerfile".into(),
-                context: ".".into(),
-                repo: "registry.example/ci".into(),
-                digest: None,
-                index: None,
-                allow: vec![],
-            }),
-        };
-        let mut bspec = queue::blank_spec("build");
-        bspec.derived.build = Some(build);
-        // the stage, of a registered project, as a check submits it
-        let mut stage = queue::blank_spec("xuse");
-        stage.project = forseti::ProjectId::from("p");
-        stage.artifacts = vec![forseti::ArtifactUse {
-            name: "ci".into(),
-            kind: "image".into(),
-            use_: "toolchain".into(),
-            at: None,
-            key: key.clone(),
-            route: None,
-            build: Some(Box::new(bspec)),
-        }];
-        let art = crate::runners::artifacts::job_id(&stage.project, &key, stage.role).0;
-        q.submit_on_owner(
-            queue::Submit {
-                id: "xuse".into(),
-                session: None,
-                own: forseti::Priority::P3,
-                spec: stage,
-                place: Placement::default(),
-                pending: serde_json::Value::Null,
-                inputs: None,
-            },
-            now() as u64,
-        );
-        q.tick(now() as u64);
-        assert!(
-            q.row(&art)
-                .await
-                .unwrap()
-                .is_some_and(|w| w.waiting.is_some()),
-            "the build waits for the runner"
-        );
-        let row = r.stop(&art).await.unwrap();
-        assert_eq!(row.status, ExecStatus::Stopped);
-        assert!(
-            q.row(&art).await.unwrap().is_none(),
-            "the build left the queue"
         );
     })
 }

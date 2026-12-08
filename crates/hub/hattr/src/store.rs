@@ -329,13 +329,14 @@ impl Settings {
     }
 
     /// The chain of a gateway profile kind (`ai.agent-gateway-chain`): its provider, with the profile's model;
-    /// `claude-openrouter` without a model follows the `agent` role; `kimi-moonshot` and `dsh-deepseek` (Kimi Code's
+    /// `claude-openrouter` (and `codex-openrouter`, a gateway Codex's, which needs a step that speaks the Responses
+    /// API) without a model follows the `agent` role; `kimi-moonshot` and `dsh-deepseek` (Kimi Code's
     /// and DeepSeek Harness's own agents) go to Moonshot and DeepSeek.
     pub fn gateway_chain(&self, p: &super::AgentProfile) -> Vec<(String, Option<String>)> {
         let kind = p.ai.as_deref().unwrap_or_default();
         let one = |id: &str, m: Option<String>| vec![(id.to_string(), m)];
         match kind {
-            "claude-openrouter" if p.model.is_none() => {
+            "claude-openrouter" | "codex-openrouter" if p.model.is_none() => {
                 let cur = self.current();
                 let roles = &cur.loaded.values.ai_roles;
                 let defaults = &defaults().roles;
@@ -351,7 +352,7 @@ impl Settings {
                     })
                     .unwrap_or_else(|| one("openrouter", None))
             }
-            "claude-openrouter" => one("openrouter", p.model.clone()),
+            "claude-openrouter" | "codex-openrouter" => one("openrouter", p.model.clone()),
             "claude-ollama" => one("ollama", None),
             "claude-anthropic" => one("anthropic", None),
             // Kimi Code and DeepSeek Harness on their vendors' Messages APIs; the retired Claude kinds still run

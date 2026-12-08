@@ -534,7 +534,7 @@ impl World {
         {
             for e in &kept {
                 assert!(
-                    young(e),
+                    user(e) || queued(e) || young(e),
                     "over the quota and {} has no reason to stay",
                     name(e)
                 );

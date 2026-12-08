@@ -43,6 +43,8 @@ impl Queue {
                 Self::put_attempts(st, id);
                 st.on.remove(id);
                 self.drop_rows(st, id);
+                // a build's copies hear its end; every copy it wanted lets it go
+                self.job_ended_copies(st, id, now);
                 // what the job held or needed on each runner may go now
                 Self::send_pins_all(st);
                 if told == Some(id) {
@@ -52,7 +54,7 @@ impl Queue {
                 let result = j
                     .phase
                     .ended()
-                    .map_or_else(|| json!({"verdict": v}), |e| Self::end_result(st, e));
+                    .map_or_else(|| json!({"verdict": v}), Self::end_result);
                 out.push(Outcome::Done {
                     id: id.to_string(),
                     attempt: j.attempt,
@@ -100,26 +102,8 @@ impl Queue {
     }
 
     /// The result the job layer is told of END, an end the store gave (a runner's verdict is told with its own
-    /// result): its verdict, and for a consumer of an artifact whose build failed, that artifact named.
-    fn end_result(st: &Core, end: &End) -> Value {
-        if let How::Need { job, .. } = &end.how
-            && let Some((key, role, project)) = st
-                .store
-                .get(job)
-                .and_then(|b| Some((b.builds?, b.spec.role, b.spec.project)))
-        {
-            let kind = st
-                .store
-                .artifact_row(&project.0, &key, role)
-                .map(|r| r.kind)
-                .unwrap_or_default();
-            let text = artifacts::failure_text(
-                &kind,
-                &forseti::artifact::ArtifactKey(key),
-                &JobId(job.clone()),
-            );
-            return json!({ "verdict": forseti::Verdict::Infra(text) });
-        }
+    /// result): its verdict (a consumer whose input can't be made names it in its refusal).
+    fn end_result(end: &End) -> Value {
         json!({ "verdict": end.verdict })
     }
 
@@ -165,6 +149,8 @@ impl Queue {
             Ok(fx) => self.carry(st, fx, None, now, &mut out),
             Err(e) => tracing::warn!("runners: the job store's restart: {}", e.message()),
         }
+        // the artifact copies' restart story follows their jobs' (spec §12)
+        self.copies_restart(st, now);
         let jobs: BTreeSet<String> = st
             .attempts
             .attempts()

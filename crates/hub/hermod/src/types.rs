@@ -24,6 +24,9 @@ pub struct ConnOpts {
     pub tap: Option<Arc<dyn LineTap>>,
     /// Ask the agent for ACP v2 (a draft): an agent that answers 1 gets v1 on the same connection, silently.
     pub v2: bool,
+    /// The client can sign the agent in through a gateway: `initialize` says `auth._meta.gateway: true` in its
+    /// capabilities (codex-acp then offers its `gateway` method, [`crate::Conn::authenticate_with`]).
+    pub gateway_auth: bool,
 }
 
 impl Default for ConnOpts {
@@ -33,6 +36,7 @@ impl Default for ConnOpts {
             stderr_tail: 4000,
             tap: None,
             v2: false,
+            gateway_auth: false,
         }
     }
 }
@@ -51,6 +55,7 @@ impl fmt::Debug for ConnOpts {
             .field("stderr_tail", &self.stderr_tail)
             .field("tap", &self.tap.is_some())
             .field("v2", &self.v2)
+            .field("gateway_auth", &self.gateway_auth)
             .finish()
     }
 }

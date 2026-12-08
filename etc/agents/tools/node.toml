@@ -1,0 +1,21 @@
+# The Node.js the hub's own agent tools run on (codex-acp, DeepSeek Harness): one LTS release, its official tarball
+# per platform, checked by its SHA-256 (from the release's SHASUMS256.txt). The `agents-codex-acp` and `agents-dsh`
+# artifacts fetch it (docs/develop/agent-tools.md). Change the version and every digest together.
+
+version = "26.14.0"
+
+[linux-x64]
+file = "node-v26.14.0-linux-x64.tar.xz"
+sha256 = "9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1"
+
+[linux-arm64]
+file = "node-v26.14.0-linux-arm64.tar.xz"
+sha256 = "99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b"
+
+[darwin-arm64]
+file = "node-v26.14.0-darwin-arm64.tar.xz"
+sha256 = "57b68150e469154b550b3c7cc37311c53daeeb8517641d601e40c53e4c8ce26a"
+
+[darwin-x64]
+file = "node-v26.14.0-darwin-x64.tar.xz"
+sha256 = "01aaf60d9c3b1c31f455775aa9d5412505b1de6298e50ce1d5d9adb3f2076b1a"

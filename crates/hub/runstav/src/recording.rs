@@ -790,8 +790,10 @@ impl Scrub {
             .collect()
     }
 
-    /// V with every string scrubbed and every `env` (an object of names, or ACP's list of `{name, value}`) kept by
-    /// name: a value whose name is not in [`ENV_NAMES`] is `$SECRET`.
+    /// V with every string scrubbed, every `env` (an object of names, or ACP's list of `{name, value}`) kept by
+    /// name: a value whose name is not in [`ENV_NAMES`] is `$SECRET`; and every `headers` object kept by name: a value
+    /// whose name is not in [`HEADERS`] is `$SECRET` (a gateway Codex session's `authenticate` carries its token
+    /// there).
     pub fn value(&self, v: &Value) -> Value {
         match v {
             Value::String(s) => Value::String(self.text(s).into_owned()),
@@ -799,10 +801,21 @@ impl Scrub {
             Value::Object(o) => Value::Object(
                 o.iter()
                     .map(|(k, x)| {
-                        let x = if k == "env" {
-                            self.env(x)
-                        } else {
-                            self.value(x)
+                        let x = match (k.as_str(), x) {
+                            ("env", _) => self.env(x),
+                            ("headers", Value::Object(h)) => Value::Object(
+                                h.iter()
+                                    .map(|(n, hv)| {
+                                        let kept =
+                                            HEADERS.contains(&n.to_ascii_lowercase().as_str());
+                                        (
+                                            n.clone(),
+                                            if kept { self.value(hv) } else { json!(SECRET) },
+                                        )
+                                    })
+                                    .collect(),
+                            ),
+                            _ => self.value(x),
                         };
                         (k.clone(), x)
                     })

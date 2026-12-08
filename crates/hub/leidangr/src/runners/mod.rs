@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub mod allow;
-pub mod artifacts;
+pub mod artifact;
 pub mod attempts;
 pub mod check;
 pub mod checks;

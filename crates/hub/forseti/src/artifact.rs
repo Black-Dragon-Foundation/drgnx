@@ -308,37 +308,83 @@ fn segment(p: &[u8], s: &[u8]) -> bool {
     }
 }
 
-/// The disk register's id of artifact KEY of PROJECT built in ROLE: `artifact:<role>:<project>:<key>`. The runner
-/// registers a committed artifact under it, and the hub's pins name it, so a key a queued or running job needs is never
-/// evicted. The role and the project are in the id because the key is not (a gate's build and an author's of one key are
-/// two folders, and so are two projects').
-pub fn item_id(role: crate::Role, project: &str, key: &ArtifactKey) -> String {
-    format!("artifact:{}:{project}:{}", role.name(), key.0)
+/// Which build of a key an artifact is (artifact placement spec §9.1, the user's R-C): a `fetch` is shared by key
+/// (`any`: its output is checked against pins inside the build); an `image` or a `command` is kept per role, so a gate's
+/// result never rests on an author's build.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Variant {
+    Gate,
+    Author,
+    Any,
 }
 
-/// The role, project and key an artifact's register id names ([`item_id`] read back); none for any other id.
-pub fn parse_item_id(id: &str) -> Option<(crate::Role, String, ArtifactKey)> {
+impl Variant {
+    /// The variant's word, as register ids, folder names and `runtime.db` keep it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Variant::Gate => "gate",
+            Variant::Author => "author",
+            Variant::Any => "any",
+        }
+    }
+
+    /// The variant whose word is WORD.
+    pub fn parse(word: &str) -> Option<Variant> {
+        match word {
+            "gate" => Some(Variant::Gate),
+            "author" => Some(Variant::Author),
+            "any" => Some(Variant::Any),
+            _ => None,
+        }
+    }
+}
+
+/// The variant a build of KIND in ROLE makes (R-C): `any` for a `fetch`, the role for an `image` or a `command`.
+pub fn variant_of(kind: &str, role: crate::Role) -> Variant {
+    match (kind, role) {
+        ("fetch", _) => Variant::Any,
+        (_, crate::Role::Gate) => Variant::Gate,
+        (_, crate::Role::Author) => Variant::Author,
+    }
+}
+
+/// The variants that serve a consumer of ROLE that uses an artifact of KIND, best first: a `fetch` is `any`; a gate takes
+/// only a gate's build, an author either, the gate's first.
+pub fn serving(kind: &str, role: crate::Role) -> &'static [Variant] {
+    match (kind, role) {
+        ("fetch", _) => &[Variant::Any],
+        (_, crate::Role::Gate) => &[Variant::Gate],
+        (_, crate::Role::Author) => &[Variant::Gate, Variant::Author],
+    }
+}
+
+/// The disk register's id of artifact KEY of PROJECT in VARIANT: `artifact:<variant>:<project>:<key>`. The runner
+/// registers a committed artifact under it, and the hub's pins name it, so a key a queued or running job needs is never
+/// evicted. The variant and the project are in the id because the key is not (a gate's build and an author's of one
+/// key are two folders, and so are two projects').
+pub fn item_id(variant: Variant, project: &str, key: &ArtifactKey) -> String {
+    format!("artifact:{}:{project}:{}", variant.name(), key.0)
+}
+
+/// The variant, project and key an artifact's register id names ([`item_id`] read back); none for any other id.
+pub fn parse_item_id(id: &str) -> Option<(Variant, String, ArtifactKey)> {
     let mut parts = id.splitn(4, ':');
     if parts.next()? != "artifact" {
         return None;
     }
-    let role = match parts.next()? {
-        "author" => crate::Role::Author,
-        "gate" => crate::Role::Gate,
-        _ => return None,
-    };
+    let variant = Variant::parse(parts.next()?)?;
     let project = parts.next()?.to_string();
     let key = parts.next().filter(|k| !k.is_empty())?;
-    Some((role, project, ArtifactKey(key.to_string())))
+    Some((variant, project, ArtifactKey(key.to_string())))
 }
 
-/// The register ids a job of PROJECT that uses KEY keeps: both roles' (an author's job may be served from the gate's
-/// build).
-pub fn item_ids(project: &str, key: &ArtifactKey) -> [String; 2] {
-    [
-        item_id(crate::Role::Author, project, key),
-        item_id(crate::Role::Gate, project, key),
-    ]
+/// The register ids a job of PROJECT in ROLE that uses KEY of KIND keeps: each serving variant's ([`serving`]).
+pub fn item_ids(project: &str, kind: &str, role: crate::Role, key: &ArtifactKey) -> Vec<String> {
+    serving(kind, role)
+        .iter()
+        .map(|v| item_id(*v, project, key))
+        .collect()
 }
 
 /// What a toolchain is, for the keys that name it: the image's platform digest (`sha256:<64 hex>`), never the index's:
@@ -753,17 +799,45 @@ mod tests {
         // [D] pure: the guard and the hub's pins name an artifact by the same id
         let k = ArtifactKey("c".repeat(64));
         assert_eq!(
-            item_id(crate::Role::Gate, "p1", &k),
+            item_id(Variant::Gate, "p1", &k),
             format!("artifact:gate:p1:{}", k.0)
         );
         assert_eq!(
-            item_ids("p1", &k),
+            item_ids("p1", "command", crate::Role::Author, &k),
             [
-                format!("artifact:author:p1:{}", k.0),
-                format!("artifact:gate:p1:{}", k.0)
+                format!("artifact:gate:p1:{}", k.0),
+                format!("artifact:author:p1:{}", k.0)
             ]
         );
-        assert_ne!(item_ids("p1", &k), item_ids("p2", &k));
+        assert_ne!(
+            item_ids("p1", "command", crate::Role::Author, &k),
+            item_ids("p2", "command", crate::Role::Author, &k)
+        );
+        for v in [Variant::Gate, Variant::Author, Variant::Any] {
+            assert_eq!(
+                parse_item_id(&item_id(v, "p1", &k)),
+                Some((v, "p1".to_string(), k.clone()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_fetch_is_any_and_an_image_keeps_its_role() {
+        // [D] pure (placement spec §9.1, the user's R-C): a fetch is shared by key; an image and a command stay per role,
+        // and a gate is served only by a gate's build
+        use crate::Role::{Author, Gate};
+        assert_eq!(variant_of("fetch", Gate), Variant::Any);
+        assert_eq!(variant_of("fetch", Author), Variant::Any);
+        assert_eq!(variant_of("image", Gate), Variant::Gate);
+        assert_eq!(variant_of("command", Author), Variant::Author);
+        assert_eq!(serving("fetch", Gate), [Variant::Any]);
+        assert_eq!(serving("image", Gate), [Variant::Gate]);
+        assert_eq!(serving("command", Author), [Variant::Gate, Variant::Author]);
+        let k = ArtifactKey("f".repeat(64));
+        assert_eq!(
+            item_ids("p", "fetch", Gate, &k),
+            [format!("artifact:any:p:{}", k.0)]
+        );
     }
 
     fn refreshing(period: u64) -> ArtifactKey {

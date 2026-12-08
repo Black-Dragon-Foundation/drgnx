@@ -12,7 +12,7 @@ default = ["runner"]
 # the wire protocol: pure (serde, and `secrecy` for a key's value)
 proto = ["dep:forseti", "dep:serde_json", "dep:secrecy", "dep:zeroize"]
 # input capture, the hardened git and slots: blocking, no tokio
-sync = ["dep:forseti", "dep:serde_json", "dep:sha2", "dep:sha1", "dep:similar", "dep:rustix", "dep:secrecy", "std-owners"]
+sync = ["dep:forseti", "dep:serde_json", "dep:sha2", "dep:sha1", "dep:tar", "dep:similar", "dep:rustix", "dep:secrecy", "std-owners"]
 # the probe, the reservation files and the executor: blocking, std, rustix and serde only, no tokio; the probe's
 # facts are the protocol's
 linux = ["proto", "dep:forseti", "dep:serde_json", "dep:rustix", "dep:libc", "dep:regex", "dep:quick-xml", "dep:libloading", "std-owners"]
@@ -35,6 +35,7 @@ rustix = { workspace = true, features = ["event"], optional = true }
 libc = { workspace = true, optional = true }
 libloading = { workspace = true, optional = true }  # NVML, loaded at run time for the GPU telemetry
 sha2 = { workspace = true, optional = true }
+tar = { workspace = true, optional = true }  # an artifact folder sent to another runner (artifact placement spec §6.2)
 regex = { workspace = true, optional = true }  # the `regex` row parser
 quick-xml = { version = "0.42", optional = true }  # the `junit` row parser (the hub already has it)
 sha1 = { workspace = true, optional = true }  # git's blob ids in a returned patch's `index` lines

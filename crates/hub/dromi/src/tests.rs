@@ -565,9 +565,10 @@ fn a_keyed_jobs_key_socket_is_allowed_by_its_path_alone() {
     }
 }
 
-// Kimi Code's and DeepSeek Harness's hub-owned homes (`<state>/agents/kimi-code`, `<state>/agents/dsh`) lie in the closed
-// state dir and are the sessions' own: exactly those two are open, a sibling stays closed, and the lock's
-// `config.toml` in the home is only the read-only copy bound over an empty file (P3-LOCK-ROWS-FULL-TIER-1).
+// Kimi Code's, DeepSeek Harness's and a gateway Codex's hub-owned homes (`<state>/agents/kimi-code`, `…/dsh`,
+// `…/codex`) lie in the closed state dir and are the sessions' own: exactly those three are open, a sibling stays
+// closed, and the lock's `config.toml` in the home is only the read-only copy bound over an empty file
+// (P3-LOCK-ROWS-FULL-TIER-1).
 #[test]
 fn the_hub_owned_cli_homes_are_open_inside_the_closed_state_dir_and_nothing_beside_them() {
     let fx = Fx::new();
@@ -575,7 +576,7 @@ fn the_hub_owned_cli_homes_are_open_inside_the_closed_state_dir_and_nothing_besi
     let env = fx.env();
     let ctx = context_for(&env, None);
     let agents = fx.p("home/.local/state/drgnx/agents");
-    for home in ["kimi-code", "dsh"] {
+    for home in ["kimi-code", "dsh", "codex"] {
         assert!(
             ctx.open_inside_closed.contains(&agents.join(home)),
             "{home}: {:?}",
@@ -666,16 +667,27 @@ fn the_locks_config_toml_in_a_hub_home_stays_read_only_inside_the_session() {
         eitri::fs::read_to_string(&bind.source).unwrap(),
         "default_yolo = false\n"
     );
-    // no write grant covers it, and the home's own state folders are the only writes there
+    // no write grant covers it, and the home's own state folders are read-write binds at their place (Doc B §2: the
+    // home's root is the session's own, so a grant there would be hidden)
     assert!(
         built.spec.write.iter().all(|w| !config.starts_with(w)),
         "{:?}",
         built.spec.write
     );
+    assert_eq!(
+        built.spec.binds.iter().filter(|b| b.dest == config).count(),
+        1,
+        "one bind per path: {:?}",
+        built.spec.binds
+    );
     assert!(
-        built.spec.write.contains(&home.join("sessions")),
+        built
+            .spec
+            .binds
+            .iter()
+            .any(|b| b.dest == home.join("sessions") && b.mode == Mode::Rw),
         "{:?}",
-        built.spec.write
+        built.spec.binds
     );
     // the spec as built validates (it was refused as "inside a closed directory")
     validate(built.spec, &ctx, Target::LinuxBwrap).unwrap_or_else(|r| panic!("refused: {r}"));
@@ -1244,4 +1256,224 @@ exit $fail"#,
     names.sort();
     assert_eq!(names, ["A", "A.jsonl", "B.jsonl"]);
     assert!(!dir.join("projects/hard.jsonl").exists() && !dir.join("projects/new.jsonl").exists());
+}
+
+// ---- a hub-owned home whose root is per session (Doc B §2)
+
+/// The hub-owned home NAME (`las::KIMI_HOME`, `las::CODEX_HUB_HOME`, …) under the fixture's state folder, with two
+/// shared folders, a hub-written `config.toml` and a `projects.json` a past session left at its root; a session's
+/// shape and its scratch: (dir, shape, scratch).
+fn hub_home_fixture(fx: &Fx, name: &str, sid: &str) -> (PathBuf, SessionShape, PathBuf) {
+    let dir = fx.p(&format!("state/agents/{name}"));
+    for d in ["sessions", "logs"] {
+        fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    eitri::fs::write(dir.join("config.toml"), "x = 1\n").unwrap();
+    eitri::fs::write(dir.join("projects.json"), "{\"old\":1}\n").unwrap();
+    let shape = SessionShape {
+        sid: sid.into(),
+        cwd: fx.p("home/proj"),
+        write: vec![fx.p("t")],
+        read: vec![],
+        net: crate::NetCell::ProviderOnly,
+        sockets: vec![],
+        browser: None,
+        resume: None,
+    };
+    let scratch = fx.p(&format!("t/{sid}"));
+    fs::create_dir_all(&scratch).unwrap();
+    (dir, shape, scratch)
+}
+
+/// Doc B §2 step 2: on the full tier a hub-owned home's root is the session's own folder (`home` in its scratch, 0700),
+/// bound first; then each shared entry at its place inside it (`Dir`/`File` read-write, `Read` read-only, `Own` the
+/// session's own); nothing at the real root (a past session's `projects.json`) is granted.
+#[test]
+fn a_hub_owned_home_root_is_bound_first_and_its_entries_inside() {
+    let fx = Fx::new();
+    let (dir, shape, scratch) = hub_home_fixture(&fx, las::KIMI_HOME, "K1");
+    let g =
+        login_grants(&dir, &shape, &scratch, Target::LinuxBwrap).unwrap_or_else(|r| panic!("{r}"));
+    let root = g.binds.first().expect("the root bind");
+    assert_eq!(
+        (root.mode, &root.source, &root.dest),
+        (Mode::Rw, &scratch.join("home"), &dir),
+        "{:?}",
+        g.binds
+    );
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        fs::metadata(scratch.join("home"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    let at = |dest: &Path| {
+        g.binds
+            .iter()
+            .position(|b| b.dest == dest)
+            .unwrap_or_else(|| panic!("{dest:?} in {:?}", g.binds))
+    };
+    for name in ["credentials", "sessions", "logs", "locks"] {
+        let b = &g.binds[at(&dir.join(name))];
+        assert_eq!((b.mode, &b.source), (Mode::Rw, &dir.join(name)), "{name}");
+    }
+    let config = &g.binds[at(&dir.join("config.toml"))];
+    assert_eq!(
+        (config.mode, &config.source),
+        (Mode::Ro, &dir.join("config.toml"))
+    );
+    assert!(g.binds[1..].iter().all(|b| b.dest.starts_with(&dir)));
+    // a grant under the root would be hidden by its bind: every shared entry is a bind, none a grant
+    assert!(
+        g.read.iter().chain(&g.write).all(|p| !p.starts_with(&dir)),
+        "{:?} {:?}",
+        g.read,
+        g.write
+    );
+    assert!(
+        g.binds
+            .iter()
+            .all(|b| b.source != dir.join("projects.json")),
+        "{:?}",
+        g.binds
+    );
+
+    // a gateway Codex home shares nothing: its log and sessions are the session's own, bound inside the root
+    let (dir, shape, scratch) = hub_home_fixture(&fx, las::CODEX_HUB_HOME, "C1");
+    let g =
+        login_grants(&dir, &shape, &scratch, Target::LinuxBwrap).unwrap_or_else(|r| panic!("{r}"));
+    let got: Vec<(Mode, PathBuf, PathBuf)> = g
+        .binds
+        .iter()
+        .map(|b| (b.mode, b.source.clone(), b.dest.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (Mode::Rw, scratch.join("home"), dir.clone()),
+            (Mode::Rw, scratch.join("login/log"), dir.join("log")),
+            (
+                Mode::Rw,
+                scratch.join("login/sessions"),
+                dir.join("sessions")
+            ),
+        ]
+    );
+}
+
+/// Doc B §2 step 3: the reduced tier and macOS cannot bind, so a hub-owned home is refused there with the reason.
+#[test]
+fn a_hub_owned_home_is_refused_on_a_tier_that_cannot_bind() {
+    let fx = Fx::new();
+    for (name, sid) in [
+        (las::KIMI_HOME, "R1"),
+        (las::DSH_HOME, "R2"),
+        (las::CODEX_HUB_HOME, "R3"),
+    ] {
+        let (dir, shape, scratch) = hub_home_fixture(&fx, name, sid);
+        for target in [Target::LinuxReduced, Target::Macos] {
+            let r = login_grants(&dir, &shape, &scratch, target)
+                .err()
+                .unwrap_or_else(|| panic!("{name} on {target:?} is refused"));
+            assert_eq!(
+                r.message, "this CLI needs the full sandbox tier",
+                "{name} {target:?}"
+            );
+        }
+    }
+    // the user's own homes keep their rule there
+    let (dir, _, shape, scratch) = past_fixture(&fx, "R4");
+    assert!(login_grants(&dir, &shape, &scratch, Target::LinuxReduced).is_ok());
+}
+
+/// Doc B §2 for real, in bwrap (`ctr.sh --sandbox`), with a shell stand-in for the CLI: a session writes at its home's
+/// root (a file, a lock file made with `O_EXCL`, a cache folder) and in a shared entry; after it, the real home has
+/// only the shared entry's file, and the next session's root shows nothing the first one made there.
+#[test]
+#[ignore = "bwrap: run in podman with ctr.sh --sandbox"]
+fn a_cli_writes_its_home_root_and_the_next_session_does_not_see_it() {
+    let fx = Fx::new();
+    let jail = |dir: &Path, shape: &SessionShape, scratch: &Path, script: &str| {
+        let g =
+            login_grants(dir, shape, scratch, Target::LinuxBwrap).unwrap_or_else(|r| panic!("{r}"));
+        let mut args: Vec<String> = [
+            "--unshare-all",
+            "--unshare-user",
+            "--die-with-parent",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+        ]
+        .map(String::from)
+        .to_vec();
+        for b in &g.binds {
+            args.push(
+                if b.mode == Mode::Rw {
+                    "--bind"
+                } else {
+                    "--ro-bind"
+                }
+                .into(),
+            );
+            args.push(b.source.to_str().unwrap().into());
+            args.push(b.dest.to_str().unwrap().into());
+        }
+        let out = stofn::proc::Command::new("bwrap")
+            .args(&args)
+            .args(["sh", "-c", script])
+            .output()
+            .expect("bwrap runs");
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let (dir, shape, scratch) = hub_home_fixture(&fx, las::KIMI_HOME, "W1");
+    let h = dir.to_str().unwrap();
+    jail(
+        &dir,
+        &shape,
+        &scratch,
+        &format!(
+            r#"set -eu
+echo '{{"new":1}}' > {h}/projects.json
+(set -C; : > {h}/.projects-write-lock)
+mkdir -p {h}/cache && echo x > {h}/cache/x
+echo s > {h}/sessions/s1.jsonl
+if echo y > {h}/config.toml 2>/dev/null; then echo "WROTE config.toml"; exit 1; fi"#
+        ),
+    );
+    assert_eq!(
+        eitri::fs::read_to_string(dir.join("projects.json")).unwrap(),
+        "{\"old\":1}\n"
+    );
+    assert!(!dir.join(".projects-write-lock").exists() && !dir.join("cache").exists());
+    assert_eq!(
+        eitri::fs::read_to_string(dir.join("sessions/s1.jsonl")).unwrap(),
+        "s\n"
+    );
+    assert_eq!(
+        eitri::fs::read_to_string(dir.join("config.toml")).unwrap(),
+        "x = 1\n"
+    );
+    let (_, shape, scratch) = hub_home_fixture(&fx, las::KIMI_HOME, "W2");
+    jail(
+        &dir,
+        &shape,
+        &scratch,
+        &format!(
+            r#"set -eu
+[ ! -e {h}/cache ] && [ ! -e {h}/projects.json ] && [ ! -e {h}/.projects-write-lock ] || {{ echo "SEEN: $(ls -A {h})"; exit 1; }}
+[ "$(cat {h}/sessions/s1.jsonl)" = s ]"#
+        ),
+    );
 }

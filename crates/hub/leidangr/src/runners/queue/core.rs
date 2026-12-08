@@ -95,8 +95,9 @@ pub(crate) struct Core {
     /// This machine's opt-in features per project (`drgnx runner feature local FEATURE on --project P`), kept in the
     /// job store's `local_feature` table ([`Queue::set_local_feature`]).
     pub(super) local_enabled: BTreeSet<(Feature, ProjectId)>,
-    /// The artifact jobs a consumer's `enter` made but has not yet put in the queue: their `Building` row is no stale one.
-    pub(super) entering: BTreeSet<String>,
+    /// The copies in flight, by copy job id: each one's relay of chunks ([`crate::runners::artifact::copy`]). The copy's
+    /// state is the artifact store's `Copying` row; the relay is only the stream on the links, and a restart ends it.
+    pub(super) relays: BTreeMap<String, crate::runners::artifact::copy::Relay>,
     /// Who watches which runner's resource stream and who waits for its history (Task 38).
     pub(super) telemetry: super::telemetry::Relay,
     /// When this machine's next disk pass is due (seconds since the epoch; every ten minutes).
@@ -203,7 +204,7 @@ impl Core {
             disk: Default::default(),
             allow,
             local_enabled,
-            entering: Default::default(),
+            relays: Default::default(),
             telemetry: Default::default(),
             local_disk_next: 0,
             drains: Default::default(),

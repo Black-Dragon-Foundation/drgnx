@@ -44,15 +44,29 @@ fn num(o: &serde_json::Map<String, Value>, key: &str, into: &mut Option<u64>) {
 }
 
 impl Raw {
-    /// Take usage from one JSON value: `usage`, else `message.usage`, plus Ollama's top-level counts.
+    /// Take usage from one JSON value: `usage`, else `message.usage`, else `response.usage` (a Responses stream's
+    /// `response.completed`), plus Ollama's top-level counts.  A Responses `input_tokens` holds its
+    /// `input_tokens_details.cached_tokens`: those are taken out of it and counted as cache reads, so they count once.
     fn take(&mut self, v: &Value) {
         let Some(o) = v.as_object() else { return };
         let usage = o
             .get("usage")
             .and_then(Value::as_object)
-            .or_else(|| o.get("message")?.get("usage")?.as_object());
+            .or_else(|| o.get("message")?.get("usage")?.as_object())
+            .or_else(|| o.get("response")?.get("usage")?.as_object());
         if let Some(u) = usage {
-            num(u, "input_tokens", &mut self.input_tokens);
+            let mut cached = None;
+            if let Some(d) = u.get("input_tokens_details").and_then(Value::as_object) {
+                num(d, "cached_tokens", &mut cached);
+            }
+            let mut input = None;
+            num(u, "input_tokens", &mut input);
+            if let Some(i) = input {
+                self.input_tokens = Some(i.saturating_sub(cached.unwrap_or(0)));
+            }
+            if cached.is_some() {
+                self.cache_read = cached;
+            }
             num(u, "prompt_tokens", &mut self.prompt_tokens);
             num(u, "output_tokens", &mut self.output_tokens);
             num(u, "completion_tokens", &mut self.completion_tokens);
@@ -362,6 +376,36 @@ mod tests {
     fn ollama_counts() {
         let u = scan("{\"model\":\"m\",\"done\":true,\"prompt_eval_count\":14,\"eval_count\":30}");
         assert_eq!((u.input, u.output), (14, 30));
+    }
+
+    /// The tail of a Responses stream from OpenRouter: `response.created` with no usage yet, then `response.completed`
+    /// whose `response.usage` is OpenRouter's documented shape (its API reference, `Usage`: `input_tokens` with
+    /// `input_tokens_details.cached_tokens` inside it, `cost`); the recorded run (Doc B §6) confirms it.
+    const RESPONSES_TAIL: &str = "event: response.created\n\
+        data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp-1\",\"status\":\"in_progress\",\"usage\":null}}\n\n\
+        event: response.output_text.delta\n\
+        data: {\"type\":\"response.output_text.delta\",\"sequence_number\":4,\"item_id\":\"item-1\",\"output_index\":0,\"content_index\":0,\"delta\":\"Hello\"}\n\n\
+        event: response.completed\n\
+        data: {\"type\":\"response.completed\",\"sequence_number\":9,\"response\":{\"id\":\"resp-1\",\"status\":\"completed\",\
+        \"usage\":{\"input_tokens\":1000,\"input_tokens_details\":{\"cached_tokens\":800},\"output_tokens\":25,\
+        \"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":1025,\"cost\":0.0012}}}\n\n";
+
+    // Doc B §1.2 step 6: a Responses `input_tokens` holds the cached tokens, so the counts take them once: `input` is
+    // the uncached part plus a tenth of the cached ones (as a Messages cache read), `cache_read` is the cached ones,
+    // and OpenRouter's cost wins.
+    #[test]
+    fn responses_completed_usage_counts_cached_tokens_once() {
+        let u = scan(RESPONSES_TAIL);
+        assert_eq!(
+            (u.input, u.output, u.cache_read, u.cache_write, u.cost),
+            (200 + 80, 25, 800, 0, Some(0.0012))
+        );
+        // the same answer as one JSON body (a request with `stream: false`)
+        let u = scan(
+            "{\"id\":\"resp-1\",\"object\":\"response\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\
+             \"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":25,\"total_tokens\":35}}",
+        );
+        assert_eq!((u.input, u.output, u.cache_read), (10, 25, 0));
     }
 
     #[test]

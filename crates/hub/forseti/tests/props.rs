@@ -868,7 +868,10 @@ proptest! {
                 ss.reverse();
             }
             for (k, v) in ls {
-                l.link_bps.insert(k.clone(), Ewma { value: Some(*v) });
+                l.link_bps.insert(
+                    (k.clone(), forseti::learn::Dir::ToRunner),
+                    Ewma { value: Some(*v) },
+                );
             }
             for (k, v) in ss {
                 l.speed.insert(k.clone(), Ewma { value: Some(*v) });

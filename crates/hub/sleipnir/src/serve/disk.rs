@@ -34,30 +34,79 @@ use stund::Instant;
 /// The hub's last pins, kept under the runner folder.
 pub const PINS: &str = "pins.json";
 
-/// The artifacts among the register's ITEMS, each with its project, key and role (its id, `forseti::artifact::item_id`).
-fn holdings(items: &[DiskItem]) -> Vec<crate::proto::Held> {
+/// The artifacts among the register's ITEMS, each with its project, key and variant (its id,
+/// `forseti::artifact::item_id`), its kind, its content digest and its size.
+fn holdings(root: &Path, items: &[DiskItem]) -> Vec<crate::proto::Held> {
+    let store = crate::artifact::store::Store::at(root);
+    let reg = Register::open(root).ok();
     items
         .iter()
         .filter(|i| i.kind == ItemKind::Artifact)
-        .filter_map(|i| forseti::artifact::parse_item_id(&i.id))
-        .map(|(role, project, key)| crate::proto::Held {
-            project,
-            key: key.0,
-            role,
+        .filter_map(|i| forseti::artifact::parse_item_id(&i.id).map(|p| (i, p)))
+        .filter_map(|(i, (variant, project, key))| {
+            // its kind is the one its committed folder has; an item whose folder is gone is no holding
+            let (kind, dir) = crate::artifact::store::KINDS
+                .iter()
+                .find_map(|k| store.path(&project, variant, k, &key).map(|d| (*k, d)))?;
+            let digest = reg
+                .as_ref()
+                .and_then(|r| r.digest_of(&i.id))
+                .or_else(|| crate::artifact::store::content_digest(&dir).ok())
+                .unwrap_or_default();
+            Some(crate::proto::Held {
+                project,
+                key: key.0,
+                variant,
+                kind: kind.to_string(),
+                digest,
+                bytes: i.bytes,
+            })
         })
         .collect()
 }
 
-/// The `committed` frame of a build of KEY by a job of PROJECT in ROLE: the artifact is that project's.
+/// The digest and size of artifact KEY of PROJECT, VARIANT and KIND committed in ROOT's store: the register's record,
+/// else the folder's (an artifact committed before digests were recorded).
+fn digest_and_bytes(
+    root: &Path,
+    project: &str,
+    variant: forseti::artifact::Variant,
+    kind: &str,
+    key: &forseti::ArtifactKey,
+) -> (String, u64) {
+    let Some(dir) = crate::artifact::store::Store::at(root).path(project, variant, kind, key)
+    else {
+        return (String::new(), 0);
+    };
+    let id = forseti::artifact::item_id(variant, project, key);
+    let digest = Register::open(root)
+        .ok()
+        .and_then(|r| r.digest_of(&id))
+        .or_else(|| crate::artifact::store::content_digest(&dir).ok())
+        .unwrap_or_default();
+    (digest, blocks_bytes(&dir))
+}
+
+/// The `committed` frame of a build of KEY of KIND by a job of PROJECT in ROLE, committed in ROOT's store: the artifact
+/// is that project's, of the variant the build makes, with its content digest, size and COST_S.
 pub(super) fn committed(
+    root: &Path,
     project: &forseti::ProjectId,
     role: forseti::Role,
+    kind: &str,
     key: &forseti::ArtifactKey,
+    cost_s: f64,
 ) -> Frame {
+    let variant = forseti::artifact::variant_of(kind, role);
+    let (digest, bytes) = digest_and_bytes(root, &project.0, variant, kind, key);
     Frame::Committed {
         project: project.0.clone(),
         key: key.0.clone(),
-        role,
+        variant,
+        kind: kind.to_string(),
+        digest,
+        bytes,
+        cost_s,
     }
 }
 /// How long a timer pass may spend sizing the register's items.
@@ -81,6 +130,8 @@ pub(super) struct DiskState {
     pub next_check: Option<Duration>,
     /// The free bytes at the last check, and when: the fill rate is read from two checks.
     pub last_free: Option<(Instant, u64)>,
+    /// The artifact copies this runner sends or takes ([`super::copies`]): what they hold of the disk.
+    pub copies: super::copies::Copies,
 }
 
 impl DiskState {
@@ -118,6 +169,7 @@ impl DiskState {
             // the first check comes soon after the start
             next_check: Some(FIRST_CHECK),
             last_free: None,
+            copies: super::copies::Copies::default(),
         }
     }
 }
@@ -152,7 +204,7 @@ pub fn image_pins(root: &Path, ids: &BTreeSet<String>) -> BTreeSet<String> {
     let store = crate::artifact::store::Store::at(root);
     ids.iter()
         .filter_map(|id| forseti::artifact::parse_item_id(id))
-        .filter_map(|(role, project, key)| store.path(&project, role, "image", &key))
+        .filter_map(|(variant, project, key)| store.path(&project, variant, "image", &key))
         .filter_map(|dir| {
             let text = eitri::read_string(
                 Path::new(&dir.join(crate::artifact::image::RECORD)),
@@ -405,6 +457,23 @@ impl<W: Write> Serve<W> {
         out
     }
 
+    /// The `committed` frame of SPEC's artifact build, which passed with RESULT (none: SPEC builds no artifact).
+    pub(super) fn committed_of(
+        &self,
+        spec: &forseti::JobSpec,
+        result: &serde_json::Value,
+    ) -> Option<Frame> {
+        let b = spec.derived.build.as_ref()?;
+        Some(committed(
+            &self.cfg.root,
+            &spec.project,
+            spec.role,
+            &b.kind,
+            &b.key,
+            job_cost(result).unwrap_or(0.0),
+        ))
+    }
+
     /// The pins the hub sent: kept, and written down for a `serve` that runs without the hub.
     pub(super) fn pins(&mut self, mut pins: Pins) -> Next {
         pins.learned_at = Some(epoch_s());
@@ -609,12 +678,24 @@ impl<W: Write> Serve<W> {
             return Next::Go;
         }
         let live = self.live_ids();
+        let planned = plan_pins(&root, &self.disk.pins, BTreeSet::new());
         if let Some(tx) = self.events.clone() {
             let started = saman::spawn_thread("sleipnir-disk-guard", move || {
+                // the hub hears which artifacts go before the first removal: the loop sends it in order
+                let told = tx.clone();
+                let mut evicting = |items: &[sg::Going]| {
+                    let f = Frame::Evicting {
+                        items: items.to_vec(),
+                    };
+                    if told.send(Event::Telemetry(f)).is_err() {
+                        tracing::debug!("the disk guard's evicting came after serve ended");
+                    }
+                };
                 let done = run_pass(
                     &root,
                     &plan,
-                    &live,
+                    (&live, &planned),
+                    &mut evicting,
                     &mut || sg::df(&root),
                     &mut io_full10_now,
                     &policy,
@@ -632,10 +713,12 @@ impl<W: Write> Serve<W> {
         }
         let platform = &self.platform;
         let limits = &self.limits;
+        let mut going: Vec<sg::Going> = vec![];
         let done = run_pass(
             &root,
             &plan,
-            &live,
+            (&live, &planned),
+            &mut |items: &[sg::Going]| going.extend_from_slice(items),
             &mut || platform.df(&root),
             &mut || {
                 platform
@@ -644,6 +727,9 @@ impl<W: Write> Serve<W> {
             },
             &policy,
         );
+        if !going.is_empty() && self.send(&Frame::Evicting { items: going }) == Next::Stop {
+            return Next::Stop;
+        }
         self.guarded(number, done)
     }
 
@@ -687,7 +773,7 @@ impl<W: Write> Serve<W> {
                 return Next::Go;
             }
         };
-        let artifacts = holdings(&reg.items());
+        let artifacts = holdings(&self.cfg.root, &reg.items());
         self.send(&Frame::Inventory { artifacts })
     }
 
@@ -828,11 +914,14 @@ impl<W: Write> Serve<W> {
     }
 }
 
-/// PLAN carried out on ROOT's register, LIVE kept.
+/// PLAN carried out on ROOT's register, LIVE kept. The hub hears the artifacts that go first (EVICTING, artifact
+/// placement spec §7.2), and the pins it sent meanwhile (`pins.json`, which the loop writes at each `pins`) are read
+/// again at each removal.
 fn run_pass(
     root: &Path,
     plan: &[fplan::Evict],
-    live: &BTreeSet<String>,
+    (live, planned): (&BTreeSet<String>, &PlanPins),
+    evicting: &mut dyn FnMut(&[sg::Going]),
     df: &mut dyn FnMut() -> std::io::Result<Df>,
     io: &mut dyn FnMut() -> f64,
     policy: &DiskPolicy,
@@ -840,10 +929,33 @@ fn run_pass(
     let Ok(mut reg) = Register::open(root) else {
         return vec![];
     };
-    sg::carry_out(
+    let read = || {
+        let pins: Pins =
+            eitri::read_string(std::path::Path::new(&root.join(PINS)), eitri::SMALL_FILE)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default();
+        plan_pins(root, &pins, BTreeSet::new())
+    };
+    // only a pin the hub added after the plan (PLANNED: the pins it was made with) refuses a planned removal (a queued
+    // pin the plan took at the stop floor goes)
+    let added = || {
+        let now = read();
+        PlanPins {
+            active: now.active.difference(&planned.active).cloned().collect(),
+            queued: now.queued.difference(&planned.queued).cloned().collect(),
+            user: BTreeSet::new(),
+        }
+    };
+    let mut told = sg::Told {
+        live: &|id| in_use(live, id),
+        pins: &added,
+        evicting,
+    };
+    sg::carry_out_told(
         &mut reg,
         plan,
-        &|id| in_use(live, id),
+        &mut told,
         &mut || df().map_err(|e| villa::Error::io(format!("statvfs: {e}"))),
         io,
         policy,
@@ -883,34 +995,63 @@ mod tests {
         }
     }
 
-    // [D] pure (the 7 red fixture rows, 2026-11-30): the inventory names each artifact's project, read from its register
-    // id, so the hub keeps one project's artifact apart from another's of the same key; other items are no artifacts
+    // [D] tmpfs root (the 7 red fixture rows, 2026-11-30; artifact placement spec §12): the inventory names each
+    // artifact's project and variant, read from its register id, so the hub keeps one project's artifact apart from
+    // another's of the same key; and its kind and content digest, which the hub checks against the artifact's; other
+    // items are no artifacts
     #[test]
     fn the_inventory_names_each_artifacts_project() {
+        use crate::artifact::store::{Store, content_digest};
+        use forseti::artifact::Variant;
+        let t = tempfile::tempdir().unwrap();
+        let mut reg = Register::open(t.path()).unwrap();
         let k = ArtifactKey("a".repeat(64));
-        let items = vec![
-            item(
-                forseti::artifact::item_id(Role::Gate, "pold", &k),
-                ItemKind::Artifact,
-            ),
-            item(
-                forseti::artifact::item_id(Role::Author, "pnew", &k),
-                ItemKind::Artifact,
-            ),
+        let store = Store::at(t.path());
+        let mut dirs = vec![];
+        for (project, variant, kind) in [
+            ("pold", Variant::Gate, "command"),
+            ("pnew", Variant::Any, "fetch"),
+        ] {
+            let part = store
+                .begin(project, variant, kind, &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            eitri::replace_file(&part.path().join("f"), project.as_bytes()).unwrap();
+            dirs.push(part.commit(&mut reg, 1).unwrap());
+        }
+        std::fs::create_dir_all(t.path().join("jobs/x1")).unwrap();
+        reg.add(
             item("jobs/x1".into(), ItemKind::JobFolder),
-        ];
-        let held = holdings(&items);
-        let named: Vec<(&str, &str, Role)> = held
+            Path::new("jobs/x1"),
+        )
+        .unwrap();
+        let held = holdings(t.path(), &reg.items());
+        let named: Vec<(&str, &str, Variant, &str, &str)> = held
             .iter()
-            .map(|h| (h.project.as_str(), h.key.as_str(), h.role))
+            .map(|h| {
+                (
+                    h.project.as_str(),
+                    h.key.as_str(),
+                    h.variant,
+                    h.kind.as_str(),
+                    h.digest.as_str(),
+                )
+            })
             .collect();
-        assert_eq!(
-            named,
-            vec![
-                ("pold", k.0.as_str(), Role::Gate),
-                ("pnew", k.0.as_str(), Role::Author)
-            ]
+        let (d0, d1) = (
+            content_digest(&dirs[0]).unwrap(),
+            content_digest(&dirs[1]).unwrap(),
         );
+        assert!(!d0.is_empty() && d0 != d1, "{d0:?} {d1:?}");
+        let mut want = vec![
+            ("pold", k.0.as_str(), Variant::Gate, "command", d0.as_str()),
+            ("pnew", k.0.as_str(), Variant::Any, "fetch", d1.as_str()),
+        ];
+        want.sort();
+        let mut named = named;
+        named.sort();
+        assert_eq!(named, want);
     }
 
     // [D] tmpfs root (placement spec §7.2, §7.3): an image artifact whose record names podman's image `36ed…` is pinned
@@ -924,7 +1065,7 @@ mod tests {
         let k = ArtifactKey("e".repeat(64));
         let image_id = format!("36ed{}", "0".repeat(60));
         let part = Store::at(t.path())
-            .begin("p", Role::Gate, "image", &k)
+            .begin("p", forseti::artifact::Variant::Gate, "image", &k)
             .unwrap()
             .part()
             .unwrap();
@@ -944,7 +1085,7 @@ mod tests {
             Path::new(""),
         )
         .unwrap();
-        let art = forseti::artifact::item_id(Role::Gate, "p", &k);
+        let art = forseti::artifact::item_id(forseti::artifact::Variant::Gate, "p", &k);
         let pinned: BTreeSet<String> = [art.clone(), "artifact:gate:p:nokey".into()].into();
         assert_eq!(
             image_pins(t.path(), &pinned),
@@ -1182,17 +1323,42 @@ mod tests {
         );
     }
 
-    // [D] pure: a build's `committed` frame names the project of the job that built it
+    // [D] tmpfs root (artifact placement spec §9.1, §6.3): a build's `committed` frame names the project of the job that
+    // built it, the variant its kind and role make (a gate's fetch is `any`), the content digest of what it committed,
+    // its size and its cost
     #[test]
     fn a_committed_frame_names_the_builds_project() {
+        use crate::artifact::store::{Store, content_digest};
+        use forseti::artifact::Variant;
+        let t = tempfile::tempdir().unwrap();
         let k = ArtifactKey("b".repeat(64));
+        let mut reg = Register::open(t.path()).unwrap();
+        let part = Store::at(t.path())
+            .begin("pnew", Variant::Any, "fetch", &k)
+            .unwrap()
+            .part()
+            .unwrap();
+        eitri::replace_file(&part.path().join("pkg"), "x".repeat(5000).as_bytes()).unwrap();
+        let dir = part.commit(&mut reg, 1).unwrap();
         assert_eq!(
-            committed(&ProjectId::from("pnew"), Role::Gate, &k),
+            committed(
+                t.path(),
+                &ProjectId::from("pnew"),
+                Role::Gate,
+                "fetch",
+                &k,
+                12.5
+            ),
             Frame::Committed {
                 project: "pnew".into(),
                 key: k.0.clone(),
-                role: Role::Gate,
+                variant: Variant::Any,
+                kind: "fetch".into(),
+                digest: content_digest(&dir).unwrap(),
+                bytes: blocks_bytes(&dir),
+                cost_s: 12.5,
             }
         );
+        assert!(!content_digest(&dir).unwrap().is_empty());
     }
 }
