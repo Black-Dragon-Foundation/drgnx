@@ -101,6 +101,34 @@ impl Journal {
         Ok(())
     }
 
+    /// Writes the save point of `doc` (its text is the file's text now) and starts the next segment, so the segments
+    /// before it can be retired once the hub has taken them. Never waits on the disk.
+    pub fn mark_saved(&self, doc: DocId) -> villa::Result<()> {
+        let mut cur = saman::lock(&self.cur);
+        cur.seg.append(&Record::Saved(doc))?;
+        let num = cur.num + 1;
+        cur.seg = Segment::open(&self.dir, &seg_name(num))?;
+        cur.num = num;
+        Ok(())
+    }
+
+    /// The events of `doc` since its last save point, in order: what a restart replays on the file's text. Events
+    /// before the point are dropped; a journal with no save point gives all of its events.
+    pub fn read_unsaved(root: &Path, doc: DocId) -> villa::Result<Vec<Event>> {
+        let dir = doc_dir(root, doc);
+        let mut events = Vec::new();
+        for num in segments_in(&dir)? {
+            for item in Segment::reader(&dir, &seg_name(num), 0) {
+                match item?.1 {
+                    Record::Event(ev) => events.push(ev),
+                    Record::Saved(_) => events.clear(),
+                    _ => {}
+                }
+            }
+        }
+        Ok(events)
+    }
+
     /// Waits until everything appended so far is on disk (shutdown; a save).
     pub fn sync(&self) -> villa::Result<()> {
         let seg = saman::lock(&self.cur).seg.clone();

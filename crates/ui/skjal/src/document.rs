@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 use skra::{DocId, Event, EventId, Journal, Op, StreamId, Version, WriterId};
@@ -15,6 +16,15 @@ use crate::port::{ReqId, StreamPort, UndoScope};
 
 /// The settings key a document's language is saved under (`Level::Document`).
 pub const LANGUAGE_KEY: &str = "language";
+
+/// The name of the per-user stream that holds USER's scratch documents.
+pub fn scratch_stream(user: WriterId) -> String {
+    let hex: String = user.0.iter().map(|b| format!("{b:02x}")).collect();
+    format!("scratch:{hex}")
+}
+
+/// How many scratch documents this process made: part of each one's id, so two never share a journal.
+static SCRATCH_MADE: AtomicU64 = AtomicU64::new(0);
 
 /// A language's id (`rust`, `markdown`, `text`).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -76,6 +86,9 @@ impl Docs {
 pub struct Document {
     pub id: DocId,
     pub stream: Option<StreamId>,
+    /// The name of the stream the document belongs to before the hub assigns a [`StreamId`] (a scratch document's
+    /// per-user stream, see [`scratch_stream`]).
+    pub stream_name: Option<String>,
     pub binding: Option<PathBuf>,
     pub language: LanguageId,
     pub read_only: bool,
@@ -101,6 +114,7 @@ impl Document {
         Ok(Document {
             id: skra::doc_id_of(path),
             stream: None,
+            stream_name: None,
             binding: Some(path.to_path_buf()),
             language: LanguageId::detect(path),
             read_only,
@@ -111,6 +125,74 @@ impl Document {
             seqs: BTreeMap::new(),
             next_req: 0,
         })
+    }
+
+    /// A document with no file and no text.
+    pub fn untitled(id: DocId) -> Document {
+        Document {
+            id,
+            stream: None,
+            stream_name: None,
+            binding: None,
+            language: LanguageId("text".to_string()),
+            read_only: false,
+            buffer: Buffer::from_bytes(b""),
+            journal: None,
+            journal_root: None,
+            version: Version::default(),
+            seqs: BTreeMap::new(),
+            next_req: 0,
+        }
+    }
+
+    /// The document's text is the file's text now (the editor has written the file): the journal gets a save point, so a
+    /// restart replays only what is typed after it. Without a journal root nothing is kept, and nothing is written.
+    pub fn saved(&mut self) -> villa::Result<()> {
+        let id = self.id;
+        if let Some(j) = self.journal()? {
+            j.mark_saved(id)?;
+        }
+        Ok(())
+    }
+
+    /// A scratch document of USER: untitled, in the user's own stream (`scratch:<user>`), so it survives a restart and
+    /// syncs like any other document. Its id is new each time.
+    pub fn scratch(user: WriterId) -> Document {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let n = SCRATCH_MADE.fetch_add(1, Ordering::Relaxed);
+        for b in user
+            .0
+            .iter()
+            .copied()
+            .chain(n.to_le_bytes())
+            .chain(now_ms().to_le_bytes())
+        {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let mut d = Document::untitled(DocId(h));
+        d.stream_name = Some(scratch_stream(user));
+        d
+    }
+
+    /// The document as it was before a restart: the file at BINDING (an empty text for an untitled document) with the
+    /// events typed since its last save replayed on it, from its journal under ROOT. No hub is asked. The journal stays
+    /// open for what is typed next.
+    pub fn restore(root: &Path, id: DocId, binding: Option<&Path>) -> villa::Result<Document> {
+        let mut d = match binding {
+            Some(p) => Document::open_file(p, false)?,
+            None => Document::untitled(id),
+        };
+        d.id = id;
+        d.journal_root = Some(root.to_path_buf());
+        let events = Journal::read_unsaved(root, id)?;
+        d.apply_remote(&events)?;
+        Ok(d)
+    }
+
+    /// The writers that have edited the document since it was opened or restored.
+    pub fn writers(&self) -> Vec<WriterId> {
+        self.seqs.keys().copied().collect()
     }
 
     /// The folder of the editor's journals, from the port (`StreamPort::journal_root`, known at start). The journal of

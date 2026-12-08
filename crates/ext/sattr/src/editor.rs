@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use crate::Caller;
 use crate::generated::drgnx_api_v0_1_0 as api;
+use crate::surface::Surface;
 use api::commands::{ArgKind, ArgSpec, CommandSpec, Exposure};
 use api::entry::AnsweredHow;
 use api::types::{Error, ErrorKind};
@@ -73,7 +74,15 @@ pub struct Editor {
     /// The notices that offer to rebind a wanted binding: the notice, its extension's command and the chord it asked for.
     rebinds: BTreeMap<u64, (String, Vec<lykill::KeyEvent>)>,
     invocations: Arc<Mutex<Vec<Invocation>>>,
+    /// The editor's documents and views, held by their owner: the API calls through it and keeps no list of its own.
+    surface: Option<Box<dyn Surface>>,
+    /// The writer the hub's registry gave each extension.
+    extension_writers: BTreeMap<String, skra::WriterId>,
 }
+
+/// The most chars one `buffers.text` call reads, and the most rows one `views.projection` call reads.
+pub const MAX_READ_CHARS: u64 = 1 << 20;
+pub const MAX_READ_ROWS: u32 = 10_000;
 
 fn err(kind: ErrorKind, message: &str) -> Error {
     Error {
@@ -179,7 +188,44 @@ impl Editor {
             owners: BTreeMap::new(),
             rebinds: BTreeMap::new(),
             invocations: Arc::new(Mutex::new(Vec::new())),
+            surface: None,
+            extension_writers: BTreeMap::new(),
         }
+    }
+
+    /// Gives the API the editor's documents and views (their owner). Until then every `buffers` and `views` call is
+    /// `unavailable`.
+    pub fn set_surface(&mut self, surface: Box<dyn Surface>) {
+        self.surface = Some(surface);
+    }
+
+    /// The writer of EXTENSION's edits: the one the hub's writer registry gave it (`assign_extension_writer`); none
+    /// until then. The editor makes no id of its own.
+    pub fn extension_writer(&self, extension: &str) -> Option<skra::WriterId> {
+        self.extension_writers.get(extension).copied()
+    }
+
+    /// Tells the editor which writer EXTENSION is, from the hub's registry (`WriterKind::Extension`), when the extension
+    /// loads.
+    pub fn assign_extension_writer(&mut self, extension: &str, writer: skra::WriterId) {
+        self.extension_writers.insert(extension.to_string(), writer);
+    }
+
+    /// The name a writer of a document is shown under to extensions: `ext/<name>` for an extension, else its id.
+    fn writer_name(&self, w: skra::WriterId) -> String {
+        match self.extension_writers.iter().find(|(_, id)| **id == w) {
+            Some((name, _)) => format!("ext/{name}"),
+            None => w.0.iter().map(|b| format!("{b:02x}")).collect(),
+        }
+    }
+
+    fn surface(&self) -> Result<&dyn Surface, Error> {
+        self.surface.as_deref().ok_or_else(|| {
+            err(
+                ErrorKind::Unavailable,
+                "The editor has no documents open yet.",
+            )
+        })
     }
 
     /// Lay a key profile over the keymap (the user's, a later one). An extension's binding that would now shadow a
@@ -298,8 +344,92 @@ impl Editor {
 }
 
 impl api::types::Api for Editor {}
-impl api::buffers::Api for Editor {}
-impl api::views::Api for Editor {}
+impl api::buffers::Api for Editor {
+    fn text(&mut self, _caller: &Caller, doc: u64, start: u64, end: u64) -> Result<String, Error> {
+        if start > end || end - start > MAX_READ_CHARS {
+            return Err(err(
+                ErrorKind::Invalid,
+                "Read a range that ends after it starts, of at most 1048576 chars.",
+            ));
+        }
+        self.surface()?
+            .text(doc, index(start)?, index(end)?)
+            .map_err(fail)
+    }
+
+    fn edit(
+        &mut self,
+        caller: &Caller,
+        doc: u64,
+        at: u64,
+        del: u64,
+        ins: String,
+    ) -> Result<(), Error> {
+        let by = self
+            .extension_writers
+            .get(&caller.extension)
+            .copied()
+            .ok_or_else(|| {
+                err(
+                    ErrorKind::Unavailable,
+                    "This extension has no writer from the hub yet.",
+                )
+            })?;
+        let (at, del) = (index(at)?, index(del)?);
+        match self.surface.as_deref_mut() {
+            Some(s) => s.edit(doc, by, at, del, ins).map_err(fail),
+            None => Err(err(
+                ErrorKind::Unavailable,
+                "The editor has no documents open yet.",
+            )),
+        }
+    }
+
+    fn language(&mut self, _caller: &Caller, doc: u64) -> Result<String, Error> {
+        self.surface()?.language(doc).map_err(fail)
+    }
+
+    fn writers(&mut self, _caller: &Caller, doc: u64) -> Result<Vec<String>, Error> {
+        let ids = self.surface()?.writers(doc).map_err(fail)?;
+        Ok(ids.into_iter().map(|w| self.writer_name(w)).collect())
+    }
+}
+
+impl api::views::Api for Editor {
+    fn cursors(&mut self, _caller: &Caller, view: u64) -> Result<Vec<api::views::Range>, Error> {
+        let sels = self.surface()?.cursors(view).map_err(fail)?;
+        Ok(sels
+            .into_iter()
+            .map(|(anchor, head)| api::views::Range {
+                anchor: anchor as u64,
+                head: head as u64,
+            })
+            .collect())
+    }
+
+    fn projection(
+        &mut self,
+        _caller: &Caller,
+        view: u64,
+        start: u32,
+        end: u32,
+    ) -> Result<String, Error> {
+        if start > end || end - start > MAX_READ_ROWS {
+            return Err(err(
+                ErrorKind::Invalid,
+                "Read rows that end after they start, at most 10000 of them.",
+            ));
+        }
+        self.surface()?
+            .projection(view, start as usize..end as usize)
+            .map_err(fail)
+    }
+}
+
+/// A position or a count of the API as an index.
+fn index(n: u64) -> Result<usize, Error> {
+    usize::try_from(n).map_err(|_| err(ErrorKind::Invalid, "This number is too large."))
+}
 
 impl api::commands::Api for Editor {
     fn register(&mut self, caller: &Caller, command: CommandSpec) -> Result<(), Error> {

@@ -145,7 +145,7 @@ impl Log {
                     self.snapshot = Some(s);
                     count = 0;
                 }
-                (_, Record::Seal(_)) => {}
+                (_, Record::Seal(_) | Record::Saved(_)) => {}
             }
         }
         if records.next_offset() != len {
@@ -311,13 +311,13 @@ impl Log {
                     match rec {
                         Record::Event(_) => events_changed += 1,
                         Record::Snapshot(_) => snapshots_changed += 1,
-                        Record::Seal(_) => {}
+                        Record::Seal(_) | Record::Saved(_) => {}
                     }
                 }
                 match &rec {
                     Record::Event(ev) => events.push(Arc::new(ev.clone())),
                     Record::Snapshot(s) => snapshot = Some(s.clone()),
-                    Record::Seal(_) => {}
+                    Record::Seal(_) | Record::Saved(_) => {}
                 }
                 skra::frame(&payload, &mut out);
             }

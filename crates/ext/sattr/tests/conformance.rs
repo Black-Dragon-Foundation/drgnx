@@ -37,6 +37,16 @@ fn generated_luau_binds_every_function() {
         wanted.len() >= 10,
         "the world has its functions: {wanted:?}"
     );
+    for new in [
+        "buffers.text",
+        "buffers.edit",
+        "buffers.language",
+        "buffers.writers",
+        "views.cursors",
+        "views.projection",
+    ] {
+        assert!(wanted.contains(new), "the world has {new}: {wanted:?}");
+    }
     let bound: BTreeSet<String> = sattr::generated::BOUND
         .iter()
         .map(ToString::to_string)

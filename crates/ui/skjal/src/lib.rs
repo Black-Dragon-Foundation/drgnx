@@ -16,12 +16,13 @@ mod excerpt;
 mod features;
 mod port;
 mod projection;
+pub mod restore;
 mod scope;
 mod view;
 
 pub use context::{ViewKind, context_of};
 pub use cursors::{Cursors, Sel};
-pub use document::{Docs, Document, LANGUAGE_KEY, LanguageId};
+pub use document::{Docs, Document, LANGUAGE_KEY, LanguageId, scratch_stream};
 pub use excerpt::{ExcerptPos, Excerpts, ExcerptsView};
 pub use features::{Features, feature_key};
 pub use port::{ReqId, StreamPort, UndoScope};
