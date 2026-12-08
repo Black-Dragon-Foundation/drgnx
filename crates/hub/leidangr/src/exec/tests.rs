@@ -1807,7 +1807,7 @@ fn left_running(
         exec_root: exec.clone(),
         local: LocalRunner::new(Admission::Fixed(1), &exec),
         db: None,
-        store: root.join("runtime.db"),
+        store: root.join("jobs.db"),
     });
     let s = spec(
         Starter::User,

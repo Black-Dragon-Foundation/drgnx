@@ -8,6 +8,9 @@ use std::time::Duration;
 
 const BUSY: Duration = Duration::from_secs(5);
 
+/// How long [`open_store_within`] sleeps between two looks at a file another connection holds.
+const BUSY_POLL: Duration = Duration::from_millis(50);
+
 pub enum Mode {
     ReadOnly,
     ReadWrite {
@@ -129,22 +132,30 @@ pub fn open_store_within(spec: &StoreSpec, busy: Duration) -> Result<Connection>
         )));
     };
     let install = schema::install(&spec.path);
+    // SQLite itself waits for nothing: a held file is seen at once, and the wait is this loop's, on `stund`'s clock (a
+    // test moves a `stund::Manual` past the bound and sees the typed exit with no real wait)
     let cfg = Cfg {
         file_mode,
         synchronous_full,
-        busy,
+        busy: Duration::ZERO,
     };
-    // a file another connection holds past the wait is the typed `Busy`, naming the store and the wait
-    let opened = schema::open_with(chain, &spec.path, &install, cfg).map_err(|e| {
-        if crate::is_busy(&e) {
-            Error::Busy {
-                store: chain.file.to_string(),
-                waited: busy,
+    let began = stund::now();
+    let opened = loop {
+        match schema::open_with(chain, &spec.path, &install, cfg) {
+            Err(e) if crate::is_busy(&e) => {
+                let waited = stund::now().saturating_sub(began);
+                // a file another connection holds past the wait is the typed `Busy`, naming the store and the wait
+                if waited >= busy {
+                    return Err(Error::Busy {
+                        store: chain.file.to_string(),
+                        waited: busy,
+                    });
+                }
+                stund::sleep_blocking(BUSY_POLL.min(busy - waited));
             }
-        } else {
-            e
+            done => break done?,
         }
-    })?;
+    };
     match opened {
         (Some(conn), _) => Ok(conn),
         (None, opened) => Err(Error::Refused(format!(
@@ -263,6 +274,45 @@ mod tests {
         holder.execute_batch("rollback").unwrap();
         drop(holder);
         assert!(open_store_within(&spec, wait).is_ok());
+    }
+
+    /// The open's 5 s wait is `stund`'s: on a `Manual` clock the open of a held file ends with the typed `Busy` when the
+    /// test moves the clock past the bound, with no real wait (a real wait would take 5 s: the test would time out).
+    #[test]
+    fn the_busy_wait_is_the_clocks_not_the_real_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("r.db");
+        let holder = Connection::open(&file).unwrap();
+        holder
+            .execute_batch("pragma journal_mode=wal; begin immediate; create table held(x);")
+            .unwrap();
+        let spec = StoreSpec {
+            path: file,
+            mode: Mode::ReadWrite {
+                file_mode: 0o600,
+                synchronous_full: true,
+            },
+            schema: Some(&R),
+        };
+        let clock = stund::Manual::default();
+        let opener = {
+            let clock = clock.clone();
+            saman::spawn_thread("busy-open", move || {
+                stund::set_thread_clock(Some(std::sync::Arc::new(clock)));
+                open_store(&spec).unwrap_err()
+            })
+            .unwrap()
+        };
+        // the opener found the file held and sleeps on the clock
+        skuld::wait_until("the open waits on the clock", 10, || {
+            (clock.sleepers() == 1).then_some(())
+        });
+        clock.advance(BUSY);
+        let err = opener.join().unwrap();
+        assert!(
+            matches!(&err, Error::Busy { store, waited } if store == "r.db" && *waited == BUSY),
+            "{err:?}"
+        );
     }
 
     #[test]

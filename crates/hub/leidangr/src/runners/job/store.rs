@@ -1,4 +1,4 @@
-//! The job store: every job's one truth, the `job` table of `runtime.db`, with each job's phase history (`job_event`),
+//! The job store: every job's one truth, the `job` table of `jobs.db`, with each job's phase history (`job_event`),
 //! and the one writer. [`Store::apply`] runs [`super::transition`] and keeps its
 //! result, with what it causes to the jobs that need it, in one transaction. Every read is a query on the store's own
 //! connection, but two: the look of one tick ([`Store::begin_view`], dropped at its end) and the set of busy jobs
@@ -69,12 +69,12 @@ pub struct JobEvent {
 pub struct JobReader(urdr::Connection);
 
 impl JobReader {
-    /// The reader of the `runtime.db` at PATH, which the store opened before.
+    /// The reader of the `jobs.db` at PATH, which the store opened before.
     pub fn open(path: &Path) -> villa::Result<JobReader> {
         urdr::open_store(&urdr::StoreSpec {
             path: path.to_path_buf(),
             mode: urdr::Mode::ReadOnly,
-            schema: Some(&vitni::runtime_db::SCHEMA),
+            schema: Some(&vitni::jobs_db::SCHEMA),
         })
         .map(JobReader)
         .map_err(db)
@@ -103,7 +103,7 @@ fn query_on(c: &urdr::Connection, sql: &str, arg: Option<&str>) -> villa::Result
     bodies.iter().map(|b| decode(b)).collect()
 }
 
-/// The store: a connection to `runtime.db` that only it writes the `job` and `job_event` tables through. The artifact
+/// The store: a connection to `jobs.db` that only it writes the `job` and `job_event` tables through. The artifact
 /// store (`runners::artifact::store`) writes its own two tables on the same connection.
 pub struct Store {
     pub(in crate::runners) c: urdr::Connection,
@@ -279,14 +279,14 @@ fn put(
     Ok(())
 }
 
-/// The `runtime.db` file beside the hub's `exec` folder EXEC_ROOT (`<state>/hub/exec`): the hub migrated it before the
+/// The `jobs.db` file beside the hub's `exec` folder EXEC_ROOT (`<state>/hub/exec`): the hub made or migrated it before the
 /// runner opens.
 pub fn file_beside(exec_root: &Path) -> std::path::PathBuf {
-    exec_root.with_file_name("runtime.db")
+    exec_root.with_file_name("jobs.db")
 }
 
 impl Store {
-    /// The store on the `runtime.db` at PATH (made and migrated when needed). Its commits are WAL with `synchronous =
+    /// The store on the `jobs.db` at PATH (made and migrated when needed). Its commits are WAL with `synchronous =
     /// NORMAL`: the file is whole after any crash, and a power loss may drop the last commits; the one an outward
     /// effect follows is made durable first ([`Durable`]).
     pub fn open(path: &Path) -> villa::Result<Store> {
@@ -296,7 +296,7 @@ impl Store {
                 file_mode: 0o600,
                 synchronous_full: false,
             },
-            schema: Some(&vitni::runtime_db::SCHEMA),
+            schema: Some(&vitni::jobs_db::SCHEMA),
         })
         .map_err(db)?;
         let found = urdr::outbox::on_start(&c, super::publish::STORE).map_err(db)?;

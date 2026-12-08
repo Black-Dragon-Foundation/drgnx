@@ -540,12 +540,12 @@ impl Inner {
         Ok(place)
     }
 
-    /// The queue's restart story, read from the job store (`runtime.db`'s `job` table): the jobs that waited wait
+    /// The queue's restart story, read from the job store (`jobs.db`'s `job` table): the jobs that waited wait
     /// again, those on runners keep their attempts, detached until their runner's `hello`, and those that ran here
     /// end unless their unit was adopted (RUNNING).
     pub(super) async fn restore(self: Arc<Self>, running: HashSet<String>) {
-        let kept = match &self.hooks.runtime {
-            Some(db) => queue::kept(db).await,
+        let kept = match &self.hooks.jobs {
+            Some(db) => queue::kept(db, self.hooks.runtime.as_ref()).await,
             None => queue::Kept::default(),
         };
         // the owner holds every other message until this has run; its effects come back through the queue's output

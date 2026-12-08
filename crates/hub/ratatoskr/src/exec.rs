@@ -166,6 +166,7 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
         {
             hooks.memory = m;
         }
+        hooks.jobs = r.jobs_db();
         hooks.runtime = f.core.agents.db().cloned();
         // read at each of the queue's transitions, so a change applies to the next wait at once
         let settings = f.settings.clone();

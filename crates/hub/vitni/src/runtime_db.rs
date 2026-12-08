@@ -13,18 +13,14 @@
 //!   its tombstone, pruned after `agents.ended-days`), the job ends that must reach the session that started them, and
 //!   the cells a manager handed a worker ([`crate::agents`], [`crate::manager`]).
 //! - `op`: the touched-folder ledger (`kind = 'touched'`), so plain git never runs in a sandboxed agent's folder.
-//! - the queue's history: `rq_history` and `rq_rows` ([`crate::runners::queue`]).
 //! - the plugins: `plugin` (hashes, the approval and the manifest's reach) and `plugin_kv`; approvals live here and in no
-//!   settings file.
-//! - the disk register: `disk_items`, `disk_evictions`, `disk_fs` ([`crate::runners::disk`]). The project registry is
-//!   norn's (the `project` entities of work.db): runtime.db has no table of it.
-//! - the job store (`leidangr::runners::job`): `job` (one row per job: its phase's word, when it ended, and the whole job as
-//!   JSON: its only truth), `job_event` (the phase history), `job_input`, `job_units`, `attempt`, `job_unit_pass` and
-//!   `job_listing` (views written in the transaction that ends a job), `job_tests`, `job_check`, `runner_health`, `runner_allow`, `local_feature`; `graph_event` (the resource graph's edges,
-//!   pruned at 14 days); the runner artifacts (`leidangr::runners::artifact`): `artifact` (one row per project, key and
-//!   variant) and `artifact_copy` (one row per copy on a machine, its state as one body); and the general outbox (data-flow design §8.1), the `version` counters (one row per store of the
-//!   file, §8.5) and `req`, the kept outcomes of `(actor, req)` commands for the stores that have no table of their own
-//!   (§8.2).
+//!   settings file. The project registry is norn's (the `project` entities of work.db): runtime.db has no table of it.
+//! - the general outbox (data-flow design §8.1), the `version` counters (one row per store of the file, §8.5) and `req`,
+//!   the kept outcomes of `(actor, req)` commands for the stores that have no table of their own (§8.2).
+//!
+//! The runners' tables (the job store, the artifacts, the queue's history, the disk register and the resource graph's
+//! events) were here until step 12; they are in `jobs.db` ([`crate::jobs_db`]) since, with the rows of the general tables
+//! whose store is `jobs`.
 
 use std::path::Path;
 
@@ -50,63 +46,10 @@ create index asession_ended on asession(ended_at); \
 create table op(folder text not null, kind text not null, at real not null, primary key(folder, kind)); \
 create table wake(job text primary key, session text not null, at real not null); \
 create table delegation(sid text primary key, cells text not null, at real not null); \
-create table rq_history(key text not null, machine text not null, warm integer not null, \
- wall real not null, cpu real not null, peak_mib integer, verdict text not null, at real not null, \
- io_mib integer not null default 0, censored_mem integer not null default 0, cap_mib integer, \
- reserve_mib integer, cores integer, jobs integer not null default 0, reuse text not null default 'same-epoch', \
- predicted text, warm_figure_mib integer not null default 0, censored_cpu integer not null default 0, \
- units text not null default '[]'); \
-create index rq_history_key on rq_history(key, machine, at); \
-create table rq_rows(job text not null, attempt integer not null, row text not null, \
- verdict text not null, machine text not null, primary key(job, attempt, row)); \
 create table plugin(name text primary key, hash text not null, approved_hash text, approved_at real, \
  enabled integer not null default 1, approved_reach text); \
 create table plugin_kv(plugin text not null, key text not null, value blob not null, \
- primary key(plugin, key)); \
-create table disk_items(machine text not null, id text not null, kind text not null, owner text not null, \
- bytes integer not null, last_used integer not null, state text not null, pinned_by text, \
- primary key(machine, id)); \
-create table disk_evictions(machine text not null, id text not null, kind text not null, \
- owner text not null, bytes integer not null, why text not null, at integer not null, refused text, \
- freed integer); \
-create table disk_fs(machine text not null, at integer not null, unallocated integer not null, \
- data_used integer not null, data_total integer not null, meta_used integer not null, \
- meta_total integer not null, reclaim_count integer, reclaim_bytes integer, dynamic_reclaim integer, \
- primary key (machine, at)); \
-create table job_unit_pass(stage text not null, unit text not null, key text not null, \
- job text not null, at integer not null, tests integer not null, primary key (stage, unit, key)); \
-create index job_unit_pass_job on job_unit_pass(job); \
-create table job_listing(job text primary key, stage text not null, tree text not null, \
- body text not null); \
-create index job_listing_at on job_listing(stage, tree); \
-create table graph_event(id integer primary key, at integer not null, kind text not null, \
- src text not null, dst text not null, edge text not null, note text not null default ''); \
-create index graph_event_at on graph_event(at); \
-create index graph_event_src on graph_event(src, at); \
-create table job(id text primary key, phase text not null, ended_at integer, due_at integer, \
- rev integer not null default 0, body text not null); \
-create index job_phase on job(phase, ended_at); \
-create index job_due on job(due_at); \
-create table artifact(project text not null, key text not null, variant text not null, kind text not null, \
- use text not null, digest text, bytes integer not null default 0, cost_s real not null default 0, \
- trust text not null, pins text not null default '[]', last_used integer not null default 0, \
- primary key(project, key, variant)); \
-create table artifact_copy(project text not null, key text not null, variant text not null, \
- machine text not null, body text not null, primary key(project, key, variant, machine)); \
-create table job_event(id integer primary key, job text not null, at integer not null, \
- phase text not null); \
-create index job_event_job on job_event(job, id); \
-create table job_input(job text primary key, body text not null); \
-create table attempt(job text not null, n integer not null, body text not null, primary key(job, n)); \
-create table job_units(job text primary key, body text not null); \
-create table job_tests(job text primary key, ran integer not null, failed integer not null, \
- rows text not null default '[]'); \
-create table job_check(id text primary key, seq integer not null, rec text not null, \
- ended text); \
-create table runner_health(name text primary key, body text not null); \
-create table runner_allow(project text not null, class text not null, body text not null, \
- primary key (project, class)); \
-create table local_feature(project text primary key, body text not null);";
+ primary key(plugin, key));";
 
 /// 7 to 8 (the queue's history, job-sizing design §5.1): the facts a row keeps for the memory estimate. An old row is
 /// uncensored, at the same epoch, of no known jobs, and says nothing of a prediction.
@@ -164,8 +107,81 @@ insert into artifact(project, key, variant, kind, use, digest, bytes, cost_s, tr
 drop table job_artifact; \
 drop table job_presence;";
 
-/// The whole of runtime.db: its tables, then the general outbox (data-flow design §8.1: the effects the job store's
-/// changes cause), the version counters (one row per store of the file, §8.5) and the kept outcomes of `(actor, req)`
+/// 11 to 12 (the runners' own file, `jobs.db`): the tables of the job store, the artifacts, the queue's history and the
+/// disk register, and the rows of the general outbox, version and request tables whose store is `jobs`, go to
+/// `jobs.db` beside this file ([`crate::jobs_db`]). A step runs inside this file's transaction, so it goes in two commits:
+///   1. the rows are copied into `jobs.db` (made at its base when it is not there) in one transaction of its own: what
+///      the file held of a table is deleted first, so the copy of a step that ran before is replaced, not added to;
+///   2. the tables are dropped here, and this file's number moves to 12 with them.
+///
+/// A crash between the two commits leaves this file at 11 with all its tables and `jobs.db` with their rows: the next
+/// open runs the step again, and the copy of 1 makes `jobs.db` hold exactly what this file holds. The manager backs this
+/// file up before the step (it is a live store), so `ratatoskr update --back` puts the old file back whole.
+fn move_runner_tables(tx: &urdr::Transaction<'_>) -> urdr::Result<()> {
+    let Some(file) = tx
+        .path()
+        .filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from)
+    else {
+        return Err(urdr::Error::Refused(
+            "runtime.db: step 12 needs a file to find jobs.db beside".into(),
+        ));
+    };
+    let held = |t: &str| -> urdr::Result<bool> {
+        Ok(tx.query_row(
+            "select count(*) from sqlite_master where type = 'table' and name = ?1",
+            [t],
+            |r| r.get::<_, i64>(0),
+        )? > 0)
+    };
+    let mut present = vec![];
+    for t in crate::jobs_db::MOVED {
+        if held(t)? {
+            present.push(t);
+        }
+    }
+    if present.is_empty() {
+        return Ok(());
+    }
+    let dir = file.parent().unwrap_or_else(|| Path::new("."));
+    let mut jobs = urdr::open_store(&crate::jobs_db::spec(dir))?;
+    jobs.execute(
+        "attach database ?1 as old",
+        [file.to_string_lossy().as_ref()],
+    )?;
+    {
+        let copy = jobs.transaction()?;
+        for t in &present {
+            copy.execute(&format!("delete from main.{t}"), [])?;
+            copy.execute(&format!("insert into main.{t} select * from old.{t}"), [])?;
+        }
+        for t in ["outbox", "version", "req"] {
+            copy.execute(
+                &format!("delete from main.{t} where store = ?1"),
+                [crate::jobs_db::STORE],
+            )?;
+            copy.execute(
+                &format!("insert into main.{t} select * from old.{t} where store = ?1"),
+                [crate::jobs_db::STORE],
+            )?;
+        }
+        copy.commit()?;
+    }
+    jobs.execute("detach database old", [])?;
+    for t in &present {
+        tx.execute(&format!("drop table {t}"), [])?;
+    }
+    for t in ["outbox", "version", "req"] {
+        tx.execute(
+            &format!("delete from {t} where store = ?1"),
+            [crate::jobs_db::STORE],
+        )?;
+    }
+    Ok(())
+}
+
+/// The whole of runtime.db: its tables, then the general outbox (data-flow design §8.1: the effects the changes of its
+/// stores cause), the version counters (one row per store of the file, §8.5) and the kept outcomes of `(actor, req)`
 /// commands (§8.2). One chain for the file; each step names its store in a comment.
 fn create() -> String {
     format!(
@@ -200,6 +216,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
             up: urdr::schema::Up::Sql(STEP_11),
             foreign_keys_off: false,
         },
+        urdr::schema::Step {
+            to: 12,
+            up: urdr::schema::Up::Rust(move_runner_tables),
+            foreign_keys_off: false,
+        },
     ],
     refill: urdr::schema::Refill::None,
 };
@@ -217,9 +238,16 @@ pub fn open(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
         },
         schema: Some(&SCHEMA),
     };
-    let fail = |e: urdr::Error| villa::Error::io(format!("cannot open {}: {e}", path.display()));
-    // a file another connection holds past the open's own wait is `urdr::Error::Busy` (the store and the wait): the hub
-    // lock lets one hub run and an ended process holds no lock, so it is a real fault and the start ends with it
+    let fail = |e: urdr::Error| match e {
+        // typed: a start that ends on a held file says so (`Unavailable`), apart from a file that cannot be read at all
+        urdr::Error::Busy { .. } => {
+            villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
+        }
+        e => villa::Error::io(format!("cannot open {}: {e}", path.display())),
+    };
+    // a file another connection holds past the open's own wait (`stund`'s clock) is `urdr::Error::Busy` (the store and the
+    // wait): the hub lock lets one hub run and an ended process holds no lock, so it is a real fault and the start ends
+    // with it
     let (store, handle) = urdr::Store::spawn(spec()).map_err(fail)?;
     // a request of runtime.db that stands still stops the hub's work: the watchdog counts its stall
     store.beat().set_critical(true);
@@ -328,13 +356,25 @@ mod tests {
         );
     }
 
-    // [D] pure (a file): the queue's tables have the design's columns (§7.4), exactly
+    // [D] pure (a file): the queue's tables have the design's columns (§7.4), exactly: the runners' tables in `jobs.db`,
+    // where they are since step 12, and none of them in runtime.db
     #[test]
     fn the_schema_has_the_designs_columns() {
         let dir = tempfile::tempdir().unwrap();
         let (store, _h) = open(dir.path()).unwrap();
         store.shutdown();
-        let c = urdr::open_readonly(&dir.path().join("runtime.db")).unwrap();
+        let (jobs_store, _jh) = crate::jobs_db::open(dir.path()).unwrap();
+        jobs_store.shutdown();
+        let runtime = urdr::open_readonly(&dir.path().join("runtime.db")).unwrap();
+        for moved in crate::jobs_db::MOVED {
+            assert!(
+                runtime
+                    .prepare(&format!("select count(*) from {moved}"))
+                    .is_err(),
+                "{moved} is in jobs.db, not in runtime.db"
+            );
+        }
+        let jobs = urdr::open_readonly(&dir.path().join("jobs.db")).unwrap();
         let want: &[(&str, &[&str])] = &[
             // the job store (20, 21): a job's only truth, its history, its inputs and its attempts
             ("job", &["id", "phase", "ended_at", "due_at", "rev", "body"]),
@@ -470,6 +510,11 @@ mod tests {
             ),
         ];
         for (table, cols) in want {
+            let c = if crate::jobs_db::MOVED.contains(table) {
+                &jobs
+            } else {
+                &runtime
+            };
             let mut st = c
                 .prepare(&format!("select name from pragma_table_info('{table}')"))
                 .unwrap();
@@ -583,7 +628,8 @@ mod tests {
         let (store, _h) = open(dir.path()).unwrap();
         store.shutdown();
         assert!(dir.path().join("backup").is_dir(), "a backup came first");
-        let c = rusqlite_like(&file);
+        // the rows are in jobs.db since step 12 (steps 9 to 11 ran first, on the file's own tables)
+        let c = rusqlite_like(&dir.path().join("jobs.db"));
         let after = rows_of(&c);
         let kept: Vec<String> = before
             .iter()
@@ -681,12 +727,15 @@ mod tests {
         let (store, _h) = open(dir.path()).unwrap();
         store.shutdown();
         assert!(dir.path().join("backup").is_dir(), "a backup came first");
-        let c = rusqlite_like(&file);
         assert_eq!(
-            urdr::meta(&c, "schema").unwrap().as_deref(),
-            Some("11"),
-            "runtime.db is at step 11"
+            urdr::meta(&rusqlite_like(&file), "schema")
+                .unwrap()
+                .as_deref(),
+            Some("12"),
+            "runtime.db is at step 12"
         );
+        // step 11 ran on the file's own tables, then step 12 moved them: the rows are in jobs.db
+        let c = rusqlite_like(&dir.path().join("jobs.db"));
         assert_eq!(
             artifact_rows(&c),
             Some(vec![
@@ -709,5 +758,184 @@ mod tests {
                 .ok(),
             Some(0)
         );
+    }
+
+    /// A runtime.db at 11 holding rows of the runners' tables, of the general tables for two stores, and of two tables that
+    /// stay (a plugin, a process).
+    fn runtime_at_11(file: &Path) {
+        let c = rusqlite_like(file);
+        c.execute_batch(
+            "create table if not exists meta(key text primary key, value text not null)",
+        )
+        .unwrap();
+        c.execute_batch(include_str!("../schema/runtime.db/11.sql"))
+            .unwrap();
+        c.execute("insert into meta(key, value) values ('schema', '11')", [])
+            .unwrap();
+        for sql in [
+            "insert into job(id, phase, body) values ('a', 'ready', '{}'), ('b', 'ended', '{}')",
+            "insert into job_event(job, at, phase) values ('a', 1, 'p'), ('a', 2, 'q')",
+            "insert into runner_allow(project, class, body) values ('p', 'host', '[\"x\"]')",
+            "insert into rq_rows(job, attempt, row, verdict, machine) values ('a', 1, 'r', 'pass', 'm')",
+            "insert into disk_items(machine, id, kind, owner, bytes, last_used, state) values ('m', 'i', 'k', 'o', 1, 2, 's')",
+            "insert into outbox(store, kind, payload, delivery, at) values ('jobs', 'k', 'p', 'd', 1), ('streams', 'k', 'p', 'd', 2)",
+            "insert into version(store, value) values ('jobs', 7), ('streams', 3)",
+            "insert into req(store, actor, req, body, at) values ('jobs', 'a', 'r', 'b', 1), ('streams', 'a', 'r', 'b', 2)",
+            "insert into plugin(name, hash) values ('pl', 'h')",
+            "insert into proc(purpose, pid) values ('x', 1)",
+        ] {
+            c.execute(sql, []).unwrap();
+        }
+    }
+
+    fn count(c: &urdr::Connection, table: &str) -> i64 {
+        c.query_row(&format!("select count(*) from {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// [D] pure (a file): step 12 moves every row of the runners' tables, and of the general tables for the store `jobs`,
+    /// into `jobs.db` beside the file, then drops those tables here. What is not the runners' stays where it was.
+    #[test]
+    fn runtime_db_step_12_moves_the_runner_tables_to_jobs_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("runtime.db");
+        runtime_at_11(&file);
+        let (store, _h) = open(dir.path()).unwrap();
+        store.shutdown();
+        let runtime = rusqlite_like(&file);
+        assert_eq!(
+            urdr::meta(&runtime, "schema").unwrap().as_deref(),
+            Some("12")
+        );
+        for moved in crate::jobs_db::MOVED {
+            assert!(
+                runtime
+                    .prepare(&format!("select count(*) from {moved}"))
+                    .is_err(),
+                "{moved} is gone from runtime.db"
+            );
+        }
+        assert_eq!(count(&runtime, "plugin"), 1);
+        assert_eq!(count(&runtime, "proc"), 1);
+        assert_eq!(
+            count(&runtime, "outbox"),
+            1,
+            "the other store's effect stays"
+        );
+        assert_eq!(count(&runtime, "version"), 1);
+        assert_eq!(count(&runtime, "req"), 1);
+        let jobs = rusqlite_like(&dir.path().join("jobs.db"));
+        assert_eq!(urdr::meta(&jobs, "schema").unwrap().as_deref(), Some("1"));
+        assert_eq!(count(&jobs, "job"), 2);
+        assert_eq!(count(&jobs, "job_event"), 2);
+        assert_eq!(count(&jobs, "runner_allow"), 1);
+        assert_eq!(count(&jobs, "rq_rows"), 1);
+        assert_eq!(count(&jobs, "disk_items"), 1);
+        assert_eq!(
+            count(&jobs, "outbox"),
+            1,
+            "only the jobs store's effect moved"
+        );
+        assert_eq!(count(&jobs, "version"), 1);
+        assert_eq!(count(&jobs, "req"), 1);
+        assert_eq!(
+            std::fs::metadata(dir.path().join("jobs.db"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    /// [D] pure (a file): a crash between the two commits of step 12 (the rows are in `jobs.db`, runtime.db is at 11 with all
+    /// its tables) leaves nothing to repair: the next open runs the step again, and `jobs.db` holds what runtime.db holds,
+    /// the stale rows of the first run replaced, not added to.
+    #[test]
+    fn the_move_runs_again_after_a_crash_between_the_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("runtime.db");
+        runtime_at_11(&file);
+        // the first run: the step's own function, in a transaction that is dropped (rolled back) after it returned
+        {
+            let mut c = rusqlite_like(&file);
+            let tx = c.transaction().unwrap();
+            move_runner_tables(&tx).unwrap();
+            drop(tx);
+        }
+        let runtime = rusqlite_like(&file);
+        assert_eq!(
+            urdr::meta(&runtime, "schema").unwrap().as_deref(),
+            Some("11"),
+            "the first run did not commit here"
+        );
+        assert_eq!(count(&runtime, "job"), 2, "its tables are still here");
+        let jobs = rusqlite_like(&dir.path().join("jobs.db"));
+        assert_eq!(count(&jobs, "job"), 2, "its rows are already there");
+        // a row the first run left that runtime.db does not hold, and a row runtime.db lost since
+        jobs.execute(
+            "insert into job(id, phase, body) values ('stale', 'ready', '{}')",
+            [],
+        )
+        .unwrap();
+        runtime
+            .execute("delete from job where id = 'b'", [])
+            .unwrap();
+        drop((runtime, jobs));
+        let (store, _h) = open(dir.path()).unwrap();
+        store.shutdown();
+        let jobs = rusqlite_like(&dir.path().join("jobs.db"));
+        let ids: Vec<String> = jobs
+            .prepare("select id from job order by id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            ids,
+            ["a"],
+            "jobs.db holds what runtime.db held, and no stale row"
+        );
+        assert_eq!(count(&jobs, "job_event"), 2);
+    }
+
+    /// The open of a runtime.db that a second connection holds ends with the typed busy fault at the bound `stund`'s clock
+    /// gives: a test moves the clock, so no real wait passes. The start of the hub maps it to its exit with the store named.
+    #[test]
+    fn the_start_on_a_held_runtime_db_ends_typed_busy_on_the_virtual_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        // another connection holds a write on the (still empty) file: the open that has to make the schema cannot
+        let holder = rusqlite_like(&dir.path().join("runtime.db"));
+        holder
+            .execute_batch("pragma journal_mode=wal; begin immediate; create table held(x);")
+            .unwrap();
+        let clock = stund::Manual::default();
+        let path = dir.path().to_path_buf();
+        let opener = {
+            let clock = clock.clone();
+            saman::spawn_thread("busy-open", move || {
+                stund::set_thread_clock(Some(std::sync::Arc::new(clock)));
+                open(&path).err()
+            })
+            .unwrap()
+        };
+        // the open met the lock and waits on the clock; the clock moves past its 5 s, and no real time passes
+        skuld::wait_until("the open waits on the clock", 10, || {
+            (clock.sleepers() == 1).then_some(())
+        });
+        clock.advance(std::time::Duration::from_secs(5));
+        let ended = opener
+            .join()
+            .unwrap()
+            .expect("the open ended with an error");
+        assert_eq!(ended.kind(), villa::Kind::Unavailable, "{ended:?}");
+        assert!(
+            ended
+                .message()
+                .contains("runtime.db is held by another connection"),
+            "{ended:?}"
+        );
+        drop(holder);
     }
 }

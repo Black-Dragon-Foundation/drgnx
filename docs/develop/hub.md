@@ -80,7 +80,12 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
      store file) opens it: runtime.db is a live store, so a file of another schema, older than the base or newer
      (after `update --back`), is backed up under `<data>/backup/pre-<commit>/` and made again (`doctor` names it and the
      hub says `store-rebuilt`). The sessions it kept are lost (their bridges fail and their editors open them again).
-     The job store's queue and history start empty with it. See [stores](../guide/stores.md).
+     The runners' tables were here until its step 12: that step copies them into `<state>/hub/jobs.db` (0600, WAL,
+     `synchronous=NORMAL`; the schema manager makes it at its own number 1 when it is not there), then drops them, so
+     the job store's queue and history are kept across the step. See [stores](../guide/stores.md).
+     `jobs.db` is opened right after it, on a store thread of its own: the queue's commits never wait for the
+     sessions' and the gateway's. The wait for a file another connection holds (5 s) is `stund`'s clock; a held file
+     ends the start with a typed `Busy` (the store named), and no retry follows.
   6. The process groups `runtime.db` recorded are reaped ([The reaper](#the-reaper): a crashed run's, or the Emacs
      child an older hub ran).
   7. The session sockets whose owners still run are bound again. No child Emacs is
@@ -91,7 +96,7 @@ their ports, which `ratatoskr::Front` implements (`front/hosts.rs`).
   lock is still held. It then closes every connection, after what is queued for each is written (at most 1 s for all
   of them), and the outside bridges' connections `mcp/attach` handed to MCP, so its clients see the end before the hub
   waits on anything that can hang. Last, it stops its store
-  threads (runtime.db's and work.db's writer). Each writes what is queued to it first: no queued write is dropped
+  threads (runtime.db's, jobs.db's and work.db's writer). Each writes what is queued to it first: no queued write is dropped
   unless the user ends the wait (a second signal, below), and the wait has no time limit. Every 5 s while a thread is still stopping, the log names it as an error, with how many
   requests it still has queued, and for runtime.db's the request it runs now (where it was asked from, how long it has
   run). A second SIGTERM or SIGINT during that wait ends the hub at once, and the log says
@@ -4880,7 +4885,7 @@ job's log cut mid-stream and reattached equals the runner's file byte for byte.
 
 ## Runners: the job store
 
-A job's state lives in one place: the `job` table of `runtime.db` (migration 20), written only by
+A job's state lives in one place: the `job` table of `jobs.db` (made in `runtime.db` by migration 20, moved by its step 12), written only by
 `runners::job::Store` (`runners/job/`). Nothing keeps a job's state in memory beside it: every read is a query on the
 store's own connection (no cache; a measurement would have to ask for a write-through one).
 
@@ -5124,7 +5129,7 @@ a macOS hub's `Limits::fixed_slots(4)`, and what a probe that can't read the mac
 user's servers (`no_timebox`) bypass the queue and count in the memory the probe reads. Tests and `test-hooks` builds
 admit by count (4; `DRGNX_TEST_JOB_SLOTS=N`), so no row depends on the machine it runs on.
 
-**`runtime.db`**: the jobs are the job store's (below, "Runners: the job store": `job`, `job_input`, `attempt`,
+**`jobs.db`** (the runners' file since `runtime.db`'s step 12): the jobs are the job store's (below, "Runners: the job store": `job`, `job_input`, `attempt`,
 `job_event`, migrations 20 and 21; the artifacts are `artifact` and `artifact_copy`, step 11, which dropped the old `rq_job`, `rq_attempt`, `rq_offer`,
 `rq_admission`, `rq_detached` and `rq_input`); the queue keeps `rq_history` and `rq_rows` (§7.4's columns, migration
 9), written in order on a task of its own (`Queue::flush` waits for what is queued). The queue holds no job of its own:

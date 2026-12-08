@@ -30,6 +30,7 @@ tokio = { workspace = true, features = ["sync", "rt"] }
 tempfile.workspace = true
 proptest.workspace = true   # the schema manager's property test
 skuld = { path = "../skuld", version = "0.1.0" }   # waits in tests
+stund = { workspace = true, features = ["test-hooks"] }   # `Manual`: the open's busy wait on a clock a test moves
 draugr.workspace = true   # the crash test's child
 annall.workspace = true   # the benches print through it
 

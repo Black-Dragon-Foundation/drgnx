@@ -114,12 +114,12 @@ pub fn tried(s: &mut Store, id: &str, ev: super::transition::Event, ctx: &Ctx) -
     s.apply(id, ev, ctx).is_ok()
 }
 
-/// The store on a new `runtime.db` in DIR, every migration run.
+/// The store on a new `jobs.db` in DIR, every migration run.
 pub fn store(dir: &Path) -> Store {
-    Store::open(&dir.join("runtime.db")).unwrap()
+    Store::open(&dir.join("jobs.db")).unwrap()
 }
 
-/// The store on DIR's `runtime.db` opened again: what a restarted hub reads.
+/// The store on DIR's `jobs.db` opened again: what a restarted hub reads.
 pub fn reload(dir: &Path) -> Store {
-    Store::open(&dir.join("runtime.db")).unwrap()
+    Store::open(&dir.join("jobs.db")).unwrap()
 }

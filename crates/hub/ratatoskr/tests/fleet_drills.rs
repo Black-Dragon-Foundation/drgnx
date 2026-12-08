@@ -27,6 +27,7 @@
 use forseti::{
     Expect, JobSpec, JobTrust, Kind, Lane, Priority, Range, RunnerTrust, WaitReason, Weight,
 };
+use ratatoskr::jobs_db;
 use ratatoskr::runners::link::{LinkEvent, Session};
 use ratatoskr::runners::local::{Admission, LocalRunner};
 use ratatoskr::runners::queue::{
@@ -35,7 +36,6 @@ use ratatoskr::runners::queue::{
 use ratatoskr::runners::ssh_config as generated;
 use ratatoskr::runners::transport::{Channels, LinkError, OpensshTransport, Transport};
 use ratatoskr::runners::{Remote, RunnerCfg};
-use ratatoskr::runtime_db;
 use runstav::methods::runners::AuditKind;
 use secrecy::SecretString;
 use serde_json::{Value, json};
@@ -272,7 +272,7 @@ impl Drill {
         for d in ["exec", "run", "hub"] {
             std::fs::create_dir_all(dir.path().join(d)).unwrap();
         }
-        let (store, db) = runtime_db::open(&dir.path().join("hub")).unwrap();
+        let (store, db) = jobs_db::open(&dir.path().join("hub")).unwrap();
         let t = Arc::new(OpensshTransport::new(dir.path().join("run")));
         let (q, events) = Self::queue(dir.path(), &format!("hub-{name}"), db.clone());
         let told = Arc::new(Mutex::new(vec![]));
@@ -315,7 +315,7 @@ impl Drill {
             exec_root: dir.join("exec"),
             local: LocalRunner::new(Admission::Fixed(1), dir),
             db: Some(db),
-            store: dir.join("runtime.db"),
+            store: dir.join("jobs.db"),
         });
         q.adopt_on_owner("xbusy", Priority::P1, now());
         (q, events)
@@ -1030,7 +1030,7 @@ mod drill {
         let masters = d.masters();
         d.t = Arc::new(OpensshTransport::new(d.dir.path().join("run")));
         // the hub starts again on the same folders
-        let (store, db) = runtime_db::open(&d.dir.path().join("hub")).unwrap();
+        let (store, db) = jobs_db::open(&d.dir.path().join("hub")).unwrap();
         let (q, events) = Drill::queue(d.dir.path(), &d.hub, db.clone());
         // the job store kept it, with its attempt
         let kept = q.job_on_owner(&id);
@@ -1042,7 +1042,7 @@ mod drill {
         q.keys()
             .set_tell(move |e, data| saman::lock(&to).push((e.to_string(), data)));
         // its restart story, from the store alone: nothing here ran, the attempt on r1 is detached until its hello
-        q.restore_kept_on_owner(rq::kept(&db).await);
+        q.restore_kept_on_owner(rq::kept(&db, None).await);
         q.restart_on_owner(Default::default(), d.now());
         (d.q, d.events, d.store, d.db) = (q, events, Some(store), db);
         if editor {

@@ -714,12 +714,12 @@ mod tests {
         }
     }
 
-    /// A register whose writes run on a fresh `runtime.db` in DIR.
+    /// A register whose writes run on a fresh `jobs.db` in DIR.
     fn on_db(dir: &std::path::Path) -> (DiskRegister, Arc<Mutex<urdr::Connection>>) {
-        let (store, _h) = crate::runtime_db::open(dir).unwrap();
+        let (store, _h) = crate::jobs_db::open(dir).unwrap();
         store.shutdown();
         let c = Arc::new(Mutex::new(
-            urdr::Connection::open(dir.join("runtime.db")).unwrap(),
+            urdr::Connection::open(dir.join("jobs.db")).unwrap(),
         ));
         let to = c.clone();
         let reg = DiskRegister::new().with_persist(move |op| op(&saman::lock(&to)).unwrap());
