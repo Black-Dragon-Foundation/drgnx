@@ -3,9 +3,100 @@
 //! now a row of the store's own, written by the store's connection, so the store has one writer and `kv` holds none of
 //! the runners' state.
 
+use std::path::Path;
+
 use super::store::{Store, db, decode, encode};
 
+/// One allow-list as the store keeps it: `(project, class, values)`.
+pub type AllowRow = (String, String, Vec<String>);
+
+/// Whether the file of CONN has a `runner_allow` table (runtime.db's numbers 7 to 11 all have the one table).
+fn has_allow_table(c: &urdr::Connection) -> villa::Result<bool> {
+    c.query_row(
+        "select count(*) from sqlite_schema where type = 'table' and name = 'runner_allow'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| n > 0)
+    .map_err(db)
+}
+
 impl Store {
+    /// Every allow-list of the `runtime.db` file at PATH, read without a write and at any schema number; none when the
+    /// file is missing or is older than the table. The hub must not run (a stopped hub's file is whole).
+    pub fn allow_rows_at(path: &Path) -> villa::Result<Vec<AllowRow>> {
+        if !path.exists() {
+            return Ok(vec![]);
+        }
+        let c = urdr::open_readonly(path).map_err(db)?;
+        if !has_allow_table(&c)? {
+            return Ok(vec![]);
+        }
+        Store::on(c, None).allow_rows_read()
+    }
+
+    /// ROWS written into the `runtime.db` file at PATH by [`Store::put_allow`], the file kept at the schema number it
+    /// has (nothing is migrated: the file may belong to an older build than this one, put back by `update --back`). Each
+    /// row that could not be written is returned with its reason; `Err` when the file does not open or has no
+    /// `runner_allow` table, and then no row was written.
+    pub fn carry_allow_at(
+        path: &Path,
+        rows: &[AllowRow],
+    ) -> villa::Result<Vec<(String, String, villa::Error)>> {
+        let found: u32 = urdr::open_readonly(path)
+            .map_err(db)?
+            .query_row("select value from meta where key = 'schema'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(db)?
+            .parse()
+            .map_err(db)?;
+        let c = urdr::open_store(&urdr::StoreSpec {
+            path: path.to_path_buf(),
+            mode: urdr::Mode::ReadWriteExisting {
+                expect_schema: found,
+                synchronous_full: true,
+            },
+            schema: None,
+        })
+        .map_err(db)?;
+        if !has_allow_table(&c)? {
+            return Err(villa::Error::invalid(format!(
+                "runtime.db at schema {found} has no runner_allow table"
+            )));
+        }
+        let mut store = Store::on(c, None);
+        let mut failed = Vec::new();
+        for (project, class, values) in rows {
+            if let Err(e) = store.put_allow(project, class, values) {
+                failed.push((project.clone(), class.clone(), e));
+            }
+        }
+        Ok(failed)
+    }
+
+    /// [`Store::allow_rows`], with the failure of the read.
+    fn allow_rows_read(&self) -> villa::Result<Vec<AllowRow>> {
+        let mut st = self
+            .c
+            .prepare("select project, class, body from runner_allow order by project, class")
+            .map_err(db)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(db)?;
+        rows.map(|r| {
+            let (p, c, b) = r.map_err(db)?;
+            Ok((p, c, decode(&b)?))
+        })
+        .collect()
+    }
+
     /// PROJECT's CLASS allow-list is VALUES now (empty: the list is gone with its row).
     pub fn put_allow(
         &mut self,
@@ -33,28 +124,8 @@ impl Store {
     }
 
     /// Every allow-list kept: `(project, class, values)`, by project and class.
-    pub fn allow_rows(&self) -> Vec<(String, String, Vec<String>)> {
-        let read = || -> villa::Result<Vec<(String, String, Vec<String>)>> {
-            let mut st = self
-                .c
-                .prepare("select project, class, body from runner_allow order by project, class")
-                .map_err(db)?;
-            let rows = st
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                })
-                .map_err(db)?;
-            rows.map(|r| {
-                let (p, c, b) = r.map_err(db)?;
-                Ok((p, c, decode(&b)?))
-            })
-            .collect()
-        };
-        read().unwrap_or_default()
+    pub fn allow_rows(&self) -> Vec<AllowRow> {
+        self.allow_rows_read().unwrap_or_default()
     }
 
     /// This machine's opt-in features for PROJECT are FEATURES now (empty: none, and no row).

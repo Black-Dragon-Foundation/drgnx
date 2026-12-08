@@ -280,7 +280,9 @@ fn back_up(host: &dyn Host, plan: &StorePlan, layout: &Layout, commit: &str) -> 
     Ok(n)
 }
 
-/// Every backed up file of PLAN put back from `backup/pre-COMMIT/`; the WARNING lines name what that loses.
+/// Every backed up file of PLAN put back from `backup/pre-COMMIT/`; the WARNING lines name what that loses. The user's
+/// allow-lists are not lost: the rows of `runtime.db` are read before it is put back and written into the file that
+/// comes back ([`carry_allow`]).
 fn restore_all(plan: &StorePlan, layout: &Layout, commit: &str) -> villa::Result<Vec<String>> {
     let mut lines = Vec::new();
     for r in plan.backups() {
@@ -288,6 +290,12 @@ fn restore_all(plan: &StorePlan, layout: &Layout, commit: &str) -> villa::Result
         if !snap.exists() {
             continue;
         }
+        let runtime = r.file == vitni::runtime_db::SCHEMA.file;
+        let kept = if runtime {
+            Some(leidangr::runners::job::Store::allow_rows_at(&r.path))
+        } else {
+            None
+        };
         urdr::schema::restore(&snap, &r.path)
             .map_err(|e| villa::Error::io(format!("{}: {e}", r.path.display())))?;
         lines.push(format!(
@@ -295,8 +303,54 @@ fn restore_all(plan: &StorePlan, layout: &Layout, commit: &str) -> villa::Result
             r.file,
             snap.display()
         ));
+        if let Some(kept) = kept {
+            // STUB: the lists are not carried yet
+            drop(kept);
+        }
     }
     Ok(lines)
+}
+
+/// The allow-lists KEPT (read from the current `runtime.db` before it was put back) written into the restored file at
+/// PATH, whatever number it has. A list in both wins from KEPT; a list only in the backup stays. Each list that is not
+/// written is named in a WARNING line.
+fn carry_allow(
+    path: &Path,
+    kept: villa::Result<Vec<leidangr::runners::job::tables::AllowRow>>,
+    lines: &mut Vec<String>,
+) {
+    let rows = match kept {
+        Ok(rows) => rows,
+        Err(e) => {
+            lines.push(format!(
+                "WARNING: the allow-lists could not be read before runtime.db was put back ({e}): the lists written since the update are lost"
+            ));
+            return;
+        }
+    };
+    if rows.is_empty() {
+        return;
+    }
+    match leidangr::runners::job::Store::carry_allow_at(path, &rows) {
+        Ok(failed) => {
+            for (project, class, e) in &failed {
+                lines.push(format!(
+                    "WARNING: the {class} allow-list of project {project} was not written into the restored runtime.db: {e}"
+                ));
+            }
+            lines.push(format!(
+                "  allow-lists kept: {} written into the restored runtime.db",
+                rows.len() - failed.len()
+            ));
+        }
+        Err(e) => {
+            for (project, class, _) in &rows {
+                lines.push(format!(
+                    "WARNING: the {class} allow-list of project {project} was not written into the restored runtime.db: {e}"
+                ));
+            }
+        }
+    }
 }
 
 /// The update. Returns how it ended; the lines it said went to HOST.

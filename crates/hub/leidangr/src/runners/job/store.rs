@@ -300,10 +300,20 @@ impl Store {
         })
         .map_err(db)?;
         let found = urdr::outbox::on_start(&c, super::publish::STORE).map_err(db)?;
-        let mut store = Store {
+        let mut store = Store::on(c, Some(found));
+        // the busy set starts from the file, and is written through from then on
+        for j in store.read_live() {
+            store.note(&j);
+        }
+        Ok(store)
+    }
+
+    /// A store on the connection C, with nothing read yet.
+    pub(super) fn on(c: urdr::Connection, found: Option<urdr::outbox::Start>) -> Store {
+        Store {
             c,
             changes: Default::default(),
-            found: Some(found),
+            found,
             #[cfg(test)]
             writes: vec![],
             #[cfg(any(test, feature = "test-support"))]
@@ -312,12 +322,7 @@ impl Store {
             #[cfg(test)]
             view_ok: None,
             busy: BTreeSet::new(),
-        };
-        // the busy set starts from the file, and is written through from then on
-        for j in store.read_live() {
-            store.note(&j);
         }
-        Ok(store)
     }
 
     /// How often the store's reads ran since it opened.
