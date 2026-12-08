@@ -671,6 +671,8 @@ fn a_cancel_for_a_listed_attempt_kills_its_unit() {
         "it started"
     );
     drop(s);
+    // the fake's job-exec wrote its result at launch; a running attempt has none yet
+    fs::remove_file(attempts::dir(&d.path().join("root"), "j1", 1).join(RESULT)).unwrap();
     // a new `serve` (the link came back): the attempt is only in its folder, its unit up
     let (mut s2, out2, calls2, _) = serve_up(
         d.path(),
@@ -686,8 +688,10 @@ fn a_cancel_for_a_listed_attempt_kills_its_unit() {
         _ => None,
     });
     assert!(
-        listed.is_some_and(|a| a.iter().any(|l| l.r == jr())),
-        "it is listed"
+        listed.is_some_and(|a| a
+            .iter()
+            .any(|l| l.r == jr() && l.state == AttemptState::Running)),
+        "it is listed running"
     );
     assert!(s2.handle(Frame::Cancel { r: jr() }) == Next::Go);
     assert_eq!(saman::lock(&calls2).killed, vec!["j1".to_string()]);

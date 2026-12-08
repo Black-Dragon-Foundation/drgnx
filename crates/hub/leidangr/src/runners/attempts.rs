@@ -488,9 +488,6 @@ impl Core {
         for l in listed {
             if self.frame_ok(runner, &l.r).is_none() {
                 out.push(ignore(runner, &l.r, "a listed attempt"));
-                if l.state == ListedState::Running {
-                    continue; // stub
-                }
                 let tell = if l.state == ListedState::Running {
                     Effect::SendCancel {
                         runner: runner.into(),
