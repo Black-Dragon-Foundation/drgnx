@@ -180,7 +180,7 @@ mod registry {
                 while let Ok(ev) = events.try_recv() {
                     q.on_link(ev, now());
                 }
-                std::future::ready(q.runner_on_owner("rone").filter(|r| r.state == "ready"))
+                std::future::ready(q.runner_on_owner("rone").filter(|r| r.state.is_ready()))
             })
             .await;
             h.reg.remove("rone").await.expect("remove");

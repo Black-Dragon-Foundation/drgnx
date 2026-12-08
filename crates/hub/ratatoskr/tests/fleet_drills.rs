@@ -460,7 +460,7 @@ impl Drill {
         let r = self.runner.clone();
         self.drive(&format!("{r} ready"), |q, _, _| {
             q.runner_on_owner(&r)
-                .filter(|x| x.state == "ready")
+                .filter(|x| x.state.is_ready())
                 .map(|_| ())
         })
         .await;
@@ -840,7 +840,7 @@ mod drill {
             })
             .await;
             assert!(d.lost.is_empty(), "the link was lost: {:?}", d.lost);
-            assert_eq!(d.q.runner_on_owner("r1").unwrap().state, "ready");
+            assert!(d.q.runner_on_owner("r1").unwrap().state.is_ready());
             d.sessions();
             // the hub's next link: the stopped master answers no `-O check`, so a new one is dialed
             d.unlink().await;
@@ -1377,7 +1377,7 @@ mod drill {
             );
             d.pump();
             assert_eq!(
-                d.q.runner_on_owner("r1").unwrap().state,
+                d.q.runner_on_owner("r1").unwrap().state.text(),
                 "needs a login: ssh r1 true"
             );
             let k = d.kept("xhost").await;
@@ -1529,7 +1529,7 @@ mod drill {
         d.drive("every runner ready", |q, _, _| {
             names
                 .iter()
-                .all(|n| q.runner_on_owner(n).is_some_and(|r| r.state == "ready"))
+                .all(|n| q.runner_on_owner(n).is_some_and(|r| r.state.is_ready()))
                 .then_some(())
         })
         .await;

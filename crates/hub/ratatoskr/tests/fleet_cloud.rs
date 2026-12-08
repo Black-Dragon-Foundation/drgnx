@@ -666,7 +666,7 @@ mod cloud {
             assert_eq!(row.machine, None, "{row:?}");
             let r = q.runner_on_owner(m.name()).expect("the cloud runner");
             assert_eq!(
-                (r.state.as_str(), r.strikes, r.last.as_deref()),
+                (r.state.text().as_str(), r.strikes, r.last.as_deref()),
                 ("preempting", 0, None),
                 "a preemption is no strike: {r:?}"
             );

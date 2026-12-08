@@ -454,7 +454,7 @@ fn job(id: &str, script: &str, frozen: Frozen, image: &str) -> Submit {
 async fn ready(q: &Queue, events: &mut UnboundedReceiver<LinkEvent>, outcomes: &mut Vec<Outcome>) {
     drive(q, events, outcomes, "r1 ready", |q, _| {
         q.runner_on_owner("r1")
-            .filter(|r| r.state == "ready")
+            .filter(|r| r.state.is_ready())
             .map(|_| ())
     })
     .await;

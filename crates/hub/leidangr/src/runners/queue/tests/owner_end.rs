@@ -482,7 +482,12 @@ fn writers_of(path: &std::path::Path) -> usize {
     for fd in std::fs::read_dir("/proc/self/fd").unwrap().flatten() {
         if std::fs::read_link(fd.path()).is_ok_and(|to| to == want) {
             let info = eitri::read_string(
-                std::path::Path::new(&format!("/proc/self/fdinfo/{}", fd.file_name().display())),
+                // by pid: `eitri` refuses a link in the path, and `/proc/self` is one
+                std::path::Path::new(&format!(
+                    "/proc/{}/fdinfo/{}",
+                    std::process::id(),
+                    fd.file_name().display()
+                )),
                 4096,
             )
             .unwrap_or_default();
