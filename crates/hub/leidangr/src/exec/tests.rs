@@ -999,6 +999,9 @@ fn a_container_job_whose_caps_podman_cannot_enforce_is_refused() {
                 ..hooks()
             },
         );
+        // the order is forced: the machine's probe is in before the start (a launch before the probe has nothing to
+        // refuse by, so it ran podman whenever the probe came late on a loaded machine)
+        r.queue().unwrap().probed(queue::LOCAL).await;
         // `start` decides nothing about the machine: the job is accepted and ends at its launch, naming the cause
         let id = r.start(container_spec(d.path())).await.unwrap();
         let row = ended(&r, &id).await;

@@ -317,7 +317,7 @@ impl Queue {
 
     /// INPUTS of a job of SPEC costed on M at AT: each input's cost, or the first reason one can't be made; then all of
     /// them together (a group of copies shares M's link; they must fit together). A build elsewhere, then a copy, may
-    /// run on any of the user's own runners that is up.
+    /// run on any of the user's own runners that is up and ready (a benched or draining one takes no build).
     fn cost_on(
         &self,
         st: &Core,
@@ -337,7 +337,11 @@ impl Queue {
         let machines: Vec<String> = st
             .runners
             .iter()
-            .filter(|(n, r)| r.r.trust == RunnerTrust::Mine && Self::is_up(st, n))
+            .filter(|(n, r)| {
+                r.r.trust == RunnerTrust::Mine
+                    && Self::is_up(st, n)
+                    && matches!(r.state, RunnerState::Ready)
+            })
             .map(|(n, _)| n.clone())
             .collect();
         let build_s = |v: &InputView, m: &str| {
