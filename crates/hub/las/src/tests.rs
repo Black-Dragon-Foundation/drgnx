@@ -85,7 +85,43 @@ fn at(d: &Path) -> LockAt {
         dir: d.join("run/lock"),
         gemini_policies: d.join("etc/gemini-cli/policies"),
         record: None,
+        mcp: Vec::new(),
     }
+}
+
+/// The hub's MCP servers of a session as `bridge` gives them: `drgnx`, and `drgnx-search` when asked.
+fn mcp_entries(names: &[&str]) -> Vec<McpEntry> {
+    names
+        .iter()
+        .map(|n| McpEntry {
+            name: n.to_string(),
+            command: "/opt/tools/ratatoskr".into(),
+            args: ["mcp-bridge", "--socket", &format!("/run/s/{n}.sock")]
+                .map(String::from)
+                .to_vec(),
+        })
+        .collect()
+}
+
+/// What Codex checks of a config layer on its own (`McpServerConfig`): every `mcp_servers` table has a transport, a
+/// `command` (stdio) or a `url`.  The tables of TEXT: (name, its lines).
+fn mcp_tables(text: &str) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    let mut in_table = false;
+    for l in text.lines() {
+        if let Some(name) = l
+            .strip_prefix("[mcp_servers.")
+            .and_then(|r| r.strip_suffix(']'))
+        {
+            out.push((name.to_string(), Vec::new()));
+            in_table = true;
+        } else if l.starts_with('[') {
+            in_table = false;
+        } else if in_table && let Some(t) = out.last_mut() {
+            t.1.push(l.to_string());
+        }
+    }
+    out
 }
 
 /// PROFILE's lock as [`locked`], in a recording hub whose hook payloads go to `run/hooks`.
@@ -173,10 +209,10 @@ fn codex_config_is_in_the_environment_not_argv() {
     assert_eq!(c["sandbox_mode"], "read-only");
     assert_eq!(c["web_search"], "disabled");
     assert!(c.get("profiles").is_none(), "{c}");
-    // codex-acp 2.13 skips a requested MCP server whose name the Codex config already defines (and Codex then has an
-    // entry with no transport): CODEX_CONFIG names none, and the filtering is off so the hub's servers are the session's
+    // the hub's MCP servers are complete tables of the managed file, one definition in one place: CODEX_CONFIG names
+    // none, and the filtering of codex-acp stays on (it skips a requested server the config defines)
     assert!(c.get("mcp_servers").is_none(), "{c}");
-    assert_eq!(env_of(&plan, "DISABLE_MCP_CONFIG_FILTERING"), Some("true"));
+    assert_eq!(env_of(&plan, "DISABLE_MCP_CONFIG_FILTERING"), None);
     let cwd = d.path().join("wt");
     assert_eq!(
         c["projects"][cwd.to_str().unwrap()]["trust_level"],
@@ -199,28 +235,69 @@ fn codex_config_is_in_the_environment_not_argv() {
     assert!(env_of(&none, "CODEX_CONFIG").is_some());
 }
 
-// [D] pure: the MCP tools of the hub's three servers prompt, from the managed (system) layer, whatever is subscribed:
-// the layers merge by table, so the entry that codex-acp adds for the session's server keeps the prompt mode.
+// [D] pure: each of the session's hub MCP servers is one complete table of the managed (system) layer, whatever is
+// subscribed: its stdio transport (`command`, `args`) and the prompt mode of its tools.  Codex checks every layer on its
+// own (a table with no transport is "invalid transport" in any layer), and codex-acp 2.13 skips a requested server
+// whose name the config defines, so this is the one definition; a server the session has not (`drgnx-plugins`) and one
+// of another name have no table, and a session with none has no `mcp_servers` at all.
 #[test]
-fn codex_mcp_tools_prompt_from_the_managed_file() {
+fn codex_mcp_servers_are_complete_tables_of_the_managed_file() {
     let d = tempfile::tempdir().unwrap();
     let p = profile(&["codex-acp"], None, &[], Some(Provider::Codex));
+    let mut servers = mcp_entries(&["drgnx", "drgnx-search", "other"]);
+    servers[0].args[2] = "/run/s/\"q\".sock".into();
     for kinds in [&["execute"][..], &[][..]] {
-        let plan = locked(&p, kinds, d.path());
+        let plan = plan(&p, Role::Worker, &Effective::default())
+            .with_hook_asks(&kinds.iter().map(|k| k.to_string()).collect::<Vec<_>>())
+            .with_locks(
+                &p,
+                &kinds.iter().map(|k| k.to_string()).collect::<Vec<_>>(),
+                &at(d.path()).mcp(servers.clone()),
+            );
         let managed = file_of(&plan, Path::new("/etc/codex/config.toml")).unwrap();
-        let lines: Vec<&str> = managed.lines().collect();
-        for server in ["drgnx", "drgnx-search", "drgnx-plugins"] {
-            let at = lines
-                .iter()
-                .position(|l| *l == format!("[mcp_servers.{server}]"))
-                .unwrap_or_else(|| panic!("{server} with {kinds:?} in {managed}"));
-            assert_eq!(
-                lines.get(at + 1),
-                Some(&"default_tools_approval_mode = \"prompt\""),
-                "{server} with {kinds:?}"
+        let tables = mcp_tables(&managed);
+        let names: Vec<&str> = tables.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["drgnx", "drgnx-search"], "{kinds:?} in {managed}");
+        for (name, lines) in &tables {
+            assert!(
+                lines
+                    .iter()
+                    .any(|l| l.starts_with("command = \"/opt/tools/ratatoskr\"")),
+                "{name} has a transport: {lines:?}"
+            );
+            assert!(
+                lines.contains(&"default_tools_approval_mode = \"prompt\"".to_string()),
+                "{name}: {lines:?}"
             );
         }
+        // the arguments are the session's own socket, JSON-escaped (TOML's basic string)
+        assert!(
+            tables[0].1.contains(
+                &"args = [\"mcp-bridge\",\"--socket\",\"/run/s/\\\"q\\\".sock\"]".to_string()
+            ),
+            "{:?}",
+            tables[0].1
+        );
+        assert!(
+            tables[1].1.contains(
+                &"args = [\"mcp-bridge\",\"--socket\",\"/run/s/drgnx-search.sock\"]".to_string()
+            ),
+            "{:?}",
+            tables[1].1
+        );
     }
+    // a session whose hub has no MCP server: no table, and so no table without a transport in any layer
+    let plan = locked(&p, &["execute"], d.path());
+    let managed = file_of(&plan, Path::new("/etc/codex/config.toml")).unwrap();
+    assert!(mcp_tables(&managed).is_empty(), "{managed}");
+    assert!(!plan.ro_files.iter().any(|(_, b)| {
+        mcp_tables(&String::from_utf8_lossy(b))
+            .iter()
+            .any(|(_, l)| {
+                !l.iter()
+                    .any(|x| x.starts_with("command = ") || x.starts_with("url = "))
+            })
+    }));
 }
 
 // [D] pure: the requirements layer the agent cannot edit pins the policy of the lock's mode (a turn in any other

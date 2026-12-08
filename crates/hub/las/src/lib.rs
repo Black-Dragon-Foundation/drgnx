@@ -246,6 +246,16 @@ pub struct LockAt {
     /// A recording hub's `hooks` folder: Kimi Code's and Codex's config then run `ratatoskr agents hook record-only`
     /// on each of their events, which writes the payload there (none: the files hold no such hook).
     pub record: Option<PathBuf>,
+    /// The hub's MCP servers of the session (stdio): Codex's managed file defines each one completely.
+    pub mcp: Vec<McpEntry>,
+}
+
+/// One MCP server the hub gives a session, as a stdio transport.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpEntry {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
 }
 
 impl LockAt {
@@ -256,7 +266,14 @@ impl LockAt {
             dir: run.join("lock"),
             gemini_policies: PathBuf::from(GEMINI_SYSTEM_POLICIES),
             record: None,
+            mcp: Vec::new(),
         }
+    }
+
+    /// This lock for a session whose hub MCP servers are SERVERS.
+    pub fn mcp(mut self, servers: Vec<McpEntry>) -> LockAt {
+        self.mcp = servers;
+        self
     }
 
     /// This lock in a recording hub, whose hook payloads go to HOOKS.

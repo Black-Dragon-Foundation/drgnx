@@ -56,23 +56,56 @@ pub fn refused_config() -> Option<String> {
     })
 }
 
-/// Why codex-acp 2.13 fails `session/new` for the MCP servers PARAMS request, if it does.  Unless
-/// `DISABLE_MCP_CONFIG_FILTERING=true`, it skips a requested server whose name `CODEX_CONFIG` already defines
-/// (`createSessionConfig`, `shouldDeduplicateMcpConflicts`), and Codex then loads that entry as it is: one with no
-/// `command` or `url` is "invalid transport".
-pub fn refused_mcp(params: &Value) -> Option<String> {
-    if std::env::var("DISABLE_MCP_CONFIG_FILTERING").is_ok_and(|v| v == "true") {
-        return None;
+/// Where Codex reads its managed layer (a stand-in for the system's `/etc/codex/config.toml`; the lock binds the hub's
+/// file there, read-only).
+const MANAGED: &str = "/etc/codex/config.toml";
+
+/// Why Codex fails to load its configuration for `session/new`, if it does: Codex checks every layer on its own, and
+/// a `mcp_servers` table with no transport (`command` or `url`) in any layer, `CODEX_CONFIG` or the managed file, is
+/// "invalid transport" (its error names the layer's file and line, `Error: /etc/codex/config.toml:3:1`); a layer
+/// is never merged into another first.  (The names a layer defines are the ones codex-acp 2.13 skips in the request
+/// (`createSessionConfig`, `shouldDeduplicateMcpConflicts`), so a requested server of such a name is not an entry.)
+pub fn refused_mcp() -> Option<String> {
+    let invalid = |file: &str, line: usize, name: &str| {
+        format!(
+            "Error: {file}:{line}:1: invalid transport\n\nCaused by:\n    invalid transport\n    in `mcp_servers.{name}`"
+        )
+    };
+    if let Some(c) = std::env::var("CODEX_CONFIG")
+        .ok()
+        .and_then(|c| serde_json::from_str::<Value>(&c).ok())
+        && let Some(defined) = c.get("mcp_servers").and_then(Value::as_object)
+        && let Some(name) = defined
+            .iter()
+            .find(|(_, e)| e.get("command").is_none() && e.get("url").is_none())
+            .map(|(n, _)| n)
+    {
+        return Some(invalid("CODEX_CONFIG", 1, name));
     }
-    let c: Value = serde_json::from_str(&std::env::var("CODEX_CONFIG").ok()?).ok()?;
-    let defined = c.get("mcp_servers")?.as_object()?;
-    params["mcpServers"].as_array()?.iter().find_map(|s| {
-        let name = s["name"].as_str()?;
-        let entry = defined.get(name)?;
-        (entry.get("command").is_none() && entry.get("url").is_none()).then(|| {
-            format!("failed to load configuration: invalid transport\nin `mcp_servers.{name}`")
-        })
-    })
+    let managed = eitri::fs::read_to_string(MANAGED).ok()?;
+    // (name, its line, whether a `command` or `url` line follows before the next table)
+    let mut tables: Vec<(String, usize, bool)> = Vec::new();
+    let mut open = false;
+    for (i, l) in managed.lines().enumerate() {
+        if let Some(name) = l
+            .strip_prefix("[mcp_servers.")
+            .and_then(|r| r.strip_suffix(']'))
+        {
+            tables.push((name.to_string(), i + 1, false));
+            open = true;
+        } else if l.starts_with('[') {
+            open = false;
+        } else if open
+            && (l.starts_with("command = ") || l.starts_with("url = "))
+            && let Some(t) = tables.last_mut()
+        {
+            t.2 = true;
+        }
+    }
+    tables
+        .iter()
+        .find(|t| !t.2)
+        .map(|(name, line, _)| invalid(MANAGED, *line, name))
 }
 
 /// The `-c key=value` pairs of argv, as the strings after each `-c`.
