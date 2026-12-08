@@ -837,6 +837,11 @@ restart asked by the user clears the count.
 (`urdr::Stopper`), the live process groups that `draugr` started are ended, and the process exits 75 on a restart and 0
 on a stop. A panic of the control thread exits 70.
 
+**A dropped store is closed.** Dropping a `urdr::Store` queues its stop behind the requests already queued and waits for
+the thread to end, so the connection is closed (WAL checkpointed) when the drop returns. A store opened on the same file
+next, as at a restart, never meets the old connection (`database is locked`). The drop waits for the request that runs
+now: do not drop a store on an async worker; use `Store::shutdown` in `spawn_blocking`.
+
 **The bridge's own tools.** `ratatoskr mcp-bridge --outside` adds `hub_status` and `hub_stacks` to every `tools/list`
 answer and answers their calls itself (`mimir::bridge::Local`), also while the hub is away.
 
