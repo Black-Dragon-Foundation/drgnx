@@ -273,7 +273,7 @@ impl Queue {
             })
         };
         if m == LOCAL && b.heavy() && at.is_none_or(|now| !self.local.heavy_mode_at(now)) {
-            return cant(WaitReason::Mode);
+            return cant(WaitReason::LightOnly);
         }
         let rd = st.runners.get(m).and_then(|r| r.ready.as_ref())?;
         let (battery_ok, _, _) = self.local.switches();
