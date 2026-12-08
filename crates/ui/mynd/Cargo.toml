@@ -31,6 +31,9 @@ skjal = { path = "../skjal", version = "0.1.0" }
 skuggsja = { path = "../skuggsja", version = "0.1.0" }
 vefr = { path = "../../core/vefr", version = "0.1.0" }
 skra = { path = "../../core/skra", version = "0.1.0" }
+# file.save: a refused save is a notice (tidindi); the command's value is JSON (bod)
+tidindi = { path = "../../std/tidindi", version = "0.1.0" }
+serde_json.workspace = true
 
 [dev-dependencies]
 raun.workspace = true
