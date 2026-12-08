@@ -65,6 +65,39 @@ fn a_new_link_in_place_of_a_live_one_starts_the_health_check_again() {
     })
 }
 
+// [D] pure (the stale attempts of 2026-12-08): a finished attempt its runner lists at `hello-ok` that the hub never gave
+// it is told `done` on the link, so the runner's folder goes
+#[test]
+fn a_runner_hears_done_for_a_listed_attempt_the_hub_never_gave() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        let (mut heard, _answer) = add_heard(&q, "r1");
+        hello(&q, "r1", true, 100);
+        let stale = JobRef {
+            job: "old1".into(),
+            attempt: 2,
+            nonce: sleipnir::proto::Nonce([7; 16]),
+        };
+        hello_listing(
+            &q,
+            "r1",
+            vec![AttemptInfo {
+                r: stale.clone(),
+                state: AttemptState::Finished,
+                log_offset: 0,
+            }],
+            101,
+        );
+        let done = super::disk_pins::frames_heard(&q, "r1", &mut heard, 1, "done").await;
+        assert!(
+            done.iter()
+                .any(|f| f["r"]["job"] == "old1" && f["r"]["attempt"] == 2),
+            "{done:?}"
+        );
+    })
+}
+
 // [D] pure (fault 1, the runner's side in sleipnir's `an_admitted_attempt_is_alive_at_a_second_hello`): a canary its
 // runner lists running at a second `hello-ok` on the same link stays the check's canary
 #[test]
