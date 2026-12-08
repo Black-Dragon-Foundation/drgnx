@@ -730,6 +730,8 @@ pub enum Unreach {
     },
     /// No machine holds it and none may build it.
     NoSource,
+    /// MACHINE may build it, but can't start its build now (WHY: its light-only rule, its battery, its memory).
+    CantStart { machine: String, why: WaitReason },
 }
 
 /// The pressure names [`WaitReason::Pressure`] carries.

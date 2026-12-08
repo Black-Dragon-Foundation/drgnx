@@ -5607,8 +5607,13 @@ writes the rows in one transaction; nothing else writes them (the scanner's stor
   queue's wants; a restart keeps a `present` copy and asks a build's job store for the rest (`on_restart`). The property
   test `random_events_with_restarts_keep_the_invariants` holds the spec's invariants.
 - **Consumer first** (spec §5.3): placement picks a machine for the consumer by its own cost plus the cost to make its
-  inputs present there (`forseti::place::inputs::make_all`: present costs nothing; else the cheaper of a copy from a
-  runner that holds it, over the learned link rates of both hops, and a build there). The consumer is held there
+  inputs present there (`forseti::place::inputs::make_all`: present costs nothing; else the cheapest of a copy from a
+  runner that holds it, over the learned link rates of both hops, a build there, and a build on another of the user's
+  own runners, then the copy). A build may run on a machine only where it can start (`Queue::start_refusal`, read at
+  the look: this machine's light-only rule for a heavy build, its battery rule, and memory against the runner's last
+  `ready`; `Unreach::CantStart`), so a consumer is never held on a build that can't start: it goes where its input can
+  be built, or, pinned to a machine that can't build it, the input is built elsewhere and copied (`jobs why`: "is
+  copied once job J on S has built it"). The consumer is held there
   (`Held::Inputs`) and the queue starts the ways: a build job pinned to that machine
   (`queue::artifact_build_id`), or a copy job the hub relays (`artifact::copy::Relay`: `import-begin`, `export`, 1 MiB
   chunks, `imported`). Two consumers share one way. A consumer is let go when its inputs are present; one whose input no

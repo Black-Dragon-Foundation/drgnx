@@ -200,10 +200,18 @@ impl Queue {
         })
     }
 
-    /// Why a build of input I may not run on M (none: it may): it serves another variant, nothing says how to build it,
-    /// it pulls a digest the project's `image` list lacks, M has no runner, or M lacks a feature the build needs for its
-    /// project (an image needs podman; one built from the tree needs build-net there, [`Self::build_net_refusal`]).
-    fn may_build(st: &Core, i: &Input, spec: &JobSpec, m: &str) -> Option<Unreach> {
+    /// Why a build of input I may not run on M at AT (none: it may): it serves another variant, nothing says how to build
+    /// it, it pulls a digest the project's `image` list lacks, M has no runner, M lacks a feature the build needs for its
+    /// project (an image needs podman; one built from the tree needs build-net there, [`Self::build_net_refusal`]), or
+    /// M can't start it now ([`Self::start_refusal`]).
+    fn may_build(
+        &self,
+        st: &Core,
+        i: &Input,
+        spec: &JobSpec,
+        m: &str,
+        at: Option<u64>,
+    ) -> Option<Unreach> {
         let Some(b) = i.u.build.as_ref().filter(|_| i.own) else {
             return Some(Unreach::NoSource);
         };
@@ -247,8 +255,40 @@ impl Queue {
         }
         let from_tree =
             image.is_some_and(|ab| ab.image.as_ref().is_none_or(|i| i.digest.is_none()));
-        if from_tree {
-            return Self::build_net_refusal(st, m, project);
+        if from_tree && let Some(u) = Self::build_net_refusal(st, m, project) {
+            return Some(u);
+        }
+        self.start_refusal(st, b, m, at)
+    }
+
+    /// Why build B can't start on M at AT, by the admission facts the hub holds (none: it can), read from their owners
+    /// at the look: this machine's light-only rule (a heavy build waits for its heavy mode, [`LocalRunner::heavy_mode_at`];
+    /// with no time, it waits), its battery rule (on battery, as its last `ready` says, without `battery_ok`), and
+    /// memory (B's minimum beyond M's last `ready` budget, as [`Queue::candidates`] judges any job).
+    fn start_refusal(&self, st: &Core, b: &JobSpec, m: &str, at: Option<u64>) -> Option<Unreach> {
+        let cant = |why: WaitReason| {
+            Some(Unreach::CantStart {
+                machine: m.into(),
+                why,
+            })
+        };
+        if m == LOCAL && b.heavy() && at.is_none_or(|now| !self.local.heavy_mode_at(now)) {
+            return cant(WaitReason::Mode);
+        }
+        let rd = st.runners.get(m).and_then(|r| r.ready.as_ref())?;
+        let (battery_ok, _, _) = self.local.switches();
+        if m == LOCAL && rd.on_battery && !battery_ok {
+            return cant(WaitReason::OnBattery);
+        }
+        let need = forseti::Need {
+            mem_mib: b.mem_mib.min,
+            cpu: f64::from(b.cores.min),
+        };
+        if !super::place::fits(&need, &rd.budget) {
+            return cant(WaitReason::NoRoom {
+                need_mib: need.mem_mib,
+                free_mib: rd.budget.mem_mib,
+            });
         }
         None
     }
@@ -275,13 +315,16 @@ impl Queue {
         (room, reserved)
     }
 
-    /// INPUTS of a job of SPEC costed on M: each input's cost, or the first reason one can't be made; then all of them
-    /// together (a group of copies shares M's link; they must fit together).
+    /// INPUTS of a job of SPEC costed on M at AT: each input's cost, or the first reason one can't be made; then all of
+    /// them together (a group of copies shares M's link; they must fit together). A build elsewhere, then a copy, may
+    /// run on any of the user's own runners that is up and ready (a benched or draining one takes no build).
     fn cost_on(
+        &self,
         st: &Core,
         spec: &JobSpec,
         inputs: &[Input],
         m: &str,
+        at: Option<u64>,
     ) -> (Vec<Cost>, Result<f64, (String, Unreach)>) {
         let (room, reserved) = Self::room_of(st, m);
         let by_name: BTreeMap<&str, &Input> =
@@ -289,8 +332,18 @@ impl Queue {
         let may_build = |v: &InputView, m: &str| {
             by_name
                 .get(v.name.as_str())
-                .and_then(|i| Self::may_build(st, i, spec, m))
+                .and_then(|i| self.may_build(st, i, spec, m, at))
         };
+        let machines: Vec<String> = st
+            .runners
+            .iter()
+            .filter(|(n, r)| {
+                r.r.trust == RunnerTrust::Mine
+                    && Self::is_up(st, n)
+                    && matches!(r.state, RunnerState::Ready)
+            })
+            .map(|(n, _)| n.clone())
+            .collect();
         let build_s = |v: &InputView, m: &str| {
             by_name
                 .get(v.name.as_str())
@@ -300,6 +353,7 @@ impl Queue {
         };
         let ctx = InputCtx {
             learned: &st.learned,
+            machines: &machines,
             room: &room,
             reserved: &reserved,
             may_build: &may_build,
@@ -327,11 +381,13 @@ impl Queue {
         (each, all)
     }
 
-    /// The inputs of JOB costed on each candidate (placement spec §5.3 step 2): a machine where one can't be made is
-    /// refused with the reason (OFF), the rest wait their cost before the start.
+    /// The inputs of JOB costed on each candidate at AT (placement spec §5.3 step 2): a machine where one can't be made
+    /// is refused with the reason (OFF), the rest wait their cost before the start.
     pub(super) fn cost_inputs(
+        &self,
         st: &Core,
         job: &Job,
+        at: Option<u64>,
         cands: &mut Vec<Candidate>,
         off: &mut Vec<Refusal>,
     ) {
@@ -344,7 +400,7 @@ impl Queue {
                 return true;
             }
             let inputs = Self::inputs_on(st, &job.spec, &c.name);
-            match Self::cost_on(st, &job.spec, &inputs, &c.name).1 {
+            match self.cost_on(st, &job.spec, &inputs, &c.name, at).1 {
                 Ok(s) => {
                     c.wait_s += s;
                     true
@@ -426,7 +482,7 @@ impl Queue {
         out: &mut Vec<Outcome>,
     ) -> Vec<String> {
         let inputs = Self::inputs_on(st, &q.spec, m);
-        let (each, _) = Self::cost_on(st, &q.spec, &inputs, m);
+        let (each, _) = self.cost_on(st, &q.spec, &inputs, m, Some(now));
         let mut waits = vec![];
         for (i, c) in inputs.iter().zip(each) {
             let k = CopyId {
@@ -495,8 +551,31 @@ impl Queue {
     }
 
     /// Consumer Q wants input I's copy K; a copy not under way gets way W: a build on K's machine, or a copy from another
-    /// machine through the hub. A wait on a source's build starts nothing yet (the next look copies it).
+    /// machine through the hub. A wait on a source's build starts that build when the source has no copy under way (the
+    /// consumer wants the source's copy too); the next look after its commit copies it.
     fn start_way(&self, st: &mut Core, q: &QJob, i: &Input, k: &CopyId, w: Way, now: u64) {
+        if !self.want(st, q, k, now) {
+            return;
+        }
+        match w {
+            Way::Building { .. } => self.start_build(st, q, i, k, now),
+            Way::Copying { from, .. } => self.start_copy(st, k, &from, now),
+            Way::Waiting { on, .. } => {
+                let source = CopyId {
+                    machine: on,
+                    ..k.clone()
+                };
+                let under_way = astore::copy(&st.store, &source).is_some_and(|c| !c.terminal());
+                if !under_way && self.want(st, q, &source, now) {
+                    self.start_build(st, q, i, &source, now);
+                }
+            }
+            Way::Present => {}
+        }
+    }
+
+    /// Consumer Q wants copy K: whether K waits for a way now (none under way yet).
+    fn want(&self, st: &mut Core, q: &QJob, k: &CopyId, now: u64) -> bool {
         self.copy_apply(
             st,
             k,
@@ -505,21 +584,17 @@ impl Queue {
             },
             now,
         );
-        if !matches!(astore::copy(&st.store, k), Some(CopyState::Wanted { .. })) {
+        matches!(astore::copy(&st.store, k), Some(CopyState::Wanted { .. }))
+    }
+
+    /// Input I's copy K is built on K's machine for consumer Q.
+    fn start_build(&self, st: &mut Core, q: &QJob, i: &Input, k: &CopyId, now: u64) {
+        let Some(s) = Self::build_submit(st, q, &i.u, k) else {
             return;
-        }
-        match w {
-            Way::Building { .. } => {
-                let Some(s) = Self::build_submit(st, q, &i.u, k) else {
-                    return;
-                };
-                let job = s.id.clone();
-                self.enter_in(st, s, now);
-                self.copy_apply(st, k, CEvent::BuildStarted { job }, now);
-            }
-            Way::Copying { from, .. } => self.start_copy(st, k, &from, now),
-            Way::Waiting { .. } | Way::Present => {}
-        }
+        };
+        let job = s.id.clone();
+        self.enter_in(st, s, now);
+        self.copy_apply(st, k, CEvent::BuildStarted { job }, now);
     }
 
     /// The build of U for consumer Q, pinned to K's machine: its consumer's tree, project, role and inputs (a fetch's are

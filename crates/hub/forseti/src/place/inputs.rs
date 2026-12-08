@@ -55,9 +55,11 @@ pub enum Cost {
 
 /// What the cost reads besides the inputs: the learned link rates, what each machine may keep (bytes: its quota or
 /// total, less its active pins), what is reserved there already (queued pins, copies and builds in flight), whether
-/// a build of an input may run on a machine (none: it may; else why not), and a build's expected time there.
+/// a build of an input may run on a machine (none: it may; else why not), a build's expected time there, and the other
+/// machines that are up (a build there, then a copy, is a way too).
 pub struct InputCtx<'a> {
     pub learned: &'a Learned,
+    pub machines: &'a [String],
     pub room: &'a BTreeMap<String, u64>,
     pub reserved: &'a BTreeMap<String, u64>,
     pub may_build: &'a dyn Fn(&InputView, &str) -> Option<Unreach>,
@@ -76,9 +78,10 @@ fn needs_way(i: &InputView, m: &str) -> bool {
 }
 
 /// What making input I present on machine M costs (spec §5.3 step 2): nothing when it is there; the time left of a way
-/// to M in flight; else the cheaper of a rebuild on M (where a build may run) and a copy from each machine that has it
-/// (one whose build runs: wait for it, then copy). Never when it does not fit on M beside what is reserved there, or when
-/// there is no way, with the reason.
+/// to M in flight; else the cheapest of a rebuild on M (where a build may run), a copy from each machine that has it
+/// (one whose build runs: wait for it, then copy), and a build on another machine that has none and may build it, then
+/// the copy. Never when it does not fit on M beside what is reserved there, or when there is no way, with the reason
+/// (M's own refusal of the build first).
 pub fn make(i: &InputView, m: &str, ctx: &InputCtx) -> Cost {
     for (at, c) in &i.copies {
         if at != m {
@@ -155,6 +158,20 @@ pub fn make(i: &InputView, m: &str, ctx: &InputCtx) -> Cost {
                 eta_s + copy_s,
             ),
         }
+    }
+    // a build where it can start, then the copy: the way of a machine that can't build it itself
+    for s in ctx.machines {
+        if s == m || i.copies.iter().any(|(at, _)| at == s) || (ctx.may_build)(i, s).is_some() {
+            continue;
+        }
+        let copy_s = COPY_START_S + i.bytes as f64 / relay_bps(ctx.learned, s, m);
+        take(
+            Way::Waiting {
+                job: String::new(),
+                on: s.clone(),
+            },
+            (ctx.build_s)(i, s) + copy_s,
+        );
     }
     match best {
         Some((w, s)) => Cost::Way(w, s),
@@ -273,6 +290,7 @@ mod tests {
         let l = Learned::default();
         let ctx = InputCtx {
             learned: &l,
+            machines: &[],
             room: &f.room,
             reserved: &f.reserved,
             may_build: &yes,
@@ -292,6 +310,7 @@ mod tests {
         let slow = learned(&[("s", Dir::FromRunner, 100.0 * MB), ("m", Dir::ToRunner, MB)]);
         let ctx = |l| InputCtx {
             learned: l,
+            machines: &[],
             room: &f.room,
             reserved: &f.reserved,
             may_build: &yes,
@@ -325,6 +344,7 @@ mod tests {
         ]);
         let ctx = InputCtx {
             learned: &l,
+            machines: &[],
             room: &f.room,
             reserved: &f.reserved,
             may_build: &no_grant,
@@ -351,6 +371,7 @@ mod tests {
         ]);
         let ctx = InputCtx {
             learned: &l,
+            machines: &[],
             room: &f.room,
             reserved: &f.reserved,
             may_build: &yes,
@@ -383,6 +404,7 @@ mod tests {
         assert_eq!(relay_bps(&l, HUB, "m"), 100.0 * MB);
         let ctx = InputCtx {
             learned: &l,
+            machines: &[],
             room: &f.room,
             reserved: &f.reserved,
             may_build: &no_grant,
@@ -406,6 +428,7 @@ mod tests {
         let reserved: BTreeMap<String, u64> = [("m".to_string(), GB)].into();
         let ctx = InputCtx {
             learned: &l,
+            machines: &[],
             room: &room,
             reserved: &reserved,
             may_build: &yes,
@@ -442,6 +465,7 @@ mod tests {
         let l = Learned::default();
         let ctx = InputCtx {
             learned: &l,
+            machines: &[],
             room: &f.room,
             reserved: &f.reserved,
             may_build: &no_grant,
