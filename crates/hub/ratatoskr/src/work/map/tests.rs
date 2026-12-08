@@ -311,6 +311,7 @@ fn runner_job_runs_on_edge_points_at_the_runner() {
     let runner = vegvisir::RunnerFact {
         trust: "mine".into(),
         state: "ready".into(),
+        look: vegvisir::RunnerLook::Ready,
         jobs: 1,
         icon: "server".into(),
         cost: None,

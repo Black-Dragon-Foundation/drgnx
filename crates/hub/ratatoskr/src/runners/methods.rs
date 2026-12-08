@@ -357,9 +357,24 @@ fn map_fact(r: &runstav::methods::runners::Runner) -> vegvisir::RunnerFact {
         (Trust::Mine, Profile::Dedicated) => ("mine", "server"),
         (Trust::Shared, Profile::Dedicated) => ("shared", "server"),
     };
+    use runstav::methods::runners::RunnerStatus as S;
+    use vegvisir::RunnerLook as L;
+    // the dot follows the typed state; its words are for a person
+    let look = match &r.state {
+        S::Ready => L::Ready,
+        S::NeedsLogin { .. } | S::NeedsKeys | S::AwaitingConfirm => L::Attention,
+        S::Unreachable => L::Error,
+        S::Draining | S::DrainingForUpgrade | S::Preempting | S::Sleeping => L::Subtle,
+        S::NotConnected
+        | S::Unproven { .. }
+        | S::OldProtocol { .. }
+        | S::Benched { .. }
+        | S::Copying { .. } => L::Out,
+    };
     vegvisir::RunnerFact {
         trust: trust.into(),
         state: r.state.text(),
+        look,
         jobs: r.jobs,
         icon: icon.into(),
         cost: None,

@@ -226,19 +226,6 @@ pub enum RunnerStatus {
     },
 }
 
-/// How a runner looks on the Work map: one dot, by what the state asks of the user.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RunnerLook {
-    Ready,
-    /// Out of rotation (benched, or no known state).
-    Out,
-    /// Needs the user.
-    Attention,
-    Error,
-    /// On its way in or out (draining, preempting, sleeping).
-    Subtle,
-}
-
 impl RunnerStatus {
     /// The runner list's words: `ready`, `benched: REASON (HH:MM, HH:MM)` (UTC), `needs a login: CMD`, ...
     pub fn text(&self) -> String {
@@ -274,22 +261,6 @@ impl RunnerStatus {
             }
             RunnerStatus::Preempting => "preempting".into(),
             RunnerStatus::Copying { detail } => detail.clone(),
-        }
-    }
-
-    /// The dot of the state on the Work map.
-    pub fn look(&self) -> RunnerLook {
-        match self {
-            RunnerStatus::Ready => RunnerLook::Ready,
-            RunnerStatus::NeedsLogin { .. }
-            | RunnerStatus::NeedsKeys
-            | RunnerStatus::AwaitingConfirm => RunnerLook::Attention,
-            RunnerStatus::Unreachable => RunnerLook::Error,
-            RunnerStatus::Draining
-            | RunnerStatus::DrainingForUpgrade
-            | RunnerStatus::Preempting
-            | RunnerStatus::Sleeping => RunnerLook::Subtle,
-            _ => RunnerLook::Out,
         }
     }
 
@@ -1754,5 +1725,54 @@ mod telemetry_tests {
             assert!(check_add(&add(Some(bad))).is_err(), "{bad}");
             assert!(check_set(&set(Some(bad))).is_err(), "{bad}");
         }
+    }
+
+    /// [D] a runner's state on the wire is one tagged object (`kind`), with its data in named fields, and the list's words
+    /// are made from it: a client never parses the words, a bench says its reason and strike times as fields.
+    #[test]
+    fn a_runner_state_is_a_tagged_object_and_the_words_come_from_it() {
+        let benched = RunnerStatus::Benched {
+            reason: "infra: setup".into(),
+            strikes_at: vec![0, 7200],
+        };
+        assert_eq!(
+            serde_json::to_value(&benched).unwrap(),
+            serde_json::json!({"kind": "benched", "reason": "infra: setup", "strikes_at": [0, 7200]})
+        );
+        assert_eq!(benched.text(), "benched: infra: setup (00:00, 02:00)");
+        assert_eq!(
+            serde_json::to_value(RunnerStatus::NeedsLogin {
+                command: "ssh r1 true".into()
+            })
+            .unwrap(),
+            serde_json::json!({"kind": "needs-login", "command": "ssh r1 true"})
+        );
+        for s in [
+            RunnerStatus::NotConnected,
+            RunnerStatus::Ready,
+            RunnerStatus::Unproven { failed: None },
+            RunnerStatus::Unproven {
+                failed: Some("no canary".into()),
+            },
+            RunnerStatus::OldProtocol { theirs: 3, ours: 4 },
+            benched,
+            RunnerStatus::NeedsKeys,
+            RunnerStatus::AwaitingConfirm,
+            RunnerStatus::Unreachable,
+            RunnerStatus::Sleeping,
+            RunnerStatus::Draining,
+            RunnerStatus::DrainingForUpgrade,
+            RunnerStatus::Preempting,
+            RunnerStatus::Copying {
+                detail: "copying the bundle (1 of 3)".into(),
+            },
+        ] {
+            let back: RunnerStatus =
+                serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+            assert_eq!(back, s);
+            assert!(!s.text().is_empty());
+        }
+        assert!(RunnerStatus::Ready.is_ready());
+        assert!(!RunnerStatus::Sleeping.is_ready());
     }
 }
