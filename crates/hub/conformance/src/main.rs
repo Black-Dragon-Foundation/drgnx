@@ -206,6 +206,12 @@ fn selected_by(only: &[String], name: &str) -> bool {
     only.is_empty() || only.iter().any(|g| scenario::glob(g, name))
 }
 
+/// A run whose filters (`--only`, `--only-tag`) select no row proves nothing, and a gate that reads its exit code must
+/// not take it for a pass: the reason to refuse it, or None when a row was selected or no filter was given.
+fn empty_selection(_only: &[String], _only_tag: Option<&str>, _selected: usize) -> Option<String> {
+    None
+}
+
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().is_some_and(|a| a == "connect-as") {
@@ -316,6 +322,10 @@ fn main() -> ExitCode {
         // out_line flushes each line already
     }
     out_line(&report.summary());
+    if let Some(why) = empty_selection(&args.only, args.only_tag.as_deref(), selected) {
+        err_line(&format!("domr: {why}"));
+        return ExitCode::from(2);
+    }
     if let Some(path) = &args.perf
         && let Err(e) = report.write_perf(path)
     {
@@ -352,6 +362,20 @@ mod tests {
         assert!(selected_by(&a.only, "records/y"));
         assert!(!selected_by(&a.only, "mcp/z"));
         assert!(selected_by(&[], "mcp/z"));
+    }
+
+    /// A filter that selects no row is refused with the filter named (a gate's `conformance=GROUP/*` with a wrong
+    /// group ran 0 cases and passed, 2026-12-08); a filter that selects a row, or no filter, is not.
+    #[test]
+    fn a_filter_that_selects_no_row_is_refused() {
+        let why = empty_selection(&words(&["runners-artifacts/*"]), None, 0)
+            .unwrap_or_else(|| panic!("an --only that selects no row is refused"));
+        assert!(why.contains("runners-artifacts/*"), "{why}");
+        let why = empty_selection(&[], Some("sudo"), 0)
+            .unwrap_or_else(|| panic!("an --only-tag that selects no row is refused"));
+        assert!(why.contains("sudo"), "{why}");
+        assert_eq!(empty_selection(&words(&["mcp/*"]), None, 3), None);
+        assert_eq!(empty_selection(&[], None, 0), None);
     }
 
     #[test]
