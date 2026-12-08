@@ -44,15 +44,19 @@ impl Documents {
         let Ok(p) = self.pane(v) else {
             return;
         };
-        let Ok(doc) = self.text.docs.get(p.view.doc) else {
+        let st = self.text.store.state();
+        let Ok(view) = st.view(p.n) else {
+            return;
+        };
+        let Ok(doc) = st.docs.get(view.doc) else {
             return;
         };
         let buf = doc.buffer();
-        let sels = p.view.cursors.get(self.text.me, buf).unwrap_or_default();
+        let sels = view.cursors.get(st.me, buf).unwrap_or_default();
         let total = buf.lines();
         let around = sels
             .first()
-            .map_or(p.view.scroll.top_line, |s| buf.line_of_char(s.head));
+            .map_or(view.scroll.top_line, |s| buf.line_of_char(s.head));
         let first = around
             .saturating_sub(WINDOW / 2)
             .min(total.saturating_sub(WINDOW));

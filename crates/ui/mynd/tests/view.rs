@@ -86,17 +86,15 @@ fn line_h(w: &common::Win) -> i32 {
 
 /// The chars where line N starts in DOC.
 fn line_start(docs: &Documents, doc: DocId, n: usize) -> usize {
-    docs.text_doc(doc)
+    docs.text_doc(doc, |d| d.buffer().line_chars(n))
         .expect("the document")
-        .buffer()
-        .line_chars(n)
         .expect("the line")
         .start
 }
 
 fn text_of(docs: &Documents, doc: DocId) -> String {
-    let b = docs.text_doc(doc).expect("the document").buffer();
-    b.slice(0..b.len_chars())
+    docs.text_doc(doc, |d| d.buffer().slice(0..d.buffer().len_chars()))
+        .expect("the document")
 }
 
 /// Whether R lies inside the band of rows FIRST..=LAST (device px, the view at the window's top, line height LH).
@@ -250,11 +248,14 @@ impl Ranged for Mark {
 
 /// The chars FROM..TO of DOC as a mark.
 fn mark(docs: &Documents, doc: DocId, from: usize, to: usize) -> Mark {
-    let b = docs.text_doc(doc).expect("the document").buffer();
-    Mark {
-        from: TextPos(b.anchor(from, Bias::Right)),
-        to: TextPos(b.anchor(to, Bias::Left)),
-    }
+    docs.text_doc(doc, |d| {
+        let b = d.buffer();
+        Mark {
+            from: TextPos(b.anchor(from, Bias::Right)),
+            to: TextPos(b.anchor(to, Bias::Left)),
+        }
+    })
+    .expect("the document")
 }
 
 fn list_of<T: tafl::Model>(e: &mut Engine, items: Vec<T>) -> List<T> {
@@ -325,10 +326,8 @@ fn preedit_is_display_only_and_commits_one_edit() {
     let b = view_block(&docs, i);
     assert!(docs.set_focus(1, b), "a view does not take the focus");
     let version = |docs: &Documents| {
-        docs.text_doc(doc)
+        docs.text_doc(doc, |d| d.buffer().local_version())
             .expect("the document")
-            .buffer()
-            .local_version()
     };
     let v0 = version(&docs);
     docs.text_input(&mut e, 1, TextEv::Preedit("ni".into()));
@@ -434,8 +433,11 @@ fn an_excerpt_view_is_a_view_over_excerpts() {
     let a = docs.open_text(document(&sb, "a.txt", "a0\na1\na2\n"));
     let b = docs.open_text(document(&sb, "b.txt", "b0\nb1\n"));
     let range = |docs: &Documents, d: DocId, from: usize, to: usize| {
-        let buf = docs.text_doc(d).expect("the document").buffer();
-        buf.anchor(from, Bias::Left)..buf.anchor(to, Bias::Right)
+        docs.text_doc(d, |doc| {
+            let buf = doc.buffer();
+            buf.anchor(from, Bias::Left)..buf.anchor(to, Bias::Right)
+        })
+        .expect("the document")
     };
     let mut x = Excerpts::new();
     x.push(a, range(&docs, a, 3, 5));

@@ -21,11 +21,8 @@ impl Documents {
             return Handled::No;
         };
         let key = v.key();
-        let me = self.text.me;
-        let Ok(sels) = self.cursors_of(v, me) else {
-            return Handled::No;
-        };
-        let Some(doc) = self.text.panes.get(&key).map(|p| p.view.doc) else {
+        let me = self.text.store.me();
+        let (Ok(sels), Ok(doc)) = (self.cursors_of(v, me), self.doc_of(v)) else {
             return Handled::No;
         };
         let (eds, after) = match ev {
@@ -63,8 +60,8 @@ impl Documents {
         if eds.is_empty() {
             return Handled::Yes;
         }
-        match self.write_text(e, doc, me, eds, Some((key, after))) {
-            Ok(()) => Handled::Yes,
+        match self.write_text(e, doc, me, eds, Some((v, after))) {
+            Ok(_) => Handled::Yes,
             Err(err) => {
                 tracing::warn!("a view refused the text input: {err}");
                 Handled::No
@@ -80,9 +77,8 @@ impl Documents {
         let (Source::View(v), false) = (vk.src, vk.read_only) else {
             return false;
         };
-        let me = self.text.me;
-        let (Ok(mut sels), Ok(doc)) = (self.cursors_of(v, me), self.pane(v).map(|p| p.view.doc))
-        else {
+        let me = self.text.store.me();
+        let (Ok(mut sels), Ok(doc)) = (self.cursors_of(v, me), self.doc_of(v)) else {
             return false;
         };
         sels.sort_by_key(|s| s.anchor.min(s.head));
@@ -109,8 +105,7 @@ impl Documents {
         if eds.is_empty() {
             return true;
         }
-        self.write_text(e, doc, me, eds, Some((v.key(), after)))
-            .is_ok()
+        self.write_text(e, doc, me, eds, Some((v, after))).is_ok()
     }
 }
 

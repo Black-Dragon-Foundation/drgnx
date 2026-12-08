@@ -10,7 +10,7 @@ use glitnir::geom::Rect;
 use glitnir::prim::Prim;
 use kvardi::{Lp, Px};
 use mot::Token;
-use skjal::Docs;
+use skjal::{Docs, View};
 use skra::WriterId;
 use skuggsja::{DisplayCfg, DisplayMap, NoHighlights, Window, layout_visible};
 use stafr::Role;
@@ -160,36 +160,33 @@ impl Emit<'_> {
             width: Lp(r.w as f32 / eff),
             cell: Lp(cell_px / eff),
         };
-        let Texts {
-            docs,
-            panes,
-            me,
-            names,
-            ..
-        } = &mut *self.text;
-        let (me, names) = (*me, &*names);
+        // one read of the store for the whole view: its buffer and its cursors (no IO, nothing waits under it)
+        let store = self.text.store.clone();
+        let st = store.state();
+        let Texts { panes, names, .. } = &mut *self.text;
+        let (me, names) = (st.me, &*names);
         let Some(p) = panes.get_mut(&pane) else {
             return Ok(Drawn::default());
         };
-        let buf = docs.get(p.view.doc)?.buffer();
-        let caret = p
-            .view
+        let view = st.view(p.n)?;
+        let buf = st.docs.get(view.doc)?.buffer();
+        let caret = view
             .cursors
             .get(me, buf)
             .ok()
             .and_then(|v| v.first().map(|s| s.head));
-        sync_map(p, buf, cfg, caret)?;
+        sync_map(p, buf, view, cfg, caret)?;
         let p = &*p;
         let Some(map) = p.map.as_ref() else {
             return Ok(Drawn::default());
         };
         let win = Window {
-            scroll: &p.view.scroll,
+            scroll: &view.scroll,
             height: Lp(r.h as f32 / eff),
             scale: s,
         };
         let vis = layout_visible(map, buf, &win, self.fonts, self.cache, &NoHighlights)?;
-        let top = map.row_of_line(p.view.scroll.top_line);
+        let top = map.row_of_line(view.scroll.top_line);
         let y_of = |row: u64| r.y + (row as i64 - top as i64) as i32 * lh;
         let shown = |row: u64| {
             let y = y_of(row);
@@ -211,10 +208,10 @@ impl Emit<'_> {
                 });
             }
         }
-        let writers = p.view.cursors.writers();
+        let writers = view.cursors.writers();
         let mut carets: Vec<(WriterId, usize)> = Vec::new();
         for w in &writers {
-            for sel in p.view.cursors.get(*w, buf).unwrap_or_default() {
+            for sel in view.cursors.get(*w, buf).unwrap_or_default() {
                 carets.push((*w, sel.head));
                 if sel.anchor != sel.head {
                     let colour = if *w == me && vin.focused {
@@ -442,11 +439,12 @@ impl Emit<'_> {
         let x0 = r.x + r.w - strip;
         let mut bars: Vec<Prim> = Vec::new();
         {
-            let Texts { docs, panes, .. } = &*self.text;
-            let Some(p) = panes.get(&v.key()) else {
+            let Some(n) = self.text.panes.get(&v.key()).map(|p| p.n) else {
                 return Ok(());
             };
-            let buf = docs.get(p.view.doc)?.buffer();
+            let st = self.text.store.state();
+            let view = st.view(n)?;
+            let buf = st.docs.get(view.doc)?.buffer();
             let rows = usize::try_from(r.h / row).unwrap_or(0);
             let per_col = (strip as f32 / 100.0).max(0.5);
             let fill = self.theme.colour(Token::Muted).to_argb();
@@ -472,7 +470,7 @@ impl Emit<'_> {
                 });
             }
             let shown = (r.h + lh - 1) / lh;
-            let top = p.view.scroll.top_line as i32;
+            let top = view.scroll.top_line as i32;
             bars.push(Prim::Quad {
                 id: row_id(name, 0, 1),
                 rect: Rect::new(Px(x0), Px(r.y + top * row), Px(strip), Px(shown * row)),
@@ -504,11 +502,11 @@ impl Emit<'_> {
         let lh = self.code_lh();
         let eff = self.scale.effective();
         let lines = {
-            let Texts { docs, sets, .. } = &*self.text;
-            let Some(x) = sets.get(&set) else {
+            let Some(n) = self.text.sets.get(&set).map(|s| s.n) else {
                 return Ok(Drawn::default());
             };
-            excerpt_lines(&x.x, docs)
+            let st = self.text.store.state();
+            excerpt_lines(st.set(n)?, &st.docs)
         };
         let mut drawn = Drawn::default();
         for (row, text) in lines.into_iter().enumerate() {
@@ -542,23 +540,24 @@ pub(crate) fn excerpt_lines(x: &skjal::Excerpts, docs: &Docs) -> Vec<String> {
     out
 }
 
-/// Pane P's display map for CFG, caught up with BUF: made again when the width or the cell changed, synced when it is
-/// older than its buffer; the preedit is its inlay at the user's caret.
+/// Pane P's display map of VIEW for CFG, caught up with BUF: made again when the width or the cell changed, synced
+/// when it is older than its buffer; the preedit is its inlay at the user's caret.
 fn sync_map(
     p: &mut Pane,
     buf: &Buffer,
+    view: &View,
     cfg: DisplayCfg,
     caret: Option<usize>,
 ) -> villa::Result<()> {
     if p.cfg != Some(cfg) || p.map.is_none() {
-        p.map = Some(DisplayMap::new(buf, &p.view, cfg)?);
+        p.map = Some(DisplayMap::new(buf, view, cfg)?);
         p.cfg = Some(cfg);
     }
     let Some(map) = p.map.as_mut() else {
         return Ok(());
     };
     if map.version() != buf.local_version() {
-        map.sync(buf, &p.view)?;
+        map.sync(buf, view)?;
     }
     match (&p.preedit, caret) {
         (Some(t), Some(at)) => map.set_inlay(at, t),

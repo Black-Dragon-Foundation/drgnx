@@ -199,11 +199,14 @@ fn diff_args(e: &mut Engine, docs: &mut Documents, home: &Path) -> Args {
     let (old_doc, old) = view("old.rs", "fn a() {}\nfn b() {}\n");
     let (new_doc, new) = view("new.rs", "fn a() {}\nfn c() {}\nfn b() {}\n");
     let mark = |docs: &Documents, d, from, to| {
-        let b = docs.text_doc(d).expect("the document").buffer();
-        Mark {
-            from: TextPos(b.anchor(from, Bias::Right)),
-            to: TextPos(b.anchor(to, Bias::Left)),
-        }
+        docs.text_doc(d, |doc| {
+            let b = doc.buffer();
+            Mark {
+                from: TextPos(b.anchor(from, Bias::Right)),
+                to: TextPos(b.anchor(to, Bias::Left)),
+            }
+        })
+        .expect("the document")
     };
     let removed = vec![mark(docs, old_doc, 10, 19)];
     let (added, comments) = (

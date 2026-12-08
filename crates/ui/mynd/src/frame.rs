@@ -60,6 +60,8 @@ impl Documents {
             atlases,
             theme,
         } = w;
+        // the store's edits since the last frame (an extension's, from its own thread): their views get the version
+        self.follow(e);
         let misses = cache.misses();
         let bits = scale.effective().to_bits();
         if self.lay.scale != Some(bits) {

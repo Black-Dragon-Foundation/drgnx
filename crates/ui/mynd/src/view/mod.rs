@@ -2,11 +2,13 @@
 //! document set, decorations mapped through edits by `vefr` anchors, the IME's preedit as an inlay, the accessible text
 //! runs, and excerpts as a view over several documents.
 //!
-//! `Documents` owns the app's one `skjal::Docs` ([`Texts`]). Its one writer is [`Documents::edit`] (and the excerpts'
-//! and the IME's edits, which go through it): it edits the document, moves every view's cursors and every excerpt set
-//! through the edit, and bumps the version of every [`ViewModel`] and [`ExcerptsModel`] on the document in the same
-//! write. A display map is keyed by its buffer's `local_version`: a map older than its buffer is synced before it is
-//! read. Nothing else edits a document.
+//! The documents, the views' cursors and the excerpt sets are the [`crate::DocStore`]'s, which `Documents` holds a
+//! handle to ([`Texts`]); the UI reads through it and writes only through its one writer (`DocStore::write`, which
+//! [`Documents::edit`], the excerpts' and the IME's edits call). Each edit is one version on the store's bus;
+//! [`Documents::follow`] (at each frame's start, and after the UI's own edit) takes the changes and gives the version to
+//! every [`ViewModel`] and [`ExcerptsModel`] over a changed document. The UI keeps only what is its own: each pane's
+//! display map (keyed by its buffer's `local_version`: a map older than its buffer is synced before it is read) and the
+//! IME's preedit.
 
 mod a11y;
 mod deco;
@@ -14,11 +16,11 @@ mod excerpts;
 mod ime;
 mod rows;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use kvardi::Lp;
-use skjal::{Docs, Document, Excerpts, Sel, View};
+use skjal::{Document, Excerpts, Sel};
 use skra::{DocId, WriterId};
 use skuggsja::DisplayMap;
 use tafl::{AnyList, AnyObj, Engine, Formula, Key, List, Obj, Origin, SlabId, Stage, State};
@@ -45,21 +47,21 @@ tafl::model! {
     pub struct ExcerptsModel { pub version: u64 }
 }
 
-/// One view's pane: the `skjal` view, its display map (synced to its buffer's `local_version` before a read), and the
-/// IME's composition in progress (display-only).
+/// One view's pane, the UI's part of it: its model, the store's number of its `skjal` view, its display map (synced to
+/// its buffer's `local_version` before a read), and the IME's composition in progress (display-only).
 pub(crate) struct Pane {
     pub obj: Obj<ViewModel>,
-    pub view: View,
+    pub n: u64,
     pub map: Option<DisplayMap>,
     /// What the map was made for (a new width or cell makes it again).
     pub cfg: Option<skuggsja::DisplayCfg>,
     pub preedit: Option<String>,
 }
 
-/// One excerpt set.
+/// One excerpt set: its model and the store's number of it.
 pub(crate) struct Set {
     pub obj: Obj<ExcerptsModel>,
-    pub x: Excerpts,
+    pub n: u64,
 }
 
 /// What a view drew in the last frame, for hits, a11y and tests: its rows (row, text, rect), its decorations, the
@@ -72,18 +74,39 @@ pub(crate) struct Drawn {
     pub caret: Option<LpRect>,
 }
 
-/// The documents' text: the one document set, the panes and excerpt sets over it, the writers' names, and the user's
-/// writer (the IME's and the keys' edits).
-#[derive(Default)]
+/// The documents' text as the UI holds it: the store (the one owner of the documents, the views and the excerpt sets),
+/// its bus followed, the panes and excerpt sets by model, the writers' names, what each view drew, and the saves on
+/// the pool.
 pub(crate) struct Texts {
-    pub docs: Docs,
+    pub store: crate::DocStore,
+    pub sub: straumr::Subscription,
     pub panes: HashMap<Key, Pane>,
     pub sets: HashMap<Key, Set>,
     pub names: HashMap<WriterId, String>,
-    pub me: WriterId,
-    /// Edits written through the one writer (a test's count).
-    pub writes: u64,
     pub drawn: HashMap<BlockId, Drawn>,
+    pub saves: Vec<crate::save::Pending>,
+}
+
+impl Texts {
+    /// The UI's part over STORE, following its bus from now.
+    pub fn over(store: crate::DocStore) -> Texts {
+        let sub = store.follow();
+        Texts {
+            store,
+            sub,
+            panes: HashMap::new(),
+            sets: HashMap::new(),
+            names: HashMap::new(),
+            drawn: HashMap::new(),
+            saves: Vec::new(),
+        }
+    }
+}
+
+impl Default for Texts {
+    fn default() -> Texts {
+        Texts::over(crate::DocStore::new())
+    }
 }
 
 /// What a view block shows: one view, or a set of excerpts.
@@ -179,21 +202,19 @@ impl ViewBlock<'_> {
 }
 
 impl Documents {
-    /// Add document D to the one document set; its id.
+    /// Add document D to the store; its id.
     pub fn open_text(&mut self, d: Document) -> DocId {
-        let id = d.id;
-        self.text.docs.insert(d);
-        id
+        self.text.store.open(d)
     }
 
-    /// Document ID, to read.
-    pub fn text_doc(&self, id: DocId) -> Option<&Document> {
-        self.text.docs.get(id).ok()
+    /// F over document ID, read under the store's lock (one read: F must not call the store).
+    pub fn text_doc<R>(&self, id: DocId, f: impl FnOnce(&Document) -> R) -> villa::Result<R> {
+        Ok(f(self.text.store.state().docs.get(id)?))
     }
 
     /// A new view of document DOC: its model object, which `Ui::view` shows.
     pub fn open_view(&mut self, e: &mut Engine, doc: DocId) -> villa::Result<Obj<ViewModel>> {
-        self.text.docs.get(doc)?;
+        let n = self.text.store.open_view(doc)?;
         let obj = e.write(Origin::Model, |w| {
             w.insert(ViewModel {
                 doc: doc.0,
@@ -205,7 +226,7 @@ impl Documents {
             obj.key(),
             Pane {
                 obj,
-                view: View::new(doc),
+                n,
                 map: None,
                 cfg: None,
                 preedit: None,
@@ -216,8 +237,9 @@ impl Documents {
 
     /// A new set of excerpts: its model object, which `Ui::excerpts` shows.
     pub fn open_excerpts(&mut self, e: &mut Engine, x: Excerpts) -> Obj<ExcerptsModel> {
+        let n = self.text.store.open_set(x);
         let obj = e.write(Origin::Model, |w| w.insert(ExcerptsModel { version: 0 }));
-        self.text.sets.insert(obj.key(), Set { obj, x });
+        self.text.sets.insert(obj.key(), Set { obj, n });
         obj
     }
 
@@ -229,28 +251,88 @@ impl Documents {
         by: WriterId,
         ed: Edit,
     ) -> villa::Result<u64> {
-        let doc = self.pane(v)?.view.doc;
-        self.write_text(e, doc, by, vec![ed], None)?;
-        Ok(0)
+        let doc = self.doc_of(v)?;
+        self.write_text(e, doc, by, vec![ed], None)
     }
 
     /// The document store: a handle to the one owner of the documents, for another thread (an extension's).
     pub fn store(&self) -> crate::DocStore {
-        crate::DocStore::new()
+        self.text.store.clone()
     }
 
     /// Documents over STORE.
-    pub fn with_store(_store: crate::DocStore) -> Documents {
-        Documents::new()
+    pub fn with_store(store: crate::DocStore) -> Documents {
+        Documents {
+            text: Texts::over(store),
+            ..Documents::default()
+        }
     }
 
-    /// Take the store's changes from the bus: each view and excerpt set over a changed document gets the store's version
-    /// (all of them after a lag the bus could not serve). Never waits.
-    pub fn follow(&mut self, _e: &mut Engine) {}
+    /// Take the store's changes from the bus: each view and excerpt set over a changed document gets the version of
+    /// the last change taken (all of them after a lag the bus could not serve: a resync names the store's version).
+    /// Never waits.
+    pub fn follow(&mut self, e: &mut Engine) {
+        let mut all = false;
+        let mut changed: BTreeSet<DocId> = BTreeSet::new();
+        let mut at = None;
+        while let Some(d) = self.text.sub.try_next() {
+            match d {
+                straumr::Delivery::Change(c) => {
+                    at = Some(c.version);
+                    if let straumr::Delta::Docs { ids } = &c.delta {
+                        changed.extend(ids.iter().filter_map(|s| s.parse().ok()).map(DocId));
+                    }
+                }
+                straumr::Delivery::Resync(r) => {
+                    all = true;
+                    at = Some(r.head.version);
+                }
+            }
+        }
+        let Some(version) = at else {
+            return;
+        };
+        let only = (!all).then_some(&changed);
+        let (views, xs) = {
+            let st = self.text.store.state();
+            let views: Vec<Obj<ViewModel>> = self
+                .text
+                .panes
+                .values()
+                .filter(|p| {
+                    st.view(p.n)
+                        .is_ok_and(|v| only.is_none_or(|c| c.contains(&v.doc)))
+                })
+                .map(|p| p.obj)
+                .collect();
+            let xs: Vec<Obj<ExcerptsModel>> = self
+                .text
+                .sets
+                .values()
+                .filter(|s| st.set(s.n).is_ok_and(|x| st.shows(x, only)))
+                .map(|s| s.obj)
+                .collect();
+            (views, xs)
+        };
+        e.write(Origin::User, |w| {
+            for v in views {
+                v.update(w, |m| m.version = version);
+            }
+            for x in xs {
+                x.update(w, |m| m.version = version);
+            }
+        });
+    }
 
-    /// The number the store gave view V (the extension API's name for it).
-    pub fn view_number(&self, _v: Obj<ViewModel>) -> u64 {
-        0
+    /// The number the store gave view V (the extension API's name for it; numbers start at 1, so 0 is no view).
+    pub fn view_number(&self, v: Obj<ViewModel>) -> u64 {
+        self.text.panes.get(&v.key()).map_or(0, |p| p.n)
+    }
+
+    /// The document view V shows.
+    pub(crate) fn doc_of(&self, v: Obj<ViewModel>) -> villa::Result<DocId> {
+        let n = self.pane(v)?.n;
+        Ok(self.text.store.state().view(n)?.doc)
     }
 
     /// View V's pane.
@@ -261,59 +343,28 @@ impl Documents {
             .ok_or_else(|| villa::Error::not_found("That view is not open."))
     }
 
-    /// The one writer's body: the edits EDS by BY in document DOC, in order (each at the text the one before left);
-    /// every view's cursors and every excerpt set over it are moved through them, and their models' versions bumped in
-    /// one write. CARETS puts BY's cursors of a pane (by its model's key) after the edits (the IME's commit).
+    /// The UI's edits through the one writer (`DocStore::write`): the edits EDS by BY in document DOC; CARETS puts BY's
+    /// cursors of a view after them (the IME's commit), and bumps that view's cursor version. Then the UI follows the
+    /// bus, so every view over DOC has the new version before this returns. The edit's version.
     pub(crate) fn write_text(
         &mut self,
         e: &mut Engine,
         doc: DocId,
         by: WriterId,
         eds: Vec<Edit>,
-        carets: Option<(Key, Vec<Sel>)>,
-    ) -> villa::Result<()> {
-        let d = self.text.docs.get_mut(doc)?;
-        for ed in eds {
-            d.edit(by, ed)?;
+        carets: Option<(Obj<ViewModel>, Vec<Sel>)>,
+    ) -> villa::Result<u64> {
+        let moved = carets.as_ref().map(|(v, _)| *v);
+        let carets = match carets {
+            Some((v, sels)) => Some((self.pane(v)?.n, sels)),
+            None => None,
+        };
+        let written = self.text.store.write(doc, by, eds, carets);
+        self.follow(e);
+        if let (Some(v), Ok(_)) = (moved, &written) {
+            e.write(Origin::User, |w| v.update(w, |m| m.cursors += 1));
         }
-        self.text.writes += 1;
-        let Texts {
-            docs, panes, sets, ..
-        } = &mut self.text;
-        let buf = docs.get(doc)?.buffer();
-        let mut views = Vec::new();
-        for (k, p) in panes.iter_mut().filter(|(_, p)| p.view.doc == doc) {
-            p.view.rebase(buf)?;
-            if let Some((at, sels)) = &carets
-                && at == k
-            {
-                p.view.cursors.set(by, buf, sels);
-            }
-            views.push(p.obj);
-        }
-        let mut xs = Vec::new();
-        for s in sets.values_mut() {
-            let shows = (0..s.x.len()).any(|i| s.x.range(i, docs).is_ok_and(|(d, _)| d == doc));
-            if shows {
-                s.x.rebase(docs)?;
-                xs.push(s.obj);
-            }
-        }
-        let moved = carets.is_some();
-        e.write(Origin::User, |w| {
-            for v in views {
-                v.update(w, |m| {
-                    m.version += 1;
-                    if moved {
-                        m.cursors += 1;
-                    }
-                });
-            }
-            for x in xs {
-                x.update(w, |m| m.version += 1);
-            }
-        });
-        Ok(())
+        written
     }
 
     /// Put BY's selections in view V.
@@ -324,26 +375,31 @@ impl Documents {
         by: WriterId,
         sels: &[Sel],
     ) -> villa::Result<()> {
-        let Texts { docs, panes, .. } = &mut self.text;
-        let p = panes
-            .get_mut(&v.key())
-            .ok_or_else(|| villa::Error::not_found("That view is not open."))?;
-        let buf = docs.get(p.view.doc)?.buffer();
-        p.view.cursors.set(by, buf, sels);
+        let n = self.pane(v)?.n;
+        self.text.store.update(|s| {
+            let doc = s.view(n)?.doc;
+            let crate::store::State { docs, views, .. } = s;
+            let buf = docs.get(doc)?.buffer();
+            if let Some(view) = views.get_mut(&n) {
+                view.cursors.set(by, buf, sels);
+            }
+            Ok::<(), villa::Error>(())
+        })?;
         e.write(Origin::User, |w| v.update(w, |m| m.cursors += 1));
         Ok(())
     }
 
     /// BY's selections in view V now.
     pub fn cursors_of(&self, v: Obj<ViewModel>, by: WriterId) -> villa::Result<Vec<Sel>> {
-        let p = self.pane(v)?;
-        let buf = self.text.docs.get(p.view.doc)?.buffer();
-        p.view.cursors.get(by, buf)
+        let n = self.pane(v)?.n;
+        let st = self.text.store.state();
+        let view = st.view(n)?;
+        view.cursors.get(by, st.docs.get(view.doc)?.buffer())
     }
 
     /// The user's writer: the IME's and the keys' edits are its.
     pub fn set_user_writer(&mut self, by: WriterId) {
-        self.text.me = by;
+        self.text.store.update(|s| s.me = by);
     }
 
     /// Writer BY's name, shown on its cursors' name tags.
@@ -385,7 +441,7 @@ impl Documents {
 
     /// How many edits the one writer wrote.
     pub fn edits_written(&self) -> u64 {
-        self.text.writes
+        self.text.store.writes()
     }
 
     /// The object of the presented decoration of view block B under AT (window logical px), in the last frame.

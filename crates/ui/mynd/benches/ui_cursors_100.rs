@@ -45,10 +45,8 @@ fn main() -> ExitCode {
     let sels: Vec<Sel> = (0..CURSORS)
         .map(|n| {
             let at = docs
-                .text_doc(doc)
+                .text_doc(doc, |d| d.buffer().line_chars(n))
                 .expect("the document")
-                .buffer()
-                .line_chars(n)
                 .expect("the line")
                 .start;
             Sel {

@@ -20,12 +20,16 @@ impl Documents {
         by: WriterId,
         ed: Edit,
     ) -> villa::Result<()> {
-        let set = self
+        let n = self
             .text
             .sets
             .get(&x.key())
-            .ok_or_else(|| villa::Error::not_found("That excerpt set is not open."))?;
-        let (doc, range) = set.x.range(at.0, &self.text.docs)?;
+            .ok_or_else(|| villa::Error::not_found("That excerpt set is not open."))?
+            .n;
+        let (doc, range) = {
+            let st = self.text.store.state();
+            st.set(n)?.range(at.0, &st.docs)?
+        };
         if ed.at + ed.del > range.end - range.start {
             return Err(villa::Error::invalid(
                 "The edit reaches outside its excerpt.",
@@ -35,6 +39,6 @@ impl Documents {
             at: range.start + ed.at,
             ..ed
         };
-        self.write_text(e, doc, by, vec![ed], None)
+        self.write_text(e, doc, by, vec![ed], None).map(|_| ())
     }
 }

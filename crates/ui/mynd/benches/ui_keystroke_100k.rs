@@ -42,10 +42,8 @@ fn main() -> ExitCode {
     let bar = common::status_bar(&mut lua, &mut docs, &mut e, 1920.0, 1080.0);
     let roots = [editor, bar];
     let start = docs
-        .text_doc(doc)
+        .text_doc(doc, |d| d.buffer().line_chars(20))
         .expect("the document")
-        .buffer()
-        .line_chars(20)
         .expect("line 20")
         .start;
     docs.set_cursors(
