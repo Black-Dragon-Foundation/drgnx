@@ -53,7 +53,10 @@ The steps, in order:
 9. Start the hub from the new build and check that it runs this commit and opened every store.
 10. If the check fails, the update rolls back (exit 6): the old build is current again, the migrated source stores are
     put back from the backup, and the hub starts from the old build. Writes made to those stores after the backup are
-    lost, and the update says which files.
+    lost, and the update says which files. One kind of write is not lost: the allow-lists of `runtime.db`. Before the
+    file is put back, the update reads its allow-lists, and after, it writes them into the file that came back (a list
+    that is in both wins from the current file; a list only in the backup stays). A list that cannot be written is named
+    in a WARNING line.
 11. Upgrade the runners one at a time (`--runners now`, the default). A runner that fails is named: it takes no jobs
     until `drgnx runner upgrade NAME` works. With `--runners later` each runner gets the bundle at its next link.
 12. Clean up (below) and report. A warning count shows at the end.
@@ -85,6 +88,9 @@ px). The manifest lists them like every other file, so `ratatoskr version --mani
 
 `--back` swaps `current` and `previous`, puts back the source stores from `backup/pre-COMMIT/` and starts the older
 build. Every write to those stores since the update is lost, so it needs `--accept-loss` when no terminal is there.
+The allow-lists are the exception, as in step 10: your consent to a pull, a tool, a host or a network entry stays. The
+update writes the lists of the current `runtime.db` into the restored file, at the schema number that file has (nothing
+is migrated). A list in both files comes from the current file; a list only in the backup stays.
 
 ## What is kept
 

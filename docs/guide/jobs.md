@@ -222,3 +222,7 @@ is no registered project is refused, and nothing is stored. Features still name 
 An `image` entry is one digest, `sha256:<64 hex>`: the image's platform digest, or the index digest that lists it
 (which allows every platform it lists). A repository or a tag is refused. The hub checks a job's image against the list
 before it places the job, and the runner checks the same list again before it pulls.
+
+The allow-lists survive an update, `ratatoskr update --back` and an automatic rollback (exit 6). A back or a rollback
+puts the old `runtime.db` in place, and then writes the current lists into it, so no entry you allowed is lost
+([Update](update.md)).

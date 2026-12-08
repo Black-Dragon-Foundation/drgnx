@@ -178,6 +178,8 @@ struct Fake {
     interrupt_at: Cell<Option<Step>>,
     /// The commit of the build the last plan was asked of.
     staged: RefCell<String>,
+    /// A `runtime.db` that the new hub writes an allow-list into while the check runs (the user's `jobs allow`).
+    allow_in_check: RefCell<Option<PathBuf>>,
     layout: Layout,
 }
 
@@ -202,6 +204,7 @@ impl Fake {
             terminal: Cell::new(false),
             interrupt_at: Cell::new(None),
             staged: RefCell::new(String::new()),
+            allow_in_check: RefCell::new(None),
             layout,
         }
     }
@@ -322,6 +325,9 @@ impl Host for Fake {
 
     fn check(&self, _: &Layout, _: &StorePlan) -> villa::Result<Checked> {
         self.note("check");
+        if let Some(file) = self.allow_in_check.borrow().as_ref() {
+            put_allow_row(file, "q", "host", &["make-docs"]);
+        }
         Ok(Checked {
             commit: self
                 .says_commit
@@ -953,6 +959,200 @@ fn the_rollback_restores_migrated_sources_and_names_the_lost_writes() {
     assert!(
         said.contains("t.db is put back") && said.contains("every write made to it since is lost"),
         "{said}"
+    );
+}
+
+// ---- the allow-lists survive a back and a rollback
+
+fn allow_table() -> String {
+    "create table runner_allow(project text not null, class text not null, body text not null, \
+     primary key (project, class));"
+        .into()
+}
+
+fn allow_table_and_extra() -> String {
+    format!("{} create table extra(a integer);", allow_table())
+}
+
+static RT_TO_2: [SchemaStep; 1] = [SchemaStep {
+    to: 2,
+    up: Up::Sql("create table extra(a integer);"),
+    foreign_keys_off: false,
+}];
+
+/// A `runtime.db` at 1 that holds the allow-lists table.
+static RT_1: Schema = Schema {
+    file: "runtime.db",
+    place: Place::One(Root::State, "hub/runtime.db"),
+    class: Class::Live,
+    number: NumberIn::Meta,
+    base: 1,
+    create: allow_table,
+    steps: &[],
+    refill: Refill::None,
+};
+
+/// `runtime.db` at 2: one step forward from 1.
+static RT_2: Schema = Schema {
+    file: "runtime.db",
+    place: Place::One(Root::State, "hub/runtime.db"),
+    class: Class::Live,
+    number: NumberIn::Meta,
+    base: 1,
+    create: allow_table_and_extra,
+    steps: &RT_TO_2,
+    refill: Refill::None,
+};
+
+fn put_allow_row(path: &Path, project: &str, class: &str, values: &[&str]) {
+    let body = serde_json::to_string(values).unwrap();
+    urdr::Connection::open(path)
+        .unwrap()
+        .execute(
+            "insert or replace into runner_allow(project, class, body) values (?1, ?2, ?3)",
+            (project, class, body),
+        )
+        .unwrap();
+}
+
+fn allow_rows(path: &Path) -> Vec<(String, String, String)> {
+    let conn = urdr::open_readonly(path).unwrap();
+    let mut st = conn
+        .prepare("select project, class, body from runner_allow order by project, class")
+        .unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn row(project: &str, class: &str, body: &str) -> (String, String, String) {
+    (project.into(), class.into(), body.into())
+}
+
+/// An install at c1, then updated to c2 (which migrates `runtime.db` from 1 to 2). At the update `runtime.db` held two
+/// lists: `p`'s `net` list (old.test) and `p`'s `tool` list (t1). After it, the user changes `p`'s `net` list, adds one
+/// for `q` and removes `p`'s `tool` list. The file is at 2 and the backup is at 1.
+fn runtime_installed_twice(d: &Path) -> (Fake, PathBuf) {
+    let (fake, file) = runtime_at_c1(d);
+    put_allow_row(&file, "p", "tool", &["t1"]);
+    let end = fake.update(&fake.from(&build(d, "c2")));
+    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+    assert_eq!(urdr::schema::plan(&RT_2, &file).unwrap().found, Some(2));
+    // the user's writes after the update
+    put_allow_row(&file, "p", "net", &["new.test:443"]);
+    put_allow_row(&file, "q", "host", &["make-docs"]);
+    urdr::Connection::open(&file)
+        .unwrap()
+        .execute("delete from runner_allow where class = 'tool'", [])
+        .unwrap();
+    (fake, file)
+}
+
+/// An install at c1 whose `runtime.db` is at number 1 and holds `p`'s `net` list (old.test); its path.
+fn runtime_at_c1(d: &Path) -> (Fake, PathBuf) {
+    let fake = Fake::new(d);
+    assert!(matches!(
+        fake.update(&fake.from(&build(d, "c1"))),
+        UpdateEnd::Done { .. }
+    ));
+    *fake.schemas.borrow_mut() = vec![&RT_2];
+    let file = plan::files_of(&fake.env, &RT_1).remove(0);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let (conn, opened) = urdr::schema::open(&RT_1, &file, &install_of(&fake.env)).unwrap();
+    drop(conn.unwrap_or_else(|| panic!("{opened:?}")));
+    put_allow_row(&file, "p", "net", &["old.test:443"]);
+    (fake, file)
+}
+
+#[test]
+fn update_back_keeps_the_allow_lists_written_after_the_update() {
+    let d = tempfile::tempdir().unwrap();
+    let (fake, file) = runtime_installed_twice(d.path());
+    let end = fake.update(&Args {
+        back: true,
+        accept_loss: true,
+        ..Args::default()
+    });
+    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+    assert_eq!(fake.current_commit(), "c1");
+    // the file is the one of the update's backup (number 1), with the user's lists written into it
+    assert_eq!(urdr::schema::plan(&RT_2, &file).unwrap().found, Some(1));
+    assert_eq!(
+        allow_rows(&file)
+            .into_iter()
+            .filter(|r| r.0 == "q")
+            .collect::<Vec<_>>(),
+        vec![row("q", "host", r#"["make-docs"]"#)],
+        "{}",
+        fake.said()
+    );
+    assert!(
+        fake.said().contains("allow-lists kept: 2"),
+        "{}",
+        fake.said()
+    );
+}
+
+#[test]
+fn a_rollback_keeps_the_allow_lists_of_the_current_file() {
+    let d = tempfile::tempdir().unwrap();
+    let (fake, file) = runtime_at_c1(d.path());
+    // the check of the update names another commit; the new hub, while it runs, takes an allow from the user
+    *fake.says_commit.borrow_mut() = Some("not-c2".into());
+    *fake.allow_in_check.borrow_mut() = Some(file.clone());
+    let end = fake.update(&fake.from(&build(d.path(), "c2")));
+    assert_eq!(end.code(), 6, "{end:?}");
+    assert_eq!(fake.current_commit(), "c1");
+    assert_eq!(urdr::schema::plan(&RT_2, &file).unwrap().found, Some(1));
+    assert_eq!(
+        allow_rows(&file),
+        vec![
+            row("p", "net", r#"["old.test:443"]"#),
+            row("q", "host", r#"["make-docs"]"#)
+        ],
+        "{}",
+        fake.said()
+    );
+}
+
+#[test]
+fn an_allow_list_only_in_the_backup_stays() {
+    let d = tempfile::tempdir().unwrap();
+    let (fake, file) = runtime_installed_twice(d.path());
+    fake.update(&Args {
+        back: true,
+        accept_loss: true,
+        ..Args::default()
+    });
+    // `p`'s `tool` list was removed after the update; the backup has it, so it is back, with the lists of the file
+    assert_eq!(
+        allow_rows(&file),
+        vec![
+            row("p", "net", r#"["new.test:443"]"#),
+            row("p", "tool", r#"["t1"]"#),
+            row("q", "host", r#"["make-docs"]"#)
+        ]
+    );
+}
+
+#[test]
+fn the_current_allow_list_wins_over_the_backups_for_the_same_key() {
+    let d = tempfile::tempdir().unwrap();
+    let (fake, file) = runtime_installed_twice(d.path());
+    fake.update(&Args {
+        back: true,
+        accept_loss: true,
+        ..Args::default()
+    });
+    let rows = allow_rows(&file);
+    assert!(
+        rows.contains(&row("p", "net", r#"["new.test:443"]"#)),
+        "{rows:?}"
+    );
+    assert!(
+        !rows.contains(&row("p", "net", r#"["old.test:443"]"#)),
+        "{rows:?}"
     );
 }
 
