@@ -154,8 +154,10 @@ way. Code: `crates/ui/mynd/src/view/`.
   after it. A read-only view (`.read_only()`) takes no edit.
 - **Meaning.** A view is a `MultilineTextInput` node. Its children are `TextRun` nodes for 500 lines around the caret,
   each line split at 255 chars, with their character lengths and the text selection.
-- **Saving.** `file.save` (a `bod` command) saves the focused view's document through `skjal::Document::save`: the file,
-  then the journal's save point. A read-only document and one with no file are notices (`tidindi`), never errors.
+- **Saving.** `file.save` (a `bod` command) saves the focused view's document with no file IO on the UI thread: the UI
+  thread takes `skjal::Document::save_job`, the pool writes the file (`SaveJob::run`), and the receipt lands back on the
+  UI thread in `Document::saved`, the journal's save point. A read-only document, one with no file and a failed write
+  are notices (`tidindi`), never errors.
 - **Minimap.** `ui.minimap(v)` is a strip of one bar per line (its indent and length) and a band for the view's visible
   rows, on its own float layer.
 
