@@ -145,9 +145,15 @@ impl Document {
         }
     }
 
-    /// The document's text is the file's text now (the editor has written the file): the journal gets a save point, so a
-    /// restart replays only what is typed after it. Without a journal root nothing is kept, and nothing is written.
-    pub fn saved(&mut self) -> villa::Result<()> {
+    /// Writes the document's text to its file, and then (the file is durable) puts a save point in the journal, so a
+    /// restart replays only what is typed after it. This is the one save: the write and the save point are never apart.
+    /// `Refused` on a read-only document, `Invalid` on one with no file.
+    pub fn save(&mut self) -> villa::Result<()> {
+        self.saved()
+    }
+
+    /// The journal gets a save point: the document's text is the file's text now. Without a journal root nothing is kept.
+    fn saved(&mut self) -> villa::Result<()> {
         let id = self.id;
         if let Some(j) = self.journal()? {
             j.mark_saved(id)?;

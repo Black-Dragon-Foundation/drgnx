@@ -73,10 +73,47 @@ fn unsaved_and_untitled_text_survive_a_restart() {
 
 /// What the editor does at a save: the text goes to the file (a new file under the path, as the editor writes it), then
 /// the document is told.
-fn save(d: &mut Document, path: &std::path::Path) {
-    eitri::replace_file(path, d.buffer().slice(0..d.buffer().len_chars()).as_bytes())
-        .expect("the file is written");
-    d.saved().expect("the save point is written");
+#[test]
+fn save_writes_the_file_and_the_save_point_together() {
+    let sb = raun::Sandbox::new();
+    let root = sb.home().join("journals");
+    let path = file(&sb, "a.txt", "hello");
+    let mut d = Document::open_file(&path, false)
+        .expect("open")
+        .with_journal_root(root.clone());
+    d.edit(ME, ins(5, " world")).expect("typing");
+    assert_eq!(
+        eitri::fs::read_to_string(&path).expect("reads"),
+        "hello",
+        "typing does not touch the file"
+    );
+    d.save().expect("saves");
+    assert_eq!(
+        eitri::fs::read_to_string(&path).expect("reads"),
+        "hello world",
+        "the save wrote the file"
+    );
+    d.edit(ME, ins(11, "!")).expect("typing after the save");
+    d.sync_journal().expect("sync");
+    // each edit counts once: the first is in the file, the second comes from the journal
+    let back = Document::restore(&root, d.id, Some(&path)).expect("replays");
+    assert_eq!(text(&back), "hello world!");
+}
+
+#[test]
+fn save_refuses_a_document_it_cannot_write() {
+    let sb = raun::Sandbox::new();
+    let path = file(&sb, "a.txt", "hello");
+    let mut ro = Document::open_file(&path, true).expect("open");
+    assert_eq!(
+        ro.save().expect_err("read-only").kind(),
+        villa::Kind::Refused
+    );
+    let mut untitled = Document::untitled(DocId(5));
+    assert_eq!(
+        untitled.save().expect_err("no file").kind(),
+        villa::Kind::Invalid
+    );
 }
 
 #[test]
@@ -89,7 +126,7 @@ fn a_save_cuts_the_journal_so_a_restart_applies_only_the_later_edits() {
             .expect("open")
             .with_journal_root(root.clone());
         d.edit(ME, ins(5, " world")).expect("before the save");
-        save(&mut d, &path);
+        d.save().expect("saves");
         d.edit(ME, ins(11, "!")).expect("after the save");
         d.sync_journal().expect("sync");
         d.id
@@ -103,7 +140,7 @@ fn a_save_cuts_the_journal_so_a_restart_applies_only_the_later_edits() {
     // a second save, with no edit since: the restart still gives the same text
     let again = {
         let mut d = d;
-        save(&mut d, &path);
+        d.save().expect("saves");
         d.sync_journal().expect("sync");
         Document::restore(&root, id, Some(&path)).expect("replays")
     };
@@ -154,7 +191,7 @@ proptest::proptest! {
                     model.insert_str(at, &ins_text);
                     d.edit(ME, ins(at, &ins_text)).expect("edit");
                 }
-                Step::Save => save(&mut d, &path),
+                Step::Save => d.save().expect("saves"),
                 Step::Restart => {
                     d.sync_journal().expect("sync");
                     d = Document::restore(&root, id, Some(&path)).expect("replays");

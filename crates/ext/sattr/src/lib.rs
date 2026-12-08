@@ -15,7 +15,6 @@
 
 pub mod editor;
 pub mod luau;
-pub mod surface;
 pub mod wasm;
 
 /// Who is calling the API: the extension, and the origin of the request it is serving (the user, an agent, or the

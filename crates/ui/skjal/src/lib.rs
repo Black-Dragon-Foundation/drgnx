@@ -18,6 +18,7 @@ mod port;
 mod projection;
 pub mod restore;
 mod scope;
+pub mod surface;
 mod view;
 
 pub use context::{ViewKind, context_of};

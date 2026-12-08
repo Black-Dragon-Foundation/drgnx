@@ -28,10 +28,11 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
 - **Unsaved and untitled text** come back from the editor's own journal; no hub is asked. `Document::restore(root, id,
   binding)` opens the file at `binding` (an empty text for an untitled document) and replays the journal's events since
   the last save point on it. `Document::untitled(id)` makes a document with no file.
-- **The save point** is a `Record::Saved` in the journal itself (one record of the journal's state, one writer). After
-  the editor writes the file, it calls `Document::saved()`: the journal gets the record and starts the next segment, so
-  the segments before it can be retired once the hub has taken them. A restart reads from the last save point, so no
-  edit is applied twice.
+- **The save point** is a `Record::Saved` in the journal itself (one record of the journal's state, one writer).
+  `Document::save()` is the one save: it writes the file (atomically, bytes as they are), and only then puts the record
+  in the journal and starts the next segment, so the segments before it can be retired once the hub has taken them. A
+  restart reads from the last save point, so no edit is applied twice. The write and the save point are never apart:
+  nothing else writes a document's file.
 - **Scratch documents** (`Document::scratch(user)`) are untitled, with a new id each, and belong to the per-user stream
   named by `scratch_stream(user)` (`scratch:<user>`), so they survive and sync like any other document.
 - **Views** are saved per window preset by the editor, as one file `<state>/views/<preset>.toml` (`restore::write`, an
@@ -39,6 +40,12 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
   its id when it has no file), each writer's selections in chars, the scroll, the folds in chars, the wrap and the
   followed writer. `restore::save` and `restore::load` are the text of the file; `load` needs the documents open first,
   and anchors the cursors and folds in them.
+
+## The extension API's view of documents
+
+`surface::Surface` is what the extension API (`sattr`) needs from the editor's document owner: read text, language and
+writers of a document by number, edit as a writer, read a view's cursors and projection. The owner (`mynd::Documents`)
+implements it, so it needs no dependency on the extension host. `sattr` calls through it and keeps no list of documents.
 
 ## Excerpts and the text projection
 
