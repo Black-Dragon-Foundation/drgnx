@@ -439,14 +439,19 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         let (held, holding) = std::sync::mpsc::channel::<()>();
         let (release, released) = std::sync::mpsc::channel::<()>();
+        // the table is made first: DDL in autocommit commits at once, and the hook would hold this thread
+        conn.execute_batch("create table t(x); begin immediate; insert into t values (1);")
+            .unwrap();
         conn.commit_hook(Some(move || {
             saman::delivered(held.send(()), "test: the commit started");
-            saman::delivered(released.recv(), "test: the release");
+            // a bound on a failure only: the test releases the hook as soon as it has looked
+            saman::delivered(
+                released.recv_timeout(std::time::Duration::from_secs(30)),
+                "test: the release",
+            );
             false
         }))
         .unwrap();
-        conn.execute_batch("create table t(x); begin immediate; insert into t values (1);")
-            .unwrap();
         let beat = beat_of("urdr-test-commit");
         beat.busy(0);
         let mine = beat.clone();
