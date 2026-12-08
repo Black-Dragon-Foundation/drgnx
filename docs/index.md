@@ -51,7 +51,8 @@ grep to drgnx's search); [search](guide/search.md) (the engine per GPU, the down
 [runners](guide/runners.md) (the machines that run jobs, and how each keeps its disk); [jobs](guide/jobs.md) (`ratatoskr jobs`: checks, why a job waits, logs); [job packs](guide/job-packs.md)
 (`.drgnx/jobs.toml`: a project's builds and tests as data); [zoom](guide/zoom.md) (the four levels, the commands, several displays, `ui.zoom`);
 [folding and colour](guide/folding.md) (`fold.toggle`, `fold.all`, `fold.none`, `view.highlight-above`; how it works: [develop/display.md](develop/display.md));
-[projects](guide/projects.md) (`drgnx PATH`, `project.open`, `file.open`, the recent list).
+[projects](guide/projects.md) (`drgnx PATH`, `project.open`, `file.open`, the recent list);
+[drgnx's folders](guide/folders.md) (config, state, cache, data and runtime, the profile, and the GPU driver's cache).
 
 ## Licences
 

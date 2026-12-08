@@ -8,7 +8,7 @@ use glitnir::backing::Backings;
 use glitnir::committed::Committed;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerId};
-use glitnir::plan::{Change, Device, Plan, Unit};
+use glitnir::plan::{Change, Device, GpuMode, Plan, Unit};
 use glitnir::prim::{Prim, Target};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -40,6 +40,8 @@ pub trait Compose: Send + 'static {
     }
     /// The time `due` named has come.
     fn tick(&mut self) {}
+    /// The `render.gpu` setting changed to M.
+    fn set_gpu_mode(&mut self, _m: GpuMode) {}
 }
 
 /// The render plan and the transient GPU: the raster's `Unit::Gpu` arm (docs/develop/render-plan.md).
@@ -199,6 +201,21 @@ impl Compose for Scenes {
             u.gpu.tick();
         }
     }
+
+    fn set_gpu_mode(&mut self, m: GpuMode) {
+        if let Some(u) = &mut self.units {
+            u.plan.set_mode(m);
+        }
+    }
+}
+
+/// The `render.gpu` setting's value as the plan's mode: `never`, `always`, else `auto`.
+pub fn gpu_mode(settings: &skipan::Settings) -> GpuMode {
+    match settings.get::<String>("render.gpu").as_deref() {
+        Ok("never") => GpuMode::Never,
+        Ok("always") => GpuMode::Always,
+        _ => GpuMode::Auto,
+    }
 }
 
 /// The frames waiting for the raster, one per window, and whether the raster should stop.
@@ -206,6 +223,8 @@ impl Compose for Scenes {
 struct Queue {
     waiting: BTreeMap<u64, (Frame, (i32, i32))>,
     stop: bool,
+    /// The `render.gpu` setting's new value, for the next frame's plan.
+    mode: Option<GpuMode>,
 }
 
 /// The raster thread and its queue.
@@ -265,6 +284,12 @@ impl Raster {
         out.into_values().collect()
     }
 
+    /// The `render.gpu` setting is M from the next frame on.
+    pub fn set_gpu_mode(&self, m: GpuMode) {
+        let (q, _) = &*self.queue;
+        saman::lock(q).mode = Some(m);
+    }
+
     /// Turns readable when a picture is composed.
     pub fn wake_fd(&self) -> BorrowedFd<'_> {
         self.wake.as_fd()
@@ -317,6 +342,9 @@ fn run(
                     return;
                 }
                 if let Some(next) = q.waiting.pop_first() {
+                    if let Some(m) = q.mode.take() {
+                        c.set_gpu_mode(m);
+                    }
                     break Some(next.1);
                 }
                 // a wait bounded only while something is due (the GPU's drop): else no timer runs

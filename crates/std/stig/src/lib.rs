@@ -177,10 +177,26 @@ pub const DRIVER_CACHE_VAR: &str = "MESA_SHADER_CACHE_DIR";
 /// The folder [`DRIVER_CACHE_VAR`] is to name for the editor whose folders are DIRS: `driver` in its cache folder, or
 /// nothing when LOOKUP's environment already has the variable (set by the user: it wins, empty or not).
 pub fn driver_cache_from(
-    _dirs: &Dirs,
-    _lookup: impl Fn(&str) -> Option<OsString>,
+    dirs: &Dirs,
+    lookup: impl Fn(&str) -> Option<OsString>,
 ) -> Option<PathBuf> {
-    None
+    match lookup(DRIVER_CACHE_VAR) {
+        Some(_) => None,
+        None => Some(dirs.cache.join("driver")),
+    }
+}
+
+/// Point [`DRIVER_CACHE_VAR`] at this process's [`driver_cache_from`] folder, unless the user set the variable. Called
+/// once at the start of `main`, after the profile is chosen and before any driver loads.
+///
+/// # Safety
+///
+/// No other thread may run: it changes this process's environment (`std::env::set_var`).
+pub unsafe fn own_driver_cache() {
+    if let Some(dir) = driver_cache_from(current(), |k| std::env::var_os(k)) {
+        // SAFETY: the caller guarantees that this is the process's only thread.
+        unsafe { std::env::set_var(DRIVER_CACHE_VAR, dir) };
+    }
 }
 
 pub fn profile() -> Profile {
