@@ -1,0 +1,91 @@
+.TH "PROG\-JOBS" 1 "" "prog" "prog manual"
+.SH NAME
+prog\-jobs \- the jobs commands of prog
+.SH SYNOPSIS
+.B prog jobs allow PROJECT [\-\-tier full|reduced]
+.br
+.B prog jobs list [\-\-all]
+.br
+.B prog jobs show JOB
+.br
+.SH DESCRIPTION
+.TP
+\fBjobs allow\fR
+Let a project run jobs
+.TP
+\fBjobs list\fR
+List jobs
+.TP
+\fBjobs show\fR
+Show one job
+.SH COMMANDS
+.SS "prog jobs allow"
+.PP
+.B prog jobs allow PROJECT [\-\-tier full|reduced]
+.PP
+Let a project run jobs
+.PP
+Allows a project.
+.IP \(bu 2
+full: every job
+.IP \(bu 2
+reduced: no network
+.PP
+See \fBprog jobs list\fR.
+.PP
+\fBOptions\fR
+.TP
+\fIPROJECT\fR
+the project
+.TP
+\fB\-\-tier\fR, \fB\-t\fR \fIfull|reduced\fR
+how much (default: full)
+.PP
+\fBExit status\fR
+.TP
+\fB3\fR
+no such project
+.TP
+\fB2\fR
+a usage error
+.PP
+\fBExamples\fR
+.RS
+.nf
+prog jobs allow demo \-\-tier full
+.fi
+.RE
+.SS "prog jobs list"
+.PP
+.B prog jobs list [\-\-all]
+.PP
+List jobs
+.PP
+Lists jobs, newest first.
+.PP
+\fBOptions\fR
+.TP
+\fB\-\-all\fR
+also ended jobs
+.PP
+\fBExit status\fR
+.TP
+\fB2\fR
+a usage error
+.SS "prog jobs show"
+.PP
+.B prog jobs show JOB
+.PP
+Show one job
+.PP
+\fBOptions\fR
+.TP
+\fIJOB\fR
+the job
+.PP
+\fBExit status\fR
+.TP
+\fB2\fR
+a usage error
+.SH SEE ALSO
+\fBprog\fR(1)

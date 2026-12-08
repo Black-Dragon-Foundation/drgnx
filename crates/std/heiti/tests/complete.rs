@@ -14,7 +14,7 @@ const PROJECTS: &[&str] = &["$x", "a b", "it's", "plain"];
 
 const CASES: &[Case] = &[
     ("prog jo", &["jobs"]),
-    ("prog inner", &[]),
+    ("prog xq", &[]),
     ("prog jobs al", &["allow"]),
     ("prog jobs allow --tier ", &["full", "reduced"]),
     ("prog jobs allow ", PROJECTS),
