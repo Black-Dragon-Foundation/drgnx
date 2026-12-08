@@ -297,6 +297,17 @@ impl Documents {
         Ok(inst)
     }
 
+    /// Move or resize instance I to AT (a window's resize): the next frame lays it out there.
+    pub fn place(&mut self, i: InstanceId, at: Placement) -> villa::Result<()> {
+        let x = self
+            .instances
+            .get_mut(i.0 as usize)
+            .and_then(Option::as_mut)
+            .ok_or_else(|| villa::Error::not_found("That document is not open."))?;
+        x.at = at;
+        Ok(())
+    }
+
     /// Close instance I: its blocks and its cells go (its named states are kept by name).
     pub fn close(&mut self, e: &mut Engine, i: InstanceId) {
         let Some(x) = self.instances.get_mut(i.0 as usize).and_then(Option::take) else {

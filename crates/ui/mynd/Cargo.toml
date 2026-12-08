@@ -42,6 +42,28 @@ stund = { workspace = true, features = ["test-hooks"] }
 # a canvas without its label does not compile (tests/compile)
 trybuild.workspace = true
 vag = { path = "../../std/vag", version = "0.1.0" }
+annall.workspace = true
+
+# The measured gates (spec §17): each writes a vag::Report and exits 1 on a missed bar
+[[bench]]
+name = "ui_keystroke_100k"
+harness = false
+
+[[bench]]
+name = "ui_resize_10k"
+harness = false
+
+[[bench]]
+name = "ui_cursors_100"
+harness = false
+
+[[bench]]
+name = "ui_hot_reload"
+harness = false
+
+[[bench]]
+name = "mynd_lua_cells"
+harness = false
 
 [lints]
 workspace = true

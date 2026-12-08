@@ -4835,6 +4835,7 @@ dependencies = [
 name = "mynd"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "bod",
  "eitri",
  "glitnir",
