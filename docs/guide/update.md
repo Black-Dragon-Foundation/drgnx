@@ -36,7 +36,7 @@ The steps, in order:
    runs in, when that folder is a git worktree whose HEAD is the commit and which has no change. Otherwise it stops
    (exit 2) and says to run the update in such a worktree, or to pass `--force`. A hub of this build answers by commit.
 3. Build it and put it in `versions/`, or take `--from DIR`, a folder made by `xtask/runner-bundle.sh --install`.
-   The files are checked against the manifest.
+   The files are checked against the manifest. A relative `DIR` is read from the folder you run the command in.
 4. Plan the stores, as `store plan` does. The plan shows a loss of data as a warning. Without `--accept-loss` (or a
    yes at the terminal) the update stops with 2 and changes nothing.
 5. Wait until no session is in a turn, up to `--wait` (30 minutes). If a session is still busy, the update exits with 4
