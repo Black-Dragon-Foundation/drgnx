@@ -149,7 +149,7 @@ impl Journal {
         hash: [u8; 32],
         seqs: Vec<(WriterId, u64)>,
     ) -> villa::Result<Segment> {
-        let mut cur = saman::lock(&self.cur);
+        let cur = saman::lock(&self.cur);
         cur.seg.append(&Record::Saving {
             doc,
             upto,
