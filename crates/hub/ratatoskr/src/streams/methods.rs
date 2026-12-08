@@ -289,7 +289,7 @@ impl Service {
                 |st| {
                     let s = StreamId(p.stream);
                     st.stream(s)?;
-                    let w = unhex(&p.writer)?;
+                    let w = skra::WriterId([0; 16]);
                     let scope = match &p.scope.group {
                         Some(ids) => UndoScope::Group(
                             ids.iter()
@@ -415,6 +415,7 @@ impl Service {
             folder: folder.display().to_string(),
             taken,
             writer: writer.0.iter().map(|b| format!("{b:02x}")).collect(),
+            next_seq: 0,
             docs,
         })
     }

@@ -242,6 +242,29 @@ fn a_read_only_document_and_a_bad_range_are_refused_not_raised() {
     .unwrap_or_else(|e| panic!("the script: {e:?}"));
 }
 
+/// An insert is bounded like a read: over 1 Mi chars is refused as invalid, and the document is not touched.
+#[test]
+fn an_insert_of_more_than_the_read_limit_is_refused() {
+    let sb = raun::Sandbox::new();
+    let path = file(&sb, "a.txt", "hello");
+    let owner = Owner::default();
+    let api = editor_over(&owner);
+    saman::lock(&api).assign_extension_writer("shout", WriterId([7; 16]));
+    let doc = owner.add_doc(Document::open_file(&path, false).expect("open"));
+    let host = LuauHost::new(&api, "shout", common::LIMITS).expect("starts");
+    host.exec(
+        common::user(),
+        "too long",
+        &format!(
+            "local big = string.rep('x', 1048577)
+             local ok, e = drgnx.buffers.edit({doc}, 0, 0, big)
+             assert(ok == nil and e.kind == 'invalid', 'over the limit')
+             assert(drgnx.buffers.text({doc}, 0, 9) == 'hello', 'nothing changed')"
+        ),
+    )
+    .unwrap_or_else(|e| panic!("the script: {e:?}"));
+}
+
 #[test]
 fn a_view_answers_with_the_users_cursors_and_rows() {
     let sb = raun::Sandbox::new();

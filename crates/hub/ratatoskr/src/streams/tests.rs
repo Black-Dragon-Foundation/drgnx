@@ -105,10 +105,164 @@ impl Editor {
     }
 }
 
+async fn editor_writer(svc: &Service) -> WriterId {
+    let spec = WriterSpec {
+        kind: WriterKind::Person,
+        name: "user".into(),
+        machine: "editor".into(),
+    };
+    svc.call(move |st| st.writer(spec)).await.unwrap().unwrap()
+}
+
+/// The journal answer gives the editor the next number of its writer in the trunk: what the editor's one counter for the
+/// writer starts above (spec 4.7.1), so a restart or a second document never draws a number the stream holds.
+#[test]
+fn the_journal_answer_names_the_next_number_of_the_editors_writer() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = open_service(d.path());
+        trunk_of(&svc, d.path()).await;
+        let root = journal_root(&svc, d.path());
+        let w = editor_writer(&svc).await;
+        let ask = || runstav::methods::streams::JournalParams {
+            root: d.path().display().to_string(),
+            paths: Vec::new(),
+        };
+        assert_eq!(
+            svc.journal(ask()).await.unwrap().next_seq,
+            0,
+            "nothing taken yet"
+        );
+        let mut e = Editor::new(&root, w, 1, "a.txt", None);
+        e.type_text("hello\n");
+        e.type_text("again\n");
+        svc.intake_once().await.unwrap();
+        assert_eq!(
+            svc.journal(ask()).await.unwrap().next_seq,
+            e.seq,
+            "one above the highest number the stream holds for the writer"
+        );
+    })
+}
+
+/// A record that is whole but is no record does not stop intake: it is skipped and told, the position moves on, and the
+/// events on both sides are taken.
+#[test]
+fn a_bad_record_is_quarantined_and_the_other_events_are_taken() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = open_service(d.path());
+        let trunk = trunk_of(&svc, d.path()).await;
+        let told = Arc::new(std::sync::Mutex::new(Vec::<Quarantined>::new()));
+        let hooks = {
+            let told = told.clone();
+            Hooks {
+                quarantined: Arc::new(move |q| saman::lock(&told).push(q.clone())),
+                ..Hooks::default()
+            }
+        };
+        svc.set_hooks(hooks);
+        let root = journal_root(&svc, d.path());
+        let w = editor_writer(&svc).await;
+        let mut e = Editor::new(&root, w, 1, "a.txt", None);
+        e.type_text("one\n");
+        let seq = e.seq;
+        drop(e);
+        let dir = root.join(format!("{:016x}", 1));
+        let seg = skra::Segment::open(&dir, "0000.seg").unwrap();
+        let mut bytes = Vec::new();
+        skra::frame(&[1, 99, 0], &mut bytes);
+        let mut f = eitri::open_append(&dir.join("0000.seg"), None).unwrap();
+        std::io::Write::write_all(&mut f, &bytes).unwrap();
+        drop((f, seg));
+        let seg = skra::Segment::open(&dir, "0000.seg").unwrap();
+        seg.append(&skra::Record::Event(Event {
+            id: EventId { writer: w, seq },
+            parents: Version::default(),
+            task: None,
+            time_ms: 0,
+            op: Op::Create {
+                doc: DocId(1),
+                path: PathBuf::from("b.txt"),
+                bytes: false,
+            },
+        }))
+        .unwrap();
+        seg.sync().unwrap();
+        let got = svc.intake_once().await.unwrap();
+        assert_eq!(got.added, 3, "both sides of the bad record: {got:?}");
+        assert_eq!(saman::lock(&told).len(), 1, "the bad record is told once");
+        assert!(matches!(
+            saman::lock(&told)[0].record.why,
+            skra::BadWhy::Undecodable(_)
+        ));
+        let again = svc.intake_once().await.unwrap();
+        assert_eq!(again.added, 0);
+        assert_eq!(
+            saman::lock(&told).len(),
+            1,
+            "the position moved past it: it is not told again"
+        );
+        let b = svc
+            .call(move |st| st.text(trunk, Path::new("b.txt")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            b.is_some(),
+            "the event after the bad record is in the stream"
+        );
+    })
+}
+
+/// A job that panics fails its own caller; the owner thread goes on and the next job runs.
+#[test]
+fn a_panic_in_a_job_fails_that_job_and_the_owner_goes_on() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = open_service(d.path());
+        let r = svc
+            .call(|_st| -> u8 { panic!("a job of the test panics") })
+            .await;
+        assert!(
+            r.is_err(),
+            "the caller of the job that panicked gets an error"
+        );
+        let next = svc.call(|st| st.version()).await;
+        assert!(next.is_ok(), "the owner went on: {next:?}");
+    })
+}
+
+/// `streams/undo` undoes the caller's own events: the user's editor writer, not a writer the params name.
+#[test]
+fn an_undo_takes_the_writer_from_the_caller() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let svc = open_service(d.path());
+        let trunk = trunk_of(&svc, d.path()).await;
+        let root = journal_root(&svc, d.path());
+        let w = editor_writer(&svc).await;
+        let mut e = Editor::new(&root, w, 1, "a.txt", None);
+        e.type_text("hello\n");
+        svc.intake_once().await.unwrap();
+        let p: runstav::methods::streams::UndoParams =
+            serde_json::from_value(serde_json::json!({"stream": trunk.0, "req": "u1"})).unwrap();
+        let undone = svc.undo("user", p).await.unwrap();
+        assert_eq!(undone.events, 1, "the user's last insert is undone");
+        let text = svc
+            .call(move |st| st.text(trunk, Path::new("a.txt")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(text.as_deref(), Some(b"hello\n".as_slice()));
+    })
+}
+
 fn task7_hooks(notes: Arc<std::sync::Mutex<Vec<Violation>>>) -> Hooks {
     Hooks {
         declared: Arc::new(|t| (t.0 == 7).then(|| vec!["src/*.rs".to_string()])),
         note: Arc::new(move |v| saman::lock(&notes).push(v.clone())),
+        quarantined: Arc::new(|_| {}),
     }
 }
 

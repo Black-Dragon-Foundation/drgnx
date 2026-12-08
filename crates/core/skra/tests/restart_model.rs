@@ -39,6 +39,156 @@ fn records(dir: &std::path::Path, name: &str) -> Vec<Record> {
         .collect()
 }
 
+/// The end offset of the frames of segment `name` in `dir`, one for each record.
+fn frame_ends(dir: &std::path::Path, name: &str) -> Vec<u64> {
+    let mut it = Segment::reader(dir, name, 0);
+    let mut ends = Vec::new();
+    while let Some(item) = it.next() {
+        item.expect("a whole record");
+        ends.push(it.next_offset());
+    }
+    ends
+}
+
+/// The segment file cut to `len` bytes, as a power cut leaves a file whose tail was not synced.
+fn cut_to(dir: &std::path::Path, name: &str, len: u64) {
+    let f = eitri::open_lock(&dir.join(name), 0o600).expect("the segment opens");
+    f.set_len(len).expect("the file is cut");
+}
+
+#[test]
+fn the_next_numbers_of_a_writer_span_every_journal_under_the_root() {
+    let sb = raun::Sandbox::new();
+    let root = sb.home().join("journals");
+    let one = Journal::open(&root, DocId(7)).expect("open");
+    one.append(&ev(0)).expect("append");
+    one.append(&ev(1)).expect("append");
+    let two = Journal::open(&root, DocId(8)).expect("open");
+    two.saving(DocId(8), None, [0; 32], vec![(W, 9)])
+        .expect("the intent")
+        .sync()
+        .expect("sync");
+    one.sync().expect("sync");
+    let next = Journal::next_seqs(&root).expect("the journals read");
+    assert_eq!(
+        next.get(&W),
+        Some(&9),
+        "the saved number of one journal is above the events of the other"
+    );
+}
+
+#[test]
+fn a_checked_read_skips_a_whole_frame_that_is_no_record_and_goes_on() {
+    let sb = raun::Sandbox::new();
+    let (root, dir) = folder(&sb);
+    let seg = Segment::open(&dir, "0000.seg").expect("segment 0");
+    seg.append(&Record::Event(ev(0))).expect("append");
+    seg.sync().expect("sync");
+    let bad_at = seg.next_offset();
+    // a frame with a sound length and CRC whose payload is of a record kind nobody knows
+    let mut bytes = Vec::new();
+    skra::frame(&[1, 99, 0], &mut bytes);
+    let mut f = eitri::open_append(&dir.join("0000.seg"), None).expect("append");
+    std::io::Write::write_all(&mut f, &bytes).expect("the bad frame");
+    drop(f);
+    let seg = Segment::open(&dir, "0000.seg").expect("reopen");
+    seg.append(&Record::Event(ev(1))).expect("append");
+    seg.sync().expect("sync");
+    let got = Journal::read_checked(&root, DOC, JournalPos::default()).expect("the read goes on");
+    assert_eq!(
+        got.events.iter().map(|e| e.id.seq).collect::<Vec<_>>(),
+        vec![0, 1],
+        "the events on both sides of the bad frame are read"
+    );
+    assert_eq!(got.bad.len(), 1);
+    assert_eq!((got.bad[0].segment, got.bad[0].offset), (0, bad_at));
+    assert!(matches!(got.bad[0].why, skra::BadWhy::Undecodable(_)));
+    assert_eq!(
+        got.pos.offset,
+        seg.next_offset(),
+        "the position is after the last record"
+    );
+}
+
+#[test]
+fn a_position_past_the_end_of_a_journal_that_lost_its_tail_reads_the_segment_again() {
+    let sb = raun::Sandbox::new();
+    let (root, dir) = folder(&sb);
+    let seg = Segment::open(&dir, "0000.seg").expect("segment 0");
+    for s in 0..3 {
+        seg.append(&Record::Event(ev(s))).expect("append");
+    }
+    seg.sync().expect("sync");
+    let (_, taken) = Journal::read_from(&root, DOC, JournalPos::default()).expect("read");
+    // the machine lost power: the tail that was not synced is gone, and the editor goes on writing at the new end
+    let ends = frame_ends(&dir, "0000.seg");
+    drop(seg);
+    cut_to(&dir, "0000.seg", ends[0]);
+    let seg = Segment::open(&dir, "0000.seg").expect("reopen");
+    seg.append(&Record::Event(ev(3))).expect("append");
+    seg.sync().expect("sync");
+    assert!(
+        seg.next_offset() < taken.offset,
+        "the file is shorter than the hub's position"
+    );
+    let (events, _) = Journal::read_from(&root, DOC, taken).expect("the read goes on");
+    assert!(
+        events.iter().any(|e| e.id.seq == 3),
+        "the new event is read: the segment is read from its start, and the hub drops the ones it has"
+    );
+}
+
+#[test]
+fn a_position_in_the_middle_of_a_frame_reads_the_segment_again() {
+    let sb = raun::Sandbox::new();
+    let (root, dir) = folder(&sb);
+    let seg = Segment::open(&dir, "0000.seg").expect("segment 0");
+    for s in 0..3 {
+        seg.append(&Record::Event(ev(s))).expect("append");
+    }
+    seg.sync().expect("sync");
+    let (_, taken) = Journal::read_from(&root, DOC, JournalPos::default()).expect("read");
+    let ends = frame_ends(&dir, "0000.seg");
+    drop(seg);
+    cut_to(&dir, "0000.seg", ends[0]);
+    let seg = Segment::open(&dir, "0000.seg").expect("reopen");
+    // the new events are longer: the file grows past the hub's position, which lands inside one of their frames
+    for s in 3..6 {
+        let mut e = ev(s);
+        e.op = Op::Insert {
+            doc: DOC,
+            pos: 0,
+            text: "y".repeat(200),
+        };
+        seg.append(&Record::Event(e)).expect("append");
+    }
+    seg.sync().expect("sync");
+    assert!(
+        seg.next_offset() > taken.offset,
+        "the file is longer than the hub's position"
+    );
+    let (events, _) = Journal::read_from(&root, DOC, taken).expect("the read goes on");
+    assert!(
+        events.iter().any(|e| e.id.seq == 5),
+        "the position is not at a frame's start: the segment is read from its start"
+    );
+}
+
+#[test]
+fn a_journal_that_another_process_holds_is_refused() {
+    let sb = raun::Sandbox::new();
+    let (root, dir) = folder(&sb);
+    // a separate open of the lock file stands for another process: a lock belongs to the open file description
+    let other = eitri::open_lock(&dir.join("lock"), 0o600).expect("the lock file");
+    other
+        .try_lock()
+        .expect("the other process holds the journal");
+    let refused = Journal::open(&root, DOC).expect_err("two writers would cut each other's frames");
+    assert_eq!(refused.kind(), villa::Kind::Conflict);
+    drop(other);
+    Journal::open(&root, DOC).expect("the journal opens when no one holds it");
+}
+
 #[test]
 fn a_saving_with_no_saved_counts_only_when_the_file_has_its_hash() {
     let sb = raun::Sandbox::new();

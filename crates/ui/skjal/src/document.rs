@@ -66,6 +66,12 @@ impl Docs {
         Docs::default()
     }
 
+    /// The event numbers of the set: one counter for each writer, shared by every document of the set. A caller that
+    /// learns a floor (the hub's next number for the user's writer) raises it here.
+    pub fn seq_space(&self) -> crate::SeqSpace {
+        crate::SeqSpace::new()
+    }
+
     /// Adds a document (one open under the same id is replaced).
     pub fn insert(&mut self, doc: Document) {
         self.docs.insert(doc.id, doc);

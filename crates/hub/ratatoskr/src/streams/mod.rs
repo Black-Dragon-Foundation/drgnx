@@ -94,6 +94,8 @@ pub struct Hooks {
     pub declared: Arc<dyn Fn(TaskId) -> Option<Vec<String>> + Send + Sync>,
     /// Called once for each write outside the declared paths that the service restored.
     pub note: Arc<dyn Fn(&Violation) + Send + Sync>,
+    /// Called once for each record of an editor journal that intake skipped (it is whole but is no record).
+    pub quarantined: Arc<dyn Fn(&Quarantined) + Send + Sync>,
 }
 
 impl Default for Hooks {
@@ -101,8 +103,17 @@ impl Default for Hooks {
         Hooks {
             declared: Arc::new(|_| None),
             note: Arc::new(|_| {}),
+            quarantined: Arc::new(|_| {}),
         }
     }
+}
+
+/// A record of an editor's journal that intake skipped, so that the others go on: where it is and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Quarantined {
+    pub root: PathBuf,
+    pub doc: skra::DocId,
+    pub record: skra::BadRecord,
 }
 
 /// The machine's streams.
@@ -334,6 +345,16 @@ pub fn start(front: &Arc<crate::front::Front>) {
         declared: Arc::new(move |t| rt.block_on(declared_files(&db, t))),
         note: Arc::new(move |v| {
             crate::clock::spawn("streams:note", note_violation(writer.clone(), v.clone()));
+        }),
+        quarantined: Arc::new(|q| {
+            tracing::warn!(
+                root = %q.root.display(),
+                doc = q.doc.0,
+                segment = q.record.segment,
+                offset = q.record.offset,
+                "streams: a journal record is quarantined: {:?}",
+                q.record.why
+            );
         }),
     });
     match front.exec_queue() {

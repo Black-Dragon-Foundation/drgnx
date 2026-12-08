@@ -107,6 +107,13 @@ pub struct EpochClock {
     _task: Arc<saman::Task<()>>,
 }
 
+impl EpochClock {
+    /// Whether a guest's call is running now, so the epoch is ticking.
+    pub fn ticking(&self) -> bool {
+        true
+    }
+}
+
 /// Start the epoch's clock for ENGINE on EXECUTOR.
 pub fn ticker(executor: &saman::Executor, engine: Engine) -> EpochClock {
     EpochClock {

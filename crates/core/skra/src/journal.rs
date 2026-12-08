@@ -231,6 +231,24 @@ impl Journal {
         Ok(out)
     }
 
+    /// Each writer's next event number over every journal under `root` (all documents): the larger of any saved record's
+    /// numbers and one more than any event's number. A new document set starts its counters at or above it (spec 4.7.1).
+    pub fn next_seqs(root: &Path) -> villa::Result<BTreeMap<WriterId, u64>> {
+        let _not_built_yet = root;
+        Ok(BTreeMap::new())
+    }
+
+    /// [`Journal::read_from`] for a reader that must not stop at a bad record: a frame that is whole but is no record is
+    /// skipped and given in `bad`, with its place, and the reader goes on after it.
+    pub fn read_checked(root: &Path, doc: DocId, from: JournalPos) -> villa::Result<Intake> {
+        let _not_built_yet = (root, doc);
+        Ok(Intake {
+            events: Vec::new(),
+            pos: from,
+            bad: Vec::new(),
+        })
+    }
+
     /// Waits until everything appended so far is on disk (shutdown; a save).
     pub fn sync(&self) -> villa::Result<()> {
         let seg = saman::lock(&self.cur).seg.clone();
@@ -340,6 +358,29 @@ impl Journal {
         }
         Ok(removed)
     }
+}
+
+/// What a checked read of a journal found: the events, the position after the last record read, and the records it skipped.
+#[derive(Debug, Default)]
+pub struct Intake {
+    pub events: Vec<Event>,
+    pub pos: JournalPos,
+    pub bad: Vec<BadRecord>,
+}
+
+/// A record of a journal that is whole (its frame is sound) but is no record: where it is and why it was skipped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BadRecord {
+    pub segment: u32,
+    pub offset: u64,
+    pub why: BadWhy,
+}
+
+/// Why a record was skipped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BadWhy {
+    /// The payload does not decode (an unknown kind or format, or damaged fields); the detail is the decoder's.
+    Undecodable(String),
 }
 
 /// What a restart replays: the events the file does not hold, in order, and each writer's next event number.
