@@ -11,7 +11,6 @@ pub mod text;
 use std::collections::HashMap;
 
 use glitnir::geom::Rect;
-use glitnir::prim::Prim;
 use kvardi::{Lp, Px, Scale};
 use tafl::{AnyObj, Key};
 
@@ -94,7 +93,7 @@ pub(crate) struct Layout {
     pub cache: HashMap<BlockId, pass::Entry>,
     /// The effective scale's bits the cache was laid out at: another scale lays everything out again.
     pub scale: Option<u32>,
-    /// Each window's display items of its last frame, in drawing order.
-    pub drawn: HashMap<u64, Vec<Prim>>,
+    /// Each window's layers and their display items of the last frame.
+    pub layers: crate::layers::Layers,
     pub counters: Counters,
 }

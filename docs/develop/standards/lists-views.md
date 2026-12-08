@@ -16,8 +16,8 @@ finding. Naming the type (`&[Prim]` in a signature) is allowed. The conformance 
 builds at most 180 rows, places exactly 60 in view and runs at most 550 block layouts for the scroll.
 
 **Doing it right.** The app commits frames of layers (`glitnir::layer::Frame`): each layer's committed scene, its
-damage and its properties. `mynd::Documents::frame` gives the `Content` layer; the app's loop never builds what goes
-into it.
+damage and its properties. `mynd::Documents::frame` gives the `Content` layer and a `Floating` layer per overlay card;
+the app's loop never builds what goes into them.
 
 **Why.** One place decides how a view becomes primitives, so damage, scale and the look are kept by one layer and the
 app cannot draw around it.

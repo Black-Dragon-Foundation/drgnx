@@ -407,6 +407,71 @@ fn the_scene_tree_and_the_publish_path_are_gone() {
 }
 
 #[test]
+fn os_layers_are_made_again_after_a_reconnect() {
+    let rec = Recorder::start("kwin");
+    let mut shell = Native::new(rec.open());
+    shell.backend().set_reconnect(true).unwrap();
+    let id = window(&mut shell, 400, 300);
+    let win = shell.window_mut(id).unwrap();
+    let root = win.layer(LayerKind::Root, None).unwrap();
+    fill_root(&mut shell, id, root, 400, 300);
+    let win = shell.window_mut(id).unwrap();
+    let l = win.layer(LayerKind::Floating, Some(root)).unwrap();
+    let (b, buf) = win.buffer(l, 40, 30).unwrap();
+    // SAFETY: the buffer was just handed out and nothing else reads it.
+    let (px, _) = unsafe { skel::layer::words(buf) };
+    px.fill(colour(mot::Token::Raised));
+    win.set_buffer(l, b, &[rect(0, 0, 40, 30)]).unwrap();
+    win.set_position(l, 20, 10).unwrap();
+    win.commit().unwrap();
+    sync(shell.backend());
+    assert_eq!(rec.surfaces("subsurface"), 1);
+    let at = "\"position\":[20,10]";
+    assert!(rec.control(r#"{"cmd":"tree"}"#).contains(at));
+    let r = rec.control(r#"{"cmd":"restart","mode":"keep-socket"}"#);
+    assert!(r.contains("\"ok\":true"), "{r}");
+    // the loss, the reconnect the host's backoff drives, and the new configure, through the shell's own events
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut serial = None;
+    let mut reconnected = false;
+    while serial.is_none() {
+        assert!(Instant::now() < deadline, "never reconnected");
+        if !reconnected && shell.backend().connection_state() != skel::api::ConnectionState::Up {
+            reconnected = shell.backend().reconnect(50).is_ok();
+        }
+        match shell.next_event().map(|r| (r.window, r.event)) {
+            Some((on, ShellEvent::Configure(c))) if on == id && reconnected => {
+                serial = Some(c.serial)
+            }
+            Some(_) => {}
+            None => stund::sleep_blocking(Duration::from_millis(5)),
+        }
+    }
+    shell
+        .backend()
+        .ack_configure(id, serial.unwrap(), NHSHELL_ACK_CONTENT)
+        .unwrap();
+    let seq = next_seq(&rec);
+    fill_root(&mut shell, id, root, 400, 300);
+    shell.window_mut(id).unwrap().commit().unwrap();
+    sync(shell.backend());
+    assert_eq!(
+        rec.surfaces("subsurface"),
+        1,
+        "the layer was not made again"
+    );
+    assert_eq!(
+        damaged_subsurfaces(&commits(&rec, seq)),
+        1,
+        "the layer's buffer was not shown again"
+    );
+    assert!(
+        rec.control(r#"{"cmd":"tree"}"#).contains(at),
+        "the layer's position was not sent again"
+    );
+}
+
+#[test]
 fn a_floating_layers_shadow_is_drawn_once_and_stretched() {
     let rec = Recorder::start("kwin");
     let (mut shell, id, root) = open(&rec, 800, 600);

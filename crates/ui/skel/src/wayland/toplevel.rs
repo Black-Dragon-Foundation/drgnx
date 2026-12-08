@@ -309,7 +309,7 @@ impl ShellBackend for WaylandShell {
                 asked,
             },
         );
-        m.present_register(id, Some(xdg_surface), None);
+        m.present_register(id, xdg_surface);
         self.flush()?;
         Ok(id)
     }
@@ -339,10 +339,11 @@ impl ShellBackend for WaylandShell {
         Ok(())
     }
 
+    /// A popup; no host makes child windows, so Wayland has none (a window's subsurfaces are its layers).
     fn child_new(&mut self, desc: &ChildDesc) -> ShellResult<WindowId> {
         self.live()?;
         match desc.kind {
-            NHSHELL_KIND_CHILD => self.child_create(desc),
+            NHSHELL_KIND_CHILD => Err(ShellError::Unsupported),
             NHSHELL_KIND_POPUP => self.popup_create(desc),
             _ => Err(ShellError::Arg),
         }
@@ -353,9 +354,10 @@ impl ShellBackend for WaylandShell {
         self.window_set_position(id, x, y)
     }
 
-    fn stack(&mut self, id: WindowId, sibling: WindowId, above: bool) -> ShellResult {
+    /// Only child windows stack, and Wayland has none.
+    fn stack(&mut self, _id: WindowId, _sibling: WindowId, _above: bool) -> ShellResult {
         self.live()?;
-        self.window_stack(id, sibling, above)
+        Err(ShellError::Unsupported)
     }
 
     fn set_input_region(&mut self, id: WindowId, rects: &[Rect]) -> ShellResult {
@@ -566,9 +568,10 @@ impl ShellBackend for WaylandShell {
         self.window_set_alpha(id, factor)
     }
 
-    fn window_stacking(&self, root: WindowId) -> ShellResult<Vec<WindowId>> {
+    /// No child windows on Wayland: none is stacked under any window.
+    fn window_stacking(&self, _root: WindowId) -> ShellResult<Vec<WindowId>> {
         self.live()?;
-        Ok(self.main.stacked_under(root))
+        Ok(Vec::new())
     }
 
     /// A `wl_display.sync` on the reader's queue: the reader handles its answer after every event before it, so
@@ -723,9 +726,6 @@ impl WaylandShell {
                 self.shared.post(Record::new(ShellEvent::PopupDone, dep, 0));
             }
         }
-        if self.main.children.contains_key(&id) {
-            return self.child_destroy(id);
-        }
         if self.main.popups.contains_key(&id) {
             return self.popup_destroy(id);
         }
@@ -774,7 +774,7 @@ impl WaylandShell {
                 asked,
             },
         );
-        m.present_again(id, Some(xdg_surface), None, &qh);
+        m.present_again(id, xdg_surface, &qh);
         Ok(())
     }
 

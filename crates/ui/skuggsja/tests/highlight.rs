@@ -8,14 +8,14 @@
 use kvardi::{Lp, Scale};
 use mot::Token;
 use skald::registry::Grammars;
-use skjal::{Document, Scroll, View};
+use skjal::{Scroll, View};
 use skra::DocId;
 use skuggsja::highlight::{
     HighlightOff, Highlighter, Told, builtin_queries, grammar_of, token_for,
 };
 use skuggsja::{DisplayCfg, DisplayMap, Highlights, Window, layout_visible};
 use stafr::{FontSettings, Fonts, LineCache, Role, RoleFont};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use vefr::{Buffer, Edit, Stamp, WriterKey};
 
 const LIMIT: u64 = 50 * 1024 * 1024;
@@ -93,9 +93,9 @@ async fn settle(h: &mut Highlighter, b: &Buffer, what: &str) {
     panic!("never ready: {what}");
 }
 
-fn big_rust_file() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../skel/src/wayland/present.rs")
-}
+/// A real Rust file of 2245 lines, kept as this crate's own fixture (a snapshot of `skel`'s old present path), so that
+/// no other crate's change can shrink it. Its name ends in `.txt`: it is text to highlight, not code of this crate.
+const BIG_RUST_FILE: &[u8] = include_bytes!("fixtures/big.rs.txt");
 
 #[test]
 fn captures_map_to_theme_tokens_by_prefix() {
@@ -229,12 +229,11 @@ async fn a_parse_of_an_old_version_is_dropped() {
 }
 
 async fn the_installed_grammars_highlight_a_real_file() {
-    let doc = Document::open_file(&big_rust_file(), true).expect("a real source file");
-    let b = doc.buffer();
+    let buf = Buffer::from_bytes(BIG_RUST_FILE);
+    let b = &buf;
     assert!(b.lines() >= 2000, "{} lines", b.lines());
-    assert_eq!(doc.language.0, "rust");
     let g = grammars();
-    let mut h = Highlighter::start(b, &doc.language.0, &g, &pool(), LIMIT);
+    let mut h = Highlighter::start(b, "rust", &g, &pool(), LIMIT);
     let mut v = View::new(DocId(1));
     v.scroll.top_line = 100;
     let m = DisplayMap::new(b, &v, cfg()).expect("map");

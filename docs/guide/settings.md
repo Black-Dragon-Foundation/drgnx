@@ -200,6 +200,8 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
   grey elsewhere; `lcd` asks for them on macOS too; `grey` never uses them. Subpixel masks need an opaque background, an
   output that is not rotated and that reports its subpixel order (or **`text.lcd-order`**, default `"auto"`: `rgb`,
   `bgr`, `vrgb` or `vbgr` for an output that says nothing), and a layer that the graphics card does not move or fade.
+  The masks follow the panel's horizontal order (`rgb` or `bgr`); a panel with vertical subpixels (`vrgb`, `vbgr`)
+  gets grey text.
   **`text.gamma`** (default `1.0`, 0.5 to 3.0) and **`text.stem-darkening`** (default `false`) tune how heavy text
   looks. Each change applies at once: the glyphs are drawn again in every window.
 

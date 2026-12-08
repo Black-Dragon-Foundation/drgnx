@@ -188,15 +188,14 @@ impl Plan {
         let gpu = if asleep { wake } else { 0.0 } + m.u * upload as f64 + m.d * f64::from(c.prims);
         let half = frame_budget.as_nanos() as f64 / 2.0;
         let effect_needs = c.effect.is_some_and(|e| e.needs_gpu());
-        let want = usable
-            && (self.mode == GpuMode::Always
-                || effect_needs
-                || promoted
-                || (gpu < cpu && cpu > half));
+        // only these wake the device (spec §14.4: it is made on the first promotion); the cost path takes a device
+        // that is awake, since a wake helps no change already on its way (the CPU draws it meanwhile)
+        let needs = usable && (self.mode == GpuMode::Always || effect_needs || promoted);
+        let want = needs || (usable && gpu < cpu && cpu > half);
         let unit = if want && self.device.awake {
             Unit::Gpu
         } else {
-            if want && !self.asked {
+            if needs && !self.asked {
                 // the device is made on the work pool; until it is ready the CPU does the work
                 self.wakes += 1;
                 self.asked = true;

@@ -165,7 +165,8 @@ pub struct WindowDesc {
     pub flags: u32,
 }
 
-/// `ChildDesc::kind`: a top-level window (made by `window_new`), a child (a subsurface) or a popup.
+/// `ChildDesc::kind`: a top-level window (made by `window_new`), a child (an `NSView` on macOS; none on Wayland) or a
+/// popup.
 pub const NHSHELL_KIND_TOPLEVEL: u32 = 0;
 pub const NHSHELL_KIND_CHILD: u32 = 1;
 pub const NHSHELL_KIND_POPUP: u32 = 2;
@@ -365,7 +366,8 @@ pub trait ShellBackend {
     /// (its ancestors too, for a child).  `Unsupported` when the compositor cannot apply it: the host multiplies.
     fn set_alpha(&mut self, window: WindowId, factor: u32) -> ShellResult;
 
-    /// Create a child (`NHSHELL_KIND_CHILD`) or popup (`NHSHELL_KIND_POPUP`) window.
+    /// Create a child (`NHSHELL_KIND_CHILD`) or popup (`NHSHELL_KIND_POPUP`) window.  Wayland makes no child windows
+    /// (`Unsupported`): a window's subsurfaces there are its layers.
     fn child_new(&mut self, desc: &ChildDesc) -> ShellResult<WindowId>;
     /// `window`, a top-level or a child, takes another place among the trees, keeping its id and its surfaces with
     /// their picture (`parent-frame` changed): `desc.kind` `NHSHELL_KIND_TOPLEVEL` makes it a top-level titled
@@ -378,7 +380,8 @@ pub trait ShellBackend {
     /// Move a child (applied with its parent's next commit) or a popup (its anchor rectangle's origin).
     /// `true` when the whole window must be redrawn (a popup that was made again).
     fn set_position(&mut self, window: WindowId, x: i32, y: i32) -> ShellResult<bool>;
-    /// Put a child above or below `sibling` (0: its parent), applied with the parent's next commit.
+    /// Put a child above or below `sibling` (0: its parent), applied with the parent's next commit (`Unsupported` on
+    /// Wayland, which has no child windows).
     fn stack(&mut self, window: WindowId, sibling: WindowId, above: bool) -> ShellResult;
     /// The part of the window that takes input (logical pixels); none at all means the whole surface.
     fn set_input_region(&mut self, window: WindowId, rects: &[Rect]) -> ShellResult;

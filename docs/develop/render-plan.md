@@ -18,8 +18,10 @@ The design is in the Living Document UI spec, section 14.
   - `gpu < cpu` and `cpu` is over half the frame budget.
 - `render.gpu = never` keeps every change off the GPU and never asks for the device; `always` sends every rastered
   change to it once it is ready.
-- When the GPU is wanted and the device sleeps, the plan asks for a wake once (`Plan::wakes`) and the CPU does the work
-  until the device is ready. The first frame never waits for the device.
+- Only an effect, a promotion or `always` wakes a sleeping device: the plan asks for a wake once (`Plan::wakes`) and the
+  CPU does the work until the device is ready. The cost rule (the third case) takes a device that is awake, and never
+  wakes one: a costly change that comes once (the first frame) is the CPU's, and the editor stays at zero wakeups
+  when idle. The first frame never waits for the device.
 - An effect that cannot hold the frame rate on the unit at hand is not run: the change lands at once, without it
   (`Plan::effects_dropped`). On the CPU a blur costs about 12 pixel writes per damaged pixel (the backdrop blur's
   passes).
@@ -41,7 +43,14 @@ The design is in the Living Document UI spec, section 14.
   Without subcompositor or viewporter there is one surface, and the viewer shifts and draws bands.
 
 There is no scene tree and no publish path: the host's frame is `glitnir::layer` commits, and the shell presents them
-inline on the host's thread. A reconnect makes the windows again, but not yet their OS layers (an open gap).
+inline on the host's thread. A reconnect makes the windows again, and when the host takes `RECONNECTED`,
+`shell::Native` makes each window's OS layers again (`Layers::remake`): new subsurfaces under the new surface, in id
+order so a parent comes before its children; new `wl_buffer`s from the layers' own memfds, every one free; and their
+position, opacity, crop and shown buffer sent again. They show with the window's next commit. A layer whose objects
+cannot be made on the new connection is drawn into its parent from then on.
+
+Wayland has no child windows (`child_new` with the child kind is `Unsupported`): a window's subsurfaces are its OS
+layers only.
 
 ## Promotion and demotion
 
@@ -78,6 +87,19 @@ device exists only while `Ready`.
   A list with any other primitive is `refused`, and the CPU draws it. `glitnir::blur::geometry` gives both units the
   same area and radii. Every result is read back into the layer's buffer.
 - The kernels are WGSL compute shaders in `crates/ui/logi/src/kernels.wgsl`; each draw is one submit, waited for.
+
+### In the editor
+
+The editor's raster thread (`app/src/raster.rs`) holds the plan and the GPU (`raster::Units`, made in `app/src/run.rs`
+with the stored cost model). For each frame with damage it builds the change (the damaged pixels, the glyphs and the
+primitives of the window's layers) and asks `Plan::decide`:
+
+- `Unit::Gpu`: each layer's list goes to `Gpu::raster` per damaged rectangle; a list the GPU refuses, or a failure, is
+  drawn on the CPU (`Backing::compose_layers`). The time goes to `Plan::observe` for the unit that drew.
+- A wake the plan asks for starts the device on the work pool; the CPU draws until it is ready.
+- The device's drop timer exists only while the device does: the raster thread's wait is bounded by
+  `Gpu::drop_due` while it is `Ready`, and calls `Gpu::tick` when that time comes. Without a device it waits for frames
+  only.
 
 ## Seeing the decisions
 

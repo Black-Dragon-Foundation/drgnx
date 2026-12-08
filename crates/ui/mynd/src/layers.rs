@@ -1,0 +1,104 @@
+//! A window's layers: the `Content` layer, and one `Floating` layer per overlay card (docs/develop/ui.md, "The frame"). A card keeps its layer id while it shows, so a change under it never damages it and moving it is the
+//! layer's position, not a redraw of what it covered.
+//!
+//! This is the one store of what each layer drew last; the frame is its only writer.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use glitnir::committed::Committed;
+use glitnir::geom::Rect;
+use glitnir::layer::{LayerCommit, LayerId, LayerKind, LayerProps};
+use glitnir::prim::Prim;
+
+use crate::block::BlockId;
+
+/// The content layer's id in a window's frame.
+pub(crate) const CONTENT: LayerId = LayerId(1);
+
+/// Each window's layers and what each drew in its last frame.
+#[derive(Default)]
+pub(crate) struct Layers {
+    /// The floating layer of each overlay card that shows, per window.
+    ids: HashMap<(u64, BlockId), LayerId>,
+    /// The next floating layer's id (above `CONTENT`).
+    next: u32,
+    /// Each layer's display items of its last frame, in drawing order.
+    drawn: HashMap<(u64, LayerId), Vec<Prim>>,
+}
+
+impl Layers {
+    /// Window WINDOW's commits for this frame's items: BASE for the content layer, FLOATS for the overlay cards, over
+    /// FULL (device px). A layer that changed has its scene and its damage; a new floating layer's damage is its own
+    /// items' reach (it covered nothing before), and one whose card went commits an empty scene over its old reach once.
+    pub fn commits(
+        &mut self,
+        window: u64,
+        base: Vec<Prim>,
+        floats: Vec<(BlockId, Vec<Prim>)>,
+        full: Rect,
+    ) -> Vec<LayerCommit> {
+        let mut out = vec![self.commit(window, CONTENT, LayerKind::Content, base, full, false)];
+        let mut live = Vec::with_capacity(floats.len());
+        for (b, prims) in floats {
+            let id = match self.ids.get(&(window, b)) {
+                Some(id) => *id,
+                None => {
+                    self.next = self.next.max(CONTENT.0) + 1;
+                    let id = LayerId(self.next);
+                    self.ids.insert((window, b), id);
+                    id
+                }
+            };
+            live.push(id);
+            out.push(self.commit(window, id, LayerKind::Floating, prims, full, true));
+        }
+        let gone: Vec<(BlockId, LayerId)> = self
+            .ids
+            .iter()
+            .filter(|((w, _), id)| *w == window && !live.contains(id))
+            .map(|((_, b), id)| (*b, *id))
+            .collect();
+        for (b, id) in gone {
+            self.ids.remove(&(window, b));
+            let old = self.drawn.remove(&(window, id)).unwrap_or_default();
+            out.push(LayerCommit {
+                id,
+                kind: LayerKind::Floating,
+                scene: Some(Committed::one(full, Vec::new())),
+                damage: crate::damage::diff(Some(&old), &[], full),
+                props: LayerProps::default(),
+            });
+        }
+        out
+    }
+
+    /// Layer ID's commit for PRIMS: with its scene when anything changed. A FLOATING layer with nothing drawn before
+    /// covered nothing: its damage is only what it draws now.
+    fn commit(
+        &mut self,
+        window: u64,
+        id: LayerId,
+        kind: LayerKind,
+        prims: Vec<Prim>,
+        full: Rect,
+        floating: bool,
+    ) -> LayerCommit {
+        let old = self.drawn.get(&(window, id)).map(Vec::as_slice);
+        let old = match old {
+            None if floating => Some(&[][..]),
+            o => o,
+        };
+        let damage = crate::damage::diff(old, &prims, full);
+        let scene: Option<Arc<Committed>> =
+            (!damage.is_empty()).then(|| Committed::one(full, prims.clone()));
+        self.drawn.insert((window, id), prims);
+        LayerCommit {
+            id,
+            kind,
+            scene,
+            damage,
+            props: LayerProps::default(),
+        }
+    }
+}

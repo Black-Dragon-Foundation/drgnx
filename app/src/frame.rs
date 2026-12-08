@@ -295,7 +295,7 @@ impl App {
     }
 
     /// The notices the editor has said.
-    pub fn notices(&self) -> &Notices {
+    pub fn notices(&self) -> &Arc<Notices> {
         &self.notices
     }
 

@@ -209,6 +209,14 @@ impl Gpu {
         self.ran(r)
     }
 
+    /// How long until the device goes ([`IDLE_DROP`] after its last work), while one exists; `None` without a device: the
+    /// drop's timer exists only while the device does.
+    pub fn drop_due(&mut self) -> Option<Duration> {
+        self.settle(None);
+        (self.state == State::Ready)
+            .then(|| IDLE_DROP.saturating_sub(self.clock.now().saturating_sub(self.last_work)))
+    }
+
     /// Time passes: the device goes [`IDLE_DROP`] after its last work.
     pub fn tick(&mut self) {
         self.settle(None);

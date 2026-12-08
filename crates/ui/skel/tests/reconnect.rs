@@ -480,69 +480,6 @@ mod reconnect {
         );
     }
 
-    /// Children come back as sync subsurfaces of their parents' new surfaces, at their offsets and in their stacking
-    /// order (a grandchild under its own parent).
-    #[test]
-    fn children_remade_as_sync_subsurfaces() {
-        let _g = shared();
-        let rec = Recorder::start("sway");
-        let mut shell = open(&rec);
-        let top = mapped_window(&mut shell, 200, 100);
-        let child = |shell: &mut WaylandShell, parent: u64, x: i32, y: i32| {
-            shell
-                .child_new(&ChildDesc {
-                    kind: NHSHELL_KIND_CHILD,
-                    parent,
-                    x,
-                    y,
-                    w: 40,
-                    h: 30,
-                    anchor: Anchor::default(),
-                    flags: 0,
-                })
-                .unwrap()
-        };
-        let low = child(&mut shell, top, 0, 0);
-        let c2 = child(&mut shell, top, 30, 5);
-        let c1 = child(&mut shell, top, 10, 20);
-        let c3 = child(&mut shell, c1, 2, 3);
-        // c1 below c2 (bottom to top: low, c1, c2), then c1 back above c2, and low below the parent
-        shell.stack(c1, c2, false).unwrap();
-        shell.stack(c1, c2, true).unwrap();
-        shell.stack(low, 0, false).unwrap();
-        restart_and_reconnect(&rec, &mut shell);
-        let c = configure_of(&mut shell, top);
-        shell
-            .ack_configure(top, c.serial, NHSHELL_ACK_CONTENT)
-            .unwrap();
-        // deepest first: a sync child's state applies with its own commit and then its parent's
-        for id in [c3, c1, c2, low] {
-            shell.present_bare(id).unwrap();
-        }
-        draw(&mut shell, top, 200, 100);
-        let pid = |id: u64| shell.surface_protocol_id(id).expect("kept");
-        let (ptop, plow, p1, p2, p3) = (pid(top), pid(low), pid(c1), pid(c2), pid(c3));
-        rec.wait_node(u64::from(ptop), |n| {
-            n.contains(&format!("\"children\":[{plow},{p2},{p1}]"))
-        });
-        for (p, parent, pos) in [
-            (p1, ptop, [10, 20]),
-            (p2, ptop, [30, 5]),
-            (plow, ptop, [0, 0]),
-            (p3, p1, [2, 3]),
-        ] {
-            rec.wait_node(u64::from(p), |n| {
-                n.contains("\"role\":\"subsurface\"")
-                    && n.contains("\"sync\":true")
-                    && n.contains(&format!("\"parent\":{parent},"))
-                    && n.contains(&format!("\"position\":[{},{}]", pos[0], pos[1]))
-            });
-        }
-        // the ids are the host's as before
-        assert_eq!(shell.window_ready(c3), Ok(0));
-        assert_eq!(shell.last_error(), "");
-    }
-
     /// Popups close at the reconnect, topmost first, before `RECONNECTED`; their records go, nothing is sent for
     /// them, and a new popup works.
     #[test]
@@ -645,9 +582,18 @@ mod reconnect {
                 })
                 .unwrap()
         };
-        let fillers: Vec<u64> = (0..8)
-            .map(|_| new(&mut shell, NHSHELL_KIND_CHILD, top))
-            .collect();
+        let window = |shell: &mut WaylandShell| {
+            shell
+                .window_new(&WindowDesc {
+                    w: 60,
+                    h: 30,
+                    title: "t".into(),
+                    app_id: "nidhogg.test".into(),
+                    flags: 0,
+                })
+                .unwrap()
+        };
+        let fillers: Vec<u64> = (0..8).map(|_| window(&mut shell)).collect();
         let a = new(&mut shell, NHSHELL_KIND_POPUP, top);
         let b = new(&mut shell, NHSHELL_KIND_POPUP, a);
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -685,7 +631,7 @@ mod reconnect {
                 // a live object of the new connection holds `t`
                 continue;
             }
-            let w = new(&mut shell, NHSHELL_KIND_CHILD, top);
+            let w = window(&mut shell);
             let pid = shell
                 .surface_protocol_id(w)
                 .expect("the new window is kept");

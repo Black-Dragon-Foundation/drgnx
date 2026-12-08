@@ -42,6 +42,7 @@ skjal = { path = "../crates/ui/skjal", version = "0.1.0" }  # the view: the fold
 straumr = { path = "../crates/hub/straumr", version = "0.1.0" }  # the bus's cursor and deliveries (the index state)
 spurn = { path = "../crates/std/spurn", version = "0.1.0" }  # `index.delete` asks the user
 tidindi = { path = "../crates/std/tidindi", version = "0.1.0" }  # the notice that a setting is not saved
+logi = { path = "../crates/ui/logi", version = "0.1.0" }  # the raster's `Unit::Gpu` arm
 
 [dev-dependencies]
 erindi = { path = "../crates/core/erindi", version = "0.1.0", features = ["test-hooks"] }  # the stub hub
