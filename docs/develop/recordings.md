@@ -200,8 +200,8 @@ At write time, in the recorder; nothing is written and removed later.
 1. **Headers by allowlist** (`HEADERS`): `content-type`, `accept`, `anthropic-version`, `anthropic-beta`,
    `retry-after`, `x-request-id`, `x-generation-id`. No `authorization`, `x-api-key`, cookie or proxy header is ever
    stored, and the gateway hands the tap no sensitive header at all. A `headers` object anywhere in a stored value (a
-   gateway Codex session's `authenticate` carries its token in one) keeps its names; a value whose name is not in
-   `HEADERS` → `$SECRET` (`Scrub::value`).
+   gateway Codex session's `authenticate` carries its token in one) drops a name of the lint's never list
+   (`Authorization`, …) and keeps any other name, with a value not in `HEADERS` → `$SECRET` (`Scrub::value`).
 2. **Environment values by name** (`ENV_NAMES`: `PATH`, `HOME`, `LANG`, `TERM`, `NO_PROXY`, the `XDG_*` dirs, …)
    wherever an `env` appears (an object of names, or ACP's list of `{name, value}`), and `NAME=VALUE` words of an argv
    (`Scrub::argv`). Other values → `$SECRET`.

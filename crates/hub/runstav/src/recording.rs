@@ -791,9 +791,9 @@ impl Scrub {
     }
 
     /// V with every string scrubbed, every `env` (an object of names, or ACP's list of `{name, value}`) kept by
-    /// name: a value whose name is not in [`ENV_NAMES`] is `$SECRET`; and every `headers` object kept by name: a value
-    /// whose name is not in [`HEADERS`] is `$SECRET` (a gateway Codex session's `authenticate` carries its token
-    /// there).
+    /// name: a value whose name is not in [`ENV_NAMES`] is `$SECRET`; and every `headers` object: a name of the lint's
+    /// never list (`Authorization`, …) is dropped, any other name not in [`HEADERS`] is kept with the value `$SECRET`
+    /// (a gateway Codex session's `authenticate` carries its token in `Authorization`).
     pub fn value(&self, v: &Value) -> Value {
         match v {
             Value::String(s) => Value::String(self.text(s).into_owned()),
@@ -805,6 +805,9 @@ impl Scrub {
                             ("env", _) => self.env(x),
                             ("headers", Value::Object(h)) => Value::Object(
                                 h.iter()
+                                    .filter(|(n, _)| {
+                                        !NEVER_HEADERS.contains(&n.to_ascii_lowercase().as_str())
+                                    })
                                     .map(|(n, hv)| {
                                         let kept =
                                             HEADERS.contains(&n.to_ascii_lowercase().as_str());
