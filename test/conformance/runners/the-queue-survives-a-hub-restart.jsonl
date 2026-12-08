@@ -1,4 +1,4 @@
-{"scenario": "runners/the-queue-survives-a-hub-restart", "requires": ["v1", "test-hooks"], "doc": "[B] The queue is in runtime.db: after a hub restart the queued job is still queued with its priority and its reason, the running job (parked on a FIFO) still holds the one slot (DRGNX_TEST_JOB_SLOTS=1), and when that job ends the queued one runs. (Attempts on a runner become detached at a restart: Rust rows, there being no runner here.)"}
+{"scenario": "runners/the-queue-survives-a-hub-restart", "requires": ["v1", "test-hooks"], "doc": "[B] The queue is in jobs.db: after a hub restart the queued job is still queued with its priority and its reason, the running job (parked on a FIFO) still holds the one slot (DRGNX_TEST_JOB_SLOTS=1), and when that job ends the queued one runs. (Attempts on a runner become detached at a restart: Rust rows, there being no runner here.)"}
 {"do": "root"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkfifo $ROOT/gate"], "expect_code": 0}
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_JOB_SLOTS": "1"}}

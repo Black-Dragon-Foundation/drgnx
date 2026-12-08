@@ -1094,6 +1094,102 @@ fn update_back_keeps_the_allow_lists_written_after_the_update() {
     );
 }
 
+fn no_table() -> String {
+    "create table extra(a integer);".into()
+}
+
+/// `runtime.db` at 2 as step 12 leaves it: the allow-lists table is gone (it lives in `jobs.db` from then on).
+static RT_MOVED: Schema = Schema {
+    file: "runtime.db",
+    place: Place::One(Root::State, "hub/runtime.db"),
+    class: Class::Live,
+    number: NumberIn::Meta,
+    base: 1,
+    create: no_table,
+    steps: &RT_DROPS_TABLE,
+    refill: Refill::None,
+};
+
+static RT_DROPS_TABLE: [SchemaStep; 1] = [SchemaStep {
+    to: 2,
+    up: Up::Sql("drop table runner_allow; create table extra(a integer);"),
+    foreign_keys_off: false,
+}];
+
+/// `jobs.db`: the allow-lists table, as the update makes the file.
+static JOBS_1: Schema = Schema {
+    file: "jobs.db",
+    place: Place::One(Root::State, "hub/jobs.db"),
+    class: Class::Live,
+    number: NumberIn::Meta,
+    base: 1,
+    create: allow_table,
+    steps: &[],
+    refill: Refill::None,
+};
+
+// [D] `jobs.db` is a registered store file of the hub's build: the store command and the update read the registry, so
+// both list it, and as a live store the update backs it up before a step
+#[test]
+fn store_cli_and_update_know_jobs_db() {
+    let jobs = urdr::schema::all()
+        .find(|s| s.file == "jobs.db")
+        .expect("jobs.db is in the registry");
+    assert!(matches!(jobs.class, Class::Live), "a live store");
+    assert_eq!(ratatoskr::version::schemas()["jobs.db"], jobs.target());
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    let file = plan::files_of(&fake.env, jobs).remove(0);
+    assert!(
+        file.ends_with("hub/jobs.db"),
+        "jobs.db lives beside runtime.db: {}",
+        file.display()
+    );
+    assert!(
+        ratatoskr::version::schemas()["runtime.db"] >= 12,
+        "runtime.db is past step 12"
+    );
+}
+
+// [D] the allow-lists across step 12 and `update --back`: `runtime.db` at c1 holds `p`'s list; the update takes the table
+// out of it (it lives in `jobs.db` now); the user writes a list into `jobs.db`; `--back` puts `runtime.db` back at c1
+// with its old table, and the lists of `jobs.db` are written into it, the newer ones over the old.
+#[test]
+fn update_back_carries_the_lists_of_jobs_db_into_the_restored_runtime_db() {
+    let d = tempfile::tempdir().unwrap();
+    let (fake, file) = runtime_at_c1(d.path());
+    *fake.schemas.borrow_mut() = vec![&RT_MOVED, &JOBS_1];
+    let end = fake.update(&fake.from(&build(d.path(), "c2")));
+    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+    let jobs = plan::files_of(&fake.env, &JOBS_1).remove(0);
+    std::fs::create_dir_all(jobs.parent().unwrap()).unwrap();
+    let (conn, opened) = urdr::schema::open(&JOBS_1, &jobs, &install_of(&fake.env)).unwrap();
+    drop(conn.unwrap_or_else(|| panic!("{opened:?}")));
+    // the user's writes after the update go to jobs.db
+    put_allow_row(&jobs, "p", "net", &["new.test:443"]);
+    put_allow_row(&jobs, "q", "host", &["make-docs"]);
+    let end = fake.update(&Args {
+        back: true,
+        accept_loss: true,
+        ..Args::default()
+    });
+    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+    assert_eq!(
+        urdr::schema::plan(&RT_MOVED, &file).unwrap().found,
+        Some(1),
+        "runtime.db is the backup's, at its old number"
+    );
+    assert_eq!(
+        allow_rows(&file),
+        vec![
+            row("p", "net", r#"["new.test:443"]"#),
+            row("q", "host", r#"["make-docs"]"#)
+        ],
+        "{}",
+        fake.said()
+    );
+}
+
 #[test]
 fn a_rollback_keeps_the_allow_lists_of_the_current_file() {
     let d = tempfile::tempdir().unwrap();
