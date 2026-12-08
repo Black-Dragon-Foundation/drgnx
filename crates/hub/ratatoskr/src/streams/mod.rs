@@ -62,7 +62,18 @@ impl Owner {
         let thread = saman::spawn_thread("streams", move || {
             while let Some(batch) = inbox.batch(16) {
                 for job in batch.msgs {
-                    job(&mut store);
+                    // a job that panics fails its own caller (its reply is dropped with it) and is told; the owner goes on
+                    // with the next job, so one bad job never stops the machine's streams
+                    let ran =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&mut store)));
+                    if let Err(panic) = ran {
+                        let what = panic
+                            .downcast_ref::<&str>()
+                            .map(|s| (*s).to_owned())
+                            .or_else(|| panic.downcast_ref::<String>().cloned())
+                            .unwrap_or_else(|| "a panic with no text".to_owned());
+                        tracing::error!("streams: a job of the owner panicked and failed: {what}");
+                    }
                 }
                 drop(batch.holds);
             }
