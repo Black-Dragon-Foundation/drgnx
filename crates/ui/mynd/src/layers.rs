@@ -11,7 +11,10 @@ use glitnir::geom::Rect;
 use glitnir::layer::{LayerCommit, LayerId, LayerKind, LayerProps};
 use glitnir::prim::Prim;
 
+use kvardi::Px;
+
 use crate::block::BlockId;
+use crate::items::Float;
 
 /// The content layer's id in a window's frame.
 pub(crate) const CONTENT: LayerId = LayerId(1);
@@ -28,19 +31,21 @@ pub(crate) struct Layers {
 }
 
 impl Layers {
-    /// Window WINDOW's commits for this frame's items: BASE for the content layer, FLOATS for the overlay cards, over
-    /// FULL (device px). A layer that changed has its scene and its damage; a new floating layer's damage is its own
-    /// items' reach (it covered nothing before), and one whose card went commits an empty scene over its old reach once.
+    /// Window WINDOW's commits for this frame's items: BASE for the content layer, FLOATS for the overlay cards and the
+    /// placed children (each in its own coordinates, at its origin), over FULL (device px). A layer that changed has
+    /// its scene and its damage; a new floating layer's damage is its own items' reach (it covered nothing before), and
+    /// one whose block went commits an empty scene over its old reach once. A floating layer that only moved commits
+    /// its new position, no scene and no damage.
     pub fn commits(
         &mut self,
         window: u64,
         base: Vec<Prim>,
-        floats: Vec<(BlockId, Vec<Prim>)>,
+        floats: Vec<Float>,
         full: Rect,
     ) -> Vec<LayerCommit> {
         let mut out = vec![self.commit(window, CONTENT, LayerKind::Content, base, full, false)];
         let mut live = Vec::with_capacity(floats.len());
-        for (b, prims) in floats {
+        for (b, prims, (x, y)) in floats {
             let id = match self.ids.get(&(window, b)) {
                 Some(id) => *id,
                 None => {
@@ -51,7 +56,9 @@ impl Layers {
                 }
             };
             live.push(id);
-            out.push(self.commit(window, id, LayerKind::Floating, prims, full, true));
+            let mut c = self.commit(window, id, LayerKind::Floating, prims, full, true);
+            c.props.pos = (Px(x), Px(y));
+            out.push(c);
         }
         let gone: Vec<(BlockId, LayerId)> = self
             .ids

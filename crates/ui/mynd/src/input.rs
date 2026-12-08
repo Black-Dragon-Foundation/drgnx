@@ -135,19 +135,20 @@ impl Documents {
                 if self.hit(window, at).map(|h| h.blocks[0]) != Some(b) {
                     return Handled::No;
                 }
-                self.click(e, window, b, button);
+                self.click(e, window, b, button, at);
                 Handled::Yes
             }
         }
     }
 
-    /// A click of BUTTON on block B in window WINDOW.
-    fn click(&mut self, e: &mut Engine, window: u64, b: BlockId, button: Button) {
+    /// A click of BUTTON on block B in window WINDOW, at AT. On a canvas, the shape under AT that presents an object
+    /// is that object's.
+    fn click(&mut self, e: &mut Engine, window: u64, b: BlockId, button: Button, at: (Lp, Lp)) {
         let target = self.hit_of(b);
         if let Some(f) = target.blocks.iter().find(|x| self.focusable(**x)) {
             self.inp.focus.insert(window, *f);
         }
-        let Some(obj) = target.object else {
+        let Some(obj) = self.shape_at(b, at).or(target.object) else {
             if button == Button::Primary {
                 self.press_button(e, &target.blocks);
             }
@@ -156,7 +157,7 @@ impl Documents {
         match button {
             Button::Secondary => {
                 self.inp.menu = Some(Menu {
-                    commands: self.menu(b),
+                    commands: self.menu_of(obj),
                     args: vec![obj],
                 });
             }
@@ -164,7 +165,7 @@ impl Documents {
                 if self.take_picked(&target.blocks, obj) || self.press_button(e, &target.blocks) {
                     return;
                 }
-                if let Some(id) = self.default_command(b)
+                if let Some(id) = self.default_of(obj)
                     && let Err(err) = self.run(e, &id, &[obj], Origin::User)
                 {
                     tracing::warn!("the command `{id}` failed: {err}");

@@ -16,16 +16,22 @@ pub(crate) fn diff(old: Option<&[Prim]>, new: &[Prim], full: Rect) -> Vec<Rect> 
             vec![full]
         };
     };
-    let by_id =
-        |ps: &[Prim]| -> BTreeMap<u64, Prim> { ps.iter().map(|p| (p.id(), p.clone())).collect() };
+    // an id names its items in order (a canvas's shapes past its last id share it)
+    let by_id = |ps: &[Prim]| -> BTreeMap<u64, Vec<Prim>> {
+        let mut m: BTreeMap<u64, Vec<Prim>> = BTreeMap::new();
+        for p in ps {
+            m.entry(p.id()).or_default().push(p.clone());
+        }
+        m
+    };
     let (o, n) = (by_id(old), by_id(new));
     let ids: BTreeSet<u64> = o.keys().chain(n.keys()).copied().collect();
     let mut rects = Vec::new();
     for id in ids {
         let (a, b) = (o.get(&id), n.get(&id));
         if a != b {
-            rects.extend(a.map(Prim::bounds));
-            rects.extend(b.map(Prim::bounds));
+            rects.extend(a.into_iter().flatten().map(Prim::bounds));
+            rects.extend(b.into_iter().flatten().map(Prim::bounds));
         }
     }
     let rects: Vec<Rect> = rects

@@ -200,7 +200,7 @@ impl<'a> Ui<'a> {
         self.add(Kind::Input { state: s })
     }
 
-    fn track(&mut self, kind: Kind, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
+    pub(crate) fn track(&mut self, kind: Kind, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
         let id = self.tree.add(self.inst, Some(self.parent), kind);
         self.under(id, f);
         BlockRef {

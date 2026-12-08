@@ -86,6 +86,20 @@ impl Documents {
                 self.set_window(e, b, first, count);
             }
         }
+        // the placed children's positions and the canvases' shapes (a formula whose reads did not change is not run)
+        for r in &mine {
+            for b in self.tree.subtree(r.block) {
+                match self.tree.get(b).map(|n| &n.kind) {
+                    Some(Kind::Place { at }) => {
+                        self.lay.places.insert(b, e.pull(*at));
+                    }
+                    Some(Kind::Canvas { draw, .. }) => {
+                        self.lay.shapes.insert(b, e.pull(*draw));
+                    }
+                    _ => {}
+                }
+            }
+        }
         // the places and the items, from each root
         let insts: HashSet<InstanceId> = roots.iter().copied().collect();
         let tree = &self.tree;
@@ -134,6 +148,9 @@ impl Documents {
         self.lay.heights.retain(|b, _| live(b));
         self.lay.anchors.retain(|b, _| live(b));
         self.lay.placed.retain(|b, _| live(b));
+        self.lay.splits.retain(|b, _| live(b));
+        self.lay.places.retain(|b, _| live(b));
+        self.lay.shapes.retain(|b, _| live(b));
     }
 
     /// Where block B was placed in the last frame; `None` when it was not (hidden by its track's drop order, out of

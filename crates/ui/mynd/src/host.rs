@@ -512,14 +512,24 @@ impl Documents {
 
     /// The command a click on B runs: its presentation type's default.
     pub fn default_command(&self, b: BlockId) -> Option<CommandId> {
-        let o = self.object(b)?;
-        self.pres.by_type.get(o.ty())?.default.clone()
+        self.default_of(self.object(b)?)
     }
 
     /// B's menu: its presentation type's commands, the default first.
     pub fn menu(&self, b: BlockId) -> Vec<CommandId> {
-        self.object(b)
-            .and_then(|o| self.pres.by_type.get(o.ty()))
+        self.object(b).map(|o| self.menu_of(o)).unwrap_or_default()
+    }
+
+    /// The default command of O's type.
+    pub(crate) fn default_of(&self, o: AnyObj) -> Option<CommandId> {
+        self.pres.by_type.get(o.ty())?.default.clone()
+    }
+
+    /// O's type's commands, the default first.
+    pub(crate) fn menu_of(&self, o: AnyObj) -> Vec<CommandId> {
+        self.pres
+            .by_type
+            .get(o.ty())
             .map(|p| p.menu.clone())
             .unwrap_or_default()
     }

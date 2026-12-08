@@ -1,11 +1,11 @@
-//! The spatial blocks (docs/develop/documents.md, "Spatial blocks"): a `split` whose sides scroll together through an
+//! The spatial blocks (docs/develop/ui.md, "Spatial blocks"): a `split` whose sides scroll together through an
 //! alignment's anchor pairs, a `stack` whose children sit at free positions (a `place`d child on a layer of its own, so
 //! a move is a property change), and a `canvas` that draws shapes with a [`Pen`]; a shape may present an object.
 
 use kvardi::Lp;
-use tafl::{AnyObj, List, Model, Obj, Rd};
+use tafl::{AnyObj, List, Model, Obj, Rd, Stage};
 
-use crate::block::BlockId;
+use crate::block::{BlockId, Kind};
 use crate::host::Documents;
 use crate::ui::{BlockRef, Ui};
 
@@ -16,7 +16,7 @@ pub trait Pair: Model {
 }
 
 /// One shape a canvas drew.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Geom {
     Line((Lp, Lp), (Lp, Lp)),
     Rect((Lp, Lp), (Lp, Lp)),
@@ -86,42 +86,146 @@ impl Shape<'_> {
     }
 }
 
+impl Geom {
+    /// Whether the shape holds point (X, Y) (canvas logical px); a line holds what lies within 3 px of it.
+    fn holds(&self, x: f32, y: f32) -> bool {
+        match *self {
+            Geom::Rect((l, t), (w, h)) => x >= l.0 && y >= t.0 && x < l.0 + w.0 && y < t.0 + h.0,
+            Geom::Circle((cx, cy), r) => (x - cx.0).hypot(y - cy.0) <= r.0,
+            Geom::Line((ax, ay), (bx, by)) => {
+                let (dx, dy) = (bx.0 - ax.0, by.0 - ay.0);
+                let len2 = dx * dx + dy * dy;
+                let t = if len2 == 0.0 {
+                    0.0
+                } else {
+                    (((x - ax.0) * dx + (y - ay.0) * dy) / len2).clamp(0.0, 1.0)
+                };
+                (x - (ax.0 + t * dx)).hypot(y - (ay.0 + t * dy)) <= LINE_REACH
+            }
+        }
+    }
+}
+
+/// How far from a line a point still hits it (logical px).
+const LINE_REACH: f32 = 3.0;
+
+/// The other side's offset when side FROM is at TO, through PAIRS (each `(left, right)`, in order): in proportion
+/// between two pairs, one for one before the first and past the last.
+fn follow(pairs: &[(f32, f32)], from: usize, to: f32) -> f32 {
+    let side = |p: &(f32, f32)| if from == 0 { (p.0, p.1) } else { (p.1, p.0) };
+    let mut last = (0.0f32, 0.0f32);
+    for (i, p) in pairs.iter().map(side).enumerate() {
+        if to < p.0 {
+            if i == 0 {
+                return to - p.0 + p.1;
+            }
+            let span = p.0 - last.0;
+            let t = if span > 0.0 {
+                (to - last.0) / span
+            } else {
+                1.0
+            };
+            return last.1 + t * (p.1 - last.1);
+        }
+        last = p;
+    }
+    to - last.0 + last.1
+}
+
 impl Ui<'_> {
     /// Two sides (F builds them, the first two blocks) that scroll together through ALIGN's anchor pairs.
-    pub fn split<A: Pair>(&mut self, _align: List<A>, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
-        self.row(f)
+    pub fn split<A: Pair>(&mut self, align: List<A>, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
+        let pairs = self
+            .e
+            .formula(self.slab, Stage::Formula, move |r| pairs_of(align, r));
+        self.track(Kind::Split { pairs }, f)
     }
 
     /// Children at free positions, in z order: a [`Ui::place`]d child sits where its position says.
     pub fn stack(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
-        self.column(f)
+        self.track(Kind::Stack, f)
     }
 
-    /// F's blocks at the position AT computes, inside a stack, on a layer of their own.
+    /// F's blocks at the position AT computes, inside a stack, on a layer of their own: a move changes the layer's
+    /// position, never its pixels.
     pub fn place(
         &mut self,
-        _at: impl Fn(&Rd) -> (Lp, Lp) + 'static,
+        at: impl Fn(&Rd) -> (Lp, Lp) + 'static,
         f: impl FnOnce(&mut Ui),
     ) -> BlockRef<'_> {
-        self.column(f)
+        let at = self.e.formula(self.slab, Stage::Formula, move |r| {
+            let (x, y) = at(r);
+            (x.0, y.0)
+        });
+        self.track(Kind::Place { at }, f)
     }
 
-    /// A canvas that DRAW draws; LABEL is its name for an assistive technology (required).
-    pub fn canvas(
-        &mut self,
-        _label: &str,
-        _draw: impl Fn(&Rd, &mut Pen) + 'static,
-    ) -> BlockRef<'_> {
-        self.column(|_| {})
+    /// A canvas that DRAW draws; LABEL is its name for an assistive technology (required). DRAW runs again only when
+    /// what it read changed.
+    pub fn canvas(&mut self, label: &str, draw: impl Fn(&Rd, &mut Pen) + 'static) -> BlockRef<'_> {
+        let draw = self.e.formula(self.slab, Stage::Formula, move |r| {
+            let mut pen = Pen::default();
+            draw(r, &mut pen);
+            pen.shapes
+        });
+        self.track(
+            Kind::Canvas {
+                label: label.to_string(),
+                draw,
+            },
+            |_| {},
+        )
     }
+}
+
+/// ALIGN's pairs in order.
+fn pairs_of<A: Pair>(align: List<A>, r: &Rd) -> Vec<(f32, f32)> {
+    align
+        .window(r, 0..align.len(r))
+        .iter()
+        .map(|it| {
+            let (a, b) = A::pair(it, r);
+            (a.0, b.0)
+        })
+        .collect()
 }
 
 impl Documents {
     /// Scroll side SIDE (0 or 1) of split block B to TO; the other side follows through the alignment.
-    pub fn scroll_split(&mut self, _e: &mut tafl::Engine, _b: BlockId, _side: usize, _to: Lp) {}
+    pub fn scroll_split(&mut self, e: &mut tafl::Engine, b: BlockId, side: usize, to: Lp) {
+        let Some(Kind::Split { pairs }) = self.tree.get(b).map(|n| &n.kind) else {
+            return;
+        };
+        let pairs = e.pull(*pairs);
+        let other = Lp(follow(&pairs, side.min(1), to.0));
+        let s = if side == 0 { (to, other) } else { (other, to) };
+        self.lay.splits.insert(b, s);
+    }
 
     /// Split block B's two scroll offsets.
-    pub fn split_scroll(&self, _b: BlockId) -> Option<(Lp, Lp)> {
-        None
+    pub fn split_scroll(&self, b: BlockId) -> Option<(Lp, Lp)> {
+        match self.tree.get(b).map(|n| &n.kind) {
+            Some(Kind::Split { .. }) => Some(
+                self.lay
+                    .splits
+                    .get(&b)
+                    .copied()
+                    .unwrap_or((Lp(0.0), Lp(0.0))),
+            ),
+            _ => None,
+        }
+    }
+
+    /// The object of the topmost shape of canvas B under AT (window logical px) that presents one.
+    pub(crate) fn shape_at(&self, b: BlockId, at: (Lp, Lp)) -> Option<AnyObj> {
+        let p = self.placed(b)?;
+        let shapes = self.lay.shapes.get(&b)?;
+        let (x, y) = (at.0.0 - p.rect.x.0, at.1.0 - p.rect.y.0);
+        shapes
+            .iter()
+            .rev()
+            .filter(|s| s.obj.is_some())
+            .find(|s| s.geom.holds(x, y))
+            .and_then(|s| s.obj)
     }
 }

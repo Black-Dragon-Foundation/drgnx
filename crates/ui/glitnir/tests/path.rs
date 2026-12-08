@@ -92,7 +92,6 @@ fn a_clip_bounds_the_prims_until_its_end() {
         Prim::Clip {
             id: 1,
             rect: Rect::new(Px(0), Px(0), Px(10), Px(20)),
-            radius: 0.0,
         },
         Prim::Quad {
             id: 2,

@@ -107,7 +107,24 @@ overscan each side are built. `scroll_to(b, anchor)` moves a list; `item_block(b
 and a sub-part. A raised card is its shadow, its surface and its `sh-card-ring` ring; a text is one run; a button is its
 surface and its label or icon; a field is its ring and its value or hint. A card and a list clip what is inside them.
 
-**Damage** is the old and the new bounds of every item that changed, came or went, inside the frame. A shadow's bounds
+**Spatial blocks** (`spatial/`):
+- `ui.split(align, f)`: two sides (F's first two blocks), half the width each, that scroll together. `align` is a
+  collection of a `spatial::Pair` type: each item says where it starts on the left and on the right. `scroll_split(e, b, side,
+  to)` scrolls one side; the other follows in proportion between two pairs, and one for one before the first and past
+  the last. `split_scroll(b)` gives both offsets. Each side is clipped to its half.
+- `ui.stack(f)`: its blocks over each other at its top left. `ui.place(at, f)` in it puts F's blocks at the position
+  AT computes, on a `Floating` layer of their own whose items are in the layer's own coordinates. A move is the layer's
+  `props.pos` only: no scene, no damage, nothing laid out.
+- `ui.canvas(label, draw)`: DRAW draws with a `Pen` (`line`, `rect`, `circle`; each shape takes `.style(token)` and
+  `.present(obj)`). The label is required (an assistive technology's name; a canvas is a `Canvas` node). DRAW is a
+  formula, so it runs again only when what it read changed. A rectangle and a circle are quads, a line is a
+  `Prim::Path` one hairline wide, all inside a `Prim::Clip` of the canvas. A click on a shape that presents an object is
+  that object's: its default command, its menu.
+- `glitnir::path` fills a path by the exact share of each pixel inside it. `Prim::Clip { rect }` and `Prim::Unclip`
+  bound the prims between them (a stack of rectangles).
+
+**Damage** is the old and the new bounds of every item that changed, came or went, inside the frame. Items that share
+an id (a canvas's 254th shape and later) are compared together. A shadow's bounds
 hold its reach. A rectangle that another one holds is dropped. An equal re-run, and a hide and a show between two frames,
 give no damage. The first frame of a window damages all of its instances' rectangles.
 

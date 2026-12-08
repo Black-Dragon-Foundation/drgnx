@@ -217,7 +217,7 @@ fn a_canvas_redraws_only_when_its_reads_change() {
         "a field the canvas never read damaged it"
     );
     e.write(Origin::Model, |wr| {
-        f.update(wr, |v| v.name = "lib2.rs".into())
+        f.update(wr, |v| v.name = "library.rs".into())
     });
     let drawn = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
     assert!(

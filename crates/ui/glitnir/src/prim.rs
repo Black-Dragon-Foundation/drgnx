@@ -1,7 +1,8 @@
 //! Chrome primitives (design §6.3; Task 15's approved case): the only things chrome is made of.
 //!
 //! Quads with a radius, a two-stop gradient quad (the tab strip's fade), rings, shadows, sprites (icon masks from the
-//! A8 atlas, tinted) and text runs. Every primitive carries a stable id per chrome element part, so a commit diffs by
+//! A8 atlas, tinted), text runs, filled paths (a canvas's shapes, [`crate::path`]) and clips (a clip narrows what the
+//! prims up to its end may draw: a stack, not a buffer). Every primitive carries a stable id per chrome element part, so a commit diffs by
 //! id and a GPU presenter resubmits. There is no primitive that carries pixels: the one host raster is the glyph masks
 //! in the atlases; icon masks are Glitnir's own raster ([`crate::icon`]). Colours are premultiplied ARGB, Cairo's order.
 //!
@@ -70,17 +71,16 @@ pub enum Prim {
         id: u64,
         run: TextRun,
     },
-    /// A filled path (a canvas's shape), non-zero winding.
+    /// A filled path (a canvas's shape): each pixel covered by its share inside the outline.
     Path {
         id: u64,
         path: Arc<Path>,
         fill: u32,
     },
-    /// The prims after it, up to its [`Prim::Unclip`], draw only inside the rounded `rect` (and every clip still open).
+    /// The prims after it, up to its [`Prim::Unclip`], draw only inside `rect` (and inside every clip still open).
     Clip {
         id: u64,
         rect: Rect,
-        radius: f32,
     },
     /// The end of the last open [`Prim::Clip`].
     Unclip {
@@ -149,6 +149,28 @@ impl Prim {
             // a clip draws nothing of its own
             Prim::Clip { .. } | Prim::Unclip { .. } => Rect::default(),
         }
+    }
+
+    /// The primitive moved by (DX, DY) device px (a floating layer's items in its own coordinates).
+    pub fn translated(&self, dx: i32, dy: i32) -> Prim {
+        let mv = |r: &Rect| r.translate(Px(dx), Px(dy));
+        let mut p = self.clone();
+        match &mut p {
+            Prim::Quad { rect, .. }
+            | Prim::GradQuad { rect, .. }
+            | Prim::Ring { rect, .. }
+            | Prim::Shadow { rect, .. }
+            | Prim::Clip { rect, .. } => *rect = mv(rect),
+            Prim::Sprite { at, .. } => *at = (at.0 + dx, at.1 + dy),
+            Prim::Text { run, .. } => {
+                run.x += dx;
+                run.baseline += dy;
+                run.clip = mv(&run.clip);
+            }
+            Prim::Path { path, .. } => *path = Arc::new(path.translated(dx as f32, dy as f32)),
+            Prim::Unclip { .. } => {}
+        }
+        p
     }
 
     pub fn kind(&self) -> &'static str {
@@ -230,14 +252,30 @@ fn rrect_cov(r: Rect, rad: f32, grow: f32, px: f32, py: f32) -> f32 {
     (0.5 - rrect_dist(r, rad, grow, px, py)).clamp(0.0, 1.0)
 }
 
-/// Compose PRIMS into T in order, every primitive clipped to CLIP (the strip's or band's rect).
+/// Compose PRIMS into T in order, every primitive clipped to CLIP (the strip's or band's rect) and to the clips open
+/// around it (a [`Prim::Clip`] narrows the clip until its [`Prim::Unclip`]).
 pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target) {
     let view = Rect::new(Px(t.origin.0), Px(t.origin.1), Px(t.w), Px(t.h));
-    let clip = clip.intersect(&view);
-    if clip.is_empty() {
+    let base = clip.intersect(&view);
+    if base.is_empty() {
         return;
     }
+    let mut stack: Vec<Rect> = Vec::new();
+    let mut clip = base;
     for p in prims {
+        match p {
+            Prim::Clip { rect, .. } => {
+                stack.push(clip);
+                clip = clip.intersect(rect);
+                continue;
+            }
+            Prim::Unclip { .. } => {
+                clip = stack.pop().unwrap_or(base);
+                continue;
+            }
+            _ if clip.is_empty() => continue,
+            _ => {}
+        }
         match p {
             Prim::Quad {
                 rect, radius, fill, ..
@@ -321,7 +359,18 @@ pub fn compose(prims: &[Prim], atlases: &mut Atlases, clip: Rect, t: &mut Target
                 }
             }
             Prim::Text { run, .. } => draw_run(run, atlases, clip, t),
-            Prim::Path { .. } | Prim::Clip { .. } | Prim::Unclip { .. } => {}
+            Prim::Path { path, fill, .. } => {
+                let r = crate::path::bounds(path).intersect(&clip);
+                if r.is_empty() {
+                    continue;
+                }
+                let cov = crate::path::fill_coverage(path, r);
+                each_px(t, clip, r, |t, i, x, y| {
+                    let c = cov[((y - r.y) * r.w + (x - r.x)) as usize];
+                    t.px[i] = over(t.px[i], *fill, u32::from(c));
+                });
+            }
+            Prim::Clip { .. } | Prim::Unclip { .. } => {}
         }
     }
 }

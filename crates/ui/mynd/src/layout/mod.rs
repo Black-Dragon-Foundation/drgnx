@@ -96,4 +96,10 @@ pub(crate) struct Layout {
     /// Each window's layers and their display items of the last frame.
     pub layers: crate::layers::Layers,
     pub counters: Counters,
+    /// Each split's two scroll offsets (logical px); its only writer is `Documents::scroll_split`.
+    pub splits: HashMap<BlockId, (Lp, Lp)>,
+    /// Each `place`'s position in its stack in the last frame (logical px).
+    pub places: HashMap<BlockId, (f32, f32)>,
+    /// Each canvas's shapes in the last frame, for its items and its hit test.
+    pub shapes: HashMap<BlockId, Vec<crate::spatial::ShapeSpec>>,
 }
