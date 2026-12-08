@@ -1,5 +1,6 @@
 //! Fields: a field writes its state cell directly on a commit; the IME's preedit is display-only (underlined) until it
-//! is committed. Positions are chars, as `skel::ime::Surrounding` counts them; the cursor is at the field's end.
+//! is committed. Positions are chars, as `skel::ime::Surrounding` counts them; the cursor is at the field's end. A
+//! focused view takes the same events through the one writer (`crate::view`'s IME).
 
 use lykill::Named;
 use tafl::{Engine, Origin, State};
@@ -29,7 +30,7 @@ impl Documents {
             return Handled::No;
         };
         let Some(state) = self.field_state(b) else {
-            return Handled::No;
+            return self.view_text_input(e, b, ev);
         };
         match ev {
             TextEv::Preedit(p) if p.is_empty() => {
@@ -57,12 +58,12 @@ impl Documents {
 
     /// A field key on field B: Backspace deletes the char before the cursor.
     pub(crate) fn field_key(&mut self, e: &mut Engine, b: BlockId, k: Named) -> bool {
-        let Some(state) = self.field_state(b) else {
-            return false;
-        };
         if k != Named::Backspace {
             return false;
         }
+        let Some(state) = self.field_state(b) else {
+            return self.view_backspace(e, b);
+        };
         let mut s = e.peek(state);
         s.pop();
         e.write(Origin::User, |w| state.set(w, s));

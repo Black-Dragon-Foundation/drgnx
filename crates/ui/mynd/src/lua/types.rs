@@ -1,6 +1,7 @@
 //! The types readable by name: for each exposed model type, what reads a field by its name, what matches a collection
-//! of it natively (`ui.match`) and what filters it by a function (`ui.filter`). One table per `Documents`, shared with
-//! its Luau states; `Documents::expose` is its only writer.
+//! of it natively (`ui.match`) and what filters it by a function (`ui.filter`); an alignment's pairs (`ui.split`) and a
+//! decoration's ranges (`ui.view`'s `decorate`). One table per `Documents`, shared with its Luau states;
+//! `Documents::expose`, `expose_pairs` and `expose_ranged` are its only writers.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -8,6 +9,8 @@ use std::sync::Arc;
 use tafl::{AnyList, AnyObj, Dyn, Engine, Model, ModelRef, Monotone, Rd};
 
 use super::fuzzy;
+use crate::spatial::Pair;
+use crate::view::{RangeFn, Ranged, range_fn};
 
 /// What reads field NAME of the object at O; `None` when the type has no such field.
 pub(crate) type ReadFn = fn(&Rd, ModelRef, &str) -> Option<Dyn>;
@@ -32,10 +35,15 @@ pub(crate) struct Ty {
     pub field: fn(&str) -> Option<u32>,
 }
 
-/// The exposed types by name.
+/// What reads an alignment item's pair (`Pair`) when its type is known by name.
+pub(crate) type PairFn = fn(AnyObj, &Rd) -> Option<(f32, f32)>;
+
+/// The exposed types by name, and the pair and range readers of those that are alignments or decorations.
 #[derive(Default)]
 pub(crate) struct Types {
     by_name: HashMap<&'static str, Ty>,
+    pairs: HashMap<&'static str, PairFn>,
+    ranges: HashMap<&'static str, RangeFn>,
 }
 
 impl Types {
@@ -57,6 +65,31 @@ impl Types {
 
     pub fn get(&self, name: &str) -> Option<Ty> {
         self.by_name.get(name).copied()
+    }
+
+    /// T is exposed, and its objects are a split's alignment pairs.
+    pub fn expose_pairs<T: Pair + Send + Sync>(&mut self) {
+        self.expose::<T>();
+        self.pairs.insert(T::TYPE, |o, r| {
+            let (a, b) = T::pair(o.downcast::<T>()?, r);
+            Some((a.0, b.0))
+        });
+    }
+
+    /// T is exposed, and its objects are a decoration's ranges.
+    pub fn expose_ranged<T: Ranged + Send + Sync>(&mut self) {
+        self.expose::<T>();
+        self.ranges.insert(T::TYPE, range_fn::<T>());
+    }
+
+    /// The pair reader of type NAME, when it is an alignment's.
+    pub fn pair(&self, name: &str) -> Option<PairFn> {
+        self.pairs.get(name).copied()
+    }
+
+    /// The range reader of type NAME, when it is a decoration's.
+    pub fn range(&self, name: &str) -> Option<RangeFn> {
+        self.ranges.get(name).copied()
     }
 }
 

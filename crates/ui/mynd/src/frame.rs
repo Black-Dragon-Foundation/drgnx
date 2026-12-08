@@ -4,12 +4,14 @@
 //! each with its scene when an item of it changed, and the exact damage. The host runs the engine's own frame
 //! (`tafl::Engine::frame`) before it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use glitnir::geom::Rect;
 use glitnir::layer::LayerCommit;
 use kvardi::{Lp, Scale};
-use tafl::{Engine, Key};
+use tafl::{Engine, Key, Origin};
+
+use crate::view::ViewIn;
 
 use crate::block::{BlockId, InstanceId, Kind};
 use crate::host::Documents;
@@ -86,7 +88,10 @@ impl Documents {
                 self.set_window(e, b, first, count);
             }
         }
-        // the placed children's positions and the canvases' shapes (a formula whose reads did not change is not run)
+        // the placed children's positions, the canvases' shapes, and each view's focus, blink and decorations (a
+        // formula whose reads did not change is not run)
+        let focus = self.focused(window);
+        let mut views: HashMap<BlockId, ViewIn> = HashMap::new();
         for r in &mine {
             for b in self.tree.subtree(r.block) {
                 match self.tree.get(b).map(|n| &n.kind) {
@@ -95,6 +100,22 @@ impl Documents {
                     }
                     Some(Kind::Canvas { draw, .. }) => {
                         self.lay.shapes.insert(b, e.pull(*draw));
+                    }
+                    Some(Kind::View(v)) => {
+                        let focused = focus == Some(b);
+                        if e.peek(v.focus) != focused {
+                            let f = v.focus;
+                            e.write(Origin::Model, |w| f.set(w, focused));
+                        }
+                        let decos = v.decos.iter().map(|(k, f)| (*k, e.pull(*f))).collect();
+                        views.insert(
+                            b,
+                            ViewIn {
+                                focused,
+                                blink: e.pull(v.blink),
+                                decos,
+                            },
+                        );
                     }
                     _ => {}
                 }
@@ -118,6 +139,9 @@ impl Documents {
             out: Vec::new(),
             floats: Vec::new(),
             into: None,
+            text: &mut self.text,
+            views: &views,
+            drag: self.inp.drag.as_ref().and_then(|d| d.shape),
         };
         let mut full = Rect::default();
         for r in &mine {
@@ -151,6 +175,7 @@ impl Documents {
         self.lay.splits.retain(|b, _| live(b));
         self.lay.places.retain(|b, _| live(b));
         self.lay.shapes.retain(|b, _| live(b));
+        self.text.drawn.retain(|b, _| live(b));
     }
 
     /// Where block B was placed in the last frame; `None` when it was not (hidden by its track's drop order, out of
