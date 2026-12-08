@@ -65,13 +65,90 @@ fn a_poll_that_ends_frees_its_slot() {
     assert!(holders(Duration::ZERO).iter().all(|h| h.2 != "test:quick"));
 }
 
+/// The sync wait of the test below: a named function, so its name is in the thread's frames.
+#[inline(never)]
+fn parked_in_a_sync_wait(release: &std::sync::atomic::AtomicBool) {
+    while !release.load(Ordering::Acquire) {
+        std::thread::park();
+    }
+}
+
+/// A stall's line names the top frames of the held thread (the stall file of a test or a conformance row, which a
+/// failure prints): the function that blocks the worker is in it, not only the kernel's wait channel.
+#[test]
+fn a_stall_line_names_the_frames_of_the_held_thread() {
+    let rt = saman::Executor::new(2).unwrap();
+    let release = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let held = release.clone();
+    let _holder = rt.spawn(
+        "test:framed",
+        Named::new(Cow::Borrowed("test:framed"), async move {
+            tx.send(std::thread::current()).unwrap();
+            parked_in_a_sync_wait(&held);
+        }),
+    );
+    let worker = rx.recv().unwrap();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let dog =
+        rt.block_on(async { start_to(Duration::from_millis(200), 2, Some(seen.clone()), true) });
+    let line = skuld::wait_until("the stall line", 30, || {
+        lock(&seen).iter().find(|l| l.contains("stalled:")).cloned()
+    });
+    release.store(true, Ordering::Release);
+    worker.unpark();
+    dog.stop();
+    rt.shutdown_timeout(Duration::from_secs(2));
+    assert!(
+        line.contains("frames of") && line.contains("parked_in_a_sync_wait"),
+        "{line}"
+    );
+}
+
+/// The stall verdict never waits on this feature: a thread that blocks the signal gives the text that says so, at once
+/// (within the bound), and the capture of another thread works after it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_thread_that_blocks_the_signal_gives_no_frames_and_the_verdict_goes_on() {
+    let release = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let held = release.clone();
+    let blocker = saman::spawn_thread("test-blocks-signal", move || {
+        // SAFETY: the set holds one signal of this process; the call changes this thread's mask only.
+        unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGPROF);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        }
+        // SAFETY: gettid(2) takes no argument.
+        let tid = unsafe { libc::syscall(libc::SYS_gettid) };
+        tx.send((tid, std::thread::current())).unwrap();
+        parked_in_a_sync_wait(&held);
+    })
+    .unwrap();
+    let (tid, thread) = rx.recv().unwrap();
+    let started = stund::real::instant();
+    let said = frames::top(tid);
+    let took = started.elapsed();
+    // the text that says so, and the function of the thread's instruction pointer when the kernel gives it
+    assert!(said.starts_with(frames::SILENT), "{said}");
+    assert!(said.contains("its instruction pointer is in"), "{said}");
+    // the bound is 200 ms: a verdict that waited past this would be a hang of the watchdog
+    assert!(took < Duration::from_secs(5), "took {took:?}");
+    release.store(true, Ordering::Release);
+    thread.unpark();
+    blocker.join().unwrap();
+}
+
 /// A hub that ends stops its watchdog first: the runtime's shutdown ends the heartbeat, and a watchdog still running
 /// then reported a stall that was the hub's exit (one a perf run, "no named task", never ended).
 #[test]
 fn a_stopped_watchdog_reports_no_stall_when_the_runtime_ends() {
     let rt = saman::Executor::new(2).unwrap();
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
-    let dog = rt.block_on(async { start_to(Duration::from_millis(200), 2, Some(seen.clone())) });
+    let dog =
+        rt.block_on(async { start_to(Duration::from_millis(200), 2, Some(seen.clone()), false) });
     // the canaries have ticked: the watchdog is watching a live runtime
     skuld::wait_until("the first ticks", 30, || {
         dog.beats()

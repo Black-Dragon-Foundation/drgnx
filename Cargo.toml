@@ -75,7 +75,9 @@ gix = { version = "=0.90.0", default-features = false, features = ["sha1", "inde
 inotify = { version = "0.11", default-features = false }
 rustix = { version = "1.1", features = ["fs", "process", "net", "thread"] }
 libc = "0.2"
-hyper = { version = "1.12", features = ["server", "client", "http1"] }
+# eykt's stall line names the frames of a held thread (`eykt::stall::frames`); already in the lock through tokio's task dump
+backtrace = "0.3"
+hyper ={ version = "1.12", features = ["server", "client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "server", "http1", "client-legacy", "client-proxy"] }
 http-body-util = "0.1"
 # the CDP broker's websocket server on cdp.sock, on the hyper above; `unstable-split` reads and writes it from two tasks

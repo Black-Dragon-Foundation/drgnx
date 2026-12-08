@@ -1904,6 +1904,7 @@ name = "eykt"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "backtrace",
  "eitri",
  "gleipnir",
  "libc",
