@@ -274,9 +274,13 @@ async fn drive_at<T>(
             }
             // the session reads the skew on both ends' wall clocks: the hub's OFFSET is the runner's clock behind
             let ev = match ev {
-                LinkEvent::Clock { runner, mut skew } => {
+                LinkEvent::Clock {
+                    runner,
+                    mut skew,
+                    slow,
+                } => {
                     skew.ms -= offset as i64 * 1000;
-                    LinkEvent::Clock { runner, skew }
+                    LinkEvent::Clock { runner, skew, slow }
                 }
                 ev => ev,
             };

@@ -624,6 +624,8 @@ struct Remote {
     check: Option<Check>,
     /// The runner's clock against the hub's, from its last `pong`.
     skew: Option<health::Skew>,
+    /// The oldest call its `serve` had in flight at its last `pong` (serve frame loop design, item 5): none, none.
+    slow: Option<sleipnir::proto::SlowCall>,
     /// The hub's time (the queue's clock, seconds) at the last event of its link, any frame: none until one came.
     heard_at: Option<u64>,
     /// What its last `hello` said of linger: without it the runner's jobs end with its login, so an attempt there gets
@@ -1999,6 +2001,7 @@ impl Queue {
                 next_check: 0,
                 check: None,
                 skew: None,
+                slow: None,
                 heard_at: None,
                 linger: true,
                 ready: None,

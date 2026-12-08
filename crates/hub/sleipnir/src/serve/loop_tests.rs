@@ -1,0 +1,343 @@
+//! `serve`'s loop with its calls on their classes (serve frame loop design, items 2, 3 and 5): the loop runs on a
+//! thread of its own over a link the test plays the hub on, and the fake platform holds one of its calls at a gate.
+//!
+//! test-pattern: [D] the real loop (`run_on`) over channels, the fake machine; waits are for frames or for the gate's
+//! word, bounded in real time.
+
+use super::platform::fake::{Fake, Gate};
+use super::*;
+use crate::proto::{FrameReader, SlowCall};
+use std::sync::mpsc::{Receiver, Sender};
+
+/// How long a test waits for a frame it expects (a failure's bound, never what makes a test pass).
+const WAIT: Duration = Duration::from_secs(20);
+
+/// The hub's end of the link: frames to `serve`, and the frames it wrote.
+struct Hub {
+    to: Option<Sender<Vec<u8>>>,
+    from: Receiver<Frame>,
+    ended: Receiver<i32>,
+}
+
+/// Bytes from a channel, as a pipe gives them: an end when the sender is gone.
+struct ChanRead {
+    rx: Receiver<Vec<u8>>,
+    buf: Vec<u8>,
+    at: usize,
+}
+
+impl Read for ChanRead {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.at == self.buf.len() {
+            match self.rx.recv() {
+                Ok(b) => {
+                    self.buf = b;
+                    self.at = 0;
+                }
+                Err(_) => return Ok(0),
+            }
+        }
+        let n = out.len().min(self.buf.len() - self.at);
+        out[..n].copy_from_slice(&self.buf[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
+}
+
+/// Bytes into a channel.
+struct ChanWrite(Sender<Vec<u8>>);
+
+impl Write for ChanWrite {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        self.0
+            .send(b.to_vec())
+            .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The config of a test's `serve` in D.
+fn cfg(d: &Path) -> Config {
+    Config {
+        root: d.join("root"),
+        prefix: "t".into(),
+        hub_id: "hubA".into(),
+        profile: Profile::Dedicated,
+        name: "fake".into(),
+        watchdog: None,
+        allow: Default::default(),
+        reserve_mib: None,
+        io_pct: None,
+        island: None,
+        features: vec![],
+        exe: None,
+        scheduler: None,
+        light: false,
+    }
+}
+
+/// `serve`'s loop on a thread over the fake FAKE in D; the hub's end of its link.
+fn start(d: &Path, fake: Fake) -> Hub {
+    let (to, rx) = mpsc::channel();
+    let (out_tx, out_rx) = mpsc::channel();
+    let (frames_tx, from) = mpsc::channel();
+    let (ended_tx, ended) = mpsc::channel();
+    let cfg = cfg(d);
+    let input = ChanRead {
+        rx,
+        buf: vec![],
+        at: 0,
+    };
+    saman::spawn_thread("serve-under-test", move || {
+        let rc = run_on(cfg, input, ChanWrite(out_tx), move |_| {
+            Ok(Box::new(fake) as Box<dyn Platform>)
+        });
+        saman::delivered(ended_tx.send(rc), "the test's end");
+    })
+    .unwrap();
+    saman::spawn_thread("hub-reads", move || {
+        let mut r = FrameReader::new(std::io::BufReader::new(ChanRead {
+            rx: out_rx,
+            buf: vec![],
+            at: 0,
+        }));
+        while let Ok(Some(f)) = r.read() {
+            if frames_tx.send(f).is_err() {
+                return;
+            }
+        }
+    })
+    .unwrap();
+    Hub {
+        to: Some(to),
+        from,
+        ended,
+    }
+}
+
+impl Hub {
+    fn send(&self, f: &Frame) {
+        let mut w = FrameWriter::new(Vec::new());
+        w.write(f).unwrap();
+        if let Some(to) = &self.to {
+            to.send(w.into_inner()).unwrap();
+        }
+    }
+
+    /// The first frame PICK takes within WITHIN; none when it did not come.
+    fn next_within<T>(
+        &self,
+        within: Duration,
+        mut pick: impl FnMut(&Frame) -> Option<T>,
+    ) -> Option<T> {
+        let begun = stund::real::instant();
+        loop {
+            let left = within.checked_sub(begun.elapsed())?;
+            match self.from.recv_timeout(left) {
+                Ok(f) => {
+                    if let Some(t) = pick(&f) {
+                        return Some(t);
+                    }
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// The first frame PICK takes; WHAT names it when it does not come.
+    fn next<T>(&self, what: &str, pick: impl FnMut(&Frame) -> Option<T>) -> T {
+        self.next_within(WAIT, pick)
+            .unwrap_or_else(|| panic!("no {what} within {} s", WAIT.as_secs()))
+    }
+
+    fn hello(&self) {
+        self.send(&Frame::Hello {
+            version: PROTO_VERSION,
+            hub_id: "hubA".into(),
+        });
+    }
+
+    /// The link ends: `serve` exits.
+    fn close(mut self) {
+        self.to = None;
+        let rc = self.ended.recv_timeout(WAIT).expect("serve ended");
+        assert_eq!(rc, 0);
+    }
+}
+
+fn ping(at: u64) -> Frame {
+    Frame::Ping { at, ms: at * 1000 }
+}
+
+/// The pong to `ping(AT)`: its slow call.
+fn pong(at: u64) -> impl FnMut(&Frame) -> Option<Option<SlowCall>> {
+    move |f| match f {
+        Frame::Pong { at: a, slow, .. } if *a == at => Some(slow.clone()),
+        _ => None,
+    }
+}
+
+fn r(job: &str) -> JobRef {
+    JobRef {
+        job: job.into(),
+        attempt: 1,
+        nonce: crate::proto::Nonce([1; 16]),
+    }
+}
+
+fn offer(job: &str) -> Frame {
+    Frame::Offer {
+        r: r(job),
+        spec: Box::new(super::tests_spec()),
+        priority: forseti::Priority::P3,
+        expected: None,
+        input_key: String::new(),
+        grant_hint: None,
+        sizing: None,
+    }
+}
+
+/// A fake machine in D whose calls named HELD wait at a gate.
+fn gated(d: &Path, held: &'static str) -> (Fake, Sender<()>, Receiver<&'static str>) {
+    let runtime = d.join("run");
+    fs::create_dir_all(&runtime).unwrap();
+    let (gate, open, said) = Gate::new(held);
+    let fake = Fake {
+        gate: Some(gate),
+        ..Fake::new(runtime)
+    };
+    (fake, open, said)
+}
+
+/// Waits until the gate hears the call NAME.
+fn heard(said: &Receiver<&'static str>, name: &str) {
+    let begun = stund::real::instant();
+    while let Ok(n) = said.recv_timeout(WAIT.saturating_sub(begun.elapsed())) {
+        if n == name {
+            return;
+        }
+    }
+    panic!("the fake never heard `{name}`");
+}
+
+/// [D] (serve frame loop design, item 2: a slow machine call ended the link on 2026-12-08) While the hello's contract
+/// call is held, a `ping` gets its `pong` within 200 ms of real time; the `hello-ok` follows when the call ends.
+#[test]
+fn a_pong_answers_while_a_blocking_call_is_held() {
+    let d = tempfile::tempdir().unwrap();
+    let (fake, open, said) = gated(d.path(), "contract");
+    let hub = start(d.path(), fake);
+    hub.hello();
+    heard(&said, "contract");
+    hub.send(&ping(7));
+    assert!(
+        hub.next_within(Duration::from_millis(200), pong(7))
+            .is_some(),
+        "no pong within 200 ms while the contract call is held"
+    );
+    drop(open);
+    hub.next("the hello-ok", |f| {
+        matches!(f, Frame::HelloOk { .. }).then_some(())
+    });
+    hub.close();
+}
+
+/// [D] (serve frame loop design, item 5) The pong names the oldest call in flight: the held contract call, with an age
+/// at least the time it has been held.
+#[test]
+fn a_pong_names_the_oldest_slow_call() {
+    let d = tempfile::tempdir().unwrap();
+    let (fake, open, said) = gated(d.path(), "contract");
+    let hub = start(d.path(), fake);
+    hub.hello();
+    heard(&said, "contract");
+    let held_since = stund::real::instant();
+    // a second call lines up behind it: the pong still names the oldest
+    hub.send(&Frame::Probe);
+    hub.send(&ping(8));
+    let held_ms = u64::try_from(held_since.elapsed().as_millis()).unwrap();
+    let slow = hub.next("the pong", pong(8)).expect("a slow call named");
+    assert_eq!(slow.label, "hello", "{slow:?}");
+    assert_eq!(slow.attempt, None, "{slow:?}");
+    assert!(slow.age_ms >= held_ms, "{slow:?}, held {held_ms} ms");
+    drop(open);
+    hub.next("the hello-ok", |f| {
+        matches!(f, Frame::HelloOk { .. }).then_some(())
+    });
+    hub.send(&ping(9));
+    hub.next("the pong after", pong(9));
+    hub.close();
+}
+
+/// [D] (serve frame loop design, item 3) A `cancel` that comes while its attempt's launch is held waits its turn: the
+/// loop goes on (a ping is answered), the kill comes after the launch, in order.
+#[test]
+fn a_frame_for_a_busy_attempt_waits_its_turn() {
+    let d = tempfile::tempdir().unwrap();
+    let (fake, open, said) = gated(d.path(), "launch");
+    let calls = fake.calls.clone();
+    let hub = start(d.path(), fake);
+    hub.hello();
+    hub.next("the hello-ok", |f| {
+        matches!(f, Frame::HelloOk { .. }).then_some(())
+    });
+    hub.send(&offer("j1"));
+    hub.next("the admit", |f| {
+        matches!(f, Frame::Admit { .. }).then_some(())
+    });
+    hub.send(&Frame::Start {
+        r: r("j1"),
+        image: Some("img".into()),
+        env: vec![],
+        net_hosts: vec![],
+        net: vec![],
+        pins: vec![],
+        parser: String::new(),
+    });
+    heard(&said, "launch");
+    hub.send(&Frame::Cancel { r: r("j1") });
+    hub.send(&ping(3));
+    hub.next("the pong while the launch is held", pong(3));
+    assert!(
+        saman::lock(&calls).killed.is_empty(),
+        "the cancel ran before the launch ended"
+    );
+    drop(open);
+    hub.next("started", |f| {
+        matches!(f, Frame::Started { .. }).then_some(())
+    });
+    heard(&said, "kill");
+    assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+    hub.close();
+}
+
+/// [D] (serve frame loop design, item 2) With the admission class full (one offer held in the admission, sixteen
+/// waiting for it), the next offer is refused at once, saying so; the loop never waits for the class.
+#[test]
+fn a_full_class_refuses_an_offer_and_never_waits() {
+    let d = tempfile::tempdir().unwrap();
+    let (fake, open, said) = gated(d.path(), "reservations");
+    let hub = start(d.path(), fake);
+    hub.hello();
+    hub.next("the hello-ok", |f| {
+        matches!(f, Frame::HelloOk { .. }).then_some(())
+    });
+    hub.send(&offer("j0"));
+    heard(&said, "reservations");
+    for n in 1..=17 {
+        hub.send(&offer(&format!("j{n}")));
+    }
+    hub.send(&ping(4));
+    let why = hub
+        .next_within(WAIT, |f| match f {
+            Frame::Refuse { why, .. } if why.contains("full") => Some(why.clone()),
+            _ => None,
+        })
+        .expect("no refusal for a full class while the admission is held");
+    assert!(why.contains("serve-admit"), "{why}");
+    drop(open);
+    hub.close();
+}

@@ -68,9 +68,11 @@ pub enum LinkEvent {
         upto: u64,
     },
     /// The runner's clock against the hub's, read from its `pong` to the hub's `ping`: the health check's clock reading.
+    /// SLOW: the oldest call its `serve` had in flight as it answered (none: none).
     Clock {
         runner: String,
         skew: super::health::Skew,
+        slow: Option<sleipnir::proto::SlowCall>,
     },
     /// The link is lost (no frame for 45 s, an EOF without `bye`, a channel error): never a job's result.
     Lost { runner: String, why: String },
@@ -260,16 +262,20 @@ async fn read_loop(
                         at,
                         ms,
                         now_ms: got_ms,
+                        slow: None,
                     }),
                     "out send",
                 );
             }
-            Frame::Pong { ms, now_ms, .. } => {
+            Frame::Pong {
+                ms, now_ms, slow, ..
+            } => {
                 if ms > 0 && now_ms > 0 {
                     annall::done(
                         events.send(LinkEvent::Clock {
                             runner: runner.clone(),
                             skew: super::health::skew_of(ms, now_ms, got_ms),
+                            slow,
                         }),
                         "events send",
                     );
@@ -535,7 +541,13 @@ pub(super) mod tests {
                 ms: 0,
             })
             .unwrap();
-            w.write(&Frame::Pong { at, ms, now_ms: ms }).unwrap();
+            w.write(&Frame::Pong {
+                at,
+                ms,
+                now_ms: ms,
+                slow: None,
+            })
+            .unwrap();
             w.write(&Frame::Bye { why: "done".into() }).unwrap();
             tokio::io::AsyncWriteExt::write_all(&mut answer, &w.into_inner())
                 .await

@@ -1393,6 +1393,23 @@ mod tests {
         assert!(!text.contains("s old"), "{text}");
     }
 
+    /// Pattern D (serve frame loop design, item 5): a runner whose `serve` has a call stuck past the hub's bound says
+    /// which, for which attempt and for how long, in at most 60 columns; a link with none says nothing of it.
+    #[test]
+    fn runner_list_shows_a_slow_call() {
+        let mut r = runner("desktop", "ready");
+        r["link"] = json!({"ping_ms": 24, "skew_ms": 0, "skew_within_ms": 12, "heard_at": 50_004,
+                           "slow": {"label": "launch", "attempt": "j1.2", "age_ms": 75_400}});
+        let text = format_list_at(&json!({"runners": [r]}), 50_005);
+        assert!(
+            text.contains("serve's `launch` (j1.2) runs for 75 s"),
+            "{text}"
+        );
+        assert!(text.lines().all(|l| l.chars().count() <= WIDTH), "{text}");
+        let text = format_list_at(&json!({"runners": [runner("desktop", "ready")]}), 50_005);
+        assert!(!text.contains("runs for"), "{text}");
+    }
+
     /// Pattern D: the list is the design's columns, in at most 60 columns, a runner that is out of rotation says why.
     #[test]
     fn list_matches_the_designs_columns() {

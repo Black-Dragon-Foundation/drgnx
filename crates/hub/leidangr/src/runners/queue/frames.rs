@@ -278,9 +278,10 @@ impl Queue {
                 }
             }
             // read where the pong was received (the session), never against this event's handling
-            LinkEvent::Clock { runner, skew } => {
+            LinkEvent::Clock { runner, skew, slow } => {
                 if let Some(r) = st.runners.get_mut(&runner) {
                     r.skew = Some(skew);
+                    r.slow = slow;
                 }
             }
             LinkEvent::Lost { runner, why } => {

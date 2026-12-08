@@ -344,6 +344,14 @@ impl Core {
             skew_within_ms: skew.within_ms,
             heard_at,
             ready_at_ms: r.ready.as_ref().and_then(|x| x.sampled_ms),
+            slow: r
+                .slow
+                .as_ref()
+                .map(|s| runstav::methods::runners::SlowCall {
+                    label: s.label.clone(),
+                    attempt: s.attempt.clone(),
+                    age_ms: s.age_ms,
+                }),
         })
     }
 

@@ -27,6 +27,8 @@ mod copies;
 pub mod disk;
 mod frame_loop;
 mod ladder_link;
+#[cfg(test)]
+mod loop_tests;
 pub mod outbox;
 pub mod platform;
 #[cfg(test)]
@@ -720,6 +722,7 @@ impl<W: Write> Serve<W> {
                 at,
                 ms,
                 now_ms: now_ms(),
+                slow: None,
             }),
             Frame::Bye { .. } => {
                 self.send(&Frame::Bye {

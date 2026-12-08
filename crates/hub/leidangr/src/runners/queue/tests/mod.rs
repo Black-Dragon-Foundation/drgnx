@@ -306,6 +306,7 @@ fn check_answered(q: &Queue, name: &str, verdict: &str, now: u64) {
                 ms: 0,
                 within_ms: 5,
             },
+            slow: None,
         },
         now,
     );
@@ -506,6 +507,7 @@ fn a_link_lost_during_the_check_abandons_it_and_the_next_passes() {
                     ms: 0,
                     within_ms: 5,
                 },
+                slow: None,
             },
             111,
         );
