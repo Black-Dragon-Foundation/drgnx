@@ -261,6 +261,8 @@ impl Model {
     /// Read the text again (lines only: marks, folds and the trail are positions and stay).
     pub fn rebuild(&mut self, buf: &Buffer) {
         let background = buf.len_bytes() >= BACKGROUND_BYTES;
+        // the build that runs reads a text that is gone: it ends, with its copy of it
+        self.build_cancel.cancel();
         self.generation += 1;
         self.text_gen += 1;
         self.widths = widths();
