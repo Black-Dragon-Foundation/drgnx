@@ -27,6 +27,7 @@ tokio.workspace = true
 tracing.workspace = true
 rustix.workspace = true
 libc.workspace = true
+backtrace.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
