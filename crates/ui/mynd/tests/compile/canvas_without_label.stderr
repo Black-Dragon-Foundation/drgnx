@@ -8,7 +8,7 @@ note: method defined here
  --> src/spatial/mod.rs
   |
   |     pub fn canvas(&mut self, label: &str, draw: impl Fn(&Rd, &mut Pen) + 'static) -> BlockRef<'_> {
-  |            ^^^^^^            -----------
+  |            ^^^^^^
 help: provide the argument
   |
 6 |         ui.canvas(/* &str */, move |_r: &mynd::Rd, _pen: &mut mynd::spatial::Pen| {});

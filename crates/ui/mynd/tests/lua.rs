@@ -216,6 +216,8 @@ end)
             at(400.0, 100.0),
         )
         .expect("ui.match over 12,000 items");
+    // The first read starts the job on the pool (the old, empty result shows meanwhile); settling lands it.
+    assert_eq!(text(&docs, &mut e, i), "0 hits");
     e.settle_blocking();
     let want = (0..12_000)
         .filter(|n| format!("file-{n}.rs").contains('9'))
