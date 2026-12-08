@@ -329,19 +329,26 @@ pub fn parse(t: &Table, argv: impl IntoIterator<Item = OsString>) -> villa::Resu
     }
 }
 
+/// A line on stderr. A closed stderr leaves nothing else to tell, so the write's failure is dropped.
+fn err(line: &str) {
+    annall::cli_err(line).unwrap_or_default();
+}
+
 /// The text of a usage error, with the line that says where the help is.
 fn fail_usage(t: &Table, path: &[&str], e: &villa::Error) -> ExitCode {
     let mut more = vec![t.program()];
     more.extend(path);
-    annall::err_line(&format!("{}: {}", t.program(), e.message()));
-    annall::err_line(&format!("try `{} --help`", more.join(" ")));
+    err(&format!("{}: {}", t.program(), e.message()));
+    err(&format!("try `{} --help`", more.join(" ")));
     ExitCode::from(2)
 }
 
 fn print_help(t: &Table, path: &[&str]) -> ExitCode {
     match crate::help(t, path) {
         Ok(text) => {
-            annall::out_text(&text);
+            if annall::cli_out(text.trim_end()).is_err() {
+                return ExitCode::FAILURE;
+            }
             ExitCode::SUCCESS
         }
         Err(e) => fail_usage(t, &[], &e),
@@ -376,12 +383,12 @@ pub fn run(t: &Table, argv: impl IntoIterator<Item = OsString>) -> ExitCode {
             Some(h) => match h(&m) {
                 Ok(code) => code,
                 Err(e) => {
-                    annall::err_line(&format!("{}: {}", t.program(), e.message()));
+                    err(&format!("{}: {}", t.program(), e.message()));
                     ExitCode::FAILURE
                 }
             },
             None => {
-                annall::err_line(&format!(
+                err(&format!(
                     "{}: `{}` has no handler in this program",
                     t.program(),
                     cmd.path.join(" ")
