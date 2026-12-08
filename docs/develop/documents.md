@@ -39,18 +39,19 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
   repeated number would lose the edit.
 - **The save point** is a `Record::Saved { doc, upto, seqs }` in the journal itself: the file holds the text up to the
   event `upto`. A save has three steps, so the UI thread never writes a file:
-  1. `Document::save_job()` takes the file's path and the text now (`Refused` on a read-only document, `Invalid` on one
-     with no file), and queues a `Saving { upto, hash, seqs }` record: the intent, with the hash of the bytes. The job is
-     `Send`.
-  2. `SaveJob::run()` syncs the `Saving` record, then writes the file on any thread (atomically, bytes as they are, the
-     file's mode kept). It gives a `SaveReceipt`, which has no public constructor. `SaveJob::run_on(port)` also asks the
-     hub how far it has taken the journal (`StreamPort::taken`), on the job's worker and never on the UI thread.
-  3. `Document::saved(receipt)` (on the document's owner) writes the `Saved` record and starts the next segment, and, when
-     the receipt has the hub's position, retires the segments the hub has taken and the file no longer needs
-     (`Journal::retire`). A hub that does not answer retires nothing and never fails the save.
+  1. `Document::save_job()` (on the owner) takes the file's path, the text now, the event it reaches, the writers' next
+     numbers and a handle to the journal (`Refused` on a read-only document, `Invalid` on one with no file). It hashes
+     nothing, writes nothing and waits for nothing: the owner is the UI's thread. The job is `Send`.
+  2. `SaveJob::run()` does all the work, on any thread (the work pool): it hashes the bytes, queues a `Saving { upto,
+     hash, seqs }` record (the intent) and waits until it is on disk, writes the file (atomically, bytes as they are, the
+     file's mode kept), then queues the `Saved` record and starts the next segment. It gives a `SaveReceipt`, which has no
+     public constructor. `SaveJob::run_on(port)` then asks the hub how far it has taken the journal (`StreamPort::taken`)
+     and retires the segments the hub has taken and the file no longer needs (`Journal::retire`, which syncs the journal
+     first), on the job's worker. A hub that does not answer retires nothing and never fails the save.
+  3. `Document::saved(receipt)` (on the document's owner) only checks that the receipt is of this document.
 
   A restart replays the events after `upto`: an edit made while the job ran is replayed once, and none twice. A crash
-  between step 2 and step 3 leaves a `Saving` with no `Saved`: the restart hashes the file, and if it is the record's bytes
+  inside step 2, after the file write and before the `Saved` record, leaves a `Saving` with no `Saved`: the restart hashes the file, and if it is the record's bytes
   the save counts (and the missing `Saved` is written), else the file is the old one and the whole journal is replayed.
   `Document::save()` is the three steps in a row, for a caller that may wait on the disk (`save_on(port)` with the hub
   ask). Nothing else writes a document's file.

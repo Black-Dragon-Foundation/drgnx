@@ -40,6 +40,42 @@ fn records(dir: &std::path::Path, name: &str) -> Vec<Record> {
 }
 
 #[test]
+fn a_saving_with_no_saved_counts_only_when_the_file_has_its_hash() {
+    let sb = raun::Sandbox::new();
+    let (root, _dir) = folder(&sb);
+    let j = Journal::open(&root, DOC).expect("open");
+    j.append(&ev(0)).expect("append");
+    j.append(&ev(1)).expect("append");
+    let hash = skra::content_hash(b"the text of the file");
+    j.saving(DOC, Some(ev(1).id), hash, vec![(W, 2)])
+        .expect("the intent")
+        .sync()
+        .expect("the intent is on disk");
+    // the process dies after the file write and before the save point: there is no `Saved` record
+    let held = Journal::read_unsaved(&root, DOC, &|h| Ok(*h == hash)).expect("reads");
+    assert!(
+        held.events.is_empty(),
+        "the file has the bytes of the intent: the events up to it are in the file"
+    );
+    assert_eq!(
+        held.resolved,
+        Some(Some(ev(1).id)),
+        "the restore writes the missing save point"
+    );
+    let old = Journal::read_unsaved(&root, DOC, &|_| Ok(false)).expect("reads");
+    assert_eq!(
+        old.events.len(),
+        2,
+        "the file is the old one: every event is replayed"
+    );
+    assert_eq!(
+        old.seqs.get(&W),
+        Some(&2),
+        "the writer's next number is kept either way"
+    );
+}
+
+#[test]
 fn a_reader_stays_in_a_segment_that_has_no_end_record() {
     let sb = raun::Sandbox::new();
     let (root, dir) = folder(&sb);

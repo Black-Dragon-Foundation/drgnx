@@ -349,8 +349,60 @@ fn remote_events_are_journaled_so_a_restart_gives_the_same_text() {
     assert_eq!(text(&back.expect("replays")), "XYZab!");
 }
 
+/// The records of the journal segment `n` of document `doc`, as they are on disk.
+fn segment_records(root: &std::path::Path, doc: DocId, n: u32) -> Vec<skra::Record> {
+    let dir = root.join(format!("{:016x}", doc.0));
+    skra::Segment::reader(&dir, &format!("{n:04}.seg"), 0)
+        .map(|r| r.expect("a whole record").1)
+        .collect()
+}
+
+fn is_save_record(r: &skra::Record) -> bool {
+    matches!(r, skra::Record::Saving { .. } | skra::Record::Saved { .. })
+}
+
 #[test]
-fn a_crash_after_the_file_write_and_before_the_save_mark_replays_nothing_twice() {
+fn a_held_save_job_has_done_no_journal_write_and_the_owner_still_answers_edits() {
+    let sb = raun::Sandbox::new();
+    let root = sb.home().join("journals");
+    let path = file(&sb, "a.txt", "hello");
+    let mut d = Document::open_file(&path, false)
+        .expect("open")
+        .with_journal_root(root.clone());
+    d.edit(ME, ins(5, " world")).expect("typing");
+    let job = d.save_job().expect("the owner takes the job");
+    d.sync_journal().expect("sync");
+    assert!(
+        !segment_records(&root, d.id, 0).iter().any(is_save_record),
+        "taking the job hashes nothing and writes no save record: that is the worker's"
+    );
+    d.edit(ME, ins(11, "!"))
+        .expect("the owner answers an edit while the job is held");
+    assert_eq!(text(&d), "hello world!");
+    assert_eq!(
+        eitri::fs::read_to_string(&path).expect("reads"),
+        "hello",
+        "the file is not written until the job runs"
+    );
+    let receipt = job.run().expect("the worker runs it");
+    d.saved(receipt)
+        .expect("the receipt lands, and writes nothing");
+    d.sync_journal().expect("sync");
+    let saves: Vec<skra::Record> = segment_records(&root, d.id, 0)
+        .into_iter()
+        .filter(is_save_record)
+        .collect();
+    assert!(
+        matches!(
+            saves.as_slice(),
+            [skra::Record::Saving { .. }, skra::Record::Saved { .. }]
+        ),
+        "the job wrote the intent and then the save point"
+    );
+}
+
+#[test]
+fn a_save_point_the_job_wrote_survives_a_receipt_that_never_landed() {
     let sb = raun::Sandbox::new();
     let root = sb.home().join("journals");
     let path = file(&sb, "a.txt", "hello");

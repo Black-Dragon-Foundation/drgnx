@@ -37,6 +37,12 @@ pub struct Journal {
     cur: Mutex<Cur>,
 }
 
+impl std::fmt::Debug for Journal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Journal").field("dir", &self.dir).finish()
+    }
+}
+
 /// The document id of a file: a hash (FNV-1a, 64 bits) of its path, so the same file has the same id (and the same journal)
 /// after a restart. The editor and the hub both call this; the hub's stream assigns its own ids when the document joins one.
 pub fn doc_id_of(path: &Path) -> DocId {

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
-use skra::{DocId, Event, EventId, Journal, JournalPos, Op, Segment, StreamId, Version, WriterId};
+use skra::{DocId, Event, EventId, Journal, Op, StreamId, Version, WriterId};
 use vefr::{Buffer, Edit, Stamp, WriterKey};
 
 use crate::port::{ReqId, StreamPort, UndoScope};
@@ -119,53 +119,59 @@ pub struct Document {
     next_req: u64,
 }
 
-/// A save, ready to run: the file's path and the bytes to write. It holds no document, so it runs on any thread.
+/// A save, ready to run: the file's path, the bytes to write and a handle to the document's journal. It holds no document,
+/// so it runs on any thread. Everything that costs time is in [`SaveJob::run`]; the owner only takes the job.
 #[derive(Debug)]
 pub struct SaveJob {
     doc: DocId,
     path: PathBuf,
     bytes: Vec<u8>,
     upto: Option<EventId>,
-    /// The journal's segment that holds this save's `Saving` record: synced before the file is replaced.
-    sync: Option<Segment>,
+    /// Each writer's next event number when the job took its text.
+    seqs: Vec<(WriterId, u64)>,
+    journal: Option<Arc<Journal>>,
 }
 
 impl SaveJob {
-    /// Waits until the `Saving` record is on disk, then writes the file (atomically: the old file stays whole until the new
-    /// one is complete; the file's mode is kept). It never writes a journal record itself.
+    /// On the worker: hashes the bytes, queues the `Saving` record (the intent, with the hash) and waits until it is on disk,
+    /// writes the file (atomically: the old file stays whole until the new one is complete; the file's mode is kept), then
+    /// queues the `Saved` record, the save point at the event the text reached. Without a journal only the file is written.
     pub fn run(self) -> villa::Result<SaveReceipt> {
-        if let Some(seg) = &self.sync {
-            seg.sync()?;
+        if let Some(j) = &self.journal {
+            let hash = skra::content_hash(&self.bytes);
+            j.saving(self.doc, self.upto, hash, self.seqs.clone())?
+                .sync()?;
         }
         eitri::replace_file(&self.path, &self.bytes).map_err(|e| {
             villa::Error::io("The file could not be written.").with_detail(format!("{e:?}"))
         })?;
-        Ok(SaveReceipt {
-            doc: self.doc,
-            upto: self.upto,
-            taken: None,
-        })
+        if let Some(j) = &self.journal {
+            j.mark_saved(self.doc, self.upto, self.seqs)?;
+        }
+        Ok(SaveReceipt { doc: self.doc })
     }
 
-    /// [`Self::run`], then asks the hub through `port` how far it has taken this document's journal, so the save can
-    /// retire the segments the hub has. The ask is on this thread (the job's worker), never the UI thread; a hub that
-    /// does not answer gives no position, and the save is the same.
+    /// [`Self::run`], then asks the hub through `port` how far it has taken this document's journal and retires the
+    /// segments the hub has and the file no longer needs (`Journal::retire`, which syncs the journal first). All of it is on
+    /// this thread, the job's worker, never the owner. A hub that does not answer gives no position and nothing is retired,
+    /// and the save is the same. A disk error in the retire is returned (the file and its save point are already written).
     pub fn run_on(self, port: &dyn StreamPort) -> villa::Result<SaveReceipt> {
-        let doc = self.doc;
-        let mut receipt = self.run()?;
-        receipt.taken = port.taken(doc);
+        let (doc, journal) = (self.doc, self.journal.clone());
+        let receipt = self.run()?;
+        if let Some(j) = journal
+            && let Some(taken) = port.taken(doc)
+        {
+            j.retire(taken)?;
+        }
         Ok(receipt)
     }
 }
 
-/// What a finished [`SaveJob`] gives: the proof that the file is written, and the event its text reached.
+/// What a finished [`SaveJob`] gives: the proof that the file and its save point are written.
 /// [`Document::saved`] takes it. It has no public constructor.
 #[derive(Debug)]
 pub struct SaveReceipt {
     doc: DocId,
-    upto: Option<EventId>,
-    /// How far the hub had taken the journal when the job asked (see [`SaveJob::run_on`]).
-    taken: Option<JournalPos>,
 }
 
 fn now_ms() -> u64 {
@@ -228,23 +234,17 @@ impl Document {
         };
         let rope = self.buffer.rope();
         let bytes = rope.bytes_in(0..rope.len())?;
-        let (id, upto, hash, seqs) = (
-            self.id,
-            self.last_journaled,
-            skra::content_hash(&bytes),
-            self.seqs_list(),
-        );
-        // the intent goes into the journal now (queued, no wait); the job syncs it before the file is replaced
-        let sync = match self.journal()? {
-            Some(j) => Some(j.saving(id, upto, hash, seqs)?),
-            None => None,
-        };
+        // the owner only takes what the job needs: the bytes, the event they reach and the writers' numbers. The hash, the
+        // journal records, the disk waits and the file write are all the job's, on its worker (spec 4.7.1).
+        let (doc, upto, seqs) = (self.id, self.last_journaled, self.seqs_list());
+        let journal = self.journal()?.cloned();
         Ok(SaveJob {
-            doc: id,
+            doc,
             path,
             bytes,
             upto,
-            sync,
+            seqs,
+            journal,
         })
     }
 
@@ -253,21 +253,13 @@ impl Document {
         self.seqs.iter().map(|(w, n)| (*w, *n)).collect()
     }
 
-    /// The file of a finished job is written: the journal gets its save point, at the event the job's text reached.
-    /// Edits made since the job took its text come after the point and are replayed once. Only a [`SaveReceipt`] can make
-    /// a save point, so one never comes without the file write. `Invalid` for another document's receipt. Without a
-    /// journal root nothing is kept.
+    /// The receipt of a finished job lands. The job has written the file and, in the same worker step, the journal's save
+    /// point at the event its text reached (and retired the segments the hub has taken, when it was run with a port): the
+    /// owner writes nothing and waits for nothing. Edits made since the job took its text come after the point and are
+    /// replayed once. `Invalid` for another document's receipt.
     pub fn saved(&mut self, receipt: SaveReceipt) -> villa::Result<()> {
         if receipt.doc != self.id {
             return Err(villa::Error::invalid("This save is of another document."));
-        }
-        let (id, seqs) = (self.id, self.seqs_list());
-        if let Some(j) = self.journal()? {
-            j.mark_saved(id, receipt.upto, seqs)?;
-            if let Some(taken) = receipt.taken {
-                // the hub has these segments and the file no longer needs them
-                j.retire(taken)?;
-            }
         }
         Ok(())
     }
