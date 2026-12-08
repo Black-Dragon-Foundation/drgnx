@@ -68,6 +68,8 @@ pub struct ChromeDocs {
     user: Option<Lua>,
     dir: Option<PathBuf>,
     watch: Option<Watch>,
+    /// The watch is on the overrides' folder itself (not on a folder above it, while the folder is not made yet).
+    watching_dir: bool,
     /// The parts whose override is loaded now.
     overridden: BTreeSet<String>,
     /// The parts whose last override load failed (their notice is said once, and taken away when one loads).
@@ -111,6 +113,7 @@ impl ChromeDocs {
             user,
             dir,
             watch: None,
+            watching_dir: false,
             overridden: BTreeSet::new(),
             failed: BTreeSet::new(),
             open: BTreeMap::new(),
@@ -149,18 +152,31 @@ impl ChromeDocs {
         }
     }
 
-    /// Make the watch again over the override files that are loaded and the folder.
+    /// Make the watch again over the override files that are loaded and the folder. A folder that is not there yet is
+    /// not given up: its nearest folder that exists is watched, and the folder is watched as soon as it is made.
     fn rewatch(&mut self) {
         let (Some(user), Some(dir)) = (self.user.as_mut(), self.dir.clone()) else {
             return;
         };
-        if !dir.is_dir() {
+        self.watching_dir = dir.is_dir();
+        let target = if self.watching_dir {
+            Some(dir)
+        } else {
+            dir.ancestors()
+                .skip(1)
+                .find(|a| a.is_dir())
+                .map(Path::to_path_buf)
+        };
+        let Some(target) = target else {
             self.watch = None;
             return;
-        }
-        match user.watch_dirs(&[dir]) {
+        };
+        match user.watch_dirs(&[target]) {
             Ok(w) => self.watch = Some(w),
-            Err(err) => tracing::warn!("the chrome's overrides are not watched: {err}"),
+            Err(err) => {
+                self.watch = None;
+                tracing::warn!("the chrome's overrides are not watched: {err}");
+            }
         }
     }
 
@@ -175,6 +191,19 @@ impl ChromeDocs {
             return false;
         };
         let mut paths = w.changed();
+        if !self.watching_dir {
+            // the folder was not there: something moved on the way to it. Watch what exists now; when the folder is
+            // there, read what it holds (the watch is made first, so a file made meanwhile is not missed).
+            if paths.is_empty() {
+                return false;
+            }
+            self.rewatch();
+            if !self.watching_dir {
+                return false;
+            }
+            self.load_overrides(e);
+            return !self.overridden.is_empty();
+        }
         paths.sort();
         paths.dedup();
         let mut any = false;

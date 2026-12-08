@@ -290,6 +290,11 @@ impl Snap {
         self.tabs.iter().find(|(_, x)| *x == o).map(|(id, _)| *id)
     }
 
+    /// The id of the group that object O is (none: no such group in the models).
+    pub fn group_id(&self, o: Obj<Group>) -> Option<u64> {
+        self.groups.iter().find(|g| g.obj == o).map(|g| g.id)
+    }
+
     /// The data, by its parts.
     pub fn parts(&self) -> &Parts {
         &self.parts

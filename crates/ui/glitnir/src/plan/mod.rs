@@ -138,6 +138,11 @@ impl Plan {
         self.mode = m;
     }
 
+    /// The cost model is MODEL from the next decision on (the kept or calibrated one replaces the default).
+    pub fn set_model(&mut self, model: CostModel) {
+        self.model = model;
+    }
+
     /// The device's state now. One that is awake (or cannot be made) ends a wake the plan asked for.
     pub fn set_device(&mut self, d: Device) {
         if d.awake || !d.available {

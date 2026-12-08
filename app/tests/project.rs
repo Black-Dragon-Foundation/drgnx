@@ -129,6 +129,8 @@ async fn opening_never_waits_for_the_hub() {
     let other = folder(&d.path().join("other"));
     app.open_command("project.open", json!({"path": other.to_string_lossy()})).unwrap();
     assert_eq!(app.title(), "other");
+    // the list is written on the work pool: it is there once the jobs sent so far ran
+    app.flush_io();
     assert_eq!(app.recent().unwrap(), vec![other, repo.clone()]);
     // the recent project at 1 is the repo again
     app.open_command("project.open-recent", json!({"index": 1})).unwrap();

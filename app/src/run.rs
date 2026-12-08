@@ -59,7 +59,7 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
         Mode::Overrides(stig::config().join("chrome"))
     })?;
     // what `ratatoskr update` did to the install: a rolled-back update now, a new hub version whenever the link says
-    crate::install::say_last_update(&runstav::paths::data_dir(&env), app.notices());
+    app.say_last_update(runstav::paths::data_dir(&env));
     app.watch_hub_version(crate::install::OWN_COMMIT);
     // no modal yet: a question is answered with its default (`index.delete` keeps the index) until the UI presents one
     app.set_ask(spurn::Ask::headless(pool.clone()));
@@ -83,10 +83,10 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
         .layer(LayerKind::Root, None)?;
     // the render plan picks the unit per change; the GPU wakes only when the plan asks for it
     let clock: std::sync::Arc<dyn stund::Provider> = std::sync::Arc::new(crate::displays::Clock);
-    let mut plan = glitnir::plan::Plan::new(
-        crate::render::cost_model(stig::state(), &pool),
-        clock.clone(),
-    );
+    // the plan starts on the default model; the file (or the first start's calibration) is read off the UI thread, and the
+    // plan has the model from the frame after it came
+    let mut plan = glitnir::plan::Plan::new(glitnir::plan::CostModel::default(), clock.clone());
+    drop(app.start_render_model(stig::state().to_path_buf(), pool.clone())?);
     let mut mode = crate::raster::gpu_mode(app.settings());
     plan.set_mode(mode);
     let gpu = logi::Gpu::new(pool.clone(), clock, app.notices().clone());
@@ -109,6 +109,9 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
         }
         // what the hub link posted, and a setting that changed (`ui.zoom`), show with the next frame
         app.poll_hub()?;
+        if let Some(m) = app.take_cost_model() {
+            raster.set_cost_model(m);
+        }
         let now = crate::raster::gpu_mode(app.settings());
         if now != mode {
             raster.set_gpu_mode(now);

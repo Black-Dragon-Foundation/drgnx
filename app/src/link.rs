@@ -8,8 +8,10 @@ use std::sync::Arc;
 
 /// What the link's tasks tell the UI thread. Each message only says what to read again; the state itself is read from
 /// its owner (the settings, the index's status), never carried here.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
+    /// The render plan's cost model was read or calibrated (`App::start_render_model`): the run loop gives it to the plan.
+    Model(Box<glitnir::plan::CostModel>),
     /// The settings changed (a bus change of `settings`, or a write that could not be saved): read them again.
     Settings,
     /// The open project's index was read (`app::index`): the UI thread's `Held` decides if the read is the newer one.

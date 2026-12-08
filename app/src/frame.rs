@@ -2,10 +2,11 @@
 //! gets one frame ([`App::commit`]) once the compositor has shown its last one. No I/O and no waits here: the run loop
 //! (`run.rs`) feeds the events and presents the frames.
 
+use crate::background::Background;
 use crate::chrome::{ChromeDocs, Mode};
 use crate::displays::{Displays, ScaleChange};
 use crate::fonts;
-use crate::inbox::{self, Inbox};
+use crate::inbox::{self, Inbox, Post};
 use crate::index::{self, Index, Missing};
 use crate::link::{Link, Msg};
 use crate::models;
@@ -17,7 +18,8 @@ use glitnir::layer::{Frame, LayerCommit, LayerId, LayerKind};
 use kvardi::{Level, Lp, Scale};
 use mynd::WindowFrame;
 use skel::event::{
-    NHSHELL_BUTTON_RELEASED, NHSHELL_STATE_MAXIMIZED, NHSHELL_STATE_SUSPENDED, Record, ShellEvent,
+    NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_STATE_MAXIMIZED,
+    NHSHELL_STATE_SUSPENDED, Record, ShellEvent,
 };
 
 /// The evdev code of the primary button.
@@ -106,8 +108,16 @@ pub struct App {
     inbox: Inbox<Msg>,
     /// The open project (none until one is opened); `open_path` is its one writer.
     pub(crate) project: Option<Project>,
-    /// The recent projects: it is their one writer.
-    recent: Recent,
+    /// The recent projects: it is their one writer. Its write runs on the work pool ([`App::open_path`]).
+    recent: Arc<Recent>,
+    /// The UI thread's file IO: jobs on the engine's work pool, never a wait here.
+    io: Background,
+    /// The sending end of the inbox, for the jobs the app starts itself.
+    post: Post<Msg>,
+    /// The render plan's cost model, once read or calibrated: [`App::take_cost_model`] hands it on.
+    model: Option<glitnir::plan::CostModel>,
+    /// A drag in progress ([`App::pointer_press`] makes it, [`App::pointer_release`] ends it).
+    pub(crate) active_drag: Option<crate::drag::Active>,
     /// The hub link, when there is one (an app made with [`App::new`] has none).
     pub(crate) link: Option<Link>,
     /// What asks the user a question (`index.delete`); none until the UI has a way to ask ([`App::set_ask`]).
@@ -167,11 +177,11 @@ impl App {
     /// An app with no hub and no settings file: the shipped defaults, and every change in memory.
     pub fn new() -> villa::Result<App> {
         let notices = Arc::new(Notices::new());
-        let (inbox, _post) = inbox::inbox()?;
+        let (inbox, post) = inbox::inbox()?;
         App::with(
             Settings::in_memory(notices.clone())?,
             notices,
-            inbox,
+            (inbox, post),
             Recent::none(),
             None,
         )
@@ -186,11 +196,11 @@ impl App {
     ) -> villa::Result<App> {
         let notices = Arc::new(Notices::new());
         let (inbox, post) = inbox::inbox()?;
-        let link = Link::new(hub, pool, post);
+        let link = Link::new(hub, pool, post.clone());
         App::with(
             Settings::open(files, link.clone(), notices.clone())?,
             notices,
-            inbox,
+            (inbox, post),
             Recent::at(files.recent.clone()),
             Some(link),
         )
@@ -199,7 +209,7 @@ impl App {
     fn with(
         settings: Settings,
         notices: Arc<Notices>,
-        inbox: Inbox<Msg>,
+        (inbox, post): (Inbox<Msg>, Post<Msg>),
         recent: Recent,
         link: Option<Link>,
     ) -> villa::Result<App> {
@@ -216,6 +226,7 @@ impl App {
         }
         // the engine's work pool: the UI thread's own jobs (a file save, a filter) go here, never on the UI thread
         let pool = Arc::new(saman::Executor::new(1)?);
+        let io = Background::new(pool.clone(), notices.clone());
         let mut engine = Engine::new(pool, Arc::new(crate::displays::Clock));
         let held = index::Held::new(&mut engine);
         let hub_state = models::hub::Link::new(
@@ -264,7 +275,11 @@ impl App {
             notices,
             inbox,
             project: None,
-            recent,
+            recent: Arc::new(recent),
+            io,
+            post,
+            model: None,
+            active_drag: None,
             link,
             ask: None,
             _index: Index::none(),
@@ -338,7 +353,9 @@ impl App {
     /// hub. The root is the newest recent project, and every window shows the new project.
     pub fn open_path(&mut self, path: &Path) -> villa::Result<Changed> {
         let project = Project::open(path)?;
-        self.recent.remember(project.root())?;
+        // the list's file is read and written on the work pool: a failure is one notice
+        let (recent, root) = (self.recent.clone(), project.root().to_path_buf());
+        self.io.run("app:recent", move || recent.remember(&root));
         // the index of the project before it ends with it; the new one reads once and then follows the bus
         self.held.clear(&mut self.engine);
         self._index = match &self.link {
@@ -363,6 +380,41 @@ impl App {
                 self.open_path(root)
             }
         }
+    }
+
+    /// Start reading the render plan's cost model kept in STATE (or calibrating it, at the first start) on its own thread:
+    /// the calibration measures on POOL, so it cannot run on one of the pool's workers. The model comes back as a
+    /// message ([`App::take_cost_model`]); the first frame waits for none of it. The thread's handle is the caller's.
+    pub fn start_render_model(
+        &self,
+        state: std::path::PathBuf,
+        pool: Arc<saman::Executor>,
+    ) -> villa::Result<std::thread::JoinHandle<()>> {
+        let post = self.post.clone();
+        saman::spawn_thread("app:render-model", move || {
+            post.send(Msg::Model(Box::new(crate::render::cost_model(
+                &state, &pool,
+            ))));
+        })
+    }
+
+    /// The cost model read or calibrated since the last call (never waits), for the render plan.
+    pub fn take_cost_model(&mut self) -> Option<glitnir::plan::CostModel> {
+        self.model.take()
+    }
+
+    /// Say the rolled-back update of the install under DATA, when there is one: the file is read on the work pool.
+    pub fn say_last_update(&self, data: std::path::PathBuf) {
+        let notices = self.notices.clone();
+        self.io.run("app:last-update", move || {
+            crate::install::say_last_update(&data, &notices);
+            Ok(())
+        });
+    }
+
+    /// Wait until the UI thread's file jobs sent so far are done (a test or a tool; never the UI thread).
+    pub fn flush_io(&self) {
+        self.io.flush();
     }
 
     /// Every window needs a frame.
@@ -422,6 +474,7 @@ impl App {
         for m in told {
             match m {
                 Msg::Settings => {}
+                Msg::Model(m) => self.model = Some(*m),
                 Msg::Index(read) => {
                     // a read of a project that is closed now is dropped
                     let open = self.project.as_ref().map(|p| p.root().to_string_lossy());
@@ -602,10 +655,21 @@ impl App {
                 }
                 true
             }
+            ShellEvent::PointerMotion(p) => {
+                let got = self.pointer_move(ev.window, (p.x as f32, p.y as f32));
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
             ShellEvent::Button(p) => {
-                // a click runs on the release of the primary button
+                let at = (p.x as f32, p.y as f32);
+                if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
+                    self.pointer_press(ev.window, at);
+                }
+                // a drag that started ends in its command; any other release is a click
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_RELEASED {
-                    let got = self.click(ev.window, (p.x as f32, p.y as f32));
+                    let got = match self.pointer_release(ev.window, at) {
+                        Some(dropped) => dropped,
+                        None => self.click(ev.window, at),
+                    };
                     return Ok(if got == Changed::Nothing { scaled } else { got });
                 }
                 false

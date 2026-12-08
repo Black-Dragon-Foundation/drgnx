@@ -1,8 +1,10 @@
 //! The drgnx editor: the UI thread's loop and its frames (`docs/develop/viewer.md`).
 
 pub mod args;
+pub mod background;
 pub mod chrome;
 pub mod displays;
+pub mod drag;
 pub mod folds;
 pub mod fonts;
 pub mod frame;

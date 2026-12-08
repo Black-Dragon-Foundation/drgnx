@@ -8,7 +8,7 @@ use glitnir::backing::Backings;
 use glitnir::committed::Committed;
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerId};
-use glitnir::plan::{Change, Device, GpuMode, Plan, Unit};
+use glitnir::plan::{Change, CostModel, Device, GpuMode, Plan, Unit};
 use glitnir::prim::{Prim, Target};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -42,6 +42,8 @@ pub trait Compose: Send + 'static {
     fn tick(&mut self) {}
     /// The `render.gpu` setting changed to M.
     fn set_gpu_mode(&mut self, _m: GpuMode) {}
+    /// The plan's cost model came in (read from the state folder, or calibrated).
+    fn set_cost_model(&mut self, _m: CostModel) {}
 }
 
 /// The render plan and the transient GPU: the raster's `Unit::Gpu` arm (docs/develop/render-plan.md).
@@ -207,6 +209,12 @@ impl Compose for Scenes {
             u.plan.set_mode(m);
         }
     }
+
+    fn set_cost_model(&mut self, m: CostModel) {
+        if let Some(u) = &mut self.units {
+            u.plan.set_model(m);
+        }
+    }
 }
 
 /// The `render.gpu` setting's value as the plan's mode: `never`, `always`, else `auto`.
@@ -225,6 +233,8 @@ struct Queue {
     stop: bool,
     /// The `render.gpu` setting's new value, for the next frame's plan.
     mode: Option<GpuMode>,
+    /// The cost model that came in, for the next frame's plan.
+    model: Option<CostModel>,
 }
 
 /// The raster thread and its queue.
@@ -290,6 +300,12 @@ impl Raster {
         saman::lock(q).mode = Some(m);
     }
 
+    /// The plan's cost model is M from the next frame on (the first start's calibration, or the kept one, came in).
+    pub fn set_cost_model(&self, m: CostModel) {
+        let (q, _) = &*self.queue;
+        saman::lock(q).model = Some(m);
+    }
+
     /// Turns readable when a picture is composed.
     pub fn wake_fd(&self) -> BorrowedFd<'_> {
         self.wake.as_fd()
@@ -344,6 +360,9 @@ fn run(
                 if let Some(next) = q.waiting.pop_first() {
                     if let Some(m) = q.mode.take() {
                         c.set_gpu_mode(m);
+                    }
+                    if let Some(m) = q.model.take() {
+                        c.set_cost_model(m);
                     }
                     break Some(next.1);
                 }

@@ -93,15 +93,6 @@ bod::command! {
 }
 
 bod::command! {
-    id: "dock.menu",
-    title: "Open a dock's menu",
-    doc: "Open the menu of the dock whose header was clicked.",
-    args: bod::ArgSpec::NONE,
-    exposure: bod::Exposure::Palette,
-    handler: |_cx, _args| Ok(json!({ "dock": "menu" })),
-}
-
-bod::command! {
     id: "chrome.reset",
     title: "Reset a chrome part",
     doc: "Put the override of the chrome part PART (`window`, `title_row`, `tabs`, `breadcrumb`, `status_bar`, `dock_header` or `notices`) aside as `<part>.luau.bak-<stamp>` in the chrome folder, and run the part the editor ships. The file is never deleted.",
