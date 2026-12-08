@@ -95,6 +95,8 @@ pub struct Document {
     buffer: Buffer,
     journal: Option<Journal>,
     journal_root: Option<PathBuf>,
+    /// The last event this document wrote to its journal (or found there at a restore): what a save point names.
+    last_journaled: Option<EventId>,
     version: Version,
     seqs: BTreeMap<WriterId, u64>,
     next_req: u64,
@@ -106,20 +108,29 @@ pub struct SaveJob {
     doc: DocId,
     path: PathBuf,
     bytes: Vec<u8>,
+    upto: Option<EventId>,
 }
 
 impl SaveJob {
-    /// Writes the file (atomically: the old file stays whole until the new one is complete). It never touches the
-    /// journal.
+    /// Writes the file (atomically: the old file stays whole until the new one is complete; the file's mode is kept). It
+    /// never touches the journal.
     pub fn run(self) -> villa::Result<SaveReceipt> {
-        Ok(SaveReceipt { doc: self.doc })
+        eitri::replace_file(&self.path, &self.bytes).map_err(|e| {
+            villa::Error::io("The file could not be written.").with_detail(format!("{e:?}"))
+        })?;
+        Ok(SaveReceipt {
+            doc: self.doc,
+            upto: self.upto,
+        })
     }
 }
 
-/// What a finished [`SaveJob`] gives: the proof that the file is written. [`Document::saved`] takes it.
+/// What a finished [`SaveJob`] gives: the proof that the file is written, and the event its text reached.
+/// [`Document::saved`] takes it. It has no public constructor.
 #[derive(Debug)]
 pub struct SaveReceipt {
     doc: DocId,
+    upto: Option<EventId>,
 }
 
 fn now_ms() -> u64 {
@@ -143,6 +154,7 @@ impl Document {
             buffer,
             journal: None,
             journal_root: None,
+            last_journaled: None,
             version: Version::default(),
             seqs: BTreeMap::new(),
             next_req: 0,
@@ -161,6 +173,7 @@ impl Document {
             buffer: Buffer::from_bytes(b""),
             journal: None,
             journal_root: None,
+            last_journaled: None,
             version: Version::default(),
             seqs: BTreeMap::new(),
             next_req: 0,
@@ -183,13 +196,22 @@ impl Document {
             doc: self.id,
             path,
             bytes: rope.bytes_in(0..rope.len())?,
+            upto: self.last_journaled,
         })
     }
 
-    /// The file of a finished job is written: the journal gets its save point. Only a [`SaveReceipt`] can make one, so a
-    /// save point never comes without the file write. Without a journal root nothing is kept.
+    /// The file of a finished job is written: the journal gets its save point, at the event the job's text reached.
+    /// Edits made since the job took its text come after the point and are replayed once. Only a [`SaveReceipt`] can make
+    /// a save point, so one never comes without the file write. `Invalid` for another document's receipt. Without a
+    /// journal root nothing is kept.
     pub fn saved(&mut self, receipt: SaveReceipt) -> villa::Result<()> {
-        let _not_built_yet = receipt;
+        if receipt.doc != self.id {
+            return Err(villa::Error::invalid("This save is of another document."));
+        }
+        let id = self.id;
+        if let Some(j) = self.journal()? {
+            j.mark_saved(id, receipt.upto)?;
+        }
         Ok(())
     }
 
@@ -231,6 +253,7 @@ impl Document {
         d.journal_root = Some(root.to_path_buf());
         let events = Journal::read_unsaved(root, id)?;
         d.apply_remote(&events)?;
+        d.last_journaled = events.last().map(|e| e.id);
         Ok(d)
     }
 
@@ -363,6 +386,7 @@ impl Document {
         if let Some(j) = self.journal()? {
             j.append(&ev)?;
         }
+        self.last_journaled = Some(id);
         Ok(())
     }
 
