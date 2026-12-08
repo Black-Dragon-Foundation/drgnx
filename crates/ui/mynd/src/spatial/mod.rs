@@ -79,8 +79,13 @@ impl Shape<'_> {
 
     /// The shape presents IT: it gets IT's clicks, menu, drags and an assistive technology's node.
     pub fn present<T: Model>(self, it: Obj<T>) -> Self {
+        self.present_any(it.erase())
+    }
+
+    /// The shape presents O, whose type is known by name only (Luau's).
+    pub(crate) fn present_any(self, o: AnyObj) -> Self {
         if let Some(s) = self.pen.shapes.get_mut(self.i) {
-            s.obj = Some(it.erase());
+            s.obj = Some(o);
         }
         self
     }
