@@ -1,0 +1,32 @@
+[package]
+name = "kvedja"
+description = "Kvedja, the greeting: the command-line client of the hub (the hub lock, the blocking client, the control socket's client); the commands move here in steps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+annall.workspace = true
+draugr.workspace = true  # the lock's pid and start time
+eitri.workspace = true   # the lock file
+libc.workspace = true
+eykt = { path = "../eykt", version = "0.1.0" }  # the clock (`eykt::clock`)
+runstav = { path = "../runstav", version = "0.1.0" }
+stofn = { path = "../stofn", version = "0.1.0" }  # `peer`: the process that listens on a socket
+stund = { path = "../stund", version = "0.1.0" }
+villa.workspace = true
+serde_json.workspace = true
+rustix.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+saman.workspace = true   # the stub hub's threads
+eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }
+stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }
+annall = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

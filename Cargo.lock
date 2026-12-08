@@ -4351,6 +4351,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "kvedja"
+version = "0.1.0"
+dependencies = [
+ "annall",
+ "draugr",
+ "eitri",
+ "eykt",
+ "libc",
+ "runstav",
+ "rustix",
+ "saman",
+ "serde_json",
+ "stofn",
+ "stund",
+ "tempfile",
+ "tracing",
+ "villa",
+]
+
+[[package]]
 name = "landlock"
 version = "0.4.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5940,6 +5960,7 @@ dependencies = [
  "hyper-util",
  "kall",
  "kanna",
+ "kvedja",
  "las",
  "leidangr",
  "lexopt",

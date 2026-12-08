@@ -142,7 +142,7 @@ pub fn acquire(path: &Path, procs: &impl Procs) -> Result<Lock, LockError> {
         let age = meta
             .modified()
             .ok()
-            .and_then(|t| crate::clock::wall().duration_since(t).ok())
+            .and_then(|t| eykt::clock::wall().duration_since(t).ok())
             .unwrap_or(Duration::ZERO);
         match judge_lisp_lock(pid, age, procs) {
             LispLock::Respect => return Err(LockError::LispHub { pid }),
@@ -209,7 +209,7 @@ pub fn lisp_dir(path: &Path, procs: &impl Procs) -> Option<(Option<u32>, LispLoc
     let age = meta
         .modified()
         .ok()
-        .and_then(|t| crate::clock::wall().duration_since(t).ok())
+        .and_then(|t| eykt::clock::wall().duration_since(t).ok())
         .unwrap_or(Duration::ZERO);
     Some((pid, judge_lisp_lock(pid, age, procs)))
 }
@@ -265,13 +265,13 @@ pub fn holder(path: &Path, procs: &impl Procs) -> io::Result<Holder> {
 }
 
 /// The pid `stop` may signal for a held lock that names LOCK_PID and LOCK_START (call 14): only the process LISTENER
-/// found listening on the hub's socket ([`crate::peer::listener_of`]), when it is the lock's pid and its start time now
+/// found listening on the hub's socket ([`stofn::peer::listener_of`]), when it is the lock's pid and its start time now
 /// (START_TIME_OF; none: gone) is the recorded one, and its pidfd still names a running process (so the start time read
 /// was its).  Anything else names both pids and refuses: a lock's text is never enough to signal what it names.
 pub fn signal_target(
     lock_pid: Option<u32>,
     lock_start: Option<u64>,
-    listener: &crate::peer::Listener,
+    listener: &stofn::peer::Listener,
     start_time_of: impl Fn(u32) -> Option<u64>,
 ) -> villa::Result<u32> {
     let (Some(pid), Some(start)) = (lock_pid, lock_start) else {
@@ -552,7 +552,7 @@ mod tests {
         let path = dir.path().join("hub-x.sock");
         let _listening = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let me = std::process::id();
-        let listener = crate::peer::listener_of(&path).unwrap();
+        let listener = stofn::peer::listener_of(&path).unwrap();
         assert_eq!(listener.pid, me);
         let start_of = |p: u32| {
             i32::try_from(p)

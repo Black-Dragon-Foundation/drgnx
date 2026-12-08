@@ -61,6 +61,7 @@ eitri = { clean = true, state = true }
 draugr = { clean = true, state = true }
 ratatoskr = { clean = true, state = true }
 stofn = { clean = true, state = true }
+kvedja = { clean = true, state = true }
 eykt = { clean = true, state = true }
 vitni = { clean = true, state = true }
 hattr = { clean = true, state = true }
@@ -963,4 +964,11 @@ dev = true
 [[layer]]
 crate = "einherjar"
 may_not_depend = ["ratatoskr"]
+dev = true
+
+# kvedja (the command-line client, docs/plans/drgnx/2026-12-08-cli-registry.md Task 6) sits under ratatoskr and beside
+# the hub's own layers: it reaches the clock, the foundation and (later) the crates the commands read, never the sessions.
+[[layer]]
+crate = "kvedja"
+may_not_depend = ["ratatoskr", "starf", "fylgja", "einherjar"]
 dev = true
