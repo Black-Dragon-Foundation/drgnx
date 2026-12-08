@@ -19,8 +19,10 @@ impl Write for Outbox {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
         match self.tx.try_send(b.to_vec()) {
             Ok(()) => Ok(b.len()),
-            // stub: a full queue drops the frame
-            Err(mpsc::TrySendError::Full(_)) => Ok(b.len()),
+            Err(mpsc::TrySendError::Full(_)) => Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!("the link's write queue is full ({FRAMES} frames): the hub does not read"),
+            )),
             Err(mpsc::TrySendError::Disconnected(_)) => Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "the link's writer ended",
