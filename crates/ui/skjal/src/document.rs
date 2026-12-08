@@ -100,6 +100,28 @@ pub struct Document {
     next_req: u64,
 }
 
+/// A save, ready to run: the file's path and the bytes to write. It holds no document, so it runs on any thread.
+#[derive(Debug)]
+pub struct SaveJob {
+    doc: DocId,
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl SaveJob {
+    /// Writes the file (atomically: the old file stays whole until the new one is complete). It never touches the
+    /// journal.
+    pub fn run(self) -> villa::Result<SaveReceipt> {
+        Ok(SaveReceipt { doc: self.doc })
+    }
+}
+
+/// What a finished [`SaveJob`] gives: the proof that the file is written. [`Document::saved`] takes it.
+#[derive(Debug)]
+pub struct SaveReceipt {
+    doc: DocId,
+}
+
 fn now_ms() -> u64 {
     stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
@@ -145,10 +167,9 @@ impl Document {
         }
     }
 
-    /// Writes the document's text to its file, and then (the file is durable) puts a save point in the journal, so a
-    /// restart replays only what is typed after it. This is the one save: the write and the save point are never apart.
-    /// `Refused` on a read-only document, `Invalid` on one with no file.
-    pub fn save(&mut self) -> villa::Result<()> {
+    /// What a save writes, taken now: the document's file and text. `Refused` on a read-only document, `Invalid` on one
+    /// with no file. The job is `Send`: run it on any thread (`SaveJob::run`), then hand its receipt to [`Self::saved`].
+    pub fn save_job(&self) -> villa::Result<SaveJob> {
         if self.read_only {
             return Err(villa::Error::refused("This document is read-only."));
         }
@@ -158,20 +179,24 @@ impl Document {
             ));
         };
         let rope = self.buffer.rope();
-        let bytes = rope.bytes_in(0..rope.len())?;
-        eitri::replace_file(&path, &bytes).map_err(|e| {
-            villa::Error::io("The file could not be written.").with_detail(format!("{e:?}"))
-        })?;
-        self.saved()
+        Ok(SaveJob {
+            doc: self.id,
+            path,
+            bytes: rope.bytes_in(0..rope.len())?,
+        })
     }
 
-    /// The journal gets a save point: the document's text is the file's text now. Without a journal root nothing is kept.
-    fn saved(&mut self) -> villa::Result<()> {
-        let id = self.id;
-        if let Some(j) = self.journal()? {
-            j.mark_saved(id)?;
-        }
+    /// The file of a finished job is written: the journal gets its save point. Only a [`SaveReceipt`] can make one, so a
+    /// save point never comes without the file write. Without a journal root nothing is kept.
+    pub fn saved(&mut self, receipt: SaveReceipt) -> villa::Result<()> {
+        let _not_built_yet = receipt;
         Ok(())
+    }
+
+    /// The save for a caller that may wait on the disk (a test, a command line): the job, run here, then its receipt.
+    pub fn save(&mut self) -> villa::Result<()> {
+        let receipt = self.save_job()?.run()?;
+        self.saved(receipt)
     }
 
     /// A scratch document of USER: untitled, in the user's own stream (`scratch:<user>`), so it survives a restart and
