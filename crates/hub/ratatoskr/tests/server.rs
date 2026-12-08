@@ -708,9 +708,10 @@ fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lo
 #[test]
 fn stop_signals_a_hub_that_ignores_shutdown() {
     // `shutdown` is answered and ignored (`--test-ignore-shutdown`): `stop` waits its budget for the mark, then sends
-    // SIGTERM to the process listening on the socket and answers once that hub marked its lock stopping.  One budget
-    // covers both waits, so the first always elapses: `FAILED_AFTER` is what reaching the signal costs, and it only
-    // bounds the second (the hub's end slowed past the old 2 s, as a loaded machine once made it).
+    // SIGTERM to the process listening on the socket and answers once that hub marked its lock stopping.  Each wait has
+    // its own deadline of the same `--timeout`, so the first always elapses: `FAILED_AFTER` is what reaching the signal
+    // costs, and it is also the second wait's budget (the hub's end slowed past the old 2 s, as a loaded machine once
+    // made it).
     let root = Root::new();
     let socket = root.socket();
     let mut hub = Hub::start_with(

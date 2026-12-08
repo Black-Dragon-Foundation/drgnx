@@ -12,7 +12,7 @@ use crate::linux::resize::{Resize, Sized};
 use crate::proto::{Facts, Missing};
 use forseti::{Limits, MachineState, Profile};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// An attempt's folder of output folders, under its own folder (one subfolder per declared output).
 pub(in crate::serve) const OUTPUTS_DIR: &str = "outputs";
@@ -140,22 +140,23 @@ fn conf_number(text: &str, section: &str, key: &str) -> Option<u64> {
 }
 
 /// An attempt to start, as `serve` hands it to [`Platform::launch`]: its folder and record, the source it runs on,
-/// and what the hub's `start` said.
-pub struct LaunchReq<'a> {
-    pub dir: &'a Path,
-    pub meta: &'a Meta,
-    pub src: &'a Path,
+/// and what the hub's `start` said. It owns all it holds, so the call can run on a thread of its own (serve frame loop
+/// design, item 2).
+pub struct LaunchReq {
+    pub dir: PathBuf,
+    pub meta: Meta,
+    pub src: PathBuf,
     pub image: Option<String>,
-    pub env: &'a [(String, String)],
-    pub net_hosts: &'a [String],
+    pub env: Vec<(String, String)>,
+    pub net_hosts: Vec<String>,
     pub pins: Pins,
-    pub parser: &'a str,
+    pub parser: String,
     /// The read-only git dir of a `git = "ro"` job (outside its slot), mounted read-only as `GIT_DIR`.
-    pub git_ro: Option<&'a Path>,
+    pub git_ro: Option<PathBuf>,
     /// The machine's jobserver fifo, for a job that takes part in it.
-    pub jobserver: Option<&'a Path>,
+    pub jobserver: Option<PathBuf>,
     /// The folders the output pool lent the attempt (`Lease::path`), by output name: mounted for those outputs.
-    pub pooled: &'a [(String, std::path::PathBuf)],
+    pub pooled: Vec<(String, PathBuf)>,
 }
 
 /// The kind of storage a runner works on.
@@ -178,8 +179,10 @@ pub enum ArtifactEnd {
     AlreadyPresent,
 }
 
-/// The machine under `serve`. Every call is blocking and short; none prompts.
-pub trait Platform {
+/// The machine under `serve`. A call may block (a busy machine makes a short call long); none prompts. A platform is
+/// `Send + Sync`: its shared state is behind a lock and each call owns its inputs, so a call can run on a worker thread
+/// while the protocol loop answers the hub (serve frame loop design, items 1 and 2).
+pub trait Platform: Send + Sync {
     /// The machine as `forseti` reads it at NOW (the other schedulers' live reservations included).
     fn machine(&self, now: u64, limits: &Limits) -> io::Result<MachineState>;
     /// The admission limits of PROFILE on this machine.

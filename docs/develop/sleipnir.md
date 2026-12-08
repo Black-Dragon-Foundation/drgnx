@@ -1048,7 +1048,14 @@ with `AllowedCPUs` only, said once) and moves `<prefix>-work.slice` to the rest;
 at every start) the work slice gets every CPU back. It lives on stdin and stdout and exits at their end, at `bye`, or
 after 45 s without a frame (the hub pings every 10 s, and so does `serve`). Nothing is installed or enabled: between
 connections the runner has its folder and, with linger, the attempts still running in their own units. It is blocking
-and threaded (one thread reads frames, the main loop handles them and ticks every 100 ms); no async runtime.
+and threaded (`serve::frame_loop`): one thread reads frames, the main loop handles them and ticks every 100 ms, and one
+writer thread (`serve::outbox`) writes the loop's frames from a bounded queue (1024 frames, a start value). The loop never
+waits on the link: a full queue (a hub that does not read) ends the link at once, and the attempts run on in their units.
+No async runtime. The platform is `Send + Sync` (its shared state behind a lock, each call's inputs owned), so a call can
+run on a worker thread. `serve` keeps its own log, `<root>/log/serve-<day>.jsonl` (the newest 7), with every line it
+says; its stderr (the hub's ssh session) gets only warnings, through the log's own worker. Each `ready` says when the
+machine was read for it (`sampled_ms`, the runner's clock); the hub keeps it on its own clock (less the skew), and
+`runner list` shows the age of a `ready` older than 2 s.
 
 ### Resource telemetry (`serve::telemetry`, `serve::telemetry_store`, `serve::telemetry_link`)
 
@@ -1294,7 +1301,10 @@ runs at a time; one asked for meanwhile runs when it ends (`Event::Cleaned`). Wh
   while its job slice `drgnx-runner-work-<id>.slice` is up (`cleanup::slices`, from `systemctl --user list-units`;
   when that can't be asked, the folders alone decide): a labelled container whose slice is gone is an orphan and goes.
   A container without the label is never touched (the user's own `nidhogg-build-*`);
-- this hub's ended units (named in its own attempt records) still loaded.
+- this hub's ended units (named in its own attempt records) still loaded;
+- the job slice `drgnx-runner-work-<id>.slice` of a job of this hub whose attempts all ended (finished or lost):
+  systemd keeps an empty slice up until it is stopped (`systemctl --user stop`). A job that any hub's attempt still
+  runs keeps its slice, and so does a slice that no folder names.
 
 Job folders and old bundles are disk items: the disk guard (above) removes them through the register, by its policy.
 

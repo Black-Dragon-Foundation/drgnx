@@ -2480,23 +2480,25 @@ mod tests {
         panic!("the start's copy command {n} never opened");
     }
 
-    /// A `check` of r1 while START's copy holds the sessions: its answer, given within a bound of executor turns (the
-    /// start polled meanwhile, as the hub's task is). None: it was still waiting.
+    /// A `check` of r1 while START's copy holds the sessions: its answer (the start polled meanwhile, as the hub's task
+    /// is). The copy cannot end here, for its gate has no place until the test adds one, so an answer that comes is one
+    /// the check gave without the copy. The check reads the runners' store and the queue, which answer from threads of
+    /// their own: a count of executor turns would run out before they reply on a loaded machine, so the only bound is
+    /// real time, for a failure. None: it was still waiting for the copy.
     async fn check_while_copying<S: std::future::Future<Output = ()> + Unpin>(
         start: &mut S,
         r: &Rig,
     ) -> Option<Result<wire::Runner, RegError>> {
         let check = r.reg.check("r1");
         tokio::pin!(check);
-        for _ in 0..500 {
-            tokio::select! {
-                biased;
-                answer = &mut check => return Some(answer),
-                () = &mut *start => panic!("the start ended with its copy held"),
-                () = tokio::task::yield_now() => {}
-            }
+        let bound = stund::real::sleep(Duration::from_secs(30));
+        tokio::pin!(bound);
+        tokio::select! {
+            biased;
+            answer = &mut check => Some(answer),
+            () = &mut *start => panic!("the start ended with its copy held"),
+            () = &mut bound => None,
         }
-        None
     }
 
     // [D] (the org hub's real-path rerun, 2026-11-29: `runner check desktop` answered "sessions are open already" for

@@ -201,6 +201,7 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
                 || test_group::serve(&out, &l).await
                 || nofile::serve(&out, &l)
                 || buffer_views::serve(&front, &out, &l)
+                || projects_ended::serve(&front, &out, &l)
                 || barrier_refused(&out, &l)
             {
                 continue;
@@ -414,6 +415,36 @@ mod buffer_views {
             let a = serde_json::to_string(&Answer {
                 id,
                 result: json!({"views": views, "built": built}),
+                ignored: vec![],
+            })
+            .expect("an answer serializes");
+            out.push(format!("{a}\n").into());
+        }
+        true
+    }
+}
+
+/// `__test_projects_ended` (test-hooks): how many open projects the hub ended (store closed and awaited) so far, answered
+/// `{ended}`.
+#[cfg(feature = "test-hooks")]
+mod projects_ended {
+    use super::Outbox;
+    use crate::front::Front;
+    use runstav::wire::{Answer, Request};
+    use serde_json::json;
+
+    /// Serve LINE when it is a `__test_projects_ended` request (true), else leave it to the dispatcher.
+    pub(super) fn serve(front: &Front, out: &Outbox, line: &str) -> bool {
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return false;
+        };
+        if req.method != "__test_projects_ended" {
+            return false;
+        }
+        if let Some(id) = req.id {
+            let a = serde_json::to_string(&Answer {
+                id,
+                result: json!({"ended": front.search.projects_ended()}),
                 ignored: vec![],
             })
             .expect("an answer serializes");

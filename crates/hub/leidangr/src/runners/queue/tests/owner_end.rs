@@ -526,9 +526,13 @@ fn the_rebuild_limit_counts_the_last_minute() {
 }
 
 // a panic again and again does not loop: the fourth rebuild in a minute stops the owner. Each wait is bounded, so a
-// queue that rebuilds without end fails the assertion and never hangs the test.
+// queue that rebuilds without end fails the assertion and never hangs the test. The minute is the hub's clock, which the
+// test holds still (`stund::Manual`): on the real clock a loaded desktop that took a minute for the three rebuilds made
+// the fourth one allowed, and the ask below then waited for a restore that never came.
 #[test]
 fn a_fourth_rebuild_in_a_minute_stops_the_owner() {
+    let clock = stund::Manual::default();
+    let _on = clock.on_this_thread();
     let rt = saman::Executor::new(2).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let (q, mut out) = busy_queue(&rt, dir.path());

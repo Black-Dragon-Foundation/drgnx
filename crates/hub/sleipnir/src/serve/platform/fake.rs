@@ -14,11 +14,13 @@ use crate::serve::cleanup;
 use crate::sync::guard::{Df, GB};
 use forseti::safety::Level;
 use forseti::{Limits, Profile, Verdict};
-use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+/// State the fake shares with the test, behind a lock: the fake is `Send + Sync` as every platform is.
+pub type Shared<T> = Arc<Mutex<T>>;
 
 /// What the fake platform was asked, in order.
 #[derive(Default)]
@@ -34,7 +36,7 @@ pub struct Calls {
     /// The cleanup passes started.
     pub cleanups: usize,
     /// The thread each cleanup pass ran on, by name.
-    pub cleanup_threads: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    pub cleanup_threads: Shared<Vec<String>>,
     /// The island set on (its CPUs) or off, in order.
     pub islands: Vec<Option<String>>,
     /// Each launched attempt's environment.
@@ -57,18 +59,18 @@ pub struct Calls {
 }
 
 /// The units the fake says are up, shared with the test.
-pub type Up = Rc<RefCell<BTreeSet<String>>>;
+pub type Up = Shared<BTreeSet<String>>;
 
 /// The fake machine: a 32 GB, 8-core workstation with 500 of 1000 GB free, where every launched attempt passes.
 pub struct Fake {
     /// The folder of the reservation files.
     pub runtime: PathBuf,
     /// What it was asked.
-    pub calls: Rc<RefCell<Calls>>,
+    pub calls: Shared<Calls>,
     /// The attempts' units it says are up.
     pub up: Up,
     /// The kernel's memory-pressure level, as a Mac's event would set it (none: the PSI ladder).
-    pub pressure: Rc<Cell<Option<Level>>>,
+    pub pressure: Shared<Option<Level>>,
     /// The probe's features: what the machine has (`podman`, `kvm`), none by default.
     pub features: Vec<String>,
     /// The boot id it reports, so a test can make it the hub's.
@@ -94,9 +96,9 @@ impl Fake {
     pub fn new(runtime: PathBuf) -> Fake {
         Fake {
             runtime,
-            calls: Rc::default(),
-            up: Rc::default(),
-            pressure: Rc::default(),
+            calls: Shared::default(),
+            up: Shared::default(),
+            pressure: Shared::default(),
             features: vec![],
             boot_id: "fake-boot".into(),
             rows: vec![],
@@ -175,23 +177,21 @@ impl Platform for Fake {
         Some(10)
     }
     fn list_units(&self, _req: &LaunchReq, argv: &[String]) -> villa::Result<String> {
-        let mut c = self.calls.borrow_mut();
+        let mut c = saman::lock(&self.calls);
         c.listed.push(argv.to_vec());
         c.units
             .clone()
             .ok_or_else(|| villa::Error::unavailable("the fake's units command fails"))
     }
     fn launch(&self, req: &LaunchReq) -> villa::Result<(String, u32)> {
-        self.calls
-            .borrow_mut()
-            .commands
-            .push(req.meta.spec.command.clone());
         let unit = format!("fake-{}", req.meta.r.job);
-        self.calls
-            .borrow_mut()
-            .launched
-            .push((req.meta.r.job.clone(), req.src.to_path_buf()));
-        self.calls.borrow_mut().envs.push(req.env.to_vec());
+        {
+            let mut c = saman::lock(&self.calls);
+            c.commands.push(req.meta.spec.command.clone());
+            c.launched
+                .push((req.meta.r.job.clone(), req.src.to_path_buf()));
+            c.envs.push(req.env.clone());
+        }
         // what job-exec would leave: its log and its result
         eitri::replace_file(
             std::path::Path::new(&req.dir.join(LOG)),
@@ -226,24 +226,24 @@ impl Platform for Fake {
             disturbed: false,
             log: String::new(),
         }
-        .write(req.dir)
+        .write(&req.dir)
         .map_err(|e| villa::Error::io(e.to_string()))?;
-        self.up.borrow_mut().insert(unit.clone());
+        saman::lock(&self.up).insert(unit.clone());
         Ok((unit, 4242))
     }
     fn active(&self, unit: &str) -> bool {
-        self.up.borrow().contains(unit)
+        saman::lock(&self.up).contains(unit)
     }
     fn kill(&self, id: &str) -> villa::Result<()> {
-        self.calls.borrow_mut().killed.push(id.to_string());
+        saman::lock(&self.calls).killed.push(id.to_string());
         Ok(())
     }
     fn pause(&self, id: &str) -> villa::Result<()> {
-        self.calls.borrow_mut().paused.push(id.to_string());
+        saman::lock(&self.calls).paused.push(id.to_string());
         Ok(())
     }
     fn unpause(&self, id: &str) -> villa::Result<()> {
-        self.calls.borrow_mut().unpaused.push(id.to_string());
+        saman::lock(&self.calls).unpaused.push(id.to_string());
         Ok(())
     }
     fn grow_candidate(&self, _id: &str, _cap_mib: u64, _max_mib: u64) -> Option<resize::Sized> {
@@ -265,11 +265,13 @@ impl Platform for Fake {
         Ok(())
     }
     fn island(&self, on: Option<&str>) -> villa::Result<()> {
-        self.calls.borrow_mut().islands.push(on.map(str::to_string));
+        saman::lock(&self.calls)
+            .islands
+            .push(on.map(str::to_string));
         Ok(())
     }
     fn cleanup_pass(&self, _root: &Path, _owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send> {
-        let mut c = self.calls.borrow_mut();
+        let mut c = saman::lock(&self.calls);
         c.cleanups += 1;
         let threads = c.cleanup_threads.clone();
         Box::new(move || {
@@ -278,10 +280,10 @@ impl Platform for Fake {
         })
     }
     fn pressure(&self) -> Option<Level> {
-        self.pressure.get()
+        *saman::lock(&self.pressure)
     }
     fn df(&self, _root: &Path) -> io::Result<Df> {
-        let mut c = self.calls.borrow_mut();
+        let mut c = saman::lock(&self.calls);
         let avail = if c.disk_free.len() > 1 {
             c.disk_free.pop_front()
         } else {
@@ -296,12 +298,12 @@ impl Platform for Fake {
         Some(3 * GB)
     }
     fn disk_quota_gb(&self) -> Option<u64> {
-        self.calls.borrow().quota_gb
+        saman::lock(&self.calls).quota_gb
     }
     fn fs_readings(&self, _roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
-        self.calls.borrow().fs.clone()
+        saman::lock(&self.calls).fs.clone()
     }
     fn storage(&self) -> Storage {
-        self.calls.borrow().storage
+        saman::lock(&self.calls).storage
     }
 }

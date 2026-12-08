@@ -42729,6 +42729,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "ready_at_ms": {
+                "description": "When the machine was read for its last `ready` (milliseconds since the epoch, the hub's clock, by `skew_ms`);\nabsent when it did not say. `runner list` shows its age when it is older than one `ready` period (2 s).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "skew_ms": {
                 "description": "Its clock minus the hub's, in milliseconds, as its last `pong` read it.",
                 "format": "int64",
@@ -43129,6 +43138,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "ready_at_ms": {
+                "description": "When the machine was read for its last `ready` (milliseconds since the epoch, the hub's clock, by `skew_ms`);\nabsent when it did not say. `runner list` shows its age when it is older than one `ready` period (2 s).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "skew_ms": {
                 "description": "Its clock minus the hub's, in milliseconds, as its last `pong` read it.",
                 "format": "int64",
@@ -43395,6 +43413,15 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "ready_at_ms": {
+                "description": "When the machine was read for its last `ready` (milliseconds since the epoch, the hub's clock, by `skew_ms`);\nabsent when it did not say. `runner list` shows its age when it is older than one `ready` period (2 s).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "skew_ms": {
                 "description": "Its clock minus the hub's, in milliseconds, as its last `pong` read it.",
@@ -44096,6 +44123,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "ready_at_ms": {
+                "description": "When the machine was read for its last `ready` (milliseconds since the epoch, the hub's clock, by `skew_ms`);\nabsent when it did not say. `runner list` shows its age when it is older than one `ready` period (2 s).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "skew_ms": {
                 "description": "Its clock minus the hub's, in milliseconds, as its last `pong` read it.",
                 "format": "int64",
@@ -44566,6 +44602,15 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "ready_at_ms": {
+                "description": "When the machine was read for its last `ready` (milliseconds since the epoch, the hub's clock, by `skew_ms`);\nabsent when it did not say. `runner list` shows its age when it is older than one `ready` period (2 s).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "skew_ms": {
                 "description": "Its clock minus the hub's, in milliseconds, as its last `pong` read it.",
@@ -45258,6 +45303,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "ready_at_ms": {
+                "description": "When the machine was read for its last `ready` (milliseconds since the epoch, the hub's clock, by `skew_ms`);\nabsent when it did not say. `runner list` shows its age when it is older than one `ready` period (2 s).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "skew_ms": {
                 "description": "Its clock minus the hub's, in milliseconds, as its last `pong` read it.",
                 "format": "int64",
@@ -45861,6 +45915,15 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "ready_at_ms": {
+                "description": "When the machine was read for its last `ready` (milliseconds since the epoch, the hub's clock, by `skew_ms`);\nabsent when it did not say. `runner list` shows its age when it is older than one `ready` period (2 s).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "skew_ms": {
                 "description": "Its clock minus the hub's, in milliseconds, as its last `pong` read it.",
                 "format": "int64",
@@ -46127,6 +46190,15 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "ready_at_ms": {
+                "description": "When the machine was read for its last `ready` (milliseconds since the epoch, the hub's clock, by `skew_ms`);\nabsent when it did not say. `runner list` shows its age when it is older than one `ready` period (2 s).",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "skew_ms": {
                 "description": "Its clock minus the hub's, in milliseconds, as its last `pong` read it.",

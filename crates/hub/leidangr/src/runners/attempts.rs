@@ -480,19 +480,26 @@ impl Core {
     }
 
     /// RUNNER's `hello-ok`: each attempt it lists running or finished reattaches (its log resumes); each open one it
-    /// doesn't list, or lists lost, ends. A listed attempt the hub never gave it is ignored; once it no longer runs, the
-    /// runner is told `done`, so its folder goes (one that runs is left to end).
+    /// doesn't list, or lists lost, ends. A listed attempt the hub never gave it is ignored: one that runs is cancelled
+    /// (nobody waits for it, and it holds the machine: serve frame loop design, 7b), and once it no longer runs the
+    /// runner is told `done`, so its folder goes.
     fn hello(&mut self, runner: &str, listed: &[Listed], out: &mut Vec<Effect>) {
         let mut alive = Vec::new();
         for l in listed {
             if self.frame_ok(runner, &l.r).is_none() {
                 out.push(ignore(runner, &l.r, "a listed attempt"));
-                if l.state != ListedState::Running {
-                    out.push(Effect::SendDone {
+                let tell = if l.state == ListedState::Running {
+                    Effect::SendCancel {
                         runner: runner.into(),
                         r: l.r.clone(),
-                    });
-                }
+                    }
+                } else {
+                    Effect::SendDone {
+                        runner: runner.into(),
+                        r: l.r.clone(),
+                    }
+                };
+                out.push(tell);
                 continue;
             }
             if l.state != ListedState::Lost {
@@ -1050,8 +1057,9 @@ mod tests {
     }
 
     // [D] pure (the stale attempts of 2026-12-08: a runner listed ten old canaries at every hello, for days): an ended
-    // attempt the hub never gave the runner is told `done` there, so its folder goes; one still running is left alone,
-    // and one the hub knows is never told `done` by a hello
+    // attempt the hub never gave the runner is told `done` there, so its folder goes; one still running is not (it is
+    // cancelled first: `a_running_attempt_the_hub_never_gave_is_cancelled`), and one the hub knows is never told `done`
+    // by a hello
     #[test]
     fn a_listed_attempt_the_hub_never_gave_is_told_done() {
         let stale = |n: u8, state| Listed {
@@ -1077,6 +1085,34 @@ mod tests {
             })
             .collect();
         assert_eq!(done, ["old2", "old3"], "{e:?}");
+    }
+
+    // [D] pure (serve frame loop design, 7b: unknown attempts held the desktop's slices) a running attempt the hub never
+    // gave the runner is cancelled there; the hub's own running attempt is not; an ended unknown one is told `done`
+    #[test]
+    fn a_running_attempt_the_hub_never_gave_is_cancelled() {
+        let stale = |n: u8, state| Listed {
+            r: JobRef {
+                job: format!("old{n}"),
+                attempt: 1,
+                nonce: Nonce([n; 16]),
+            },
+            state,
+            log_offset: 0,
+        };
+        let mut c = running(600, true);
+        let mut list = listed(ListedState::Running);
+        list.push(stale(3, ListedState::Finished));
+        list.push(stale(4, ListedState::Running));
+        let e = hello(&mut c, list);
+        let cancelled: Vec<String> = e
+            .iter()
+            .filter_map(|x| match x {
+                Effect::SendCancel { runner, r } if runner == A => Some(r.job.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cancelled, ["old4"], "{e:?}");
     }
 
     // [D] pure: the grace comes from the runner's config; without linger a lost link ends the attempt at once

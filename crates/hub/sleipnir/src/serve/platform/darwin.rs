@@ -13,7 +13,6 @@ use crate::linux::reserve::{self, Reservations};
 use crate::linux::resize::{Resize, Sized};
 use crate::proto::{Facts, Missing};
 use forseti::{Limits, MachineState, Profile};
-use std::cell::RefCell;
 use std::fs;
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
@@ -30,7 +29,7 @@ pub struct DarwinPlatform {
     /// The `sleipnir` that runs job-exec.
     exe: PathBuf,
     /// The machine as last read (`hello`, `probe`, each `ready`'s re-read of the tools).
-    raw: RefCell<probe::Raw>,
+    raw: std::sync::Mutex<probe::Raw>,
 }
 
 impl DarwinPlatform {
@@ -43,7 +42,7 @@ impl DarwinPlatform {
             profile: cfg.profile,
             allow: cfg.allow,
             exe: exe.to_path_buf(),
-            raw: RefCell::new(probe::read(&cfg.root)),
+            raw: std::sync::Mutex::new(probe::read(&cfg.root)),
         })
     }
 
@@ -90,9 +89,13 @@ fn available_mib(total: u64) -> u64 {
 
 impl Platform for DarwinPlatform {
     fn machine(&self, now: u64, _limits: &Limits) -> io::Result<MachineState> {
-        let raw = self.raw.borrow();
-        let total = raw.memsize.trim().parse::<u64>().unwrap_or(0) / (1024 * 1024);
-        let boot_id = raw.boot_session.clone();
+        let (total, boot_id) = {
+            let raw = saman::lock(&self.raw);
+            (
+                raw.memsize.trim().parse::<u64>().unwrap_or(0) / (1024 * 1024),
+                raw.boot_session.clone(),
+            )
+        };
         let disk = rustix::fs::statvfs(&self.root).map_err(io::Error::from)?;
         let gb = |blocks: u64| blocks * disk.f_frsize / 1_000_000_000;
         let batt = crate::linux::run::limited(
@@ -140,25 +143,27 @@ impl Platform for DarwinPlatform {
     }
 
     fn limits(&self, profile: Profile) -> Limits {
-        let raw = self.raw.borrow();
+        let raw = saman::lock(&self.raw);
         let mem = raw.memsize.trim().parse::<u64>().unwrap_or(0) / (1024 * 1024);
         let cores = raw.ncpu.trim().parse::<u32>().unwrap_or(1);
         Limits::for_profile(profile, mem, cores)
     }
 
     fn boot_id(&self) -> String {
-        self.raw.borrow().boot_session.clone()
+        saman::lock(&self.raw).boot_session.clone()
     }
 
     fn contract(&self) -> Result<Facts, Vec<Missing>> {
-        *self.raw.borrow_mut() = probe::read(&self.root);
+        // read outside the lock: the probe runs commands, and the other calls read the last one meanwhile
+        let fresh = probe::read(&self.root);
+        *saman::lock(&self.raw) = fresh;
         let others = self
             .reservations()
             .read_others(&self.scheduler())
             .into_iter()
             .map(|r| r.scheduler)
             .collect();
-        probe::contract(&self.raw.borrow(), others, self.allow)
+        probe::contract(&saman::lock(&self.raw), others, self.allow)
     }
 
     /// Always: an attempt runs in a session of its own, which outlives the link.
@@ -167,7 +172,7 @@ impl Platform for DarwinPlatform {
     }
 
     fn job_runner(&self) -> (Option<String>, Vec<String>) {
-        (None, probe::features(&self.raw.borrow()))
+        (None, probe::features(&saman::lock(&self.raw)))
     }
 
     /// Under the runner root (a Mac has no `$XDG_RUNTIME_DIR`).
@@ -184,7 +189,7 @@ impl Platform for DarwinPlatform {
     }
 
     fn launch(&self, req: &LaunchReq) -> villa::Result<(String, u32)> {
-        let (dir, meta) = (req.dir, req.meta);
+        let (dir, meta) = (req.dir.as_path(), &req.meta);
         let id = &meta.r.job;
         if req.image.is_some() {
             return Err(villa::Error::unavailable(
@@ -217,7 +222,7 @@ impl Platform for DarwinPlatform {
             )
         };
         let parser =
-            Parser::from_name(req.parser).map_err(|e| villa::Error::unavailable(e.message()))?;
+            Parser::from_name(&req.parser).map_err(|e| villa::Error::unavailable(e.message()))?;
         let (home, tmp) = sandbox::home_tmp(dir);
         for d in [&home, &tmp] {
             fs::create_dir_all(d)
@@ -231,7 +236,7 @@ impl Platform for DarwinPlatform {
             .map_err(|e| villa::Error::unavailable(format!("the brew shim: {e}")))?;
         let spec = sandbox::spec(&sandbox::Job {
             dir,
-            src: req.src,
+            src: &req.src,
             cwd: &meta.spec.cwd,
             writes_tree: meta.spec.writes_tree,
             marker: &marker,
@@ -264,7 +269,7 @@ impl Platform for DarwinPlatform {
         let valid = gleipnir::validate(spec, &ctx, gleipnir::spec::Target::Macos)
             .map_err(|r| villa::Error::unavailable(format!("the job's sandbox: {}", r.message)))?;
         let mac = {
-            let raw = self.raw.borrow();
+            let raw = saman::lock(&self.raw);
             sandbox::mac_context(&raw.developer_dir, &raw.darwin_user_dir)
                 .map_err(|e| villa::Error::unavailable(format!("the job's profile: {e}")))?
         };

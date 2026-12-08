@@ -688,7 +688,7 @@ impl Agent {
                     return rpc_error(&id, -32603, &why);
                 }
                 if self.kind == Kind::Codex
-                    && let Some(why) = codex::refused_mcp(&params)
+                    && let Some(why) = codex::refused_mcp()
                 {
                     return rpc_error(&id, -32603, &why);
                 }

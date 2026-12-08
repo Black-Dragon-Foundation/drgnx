@@ -326,6 +326,16 @@ pub struct LockAt {
     /// A recording hub's `hooks` folder: Kimi Code's and Codex's config then run `ratatoskr agents hook record-only`
     /// on each of their events, which writes the payload there (none: the files hold no such hook).
     pub record: Option<PathBuf>,
+    /// The hub's MCP servers of the session (stdio): Codex's managed file defines each one completely.
+    pub mcp: Vec<McpEntry>,
+}
+
+/// One MCP server the hub gives a session, as a stdio transport.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpEntry {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
 }
 
 impl LockAt {
@@ -336,7 +346,14 @@ impl LockAt {
             dir: run.join("lock"),
             gemini_policies: PathBuf::from(GEMINI_SYSTEM_POLICIES),
             record: None,
+            mcp: Vec::new(),
         }
+    }
+
+    /// This lock for a session whose hub MCP servers are SERVERS.
+    pub fn mcp(mut self, servers: Vec<McpEntry>) -> LockAt {
+        self.mcp = servers;
+        self
     }
 
     /// This lock in a recording hub, whose hook payloads go to HOOKS.
@@ -441,13 +458,8 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
             argv = strip(argv, &[], &["-c", "--config"]);
             env.push(("INITIAL_AGENT_MODE".to_string(), CODEX_MODE.to_string()));
             env.push(("CODEX_CONFIG".to_string(), codex_config(None)));
-            // codex-acp 2.13 skips a requested MCP server whose name the Codex config defines (the managed file's
-            // prompt-mode tables do), leaving Codex an entry with no transport: with the filtering off, the hub's
-            // servers are the session's, and the managed tables merge into them
-            env.push((
-                "DISABLE_MCP_CONFIG_FILTERING".to_string(),
-                "true".to_string(),
-            ));
+            // the hub's MCP servers are complete tables of the managed file (`codex_managed`, `LockAt::mcp`); codex-acp
+            // 2.13 skips a requested server whose name the config already defines, so Codex runs that one entry
             // a gateway profile: the hub-owned home, and no ChatGPT sign-in offered (it signs in through the gateway)
             if codex_gateway(p)
                 && let Some(home) = hub_home(CODEX_HUB_HOME)
@@ -462,7 +474,10 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
                 PathBuf::from(CODEX_REQUIREMENTS),
                 CODEX_REQUIREMENTS_TOML.as_bytes().to_vec(),
             ));
-            ro_files.push((PathBuf::from(CODEX_MANAGED), codex_managed(false, None)));
+            ro_files.push((
+                PathBuf::from(CODEX_MANAGED),
+                codex_managed(false, None, &[]),
+            ));
             if CODEX_LOCK_PROVEN {
                 Enforced::Yes
             } else {
@@ -579,8 +594,8 @@ fn hub_home(name: &str) -> Option<PathBuf> {
 /// `.codex/config.toml` in it is not loaded as the user's.  Never `approval_policy = "untrusted"`: Codex 0.165 refuses
 /// a config that has it (`core/src/config/mod.rs:3898-3903`).
 fn codex_config(cwd: Option<&Path>) -> String {
-    // No `mcp_servers` here: codex-acp skips a requested server whose name this config defines (see
-    // `DISABLE_MCP_CONFIG_FILTERING` in `plan`); the MCP tools' prompt mode is in the managed file (`codex_managed`).
+    // No `mcp_servers` here: the hub's servers are complete tables of the managed file (`codex_managed`), one
+    // definition in one place.
     let mut c = json!({
         "approval_policy": "on-request",
         "approvals_reviewer": "user",
@@ -612,16 +627,24 @@ allow_managed_hooks_only = true
 ";
 
 /// Codex's managed config: with HOOK, a PreToolUse hook on every tool that calls the `drgnx` server's
-/// [`BEFORE_TOOL`] (Codex fails it open on a timeout or an error; its approvals still fail closed).
-fn codex_managed(hook: bool, record: Option<&Path>) -> Vec<u8> {
+/// [`BEFORE_TOOL`] (Codex fails it open on a timeout or an error; its approvals still fail closed).  Each of MCP, the
+/// hub's servers of the session, is one complete table (its stdio transport and the prompt mode of its tools): Codex
+/// checks every layer on its own, so a table with no transport is invalid in any layer, and codex-acp 2.13 skips a
+/// requested server whose name the config defines, so this is the one definition.  The strings are JSON, which is
+/// TOML's basic string.
+fn codex_managed(hook: bool, record: Option<&Path>, mcp: &[McpEntry]) -> Vec<u8> {
     let mut t = String::from(
         "# drgnx: the hub's managed layer for this session's Codex (read-only inside its sandbox).\n",
     );
-    // the MCP tools of the hub's servers prompt; the layers merge by table, so the entry codex-acp adds for the
-    // session's server (command, args, env) keeps this mode
-    for server in CODEX_MCP_SERVERS {
+    for s in mcp
+        .iter()
+        .filter(|s| CODEX_MCP_SERVERS.contains(&s.name.as_str()))
+    {
         t.push_str(&format!(
-            "\n[mcp_servers.{server}]\ndefault_tools_approval_mode = \"prompt\"\n"
+            "\n[mcp_servers.{}]\ncommand = {}\nargs = {}\ndefault_tools_approval_mode = \"prompt\"\n",
+            s.name,
+            Value::from(s.command.as_str()),
+            Value::from(s.args.clone()),
         ));
     }
     if hook {
@@ -922,7 +945,7 @@ impl LaunchPlan {
                 set_env(&mut self.env, "CODEX_CONFIG", codex_config(Some(&at.cwd)));
                 self.put_file(
                     PathBuf::from(CODEX_MANAGED),
-                    codex_managed(!kinds.is_empty(), at.record.as_deref()),
+                    codex_managed(!kinds.is_empty(), at.record.as_deref(), &at.mcp),
                 );
             }
             Some(Provider::Gemini) if !kinds.is_empty() => {

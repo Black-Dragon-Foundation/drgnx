@@ -11,18 +11,17 @@ use rusqlite::{OpenFlags, TransactionBehavior};
 use std::path::Path;
 use std::time::Duration;
 
-const BUSY: Duration = Duration::from_secs(5);
-
 type Done = (Option<Connection>, Opened);
 
-/// A connection to the existing file at PATH. The journal mode is left as it is: a file that is refused or rolled back is
-/// not changed by being opened ([`settle`] sets WAL once the file is the right one).
-fn rw_conn(path: &Path) -> Result<Connection> {
+/// A connection to the existing file at PATH, waiting BUSY for a file another connection holds. The journal mode is left
+/// as it is: a file that is refused or rolled back is not changed by being opened ([`settle`] sets WAL once the file is
+/// the right one).
+fn rw_conn(path: &Path, busy: Duration) -> Result<Connection> {
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    conn.busy_timeout(BUSY)?;
+    conn.busy_timeout(busy)?;
     Ok(conn)
 }
 
@@ -48,7 +47,7 @@ fn make_file(s: &Schema, path: &Path, cfg: Cfg) -> Result<Connection> {
         // a taken name is fine: another opener made it first
         eitri::create_new(path, cfg.file_mode)?;
     }
-    let mut conn = rw_conn(path)?;
+    let mut conn = rw_conn(path, cfg.busy)?;
     settle(&conn, cfg)?;
     make_on(&mut conn, s)?;
     Ok(conn)
@@ -76,7 +75,7 @@ pub(super) fn open_with(s: &Schema, path: &Path, install: &Install, cfg: Cfg) ->
                 Err(e) => return Err(e),
             },
             Decision::Keep => {
-                let conn = rw_conn(path)?;
+                let conn = rw_conn(path, cfg.busy)?;
                 (Some(conn), Opened::Current)
             }
             Decision::Refuse { found, why } => (None, Opened::Refused { found, why }),
@@ -224,7 +223,7 @@ fn migrate(c: &Ctx, from: u32) -> Result<Done> {
             Err(e) => return Ok((None, refused(from, &e))),
         }
     };
-    let mut conn = rw_conn(path)?;
+    let mut conn = rw_conn(path, cfg.busy)?;
     match run_steps(&mut conn, s, install, from)? {
         None => {
             settle(&conn, cfg)?;

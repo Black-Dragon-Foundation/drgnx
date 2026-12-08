@@ -381,7 +381,8 @@ struct Inner {
     /// The checkout tier 1 builds the base from: the main checkout, or the one `search.base` names.
     base: PathBuf,
     id: String,
-    store: CodeStore,
+    /// The project's store, the process's one handle on its file ([`CodeStore::open_project_shared`]).
+    store: Arc<CodeStore>,
     /// The state's vector caches, shared with every project of the state.
     caches: Arc<Caches>,
     /// The fingerprints (hex) whose cache was told the store's live key set, each with the store's generation then
@@ -508,7 +509,7 @@ impl Project {
             }
             None => root.clone(),
         };
-        let store = CodeStore::open_project(&spec.state, &id, spec.parsers)?;
+        let store = spec.caches.open_store(&id, spec.parsers)?;
         // another base: the base is built again from it, and every tree re-seeds against it
         let named = base.to_string_lossy().into_owned();
         if store.meta_get(META_BASE_ROOT).await?.as_deref() != Some(named.as_str()) {
@@ -1032,6 +1033,32 @@ impl Project {
             annall::done(h.await, "project");
         }
         Ok(())
+    }
+
+    /// The project ends, and it is the one place that ends it: tier 2 and the trees' running work stop, and the store's
+    /// thread ends and is joined (on the blocking pool, never on a worker), whoever still holds a clone of this project
+    /// or of its store. When this returns the file is free: a project opened on it next has the only connection. A
+    /// second call finds nothing to do.
+    pub async fn close(&self) {
+        let running = saman::lock(&self.tier2).take();
+        let jobs: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.jobs));
+        for h in jobs.iter().chain(running.iter()) {
+            h.abort();
+        }
+        if let Some(h) = running {
+            annall::done(h.await, "project");
+        }
+        for h in jobs {
+            annall::done(h.await, "project");
+        }
+        if !self.inner.store.is_closed() {
+            self.inner.caches.note_ended();
+        }
+        let closer = self.inner.store.closer();
+        annall::done(
+            crate::clock::blocking(move || closer.close()).await,
+            "project",
+        );
     }
 
     /// The root's state as the user sees it: the user's pause or stop first, then what tier 2's one state says.

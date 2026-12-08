@@ -88,15 +88,16 @@ type Projects = Arc<tokio::sync::Mutex<HashMap<String, Open>>>;
 /// An install has finished: the open projects are dropped (their embedders are formed again) and each root is opened
 /// again at once, so tier 2 starts with the new engine or model rather than at the next call that names the root.
 async fn reopen(projects: &Projects, front: Option<Weak<Front>>) {
-    let roots: Vec<PathBuf> = {
-        let mut open = projects.lock().await;
-        let roots = open
-            .values()
-            .map(|o| o.project.root().to_path_buf())
-            .collect();
-        open.clear();
-        roots
-    };
+    // each project ends (its store closed and awaited) before any root is opened again: the new project never meets the
+    // old connection on the file, whoever still holds a clone of the old one
+    let ended: Vec<Open> = projects.lock().await.drain().map(|(_, o)| o).collect();
+    let roots: Vec<PathBuf> = ended
+        .iter()
+        .map(|o| o.project.root().to_path_buf())
+        .collect();
+    for o in ended {
+        o.project.close().await;
+    }
     let Some(front) = front.and_then(|f| f.upgrade()) else {
         return;
     };
@@ -788,6 +789,12 @@ impl Hub {
         Some(self.projects.try_lock().ok()?.get(id)?.project.clone())
     }
 
+    /// How many projects were ended since the hub started (test-hooks: `__test_projects_ended`).
+    #[cfg(feature = "test-hooks")]
+    pub fn projects_ended(&self) -> u64 {
+        self.dirs().map_or(0, |d| d.caches.ended())
+    }
+
     /// The project of ROOT, opened if it is not (and opened again when its embedders changed).
     pub async fn project(&self, front: &Front, root: &Path) -> Result<Arc<Project>, Error> {
         let dirs = self.dirs()?;
@@ -870,6 +877,10 @@ impl Hub {
             .config_for(front, base.as_deref().unwrap_or(&real))
             .await
             .map_err(unread)?;
+        // another base: the old project ends (its store closed and awaited) before the new one opens the file
+        if let Some(old) = open.remove(&id) {
+            old.project.close().await;
+        }
         let project = Arc::new(
             Project::open(ProjectSpec {
                 root: real.clone(),
@@ -2212,7 +2223,9 @@ impl Hub {
                 }
                 .map_err(project_error)?,
                 None => {
-                    let store = hrafn::CodeStore::open_project(&state, &id, dirs.parsers.clone())
+                    let store = dirs
+                        .caches
+                        .open_store(&id, dirs.parsers.clone())
                         .map_err(internal)?;
                     // the user's state written, `index now` kept
                     let was = store
@@ -2268,6 +2281,8 @@ impl Hub {
             Some(o) => {
                 let base = o.project.base_root().to_path_buf();
                 o.project.stop().await.map_err(project_error)?;
+                // its store closed and awaited before the files go
+                o.project.close().await;
                 base
             }
             None => real.clone(),

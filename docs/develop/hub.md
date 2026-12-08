@@ -4841,7 +4841,9 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
 `lost`.
 
 - A frame counts only from the runner the attempt was placed on and with its nonce (`frame_ok`); anything else is an
-  `Ignore` with a notice and changes nothing.
+  `Ignore` with a notice and changes nothing. A `hello` that lists an attempt the hub never gave that runner is ignored
+  the same way, but the runner is told: one still running gets `cancel` (nobody waits for it, and it holds the machine),
+  and one that ended gets `done`, so its folder goes.
 - **`detached`** is exactly the design's (§6.9): no verdict, and the runner's control link is down (`LinkLost`), or the
   hub restarted (`HubRestarted`) and the runner's `hello` hasn't listed it yet. It is a state, never a verdict. It ends
   `running` when the `hello` lists it running or finished (the log resumes from the hub's offset, and a finished one

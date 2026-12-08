@@ -173,9 +173,19 @@ fn setup_io(_root: &str) -> ExitCode {
 #[cfg(all(feature = "runner", any(target_os = "linux", target_os = "macos")))]
 fn serve(args: &[&str]) -> ExitCode {
     match sleipnir::serve::Config::parse(args) {
-        Ok(cfg) => ExitCode::from(
-            sleipnir::serve::run(cfg, std::io::stdin(), annall::raw_out()).clamp(0, 255) as u8,
-        ),
+        Ok(cfg) => {
+            // its own log, `<root>/log/serve-<day>.jsonl`: its stderr is the hub's ssh pipe, which nobody keeps
+            let _log = match sleipnir::serve::start_log(&cfg.root) {
+                Ok(g) => g,
+                Err(e) => {
+                    annall::eline!("sleipnir serve: the log: {e}");
+                    return ExitCode::from(2);
+                }
+            };
+            ExitCode::from(
+                sleipnir::serve::run(cfg, std::io::stdin(), annall::raw_out()).clamp(0, 255) as u8,
+            )
+        }
         Err(e) => {
             annall::eline!("sleipnir serve: {e}\n{USAGE}");
             ExitCode::from(2)

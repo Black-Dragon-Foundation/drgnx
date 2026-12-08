@@ -215,6 +215,7 @@ mod tests {
                 slots: vec!["s1".into()],
                 images: vec!["fedora@sha256:00".into()],
                 on_battery: true,
+                sampled_ms: 1_700_000_000_123,
             },
             Frame::Offer {
                 r: r(),

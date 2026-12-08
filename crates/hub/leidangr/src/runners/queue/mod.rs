@@ -704,6 +704,9 @@ struct ReadyNow {
     slots: Vec<String>,
     images: Vec<String>,
     on_battery: bool,
+    /// When the runner read its machine for it, the hub's clock in ms (the runner's time less its skew); none: it did
+    /// not say.
+    sampled_ms: Option<u64>,
 }
 
 /// A job offered to, or running on, a runner, as backfill counts it: since when (its offer, then its start), how long

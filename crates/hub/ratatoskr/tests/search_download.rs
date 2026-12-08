@@ -700,6 +700,10 @@ fn an_install_end_reopens_the_open_projects() {
             (streak >= 30).then_some(())
         },
     );
+    // the reopen ended the old project (its store closed and awaited) before it opened the root again
+    id += 1;
+    c.send(json!({"id": id, "method": "__test_projects_ended"}));
+    assert_eq!(c.answer(id).0["result"]["ended"], 1, "one project ended");
 }
 
 /// Pattern D. One install of a model at a time, through its row: while a download of `test-tiny` runs (its host takes
