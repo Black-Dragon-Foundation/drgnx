@@ -468,6 +468,48 @@ fn the_lines_a_client_sent_before_it_left_are_served() {
     }
 }
 
+/// The text of the files LISTED, in name order; one that is gone when it is read (an atomic write's temporary name
+/// that was renamed after the listing) is not there.
+#[cfg(feature = "test-hooks")]
+fn read_listed(mut files: Vec<std::path::PathBuf>) -> String {
+    files.sort();
+    files
+        .iter()
+        .filter_map(|p| match eitri::fs::read_to_string(p) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => panic!("cannot read {}: {e}", p.display()),
+        })
+        .collect()
+}
+
+/// The text of every file in the hub's log folder DIR now.
+#[cfg(feature = "test-hooks")]
+fn log_text(dir: impl AsRef<Path>) -> String {
+    read_listed(
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect(),
+    )
+}
+
+// a file listed and then removed (the order a rename makes) is read as not there, not as a failure
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_listed_log_file_that_is_gone_is_not_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.log"), dir.path().join("b.log.tmp"));
+    eitri::fs::write(&a, "kept\n").unwrap();
+    eitri::fs::write(&b, "renamed away\n").unwrap();
+    let listed: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    std::fs::remove_file(&b).unwrap();
+    assert_eq!(read_listed(listed), "kept\n");
+}
+
 #[cfg(feature = "test-hooks")]
 #[test]
 fn a_hub_whose_store_is_slow_at_its_end_closes_its_connections_then_writes_its_queue() {
@@ -475,17 +517,7 @@ fn a_hub_whose_store_is_slow_at_its_end_closes_its_connections_then_writes_its_q
     // (`--test-hold-store`): each client still reads its end of file; the hub says the thread is still stopping and
     // waits for it, however long; released, it writes the queued write and ends
     use std::io::BufRead;
-    let logs = |root: &Root| {
-        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(root.log_dir())
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        files.sort();
-        files
-            .iter()
-            .map(|p| eitri::fs::read_to_string(p).unwrap())
-            .collect::<String>()
-    };
+    let logs = |root: &Root| log_text(root.log_dir());
     let root = Root::new();
     let socket = root.socket();
     let mut hub = Hub::start_with(&root, 1, &["--test-hold-store"]);
@@ -559,17 +591,7 @@ fn a_second_sigterm_during_the_store_wait_abandons_it() {
     // SIGTERM ends the serving, with runtime.db's thread held by a job and a write queued behind it
     // (`--test-hold-store`); a second SIGTERM while the hub waits for that thread ends the wait: the hub says which
     // queue it abandoned and exits without it
-    let logs = |root: &Root| {
-        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(root.log_dir())
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        files.sort();
-        files
-            .iter()
-            .map(|p| eitri::fs::read_to_string(p).unwrap())
-            .collect::<String>()
-    };
+    let logs = |root: &Root| log_text(root.log_dir());
     let root = Root::new();
     let socket = root.socket();
     let mut hub = Hub::start_with(&root, 1, &["--test-hold-store"]);
