@@ -304,8 +304,7 @@ fn restore_all(plan: &StorePlan, layout: &Layout, commit: &str) -> villa::Result
             snap.display()
         ));
         if let Some(kept) = kept {
-            // STUB: the lists are not carried yet
-            drop(kept);
+            carry_allow(&r.path, kept, &mut lines);
         }
     }
     Ok(lines)
