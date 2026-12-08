@@ -115,6 +115,14 @@ impl Documents {
         Documents::default()
     }
 
+    /// Documents whose text is TEXT (a store of the caller's: `Documents::with_store`).
+    pub(crate) fn with_text(text: crate::view::Texts) -> Documents {
+        Documents {
+            text,
+            ..Documents::default()
+        }
+    }
+
     /// Document NAME is built by F (an error, such as an argument of the wrong type, fails the open). A later
     /// registration of the same name replaces it for new instances.
     pub fn register(

@@ -458,6 +458,44 @@ fn streams_deltas_join_by_stream() {
     assert!(!a.join(&Delta::Snapshot));
 }
 
+// [D] pure
+#[test]
+fn docs_deltas_join_and_a_full_ring_of_them_never_waits() {
+    let mut a = Delta::Docs { ids: ids(&["1"]) };
+    assert!(a.join(&Delta::Docs { ids: ids(&["2"]) }));
+    assert_eq!(
+        a,
+        Delta::Docs {
+            ids: ids(&["1", "2"])
+        },
+        "the union"
+    );
+    assert_eq!(a.entities().count(), 2, "the documents are named");
+    assert!(!a.join(&Delta::Jobs { ids: ids(&["1"]) }));
+    // the editor's document store: a ring of 2 and 10 edits, published with no reader
+    let bus = Bus::new(Limits {
+        max_changes: 2,
+        ..Limits::default()
+    });
+    let owner = straumr::Volatile::new(&bus, "docs", "i1".into());
+    let mut slow = bus.subscribe([owner.cursor()]);
+    for n in 0..10 {
+        owner.transition(Delta::Docs {
+            ids: ids(&[&n.to_string()]),
+        });
+    }
+    let got = drain(&mut slow);
+    let last = got.iter().rev().find_map(|d| match d {
+        Delivery::Change(c) => Some(c.version),
+        Delivery::Resync(r) => Some(r.head.version),
+    });
+    assert_eq!(
+        last,
+        Some(10),
+        "the slow subscriber ends at the owner's version"
+    );
+}
+
 /// Polls F once without a waker that does anything: Some when it is ready.
 fn futures_poll<F: std::future::Future + Unpin>(f: &mut F) -> Option<F::Output> {
     let waker = std::task::Waker::noop();

@@ -24,7 +24,7 @@ bod::command! {
     title: "Save the file",
     doc: "Write the document of the focused view to its file. The file is written on the work pool, so typing goes on while it is written; an edit made meanwhile stays unsaved and comes back after a restart. A read-only document, a document with no file and a failed write each show a notice.",
     args: bod::ArgSpec::NONE,
-    exposure: bod::Exposure::Agent,
+    exposure: bod::Exposure::Palette,
     handler: |_cx, _args| Ok(Value::String(SAVE.into())),
 }
 
@@ -36,7 +36,7 @@ pub(crate) struct Pending {
 
 /// The notice of a save that did not happen: ERR's message.
 fn notice(err: &villa::Error) -> tidindi::Notice {
-    let level = match err.kind {
+    let level = match err.kind() {
         villa::Kind::Refused | villa::Kind::Invalid => tidindi::Level::Warning,
         _ => tidindi::Level::Error,
     };
@@ -61,7 +61,7 @@ pub fn run(
     if action.as_str() != Some(SAVE) {
         return Ok(());
     }
-    let doc = docs.doc_of(v)?;
+    let doc = docs.view_doc(v)?;
     let store = docs.text.store.clone();
     let job = match store.save_job(doc) {
         Ok(job) => job,

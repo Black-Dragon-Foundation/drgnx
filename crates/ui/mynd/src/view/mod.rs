@@ -28,7 +28,7 @@ use vefr::Edit;
 
 pub use deco::{Deco, Ranged, TextPos};
 pub(crate) use deco::{RangeFn, range_fn};
-pub(crate) use rows::{ViewIn, row_id};
+pub(crate) use rows::ViewIn;
 
 use crate::block::{BlockId, Kind, Size, Tree};
 use crate::host::Documents;
@@ -251,7 +251,7 @@ impl Documents {
         by: WriterId,
         ed: Edit,
     ) -> villa::Result<u64> {
-        let doc = self.doc_of(v)?;
+        let doc = self.view_doc(v)?;
         self.write_text(e, doc, by, vec![ed], None)
     }
 
@@ -262,10 +262,7 @@ impl Documents {
 
     /// Documents over STORE.
     pub fn with_store(store: crate::DocStore) -> Documents {
-        Documents {
-            text: Texts::over(store),
-            ..Documents::default()
-        }
+        Documents::with_text(Texts::over(store))
     }
 
     /// Take the store's changes from the bus: each view and excerpt set over a changed document gets the version of
@@ -330,7 +327,7 @@ impl Documents {
     }
 
     /// The document view V shows.
-    pub(crate) fn doc_of(&self, v: Obj<ViewModel>) -> villa::Result<DocId> {
+    pub(crate) fn view_doc(&self, v: Obj<ViewModel>) -> villa::Result<DocId> {
         let n = self.pane(v)?.n;
         Ok(self.text.store.state().view(n)?.doc)
     }

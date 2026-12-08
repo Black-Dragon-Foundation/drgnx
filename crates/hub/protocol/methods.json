@@ -2529,6 +2529,27 @@
                   "kind"
                 ],
                 "type": "object"
+              },
+              {
+                "description": "The editor's open documents (`mynd::DocStore`, in the editor's own process): the documents (by id) edited.",
+                "properties": {
+                  "ids": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "kind": {
+                    "const": "docs",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "ids"
+                ],
+                "type": "object"
               }
             ]
           },

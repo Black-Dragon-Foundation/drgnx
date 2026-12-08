@@ -1,5 +1,8 @@
 //! What mynd's gate benches share: the tests' engine, window and frame helpers and sample types, and the gate report
-//! (tafl's: a `vag::Report` per bench, exit 1 on a missed bar).
+//! (tafl's: a `vag::Report` per bench, exit 1 on a missed bar). Each bench uses part of it, as each test uses part of
+//! `tests/common` (which says the same).
+
+#![allow(dead_code)]
 
 #[path = "../../../tafl/benches/common/mod.rs"]
 mod gate;

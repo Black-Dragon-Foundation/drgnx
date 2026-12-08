@@ -22,7 +22,7 @@ impl Documents {
         };
         let key = v.key();
         let me = self.text.store.me();
-        let (Ok(sels), Ok(doc)) = (self.cursors_of(v, me), self.doc_of(v)) else {
+        let (Ok(sels), Ok(doc)) = (self.cursors_of(v, me), self.view_doc(v)) else {
             return Handled::No;
         };
         let (eds, after) = match ev {
@@ -78,7 +78,7 @@ impl Documents {
             return false;
         };
         let me = self.text.store.me();
-        let (Ok(mut sels), Ok(doc)) = (self.cursors_of(v, me), self.doc_of(v)) else {
+        let (Ok(mut sels), Ok(doc)) = (self.cursors_of(v, me), self.view_doc(v)) else {
             return false;
         };
         sels.sort_by_key(|s| s.anchor.min(s.head));
