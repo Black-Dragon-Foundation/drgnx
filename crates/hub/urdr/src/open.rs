@@ -265,36 +265,6 @@ mod tests {
         assert!(open_store_within(&spec, wait).is_ok());
     }
 
-    /// The start's rule: a busy open is tried again, up to the number of attempts; any other result, and a success, is
-    /// returned at once.
-    #[test]
-    fn a_busy_open_is_tried_again_by_the_stated_rule() {
-        let busy = || Error::Busy {
-            store: "runtime.db".into(),
-            waited: BUSY,
-        };
-        let mut calls = 0;
-        let got: Result<u32> = crate::retry_busy(3, || {
-            calls += 1;
-            if calls < 3 { Err(busy()) } else { Ok(7) }
-        });
-        assert_eq!((got.unwrap(), calls), (7, 3), "busy twice, then through");
-        let mut calls = 0;
-        let got: Result<u32> = crate::retry_busy(3, || {
-            calls += 1;
-            Err(busy())
-        });
-        assert!(matches!(got, Err(Error::Busy { .. })), "busy to the end");
-        assert_eq!(calls, 3, "no more than the attempts");
-        let mut calls = 0;
-        let got: Result<u32> = crate::retry_busy(3, || {
-            calls += 1;
-            Err(Error::Closed)
-        });
-        assert!(matches!(got, Err(Error::Closed)));
-        assert_eq!(calls, 1, "another error is not tried again");
-    }
-
     #[test]
     fn read_write_existing_never_creates_or_migrates() {
         let dir = tempfile::tempdir().unwrap();

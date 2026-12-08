@@ -133,5 +133,6 @@ A project's store file has one thread and one handle in the process while it is 
   clone answers `Closed`, and the project opened next has the only connection. A second call finds nothing to do.
 - `Store::drop` does not join (a drop on an async worker must not block); only `Closer::close` joins.
 
-A start that finds a store file held by another process (the old hub still closing) gets `urdr::Error::Busy`, which names
-the store and the wait. `urdr::retry_busy` tries again by a stated rule (runtime.db: three tries of the open's own wait).
+A start that finds a store file held by another connection gets `urdr::Error::Busy`, which names the store and the wait.
+It is not tried again: the hub lock lets one hub run, and the locks of an ended process are gone, so the start ends with
+that error.
