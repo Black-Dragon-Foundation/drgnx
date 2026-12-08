@@ -412,7 +412,7 @@ impl Queue {
     /// Why TO can't take job Q at all (unknown, or one of the placement filters that waiting doesn't change: trust,
     /// the OS, features, the send and accept modes, the matrix cell), in words; none when it can, now or once it is
     /// ready again.
-    pub(super) fn refusal_on(st: &Core, q: &QJob, to: &Machine) -> Option<String> {
+    pub(super) fn refusal_on(&self, st: &Core, q: &QJob, to: &Machine) -> Option<String> {
         let name = match to {
             Machine::Auto => return Some("name a machine".into()),
             Machine::Local => LOCAL,
@@ -427,7 +427,7 @@ impl Queue {
         let mut moved = q.clone();
         moved.place.machine = to.clone();
         let job = Self::forseti_job(&moved);
-        let (cands, off, _) = Self::candidates(st, &job, &moved, false, None);
+        let (cands, off, _) = self.candidates(st, &job, &moved, false, None);
         let Some(c) = cands.iter().find(|c| c.name == name) else {
             return Some(
                 off.iter()
@@ -475,7 +475,7 @@ impl Queue {
         if here.as_ref() == Some(&to) || (here.is_none() && q.place.machine == to) {
             return Ok(Moved::Same);
         }
-        if let Some(why) = Self::refusal_on(st, &q, &to) {
+        if let Some(why) = self.refusal_on(st, &q, &to) {
             return Err(villa::Error::refused(why));
         }
         if let Some(s) = site {
@@ -492,7 +492,7 @@ impl Queue {
     /// Why TO can't take job ID ([`Queue::refusal_on`]); a job the queue doesn't hold, saying so.
     pub(super) fn refusal_in(&self, st: &mut Core, id: &str, to: &Machine) -> Option<String> {
         match st.job(id) {
-            Some(q) => Self::refusal_on(st, &q, to),
+            Some(q) => self.refusal_on(st, &q, to),
             None => Some(format!("no job {id} in the queue")),
         }
     }
@@ -515,7 +515,7 @@ impl Queue {
                 "job {id} doesn't run on a runner"
             )));
         }
-        if let Some(why) = Self::refusal_on(st, &q, &to) {
+        if let Some(why) = self.refusal_on(st, &q, &to) {
             return Err(villa::Error::refused(why));
         }
         st.store.edit(id, |j| {

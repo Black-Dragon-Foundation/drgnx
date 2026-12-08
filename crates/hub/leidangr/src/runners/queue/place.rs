@@ -354,7 +354,7 @@ impl Queue {
         let head = by_id[head_id];
         let q = st.job(&head.id.0)?;
         // a runner in its gap between starts still holds the head's reservation: the gap is seconds
-        let (cands, _, _) = Self::candidates(st, head, &q, false, None);
+        let (cands, _, _) = self.candidates(st, head, &q, false, None);
         let (mut machines, mut ends) = (vec![], HashMap::new());
         // only whether it passes: the commits ahead change a refusal's words, never the verdict
         for c in cands.iter().filter(|c| {
@@ -391,6 +391,7 @@ impl Queue {
     /// before. With FIT a runner whose last `ready` has no room for the job's need now is passed by too (the third
     /// value: why it waits there): the hub offers only what fits.
     pub(super) fn candidates(
+        &self,
         st: &Core,
         job: &Job,
         q: &QJob,
@@ -565,7 +566,7 @@ impl Queue {
             });
         }
         // each candidate waits for its inputs to be made present there, or is refused where they can't be
-        Self::cost_inputs(st, job, &mut cands, &mut off);
+        self.cost_inputs(st, job, at, &mut cands, &mut off);
         (cands, off, no_room)
     }
 
@@ -773,7 +774,7 @@ impl Queue {
             self.carry(st, fx, None, now, &mut t.outcomes);
             return;
         }
-        let (mut cands, off, no_room) = Self::candidates(st, job, &q, true, Some(now));
+        let (mut cands, off, no_room) = self.candidates(st, job, &q, true, Some(now));
         // what the pick met on each machine, for the wait's words
         let mut seen: BTreeMap<String, WaitReason> = BTreeMap::new();
         if let Some((name, why)) = no_room {
@@ -1178,7 +1179,7 @@ fn need_of(job: &Job) -> forseti::Need {
 }
 
 /// Whether NEED fits budget B.
-fn fits(need: &forseti::Need, b: &forseti::Budget) -> bool {
+pub(super) fn fits(need: &forseti::Need, b: &forseti::Budget) -> bool {
     b.mem_mib >= need.mem_mib as i64 && b.cpu >= need.cpu
 }
 

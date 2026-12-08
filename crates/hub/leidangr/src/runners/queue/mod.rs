@@ -1383,6 +1383,9 @@ fn unreach_text(u: &forseti::Unreach) -> String {
             need >> 20
         ),
         forseti::Unreach::NoSource => "no machine holds it and none may build it".into(),
+        forseti::Unreach::CantStart { machine, why } => {
+            format!("{machine} can't start its build now: {}", wait_text(why))
+        }
     }
 }
 
@@ -1392,7 +1395,8 @@ fn unreach_class(u: &forseti::Unreach) -> Class {
         forseti::Unreach::NoGrant { command, .. } | forseti::Unreach::NoAllow { command, .. } => {
             Class::NeedsUser(command.clone())
         }
-        forseti::Unreach::NoRoom { .. } => Class::Transient,
+        // the light-only rule ends with the laptop's heavy mode, the battery with mains power, memory when it frees
+        forseti::Unreach::NoRoom { .. } | forseti::Unreach::CantStart { .. } => Class::Transient,
         forseti::Unreach::TrustForbids { .. }
         | forseti::Unreach::BuildFails { .. }
         | forseti::Unreach::NoSource => Class::Never,
@@ -2643,7 +2647,7 @@ impl Queue {
                 .and_then(|sid| st.prefs.get(sid).cloned())
         {
             let probe = new_job(&s, now);
-            if Self::refusal_on(st, &probe, &to).is_none() {
+            if self.refusal_on(st, &probe, &to).is_none() {
                 s.place.machine = to;
                 s.place.by_user = true;
             }
