@@ -87,7 +87,6 @@ fn hub(hub_boot: &str, images: Vec<String>) -> Hub {
         hub_id: "hub".into(),
         exec_root: dir.path().to_path_buf(),
         local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-        db: None,
         store: dir.path().join("runtime.db"),
     });
     let run = dir.path().join("run");
@@ -181,7 +180,7 @@ mod registry {
                 while let Ok(ev) = events.try_recv() {
                     q.on_link(ev, now());
                 }
-                std::future::ready(q.runner_on_owner("rone").filter(|r| r.state == "ready"))
+                std::future::ready(q.runner_on_owner("rone").filter(|r| r.state.is_ready()))
             })
             .await;
             h.reg.remove("rone").await.expect("remove");

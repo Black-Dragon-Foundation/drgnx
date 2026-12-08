@@ -485,7 +485,7 @@ fn a_light_serve_holds_heavy_jobs_and_keeps_the_users_reserve() {
         frames.iter().any(|f| matches!(
             f,
             Frame::Refuse {
-                reason: Some(forseti::WaitReason::Mode),
+                reason: Some(forseti::WaitReason::LightOnly),
                 ..
             }
         )),

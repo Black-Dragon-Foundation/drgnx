@@ -652,26 +652,13 @@ pub fn activity(f: &Fields) -> String {
 /// The dot of IT's state in its face; a runner's follows the runner's own state.
 fn dot(it: &Item) -> (&'static str, &'static str) {
     if let Some(r) = &it.fields.runner {
-        let st = r.state.as_str();
-        let face = if st == "ready" {
-            if r.jobs > 0 {
-                FaceId::RunnersRunning.name()
-            } else {
-                FaceId::RunnersReady.name()
-            }
-        } else if st.starts_with("benched") {
-            FaceId::RunnersOut.name()
-        } else if st.starts_with("needs") || st.starts_with("waits for your") {
-            FaceId::RunnersAttention.name()
-        } else if st.starts_with("unreachable") {
-            FaceId::RunnersError.name()
-        } else if st.starts_with("draining")
-            || st.starts_with("preempting")
-            || st.starts_with("sleeping")
-        {
-            FaceId::RunnersSubtle.name()
-        } else {
-            FaceId::RunnersOut.name()
+        let face = match r.look {
+            crate::model::RunnerLook::Ready if r.jobs > 0 => FaceId::RunnersRunning.name(),
+            crate::model::RunnerLook::Ready => FaceId::RunnersReady.name(),
+            crate::model::RunnerLook::Out => FaceId::RunnersOut.name(),
+            crate::model::RunnerLook::Attention => FaceId::RunnersAttention.name(),
+            crate::model::RunnerLook::Error => FaceId::RunnersError.name(),
+            crate::model::RunnerLook::Subtle => FaceId::RunnersSubtle.name(),
         };
         return ("●", face);
     }
@@ -1699,6 +1686,12 @@ mod tests {
     use crate::{Item, ItemId, Kind, RunnerFact};
 
     fn machine(state: &str, mac: bool) -> Item {
+        // the look the hub sets from its typed state: these two words are the ones the tests use
+        let look = match state {
+            "sleeping" => crate::RunnerLook::Subtle,
+            "unreachable" => crate::RunnerLook::Error,
+            _ => crate::RunnerLook::Ready,
+        };
         Item {
             id: ItemId("machine:mini".into()),
             kind: Kind::Machine,
@@ -1718,6 +1711,7 @@ mod tests {
                 runner: Some(RunnerFact {
                     trust: "mine".into(),
                     state: state.into(),
+                    look,
                     jobs: 1,
                     icon: "monitor".into(),
                     cost: None,

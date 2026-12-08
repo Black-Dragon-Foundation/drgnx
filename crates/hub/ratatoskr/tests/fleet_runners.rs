@@ -309,7 +309,6 @@ fn queue_with_r1(
         hub_id: hub.into(),
         exec_root: dir.to_path_buf(),
         local: LocalRunner::new(Admission::Fixed(1), dir),
-        db: None,
         store: dir.join("runtime.db"),
     });
     q.adopt_on_owner("xbusy", Priority::P1, now());
@@ -395,7 +394,10 @@ mod health {
             let mut outcomes = vec![];
             bench_r1(&q, &mut events, &mut outcomes).await;
             let r1 = q.runner_on_owner("r1").expect("r1");
-            assert!(r1.state.starts_with("benched: infra: setup ("), "{r1:?}");
+            assert!(
+                r1.state.text().starts_with("benched: infra: setup ("),
+                "{r1:?}"
+            );
             assert_eq!(r1.strikes, 2);
             q.release_on_owner("xbusy");
             q.submit_on_owner(heavy_job("xgood", Some(&img)), now());
@@ -428,6 +430,7 @@ mod health {
                 q.runner_on_owner("r1")
                     .unwrap()
                     .state
+                    .text()
                     .starts_with("benched")
             );
             q.check_now_on_owner("r1");
@@ -439,11 +442,11 @@ mod health {
                 "r1's check judged",
                 |q, _| {
                     q.runner_on_owner("r1")
-                        .filter(|r| r.state == "ready" || r.strikes > 2)
+                        .filter(|r| r.state.is_ready() || r.strikes > 2)
                 },
             )
             .await;
-            assert_eq!(r1.state, "ready", "{r1:?}");
+            assert!(r1.state.is_ready(), "{r1:?}");
             assert_eq!((r1.strikes, r1.last.as_deref()), (0, None), "{r1:?}");
         })
     }
@@ -503,7 +506,6 @@ mod queue {
                 hub_id: hub.into(),
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-                db: None,
                 store: dir.path().join("runtime.db"),
             });
             q.adopt_on_owner("xbusy", Priority::P1, now());
@@ -634,7 +636,6 @@ mod drill {
                 hub_id: hub.into(),
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-                db: None,
                 store: dir.path().join("runtime.db"),
             });
             q.adopt_on_owner("xbusy", Priority::P1, now());
@@ -936,7 +937,6 @@ mod watchdog {
                 hub_id: hub.into(),
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-                db: None,
                 store: dir.path().join("runtime.db"),
             });
             // this machine's one slot is taken, so the requeued job has nowhere to go
@@ -1012,7 +1012,7 @@ mod watchdog {
             let runner = q.runner_on_owner("r1").expect("r1");
             assert_eq!(
                 (
-                    runner.state.as_str(),
+                    runner.state.text().as_str(),
                     runner.strikes,
                     runner.last.as_deref()
                 ),

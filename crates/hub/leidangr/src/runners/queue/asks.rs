@@ -39,29 +39,20 @@ impl Queue {
             .await
     }
 
-    /// The graph now (the owner's), or as it was at AT: replayed from `graph_event` on the store thread, behind the
-    /// writes queued before it. That thread serves every write, so the replay is bounded: more than
-    /// [`super::graph::REPLAY_MAX_ROWS`] events up to AT is refused, never held. A queue with no `runtime.db` keeps no
-    /// events: an empty graph.
+    /// The graph now (the owner's), or as it was at AT: replayed from `graph_event` on the owner, on the store's one
+    /// connection, after the writes made before it. The owner serves every write, so the replay is bounded: more than
+    /// [`super::graph::REPLAY_MAX_ROWS`] events up to AT is refused, never held.
     pub async fn graph_at(&self, at: Option<u64>) -> villa::Result<super::graph::Graph> {
         let Some(t) = at else {
             return self.ask_owner(|q, st| q.graph_now_in(st)).await;
         };
-        if self.db.is_none() {
-            return Ok(super::graph::Graph::default());
-        }
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        self.persist(Box::new(move |c| {
-            let g = super::graph::at_db(c, t, Some(super::graph::REPLAY_MAX_ROWS))
-                .map_err(|e| e.to_string());
-            annall::done(tx.send(g).map_err(|_| "gone"), "graph replay");
-            Ok(())
-        }));
-        match rx.await {
-            Ok(Ok(g)) => Ok(g),
-            Ok(Err(why)) => Err(villa::Error::invalid(why)),
-            Err(_) => Err(villa::Error::unavailable("the store is gone")),
-        }
+        let replayed = self
+            .ask_owner(move |_, st| {
+                st.store
+                    .read_with(|c| super::graph::at_db(c, t, Some(super::graph::REPLAY_MAX_ROWS)))
+            })
+            .await?;
+        replayed.map_err(|e| villa::Error::invalid(e.message().to_string()))
     }
 
     /// `jobs/why`: what job ID waits for, and what that waits for, to the end of the chain.

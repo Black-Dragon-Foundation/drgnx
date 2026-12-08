@@ -513,13 +513,15 @@ fn a_hub_whose_store_is_slow_at_its_end_closes_its_connections_then_writes_its_q
         }
     }
     // the hub says nothing else while it waits: the log is looked at again until it names the thread (`FAILED_AFTER`
-    // only bounds a failure)
+    // only bounds a failure); a line counts once it is whole (a JSON object ends with its brace), because the log is
+    // read while the hub writes it
     skuld::wait_until(
         "the hub says runtime.db's thread is still stopping",
         FAILED_AFTER.as_secs(),
         || {
             logs(&root)
-                .contains("runtime.db's thread is still stopping")
+                .lines()
+                .any(|l| l.contains("runtime.db's thread is still stopping") && l.ends_with('}'))
                 .then_some(())
         },
     );

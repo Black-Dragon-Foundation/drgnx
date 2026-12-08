@@ -344,7 +344,7 @@ fn every_machine_needing_the_user_ends_the_job_naming_each() {
             WaitReason::Benched,
             Class::NeedsUser("ratatoskr runner unbench r1".into()),
         ),
-        refusal("local", WaitReason::Pinned, Class::Never),
+        refusal("local", WaitReason::Pinned("local".into()), Class::Never),
     ];
     let (p, fx) = transition(&j, &Event::Waits(Why::Machines(each)), &ctx(101)).unwrap();
     assert!(

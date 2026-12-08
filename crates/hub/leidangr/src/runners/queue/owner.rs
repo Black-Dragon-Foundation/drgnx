@@ -172,6 +172,10 @@ pub(super) fn serve(
                         "runners: the queue's rebuild panicked; the queue keeps its state"
                     );
                 }
+                if matches!(built, Ok(false)) {
+                    // the store did not open again, and the old connection is gone: there is nothing to keep serving
+                    return;
+                }
                 if built.unwrap_or(false) {
                     restored = false;
                     held.clear();
@@ -328,6 +332,8 @@ fn run(
             "the queue's output",
         );
     }
+    // the disk register's decided rows go to the file on the store's one connection, as the batch ends
+    Queue::write_disk_rows(core);
     for r in restores {
         saman::delivered(r.send(()), "restore reply");
     }
@@ -452,26 +458,31 @@ impl Queue {
     /// waited for a tick, the disk register's sources, the telemetry watchers, the store's bus, the runners' upgrade
     /// drains and links (each says `hello` again and is ready at its `hello-ok`, as at a new link). The slots made
     /// before it are of an older generation: their release is ignored. The keyed logs' redactors go, as at a hub
-    /// restart. False when the store does not open: the old state stays.
+    /// restart. The old connection ends before the fresh one opens (one writing connection). False when the store does
+    /// not open again: its file is gone from the old state, and the owner ends.
     pub(super) fn rebuild(&self, st: &mut Core) -> bool {
         #[cfg(test)]
         if self.fail_rebuild.swap(false, Ordering::SeqCst) {
             panic!("a test panic in the rebuild");
         }
+        // the old connection ends first, with any transaction the panic left open: `jobs.db` has one writing connection at
+        // every moment, never the old and the fresh one side by side
+        st.store.release();
         let mut store = match jb::Store::open(&self.store_file) {
             Ok(s) => s,
             Err(e) => {
                 tracing::error!(
-                    "runners: the job store does not open again; the queue keeps its state: {}",
+                    "runners: the job store does not open again; the queue is stopped: {}",
                     e.message()
                 );
+                // the old state has no file now: the owner ends, and every ask is cancelled
                 return false;
             }
         };
         if let Some(bus) = saman::lock(&self.bus).clone() {
             store.publish_to(bus);
         }
-        let mut fresh = Self::core_over(store, &self.db);
+        let mut fresh = Self::core_over(store);
         // one route table: every link's read loop holds the queue's `routes`, so the fresh state writes into that one
         fresh.routes = self.routes.clone();
         self.generation
@@ -496,6 +507,7 @@ impl Queue {
             r.ready = None;
             r.gap_until = 0;
             r.probe_held.clear();
+            r.never_held.clear();
             fresh.runners.insert(name, r);
         }
         let old = std::mem::replace(st, fresh);

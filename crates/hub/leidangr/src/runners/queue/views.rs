@@ -362,13 +362,16 @@ impl Queue {
         if prune {
             st.graph_pruned = now;
         }
-        self.persist(Box::new(move |c| {
-            super::graph::save(c, &events)?;
-            if prune {
-                super::graph::prune(c, now)?;
-            }
-            Ok(())
-        }));
+        Self::persist(
+            st,
+            Box::new(move |c| {
+                super::graph::save(c, &events)?;
+                if prune {
+                    super::graph::prune(c, now)?;
+                }
+                Ok(())
+            }),
+        );
     }
 
     /// This machine's switches ([`LocalRunner`]): the ones given are set (`heavy_for_min` 0 and `max_job_mib` 0 clear
@@ -399,9 +402,11 @@ impl Queue {
     }
 
     /// The switches as they stand, to this machine's own runner (a `rules` frame: its admission follows them as the
-    /// in-place path's does).
-    pub(super) fn send_rules(&self, st: &Core) {
+    /// in-place path's does). A change of the switches is a change of that runner's state: what it refused for a
+    /// reason that did not end by itself is offered to it again ([`Queue::never_may_end`]).
+    pub(super) fn send_rules(&self, st: &mut Core) {
         let (battery_ok, heavy_until, max_job_mib) = self.local.switches();
+        Self::never_may_end(st, LOCAL);
         if let Some(r) = st.runners.get(LOCAL) {
             r.session.send(Frame::Rules {
                 battery_ok,

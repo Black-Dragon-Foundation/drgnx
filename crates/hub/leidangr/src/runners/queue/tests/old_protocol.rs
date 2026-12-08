@@ -2,7 +2,12 @@ use super::*;
 
 /// A queue with runner r1 linked: its `hello-ok` names VERSION, and it is ready for a job that takes the one local slot's
 /// place. Job x1 is submitted and the queue ticks a few times, a long time apart. The machine x1 went to, and r1's row.
-fn run_with(version: u32) -> (Option<String>, String) {
+fn run_with(
+    version: u32,
+) -> (
+    Option<String>,
+    Option<runstav::methods::runners::RunnerStatus>,
+) {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, true);
     add(&q, "r1", 0);
@@ -28,7 +33,7 @@ fn run_with(version: u32) -> (Option<String>, String) {
         q.tick(now);
     }
     let machine = q.row_on_owner("x1").and_then(|r| r.machine);
-    let state = q.runner_on_owner("r1").map(|r| r.state).unwrap_or_default();
+    let state = q.runner_on_owner("r1").map(|r| r.state);
     (machine, state)
 }
 
@@ -39,15 +44,15 @@ fn run_with(version: u32) -> (Option<String>, String) {
 fn a_runner_of_another_protocol_gets_no_job_and_no_reconnect_loop() {
     saman::block_on_current(async move {
         let (machine, state) = run_with(PROTO_VERSION + 1);
-        assert_ne!(machine.as_deref(), Some("r1"), "{state}");
+        assert_ne!(machine.as_deref(), Some("r1"), "{state:?}");
         assert_eq!(
             state,
-            format!(
-                "old protocol {} (hub {PROTO_VERSION}): drgnx runner upgrade r1",
-                PROTO_VERSION + 1
-            )
+            Some(runstav::methods::runners::RunnerStatus::OldProtocol {
+                theirs: PROTO_VERSION + 1,
+                ours: PROTO_VERSION
+            })
         );
         let (machine, state) = run_with(PROTO_VERSION);
-        assert_eq!(machine.as_deref(), Some("r1"), "{state}");
+        assert_eq!(machine.as_deref(), Some("r1"), "{state:?}");
     })
 }

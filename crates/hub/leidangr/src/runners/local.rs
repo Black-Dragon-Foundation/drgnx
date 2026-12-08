@@ -869,7 +869,7 @@ mod tests {
         heavy.spec.weight = forseti::Weight::Heavy;
         assert_eq!(
             admit_on(&heavy, Priority::P3, &unknown(), &m, &l),
-            Err(WaitReason::Mode)
+            Err(WaitReason::LightOnly)
         );
         assert!(admit_on(&job(), Priority::P3, &unknown(), &m, &l).is_ok());
         assert_eq!(r.degraded(), None);
@@ -995,7 +995,7 @@ mod tests {
         heavy.spec.weight = forseti::Weight::Heavy;
         assert_eq!(
             admit_on(&heavy, Priority::P3, &unknown(), &m, &limits),
-            Err(WaitReason::Mode)
+            Err(WaitReason::LightOnly)
         );
     }
 
@@ -1010,7 +1010,11 @@ mod tests {
         let m = laptop(1000);
         let try_heavy =
             |m: &MachineState| admit_on(&heavy, Priority::P3, &unknown(), m, &r.limits(32768, 16));
-        assert_eq!(try_heavy(&m), Err(WaitReason::Mode), "held while it waits");
+        assert_eq!(
+            try_heavy(&m),
+            Err(WaitReason::LightOnly),
+            "held while it waits"
+        );
         r.set_heavy_until(Some(1600));
         assert!(try_heavy(&m).is_ok(), "the next try sees the setting");
         assert!(r.heavy_mode_at(1000));
@@ -1018,7 +1022,7 @@ mod tests {
         later.now = 1600;
         assert_eq!(
             try_heavy(&later),
-            Err(WaitReason::Mode),
+            Err(WaitReason::LightOnly),
             "it ends by itself"
         );
         assert!(!r.heavy_mode_at(1600));

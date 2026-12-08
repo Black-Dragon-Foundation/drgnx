@@ -20,7 +20,7 @@ pub use phase::{
 };
 pub use publish::{Cmd, Outcome, STORE};
 pub use reason::end_reason;
-pub use store::{JobReader, Store, Write};
+pub use store::{JobReader, RowOp, Store, Write};
 pub use transition::{Ctx, Effect, Event, OomRun, STOP_WAIT_S, WAIT_LIMIT_S, passed, transition};
 
 #[cfg(test)]

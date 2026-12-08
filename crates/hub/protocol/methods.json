@@ -42798,6 +42798,242 @@
             ],
             "type": "string"
           },
+          "RunnerStatus": {
+            "description": "Where a runner stands in the queue: one state, its data and the times it needs. The words a person reads are\n[`RunnerStatus::text`], made at the edge (the runner list, the map): nobody parses them.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The hub has no link to it (not linked yet).",
+                "properties": {
+                  "kind": {
+                    "const": "not-connected",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "In rotation: it gets jobs.",
+                "properties": {
+                  "kind": {
+                    "const": "ready",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its bundle passed no health check yet; FAILED is why the last one failed, when one ran.",
+                "properties": {
+                  "failed": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "const": "unproven",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "It speaks protocol THEIRS; the hub speaks OURS.",
+                "properties": {
+                  "kind": {
+                    "const": "old-protocol",
+                    "type": "string"
+                  },
+                  "ours": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "theirs": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "theirs",
+                  "ours"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Out of rotation after two strikes: REASON of the strike that benched it, and the wall seconds of its last two\nstrikes.",
+                "properties": {
+                  "kind": {
+                    "const": "benched",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "strikes_at": {
+                    "items": {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "reason",
+                  "strikes_at"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "It needs a login: COMMAND is what the user runs there.",
+                "properties": {
+                  "command": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "needs-login",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "command"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "needs-keys",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Waits for the user's confirm.",
+                "properties": {
+                  "kind": {
+                    "const": "awaiting-confirm",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "unreachable",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "sleeping",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its jobs end, and it gets no new one.",
+                "properties": {
+                  "kind": {
+                    "const": "draining",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its jobs end, then its bundle is upgraded.",
+                "properties": {
+                  "kind": {
+                    "const": "draining-for-upgrade",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "preempting",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A bundle copy runs: DETAIL says how far.",
+                "properties": {
+                  "detail": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "copying",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "detail"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "SlowCall": {
             "additionalProperties": false,
             "description": "A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the\nattempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.",
@@ -42970,8 +43206,8 @@
             ]
           },
           "state": {
-            "description": "`ready`, `benched: why (times)`, `needs a login: cmd`, `unreachable`, ...: the reason a runner is out of\nrotation is the state itself.",
-            "type": "string"
+            "$ref": "#/$defs/RunnerStatus",
+            "description": "Where the runner stands: the state with its data (a bench's reason and times, the login command to run). Words for\na person are [`RunnerStatus::text`]."
           },
           "strikes": {
             "format": "uint32",
@@ -43243,6 +43479,242 @@
             ],
             "type": "string"
           },
+          "RunnerStatus": {
+            "description": "Where a runner stands in the queue: one state, its data and the times it needs. The words a person reads are\n[`RunnerStatus::text`], made at the edge (the runner list, the map): nobody parses them.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The hub has no link to it (not linked yet).",
+                "properties": {
+                  "kind": {
+                    "const": "not-connected",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "In rotation: it gets jobs.",
+                "properties": {
+                  "kind": {
+                    "const": "ready",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its bundle passed no health check yet; FAILED is why the last one failed, when one ran.",
+                "properties": {
+                  "failed": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "const": "unproven",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "It speaks protocol THEIRS; the hub speaks OURS.",
+                "properties": {
+                  "kind": {
+                    "const": "old-protocol",
+                    "type": "string"
+                  },
+                  "ours": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "theirs": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "theirs",
+                  "ours"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Out of rotation after two strikes: REASON of the strike that benched it, and the wall seconds of its last two\nstrikes.",
+                "properties": {
+                  "kind": {
+                    "const": "benched",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "strikes_at": {
+                    "items": {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "reason",
+                  "strikes_at"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "It needs a login: COMMAND is what the user runs there.",
+                "properties": {
+                  "command": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "needs-login",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "command"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "needs-keys",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Waits for the user's confirm.",
+                "properties": {
+                  "kind": {
+                    "const": "awaiting-confirm",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "unreachable",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "sleeping",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its jobs end, and it gets no new one.",
+                "properties": {
+                  "kind": {
+                    "const": "draining",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its jobs end, then its bundle is upgraded.",
+                "properties": {
+                  "kind": {
+                    "const": "draining-for-upgrade",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "preempting",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A bundle copy runs: DETAIL says how far.",
+                "properties": {
+                  "detail": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "copying",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "detail"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "SlowCall": {
             "additionalProperties": false,
             "description": "A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the\nattempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.",
@@ -43415,8 +43887,8 @@
             ]
           },
           "state": {
-            "description": "`ready`, `benched: why (times)`, `needs a login: cmd`, `unreachable`, ...: the reason a runner is out of\nrotation is the state itself.",
-            "type": "string"
+            "$ref": "#/$defs/RunnerStatus",
+            "description": "Where the runner stands: the state with its data (a bench's reason and times, the login command to run). Words for\na person are [`RunnerStatus::text`]."
           },
           "strikes": {
             "format": "uint32",
@@ -43555,6 +44027,242 @@
             ],
             "type": "string"
           },
+          "RunnerStatus": {
+            "description": "Where a runner stands in the queue: one state, its data and the times it needs. The words a person reads are\n[`RunnerStatus::text`], made at the edge (the runner list, the map): nobody parses them.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The hub has no link to it (not linked yet).",
+                "properties": {
+                  "kind": {
+                    "const": "not-connected",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "In rotation: it gets jobs.",
+                "properties": {
+                  "kind": {
+                    "const": "ready",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its bundle passed no health check yet; FAILED is why the last one failed, when one ran.",
+                "properties": {
+                  "failed": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "const": "unproven",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "It speaks protocol THEIRS; the hub speaks OURS.",
+                "properties": {
+                  "kind": {
+                    "const": "old-protocol",
+                    "type": "string"
+                  },
+                  "ours": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "theirs": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "theirs",
+                  "ours"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Out of rotation after two strikes: REASON of the strike that benched it, and the wall seconds of its last two\nstrikes.",
+                "properties": {
+                  "kind": {
+                    "const": "benched",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "strikes_at": {
+                    "items": {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "reason",
+                  "strikes_at"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "It needs a login: COMMAND is what the user runs there.",
+                "properties": {
+                  "command": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "needs-login",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "command"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "needs-keys",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Waits for the user's confirm.",
+                "properties": {
+                  "kind": {
+                    "const": "awaiting-confirm",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "unreachable",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "sleeping",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its jobs end, and it gets no new one.",
+                "properties": {
+                  "kind": {
+                    "const": "draining",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its jobs end, then its bundle is upgraded.",
+                "properties": {
+                  "kind": {
+                    "const": "draining-for-upgrade",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "preempting",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A bundle copy runs: DETAIL says how far.",
+                "properties": {
+                  "detail": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "copying",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "detail"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "SlowCall": {
             "additionalProperties": false,
             "description": "A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the\nattempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.",
@@ -43727,8 +44435,8 @@
             ]
           },
           "state": {
-            "description": "`ready`, `benched: why (times)`, `needs a login: cmd`, `unreachable`, ...: the reason a runner is out of\nrotation is the state itself.",
-            "type": "string"
+            "$ref": "#/$defs/RunnerStatus",
+            "description": "Where the runner stands: the state with its data (a bench's reason and times, the login command to run). Words for\na person are [`RunnerStatus::text`]."
           },
           "strikes": {
             "format": "uint32",
@@ -44300,6 +45008,242 @@
             ],
             "type": "string"
           },
+          "RunnerStatus": {
+            "description": "Where a runner stands in the queue: one state, its data and the times it needs. The words a person reads are\n[`RunnerStatus::text`], made at the edge (the runner list, the map): nobody parses them.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The hub has no link to it (not linked yet).",
+                "properties": {
+                  "kind": {
+                    "const": "not-connected",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "In rotation: it gets jobs.",
+                "properties": {
+                  "kind": {
+                    "const": "ready",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its bundle passed no health check yet; FAILED is why the last one failed, when one ran.",
+                "properties": {
+                  "failed": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "const": "unproven",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "It speaks protocol THEIRS; the hub speaks OURS.",
+                "properties": {
+                  "kind": {
+                    "const": "old-protocol",
+                    "type": "string"
+                  },
+                  "ours": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "theirs": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "theirs",
+                  "ours"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Out of rotation after two strikes: REASON of the strike that benched it, and the wall seconds of its last two\nstrikes.",
+                "properties": {
+                  "kind": {
+                    "const": "benched",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "strikes_at": {
+                    "items": {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "reason",
+                  "strikes_at"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "It needs a login: COMMAND is what the user runs there.",
+                "properties": {
+                  "command": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "needs-login",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "command"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "needs-keys",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Waits for the user's confirm.",
+                "properties": {
+                  "kind": {
+                    "const": "awaiting-confirm",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "unreachable",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "sleeping",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its jobs end, and it gets no new one.",
+                "properties": {
+                  "kind": {
+                    "const": "draining",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its jobs end, then its bundle is upgraded.",
+                "properties": {
+                  "kind": {
+                    "const": "draining-for-upgrade",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "preempting",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A bundle copy runs: DETAIL says how far.",
+                "properties": {
+                  "detail": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "copying",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "detail"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "SlowCall": {
             "additionalProperties": false,
             "description": "A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the\nattempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.",
@@ -44472,8 +45416,8 @@
             ]
           },
           "state": {
-            "description": "`ready`, `benched: why (times)`, `needs a login: cmd`, `unreachable`, ...: the reason a runner is out of\nrotation is the state itself.",
-            "type": "string"
+            "$ref": "#/$defs/RunnerStatus",
+            "description": "Where the runner stands: the state with its data (a bench's reason and times, the login command to run). Words for\na person are [`RunnerStatus::text`]."
           },
           "strikes": {
             "format": "uint32",
@@ -44942,8 +45886,8 @@
                 ]
               },
               "state": {
-                "description": "`ready`, `benched: why (times)`, `needs a login: cmd`, `unreachable`, ...: the reason a runner is out of\nrotation is the state itself.",
-                "type": "string"
+                "$ref": "#/$defs/RunnerStatus",
+                "description": "Where the runner stands: the state with its data (a bench's reason and times, the login command to run). Words for\na person are [`RunnerStatus::text`]."
               },
               "strikes": {
                 "format": "uint32",
@@ -44975,6 +45919,242 @@
               "jobs"
             ],
             "type": "object"
+          },
+          "RunnerStatus": {
+            "description": "Where a runner stands in the queue: one state, its data and the times it needs. The words a person reads are\n[`RunnerStatus::text`], made at the edge (the runner list, the map): nobody parses them.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The hub has no link to it (not linked yet).",
+                "properties": {
+                  "kind": {
+                    "const": "not-connected",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "In rotation: it gets jobs.",
+                "properties": {
+                  "kind": {
+                    "const": "ready",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its bundle passed no health check yet; FAILED is why the last one failed, when one ran.",
+                "properties": {
+                  "failed": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "const": "unproven",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "It speaks protocol THEIRS; the hub speaks OURS.",
+                "properties": {
+                  "kind": {
+                    "const": "old-protocol",
+                    "type": "string"
+                  },
+                  "ours": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "theirs": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "theirs",
+                  "ours"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Out of rotation after two strikes: REASON of the strike that benched it, and the wall seconds of its last two\nstrikes.",
+                "properties": {
+                  "kind": {
+                    "const": "benched",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "strikes_at": {
+                    "items": {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "reason",
+                  "strikes_at"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "It needs a login: COMMAND is what the user runs there.",
+                "properties": {
+                  "command": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "needs-login",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "command"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "needs-keys",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Waits for the user's confirm.",
+                "properties": {
+                  "kind": {
+                    "const": "awaiting-confirm",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "unreachable",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "sleeping",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its jobs end, and it gets no new one.",
+                "properties": {
+                  "kind": {
+                    "const": "draining",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its jobs end, then its bundle is upgraded.",
+                "properties": {
+                  "kind": {
+                    "const": "draining-for-upgrade",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "preempting",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A bundle copy runs: DETAIL says how far.",
+                "properties": {
+                  "detail": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "copying",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "detail"
+                ],
+                "type": "object"
+              }
+            ]
           },
           "SlowCall": {
             "additionalProperties": false,
@@ -45552,6 +46732,242 @@
             ],
             "type": "string"
           },
+          "RunnerStatus": {
+            "description": "Where a runner stands in the queue: one state, its data and the times it needs. The words a person reads are\n[`RunnerStatus::text`], made at the edge (the runner list, the map): nobody parses them.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The hub has no link to it (not linked yet).",
+                "properties": {
+                  "kind": {
+                    "const": "not-connected",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "In rotation: it gets jobs.",
+                "properties": {
+                  "kind": {
+                    "const": "ready",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its bundle passed no health check yet; FAILED is why the last one failed, when one ran.",
+                "properties": {
+                  "failed": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "const": "unproven",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "It speaks protocol THEIRS; the hub speaks OURS.",
+                "properties": {
+                  "kind": {
+                    "const": "old-protocol",
+                    "type": "string"
+                  },
+                  "ours": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "theirs": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "theirs",
+                  "ours"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Out of rotation after two strikes: REASON of the strike that benched it, and the wall seconds of its last two\nstrikes.",
+                "properties": {
+                  "kind": {
+                    "const": "benched",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "strikes_at": {
+                    "items": {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "reason",
+                  "strikes_at"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "It needs a login: COMMAND is what the user runs there.",
+                "properties": {
+                  "command": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "needs-login",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "command"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "needs-keys",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Waits for the user's confirm.",
+                "properties": {
+                  "kind": {
+                    "const": "awaiting-confirm",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "unreachable",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "sleeping",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its jobs end, and it gets no new one.",
+                "properties": {
+                  "kind": {
+                    "const": "draining",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its jobs end, then its bundle is upgraded.",
+                "properties": {
+                  "kind": {
+                    "const": "draining-for-upgrade",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "preempting",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A bundle copy runs: DETAIL says how far.",
+                "properties": {
+                  "detail": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "copying",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "detail"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "SlowCall": {
             "additionalProperties": false,
             "description": "A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the\nattempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.",
@@ -45724,8 +47140,8 @@
             ]
           },
           "state": {
-            "description": "`ready`, `benched: why (times)`, `needs a login: cmd`, `unreachable`, ...: the reason a runner is out of\nrotation is the state itself.",
-            "type": "string"
+            "$ref": "#/$defs/RunnerStatus",
+            "description": "Where the runner stands: the state with its data (a bench's reason and times, the login command to run). Words for\na person are [`RunnerStatus::text`]."
           },
           "strikes": {
             "format": "uint32",
@@ -46200,6 +47616,242 @@
             ],
             "type": "string"
           },
+          "RunnerStatus": {
+            "description": "Where a runner stands in the queue: one state, its data and the times it needs. The words a person reads are\n[`RunnerStatus::text`], made at the edge (the runner list, the map): nobody parses them.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The hub has no link to it (not linked yet).",
+                "properties": {
+                  "kind": {
+                    "const": "not-connected",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "In rotation: it gets jobs.",
+                "properties": {
+                  "kind": {
+                    "const": "ready",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its bundle passed no health check yet; FAILED is why the last one failed, when one ran.",
+                "properties": {
+                  "failed": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "const": "unproven",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "It speaks protocol THEIRS; the hub speaks OURS.",
+                "properties": {
+                  "kind": {
+                    "const": "old-protocol",
+                    "type": "string"
+                  },
+                  "ours": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "theirs": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "theirs",
+                  "ours"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Out of rotation after two strikes: REASON of the strike that benched it, and the wall seconds of its last two\nstrikes.",
+                "properties": {
+                  "kind": {
+                    "const": "benched",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "strikes_at": {
+                    "items": {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "reason",
+                  "strikes_at"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "It needs a login: COMMAND is what the user runs there.",
+                "properties": {
+                  "command": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "needs-login",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "command"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "needs-keys",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Waits for the user's confirm.",
+                "properties": {
+                  "kind": {
+                    "const": "awaiting-confirm",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "unreachable",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "sleeping",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its jobs end, and it gets no new one.",
+                "properties": {
+                  "kind": {
+                    "const": "draining",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its jobs end, then its bundle is upgraded.",
+                "properties": {
+                  "kind": {
+                    "const": "draining-for-upgrade",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "preempting",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A bundle copy runs: DETAIL says how far.",
+                "properties": {
+                  "detail": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "copying",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "detail"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "SlowCall": {
             "additionalProperties": false,
             "description": "A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the\nattempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.",
@@ -46372,8 +48024,8 @@
             ]
           },
           "state": {
-            "description": "`ready`, `benched: why (times)`, `needs a login: cmd`, `unreachable`, ...: the reason a runner is out of\nrotation is the state itself.",
-            "type": "string"
+            "$ref": "#/$defs/RunnerStatus",
+            "description": "Where the runner stands: the state with its data (a bench's reason and times, the login command to run). Words for\na person are [`RunnerStatus::text`]."
           },
           "strikes": {
             "format": "uint32",
@@ -46512,6 +48164,242 @@
             ],
             "type": "string"
           },
+          "RunnerStatus": {
+            "description": "Where a runner stands in the queue: one state, its data and the times it needs. The words a person reads are\n[`RunnerStatus::text`], made at the edge (the runner list, the map): nobody parses them.",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The hub has no link to it (not linked yet).",
+                "properties": {
+                  "kind": {
+                    "const": "not-connected",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "In rotation: it gets jobs.",
+                "properties": {
+                  "kind": {
+                    "const": "ready",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its bundle passed no health check yet; FAILED is why the last one failed, when one ran.",
+                "properties": {
+                  "failed": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "const": "unproven",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "It speaks protocol THEIRS; the hub speaks OURS.",
+                "properties": {
+                  "kind": {
+                    "const": "old-protocol",
+                    "type": "string"
+                  },
+                  "ours": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "theirs": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "theirs",
+                  "ours"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Out of rotation after two strikes: REASON of the strike that benched it, and the wall seconds of its last two\nstrikes.",
+                "properties": {
+                  "kind": {
+                    "const": "benched",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "strikes_at": {
+                    "items": {
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "reason",
+                  "strikes_at"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "It needs a login: COMMAND is what the user runs there.",
+                "properties": {
+                  "command": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "needs-login",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "command"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "needs-keys",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Waits for the user's confirm.",
+                "properties": {
+                  "kind": {
+                    "const": "awaiting-confirm",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "unreachable",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "sleeping",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its jobs end, and it gets no new one.",
+                "properties": {
+                  "kind": {
+                    "const": "draining",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its jobs end, then its bundle is upgraded.",
+                "properties": {
+                  "kind": {
+                    "const": "draining-for-upgrade",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "const": "preempting",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "A bundle copy runs: DETAIL says how far.",
+                "properties": {
+                  "detail": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "copying",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "detail"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "SlowCall": {
             "additionalProperties": false,
             "description": "A call of a runner's `serve` that has run a long time: what it is (`contract`, `launch`, `disk-report`...), the\nattempt it is for (`<job>.<attempt>`; absent: the runner's own), and how long it had run at the runner's last `pong`.",
@@ -46684,8 +48572,8 @@
             ]
           },
           "state": {
-            "description": "`ready`, `benched: why (times)`, `needs a login: cmd`, `unreachable`, ...: the reason a runner is out of\nrotation is the state itself.",
-            "type": "string"
+            "$ref": "#/$defs/RunnerStatus",
+            "description": "Where the runner stands: the state with its data (a bench's reason and times, the login command to run). Words for\na person are [`RunnerStatus::text`]."
           },
           "strikes": {
             "format": "uint32",

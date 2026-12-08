@@ -154,7 +154,7 @@ pub fn admit_with_need(
     }
     // a machine admitted by count (no probe, or macOS) keeps the machine's own rules: light-only and the battery
     if limits.light_only_at(m.now) && job.spec.heavy() {
-        return Err(WaitReason::Mode);
+        return Err(WaitReason::LightOnly);
     }
     if limits.no_jobs_on_battery && !m.on_ac {
         return Err(WaitReason::OnBattery);
@@ -646,7 +646,7 @@ mod tests {
         heavy.spec.weight = crate::model::Weight::Heavy;
         assert_eq!(
             admit(&heavy, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Err(WaitReason::Mode)
+            Err(WaitReason::LightOnly)
         );
         lim.light_only = false;
         assert_eq!(
@@ -669,7 +669,7 @@ mod tests {
         let b = budget(&m, &lim);
         assert_eq!(
             admit(&heavy, Priority::P3, &known(1.0, 512), &m, &b, &lim),
-            Err(WaitReason::Mode)
+            Err(WaitReason::LightOnly)
         );
         let lifted = lim.with_heavy_until(Some(m.now + 60));
         let b = budget(&m, &lifted);
@@ -852,7 +852,7 @@ mod tests {
         m.now = until;
         assert_eq!(
             admit(&j, Priority::P3, &known(1.0, 100), &m, &b, &lim),
-            Err(WaitReason::Mode)
+            Err(WaitReason::LightOnly)
         );
         assert!(!heavy_by_leave(&lim, &m));
     }

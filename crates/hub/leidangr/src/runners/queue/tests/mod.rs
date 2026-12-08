@@ -10,6 +10,7 @@ mod link_health;
 mod live_facts;
 mod local_child;
 mod local_runner;
+mod never_hold;
 mod old_protocol;
 mod owner_end;
 mod owner_tests;
@@ -30,18 +31,19 @@ fn idle() -> Channels {
 
 const IMG: &str = "img@sha256:aa";
 
-/// A queue whose job store is `DIR/jobs.db` (its other tables on DB, or none), whose one local slot a job holds
-/// when BUSY, and which has run its restart story when the store was empty. The owner holds every plain ask until the
+/// A queue whose job store is `DIR/jobs.db` (every table of it on the store's one connection; `_db` is the argument
+/// of the calls from before the queue had one writer: always none), whose one local slot a job holds when BUSY, and
+/// which has run its restart story when the store was empty. The owner holds every plain ask until the
 /// restore has run, so a queue that never restored swallows them: this is the default, and a test that needs the
 /// restore not to have run (it makes the restore itself, or tests the hold) names [`test_queue_unrestored`]. A queue
 /// over a store that holds jobs is the test's own restart story: it is not restored here either.
 fn test_queue(
     dir: &std::path::Path,
-    db: Option<urdr::Handle>,
+    _db: Option<urdr::Handle>,
     busy: bool,
 ) -> (Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>) {
     let fresh = !dir.join("jobs.db").exists();
-    let (q, rx) = test_queue_unrestored(dir, db, busy);
+    let (q, rx) = test_queue_unrestored(dir, None, busy);
     if fresh {
         let alive = busy.then(|| "xbusy".to_string()).into_iter().collect();
         // no runtime: a test may call this inside its own `block_on`
@@ -55,14 +57,13 @@ fn test_queue(
 /// test restores it.
 fn test_queue_unrestored(
     dir: &std::path::Path,
-    db: Option<urdr::Handle>,
+    _db: Option<urdr::Handle>,
     busy: bool,
 ) -> (Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>) {
     let (q, rx) = Queue::new(QueueCfg {
         hub_id: "h".into(),
         exec_root: dir.to_path_buf(),
         local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir),
-        db,
         store: dir.join("jobs.db"),
     });
     if busy {
@@ -344,7 +345,7 @@ fn an_added_runner_gets_no_job_before_its_canary_passes() {
             "{waiting}"
         );
         assert_eq!(
-            q.runner_on_owner("r1").unwrap().state,
+            q.runner_on_owner("r1").unwrap().state.text(),
             "unproven: its health check runs"
         );
         check_answered(&q, "r1", "Pass", 101);
@@ -372,7 +373,9 @@ fn an_unproven_runner_that_fails_its_check_stays_out_across_a_restart() {
             let r1 = q.runner_on_owner("r1").unwrap();
             assert_eq!(r1.strikes, 0, "{r1:?}");
             assert!(
-                r1.state.starts_with("unproven: its health check failed: "),
+                r1.state
+                    .text()
+                    .starts_with("unproven: its health check failed: "),
                 "{r1:?}"
             );
         }
@@ -451,14 +454,14 @@ fn an_upgrade_drain_past_its_limit_names_the_attempts_and_ends() {
             "the attempts still running"
         );
         assert_eq!(
-            q.runner_on_owner("r1").unwrap().state,
+            q.runner_on_owner("r1").unwrap().state.text(),
             "ready",
             "it takes jobs again"
         );
         drop(q.upgrade_drain_on_owner("r1"));
         q.tick(103 + forseti::drain::DRAIN_ABANDON_S);
         assert_eq!(
-            q.runner_on_owner("r1").unwrap().state,
+            q.runner_on_owner("r1").unwrap().state.text(),
             "ready",
             "a stopped upgrade ends its drain"
         );
@@ -528,7 +531,7 @@ fn a_link_lost_during_the_check_abandons_it_and_the_next_passes() {
         // judged by now, the old check too had it stayed (its wait is over)
         q.tick(112 + health::CHECK_WAIT_S);
         let r1 = q.runner_on_owner("r1").unwrap();
-        assert_eq!((r1.strikes, r1.state.as_str()), (0, "ready"), "{r1:?}");
+        assert_eq!((r1.strikes, r1.state.text()), (0, "ready".into()), "{r1:?}");
         assert!(
             r1.checked.is_some(),
             "the check on the new link passed: {r1:?}"
@@ -542,8 +545,7 @@ fn a_link_lost_during_the_check_abandons_it_and_the_next_passes() {
 fn a_started_attempt_is_kept_running_in_jobs_db() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let (_store, db) = crate::jobs_db::open(dir.path()).unwrap();
-        let (q, _rx) = test_queue(dir.path(), Some(db.clone()), true);
+        let (q, _rx) = test_queue(dir.path(), None, true);
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         q.submit_on_owner(job("x1", Priority::P3, 64), 100);
@@ -552,16 +554,19 @@ fn a_started_attempt_is_kept_running_in_jobs_db() {
         admitted(&q, "r1", &r, 64, 101);
         started(&q, "r1", &r, 102);
         q.flush().await;
-        let state: String = db
-                .read(|c| {
-                    Ok(c.query_row(
-                        "select json_extract(body, '$.state.state') from attempt where job = 'x1' and n = 1",
-                        [],
-                        |r| r.get(0),
-                    )?)
-                })
-                .await
-                .unwrap();
+        let file = urdr::open_store(&urdr::StoreSpec {
+            path: dir.path().join("jobs.db"),
+            mode: urdr::Mode::ReadOnly,
+            schema: Some(&crate::jobs_db::SCHEMA),
+        })
+        .unwrap();
+        let state: String = file
+            .query_row(
+                "select json_extract(body, '$.state.state') from attempt where job = 'x1' and n = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(state, "running");
     })
 }
@@ -1167,8 +1172,8 @@ fn a_mac_on_battery_that_goes_quiet_is_sleeping() {
         let (_dir, q) = mac_goes_quiet(true);
         let row = q.runner_on_owner("m1").unwrap();
         assert_eq!(
-            (row.state.as_str(), row.strikes),
-            ("sleeping", 0),
+            (row.state.text(), row.strikes),
+            ("sleeping".to_string(), 0),
             "{row:?}"
         );
         let (detached, shown) = q.core(|st| {
@@ -1188,7 +1193,7 @@ fn a_mac_on_mains_that_goes_quiet_is_unreachable() {
     saman::block_on_current(async move {
         let (_dir, q) = mac_goes_quiet(false);
         let row = q.runner_on_owner("m1").unwrap();
-        assert_eq!(row.state, "unreachable", "{row:?}");
+        assert_eq!(row.state.text(), "unreachable", "{row:?}");
     })
 }
 
@@ -1267,7 +1272,7 @@ fn a_changed_host_key_puts_the_runner_in_needs_login() {
                 Err(e.clone())
             );
             assert_eq!(
-                q.runner_on_owner("r1").unwrap().state,
+                q.runner_on_owner("r1").unwrap().state.text(),
                 "needs a login: ssh r1.example true",
                 "{e}"
             );
@@ -1276,13 +1281,13 @@ fn a_changed_host_key_puts_the_runner_in_needs_login() {
         q.tick(100);
         assert_eq!(q.row_on_owner("x1").unwrap().machine, None);
         hello(&q, "r1", true, 110);
-        assert_eq!(q.runner_on_owner("r1").unwrap().state, "ready");
+        assert_eq!(q.runner_on_owner("r1").unwrap().state.text(), "ready");
         assert_eq!(
             q.dial(&Refusing(LinkError::Lost), &cfg, remote("r1", 600))
                 .await,
             Err(LinkError::Lost)
         );
-        assert_eq!(q.runner_on_owner("r1").unwrap().state, "ready");
+        assert_eq!(q.runner_on_owner("r1").unwrap().state.text(), "ready");
     })
 }
 
@@ -1366,7 +1371,7 @@ fn a_hello_ok_eight_seconds_after_the_dial_still_settles_the_link() {
             let q = q.clone();
             async move {
                 q.settled("r1", HELLO_SETTLE).await;
-                q.runner_on_owner("r1").unwrap().state
+                q.runner_on_owner("r1").unwrap().state.text()
             }
         });
         let feeder = crate::clock::spawn("test:hello", {
@@ -2310,7 +2315,6 @@ fn a_sessions_machine_comes_back_after_a_restart() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
-        let (_jobs_store, jobs) = crate::jobs_db::open(dir.path()).unwrap();
         db.write(|c| {
             Ok(c.execute(
                 "insert into asession(sid, name, profile, at) values ('s1', 'a', 'p', 1.0)",
@@ -2319,7 +2323,7 @@ fn a_sessions_machine_comes_back_after_a_restart() {
         })
         .await
         .unwrap();
-        let (q, _rx) = test_queue(dir.path(), Some(jobs.clone()), true);
+        let (q, _rx) = test_queue(dir.path(), None, true);
         two_runners(&q, 100);
         // the hub keeps the word with the session's row (the sessions' store); the test is that store here
         // (the callback that keeps it runs in the caller of `prefer`, after the ask: this test is that caller)
@@ -2339,7 +2343,7 @@ fn a_sessions_machine_comes_back_after_a_restart() {
         }
         q.flush().await;
         let (again, _rx2) = test_queue(dir.path(), None, true);
-        again.restore_kept_on_owner(kept(&jobs, Some(&db)).await);
+        again.restore_kept_on_owner(kept(&again, Some(&db)).await);
         two_runners(&again, 200);
         again.submit_on_owner(job("x1", Priority::P3, 64), 200);
         again.tick(200);

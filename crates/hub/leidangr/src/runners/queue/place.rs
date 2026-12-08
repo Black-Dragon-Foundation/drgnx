@@ -521,6 +521,11 @@ impl Queue {
                 off.push(refusal(name, why.clone(), Class::Transient, None));
                 continue;
             }
+            // it refused this job for a reason that does not end by itself: offered nothing until its state changes
+            if let Some(why) = r.never_held.get(&job.id.0) {
+                off.push(refusal(name, why.clone(), Class::Never, None));
+                continue;
+            }
             if fit
                 && let Some(rd) = &r.ready
                 && !fits(&need, &rd.budget)
@@ -674,7 +679,7 @@ impl Queue {
                 .or_else(|| seen.get(LOCAL).cloned())
                 .unwrap_or_else(|| picked.clone());
             let class = match &why {
-                WaitReason::Os(_) | WaitReason::Pinned | WaitReason::NoIsland => Class::Never,
+                WaitReason::Os(_) | WaitReason::Pinned(_) | WaitReason::NoIsland => Class::Never,
                 _ => Class::Transient,
             };
             each.push(refusal(LOCAL, why, class, None));

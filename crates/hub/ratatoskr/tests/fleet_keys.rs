@@ -253,7 +253,6 @@ fn queue_r1_with(
         hub_id: hub.into(),
         exec_root: dir.join("exec"),
         local: LocalRunner::new(Admission::Fixed(1), dir),
-        db: None,
         store: dir.join("runtime.db"),
     });
     q.adopt_on_owner("xbusy", Priority::P1, now());
@@ -339,7 +338,7 @@ fn job(id: &str, script: &str, keys: &[&str], image: &str) -> Submit {
 async fn ready(q: &Queue, events: &mut UnboundedReceiver<LinkEvent>, outcomes: &mut Vec<Outcome>) {
     drive(q, events, outcomes, "r1 ready", |q, _| {
         q.runner_on_owner("r1")
-            .filter(|r| r.state == "ready")
+            .filter(|r| r.state.is_ready())
             .map(|_| ())
     })
     .await;
@@ -557,7 +556,7 @@ mod keys {
             assert_eq!(count(AuditKind::Use), 0, "the job never read it: {audit:?}");
             assert_eq!(
                 q.runner_on_owner("r1").map(|r| r.state),
-                Some("ready".to_string()),
+                Some(runstav::methods::runners::RunnerStatus::Ready),
                 "the link stayed up"
             );
         })

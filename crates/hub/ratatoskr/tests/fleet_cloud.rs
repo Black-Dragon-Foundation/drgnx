@@ -469,7 +469,6 @@ mod cloud {
             hub_id: hub.into(),
             exec_root: dir.to_path_buf(),
             local: LocalRunner::new(Admission::Fixed(1), dir),
-            db: None,
             store: dir.join("runtime.db"),
         });
         q.adopt_on_owner("xbusy", Priority::P1, now());
@@ -667,7 +666,7 @@ mod cloud {
             assert_eq!(row.machine, None, "{row:?}");
             let r = q.runner_on_owner(m.name()).expect("the cloud runner");
             assert_eq!(
-                (r.state.as_str(), r.strikes, r.last.as_deref()),
+                (r.state.text().as_str(), r.strikes, r.last.as_deref()),
                 ("preempting", 0, None),
                 "a preemption is no strike: {r:?}"
             );

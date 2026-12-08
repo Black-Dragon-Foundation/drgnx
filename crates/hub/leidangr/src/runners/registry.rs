@@ -1591,10 +1591,13 @@ impl Registry {
         let row = self.cfg.queue.runner(&r.name).await.map_err(owner)?;
         let (state, strikes, last_strike, passed) = match row {
             Some(row) => (row.state, row.strikes, row.last, row.checked),
-            None => ("not connected".to_string(), 0, None, None),
+            None => (wire::RunnerStatus::NotConnected, 0, None, None),
         };
         // a bundle copy in progress is the runner's state: the link is not up until it ends
-        let state = self.copy_state(&r.name).unwrap_or(state);
+        let state = match self.copy_state(&r.name) {
+            Some(detail) => wire::RunnerStatus::Copying { detail },
+            None => state,
+        };
         // the last passing health check, as the job store keeps the runner's health
         let checked = passed.map(|t| t as f64);
         let jobs = self.cfg.queue.runner_jobs(&r.name).await.map_err(owner)?;
@@ -1673,7 +1676,12 @@ impl Registry {
             .runner(name)
             .await
             .map_err(owner)?
-            .is_some_and(|r| r.state != "unreachable" && r.state != "sleeping");
+            .is_some_and(|r| {
+                !matches!(
+                    r.state,
+                    wire::RunnerStatus::Unreachable | wire::RunnerStatus::Sleeping
+                )
+            });
         if tools || !linked {
             self.connect(&rec).await?;
         }
@@ -2328,7 +2336,6 @@ mod tests {
             hub_id: "h".into(),
             exec_root: dir.path().join("exec"),
             local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-            db: None,
             store: dir.path().join("jobs.db"),
         });
         // the registry asks the owner thread, which holds every message until its restore has run
@@ -2440,7 +2447,10 @@ mod tests {
             assert!(copied, "the bundle went to its folder");
             until_ready(&r.q).await;
             let row = r.reg.list().await.unwrap().remove(0);
-            assert_eq!((row.state.as_str(), row.stale_bundle), ("ready", None));
+            assert_eq!(
+                (row.state, row.stale_bundle),
+                (wire::RunnerStatus::Ready, None)
+            );
         })
     }
 
@@ -2521,7 +2531,10 @@ mod tests {
                 .await
                 .expect("the check waited for the copy")
                 .expect("the check was refused during the copy");
-            assert_eq!(row.state, "copying the bundle (1 of 3, 0 MB of 4 MB)");
+            assert_eq!(
+                row.state.text(),
+                "copying the bundle (1 of 3, 0 MB of 4 MB)"
+            );
             // the first file is in: the second is on its way, and the list says the same
             gate.add_permits(1);
             until_copy_command(&mut start, &r, 2).await;
@@ -2529,8 +2542,15 @@ mod tests {
                 .await
                 .expect("the check waited for the copy")
                 .expect("the check was refused during the copy");
-            assert_eq!(row.state, "copying the bundle (2 of 3, 2 MB of 4 MB)");
-            assert_eq!(state(&r.reg).await, row.state, "the list says it too");
+            assert_eq!(
+                row.state.text(),
+                "copying the bundle (2 of 3, 2 MB of 4 MB)"
+            );
+            assert_eq!(
+                state(&r.reg).await,
+                row.state.text(),
+                "the list says it too"
+            );
             // the copy ends: the start ends, the copy is recorded and the state is the link's own
             gate.add_permits(100);
             for _ in 0..20_000 {
@@ -2607,7 +2627,7 @@ mod tests {
             assert_eq!(serves(&r), vec!["/r/bin/b/sleipnir".to_string()]);
             until_ready(&r.q).await;
             let row = r.reg.list().await.unwrap().remove(0);
-            assert_eq!(row.state, "ready");
+            assert_eq!(row.state, wire::RunnerStatus::Ready);
             let why = row.stale_bundle.unwrap_or_default();
             assert!(why.contains("No space left on device"), "{why}");
         })
@@ -2731,10 +2751,13 @@ mod tests {
             let row = r.reg.upgrade("r1").await;
             ticks.abort();
             assert!(row.is_ok(), "{row:?}");
-            let state = row.map(|w| w.state).unwrap_or_default();
+            let state = row.map(|w| w.state).ok();
             assert!(
-                state.starts_with("unproven") || state == "ready",
-                "the new bundle's check runs: {state}"
+                matches!(
+                    state,
+                    Some(wire::RunnerStatus::Unproven { .. } | wire::RunnerStatus::Ready)
+                ),
+                "the new bundle's check runs: {state:?}"
             );
             assert!(
                 !matches!(r.q.runner_on_owner("r1").map(|w| w.checked), Some(Some(5))),
@@ -2758,7 +2781,7 @@ mod tests {
     /// runs on those ticks; a bound, never a wait on time).
     async fn until_ready(q: &Queue) {
         for _ in 0..10_000 {
-            if q.runner_on_owner("r1").is_some_and(|r| r.state == "ready") {
+            if q.runner_on_owner("r1").is_some_and(|r| r.state.is_ready()) {
                 return;
             }
             q.tick(NOW);
@@ -2778,8 +2801,9 @@ mod tests {
         })
     }
 
+    /// The first runner's state in the list's words.
     async fn state(reg: &Registry) -> String {
-        reg.list().await.unwrap()[0].state.clone()
+        reg.list().await.unwrap()[0].state.text()
     }
 
     // [D] the org hub, 2026-11-28 (`runners/set` and `runners/feature` refused every other time with "desktop's
@@ -2795,14 +2819,14 @@ mod tests {
                 serde_json::from_value(serde_json::json!({"name": "r1", "io_pct": 35})).unwrap();
             let after = r.reg.set(set).await;
             assert!(after.is_ok(), "the new profile: {after:?}");
-            assert_eq!(after.unwrap().state, "ready");
+            assert_eq!(after.unwrap().state, wire::RunnerStatus::Ready);
             let on: wire::FeatureParams = serde_json::from_value(
                 serde_json::json!({"name": "r1", "project": "drgnx", "feature": "render", "on": true}),
             )
             .unwrap();
             let after = r.reg.feature(on).await;
             assert!(after.is_ok(), "the feature: {after:?}");
-            assert_eq!(after.unwrap().state, "ready");
+            assert_eq!(after.unwrap().state, wire::RunnerStatus::Ready);
         })
     }
 

@@ -319,8 +319,6 @@ pub struct Hooks {
     /// How this machine admits the queue's jobs (`runners::local`): live on Linux, else by count.  The user's servers
     /// (no time box) never queue.
     pub admission: Admission,
-    /// `jobs.db`, where the queue is kept; none: in memory only.
-    pub jobs: Option<urdr::Handle>,
     /// `runtime.db`: what the queue reads of the sessions' rows once, at its restart story (the machine a session was
     /// moved to, `asession.machine`); none: no such preference.
     pub runtime: Option<urdr::Handle>,
@@ -427,7 +425,6 @@ impl Default for Hooks {
             } else {
                 Admission::default()
             },
-            jobs: None,
             runtime: None,
             shell_env: crate::shell_env::ShellEnv::default(),
             nevers: None,
@@ -755,8 +752,10 @@ const PEAKS: &str = "peaks";
 /// The jobs the hub runs.
 pub struct Runner {
     inner: OnceLock<Arc<Inner>>,
-    /// `jobs.db`'s store thread, set by the hub before the runner opens ([`Runner::set_jobs`]).
-    jobs: OnceLock<urdr::Handle>,
+    /// Why the runners are down: the queue did not open ([`Runner::open`]).
+    down: OnceLock<String>,
+    /// Held while [`Runner::open`] runs: one open at a time.
+    opening: Mutex<()>,
     live: Arc<Live>,
     events: tokio::sync::broadcast::Sender<JobEvent>,
     /// The worktrees of the sessions whose `exec/start` is on its way (one entry per start; [`Runner::starting`]).
@@ -779,7 +778,8 @@ impl Runner {
     pub fn with_bus(bus: straumr::Bus) -> Runner {
         Runner {
             inner: OnceLock::new(),
-            jobs: OnceLock::new(),
+            down: OnceLock::new(),
+            opening: Mutex::new(()),
             live: Arc::new(Live::with_bus(bus)),
             events: tokio::sync::broadcast::channel(256).0,
             starting: Mutex::default(),
@@ -979,17 +979,31 @@ fn setup(message: impl Into<String>) -> Refusal {
 
 impl Runner {
     /// Open the runner on ROOT (`<state>/hub/exec`) and re-attach the jobs a hub before this one left running.  Runs
-    /// inside a tokio runtime.  A second call changes nothing.
+    /// inside a tokio runtime.  A second call changes nothing. A queue that does not open (its store or its owner
+    /// thread) leaves the runners down with the reason ([`Runner::down`]); every call that needs them is refused with it.
     pub fn open(&self, root: PathBuf, hooks: Hooks) {
-        let mut fresh = None;
-        let inner = self.inner.get_or_init(|| {
-            let (queue, links) = Queue::new(QueueCfg {
-                hub_id: "hub".into(),
-                exec_root: root.clone(),
-                local: LocalRunner::new(hooks.admission, &root),
-                db: hooks.jobs.clone(),
-                store: crate::runners::job::store::file_beside(&root),
-            });
+        // one open at a time: the second caller finds the first's result
+        let _opening = saman::lock(&self.opening);
+        if self.inner.get().is_some() || self.down.get().is_some() {
+            return;
+        }
+        let (queue, links) = match Queue::open(QueueCfg {
+            hub_id: "hub".into(),
+            exec_root: root.clone(),
+            local: LocalRunner::new(hooks.admission, &root),
+            store: crate::runners::job::store::file_beside(&root),
+        }) {
+            Ok(q) => q,
+            Err(e) => {
+                tracing::error!("runners: down: {}", e.message());
+                annall::done(
+                    self.down.set(e.message().to_string()).map_err(|_| "set"),
+                    "the runners' down reason",
+                );
+                return;
+            }
+        };
+        let inner = {
             queue.on_job_change(self.live.bus.clone());
             // jobs in slices (systemd) count what their slices use; admitting by count reads nothing
             #[cfg(target_os = "linux")]
@@ -1044,7 +1058,6 @@ impl Runner {
                     ed.broadcast("runners/check-ended", json!(e));
                 }
             }));
-            fresh = Some(links);
             annall::done(
                 self.live
                     .jobs
@@ -1052,23 +1065,27 @@ impl Runner {
                     .map_err(|_| "set"),
                 "the live jobs' view",
             );
+            annall::done(
+                self.inner.set(inner.clone()).map_err(|_| "set"),
+                "the open runner",
+            );
             inner
-        });
-        if let Some(links) = fresh {
-            inner.reattach();
-            Inner::run_queue(Arc::downgrade(inner), links);
+        };
+        inner.reattach();
+        Inner::run_queue(Arc::downgrade(&inner), links);
+    }
+
+    /// The queue's owner thread ended and joined, which closes `jobs.db`'s one connection: the hub's stop calls it, off the
+    /// runtime (it blocks). Nothing happens when the runners never opened.
+    pub fn shutdown_queue(&self) {
+        if let Some(inner) = self.inner.get() {
+            inner.queue.shutdown();
         }
     }
 
-    /// `jobs.db`'s store thread: the queue's rows are written through it, once the runner is open. Set once, before
-    /// [`Runner::open`] (a second call changes nothing).
-    pub fn set_jobs(&self, jobs: urdr::Handle) {
-        annall::done(self.jobs.set(jobs).map_err(|_| "set"), "jobs.db's handle");
-    }
-
-    /// `jobs.db`'s store thread, once [`Runner::set_jobs`] was called.
-    pub fn jobs_db(&self) -> Option<urdr::Handle> {
-        self.jobs.get().cloned()
+    /// Why the runners are down: their queue did not open ([`Runner::open`]). None while they are open or not yet opened.
+    pub fn down(&self) -> Option<&str> {
+        self.down.get().map(String::as_str)
     }
 
     /// The running jobs, by starter.
@@ -1098,9 +1115,10 @@ impl Runner {
 
     /// The open runner's state, or why there is none yet.
     pub fn inner(&self) -> Result<&Arc<Inner>, Refusal> {
-        self.inner
-            .get()
-            .ok_or_else(|| setup("jobs are not open yet"))
+        self.inner.get().ok_or_else(|| match self.down() {
+            Some(why) => setup(format!("the runners are down: {why}")),
+            None => setup("jobs are not open yet"),
+        })
     }
 
     /// Whether [`Runner::open`] ran.

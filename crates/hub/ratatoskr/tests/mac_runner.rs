@@ -140,7 +140,6 @@ impl Hub {
             hub_id: "hub-mac-ci".into(),
             exec_root: dir.join("exec"),
             local: LocalRunner::new(Admission::Fixed(1), dir),
-            db: None,
             store: dir.join("runtime.db"),
         });
         let reg = Registry::new(Cfg {
@@ -198,7 +197,7 @@ impl Hub {
         let view = serde_json::to_value(view).unwrap();
         self.drive(&format!("{name} ready"), |q, _| {
             q.runner_on_owner(name)
-                .filter(|r| r.state == "ready")
+                .filter(|r| r.state.is_ready())
                 .map(|_| ())
         })
         .await;
@@ -488,7 +487,7 @@ mod mac_runner {
             assert!(killed.success(), "no ssh master under {}", run.display());
             hub.drive_lost("the link lost", true, |q, _| {
                 q.runner_on_owner("mac")
-                    .filter(|r| r.state != "ready")
+                    .filter(|r| !r.state.is_ready())
                     .map(|_| ())
             })
             .await;
@@ -499,7 +498,7 @@ mod mac_runner {
             sh("pkill -f 'sleipnir serve' || true");
             hub.drive_lost("the link lost again", true, |q, _| {
                 q.runner_on_owner("mac")
-                    .filter(|r| r.state != "ready")
+                    .filter(|r| !r.state.is_ready())
                     .map(|_| ())
             })
             .await;

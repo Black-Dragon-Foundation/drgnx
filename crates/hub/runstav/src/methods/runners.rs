@@ -181,6 +181,95 @@ pub struct Probed {
     pub missing: Vec<Missing>,
 }
 
+/// Where a runner stands in the queue: one state, its data and the times it needs. The words a person reads are
+/// [`RunnerStatus::text`], made at the edge (the runner list, the map): nobody parses them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum RunnerStatus {
+    /// The hub has no link to it (not linked yet).
+    NotConnected,
+    /// In rotation: it gets jobs.
+    Ready,
+    /// Its bundle passed no health check yet; FAILED is why the last one failed, when one ran.
+    Unproven {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failed: Option<String>,
+    },
+    /// It speaks protocol THEIRS; the hub speaks OURS.
+    OldProtocol {
+        theirs: u32,
+        ours: u32,
+    },
+    /// Out of rotation after two strikes: REASON of the strike that benched it, and the wall seconds of its last two
+    /// strikes.
+    Benched {
+        reason: String,
+        strikes_at: Vec<u64>,
+    },
+    /// It needs a login: COMMAND is what the user runs there.
+    NeedsLogin {
+        command: String,
+    },
+    NeedsKeys,
+    /// Waits for the user's confirm.
+    AwaitingConfirm,
+    Unreachable,
+    Sleeping,
+    /// Its jobs end, and it gets no new one.
+    Draining,
+    /// Its jobs end, then its bundle is upgraded.
+    DrainingForUpgrade,
+    Preempting,
+    /// A bundle copy runs: DETAIL says how far.
+    Copying {
+        detail: String,
+    },
+}
+
+impl RunnerStatus {
+    /// The runner list's words: `ready`, `benched: REASON (HH:MM, HH:MM)` (UTC), `needs a login: CMD`, ...
+    pub fn text(&self) -> String {
+        match self {
+            RunnerStatus::NotConnected => "not connected".into(),
+            RunnerStatus::Ready => "ready".into(),
+            RunnerStatus::Unproven { failed: None } => "unproven: its health check runs".into(),
+            RunnerStatus::Unproven { failed: Some(why) } => {
+                format!("unproven: its health check failed: {why}")
+            }
+            RunnerStatus::OldProtocol { theirs, ours } => {
+                format!("old protocol {theirs} (hub {ours}): drgnx runner upgrade NAME")
+            }
+            RunnerStatus::Benched { reason, strikes_at } => {
+                let times: Vec<String> = strikes_at
+                    .iter()
+                    .map(|t| format!("{:02}:{:02}", (t / 3600) % 24, (t / 60) % 60))
+                    .collect();
+                if times.is_empty() {
+                    format!("benched: {reason}")
+                } else {
+                    format!("benched: {reason} ({})", times.join(", "))
+                }
+            }
+            RunnerStatus::NeedsLogin { command } => format!("needs a login: {command}"),
+            RunnerStatus::NeedsKeys => "needs keys".into(),
+            RunnerStatus::AwaitingConfirm => "waits for your confirm".into(),
+            RunnerStatus::Unreachable => "unreachable".into(),
+            RunnerStatus::Sleeping => "sleeping".into(),
+            RunnerStatus::Draining => "draining".into(),
+            RunnerStatus::DrainingForUpgrade => {
+                "draining: its bundle is upgraded once its jobs end".into()
+            }
+            RunnerStatus::Preempting => "preempting".into(),
+            RunnerStatus::Copying { detail } => detail.clone(),
+        }
+    }
+
+    /// Whether it is in rotation.
+    pub fn is_ready(&self) -> bool {
+        matches!(self, RunnerStatus::Ready)
+    }
+}
+
 /// A runner as the registry lists it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -206,9 +295,9 @@ pub struct Runner {
     /// Its bench: how many times the reference workload's speed (absent: not benched).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<f64>,
-    /// `ready`, `benched: why (times)`, `needs a login: cmd`, `unreachable`, ...: the reason a runner is out of
-    /// rotation is the state itself.
-    pub state: String,
+    /// Where the runner stands: the state with its data (a bench's reason and times, the login command to run). Words for
+    /// a person are [`RunnerStatus::text`].
+    pub state: RunnerStatus,
     pub strikes: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_strike: Option<String>,
@@ -1636,5 +1725,54 @@ mod telemetry_tests {
             assert!(check_add(&add(Some(bad))).is_err(), "{bad}");
             assert!(check_set(&set(Some(bad))).is_err(), "{bad}");
         }
+    }
+
+    /// [D] a runner's state on the wire is one tagged object (`kind`), with its data in named fields, and the list's words
+    /// are made from it: a client never parses the words, a bench says its reason and strike times as fields.
+    #[test]
+    fn a_runner_state_is_a_tagged_object_and_the_words_come_from_it() {
+        let benched = RunnerStatus::Benched {
+            reason: "infra: setup".into(),
+            strikes_at: vec![0, 7200],
+        };
+        assert_eq!(
+            serde_json::to_value(&benched).unwrap(),
+            serde_json::json!({"kind": "benched", "reason": "infra: setup", "strikes_at": [0, 7200]})
+        );
+        assert_eq!(benched.text(), "benched: infra: setup (00:00, 02:00)");
+        assert_eq!(
+            serde_json::to_value(RunnerStatus::NeedsLogin {
+                command: "ssh r1 true".into()
+            })
+            .unwrap(),
+            serde_json::json!({"kind": "needs-login", "command": "ssh r1 true"})
+        );
+        for s in [
+            RunnerStatus::NotConnected,
+            RunnerStatus::Ready,
+            RunnerStatus::Unproven { failed: None },
+            RunnerStatus::Unproven {
+                failed: Some("no canary".into()),
+            },
+            RunnerStatus::OldProtocol { theirs: 3, ours: 4 },
+            benched,
+            RunnerStatus::NeedsKeys,
+            RunnerStatus::AwaitingConfirm,
+            RunnerStatus::Unreachable,
+            RunnerStatus::Sleeping,
+            RunnerStatus::Draining,
+            RunnerStatus::DrainingForUpgrade,
+            RunnerStatus::Preempting,
+            RunnerStatus::Copying {
+                detail: "copying the bundle (1 of 3)".into(),
+            },
+        ] {
+            let back: RunnerStatus =
+                serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+            assert_eq!(back, s);
+            assert!(!s.text().is_empty());
+        }
+        assert!(RunnerStatus::Ready.is_ready());
+        assert!(!RunnerStatus::Sleeping.is_ready());
     }
 }

@@ -244,17 +244,15 @@ pub async fn run(args: ServeArgs) -> Exit {
             return Exit::CannotStart;
         }
     };
-    // the runners' own file, made (or its tables moved in from runtime.db, whose step 12 ran just now) before the queue opens
-    let (jobs_store, jobs) = match vitni::jobs_db::open(&hub_dir) {
-        Ok(x) => x,
-        Err(e) => {
-            tracing::error!("cannot start: {e}");
-            drop(listener);
-            remove_all(&agent_paths);
-            remove(&socket, &cap_path);
-            return Exit::CannotStart;
-        }
-    };
+    // the runners' own file, made (or its tables moved in from runtime.db, whose step 12 ran just now) before the queue
+    // opens, and closed again: the queue's job store is the one connection that writes it afterwards
+    if let Err(e) = vitni::jobs_db::make(&hub_dir) {
+        tracing::error!("cannot start: {e}");
+        drop(listener);
+        remove_all(&agent_paths);
+        remove(&socket, &cap_path);
+        return Exit::CannotStart;
+    }
     let work_db = match WorkDb::spawn(paths::data_dir(&env).join(urdr::graph::WORK_DB)) {
         Ok(w) => w,
         Err(e) => {
@@ -280,12 +278,9 @@ pub async fn run(args: ServeArgs) -> Exit {
     if let Err(e) = reap_recorded(&runtime).await {
         tracing::warn!("{e}");
     }
-    // the forced end drains these three threads (the stores opened after the lock, so they are added now)
+    // the forced end drains these two threads (the stores opened after the lock, so they are added now); jobs.db has no
+    // thread of its own: the runners' queue owner holds its one connection and ends with the queue
     control.add_drain(control::Drain::new("runtime.db's thread", store.stopper()));
-    control.add_drain(control::Drain::new(
-        "jobs.db's thread",
-        jobs_store.stopper(),
-    ));
     control.add_drain(control::Drain::new(
         "work.db's writer thread",
         graph_writer.stopper(),
@@ -296,8 +291,6 @@ pub async fn run(args: ServeArgs) -> Exit {
         Front::with_graph(cap, socket.clone(), work_db, coord_db, Some(graph), bus)
             .with_stop(stop.clone()),
     );
-    // the queue's rows go to jobs.db, never to the sessions' file
-    front.core.exec.set_jobs(jobs.clone());
     // the watchdog's notices reach the clients as `notice` events; the queue's depth and the session count are
     // published for `status` once a second (real time: `status` is about the real hub)
     if let Some(mut notices) = control.take_notices() {
@@ -732,7 +725,8 @@ pub async fn run(args: ServeArgs) -> Exit {
     }
     // the store threads stop once what is queued to them is written: no write is dropped, however long it takes
     let (queue, now) = (runtime.clone(), runtime.clone());
-    let (jobs_queue, jobs_now) = (jobs.clone(), jobs.clone());
+    // jobs.db has no thread of its own: its one connection is the runners' queue owner's, which ends here
+    let runners = front.clone();
     stop_threads(
         vec![
             Stopping::start(
@@ -742,11 +736,10 @@ pub async fn run(args: ServeArgs) -> Exit {
             )
             .running(move || now.running()),
             Stopping::start(
-                "jobs.db's thread",
-                move || jobs_queue.queued(),
-                move || jobs_store.shutdown(),
-            )
-            .running(move || jobs_now.running()),
+                "the runners' queue owner (jobs.db's connection)",
+                || 0,
+                move || runners.core.exec.shutdown_queue(),
+            ),
             Stopping::start(
                 "work.db's writer thread",
                 move || graph_queue.queued(),

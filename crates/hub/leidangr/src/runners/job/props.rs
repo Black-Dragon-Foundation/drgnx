@@ -102,7 +102,7 @@ fn why(w: u8) -> Why {
                 },
                 Class::Transient,
             ),
-            refusal("r1", WaitReason::Pinned, Class::Never),
+            refusal("r1", WaitReason::Pinned("r1".into()), Class::Never),
         ]),
         0 => Why::Machines(vec![
             refusal(
@@ -110,7 +110,7 @@ fn why(w: u8) -> Why {
                 WaitReason::Benched,
                 Class::NeedsUser("ratatoskr runner unbench r1".into()),
             ),
-            refusal("local", WaitReason::Pinned, Class::Never),
+            refusal("local", WaitReason::Pinned("local".into()), Class::Never),
         ]),
         1 => Why::Machines(vec![
             refusal(
@@ -118,7 +118,7 @@ fn why(w: u8) -> Why {
                 WaitReason::DesktopUnreachable { since: 0 },
                 Class::Transient,
             ),
-            refusal("local", WaitReason::Pinned, Class::Never),
+            refusal("local", WaitReason::Pinned("local".into()), Class::Never),
         ]),
         _ => Why::Card(WaitReason::NotAllowed("drgnx jobs allow p image x".into())),
     }

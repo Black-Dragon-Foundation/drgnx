@@ -275,7 +275,6 @@ mod macos {
             hub_id: "hub".into(),
             exec_root: dir.path().join("exec"),
             local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-            db: None,
             store: dir.path().join("runtime.db"),
         });
         q.submit_on_owner(
@@ -448,7 +447,6 @@ mod macos {
                 hub_id: "hub".into(),
                 exec_root: dir.path().join("exec"),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-                db: None,
                 store: dir.path().join("runtime.db"),
             });
             let store = Arc::new(MemStore::default());
@@ -518,7 +516,6 @@ mod macos {
                 hub_id: "hub".into(),
                 exec_root: dir.path().join("exec"),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-                db: None,
                 store: dir.path().join("runtime.db"),
             });
             let reg = Registry::new(Cfg {
@@ -570,7 +567,6 @@ mod macos {
                     hub_id: "hub".into(),
                     exec_root: dir.path().join("exec"),
                     local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-                    db: None,
                     store: dir.path().join("runtime.db"),
                 });
                 let reg = Registry::new(Cfg {
@@ -619,7 +615,6 @@ mod macos {
                 hub_id: "hub".into(),
                 exec_root: dir.path().join("exec"),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-                db: None,
                 store: dir.path().join("runtime.db"),
             });
             let store = Arc::new(MemStore::default());

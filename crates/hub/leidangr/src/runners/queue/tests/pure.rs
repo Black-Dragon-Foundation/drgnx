@@ -105,7 +105,6 @@ fn a_requeue_with_every_row_done_finishes_from_the_rows() {
             hub_id: "h".into(),
             exec_root: dir.path().to_path_buf(),
             local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir.path()),
-            db: None,
             store: dir.path().join("jobs.db"),
         });
         q.adopt_on_owner("xbusy", Priority::P1, 100);
@@ -220,25 +219,23 @@ fn a_requeue_with_every_row_done_finishes_from_the_rows() {
 fn learned_placement_comes_back_after_a_restart() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let (_store, db) = crate::jobs_db::open(dir.path()).unwrap();
-        let queue = |db: Option<urdr::Handle>| {
+        let queue = || {
             Queue::new(QueueCfg {
                 hub_id: "h".into(),
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir.path()),
-                db,
                 store: dir.path().join("jobs.db"),
             })
             .0
         };
-        let fresh = queue(None);
-        fresh.restore_kept_on_owner(kept(&db, None).await);
+        let fresh = queue();
+        fresh.restore_kept_on_owner(kept(&fresh, None).await);
         assert_eq!(fresh.core(|st| st.learned.clone()), Learned::default());
         assert!(fresh.core(|st| st.history.is_empty()));
         let mut spec = blank_spec("x1");
         spec.command = vec!["make".into(), "check".into()];
         let ran = |verdict: &str, wall: f64, disturbed: bool| json!({"verdict": verdict, "wall_s": wall, "cpu_s": wall, "mem_peak_mib": 100, "io_mib": 1200, "disturbed": disturbed});
-        let q = queue(Some(db.clone()));
+        let q = queue();
         let runs = [
             ("desktop", ran("Pass", 600.0, false), 10),
             ("laptop", ran("Red", 900.0, false), 20),
@@ -255,8 +252,8 @@ fn learned_placement_comes_back_after_a_restart() {
         q.flush().await;
         let live = q.core(|st| st.learned.clone());
         assert_eq!(live.ratio("laptop", "desktop"), Some(1.5));
-        let again = queue(None);
-        again.restore_kept_on_owner(kept(&db, None).await);
+        let again = queue();
+        again.restore_kept_on_owner(kept(&again, None).await);
         let key = forseti::history_key(&spec);
         let (learned, rows) = again.core(move |st| {
             (
@@ -479,7 +476,6 @@ fn whole_machine_drains_and_waits_for_p1_p2() {
         hub_id: "h".into(),
         exec_root: dir.path().to_path_buf(),
         local: LocalRunner::new(super::super::local::Admission::Fixed(4), dir.path()),
-        db: None,
         store: dir.path().join("jobs.db"),
     });
     let ran = |q: &Queue, id: &str, at: u64| {
@@ -532,7 +528,6 @@ fn drain_queue(dir: &std::path::Path) -> Arc<Queue> {
         hub_id: "h".into(),
         exec_root: dir.to_path_buf(),
         local: LocalRunner::new(super::super::local::Admission::Fixed(4), dir),
-        db: None,
         store: dir.join("jobs.db"),
     })
     .0

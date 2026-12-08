@@ -56,6 +56,9 @@ fn sync_of(_c: &urdr::Connection) -> i64 {
     0
 }
 
+/// A write of the queue's own rows ([`Store::write_rows`]).
+pub type RowOp = Box<dyn FnOnce(&urdr::Connection) -> Result<(), urdr::Error> + Send>;
+
 /// One row of a job's phase history (`job_event`): when its phase (or the reason in it) changed, and to what.
 #[derive(Clone, Debug, PartialEq)]
 pub struct JobEvent {
@@ -107,6 +110,8 @@ fn query_on(c: &urdr::Connection, sql: &str, arg: Option<&str>) -> villa::Result
 /// store (`runners::artifact::store`) writes its own two tables on the same connection.
 pub struct Store {
     pub(in crate::runners) c: urdr::Connection,
+    /// The file `c` is the connection to (none: a test's own connection), for [`Store::release`].
+    file: Option<std::path::PathBuf>,
     /// The door each commit's version is sent on ([`Store::publish_to`]).
     pub(super) changes: super::publish::Changes,
     /// What the open found in the outbox, until [`Store::started`] takes it.
@@ -301,6 +306,7 @@ impl Store {
         .map_err(db)?;
         let found = urdr::outbox::on_start(&c, super::publish::STORE).map_err(db)?;
         let mut store = Store::on(c, Some(found));
+        store.file = Some(path.to_path_buf());
         // the busy set starts from the file, and is written through from then on
         for j in store.read_live() {
             store.note(&j);
@@ -312,6 +318,7 @@ impl Store {
     pub(super) fn on(c: urdr::Connection, found: Option<urdr::outbox::Start>) -> Store {
         Store {
             c,
+            file: None,
             changes: Default::default(),
             found,
             #[cfg(test)]
@@ -979,6 +986,36 @@ impl Store {
             .ok()
             .and_then(|v| decode(&v).ok())
             .unwrap_or(Health::Unproven)
+    }
+
+    /// The queue's own rows (`rq_rows`, `rq_history`, `graph_event`, the disk register's) are written here, on the one
+    /// connection, in a transaction of their own: OP's writes all happen or none (data-flow design: one writer per file).
+    pub fn write_rows(&mut self, op: RowOp) -> villa::Result<()> {
+        let tx = self.c.unchecked_transaction().map_err(db)?;
+        op(&tx).map_err(db)?;
+        tx.commit().map_err(db)?;
+        Ok(())
+    }
+
+    /// F run over the connection, for a read of the queue's own rows (the restart story, the graph replay).
+    pub fn read_with<R>(
+        &self,
+        f: impl FnOnce(&urdr::Connection) -> Result<R, urdr::Error>,
+    ) -> villa::Result<R> {
+        f(&self.c).map_err(db)
+    }
+
+    /// The writing connection to the file ends now: a read-only one takes its place (nothing writes through it). The
+    /// queue's rebuild calls it first, so the fresh store's connection is never a second writer beside this one (and a
+    /// transaction a panic left open ends with it).
+    pub fn release(&mut self) {
+        let Some(file) = &self.file else {
+            return;
+        };
+        match urdr::open_readonly(file) {
+            Ok(c) => self.c = c,
+            Err(e) => tracing::error!("runners: no read connection for a released store: {e}"),
+        }
     }
 
     /// Runner NAME's health is H now (none: the runner is gone, and its row with it).
