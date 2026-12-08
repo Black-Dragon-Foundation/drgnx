@@ -51,14 +51,21 @@ pub(super) fn read_runs(run: &Path) -> Vec<RunLine> {
         .collect()
 }
 
-/// The manifest of RUN with `status`, `ended` and `lint` set: written whole again, through a temporary file.
+/// The manifest of RUN with `status`, `ended` and `lint` set: written whole again, through a temporary file. The hub
+/// writes the manifest too while it runs; so this is only for a hub that has stopped (HUB_STOPPED), and the manifest
+/// stays as it is otherwise.
 pub(super) fn finish_manifest(
     run: &Path,
-    _hub_stopped: bool,
+    hub_stopped: bool,
     status: &str,
     ended: &str,
     lint: &[String],
 ) -> villa::Result<Value> {
+    if !hub_stopped {
+        return Err(villa::Error::invalid(
+            "the hub still runs: the manifest is left to it",
+        ));
+    }
     let mut m = runstav::recording::read_manifest(run)?;
     m["status"] = json!(status);
     m["ended"] = json!(ended);
