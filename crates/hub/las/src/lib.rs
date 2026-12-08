@@ -154,6 +154,27 @@ pub const KIMI_HOME: &str = "kimi-code";
 pub const DSH_HOME: &str = "dsh";
 /// The hub-owned home of a gateway Codex profile (`CODEX_HOME`), beside them.
 pub const CODEX_HUB_HOME: &str = "codex";
+/// The hub-owned home of a Kimi Code profile that runs on the user's own sign-in (`login = "user"`): per session like
+/// [`KIMI_HOME`], with the user's `credentials` folder bound in it ([`LoginUse::User`]).
+pub const KIMI_USER_HOME: &str = "kimi-code-user";
+
+/// Whether P is a Kimi Code profile that runs on the user's own Kimi Code sign-in (`login = "user"`): for the user's own
+/// chats only, never a job ([`job_login_refusal`]).
+pub fn kimi_user_login(_p: &AgentProfile) -> bool {
+    false
+}
+
+/// Kimi Code's credentials folder in the user's own home HOME (`~/.kimi-code/credentials`).
+pub fn kimi_user_credentials(_home: &Path) -> PathBuf {
+    PathBuf::new()
+}
+
+/// BASE (the hub's Kimi Code config) with the sign-in's part of the user's own `config.toml` USER added: its
+/// `default_model`, every provider that has an `oauth` table (its `api_key` and `env` left out) and the models of those
+/// providers.  Nothing else of the user's file (hooks, MCP servers, other providers' keys) is carried.
+pub fn kimi_user_tables(_user: &str, base: &str) -> String {
+    base.to_string()
+}
 
 /// Whether P is a gateway Codex profile: one with an `ai` chain that is not `login = "user"`.  It signs in through
 /// the hub's gateway (ACP `authenticate` with the `gateway` method) and runs in the hub-owned Codex home, never
@@ -1138,6 +1159,9 @@ pub enum LoginUse {
     /// The folder where it keeps every session it runs, yours too: each sandboxed session gets an empty one of its
     /// own in that place (`sandbox::login_grants`), never yours.
     Own,
+    /// The user's own sign-in, in the user's own home (Kimi Code's `~/.kimi-code/credentials`): bound read-write, since
+    /// the CLI refreshes its token in place, at this place of the session's home.
+    User,
 }
 
 /// What a CLI uses in its login dir LOGIN_DIR during a session, relative to it: what it loads, the token file it

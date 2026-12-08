@@ -1416,6 +1416,7 @@ fn login_grants_base(
                 });
             }
             LoginUse::Own => {}
+            LoginUse::User => {}
         }
     }
     let Some(project) = las::claude_project(dir, &shape.cwd) else {
