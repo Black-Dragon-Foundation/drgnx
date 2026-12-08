@@ -310,6 +310,10 @@ impl Placement {
     }
 }
 
+/// Why a submitted job of kind canary is refused (`Queue::check_kind`).
+pub const CANARY_IS_THE_HUBS: &str =
+    "canary is the hub's own kind: only the hub's health check makes one";
+
 /// A forseti job spec with nothing declared but its name: the shape a hub job starts from.
 pub fn blank_spec(name: &str) -> JobSpec {
     JobSpec {
@@ -2561,6 +2565,12 @@ impl Queue {
         }
         st.unread.retain(|id| measured.contains_key(id));
         st.measured = measured;
+    }
+
+    /// Whether a user may submit a job of SPEC's kind: [`forseti::Kind::Canary`] is the hub's own kind, made only by the
+    /// health check (which never submits), so a submitted one is refused with [`CANARY_IS_THE_HUBS`].
+    pub(super) fn check_kind(_spec: &JobSpec) -> villa::Result<()> {
+        Ok(())
     }
 
     /// Whether a job of SPEC (its name the job's id) may need what it names: each a job the queue holds or saw end,

@@ -37,6 +37,31 @@ fn the_health_canary_is_of_kind_canary() {
     })
 }
 
+// [D] pure: a user's job of kind canary is refused at submit, with the typed reason, and never enters; the hub's own
+// health check still makes and offers its canary
+#[test]
+fn a_user_job_of_kind_canary_is_refused_and_the_hubs_canary_still_runs() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        let mut s = job("u1", Priority::P3, 64);
+        s.spec.kind = forseti::Kind::Canary;
+        let why = match q.submit_owned(s).await {
+            Ok(Err(why)) => why,
+            Ok(Ok(_)) => "entered".to_string(),
+            Err(e) => e.message().to_string(),
+        };
+        assert!(why.contains(CANARY_IS_THE_HUBS), "{why}");
+        assert!(q.job_on_owner("u1").is_none(), "the refused job entered");
+        add_unproven(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        q.tick(100);
+        let canary = canary_of(&q, "r1").expect("the hub's own canary is offered");
+        let kind = q.job_on_owner(&canary).map(|j| j.spec.kind);
+        assert_eq!(kind, Some(forseti::Kind::Canary));
+    })
+}
+
 // [D] pure (fault 1): a new link put in place of a live one (`runner upgrade`, a changed profile) ends no `lost`: the
 // check started on the old link is dropped, never judged, and a fresh one starts on the new link
 #[test]
