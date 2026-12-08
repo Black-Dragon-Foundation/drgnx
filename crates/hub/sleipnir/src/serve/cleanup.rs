@@ -1,6 +1,7 @@
 //! The cleanup `serve` runs when it starts, at every job end and every ten minutes. It removes only what is this hub's:
 //! containers with both its prefix and its `drgnx.runner=<hub id>` label whose attempt has ended or whose job slice is
-//! gone, and its own units that no longer run. Anything of another hub, another prefix or another scheduler stays,
+//! gone, its own units that no longer run, and the job slices of its jobs whose attempts all ended (systemd keeps an
+//! empty slice up until it is stopped). Anything of another hub, another prefix or another scheduler stays,
 //! whatever it looks like. Job folders and runner bundles are the disk engine's (runner disk spec §12): they are register
 //! items ([`register_bundles`]; a job folder's hold is [`super::disk::job_folder_holds`]) and go by the disk plan.
 
@@ -47,6 +48,8 @@ pub enum Remove {
     Container(String),
     /// A unit that ended but is still loaded (failed): reset so it unloads.
     Unit(String),
+    /// The job slice (its unit name) of an attempt of ours that ended: no job runs in it, but systemd keeps it up.
+    Slice(String),
 }
 
 /// Who is cleaning: the hub and its container prefix.
@@ -116,6 +119,26 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
         if named && !u.active && u.name.starts_with(&pfx) {
             out.push(Remove::Unit(u.name.clone()));
         }
+    }
+    // a job slice that is up for a job of ours whose attempts all ended (serve frame loop design, 7a): systemd keeps an
+    // empty slice up until it is stopped; a job any hub's attempt still runs keeps its slice
+    let mut ended: Vec<&str> = seen
+        .slices
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .filter(|job| {
+            let of_job = |f: &&Found| f.meta.r.job == *job;
+            seen.folders.iter().filter(of_job).any(|f| ours(&f))
+                && !seen.folders.iter().filter(of_job).any(|f| running(&f))
+        })
+        .collect();
+    ended.sort_unstable();
+    for job in ended {
+        out.push(Remove::Slice(format!(
+            "{}-work-{job}.slice",
+            crate::serve::SLICE_ROOT
+        )));
     }
     // job folders and bundles are the disk engine's (runner disk spec §12): items in the register, removed by value
     out
@@ -273,6 +296,7 @@ pub fn apply(plan: &[Remove]) {
             )
             .map(|_| ()),
             Remove::Unit(name) => run::systemctl_ok(&["reset-failed", name]).map(|_| ()),
+            Remove::Slice(name) => run::systemctl_ok(&["stop", name]).map(|_| ()),
         };
         if let Err(e) = done {
             annall::eline!("sleipnir serve: cleanup {r:?}: {e}");
@@ -521,6 +545,47 @@ mod tests {
         seen.slices = Some(HashSet::from(["a1".to_string()]));
         assert_eq!(plan(&A, &seen), vec![]);
         seen.slices = None;
+        assert_eq!(plan(&A, &seen), vec![]);
+    }
+
+    /// [D] (serve frame loop design, 7a: the desktop kept 16 empty job slices up) The job slice of a job of ours whose
+    /// attempts all ended (finished or lost) is stopped, after the containers and units.
+    #[test]
+    fn the_cleanup_stops_an_empty_job_slice_of_an_ended_attempt() {
+        let seen = Seen {
+            folders: vec![
+                folder("hubA", "a2", AttemptState::Finished, true, 10),
+                folder("hubA", "a5", AttemptState::Lost, false, 10),
+            ],
+            slices: Some(HashSet::from(["a5".to_string(), "a2".to_string()])),
+            ..Seen::default()
+        };
+        assert_eq!(
+            plan(&A, &seen),
+            vec![
+                Remove::Slice("drgnx-runner-work-a2.slice".into()),
+                Remove::Slice("drgnx-runner-work-a5.slice".into()),
+            ]
+        );
+    }
+
+    /// [D] (7a) A job slice stays while an attempt of its job runs (an earlier attempt's end leaves it up), when its job
+    /// is another hub's, and when no folder names its job.
+    #[test]
+    fn a_running_or_foreign_job_slice_stays() {
+        let seen = Seen {
+            folders: vec![
+                folder("hubA", "a1", AttemptState::Running, false, 10),
+                folder("hubA", "a1", AttemptState::Finished, true, 10),
+                folder("hubB", "b1", AttemptState::Finished, true, 10),
+            ],
+            slices: Some(HashSet::from([
+                "a1".to_string(),
+                "b1".to_string(),
+                "zz".to_string(),
+            ])),
+            ..Seen::default()
+        };
         assert_eq!(plan(&A, &seen), vec![]);
     }
 

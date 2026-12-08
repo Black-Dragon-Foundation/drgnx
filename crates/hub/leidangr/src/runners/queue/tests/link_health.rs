@@ -41,6 +41,7 @@ fn runners_list_shows_ping_skew_and_last_heard() {
                 skew_ms: -350,
                 skew_within_ms: 12,
                 heard_at: 250,
+                ready_at_ms: None,
             })
         );
         // a log position is a frame of the runner too: it was heard
@@ -57,6 +58,45 @@ fn runners_list_shows_ping_skew_and_last_heard() {
             300,
         );
         assert_eq!(link_of(&q, "r1").map(|l| l.heard_at), Some(300));
+    })
+}
+
+// [D] pure (serve frame loop design: a `ready` may be one read old): the time the runner read its machine for its last
+// `ready` reaches the link's health on the hub's clock (the runner's time less its skew)
+#[test]
+fn a_ready_carries_its_sample_time_to_the_list() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        q.on_link(
+            LinkEvent::Clock {
+                runner: "r1".into(),
+                skew: health::Skew {
+                    ms: -350,
+                    within_ms: 12,
+                },
+            },
+            100,
+        );
+        hello(&q, "r1", true, 200);
+        let f = Frame::Ready {
+            free_mib: 8000,
+            mem_available_mib: 7000,
+            free_cpu: 8.0,
+            psi: Default::default(),
+            running: vec![],
+            slots: vec![],
+            images: vec![],
+            on_battery: false,
+            sampled_ms: 1_700_000_000_000,
+        };
+        frame(&q, "r1", f, 250);
+        assert_eq!(
+            link_of(&q, "r1").and_then(|l| l.ready_at_ms),
+            Some(1_700_000_000_350),
+            "the runner's clock is 350 ms behind the hub's"
+        );
     })
 }
 

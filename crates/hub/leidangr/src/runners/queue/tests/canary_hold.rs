@@ -15,6 +15,7 @@ fn ready_battery(q: &Queue, name: &str, on_battery: bool, now: u64) {
         slots: vec![],
         images: vec![],
         on_battery,
+        sampled_ms: 0,
     };
     frame(q, name, f, now);
 }

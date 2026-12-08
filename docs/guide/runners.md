@@ -152,7 +152,9 @@ runner with no GPU, no driver, or a Mac (not yet), shows no GPU series and says 
 `drgnx runner list` adds a line for a runner the hub has heard and read the clock of:
 `ping 24 ms · skew -0.35 s (±12 ms) · heard 5 s ago`. The ping is the round trip of the last check, the skew is the
 runner's clock minus the hub's (and how sure that is), and heard is when any message of the runner last came (in minutes
-after two minutes). A runner the hub has not heard since it started has no such line.
+after two minutes). A runner the hub has not heard since it started has no such line. When the runner's last report of
+its free memory and CPU was read more than 2 s ago (a busy machine answers late), a second line says how old it is:
+`ready 7 s old`.
 
 ## Memory peaks
 

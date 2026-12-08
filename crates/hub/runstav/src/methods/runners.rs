@@ -245,6 +245,10 @@ pub struct LinkHealth {
     pub skew_within_ms: u64,
     /// When any frame of it last came (seconds since the epoch, the hub's clock).
     pub heard_at: u64,
+    /// When the machine was read for its last `ready` (milliseconds since the epoch, the hub's clock, by `skew_ms`);
+    /// absent when it did not say. `runner list` shows its age when it is older than one `ready` period (2 s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_at_ms: Option<u64>,
 }
 
 /// `runners/list`'s answer.
