@@ -4836,11 +4836,14 @@ name = "mynd"
 version = "0.1.0"
 dependencies = [
  "bod",
+ "eitri",
  "glitnir",
  "greidi",
  "kvardi",
  "lykill",
+ "mlua",
  "mot",
+ "notify",
  "raun",
  "saman",
  "serde",
@@ -4848,6 +4851,7 @@ dependencies = [
  "stund",
  "tafl",
  "tracing",
+ "trybuild",
  "unicode-segmentation",
  "villa",
 ]

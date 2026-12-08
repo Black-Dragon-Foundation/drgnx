@@ -7,6 +7,7 @@ use kvardi::Lp;
 use tafl::{AnyList, AnyObj, Formula, Key, SlabId, State};
 
 use crate::present::{Form, Level};
+use crate::spatial::ShapeSpec;
 use crate::ui::Ui;
 use crate::value::{Icon, Val};
 
@@ -132,6 +133,21 @@ pub(crate) enum Kind {
         form: Form,
         slab: Option<SlabId>,
     },
+    /// `split`: two sides that scroll together through the alignment's anchor pairs (left, right; logical px).
+    Split {
+        pairs: Formula<Vec<(f32, f32)>>,
+    },
+    /// `stack`: children over each other, a `place`d one where its position says.
+    Stack,
+    /// `place`: its blocks at the position AT computes (logical px in its stack), on a layer of their own.
+    Place {
+        at: Formula<(f32, f32)>,
+    },
+    /// `canvas`: the shapes DRAW draws; LABEL is its name.
+    Canvas {
+        label: String,
+        draw: Formula<Vec<ShapeSpec>>,
+    },
     /// An instance's root.
     Root,
 }
@@ -154,6 +170,10 @@ impl Kind {
             Kind::Each { .. } => "each",
             Kind::Item { .. } => "item",
             Kind::Show { .. } => "show",
+            Kind::Split { .. } => "split",
+            Kind::Stack => "stack",
+            Kind::Place { .. } => "place",
+            Kind::Canvas { .. } => "canvas",
             Kind::Root => "root",
         }
     }

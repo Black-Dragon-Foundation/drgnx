@@ -107,9 +107,53 @@ overscan each side are built. `scroll_to(b, anchor)` moves a list; `item_block(b
 and a sub-part. A raised card is its shadow, its surface and its `sh-card-ring` ring; a text is one run; a button is its
 surface and its label or icon; a field is its ring and its value or hint. A card and a list clip what is inside them.
 
-**Damage** is the old and the new bounds of every item that changed, came or went, inside the frame. A shadow's bounds
+**Spatial blocks** (`spatial/`):
+- `ui.split(align, f)`: two sides (F's first two blocks), half the width each, that scroll together. `align` is a
+  collection of a `spatial::Pair` type: each item says where it starts on the left and on the right. `scroll_split(e, b, side,
+  to)` scrolls one side; the other follows in proportion between two pairs, and one for one before the first and past
+  the last. `split_scroll(b)` gives both offsets. Each side is clipped to its half.
+- `ui.stack(f)`: its blocks over each other at its top left. `ui.place(at, f)` in it puts F's blocks at the position
+  AT computes, on a `Floating` layer of their own whose items are in the layer's own coordinates. A move is the layer's
+  `props.pos` only: no scene, no damage, nothing laid out.
+- `ui.canvas(label, draw)`: DRAW draws with a `Pen` (`line`, `rect`, `circle`; each shape takes `.style(token)` and
+  `.present(obj)`). The label is required (an assistive technology's name; a canvas is a `Canvas` node). DRAW is a
+  formula, so it runs again only when what it read changed. A rectangle and a circle are quads, a line is a
+  `Prim::Path` one hairline wide, all inside a `Prim::Clip` of the canvas. A click on a shape that presents an object is
+  that object's: its default command, its menu.
+- `glitnir::path` fills a path by the exact share of each pixel inside it. `Prim::Clip { rect }` and `Prim::Unclip`
+  bound the prims between them (a stack of rectangles).
+
+**Damage** is the old and the new bounds of every item that changed, came or went, inside the frame. Items that share
+an id (a canvas's 254th shape and later) are compared together. A shadow's bounds
 hold its reach. A rectangle that another one holds is dropped. An equal re-run, and a hide and a show between two frames,
 give no damage. The first frame of a window damages all of its instances' rectangles.
+
+## Luau
+
+`mynd::lua::Lua` is one Luau state (one per trust: `Builtin`, `User`, `Extension(id)`). `load(e, docs, path)` runs a
+module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { default = "cmd", "cmd2" })`. Example:
+`crates/ui/mynd/examples/files.luau`.
+
+- **The builder.** A document's function gets a `ui` and its arguments (an object or a collection each). The `ui` has
+  `text`, `label`, `heading`, `input(state, field, opts)`, `row`, `column`, `card(opts, f)`, `spacer`, `list`, `each`,
+  `show(obj, form, opts)`, `state { field = first value }`, `match(list, field, query)`, `filter(list, f)`,
+  `canvas(label, f)` and `when(cond, f)`. A function where a value is expected is a formula; a string or a number is a
+  static value; a table is the options (`hint`, `label`, `role`, `style`, `width`, `height`, `gap`, `focused`,
+  `max_rows`, `drop`, `group`, a card's `level`). Each build has its own `ui`: the outer one used inside a nested build
+  raises.
+- **Proxies.** An object, a collection and a state table are empty tables with a locked metatable. A read (`f.name`,
+  `#list`, `s.q`) goes through the reader of the formula being run, so the engine records it per field; a read outside
+  a formula raises. `rawget`, `rawset`, `rawlen` and `rawequal` on a proxy raise. A state field is a named state of
+  its first value's type (string, number or boolean), so it survives a rebuild by name.
+- **In place.** A Luau error in a formula (a write to state, a raw read, a loop past the 8 ms budget) ends the run as
+  the formula's panic: the old value stays, and `Documents::error(e, b)` gives the message to show in place.
+- **Types by name.** `Documents::expose::<T>()` puts T in the one types table (`lua/types.rs`) that every Luau state
+  reads: a field read by name, `ui.match` (a native fuzzy matcher through `filter_by`, on the pool past 10,000 items)
+  and `ui.filter` (a Luau function per item, refused past 10,000 items).
+- **Reload.** A module loaded again replaces its registrations, and every instance is built again
+  (`Documents::rebuild_all`) with its named states. A load error keeps the old definitions and is kept beside its path
+  (`errors()`). A Luau presentation overrides the type's Rust one while its module is loaded; `unload` restores it.
+  `watch()` gives a descriptor that turns readable when a loaded module's file changes (notify).
 
 ## Input, focus and the meaning
 

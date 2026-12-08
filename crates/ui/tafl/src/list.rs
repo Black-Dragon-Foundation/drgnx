@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use crate::cell::{CellId, Value};
 use crate::engine::Engine;
-use crate::model::{Model, ModelRef, Obj};
+use crate::model::{AnyObj, Model, ModelRef, Obj};
 use crate::propagate::{ALL, add};
 use crate::rd::{Rd, Wr};
 use crate::splice::{Key, Splice};
@@ -55,6 +55,31 @@ impl AnyList {
     /// The typed handle, when the items are Ts.
     pub fn downcast<T: Model>(self) -> Option<List<T>> {
         (self.ty == T::TYPE).then(|| List::new(self.r))
+    }
+
+    /// The collection's length, read inside a formula (a reader by name: Luau's `#list`).
+    pub fn len(self, r: &Rd) -> usize {
+        r.e.core.touch(r.e, self.r.cell);
+        r.e.core.lists.borrow()[self.r.aux as usize].len()
+    }
+
+    /// The items of ROWS that are held, read inside a formula (a reader by name: Luau's `ui.each`).
+    pub fn window(self, r: &Rd, rows: Range<usize>) -> Vec<AnyObj> {
+        r.e.core.touch(r.e, self.r.cell);
+        let lists = r.e.core.lists.borrow();
+        let l = &lists[self.r.aux as usize];
+        let start = rows.start.max(l.from);
+        let end = rows.end.min(l.from + l.items.len());
+        let items: Vec<AnyObj> = if start < end {
+            l.items[start - l.from..end - l.from]
+                .iter()
+                .map(|c| AnyObj::new(ModelRef { cell: *c, aux: 0 }, self.ty))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        add(&r.e.core.n.item_visits, items.len() as u64);
+        items
     }
 
     /// The collection's length now, read outside a formula (nothing records the read): the layout's look.

@@ -32,6 +32,9 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
     if let Some(p) = &args.profile {
         stig::use_profile(p)?;
     }
+    // the GPU driver's shader cache goes in the editor's cache folder, never `~/.cache/mesa_shader_cache`
+    // SAFETY: nothing has started a thread yet (the log, the pool and the shell come after).
+    unsafe { stig::own_driver_cache() };
     let _log = annall::init(annall::LogConfig::default())?;
     trace(Trace::ProcessStart);
     let fill = mot::Theme::builtin()
@@ -73,10 +76,12 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
         .layer(LayerKind::Root, None)?;
     // the render plan picks the unit per change; the GPU wakes only when the plan asks for it
     let clock: std::sync::Arc<dyn stund::Provider> = std::sync::Arc::new(crate::displays::Clock);
-    let plan = glitnir::plan::Plan::new(
+    let mut plan = glitnir::plan::Plan::new(
         crate::render::cost_model(stig::state(), &pool),
         clock.clone(),
     );
+    let mut mode = crate::raster::gpu_mode(app.settings());
+    plan.set_mode(mode);
     let gpu = logi::Gpu::new(pool.clone(), clock, app.notices().clone());
     let raster = Raster::start(Scenes::with_units(
         premultiplied(fill),
@@ -91,6 +96,11 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
         }
         // what the hub link posted, and a setting that changed (`ui.zoom`), show with the next frame
         app.poll_hub()?;
+        let now = crate::raster::gpu_mode(app.settings());
+        if now != mode {
+            raster.set_gpu_mode(now);
+            mode = now;
+        }
         while let Some(frame) = app.commit() {
             if let Some(size) = app.size_px(frame.window) {
                 raster.submit(frame, size);

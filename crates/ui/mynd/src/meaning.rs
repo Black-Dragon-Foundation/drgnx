@@ -108,6 +108,7 @@ impl Documents {
             Kind::Icon(_) => AkRole::Image,
             Kind::Button { .. } => AkRole::Button,
             Kind::Input { .. } => AkRole::TextInput,
+            Kind::Canvas { .. } => AkRole::Canvas,
             Kind::Each { windowed: true, .. } => AkRole::ListBox,
             Kind::Each { .. } => AkRole::List,
             Kind::Item { .. } => match parent.map(|p| &p.kind) {
@@ -168,7 +169,7 @@ impl Documents {
         }
         match &n.kind {
             Kind::Input { .. } => greidi::text::name(n.mods.hint.as_deref().unwrap_or("")),
-            Kind::Button { label, .. } => greidi::text::name(label),
+            Kind::Button { label, .. } | Kind::Canvas { label, .. } => greidi::text::name(label),
             Kind::Text { .. } | Kind::Item { .. } | Kind::Show { .. } => {
                 greidi::text::name(&self.text(e, b))
             }

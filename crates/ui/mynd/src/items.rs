@@ -3,11 +3,14 @@
 //! its value (or its hint). Placing walks the laid-out blocks from each root, so the items come in drawing order; a
 //! card and a list clip what is inside them.
 
+use std::sync::Arc;
+
 use glitnir::atlas::Atlases;
 use glitnir::frames::{HAIRLINE, premultiplied};
 use glitnir::geom::Rect;
+use glitnir::path::Path;
 use glitnir::prim::Prim;
-use kvardi::{Lp, Scale};
+use kvardi::{Lp, Px, Scale};
 use mot::{Theme, Token};
 use stafr::{Fonts, LineCache, Role as TextRole};
 
@@ -15,6 +18,7 @@ use crate::block::{BlockId, Kind, Tree};
 use crate::form::Level;
 use crate::layout::pass::{ICON, PAD, text_style};
 use crate::layout::{Layout, LpRect, Placed};
+use crate::spatial::Geom;
 
 /// One placing walk: it fills the layout's places and gives the items.
 pub(crate) struct Emit<'a> {
@@ -27,22 +31,32 @@ pub(crate) struct Emit<'a> {
     pub scale: &'a Scale,
     /// The content layer's items.
     pub out: Vec<Prim>,
-    /// Each overlay card's items, in drawing order: a floating layer each (`crate::layers`).
-    pub floats: Vec<(BlockId, Vec<Prim>)>,
+    /// Each floating layer's items, in drawing order (`crate::layers`): an overlay card's, or a `place`d child's. Each
+    /// with its origin (device px): its items are in its own coordinates, so a move is the layer's position only.
+    pub floats: Vec<Float>,
     /// The float the walk is inside, else `None` (the content layer).
     pub into: Option<usize>,
 }
 
+/// A floating layer's block, its items and its origin in the window (device px).
+pub(crate) type Float = (BlockId, Vec<Prim>, (i32, i32));
+
 impl Emit<'_> {
-    /// Item P into the layer the walk is in.
+    /// Item P into the layer the walk is in, in that layer's coordinates.
     fn push(&mut self, p: Prim) {
         match self.into.and_then(|i| self.floats.get_mut(i)) {
-            Some((_, f)) => f.push(p),
+            Some((_, f, (0, 0))) => f.push(p),
+            Some((_, f, (ox, oy))) => f.push(p.translated(-*ox, -*oy)),
             None => self.out.push(p),
         }
     }
     /// Place B at (X, Y) (logical px) and its children under it; CLIP is what an item of it may show in (device px).
+    /// A `place`d block is at its position in its stack.
     pub fn place(&mut self, b: BlockId, x: f32, y: f32, clip: Rect) -> villa::Result<()> {
+        let (x, y) = match self.lay.places.get(&b) {
+            Some((dx, dy)) => (x + dx, y + dy),
+            None => (x, y),
+        };
         let Some(en) = self.lay.cache.get(&b) else {
             return Ok(());
         };
@@ -59,11 +73,19 @@ impl Emit<'_> {
         let px = rect.to_px(self.scale);
         let tree = self.tree;
         let kind = tree.get(b).map(|n| &n.kind);
-        // an overlay card and what is inside it are a floating layer of their own (one inside it stays in it)
+        // an overlay card and a placed child, with what is inside each, are a floating layer of their own (one inside
+        // it stays in it)
         let outer = self.into;
-        if outer.is_none() && matches!(kind, Some(Kind::Card(Level::Overlay))) {
-            self.floats.push((b, Vec::new()));
-            self.into = Some(self.floats.len() - 1);
+        match kind {
+            Some(Kind::Card(Level::Overlay)) if outer.is_none() => {
+                self.floats.push((b, Vec::new(), (0, 0)));
+                self.into = Some(self.floats.len() - 1);
+            }
+            Some(Kind::Place { .. }) if outer.is_none() => {
+                self.floats.push((b, Vec::new(), (px.x, px.y)));
+                self.into = Some(self.floats.len() - 1);
+            }
+            _ => {}
         }
         if !px.intersect(&clip).is_empty() {
             self.items(b, px, clip, content.as_deref().unwrap_or(""))?;
@@ -72,9 +94,28 @@ impl Emit<'_> {
             Some(Kind::Card(_) | Kind::Each { windowed: true, .. }) => px.intersect(&clip),
             _ => clip,
         };
-        for (k, off) in kids {
-            if let Some((dx, dy)) = off {
-                self.place(k, x + dx, y + dy, inner)?;
+        // a split's sides each scroll by their offset, inside their own half
+        let scroll = match kind {
+            Some(Kind::Split { .. }) => Some(
+                self.lay
+                    .splits
+                    .get(&b)
+                    .copied()
+                    .unwrap_or((Lp(0.0), Lp(0.0))),
+            ),
+            _ => None,
+        };
+        for (i, (k, off)) in kids.into_iter().enumerate() {
+            let Some((dx, dy)) = off else { continue };
+            match scroll {
+                Some(s) => {
+                    let size = self.lay.cache.get(&k).map_or((0.0, 0.0), |en| en.size);
+                    let side = LpRect::new(Lp(x + dx), Lp(y + dy), Lp(size.0), Lp(size.1));
+                    let by = if i == 0 { s.0.0 } else { s.1.0 };
+                    let side_clip = side.to_px(self.scale).intersect(&inner);
+                    self.place(k, x + dx, y + dy - by, side_clip)?;
+                }
+                None => self.place(k, x + dx, y + dy, inner)?,
             }
         }
         self.into = outer;
@@ -173,9 +214,62 @@ impl Emit<'_> {
                     _ => self.text(name.item(1), (TextRole::Ui, Token::Fg), text, r, clip, pad)?,
                 }
             }
+            Kind::Canvas { .. } => self.canvas(b, r, clip),
             _ => {}
         }
         Ok(())
+    }
+
+    /// Canvas B's shapes at R (device px), clipped to R inside CLIP: a rectangle and a circle are quads, a line a path
+    /// one hairline wide. Each shape is an item of its own (the 254th and later share the last id: the damage compares
+    /// an id's items together).
+    fn canvas(&mut self, b: BlockId, r: Rect, clip: Rect) {
+        let (Some(n), Some(shapes)) = (self.tree.get(b), self.lay.shapes.get(&b).cloned()) else {
+            return;
+        };
+        let (t, s, name) = (self.theme, self.scale, n.key);
+        let at = |p: (Lp, Lp)| (r.x as f32 + p.0.to_px_f32(s), r.y as f32 + p.1.to_px_f32(s));
+        let rect = |x: Lp, y: Lp, w: Lp, h: Lp| {
+            LpRect::new(x, y, w, h).to_px(s).translate(Px(r.x), Px(r.y))
+        };
+        self.push(Prim::Clip {
+            id: name.item(0),
+            rect: r.intersect(&clip),
+        });
+        for (i, shape) in shapes.iter().enumerate() {
+            let id = name.item(u8::try_from(i + 1).unwrap_or(254).min(254));
+            let fill = t.colour(shape.token.unwrap_or(Token::Fg)).to_argb();
+            let p = match shape.geom {
+                Geom::Rect((x, y), (w, h)) => Prim::Quad {
+                    id,
+                    rect: rect(x, y, w, h),
+                    radius: 0.0,
+                    fill,
+                },
+                Geom::Circle((cx, cy), rad) => Prim::Quad {
+                    id,
+                    rect: rect(
+                        Lp(cx.0 - rad.0),
+                        Lp(cy.0 - rad.0),
+                        Lp(2.0 * rad.0),
+                        Lp(2.0 * rad.0),
+                    ),
+                    radius: rad.to_px_f32(s),
+                    fill,
+                },
+                Geom::Line(a, z) => Prim::Path {
+                    id,
+                    path: Arc::new(Path::stroke_line(
+                        at(a),
+                        at(z),
+                        HAIRLINE.to_px_f32(s).max(1.0),
+                    )),
+                    fill,
+                },
+            };
+            self.push(p);
+        }
+        self.push(Prim::Unclip { id: name.item(255) });
     }
 
     /// TEXT in ROLE and COLOUR as item ID: from INSET past R's left edge, centred in R's height by the font's ascent

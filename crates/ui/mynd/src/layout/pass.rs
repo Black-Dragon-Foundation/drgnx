@@ -271,8 +271,11 @@ impl<'a> Pass<'a> {
             | Kind::Icon(_)
             | Kind::Button { .. }
             | Kind::Input { .. }
+            | Kind::Canvas { .. }
             | Kind::Spacer => self.leaf(b, c),
             Kind::Track(Axis::Row) => self.row(b, c),
+            Kind::Split { .. } => self.split(b, c),
+            Kind::Stack => self.stack(b, c),
             Kind::Each { windowed: true, .. } => self.list(b, c),
             _ => self.column(b, c),
         };
@@ -424,6 +427,54 @@ impl<'a> Pass<'a> {
         }
         Out {
             size: (c.w.unwrap_or(x), c.h.unwrap_or(tall)),
+            kids: out,
+            baseline: None,
+            list: None,
+        }
+    }
+
+    /// A split: its two sides share its width half and half and take its height (each scrolls inside it).
+    fn split(&mut self, b: BlockId, c: Cons) -> Out {
+        let kids = self.tree.children(b);
+        let half = c.w.map(|w| w / 2.0);
+        let mut out = Vec::with_capacity(kids.len());
+        let mut tall = 0.0f32;
+        for (i, k) in kids.iter().enumerate() {
+            if i > 1 {
+                out.push((*k, None));
+                continue;
+            }
+            let s = self.lay(*k, Cons { w: half, h: c.h });
+            out.push((*k, Some((half.unwrap_or(s.0) * i as f32, 0.0))));
+            tall = tall.max(s.1);
+        }
+        Out {
+            size: (c.w.unwrap_or(0.0), c.h.unwrap_or(tall)),
+            kids: out,
+            baseline: None,
+            list: None,
+        }
+    }
+
+    /// A stack: its blocks over each other at its top left, in z order; a `place`d one takes its content's size (its
+    /// position is the frame's, never the layout's: a move lays nothing out), the others its width.
+    fn stack(&mut self, b: BlockId, c: Cons) -> Out {
+        let kids = self.tree.children(b);
+        let (mut wide, mut tall) = (0.0f32, 0.0f32);
+        let mut out = Vec::with_capacity(kids.len());
+        for k in kids {
+            let placed = matches!(self.tree.get(k).map(|n| &n.kind), Some(Kind::Place { .. }));
+            let s = if placed {
+                self.lay(k, Cons { w: None, h: None })
+            } else {
+                self.lay(k, Cons { w: c.w, h: None })
+            };
+            wide = wide.max(s.0);
+            tall = tall.max(s.1);
+            out.push((k, Some((0.0, 0.0))));
+        }
+        Out {
+            size: (c.w.unwrap_or(wide), c.h.unwrap_or(tall)),
             kids: out,
             baseline: None,
             list: None,

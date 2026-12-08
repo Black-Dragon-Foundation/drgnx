@@ -20,10 +20,12 @@ mod items;
 mod keys;
 mod layers;
 pub mod layout;
+pub mod lua;
 mod meaning;
 mod menu;
 mod pick;
 mod present;
+pub mod spatial;
 mod ui;
 mod value;
 

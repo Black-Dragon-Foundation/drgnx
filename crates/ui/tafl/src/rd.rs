@@ -3,7 +3,7 @@
 use crate::CellId;
 use crate::cell::Value;
 use crate::engine::Engine;
-use crate::model::{Model, ModelRef, Obj};
+use crate::model::{Dyn, Model, ModelRef, Obj};
 use crate::propagate::{ALL, OBJECT};
 use crate::slab::StateNode;
 
@@ -28,6 +28,17 @@ impl Rd<'_> {
         self.e
             .core
             .read_with(self.e, o.cell, 1u64 << bit, |v: &M| get(v).clone())
+    }
+
+    /// Field NAME of the M at O, recorded as (object, field bit) like a typed reader; `None` when M has no such field.
+    pub fn read_dyn<M: Model>(&self, o: ModelRef, name: &str) -> Option<Dyn> {
+        let i = M::schema().fields.iter().position(|f| f.name == name)?;
+        let i = u32::try_from(i).ok()?;
+        Some(
+            self.e
+                .core
+                .read_with(self.e, o.cell, 1u64 << i, |v: &M| M::field_dyn(v, i)),
+        )
     }
 }
 

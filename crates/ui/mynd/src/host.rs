@@ -2,17 +2,19 @@
 //! their blocks. A document function runs once per instance ([`Documents::open`]); [`Documents::sync`] builds and drops
 //! the children of `when`, `switch`, `each` and `list` as their formulas change, and the frame runs it.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use bod::CommandId;
-use tafl::{AnyList, AnyObj, Engine, InstanceKey, Key, List, Model, Obj, Origin, SlabId, Wr};
+use tafl::{AnyList, AnyObj, Dyn, Engine, InstanceKey, Key, List, Model, Obj, Origin, SlabId, Wr};
 
 use crate::block::{BlockId, BlockName, BuildItem, InstanceId, Kind, Tree};
 use crate::layout::LpRect;
 use crate::present::{Commands, Form, Present};
 use crate::ui::Ui;
+use crate::value::Val;
 
 /// A document's arguments: the objects and collections it is opened on, in order.
 #[derive(Clone, Default, Debug)]
@@ -56,6 +58,17 @@ impl Args {
         }
         .ok_or_else(|| villa::Error::invalid(format!("Argument {i} is not a list of {}.", T::TYPE)))
     }
+
+    /// The arguments as a reader by name sees them (Luau's).
+    pub(crate) fn dyns(&self) -> Vec<Dyn> {
+        self.0
+            .iter()
+            .map(|a| match a {
+                Arg::Obj(o) => Dyn::Obj(*o),
+                Arg::List(l) => Dyn::List(*l),
+            })
+            .collect()
+    }
 }
 
 /// Where an instance is: its window and its rectangle there (logical px).
@@ -67,14 +80,15 @@ pub struct Placement {
 
 type DocFn = Rc<dyn Fn(&mut Ui, &Args) -> villa::Result<()>>;
 
-/// A live instance: its document's name, its slab, its root block, where it is, and its key path (the named states'
-/// path).
+/// A live instance: its document's name, its slab, its root block, where it is, its key path (the named states'
+/// path) and its arguments (a rebuild runs the document on them again).
 pub(crate) struct Instance {
     pub name: Arc<str>,
     pub slab: SlabId,
     pub root: BlockId,
     pub at: Placement,
     pub path: Arc<[u32]>,
+    pub args: Args,
 }
 
 /// The documents and presentations, and their live instances.
@@ -88,6 +102,8 @@ pub struct Documents {
     pub(crate) lay: crate::layout::Layout,
     pub(crate) inp: crate::input::Input,
     pub(crate) mean: crate::meaning::Meaning,
+    /// The types readable by name (`expose`): the one table, shared with every Luau state.
+    pub(crate) types: Rc<RefCell<crate::lua::types::Types>>,
 }
 
 impl Documents {
@@ -119,6 +135,76 @@ impl Documents {
         c: Commands<T>,
     ) {
         self.pres.register::<T>(form, c);
+    }
+
+    /// T's fields are readable by name (Luau's proxies), and `ui.match` and `ui.filter` work on its collections: a type
+    /// a document's arguments or fields hold.
+    pub fn expose<T: Model + Send + Sync>(&mut self) {
+        self.types.borrow_mut().expose::<T>();
+    }
+
+    /// Document NAME is gone: no new instance opens it (the open ones stay as they are).
+    pub(crate) fn unregister(&mut self, name: &str) {
+        self.docs.remove(name);
+    }
+
+    /// The error of block B's formula, when its last run failed (a panic, a Luau error, the budget): it keeps its old
+    /// value, and this is shown in place.
+    pub fn error(&self, e: &Engine, b: BlockId) -> Option<String> {
+        let id = match &self.tree.get(b)?.kind {
+            Kind::Text {
+                v: Val::Cell(f), ..
+            } => f.id(),
+            Kind::Icon(Val::Cell(f)) => f.id(),
+            Kind::Canvas { draw, .. } => draw.id(),
+            Kind::Place { at } => at.id(),
+            _ => return None,
+        };
+        e.error(id).map(|x| x.message)
+    }
+
+    /// Build every live instance again from its document: its blocks and its cells are made again, and its named
+    /// states are kept (a Luau reload, a presentation that changed). An instance whose document is gone, or fails,
+    /// keeps nothing but its root; the error is logged.
+    pub(crate) fn rebuild_all(&mut self, e: &mut Engine) {
+        for i in 0..self.instances.len() {
+            let Some(x) = self.instances[i].as_ref() else {
+                continue;
+            };
+            let (name, root, path, old, args) = (
+                x.name.clone(),
+                x.root,
+                x.path.clone(),
+                x.slab,
+                x.args.clone(),
+            );
+            self.drop_children(e, root);
+            e.drop_slab(old);
+            let slab = e.slab(InstanceKey {
+                doc: name.clone(),
+                path: path.clone(),
+            });
+            if let Some(x) = self.instances[i].as_mut() {
+                x.slab = slab;
+            }
+            let Some(f) = self.docs.get(&name).cloned() else {
+                tracing::warn!("the document `{name}` is gone; its instance is empty");
+                continue;
+            };
+            let mut ui = Ui {
+                e: &mut *e,
+                tree: &mut self.tree,
+                pres: &self.pres,
+                slab,
+                inst: InstanceId(i as u32),
+                doc: name.clone(),
+                path,
+                parent: root,
+            };
+            if let Err(err) = f(&mut ui, &args) {
+                tracing::warn!("the document `{name}` failed to build again: {err}");
+            }
+        }
     }
 
     /// A command ID taking an object of type T.
@@ -202,6 +288,7 @@ impl Documents {
             root,
             at,
             path,
+            args,
         }));
         Ok(inst)
     }
@@ -502,14 +589,24 @@ impl Documents {
 
     /// The command a click on B runs: its presentation type's default.
     pub fn default_command(&self, b: BlockId) -> Option<CommandId> {
-        let o = self.object(b)?;
-        self.pres.by_type.get(o.ty())?.default.clone()
+        self.default_of(self.object(b)?)
     }
 
     /// B's menu: its presentation type's commands, the default first.
     pub fn menu(&self, b: BlockId) -> Vec<CommandId> {
-        self.object(b)
-            .and_then(|o| self.pres.by_type.get(o.ty()))
+        self.object(b).map(|o| self.menu_of(o)).unwrap_or_default()
+    }
+
+    /// The default command of O's type.
+    pub(crate) fn default_of(&self, o: AnyObj) -> Option<CommandId> {
+        self.pres.by_type.get(o.ty())?.default.clone()
+    }
+
+    /// O's type's commands, the default first.
+    pub(crate) fn menu_of(&self, o: AnyObj) -> Vec<CommandId> {
+        self.pres
+            .by_type
+            .get(o.ty())
             .map(|p| p.menu.clone())
             .unwrap_or_default()
     }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use kvardi::Lp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tafl::{AnyObj, Engine, List, Model, Obj, Rd, SlabId, Stage, State, StateKey, Value};
+use tafl::{AnyList, AnyObj, Engine, List, Model, Obj, Rd, SlabId, Stage, State, StateKey, Value};
 
 use crate::block::{Axis, BlockId, BuildArm, BuildItem, InstanceId, Kind, Role, Size, Style, Tree};
 use crate::present::{Form, Level, Table};
@@ -121,6 +121,14 @@ impl<'a> Ui<'a> {
         r
     }
 
+    /// Block ID, built before, for its modifiers.
+    pub(crate) fn block(&mut self, id: BlockId) -> BlockRef<'_> {
+        BlockRef {
+            tree: self.tree,
+            id,
+        }
+    }
+
     fn formula<T: Value>(&mut self, f: impl Fn(&Rd) -> T + 'static) -> Val<T> {
         Val::Cell(self.e.formula(self.slab, Stage::Formula, f))
     }
@@ -200,7 +208,7 @@ impl<'a> Ui<'a> {
         self.add(Kind::Input { state: s })
     }
 
-    fn track(&mut self, kind: Kind, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
+    pub(crate) fn track(&mut self, kind: Kind, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
         let id = self.tree.add(self.inst, Some(self.parent), kind);
         self.under(id, f);
         BlockRef {
@@ -272,6 +280,20 @@ impl<'a> Ui<'a> {
         windowed: bool,
         f: impl Fn(&mut Ui, Obj<T>) + 'static,
     ) -> BlockRef<'_> {
+        self.each_any(l.erase(), windowed, move |ui, o| {
+            if let Some(it) = o.downcast::<T>() {
+                f(ui, it);
+            }
+        })
+    }
+
+    /// `each` and `list` over a collection whose item type is known by name only (Luau's).
+    pub(crate) fn each_any(
+        &mut self,
+        l: AnyList,
+        windowed: bool,
+        f: impl Fn(&mut Ui, AnyObj) + 'static,
+    ) -> BlockRef<'_> {
         let view = self.e.state(self.slab, (0usize, 0usize));
         let rows = self.e.formula(self.slab, Stage::Structure, move |r| {
             let range = if windowed {
@@ -282,17 +304,10 @@ impl<'a> Ui<'a> {
                 0..l.len(r)
             };
             l.window(r, range)
-                .iter()
-                .map(|o| o.erase())
-                .collect::<Vec<AnyObj>>()
         });
-        let build: BuildItem = Rc::new(move |ui, o| {
-            if let Some(it) = o.downcast::<T>() {
-                f(ui, it);
-            }
-        });
+        let build: BuildItem = Rc::new(f);
         self.add(Kind::Each {
-            list: l.erase(),
+            list: l,
             build,
             windowed,
             view,
@@ -326,7 +341,11 @@ impl<'a> Ui<'a> {
 
     /// IT in its type's presentation, in form F.
     pub fn show_as<T: Model>(&mut self, it: Obj<T>, f: Form) -> BlockRef<'_> {
-        let obj = it.erase();
+        self.show_any(it.erase(), f)
+    }
+
+    /// OBJ, whose type is known by name only (Luau's), in its type's presentation in form F.
+    pub(crate) fn show_any(&mut self, obj: AnyObj, f: Form) -> BlockRef<'_> {
         let id = self.tree.add(
             self.inst,
             Some(self.parent),

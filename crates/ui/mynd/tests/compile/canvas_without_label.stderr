@@ -1,0 +1,15 @@
+error[E0061]: this method takes 2 arguments but 1 argument was supplied
+ --> tests/compile/canvas_without_label.rs:6:12
+  |
+6 |         ui.canvas(move |_r: &mynd::Rd, _pen: &mut mynd::spatial::Pen| {});
+  |            ^^^^^^ ------------------------------------------------------ argument #1 of type `&str` is missing
+  |
+note: method defined here
+ --> src/spatial/mod.rs
+  |
+  |     pub fn canvas(&mut self, label: &str, draw: impl Fn(&Rd, &mut Pen) + 'static) -> BlockRef<'_> {
+  |            ^^^^^^
+help: provide the argument
+  |
+6 |         ui.canvas(/* &str */, move |_r: &mynd::Rd, _pen: &mut mynd::spatial::Pen| {});
+  |                   +++++++++++

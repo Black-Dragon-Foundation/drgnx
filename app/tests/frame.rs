@@ -352,6 +352,39 @@ mod window {
         }
     }
 
+    /// With `render.gpu = always` the editor wakes the GPU (lavapipe in the check image); the driver's shader cache goes
+    /// to the editor's own cache folder, so nothing else appears under `~/.cache`.
+    #[test]
+    fn a_gpu_run_writes_nothing_outside_its_own_cache() {
+        let rec = Recorder::start("mutter");
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".config/drgnx");
+        std::fs::create_dir_all(&config).unwrap();
+        eitri::fs::write(config.join("settings.toml"), "render.gpu = \"always\"\n").unwrap();
+        let ed = editor(&rec, home.path(), &[], &[]);
+        rec.wait_buffer_commits(1);
+        // two more frames: the device the first one asked for draws them once it is awake
+        for (n, size) in [(2, "[800,600]"), (3, "[640,480]")] {
+            rec.control(r#"{"cmd":"present","advance_ns":16666667}"#);
+            rec.control(&format!(
+                r#"{{"cmd":"configure","surface":"focused","size":{size},"states":[]}}"#
+            ));
+            rec.wait_buffer_commits(n);
+        }
+        close(&rec, ed);
+        let cache = home.path().join(".cache");
+        let outside: Vec<PathBuf> = std::fs::read_dir(&cache)
+            .map(|d| d.flatten().map(|e| e.path()).collect::<Vec<PathBuf>>())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| p.file_name() != Some(OsStr::new("drgnx")))
+            .collect();
+        assert!(
+            outside.is_empty(),
+            "the run wrote outside its cache folder: {outside:?}"
+        );
+    }
+
     #[test]
     fn dev_profile_never_touches_the_install() {
         let rec = Recorder::start("mutter");
