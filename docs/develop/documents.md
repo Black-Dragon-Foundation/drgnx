@@ -28,11 +28,18 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
 - **Unsaved and untitled text** come back from the editor's own journal; no hub is asked. `Document::restore(root, id,
   binding)` opens the file at `binding` (an empty text for an untitled document) and replays the journal's events since
   the last save point on it. `Document::untitled(id)` makes a document with no file.
-- **The save point** is a `Record::Saved` in the journal itself (one record of the journal's state, one writer).
-  `Document::save()` is the one save: it writes the file (atomically, bytes as they are), and only then puts the record
-  in the journal and starts the next segment, so the segments before it can be retired once the hub has taken them. A
-  restart reads from the last save point, so no edit is applied twice. The write and the save point are never apart:
-  nothing else writes a document's file.
+- **The save point** is a `Record::Saved { doc, upto }` in the journal itself (one record of the journal's state, one
+  writer): the file holds the text up to the event `upto`. A save has three steps, so the UI thread never writes a file:
+  1. `Document::save_job()` takes the file's path and the text now (`Refused` on a read-only document, `Invalid` on one
+     with no file). The job is `Send`.
+  2. `SaveJob::run()` writes the file on any thread (atomically, bytes as they are, the file's mode kept). It never
+     touches the journal. It gives a `SaveReceipt`, which has no public constructor.
+  3. `Document::saved(receipt)` (on the document's owner) writes the record and starts the next segment, so the
+     segments before it can be retired once the hub has taken them. A save point never comes without the file write.
+
+  A restart replays the events after `upto`: an edit made while the job ran is replayed once, and none twice.
+  `Document::save()` is the three steps in a row, for a caller that may wait on the disk. Nothing else writes a
+  document's file.
 - **Scratch documents** (`Document::scratch(user)`) are untitled, with a new id each, and belong to the per-user stream
   named by `scratch_stream(user)` (`scratch:<user>`), so they survive and sync like any other document.
 - **Views** are saved per window preset by the editor, as one file `<state>/views/<preset>.toml` (`restore::write`, an
