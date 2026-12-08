@@ -90,12 +90,10 @@ fn a_printing_local_job_is_not_stopped_and_ends() {
             "echo deadline=$DRGNX_JOB_DEADLINE; i=0; while [ $i -lt {DOTS} ]; do read x < {}; echo .; i=$((i+1)); done",
             go.display()
         );
-        let began = crate::clock::real_now();
         let id = r.start(guarded_spec(d.path(), &script)).await.unwrap();
+        // every reading's wait ends on the job's output or its end, and the order is what the test forces: a wait that
+        // reached its bound would have panicked in the hook (no claim about how long the machine took)
         let row = ended(&r, &id).await;
-        // every reading's wait ends on the job's output or its end, so the job ends in seconds, not at a wait's bound
-        let took = crate::clock::real_now() - began;
-        assert!(took < Duration::from_secs(20), "the job took {took:?}");
         assert!(exec.join(&id).join("exit").exists(), "its exit file");
         assert_eq!(row.status, ExecStatus::Done, "{row:?}");
         assert_eq!(row.summary.unwrap().exit, Some(0));
