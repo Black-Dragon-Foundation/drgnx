@@ -172,6 +172,30 @@ fn open(root: &Path) -> Runner {
     r
 }
 
+/// A job store that cannot open (the hub's start meets a file it cannot use) is no panic: the runners are down with the
+/// reason, and every call that needs them is refused with it (audit F3).
+#[test]
+fn a_queue_that_does_not_open_leaves_the_runners_down_with_the_reason() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        // a folder where the file belongs: SQLite cannot open it
+        std::fs::create_dir(d.path().join("jobs.db")).unwrap();
+        let r = open(d.path());
+        assert!(!r.is_open(), "the queue did not open");
+        let why = r.down().expect("the runners are down").to_string();
+        assert!(why.contains("the job store"), "{why}");
+        let refusal = r.inner().err().expect("a call is refused");
+        assert!(
+            refusal.message.contains("the runners are down") && refusal.message.contains(&why),
+            "{}",
+            refusal.message
+        );
+        // a second open changes nothing
+        r.open(d.path().join("exec"), hooks());
+        assert_eq!(r.down(), Some(why.as_str()));
+    })
+}
+
 #[test]
 fn a_job_runs_logs_and_summarises() {
     saman::block_on_current(async move {

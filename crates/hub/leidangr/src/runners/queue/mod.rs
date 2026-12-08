@@ -439,10 +439,11 @@ pub struct RemoteRunner {
     pub image: Option<String>,
 }
 
-/// A runner as the queue sees it: `ready`, `benched: REASON (HH:MM, HH:MM)`, …; its strikes and the last one's reason.
+/// A runner as the queue sees it: its state with its data (a bench's reason and strike times), its strikes and the last
+/// one's reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunnerRow {
-    pub state: String,
+    pub state: runstav::methods::runners::RunnerStatus,
     pub strikes: u32,
     pub last: Option<String>,
     /// When its last health check passed (wall seconds; none since the hub started).
@@ -1485,8 +1486,19 @@ pub fn verdict_of(result: &Value) -> Option<forseti::Verdict> {
 }
 
 impl Queue {
-    /// The queue, and the receiver of its runners' link events (the job layer pumps them into [`Queue::on_link`]).
+    /// [`Queue::open`] for a test: a queue that does not open fails the test.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(cfg: QueueCfg) -> (Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>) {
+        match Queue::open(cfg) {
+            Ok(q) => q,
+            Err(e) => panic!("runners: the queue did not open: {}", e.message()),
+        }
+    }
+
+    /// The queue, and the receiver of its runners' link events (the job layer pumps them into [`Queue::on_link`]). A
+    /// store or an owner thread that does not open is an error, never a panic: the hub's start goes on with its runners
+    /// down and says why ([`crate::exec::Runner::open`]).
+    pub fn open(cfg: QueueCfg) -> villa::Result<(Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>)> {
         let db = cfg.db.map(|handle| {
             let (tx, mut rx) = mpsc::unbounded_channel::<Db>();
             crate::clock::spawn("runners:queue-db", async move {
@@ -1506,23 +1518,21 @@ impl Queue {
             tx
         });
         let (links, rx) = mpsc::unbounded_channel();
-        let store = match jb::Store::open(&cfg.store) {
-            Ok(s) => s,
-            // the hub opened (and migrated) this file before the queue: a store that can't open is no queue at all
-            Err(e) => panic!(
-                "runners: the job store at {}: {}",
+        // the hub opened (and migrated) this file before the queue: a store that can't open is no queue at all
+        let store = jb::Store::open(&cfg.store).map_err(|e| {
+            villa::Error::unavailable(format!(
+                "the job store at {}: {}",
                 cfg.store.display(),
                 e.message()
-            ),
-        };
-        let reader = match jb::JobReader::open(&cfg.store) {
-            Ok(r) => r,
-            Err(e) => panic!(
-                "runners: the job store at {} (to read): {}",
+            ))
+        })?;
+        let reader = jb::JobReader::open(&cfg.store).map_err(|e| {
+            villa::Error::unavailable(format!(
+                "the job store at {} (to read): {}",
                 cfg.store.display(),
                 e.message()
-            ),
-        };
+            ))
+        })?;
         let (mail, inbox) = saman::owner::Mailbox::new("runners-queue", MAILBOX);
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         // the state is the owner thread's alone: it goes into the thread, and no other thread holds it
@@ -1570,16 +1580,17 @@ impl Queue {
         let clock = saman::owner::inherit_clock();
         #[cfg(test)]
         let counted = OwnerCount::new();
-        match saman::spawn_thread("runners-queue", move || {
+        let thread = saman::spawn_thread("runners-queue", move || {
             #[cfg(test)]
             let _counted = counted;
             clock();
             owner::serve(weak, inbox, out_tx, core)
-        }) {
-            Ok(thread) => *saman::lock(&q.owner) = Some(thread),
-            Err(e) => panic!("runners: the queue's owner thread: {}", e.message()),
-        }
-        (q, rx)
+        })
+        .map_err(|e| {
+            villa::Error::unavailable(format!("the queue's owner thread: {}", e.message()))
+        })?;
+        *saman::lock(&q.owner) = Some(thread);
+        Ok((q, rx))
     }
 
     /// The queue's state over STORE: its disk register writes its rows through the queue's store thread (DB).
@@ -1796,27 +1807,30 @@ impl Queue {
     /// Runner NAME's row.
     pub(super) fn runner_in(&self, st: &mut Core, name: &str) -> Option<RunnerRow> {
         let r = st.runners.get(name)?;
+        use runstav::methods::runners::RunnerStatus as S;
         let state = match &r.state {
-            _ if r.upgrade.is_some() => "draining: its bundle is upgraded once its jobs end".into(),
-            RunnerState::Unproven { failed: None } => "unproven: its health check runs".into(),
-            RunnerState::Unproven { failed: Some(why) } => {
-                format!("unproven: its health check failed: {why}")
-            }
-            RunnerState::Ready => "ready".to_string(),
-            RunnerState::OldProtocol { theirs, ours } => {
-                format!("old protocol {theirs} (hub {ours}): drgnx runner upgrade {name}")
-            }
-            RunnerState::Benched(why) => r
-                .strikes
-                .text()
-                .unwrap_or_else(|| format!("benched: {why}")),
-            RunnerState::NeedsLogin(cmd) => format!("needs a login: {cmd}"),
-            RunnerState::NeedsKeys => "needs keys".into(),
-            RunnerState::AwaitingConfirm => "waits for your confirm".into(),
-            RunnerState::Unreachable { .. } => "unreachable".into(),
-            RunnerState::Sleeping { .. } => "sleeping".into(),
-            RunnerState::Draining => "draining".into(),
-            RunnerState::Preempting => "preempting".into(),
+            _ if r.upgrade.is_some() => S::DrainingForUpgrade,
+            RunnerState::Unproven { failed } => S::Unproven {
+                failed: failed.clone(),
+            },
+            RunnerState::Ready => S::Ready,
+            RunnerState::OldProtocol { theirs, ours } => S::OldProtocol {
+                theirs: *theirs,
+                ours: *ours,
+            },
+            RunnerState::Benched(why) => S::Benched {
+                reason: why.clone(),
+                strikes_at: r.strikes.last_two(),
+            },
+            RunnerState::NeedsLogin(cmd) => S::NeedsLogin {
+                command: cmd.clone(),
+            },
+            RunnerState::NeedsKeys => S::NeedsKeys,
+            RunnerState::AwaitingConfirm => S::AwaitingConfirm,
+            RunnerState::Unreachable { .. } => S::Unreachable,
+            RunnerState::Sleeping { .. } => S::Sleeping,
+            RunnerState::Draining => S::Draining,
+            RunnerState::Preempting => S::Preempting,
         };
         Some(RunnerRow {
             state,

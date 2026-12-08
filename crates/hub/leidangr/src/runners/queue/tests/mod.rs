@@ -344,7 +344,7 @@ fn an_added_runner_gets_no_job_before_its_canary_passes() {
             "{waiting}"
         );
         assert_eq!(
-            q.runner_on_owner("r1").unwrap().state,
+            q.runner_on_owner("r1").unwrap().state.text(),
             "unproven: its health check runs"
         );
         check_answered(&q, "r1", "Pass", 101);
@@ -372,7 +372,9 @@ fn an_unproven_runner_that_fails_its_check_stays_out_across_a_restart() {
             let r1 = q.runner_on_owner("r1").unwrap();
             assert_eq!(r1.strikes, 0, "{r1:?}");
             assert!(
-                r1.state.starts_with("unproven: its health check failed: "),
+                r1.state
+                    .text()
+                    .starts_with("unproven: its health check failed: "),
                 "{r1:?}"
             );
         }
@@ -451,14 +453,14 @@ fn an_upgrade_drain_past_its_limit_names_the_attempts_and_ends() {
             "the attempts still running"
         );
         assert_eq!(
-            q.runner_on_owner("r1").unwrap().state,
+            q.runner_on_owner("r1").unwrap().state.text(),
             "ready",
             "it takes jobs again"
         );
         drop(q.upgrade_drain_on_owner("r1"));
         q.tick(103 + forseti::drain::DRAIN_ABANDON_S);
         assert_eq!(
-            q.runner_on_owner("r1").unwrap().state,
+            q.runner_on_owner("r1").unwrap().state.text(),
             "ready",
             "a stopped upgrade ends its drain"
         );
@@ -528,7 +530,7 @@ fn a_link_lost_during_the_check_abandons_it_and_the_next_passes() {
         // judged by now, the old check too had it stayed (its wait is over)
         q.tick(112 + health::CHECK_WAIT_S);
         let r1 = q.runner_on_owner("r1").unwrap();
-        assert_eq!((r1.strikes, r1.state.as_str()), (0, "ready"), "{r1:?}");
+        assert_eq!((r1.strikes, r1.state.text()), (0, "ready".into()), "{r1:?}");
         assert!(
             r1.checked.is_some(),
             "the check on the new link passed: {r1:?}"
@@ -1167,8 +1169,8 @@ fn a_mac_on_battery_that_goes_quiet_is_sleeping() {
         let (_dir, q) = mac_goes_quiet(true);
         let row = q.runner_on_owner("m1").unwrap();
         assert_eq!(
-            (row.state.as_str(), row.strikes),
-            ("sleeping", 0),
+            (row.state.text(), row.strikes),
+            ("sleeping".to_string(), 0),
             "{row:?}"
         );
         let (detached, shown) = q.core(|st| {
@@ -1188,7 +1190,7 @@ fn a_mac_on_mains_that_goes_quiet_is_unreachable() {
     saman::block_on_current(async move {
         let (_dir, q) = mac_goes_quiet(false);
         let row = q.runner_on_owner("m1").unwrap();
-        assert_eq!(row.state, "unreachable", "{row:?}");
+        assert_eq!(row.state.text(), "unreachable", "{row:?}");
     })
 }
 
@@ -1267,7 +1269,7 @@ fn a_changed_host_key_puts_the_runner_in_needs_login() {
                 Err(e.clone())
             );
             assert_eq!(
-                q.runner_on_owner("r1").unwrap().state,
+                q.runner_on_owner("r1").unwrap().state.text(),
                 "needs a login: ssh r1.example true",
                 "{e}"
             );
@@ -1276,13 +1278,13 @@ fn a_changed_host_key_puts_the_runner_in_needs_login() {
         q.tick(100);
         assert_eq!(q.row_on_owner("x1").unwrap().machine, None);
         hello(&q, "r1", true, 110);
-        assert_eq!(q.runner_on_owner("r1").unwrap().state, "ready");
+        assert_eq!(q.runner_on_owner("r1").unwrap().state.text(), "ready");
         assert_eq!(
             q.dial(&Refusing(LinkError::Lost), &cfg, remote("r1", 600))
                 .await,
             Err(LinkError::Lost)
         );
-        assert_eq!(q.runner_on_owner("r1").unwrap().state, "ready");
+        assert_eq!(q.runner_on_owner("r1").unwrap().state.text(), "ready");
     })
 }
 
@@ -1366,7 +1368,7 @@ fn a_hello_ok_eight_seconds_after_the_dial_still_settles_the_link() {
             let q = q.clone();
             async move {
                 q.settled("r1", HELLO_SETTLE).await;
-                q.runner_on_owner("r1").unwrap().state
+                q.runner_on_owner("r1").unwrap().state.text()
             }
         });
         let feeder = crate::clock::spawn("test:hello", {

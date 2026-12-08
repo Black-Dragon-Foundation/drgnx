@@ -181,6 +181,124 @@ pub struct Probed {
     pub missing: Vec<Missing>,
 }
 
+/// Where a runner stands in the queue: one state, its data and the times it needs. The words a person reads are
+/// [`RunnerStatus::text`], made at the edge (the runner list, the map): nobody parses them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum RunnerStatus {
+    /// The hub has no link to it (not linked yet).
+    NotConnected,
+    /// In rotation: it gets jobs.
+    Ready,
+    /// Its bundle passed no health check yet; FAILED is why the last one failed, when one ran.
+    Unproven {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failed: Option<String>,
+    },
+    /// It speaks protocol THEIRS; the hub speaks OURS.
+    OldProtocol {
+        theirs: u32,
+        ours: u32,
+    },
+    /// Out of rotation after two strikes: REASON of the strike that benched it, and the wall seconds of its last two
+    /// strikes.
+    Benched {
+        reason: String,
+        strikes_at: Vec<u64>,
+    },
+    /// It needs a login: COMMAND is what the user runs there.
+    NeedsLogin {
+        command: String,
+    },
+    NeedsKeys,
+    /// Waits for the user's confirm.
+    AwaitingConfirm,
+    Unreachable,
+    Sleeping,
+    /// Its jobs end, and it gets no new one.
+    Draining,
+    /// Its jobs end, then its bundle is upgraded.
+    DrainingForUpgrade,
+    Preempting,
+    /// A bundle copy runs: DETAIL says how far.
+    Copying {
+        detail: String,
+    },
+}
+
+/// How a runner looks on the Work map: one dot, by what the state asks of the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunnerLook {
+    Ready,
+    /// Out of rotation (benched, or no known state).
+    Out,
+    /// Needs the user.
+    Attention,
+    Error,
+    /// On its way in or out (draining, preempting, sleeping).
+    Subtle,
+}
+
+impl RunnerStatus {
+    /// The runner list's words: `ready`, `benched: REASON (HH:MM, HH:MM)` (UTC), `needs a login: CMD`, ...
+    pub fn text(&self) -> String {
+        match self {
+            RunnerStatus::NotConnected => "not connected".into(),
+            RunnerStatus::Ready => "ready".into(),
+            RunnerStatus::Unproven { failed: None } => "unproven: its health check runs".into(),
+            RunnerStatus::Unproven { failed: Some(why) } => {
+                format!("unproven: its health check failed: {why}")
+            }
+            RunnerStatus::OldProtocol { theirs, ours } => {
+                format!("old protocol {theirs} (hub {ours}): drgnx runner upgrade NAME")
+            }
+            RunnerStatus::Benched { reason, strikes_at } => {
+                let times: Vec<String> = strikes_at
+                    .iter()
+                    .map(|t| format!("{:02}:{:02}", (t / 3600) % 24, (t / 60) % 60))
+                    .collect();
+                if times.is_empty() {
+                    format!("benched: {reason}")
+                } else {
+                    format!("benched: {reason} ({})", times.join(", "))
+                }
+            }
+            RunnerStatus::NeedsLogin { command } => format!("needs a login: {command}"),
+            RunnerStatus::NeedsKeys => "needs keys".into(),
+            RunnerStatus::AwaitingConfirm => "waits for your confirm".into(),
+            RunnerStatus::Unreachable => "unreachable".into(),
+            RunnerStatus::Sleeping => "sleeping".into(),
+            RunnerStatus::Draining => "draining".into(),
+            RunnerStatus::DrainingForUpgrade => {
+                "draining: its bundle is upgraded once its jobs end".into()
+            }
+            RunnerStatus::Preempting => "preempting".into(),
+            RunnerStatus::Copying { detail } => detail.clone(),
+        }
+    }
+
+    /// The dot of the state on the Work map.
+    pub fn look(&self) -> RunnerLook {
+        match self {
+            RunnerStatus::Ready => RunnerLook::Ready,
+            RunnerStatus::NeedsLogin { .. }
+            | RunnerStatus::NeedsKeys
+            | RunnerStatus::AwaitingConfirm => RunnerLook::Attention,
+            RunnerStatus::Unreachable => RunnerLook::Error,
+            RunnerStatus::Draining
+            | RunnerStatus::DrainingForUpgrade
+            | RunnerStatus::Preempting
+            | RunnerStatus::Sleeping => RunnerLook::Subtle,
+            _ => RunnerLook::Out,
+        }
+    }
+
+    /// Whether it is in rotation.
+    pub fn is_ready(&self) -> bool {
+        matches!(self, RunnerStatus::Ready)
+    }
+}
+
 /// A runner as the registry lists it.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -206,9 +324,9 @@ pub struct Runner {
     /// Its bench: how many times the reference workload's speed (absent: not benched).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<f64>,
-    /// `ready`, `benched: why (times)`, `needs a login: cmd`, `unreachable`, ...: the reason a runner is out of
-    /// rotation is the state itself.
-    pub state: String,
+    /// Where the runner stands: the state with its data (a bench's reason and times, the login command to run). Words for
+    /// a person are [`RunnerStatus::text`].
+    pub state: RunnerStatus,
     pub strikes: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_strike: Option<String>,

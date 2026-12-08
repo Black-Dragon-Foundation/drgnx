@@ -86,7 +86,11 @@ fn a_new_link_in_place_of_a_live_one_starts_the_health_check_again() {
         );
         q.tick(101 + health::CHECK_WAIT_S - 1);
         let r1 = q.runner_on_owner("r1").unwrap();
-        assert_eq!(r1.state, "unproven: its health check runs", "{r1:?}");
+        assert_eq!(
+            r1.state,
+            runstav::methods::runners::RunnerStatus::Unproven { failed: None },
+            "{r1:?}"
+        );
     })
 }
 

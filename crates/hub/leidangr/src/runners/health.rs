@@ -204,18 +204,11 @@ impl Strikes {
         self.at.last().map(|(_, r)| r.as_str())
     }
 
-    /// The runner list's words: `benched: REASON (HH:MM, HH:MM)`, the times of its last two strikes (UTC).
-    pub fn text(&self) -> Option<String> {
-        let reason = self.benched.as_ref()?;
-        let times: Vec<String> = self
-            .at
-            .iter()
-            .rev()
-            .take(2)
-            .rev()
-            .map(|(t, _)| format!("{:02}:{:02}", (t / 3600) % 24, (t / 60) % 60))
-            .collect();
-        Some(format!("benched: {reason} ({})", times.join(", ")))
+    /// The wall seconds of its last two strikes, oldest first: what the runner list shows of a bench.
+    pub fn last_two(&self) -> Vec<u64> {
+        let mut t: Vec<u64> = self.at.iter().rev().take(2).map(|(t, _)| *t).collect();
+        t.reverse();
+        t
     }
 }
 
@@ -394,12 +387,12 @@ mod tests {
         assert!(!s.record(100, &infra(infra::PREEMPTED), &c));
         assert!(s.record(7200, &bad, &c));
         // the list's words, and a pass of the check clears it all
-        assert_eq!(
-            s.text().as_deref(),
-            Some("benched: infra: setup (00:00, 02:00)")
-        );
+        assert_eq!(s.last_two(), vec![0, 7200]);
         s.clear();
-        assert_eq!((s.benched(), s.count(), s.text()), (None, 0, None));
+        assert_eq!(
+            (s.benched(), s.count(), s.last_two()),
+            (None, 0, Vec::<u64>::new())
+        );
     }
 
     // [D] pure: the check passes only with every part, and names each that failed

@@ -359,7 +359,7 @@ fn map_fact(r: &runstav::methods::runners::Runner) -> vegvisir::RunnerFact {
     };
     vegvisir::RunnerFact {
         trust: trust.into(),
-        state: r.state.clone(),
+        state: r.state.text(),
         jobs: r.jobs,
         icon: icon.into(),
         cost: None,
