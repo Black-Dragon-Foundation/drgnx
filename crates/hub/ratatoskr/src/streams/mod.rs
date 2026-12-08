@@ -358,7 +358,7 @@ fn seal_key(dir: &Path) -> villa::Result<Secret<[u8; 32]>> {
                     villa::Error::invalid("the seal key file is not 32 bytes; it is left as it is")
                 });
         }
-        Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
             return Err(villa::Error::io("the seal key could not be read").with_source(e));
         }
