@@ -20,15 +20,13 @@ use crate::splice::{Key, Splice};
 /// A new operator: its collection in the list table and its cell, made by NODE (given the collection's row).
 pub(crate) fn make<U>(e: &mut Engine, node: impl FnOnce(u32) -> Box<dyn Node>) -> List<U> {
     let core = &e.core;
-    let aux =
-        u32::try_from(core.lists.borrow().len()).unwrap_or_else(|_| panic!("tafl: too many lists"));
+    let aux = core.new_list_row();
     let cell = core.alloc(
         core.model_slab.get(),
         node(aux),
         FORMULA | KEEP | DIRTY,
         Stage::Items as u8,
     );
-    core.lists.borrow_mut().push(ListData::new());
     List::new(ModelRef { cell, aux })
 }
 

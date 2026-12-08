@@ -180,7 +180,7 @@ impl App {
     /// OS window ID is gone: its documents, its view and its workbench window go.
     pub(crate) fn close_window_docs(&mut self, id: u64) {
         self.docs.close_window(&mut self.engine, id);
-        self.views.close(id);
+        self.views.close(&mut self.engine, id);
         self.wins.remove(&id);
     }
 

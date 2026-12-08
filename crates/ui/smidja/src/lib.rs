@@ -5,17 +5,18 @@
 //! Emacs types and no drawing: it knows logical sizes (columns on a terminal) and decides what fits. Kinds, places and
 //! pages are data the hub and Lisp declare. Persistence is text in and out; the glue reads and writes the files.
 //!
+//! `smidja` draws nothing and hit-tests nothing: the caller's documents draw the chrome and say what is under the
+//! pointer (`drag::Over`).
+//!
 //! The rules W1–W10 (§4.5) are checked by `rules`, after every intent of random sequences (`sim`).
 //!
 //! `smidja` keeps no state (`read`): the caller's one store gives a [`WorkbenchRead`], an intent runs on a [`Draft`]
 //! (one call's working copy) inside [`transact`], and the [`Change`]s it made go back to the store in one write.
 
-pub mod chrome;
 pub mod decl;
 pub mod drag;
 pub mod focus;
 pub mod fold;
-pub mod hit;
 pub mod intent;
 pub mod layout;
 pub mod model;
@@ -30,8 +31,8 @@ pub mod sim;
 pub mod temp;
 pub mod val;
 
-pub use chrome::{ChromeDesc, ChromeRole, Element, State, TextRole, element_at, element_id};
 pub use decl::{Decl, Defaults, KindTable, PageKind, PanelDecl, Place};
+pub use drag::{Card, CardId, Cards, Drag, DropCommand, Over, Zone};
 pub use focus::{BottomRef, Dir, FocusTarget, Vis};
 pub use fold::{FOLD_CELLS, FOLD_PX, FoldTable};
 pub use intent::{Allowed, How, Intent, OpenOpts, TabFields, Target, allowed};

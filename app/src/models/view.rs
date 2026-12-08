@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use smidja::{Draft, Focus, GroupId, Node, SideFold, WinId};
-use tafl::{Engine, Formula, InstanceKey, List, Obj, Origin, Stage};
+use tafl::{Engine, Formula, InstanceKey, List, Obj, Origin, SlabId, Stage};
 
 use super::chrome::{Crumbs, DockHeader, StatusBar, TitleRow};
 use super::workbench::{Group, Models};
@@ -116,7 +116,7 @@ pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
         None => spec_node(&win.center.tree, &focus),
     };
     Some(ViewSpec {
-        rail: !win.chrome_hidden && draft.kinds().places.len() >= 2,
+        rail: draft.rail_shown(w),
         left: win.left.visible && win.fold.left == SideFold::Open,
         left_width: u64::from(win.left.width),
         left_focus: win.focus_visible && focus == Focus::Left,
@@ -145,6 +145,9 @@ struct View {
     obj: Obj<WindowView>,
     read: Formula<WindowView>,
     spec: ViewSpec,
+    /// The slab that holds the centre's [`Slot`] objects: a new tree is a new slab, and the old one is dropped with its
+    /// objects (so a replaced tree leaves nothing behind).
+    tree_slab: SlabId,
 }
 
 /// The windows' views. The writer is [`Views::sync`].
@@ -212,50 +215,77 @@ impl Views {
             Some(v) => {
                 // the tree is made again only when it differs; the other fields are patched in place
                 let old = e.pull(v.read);
-                let new = if v.spec.tree == spec.tree {
-                    value(old.center, old.tree_gen)
+                let replaced = v.spec.tree != spec.tree;
+                let new = if replaced {
+                    let gen_ = old.tree_gen + 1;
+                    let (center, slab) = write_tree(e, wb, w, gen_, &spec.tree);
+                    let old_slab = std::mem::replace(&mut v.tree_slab, slab);
+                    (value(center, gen_), Some(old_slab))
                 } else {
-                    value(write_tree(e, wb, &spec.tree), old.tree_gen + 1)
+                    (value(old.center, old.tree_gen), None)
                 };
-                e.write(Origin::Model, |wr| v.obj.update(wr, |m| *m = new));
+                e.write(Origin::Model, |wr| v.obj.update(wr, |m| *m = new.0));
+                if let Some(old_slab) = new.1 {
+                    e.drop_slab(old_slab);
+                }
                 v.spec = spec;
             }
             None => {
-                let center = write_tree(e, wb, &spec.tree);
+                let (center, tree_slab) = write_tree(e, wb, w, 0, &spec.tree);
                 let slab = e.slab(InstanceKey {
                     doc: format!("window-view-{w}").into(),
                     path: Arc::from(&[][..]),
                 });
                 let obj = e.write(Origin::Model, |wr| wr.insert(value(center, 0)));
                 let read = e.formula(slab, Stage::Formula, move |r| obj.get(r));
-                self.by_window.insert(w, View { obj, read, spec });
+                self.by_window.insert(
+                    w,
+                    View {
+                        obj,
+                        read,
+                        spec,
+                        tree_slab,
+                    },
+                );
             }
         }
         true
     }
 
-    /// Window W is gone: its view goes.
-    pub fn close(&mut self, w: u64) {
-        self.by_window.remove(&w);
+    /// Window W is gone: its view goes, with the objects of its tree.
+    pub fn close(&mut self, e: &mut Engine, w: u64) {
+        if let Some(v) = self.by_window.remove(&w) {
+            e.drop_slab(v.tree_slab);
+        }
     }
 }
 
-/// The objects of SPEC, written in one transaction: a split's `kids` list is made first (the engine makes a list, a
-/// write does not).
-fn write_tree(e: &mut Engine, wb: &Models, spec: &SlotSpec) -> Obj<Slot> {
-    fn lists(e: &mut Engine, s: &SlotSpec, out: &mut Vec<List<Slot>>) {
+/// The objects of SPEC, written in one transaction into a slab of their own (generation GEN of window W's tree): a
+/// split's `kids` list is made first (the engine makes a list, a write does not). The slab goes with the tree.
+fn write_tree(
+    e: &mut Engine,
+    wb: &Models,
+    w: u64,
+    gen_: u64,
+    spec: &SlotSpec,
+) -> (Obj<Slot>, SlabId) {
+    fn lists(e: &mut Engine, slab: SlabId, s: &SlotSpec, out: &mut Vec<List<Slot>>) {
         match s {
-            SlotSpec::Group { .. } => out.push(e.list::<Slot>()),
+            SlotSpec::Group { .. } => out.push(e.list_in::<Slot>(slab)),
             SlotSpec::Split { kids, .. } => {
-                out.push(e.list::<Slot>());
+                out.push(e.list_in::<Slot>(slab));
                 for (_, k) in kids {
-                    lists(e, k, out);
+                    lists(e, slab, k, out);
                 }
             }
         }
     }
+    let slab = e.slab(InstanceKey {
+        doc: format!("window-view-{w}-tree").into(),
+        path: Arc::from(&[u32::try_from(gen_).unwrap_or(u32::MAX)][..]),
+    });
     let mut made = Vec::new();
-    lists(e, spec, &mut made);
+    lists(e, slab, spec, &mut made);
     let groups: BTreeMap<u64, Obj<Group>> = {
         let mut ids = Vec::new();
         collect(spec, &mut ids);
@@ -264,9 +294,10 @@ fn write_tree(e: &mut Engine, wb: &Models, spec: &SlotSpec) -> Obj<Slot> {
             .collect()
     };
     let mut lists = made.into_iter();
-    e.write(Origin::Model, |w| {
+    let center = e.write(Origin::Model, |w| {
         fn put(
             w: &mut tafl::Wr,
+            slab: SlabId,
             s: &SlotSpec,
             weight: u64,
             lists: &mut std::vec::IntoIter<List<Slot>>,
@@ -274,17 +305,20 @@ fn write_tree(e: &mut Engine, wb: &Models, spec: &SlotSpec) -> Obj<Slot> {
         ) -> Obj<Slot> {
             let own = lists.next().expect("a list for every slot");
             match s {
-                SlotSpec::Group { id, focused } => w.insert(Slot {
-                    axis: String::new(),
-                    weight,
-                    focused: *focused,
-                    group: groups.get(id).copied(),
-                    kids: own,
-                }),
+                SlotSpec::Group { id, focused } => w.insert_in(
+                    slab,
+                    Slot {
+                        axis: String::new(),
+                        weight,
+                        focused: *focused,
+                        group: groups.get(id).copied(),
+                        kids: own,
+                    },
+                ),
                 SlotSpec::Split { axis, kids } => {
                     let objs: Vec<Obj<Slot>> = kids
                         .iter()
-                        .map(|(wt, k)| put(w, k, *wt, lists, groups))
+                        .map(|(wt, k)| put(w, slab, k, *wt, lists, groups))
                         .collect();
                     let mut prev = None;
                     for o in &objs {
@@ -297,18 +331,22 @@ fn write_tree(e: &mut Engine, wb: &Models, spec: &SlotSpec) -> Obj<Slot> {
                         );
                         prev = Some(o.key());
                     }
-                    w.insert(Slot {
-                        axis: (*axis).to_owned(),
-                        weight,
-                        focused: false,
-                        group: None,
-                        kids: own,
-                    })
+                    w.insert_in(
+                        slab,
+                        Slot {
+                            axis: (*axis).to_owned(),
+                            weight,
+                            focused: false,
+                            group: None,
+                            kids: own,
+                        },
+                    )
                 }
             }
         }
-        put(w, spec, 1000, &mut lists, &groups)
-    })
+        put(w, slab, spec, 1000, &mut lists, &groups)
+    });
+    (center, slab)
 }
 
 fn collect(s: &SlotSpec, out: &mut Vec<u64>) {

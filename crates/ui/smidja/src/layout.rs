@@ -226,7 +226,7 @@ impl Draft {
         };
         let width = win.size.width();
         let height = win.size.height();
-        let rail = crate::fold::rail_width(t, width, win.chrome_hidden);
+        let rail = crate::fold::rail_width(t, width, self.no_rail(wi));
         let left = if win.left.visible && win.fold.left == SideFold::Open {
             win.left.width
         } else {

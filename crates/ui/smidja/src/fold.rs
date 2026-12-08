@@ -44,9 +44,10 @@ pub const FOLD_CELLS: FoldTable = FoldTable {
     left_center_min: 60,
 };
 
-/// The rail's width at this window width (0: hidden).
-pub fn rail_width(t: &FoldTable, width: u32, chrome_hidden: bool) -> u32 {
-    if chrome_hidden || width < t.rail_from {
+/// The rail's width at this window width (0: hidden). `no_rail`: the window hides its chrome, or the app declares fewer
+/// than two places (a rail of one place has nothing to choose).
+pub fn rail_width(t: &FoldTable, width: u32, no_rail: bool) -> u32 {
+    if no_rail || width < t.rail_from {
         0
     } else {
         t.rail
@@ -76,11 +77,11 @@ pub fn center_width(
 pub fn compute(
     t: &FoldTable,
     width: u32,
-    chrome_hidden: bool,
+    no_rail: bool,
     left: Option<u32>,
     right: Option<u32>,
 ) -> (SideFold, SideFold) {
-    let rail = rail_width(t, width, chrome_hidden);
+    let rail = rail_width(t, width, no_rail);
     let right_folded = match right {
         Some(r) => {
             center_width(t, width, rail, left.unwrap_or(0), r, false)
@@ -108,6 +109,20 @@ impl Draft {
         }
     }
 
+    /// Whether window WI shows no rail: its chrome is hidden, or fewer than two places are declared. The one rule for
+    /// the fold, the layout and the app's window view.
+    pub(crate) fn no_rail(&self, wi: usize) -> bool {
+        self.windows[wi].chrome_hidden || self.kinds().places.len() < 2
+    }
+
+    /// Whether OS window W shows its rail (the same rule as the fold and the layout).
+    pub fn rail_shown(&self, w: WinId) -> bool {
+        self.windows
+            .iter()
+            .position(|x| x.id == w)
+            .is_some_and(|wi| !self.no_rail(wi))
+    }
+
     /// Recompute a window's fold; an overlay of a side that no longer folds closes, and a focused side that folds
     /// gives focus to the active group.
     pub(crate) fn refold(&mut self, wi: usize) {
@@ -116,7 +131,7 @@ impl Draft {
         let (l, r) = compute(
             &t,
             w.size.width(),
-            w.chrome_hidden,
+            self.no_rail(wi),
             w.left.visible.then_some(w.left.width),
             w.right.visible.then_some(w.right.width),
         );

@@ -56,6 +56,10 @@ pub(crate) trait Node: 'static {
     fn into_value(self: Box<Self>) -> Option<Box<dyn Any>>;
     /// The node's own bytes (value and captures).
     fn bytes(&self) -> usize;
+    /// A source collection's row in the list table (its data goes back to the table when the cell is freed).
+    fn list_row(&self) -> Option<u32> {
+        None
+    }
 }
 
 /// A state's (or a model object's, or a clock's) node: just its value.
@@ -109,9 +113,12 @@ impl<T: PartialEq + 'static, F: Fn(&Rd) -> T + 'static> Node for FormulaNode<T, 
 }
 
 /// A source collection's cell: its data is in the list table.
-pub(crate) struct ListCellNode;
+pub(crate) struct ListCellNode(pub(crate) u32);
 
 impl Node for ListCellNode {
+    fn list_row(&self) -> Option<u32> {
+        Some(self.0)
+    }
     fn value(&self) -> Option<&dyn Any> {
         None
     }
