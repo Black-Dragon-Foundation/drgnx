@@ -33,7 +33,10 @@ A gateway Codex profile ([guide/codex.md](../guide/codex.md)) runs with `CODEX_H
 `gateway` method ([hub.md](hub.md), "Session start"), and the gateway forwards its `POST /v1/responses`
 ([runtime.md](runtime.md), "bifrost").
 
-The hub's MCP servers reach Codex through `session/new`. The lock sets `DISABLE_MCP_CONFIG_FILTERING=true`, because
-codex-acp 2.13 otherwise skips a requested server whose name the Codex config defines. For the same reason the prompt
-mode of their tools (`default_tools_approval_mode = "prompt"`) is in the managed file `/etc/codex/config.toml`, never
-in `CODEX_CONFIG`; Codex merges the layers by table.
+Each of the hub's MCP servers of the session (`drgnx`, `drgnx-search`, `drgnx-plugins`) is one complete table of the
+managed file `/etc/codex/config.toml` (`las::LockAt::mcp`, `codex_managed`): its stdio transport (`command`, `args`)
+and the prompt mode of its tools (`default_tools_approval_mode = "prompt"`). The hub knows the transport when it builds
+the session (`bridge`), so the definition is in one place. Codex checks every config layer on its own, and a table with
+no transport is "invalid transport" in any layer, so there is never a partial table. codex-acp 2.13 skips a requested
+server whose name the Codex config already defines (`createSessionConfig`), so Codex runs the managed entry and the
+lock sets no `DISABLE_MCP_CONFIG_FILTERING`. `CODEX_CONFIG` holds no `mcp_servers`.

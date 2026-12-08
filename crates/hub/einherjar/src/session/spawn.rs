@@ -436,7 +436,7 @@ pub(crate) async fn prepare(
     role: Role,
     sid: &str,
     cwd: &Path,
-    (job, style): (Option<&str>, Option<&str>),
+    (job, style, mcp): (Option<&str>, Option<&str>, &[hermod::McpServer]),
     module_env: &[(String, String)],
 ) -> Result<Prepared, Error> {
     // while replaying a run, the agent is the ACP replayer of the recording (the rest of the launch is as live)
@@ -478,7 +478,8 @@ pub(crate) async fn prepare(
     let run = runstav::paths::make_session_dir(&env, &runstav::paths::socket_path(&env), sid)
         .map_err(|e| internal(format!("session dir: {e}")))?;
     // a recording hub: Kimi Code's and Codex's hook payloads go to the run's `hooks` folder
-    let mut at = plock::LockAt::new(cwd, &run);
+    // the hub's MCP servers: Codex's managed file defines each one completely (the lock's `LockAt::mcp`)
+    let mut at = plock::LockAt::new(cwd, &run).mcp(mcp_entries(mcp));
     if let Some(rec) = spegill::status()
         && rec.mode == runstav::methods::hub::RecordingMode::Record
     {
@@ -825,6 +826,25 @@ pub(super) fn mcp_names(mcp: &[hermod::McpServer]) -> Vec<String> {
         .collect()
 }
 
+/// The stdio servers of MCP as the lock's files carry them (name, command, arguments).
+pub(super) fn mcp_entries(mcp: &[hermod::McpServer]) -> Vec<plock::McpEntry> {
+    mcp.iter()
+        .filter_map(|m| {
+            let v = serde_json::to_value(m).ok()?;
+            Some(plock::McpEntry {
+                name: v.get("name")?.as_str()?.to_string(),
+                command: v.get("command")?.as_str()?.to_string(),
+                args: v
+                    .get("args")?
+                    .as_array()?
+                    .iter()
+                    .map(|a| a.as_str().map(String::from))
+                    .collect::<Option<Vec<_>>>()?,
+            })
+        })
+        .collect()
+}
+
 /// The `mcpServers` entry that gives the session SID the coordination tools (`job_start` among them): Ratatoskr's
 /// `mcp-bridge` to the session's own socket, minted here (or the one a closed session left).  None when the hub has no
 /// store yet (the unit tests): the session then has no tools.
@@ -1057,7 +1077,17 @@ pub(super) async fn launch_steps(
     let mcp = bridge(front, profile, who_of(role, profile), sid, cwd, task, job).await;
     stages.at("the MCP bridge");
     let mcp_servers = mcp_names(&mcp);
-    let prep = match prepare(front, profile, role, sid, cwd, (job, style), module_env).await {
+    let prep = match prepare(
+        front,
+        profile,
+        role,
+        sid,
+        cwd,
+        (job, style, &mcp),
+        module_env,
+    )
+    .await
+    {
         Ok(p) => p,
         Err(e) => return Err(e),
     };
