@@ -235,7 +235,8 @@ impl Reader {
 }
 
 pub struct CodeStore {
-    store: Option<Store>,
+    /// The store thread, until [`CodeStore::closer`] takes it to end it.
+    store: Mutex<Option<Store>>,
     reader: Reader,
     /// The store thread's one writer: only `snapshot.rs` and its children can call it (the type's methods are private
     /// there), so no other module writes a row.
@@ -319,7 +320,7 @@ impl CodeStore {
         let (store, handle) = Store::spawn(spec())?;
         let shared = Arc::new(crate::reads::Shared::open(path)?);
         Ok(CodeStore {
-            store: Some(store),
+            store: Mutex::new(Some(store)),
             writer: crate::snapshot::Writer::new(handle.clone()),
             reader: Reader(handle),
             memo: Default::default(),
@@ -524,8 +525,37 @@ impl CodeStore {
     }
 
     /// Stop the store thread and close the connection. Blocking: not for an async worker.
-    pub fn shutdown(mut self) {
-        if let Some(s) = self.store.take() {
+    pub fn shutdown(self) {
+        let taken = saman::lock(&self.store).take();
+        if let Some(s) = taken {
+            s.shutdown();
+        }
+    }
+
+    /// What ends this store's thread, whoever else holds the store: [`Closer::close`] queues the stop behind the writes
+    /// already queued, waits for the thread to end and so for the connection to close. It blocks, so it runs on a
+    /// blocking pool and never on an async worker. After it every call on the store (any clone of its `Arc`) is
+    /// `Closed`, and [`CodeStore::is_closed`] is true.
+    pub fn closer(&self) -> Closer {
+        // STUB: ends nothing
+        Closer(None)
+    }
+
+    /// Whether the store's thread has ended (or is ending): a closed store answers no call, and its file is free for
+    /// another opener.
+    pub fn is_closed(&self) -> bool {
+        // STUB: never
+        false
+    }
+}
+
+/// The end of one store's thread ([`CodeStore::closer`]).
+pub struct Closer(Option<Store>);
+
+impl Closer {
+    /// Queue the stop and wait for the thread to end. Blocking.
+    pub fn close(self) {
+        if let Some(s) = self.0 {
             s.shutdown();
         }
     }

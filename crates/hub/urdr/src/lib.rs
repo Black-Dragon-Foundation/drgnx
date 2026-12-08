@@ -24,7 +24,8 @@ use std::fmt;
 
 pub use migrate::new_instance;
 pub use open::{
-    Mode, StoreSpec, open_fixture, open_readonly, open_scratch, open_store, query_json, run_script,
+    Mode, StoreSpec, open_fixture, open_readonly, open_scratch, open_store, open_store_within,
+    query_json, run_script,
 };
 pub use rusqlite::{Connection, Transaction};
 pub use schema::Schema;
@@ -58,6 +59,12 @@ pub enum Error {
     Aborted,
     /// The schema manager refused the store: it does not serve, nothing was written (`schema::Opened::Refused`).
     Refused(String),
+    /// The open waited WAITED for the file of STORE, which another connection (in this or another process) held. Nothing
+    /// was written. The caller may try again ([`retry_busy`]).
+    Busy {
+        store: String,
+        waited: std::time::Duration,
+    },
 }
 
 impl fmt::Display for Error {
@@ -77,6 +84,11 @@ impl fmt::Display for Error {
             }
             Error::Aborted => write!(f, "the write was rolled back"),
             Error::Refused(why) => write!(f, "the store is refused: {why}"),
+            Error::Busy { store, waited } => write!(
+                f,
+                "{store} is held by another connection: the open waited {} ms for it",
+                waited.as_millis()
+            ),
         }
     }
 }
@@ -117,11 +129,20 @@ pub use rusqlite::Error as SqliteError;
 
 /// Whether `e` is SQLite saying the database is busy or locked (another writer held it past the busy timeout).
 pub fn is_busy(e: &Error) -> bool {
-    matches!(
-        e,
-        Error::Sqlite(rusqlite::Error::SqliteFailure(f, _))
-            if matches!(f.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-    )
+    matches!(e, Error::Busy { .. })
+        || matches!(
+            e,
+            Error::Sqlite(rusqlite::Error::SqliteFailure(f, _))
+                if matches!(f.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        )
+}
+
+/// F, and again while it says [`Error::Busy`], up to ATTEMPTS calls in all: the rule of a start that meets a store
+/// another process holds (each call has waited the busy bound already, so no pause is added). Any other result is
+/// returned at once; the last `Busy` is returned when the attempts are spent.
+pub fn retry_busy<T>(_attempts: u32, mut f: impl FnMut() -> Result<T>) -> Result<T> {
+    // STUB: one call
+    f()
 }
 
 /// `sqlite3_libversion_number()` of the linked (bundled) SQLite, e.g. 3051003.

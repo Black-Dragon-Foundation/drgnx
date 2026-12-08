@@ -65,7 +65,7 @@ pub use watch::{Adder, HostWatch, Walker};
 pub use schema::{SCHEMA_CHAIN, encode_symbol};
 pub use snapshot::{Applied, Content, Entry, Outcome, Snapshot};
 pub use store::{
-    ChunkIn, CodeStore, FileRow, KeyKind, PATH_TEXT_VERSION, RefIn, StoreError, SymbolIn,
+    ChunkIn, Closer, CodeStore, FileRow, KeyKind, PATH_TEXT_VERSION, RefIn, StoreError, SymbolIn,
     chunk_key, path_key, path_text,
 };
 pub use tokens::TokenCount;

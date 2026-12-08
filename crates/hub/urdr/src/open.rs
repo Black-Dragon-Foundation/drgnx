@@ -106,6 +106,12 @@ pub fn query_json(conn: &Connection, sql: &str) -> Result<serde_json::Value> {
 
 /// Open per `spec`: a read-only connection, or a read-write one (file created with `file_mode`, WAL, migrated).
 pub fn open_store(spec: &StoreSpec) -> Result<Connection> {
+    open_store_within(spec, BUSY)
+}
+
+/// [`open_store`] that waits BUSY for a file another connection holds (the bound of the schema's own work: its make and
+/// its steps). A wait that ran out is [`Error::Busy`], naming the store and the wait: nothing was written.
+pub fn open_store_within(spec: &StoreSpec, busy: Duration) -> Result<Connection> {
     let (file_mode, synchronous_full) = match spec.mode {
         Mode::ReadOnly => return open_readonly(&spec.path),
         Mode::ReadWriteExisting {
@@ -126,6 +132,7 @@ pub fn open_store(spec: &StoreSpec) -> Result<Connection> {
     let cfg = Cfg {
         file_mode,
         synchronous_full,
+        busy,
     };
     match schema::open_with(chain, &spec.path, &install, cfg)? {
         (Some(conn), _) => Ok(conn),
@@ -213,6 +220,68 @@ mod tests {
                 panic!("round {round}: the open failed: {e}");
             }
         }
+    }
+
+    /// A file another connection holds past the open's wait is the typed `Busy` error that names the store and the wait,
+    /// with nothing written: the wait is the test's (100 ms), never SQLite's default 5 s. The holder is a second
+    /// connection with a write open, in this test's own thread, so no step waits on a clock but SQLite's own bound.
+    #[test]
+    fn a_held_file_past_the_wait_is_the_typed_busy_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("r.db");
+        let holder = Connection::open(&file).unwrap();
+        holder
+            .execute_batch("pragma journal_mode=wal; begin immediate; create table held(x);")
+            .unwrap();
+        let spec = StoreSpec {
+            path: file.clone(),
+            mode: Mode::ReadWrite {
+                file_mode: 0o600,
+                synchronous_full: true,
+            },
+            schema: Some(&R),
+        };
+        let wait = Duration::from_millis(100);
+        let err = open_store_within(&spec, wait).unwrap_err();
+        assert!(
+            matches!(&err, Error::Busy { store, waited } if store == "r.db" && *waited == wait),
+            "{err:?}"
+        );
+        assert!(crate::is_busy(&err), "a busy open reads as busy");
+        // the holder lets go: the same open now works
+        holder.execute_batch("rollback").unwrap();
+        drop(holder);
+        assert!(open_store_within(&spec, wait).is_ok());
+    }
+
+    /// The start's rule: a busy open is tried again, up to the number of attempts; any other result, and a success, is
+    /// returned at once.
+    #[test]
+    fn a_busy_open_is_tried_again_by_the_stated_rule() {
+        let busy = || Error::Busy {
+            store: "runtime.db".into(),
+            waited: BUSY,
+        };
+        let mut calls = 0;
+        let got: Result<u32> = crate::retry_busy(3, || {
+            calls += 1;
+            if calls < 3 { Err(busy()) } else { Ok(7) }
+        });
+        assert_eq!((got.unwrap(), calls), (7, 3), "busy twice, then through");
+        let mut calls = 0;
+        let got: Result<u32> = crate::retry_busy(3, || {
+            calls += 1;
+            Err(busy())
+        });
+        assert!(matches!(got, Err(Error::Busy { .. })), "busy to the end");
+        assert_eq!(calls, 3, "no more than the attempts");
+        let mut calls = 0;
+        let got: Result<u32> = crate::retry_busy(3, || {
+            calls += 1;
+            Err(Error::Closed)
+        });
+        assert!(matches!(got, Err(Error::Closed)));
+        assert_eq!(calls, 1, "another error is not tried again");
     }
 
     #[test]

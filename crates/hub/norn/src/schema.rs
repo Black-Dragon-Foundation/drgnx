@@ -300,6 +300,7 @@ fn manage(path: &Path, install: &urdr::schema::Install) -> Result<urdr::schema::
     let cfg = urdr::schema::Cfg {
         file_mode: 0o600,
         synchronous_full: false,
+        ..urdr::schema::Cfg::default()
     };
     urdr::schema::open_with(&CHAIN, path, install, cfg)
         .map(|(conn, opened)| {

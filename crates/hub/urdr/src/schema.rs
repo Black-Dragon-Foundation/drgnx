@@ -218,13 +218,19 @@ impl Opened {
 pub struct Cfg {
     pub file_mode: u32,
     pub synchronous_full: bool,
+    /// How long an open waits for a file another connection holds ([`crate::Error::Busy`] after it).
+    pub busy: std::time::Duration,
 }
+
+/// The wait of an open for a file another connection holds.
+pub const BUSY: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl Default for Cfg {
     fn default() -> Self {
         Cfg {
             file_mode: 0o600,
             synchronous_full: true,
+            busy: BUSY,
         }
     }
 }
