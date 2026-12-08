@@ -32,3 +32,8 @@ A gateway Codex profile ([guide/codex.md](../guide/codex.md)) runs with `CODEX_H
 `<state>/agents/codex` (`las::CODEX_HUB_HOME`) and `NO_BROWSER=1`. At the start the hub signs it in through codex-acp's
 `gateway` method ([hub.md](hub.md), "Session start"), and the gateway forwards its `POST /v1/responses`
 ([runtime.md](runtime.md), "bifrost").
+
+The hub's MCP servers reach Codex through `session/new`. The lock sets `DISABLE_MCP_CONFIG_FILTERING=true`, because
+codex-acp 2.13 otherwise skips a requested server whose name the Codex config defines. For the same reason the prompt
+mode of their tools (`default_tools_approval_mode = "prompt"`) is in the managed file `/etc/codex/config.toml`, never
+in `CODEX_CONFIG`; Codex merges the layers by table.

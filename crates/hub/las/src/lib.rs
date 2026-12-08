@@ -361,6 +361,13 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
             argv = strip(argv, &[], &["-c", "--config"]);
             env.push(("INITIAL_AGENT_MODE".to_string(), CODEX_MODE.to_string()));
             env.push(("CODEX_CONFIG".to_string(), codex_config(None)));
+            // codex-acp 2.13 skips a requested MCP server whose name the Codex config defines (the managed file's
+            // prompt-mode tables do), leaving Codex an entry with no transport: with the filtering off, the hub's
+            // servers are the session's, and the managed tables merge into them
+            env.push((
+                "DISABLE_MCP_CONFIG_FILTERING".to_string(),
+                "true".to_string(),
+            ));
             // a gateway profile: the hub-owned home, and no ChatGPT sign-in offered (it signs in through the gateway)
             if codex_gateway(p)
                 && let Some(home) = hub_home(CODEX_HUB_HOME)
@@ -492,22 +499,14 @@ fn hub_home(name: &str) -> Option<PathBuf> {
 /// `.codex/config.toml` in it is not loaded as the user's.  Never `approval_policy = "untrusted"`: Codex 0.165 refuses
 /// a config that has it (`core/src/config/mod.rs:3898-3903`).
 fn codex_config(cwd: Option<&Path>) -> String {
+    // No `mcp_servers` here: codex-acp skips a requested server whose name this config defines (see
+    // `DISABLE_MCP_CONFIG_FILTERING` in `plan`); the MCP tools' prompt mode is in the managed file (`codex_managed`).
     let mut c = json!({
         "approval_policy": "on-request",
         "approvals_reviewer": "user",
         "sandbox_mode": "read-only",
         "web_search": "disabled",
     });
-    let servers: serde_json::Map<String, Value> = CODEX_MCP_SERVERS
-        .iter()
-        .map(|s| {
-            (
-                s.to_string(),
-                json!({"default_tools_approval_mode": "prompt"}),
-            )
-        })
-        .collect();
-    c["mcp_servers"] = Value::Object(servers);
     if let Some(cwd) = cwd {
         let mut projects = serde_json::Map::new();
         projects.insert(
@@ -538,6 +537,13 @@ fn codex_managed(hook: bool, record: Option<&Path>) -> Vec<u8> {
     let mut t = String::from(
         "# drgnx: the hub's managed layer for this session's Codex (read-only inside its sandbox).\n",
     );
+    // the MCP tools of the hub's servers prompt; the layers merge by table, so the entry codex-acp adds for the
+    // session's server (command, args, env) keeps this mode
+    for server in CODEX_MCP_SERVERS {
+        t.push_str(&format!(
+            "\n[mcp_servers.{server}]\ndefault_tools_approval_mode = \"prompt\"\n"
+        ));
+    }
     if hook {
         t.push_str(&format!(
             "\n[[hooks.PreToolUse]]\nmatcher = \".*\"\n\n[[hooks.PreToolUse.hooks]]\ntype = \"mcp_tool\"\n\

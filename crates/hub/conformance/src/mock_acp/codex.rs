@@ -56,6 +56,25 @@ pub fn refused_config() -> Option<String> {
     })
 }
 
+/// Why codex-acp 2.13 fails `session/new` for the MCP servers PARAMS request, if it does.  Unless
+/// `DISABLE_MCP_CONFIG_FILTERING=true`, it skips a requested server whose name `CODEX_CONFIG` already defines
+/// (`createSessionConfig`, `shouldDeduplicateMcpConflicts`), and Codex then loads that entry as it is: one with no
+/// `command` or `url` is "invalid transport".
+pub fn refused_mcp(params: &Value) -> Option<String> {
+    if std::env::var("DISABLE_MCP_CONFIG_FILTERING").is_ok_and(|v| v == "true") {
+        return None;
+    }
+    let c: Value = serde_json::from_str(&std::env::var("CODEX_CONFIG").ok()?).ok()?;
+    let defined = c.get("mcp_servers")?.as_object()?;
+    params["mcpServers"].as_array()?.iter().find_map(|s| {
+        let name = s["name"].as_str()?;
+        let entry = defined.get(name)?;
+        (entry.get("command").is_none() && entry.get("url").is_none()).then(|| {
+            format!("failed to load configuration: invalid transport\nin `mcp_servers.{name}`")
+        })
+    })
+}
+
 /// The `-c key=value` pairs of argv, as the strings after each `-c`.
 pub fn overrides(argv: &[String]) -> Vec<String> {
     argv.windows(2)
