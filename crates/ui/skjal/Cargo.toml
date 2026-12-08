@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 villa.workspace = true
 stund.workspace = true
+saman.workspace = true
 skipan = { path = "../../std/skipan", version = "0.1.0" }
 serde_json.workspace = true
 serde.workspace = true
@@ -22,7 +23,6 @@ skra = { path = "../../core/skra", version = "0.1.0" }
 [dev-dependencies]
 raun.workspace = true
 proptest.workspace = true
-saman.workspace = true
 draugr.workspace = true
 serde_json.workspace = true
 

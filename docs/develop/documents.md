@@ -99,6 +99,15 @@ both edit through it, and neither waits on the other's thread.
   `DocStore::sync_journals` takes the journals' handles under the lock and waits for the disk off it. A new store is a
   new instance on its bus, so a follower of an earlier one resyncs once.
 
+## Event numbers
+
+The hub drops an event whose `(writer, seq)` its stream already has, so two documents of one writer must not draw the same
+number. `Docs` holds one `SeqSpace`: one counter for each writer, shared by every document of the set (a document gets it
+when it joins with `Docs::insert`). An edit draws its number under the counter's lock and sets the next one when its journal
+append and buffer change have succeeded. The counters start above every journal under the journal root (read once for each
+root, at a document's first journal open) and above the hub's `next_seq` from `streams/journal`
+(`Docs::seq_space().raise(writer, next)`).
+
 ## Excerpts and the text projection
 
 `Excerpts` are live ranges of real documents (search hits, diagnostics, a review). An excerpt holds a pair of anchors,

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::event::{DocId, Event, EventId, Record, WriterId};
-use crate::segment::Segment;
+use crate::segment::{Segment, has_boundary};
 
 /// A segment is full at this many bytes; the next record starts the next segment.
 pub const SEGMENT_BYTES: u64 = 8 << 20;
@@ -35,6 +35,55 @@ struct Cur {
 pub struct Journal {
     dir: PathBuf,
     cur: Mutex<Cur>,
+    /// The journal's lock for as long as this writer lives: another process that opens it is refused.
+    _lock: Held,
+}
+
+/// The journal folders this process holds, each with its locked file and how many writers use it. One process may open a
+/// journal again while an older writer of it lives (a restore of an open document): they share the lock. A second process
+/// is refused by the file lock (`flock` belongs to the open file, so another open of the file in this process is refused too,
+/// which is why the share is kept here). Taken and released under the one mutex, so no reopen meets a lock that is closing.
+static HELD: Mutex<BTreeMap<PathBuf, (usize, std::fs::File)>> = Mutex::new(BTreeMap::new());
+
+struct Held {
+    dir: PathBuf,
+}
+
+impl Held {
+    fn take(dir: &Path) -> villa::Result<Held> {
+        let mut held = saman::lock(&HELD);
+        if let Some((n, _)) = held.get_mut(dir) {
+            *n += 1;
+        } else {
+            let file = eitri::open_lock(&dir.join("lock"), 0o600)?;
+            match file.try_lock() {
+                Ok(()) => {}
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(villa::Error::conflict(format!(
+                        "another process writes the journal {}",
+                        dir.display()
+                    )));
+                }
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
+            }
+            held.insert(dir.to_path_buf(), (1, file));
+        }
+        Ok(Held {
+            dir: dir.to_path_buf(),
+        })
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let mut held = saman::lock(&HELD);
+        if let Some((n, _)) = held.get_mut(&self.dir) {
+            *n -= 1;
+            if *n == 0 {
+                held.remove(&self.dir);
+            }
+        }
+    }
 }
 
 impl std::fmt::Debug for Journal {
@@ -94,12 +143,64 @@ fn merge_seqs(into: &mut BTreeMap<WriterId, u64>, from: &[(WriterId, u64)]) {
     }
 }
 
+/// The read of [`Journal::read_from`] and [`Journal::read_checked`]. A position that is not at a frame boundary of its
+/// segment (past the file's end, or inside a frame: a power loss cut the file and the writer wrote on) is stale: that
+/// segment is read from its start, and the reader's store drops the events it already has by their ids.
+fn read_inner(root: &Path, doc: DocId, from: JournalPos, tolerant: bool) -> villa::Result<Intake> {
+    let dir = doc_dir(root, doc);
+    let mut out = Intake {
+        pos: from,
+        ..Intake::default()
+    };
+    for num in segments_in(&dir)?
+        .into_iter()
+        .filter(|n| *n >= from.segment)
+    {
+        let start = if num == from.segment && has_boundary(&dir, &seg_name(num), from.offset)? {
+            from.offset
+        } else {
+            0
+        };
+        let mut it = Segment::reader(&dir, &seg_name(num), start);
+        if tolerant {
+            it = it.tolerant();
+        }
+        let mut ended = false;
+        for item in it.by_ref() {
+            match item?.1 {
+                Record::Event(ev) => out.events.push(ev),
+                Record::End => ended = true,
+                _ => {}
+            }
+        }
+        out.bad
+            .extend(it.take_bad().into_iter().map(|(offset, why)| BadRecord {
+                segment: num,
+                offset,
+                why: BadWhy::Undecodable(why),
+            }));
+        if !ended {
+            out.pos = JournalPos {
+                segment: num,
+                offset: it.next_offset(),
+            };
+            return Ok(out);
+        }
+        out.pos = JournalPos {
+            segment: num + 1,
+            offset: 0,
+        };
+    }
+    Ok(out)
+}
+
 impl Journal {
     /// Opens the journal of `doc` under `root`: its last segment (a torn tail cut), or a first one. A crash can leave the
     /// segment before the last with no `End`; this writer ends it, so the hub's reader can move on.
     pub fn open(root: &Path, doc: DocId) -> villa::Result<Journal> {
         let dir = doc_dir(root, doc);
         std::fs::create_dir_all(&dir)?;
+        let lock = Held::take(&dir)?;
         let nums = segments_in(&dir)?;
         let num = nums.last().copied().unwrap_or(0);
         if let Some(before) = num.checked_sub(1).filter(|b| nums.contains(b)) {
@@ -113,6 +214,7 @@ impl Journal {
         Ok(Journal {
             dir,
             cur: Mutex::new(Cur { num, seg }),
+            _lock: lock,
         })
     }
 
@@ -234,19 +336,43 @@ impl Journal {
     /// Each writer's next event number over every journal under `root` (all documents): the larger of any saved record's
     /// numbers and one more than any event's number. A new document set starts its counters at or above it (spec 4.7.1).
     pub fn next_seqs(root: &Path) -> villa::Result<BTreeMap<WriterId, u64>> {
-        let _not_built_yet = root;
-        Ok(BTreeMap::new())
+        let rd = match std::fs::read_dir(root) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut next = BTreeMap::new();
+        for entry in rd {
+            let name = entry?.file_name();
+            let Some(doc) = name
+                .to_str()
+                .filter(|s| s.len() == 16)
+                .and_then(|s| u64::from_str_radix(s, 16).ok())
+            else {
+                continue;
+            };
+            let dir = doc_dir(root, DocId(doc));
+            for num in segments_in(&dir)? {
+                for item in Segment::reader(&dir, &seg_name(num), 0).tolerant() {
+                    match item?.1 {
+                        Record::Event(ev) | Record::Applied(ev) => {
+                            merge_seqs(&mut next, &[(ev.id.writer, ev.id.seq + 1)]);
+                        }
+                        Record::Saving { seqs, .. } | Record::Saved { seqs, .. } => {
+                            merge_seqs(&mut next, &seqs);
+                        }
+                        Record::Snapshot(_) | Record::Seal(_) | Record::End => {}
+                    }
+                }
+            }
+        }
+        Ok(next)
     }
 
     /// [`Journal::read_from`] for a reader that must not stop at a bad record: a frame that is whole but is no record is
-    /// skipped and given in `bad`, with its place, and the reader goes on after it.
+    /// skipped and given in `bad`, with its place, and the reader goes on after it (the position moves past it).
     pub fn read_checked(root: &Path, doc: DocId, from: JournalPos) -> villa::Result<Intake> {
-        let _not_built_yet = (root, doc);
-        Ok(Intake {
-            events: Vec::new(),
-            pos: from,
-            bad: Vec::new(),
-        })
+        read_inner(root, doc, from, true)
     }
 
     /// Waits until everything appended so far is on disk (shutdown; a save).
@@ -272,38 +398,8 @@ impl Journal {
         doc: DocId,
         from: JournalPos,
     ) -> villa::Result<(Vec<Event>, JournalPos)> {
-        let dir = doc_dir(root, doc);
-        let mut events = Vec::new();
-        let mut pos = from;
-        for num in segments_in(&dir)?
-            .into_iter()
-            .filter(|n| *n >= from.segment)
-        {
-            let start = if num == from.segment { from.offset } else { 0 };
-            let mut it = Segment::reader(&dir, &seg_name(num), start);
-            let mut ended = false;
-            for item in it.by_ref() {
-                match item?.1 {
-                    Record::Event(ev) => events.push(ev),
-                    Record::End => ended = true,
-                    _ => {}
-                }
-            }
-            if !ended {
-                return Ok((
-                    events,
-                    JournalPos {
-                        segment: num,
-                        offset: it.next_offset(),
-                    },
-                ));
-            }
-            pos = JournalPos {
-                segment: num + 1,
-                offset: 0,
-            };
-        }
-        Ok((events, pos))
+        let got = read_inner(root, doc, from, false)?;
+        Ok((got.events, got.pos))
     }
 
     /// Removes the whole segments the hub has taken (before `taken.segment`) and that the file no longer needs: those

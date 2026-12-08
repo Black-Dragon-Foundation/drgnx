@@ -237,6 +237,9 @@ pub struct Records {
     /// The file's size when it was opened.
     file_len: u64,
     first_error: Option<villa::Error>,
+    /// Skip a frame that is whole but does not decode (kept in `bad`) instead of ending with an error.
+    tolerant: bool,
+    bad: Vec<(u64, String)>,
 }
 
 impl Records {
@@ -255,6 +258,8 @@ impl Records {
                 buf: Vec::new(),
                 file_len,
                 first_error: None,
+                tolerant: false,
+                bad: Vec::new(),
             },
             Err(e) => Records {
                 reader: None,
@@ -262,6 +267,8 @@ impl Records {
                 buf: Vec::new(),
                 file_len: 0,
                 first_error: Some(e),
+                tolerant: false,
+                bad: Vec::new(),
             },
         }
     }
@@ -270,6 +277,42 @@ impl Records {
     pub fn next_offset(&self) -> u64 {
         self.off
     }
+
+    /// A reader that skips a frame that is whole but does not decode: its offset and the decoder's message go to
+    /// [`Records::take_bad`], and the next records are read. A torn or corrupt frame still ends the iteration.
+    pub fn tolerant(mut self) -> Records {
+        self.tolerant = true;
+        self
+    }
+
+    /// The frames skipped so far (offset, why), and forgets them.
+    pub fn take_bad(&mut self) -> Vec<(u64, String)> {
+        std::mem::take(&mut self.bad)
+    }
+}
+
+/// Whether a whole frame ends exactly at `off` in the segment `name` of `dir` (always at 0). A reader's position that is
+/// past the file's end, or inside a frame, is not a boundary: the file was cut by a power loss and written again.
+pub(crate) fn has_boundary(dir: &Path, name: &str, off: u64) -> villa::Result<bool> {
+    if off == 0 {
+        return Ok(true);
+    }
+    let mut f = eitri::open_read(&dir.join(name))?;
+    if off > f.metadata()?.len() || off < FRAME as u64 {
+        return Ok(false);
+    }
+    f.seek(SeekFrom::Start(off - 4))?;
+    let mut tail = [0u8; 4];
+    if !read_full(&mut f, &mut tail)? {
+        return Ok(false);
+    }
+    let total = u64::from(u32::from_le_bytes(tail)) + FRAME as u64;
+    if total > off {
+        return Ok(false);
+    }
+    f.seek(SeekFrom::Start(off - total))?;
+    let mut buf = vec![0u8; total as usize];
+    Ok(read_full(&mut f, &mut buf)? && unframe(&buf).is_some_and(|(_, n)| n as u64 == total))
 }
 
 impl Iterator for Records {
@@ -279,28 +322,34 @@ impl Iterator for Records {
         if let Some(e) = self.first_error.take() {
             return Some(Err(e));
         }
-        let reader = self.reader.as_mut()?;
-        let n = match next_frame(reader, &mut self.buf, self.file_len) {
-            Ok(Some(n)) => n,
-            Ok(None) => {
-                self.reader = None;
-                return None;
-            }
-            Err(e) => {
-                self.reader = None;
-                return Some(Err(e));
-            }
-        };
-        let at = self.off;
-        let payload = &self.buf[8..n - 4];
-        match decode(payload) {
-            Ok(r) => {
-                self.off += n as u64;
-                Some(Ok((at, r)))
-            }
-            Err(e) => {
-                self.reader = None;
-                Some(Err(e))
+        loop {
+            let reader = self.reader.as_mut()?;
+            let n = match next_frame(reader, &mut self.buf, self.file_len) {
+                Ok(Some(n)) => n,
+                Ok(None) => {
+                    self.reader = None;
+                    return None;
+                }
+                Err(e) => {
+                    self.reader = None;
+                    return Some(Err(e));
+                }
+            };
+            let at = self.off;
+            let payload = &self.buf[8..n - 4];
+            match decode(payload) {
+                Ok(r) => {
+                    self.off += n as u64;
+                    return Some(Ok((at, r)));
+                }
+                Err(e) if self.tolerant => {
+                    self.bad.push((at, e.message().to_string()));
+                    self.off += n as u64;
+                }
+                Err(e) => {
+                    self.reader = None;
+                    return Some(Err(e));
+                }
             }
         }
     }
