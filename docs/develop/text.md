@@ -16,7 +16,8 @@ of a mapped file (through `eitri`). It runs on the UI thread, so nothing in it w
 - **Huge files:** `Buffer::open_mapped(path)` maps the file read-only (`memmap2`, opened through `eitri`) and keeps the
   map as the base. The first 1,000 edits to a 64 MiB file copy under 1 MiB of it. A truncation under the map (SIGBUS) or
   a write in place (inotify on Linux; the length and time elsewhere) is a `Conflict` on the next read or edit, never a
-  crash.
+  crash. The SIGBUS guard reads the system page size once (`sysconf`) before its handler is installed, keeps `errno` as
+  it found it, and every caller of `install_guard` gets the install outcome, not only the first.
 - **Idle compaction:** `Buffer::compact_idle(budget)` rewrites small owned chunks into full ones, one bounded step at a
   time, until the budget has passed on `stund`'s clock. It returns `true` at the end of a pass and `false` when it
   stopped for the budget; the next call resumes. The text never changes.
