@@ -115,12 +115,14 @@ pub(super) fn start(
     stop: Arc<Stop>,
     published: Arc<Published>,
     launchd: bool,
+    notifier: Notifier,
 ) -> villa::Result<Control> {
     let path = runstav::paths::ctl_path(socket);
     published.fd_limit.store(raise_nofile(), Ordering::Relaxed);
     let listener = bind(&path)?;
-    let notifier = Arc::new(Notifier::from_env());
-    let hangs = Hangs::new(state_dir);
+    let notifier = Arc::new(notifier);
+    // the file is read here, once; the control thread reads and writes none after this
+    let hangs = Hangs::start(state_dir);
     let at_limit = hangs.recent(wall_secs()) >= hangs::LIMIT;
     let (drain_tx, drain_rx) = channel();
     let (notice_tx, notice_rx) = tokio::sync::mpsc::channel(8);
@@ -409,6 +411,7 @@ impl Server {
                         State::Idle => "idle",
                         State::Busy => "busy",
                         State::Dead => "dead",
+                        State::Slow => "slow",
                     },
                     "label": b.label,
                     "progress": b.progress,
@@ -447,10 +450,20 @@ impl Server {
         let acts = self.watch.look(stund::real::instant(), &beats);
         for act in acts {
             match act {
-                Act::Dump => match crate::stacks::request() {
-                    Some(p) => self.log.warn(format!("a stall: the dump will be {}", p.display())),
-                    None => self.log.warn("a stall, and the dump is not installed".into()),
-                },
+                Act::Dump => {
+                    let dump = crate::stacks::request();
+                    match &dump {
+                        Some(p) => self.log.warn(format!("a stall: the dump will be {}", p.display())),
+                        None => self.log.warn("a stall, and the dump is not installed".into()),
+                    }
+                    // the stall record, written by the record thread before the service manager's kill: the beats as
+                    // they stood at the look that found the stall
+                    let at = wall_secs();
+                    let beats = self.status();
+                    let dump = dump.map_or("none".to_owned(), |p| p.display().to_string());
+                    self.hangs
+                        .stall(format!("stall at unix {at}\ndump: {dump}\n{beats}\n"));
+                }
                 Act::Warn(text) => self.log.warn(text),
                 Act::Notice(n) => {
                     if self.notices.try_send(n).is_err() {

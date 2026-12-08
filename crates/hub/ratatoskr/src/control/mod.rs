@@ -217,7 +217,14 @@ pub fn start(
     published: Arc<Published>,
     launchd: bool,
 ) -> villa::Result<Control> {
-    serve::start(socket, state_dir, stop, published, launchd)
+    serve::start(
+        socket,
+        state_dir,
+        stop,
+        published,
+        launchd,
+        notify::Notifier::from_env(),
+    )
 }
 
 impl Control {

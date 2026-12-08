@@ -7,9 +7,15 @@
 //! the last [`WINDOW_SECS`] keeps pinging in a stall and only dumps and reports, until the user restarts it
 //! (`restart` on the control socket clears the file).
 //!
-//! The control thread is the file's one writer; the next hub start reads it.
+//! One owner, one writer: the control thread owns the list, in memory, and reads the file once, at the start. The file is
+//! a write-behind copy: each change sends the whole list to a record thread (`hub-control-record`) through a bounded,
+//! lossy channel, and that thread writes it (the write fsyncs). The control thread never reads or writes a file on a
+//! request path or in its watchdog: a slow disk, which often causes a stall, must not stop `ping`, `status` and the
+//! watchdog with it. The same thread writes the stall record ([`Hangs::stall`], `<state>/hub/last-stall.txt`) at the
+//! start of an episode, before the service manager's kill.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 /// The most restarts of hangs in [`WINDOW_SECS`].
 pub const LIMIT: usize = 3;
@@ -20,60 +26,179 @@ pub const WINDOW_SECS: u64 = 3600;
 /// The file's size limit when it is read.
 const CAP: u64 = 64 * 1024;
 
+/// What the record thread is asked to write.
+pub enum Out {
+    /// The whole hang list.
+    Times(Vec<u64>),
+    /// The text of the stall record.
+    Stall(String),
+}
+
+/// How many requests wait for the record thread before the control thread drops one.
+const WAITING: usize = 16;
+
 pub struct Hangs {
-    path: PathBuf,
+    times: Vec<u64>,
+    out: SyncSender<Out>,
 }
 
 impl Hangs {
-    /// The count in `<state_dir>/hang-restarts`.
-    pub fn new(state_dir: &Path) -> Hangs {
-        Hangs {
-            path: state_dir.join("hang-restarts"),
-        }
+    /// The count in `<state_dir>/hang-restarts`, read now, written behind by a thread of its own.
+    pub fn start(state_dir: &Path) -> Hangs {
+        let dir = state_dir.to_path_buf();
+        let times = read(&dir.join("hang-restarts"));
+        Hangs::with_sink(times, move |out| write_out(&dir, out))
     }
 
-    fn lines(&self) -> Vec<u64> {
-        eitri::read_string(&self.path, CAP)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| l.trim().parse().ok())
-            .collect()
-    }
-
-    fn write(&self, times: &[u64]) {
-        let text: String = times.iter().map(|t| format!("{t}\n")).collect();
-        if let Err(e) = eitri::fs::write(&self.path, text.as_bytes()) {
-            tracing::warn!(
-                "the hang count {} was not written: {e}",
-                self.path.display()
-            );
+    /// A count that starts as TIMES, whose changes go to SINK on the record thread (a test holds it).
+    pub fn with_sink(times: Vec<u64>, mut sink: impl FnMut(Out) + Send + 'static) -> Hangs {
+        let (out, rx) = sync_channel(WAITING);
+        let spawned = saman::spawn_thread("hub-control-record", move || serve(rx, &mut sink));
+        if let Err(e) = spawned {
+            tracing::warn!("the hang record thread did not start: {e}");
         }
+        Hangs { times, out }
     }
 
     /// The restarts of hangs in the hour before NOW (unix seconds).
     pub fn recent(&self, now: u64) -> usize {
-        self.lines()
+        self.times
             .iter()
             .filter(|t| now.saturating_sub(**t) < WINDOW_SECS)
             .count()
     }
 
     /// The pings stopped at NOW: one more restart may follow.
-    pub fn add(&self, now: u64) {
-        let mut times = self.lines();
-        times.push(now);
-        self.write(&times);
+    pub fn add(&mut self, now: u64) {
+        self.times.push(now);
+        self.changed();
     }
 
     /// The pings came back: the last line goes.
-    pub fn remove_last(&self) {
-        let mut times = self.lines();
-        times.pop();
-        self.write(&times);
+    pub fn remove_last(&mut self) {
+        self.times.pop();
+        self.changed();
     }
 
     /// The user restarted the hub: the count starts again.
-    pub fn clear(&self) {
-        self.write(&[]);
+    pub fn clear(&mut self) {
+        self.times.clear();
+        self.changed();
+    }
+
+    /// The stall record TEXT is written, at once, by the record thread.
+    pub fn stall(&self, text: String) {
+        self.send(Out::Stall(text));
+    }
+
+    fn changed(&self) {
+        self.send(Out::Times(self.times.clone()));
+    }
+
+    /// A full queue drops the request: the next change sends the whole list again.
+    fn send(&self, out: Out) {
+        if self.out.try_send(out).is_err() {
+            tracing::debug!("the record thread is behind: a hang record was dropped");
+        }
+    }
+}
+
+/// The record thread's loop: the newest list wins over the lists that waited behind it.
+fn serve(rx: Receiver<Out>, sink: &mut impl FnMut(Out)) {
+    while let Ok(mut out) = rx.recv() {
+        while let Ok(next) = rx.try_recv() {
+            if matches!((&out, &next), (Out::Times(_), Out::Times(_))) {
+                out = next;
+            } else {
+                sink(std::mem::replace(&mut out, next));
+            }
+        }
+        sink(out);
+    }
+}
+
+fn read(path: &Path) -> Vec<u64> {
+    eitri::read_string(path, CAP)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .collect()
+}
+
+fn write_out(dir: &Path, out: Out) {
+    let (path, text): (PathBuf, String) = match out {
+        Out::Times(times) => (
+            dir.join("hang-restarts"),
+            times.iter().map(|t| format!("{t}\n")).collect(),
+        ),
+        Out::Stall(text) => (dir.join("last-stall.txt"), text),
+    };
+    if let Err(e) = eitri::fs::write(&path, text.as_bytes()) {
+        tracing::warn!("{} was not written: {e}", path.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // the control thread's calls end while the record thread is held: no call reads or writes a file
+    #[test]
+    fn the_count_changes_while_the_record_thread_is_held() {
+        let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
+        let mut hangs = Hangs::with_sink(vec![100], move |_out| {
+            // the first request waits here, as a disk that does not answer
+            saman::delivered(hold_rx.recv(), "test: the hold");
+        });
+        hangs.add(200);
+        hangs.add(300);
+        hangs.remove_last();
+        assert_eq!(hangs.recent(300), 2, "the list is in memory");
+        hangs.clear();
+        assert_eq!(hangs.recent(300), 0);
+        drop(hold_tx);
+        // a request that waited behind the held one is not lost: the thread ends with the channel
+        drop(hangs);
+    }
+
+    // the file follows the list, and a start reads it back once
+    #[test]
+    fn the_file_follows_the_list_and_a_start_reads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hangs = Hangs::start(dir.path());
+        hangs.add(1_000);
+        hangs.add(2_000);
+        let path = dir.path().join("hang-restarts");
+        let ok = raun::hold::wait_for(std::time::Duration::from_secs(10), || {
+            read(&path) == [1_000, 2_000]
+        });
+        assert!(ok, "the record thread wrote {:?}", read(&path));
+        hangs.stall("a stall\n".into());
+        let ok = raun::hold::wait_for(std::time::Duration::from_secs(10), || {
+            eitri::read_string(&dir.path().join("last-stall.txt"), CAP).ok()
+                == Some("a stall\n".into())
+        });
+        assert!(ok, "the stall record was written");
+        let again = Hangs::start(dir.path());
+        assert_eq!(again.recent(2_500), 2);
+    }
+
+    // newer lists win: a list that waited behind another is not written after it
+    #[test]
+    fn the_newest_list_wins_over_the_ones_that_waited() {
+        let (tx, rx) = sync_channel(WAITING);
+        tx.send(Out::Times(vec![1])).unwrap();
+        tx.send(Out::Times(vec![1, 2])).unwrap();
+        tx.send(Out::Stall("s".into())).unwrap();
+        tx.send(Out::Times(vec![3])).unwrap();
+        drop(tx);
+        let mut got = Vec::new();
+        serve(rx, &mut |o| {
+            got.push(match o {
+                Out::Times(t) => format!("{t:?}"),
+                Out::Stall(s) => s,
+            })
+        });
+        assert_eq!(got, ["[1, 2]", "s", "[3]"]);
     }
 }
