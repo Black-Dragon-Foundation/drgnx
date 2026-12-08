@@ -17,7 +17,7 @@ fn work_preset_graph_tab_left_work_right_detail_bottom_hidden() {
     open(&mut wb, w, file("a"), How::Pin);
     wb.bottom(w, BottomRef::Kind("problems".into()), Vis::Show, U)
         .unwrap();
-    wb.show_context(w, Target::Agents, false, U).unwrap();
+    wb.show_context(w, tgt("agents", None), false, U).unwrap();
     apply(&mut wb, w, "work");
     let gs = wb.groups(w);
     assert_eq!(gs.len(), 1);
@@ -27,7 +27,7 @@ fn work_preset_graph_tab_left_work_right_detail_bottom_hidden() {
         (x.left.place.as_deref(), x.left.visible),
         (Some("work"), true)
     );
-    assert_eq!((x.right.tab, x.right.visible), (RightTab::Detail, true));
+    assert_eq!((x.right.tab.as_str(), x.right.visible), ("detail", true));
     assert!(!x.bottom.visible);
     assert!(center_refs(&wb, w).contains(&file("a")));
 }
@@ -87,7 +87,7 @@ fn review_preset_review_page_and_diff_split_right_left_changes() {
     assert_eq!(active_ref(&wb, gs[0]), Some(page("review")));
     assert_eq!(active_ref(&wb, gs[1]), Some(page("diff")));
     assert_eq!(win(&wb, w).left.place.as_deref(), Some("changes"));
-    assert_eq!(win(&wb, w).right.tab, RightTab::Detail);
+    assert_eq!(win(&wb, w).right.tab, "detail");
 }
 
 #[test]

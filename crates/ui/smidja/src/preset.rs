@@ -7,7 +7,7 @@
 use crate::intent::Intent;
 use crate::layout::LayoutSnapshot;
 use crate::model::{
-    Draft, Focus, Node, Origin, Ref, Refusal, RightTab, SavedLayout, TabId, Version, WinId, refuse,
+    Draft, Focus, Node, Origin, Ref, Refusal, SavedLayout, TabId, Version, WinId, refuse,
 };
 
 /// What a preset puts in the center.
@@ -140,7 +140,10 @@ impl Draft {
         match &p.right {
             SideSpec::Show(_) => {
                 win.right.visible = true;
-                win.right.tab = RightTab::Detail;
+                win.right.tab = self
+                    .kinds
+                    .inspector()
+                    .map_or_else(|| self.kinds.first_panel(), |p| p.name.clone());
             }
             SideSpec::Hide => win.right.visible = false,
             SideSpec::AsItWas => {}

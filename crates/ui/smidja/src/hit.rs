@@ -11,7 +11,6 @@
 //! breadcrumb) have none.
 
 use crate::chrome::{ChromeDesc, ChromeRole, Element, element_at};
-use crate::model::RightTab;
 use crate::val::Val;
 use std::cell::RefCell;
 
@@ -68,16 +67,11 @@ pub fn target_of(desc: &ChromeDesc, id: u64) -> Option<HitTarget> {
     let e = desc.get(id)?;
     let k = element_key(e.id);
     let int = |v: u64| Val::Int(i64::try_from(v).unwrap_or(i64::MAX));
-    let right = |i: u64| {
-        RightTab::ALL
-            .get(usize::try_from(i).ok()?)
-            .map(|t| sym(t.name()))
-    };
     let (command_id, args) = match e.role {
         ChromeRole::Tab => ("tab-activate", vec![int(k)]),
         ChromeRole::TabClose => ("tab-close", vec![int(k)]),
         ChromeRole::RailItem => ("place-go", vec![Val::Str(e.name.clone())]),
-        ChromeRole::RightTabItem | ChromeRole::FoldItem => ("right-show", vec![right(k)?]),
+        ChromeRole::PanelTab | ChromeRole::FoldItem => ("right-show", vec![sym(&e.name)]),
         ChromeRole::TitleAgents => ("right-show", vec![sym("agents")]),
         ChromeRole::TitleNeedsYou | ChromeRole::StatusNeedsYou => ("needs-you-show", vec![]),
         ChromeRole::TitleSearch => ("quick-open", vec![]),
@@ -86,7 +80,7 @@ pub fn target_of(desc: &ChromeDesc, id: u64) -> Option<HitTarget> {
         // the glue scrolls the strip itself (`Draft::tab_strip_scroll`), with no Lisp
         ChromeRole::StripScrollLeft => ("strip-scroll", vec![int(k), Val::Int(-1)]),
         ChromeRole::StripScrollRight => ("strip-scroll", vec![int(k), Val::Int(1)]),
-        ChromeRole::DetailPin => ("detail-pin", vec![]),
+        ChromeRole::InspectorPin => ("detail-pin", vec![]),
         ChromeRole::WinMinimize => ("window-minimize", vec![]),
         ChromeRole::WinMaximize => ("window-maximize", vec![]),
         ChromeRole::WinClose => ("window-close", vec![]),

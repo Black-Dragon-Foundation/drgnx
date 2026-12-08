@@ -31,15 +31,15 @@ pub mod temp;
 pub mod val;
 
 pub use chrome::{ChromeDesc, ChromeRole, Element, State, TextRole, element_at, element_id};
-pub use decl::{Decl, Defaults, KindTable, PageKind, Place};
+pub use decl::{Decl, Defaults, KindTable, PageKind, PanelDecl, Place};
 pub use focus::{BottomRef, Dir, FocusTarget, Vis};
 pub use fold::{FOLD_CELLS, FOLD_PX, FoldTable};
 pub use intent::{Allowed, How, Intent, OpenOpts, TabFields, Target, allowed};
 pub use layout::{Dir4, LayoutSnapshot, MoveTarget, Side};
 pub use model::{
     Attention, Axis, Draft, Focus, Fold, Group, GroupId, Node, Origin, OsWindow, Overlay,
-    OverlayId, OverlayKind, PlaceState, Rect, Ref, Refusal, Region, RightTab, Selection, SideFold,
-    Source, Tab, TabId, TempLayout, Version, WinId, WinSize, WindowEdge,
+    OverlayId, OverlayKind, PlaceState, Rect, Ref, Refusal, Region, Selection, SideFold, Source,
+    Tab, TabId, TempLayout, Version, WinId, WinSize, WindowEdge,
 };
 pub use multi::TearOut;
 pub use persist::{Pending, Resolved, load};

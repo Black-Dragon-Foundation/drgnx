@@ -2,8 +2,8 @@
 //! the door, the roles tree [D8], and the whole state as a snapshot.
 
 use crate::model::{
-    Draft, Focus, Group, GroupId, OverlayKind, Ref, Refusal, Region, RightTab, Selection, SideFold,
-    Tab, TabId, WinId, refuse,
+    Draft, Focus, Group, GroupId, OverlayKind, Ref, Refusal, Region, Selection, SideFold, Tab,
+    TabId, WinId, refuse,
 };
 
 /// A flat token: lists are bracketed by `Open` and `Close`.
@@ -160,13 +160,13 @@ impl Draft {
         }
         if win.right.visible {
             v.push(role(0, "region", "Right", "region:right".into(), false));
-            for t in RightTab::ALL {
+            for t in &self.kinds.panels {
                 v.push(role(
                     1,
                     "button",
-                    t.name(),
-                    format!("right:{}", t.name()),
-                    win.right.tab == t,
+                    &t.name,
+                    format!("right:{}", t.name),
+                    win.right.tab == t.name,
                 ));
             }
         }
@@ -210,7 +210,7 @@ impl Draft {
                     .map_or(sym("nil"), |t| QueryItem::Int(t.0 as i64)),
             ),
             "selection" => sel(win.selection.as_ref(), &mut out),
-            "detail" => sel(self.detail(w), &mut out),
+            "inspected" => sel(self.inspected(w), &mut out),
             "focus" => focus_tokens(&win.focus, &mut out),
             "fold" => {
                 let f = |x: SideFold| {

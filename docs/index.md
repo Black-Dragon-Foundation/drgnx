@@ -36,6 +36,8 @@ One Cargo workspace:
 | `app/` | the editor binary |
 | `xtask/` | repository tasks |
 
+The kit's components: [the dock](kit/dock.md) (`smidja`). The workbench's one store: [develop/workbench.md](develop/workbench.md).
+
 How a writing style reaches each agent: [`develop/writing-style.md`](develop/writing-style.md). Developer notes for the hub's crates are in [`develop/`](develop/runtime.md), carried over from the earlier drgnx;
 some of them still describe that version's Emacs side, and they are revised as the new editor replaces it.
 

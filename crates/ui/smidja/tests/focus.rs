@@ -161,7 +161,7 @@ fn overlays_never_take_region_space_or_enter_undo() {
     let before = wb.realisation(w).unwrap();
     ov(&mut wb, w, OverlayKind::Palette);
     ov(&mut wb, w, OverlayKind::Card);
-    wb.show_context(w, Target::Detail, true, U).unwrap();
+    wb.show_context(w, tgt("detail", None), true, U).unwrap();
     let after = wb.realisation(w).unwrap();
     assert_eq!(after.regions, before.regions);
     assert_eq!(after.tree, before.tree);

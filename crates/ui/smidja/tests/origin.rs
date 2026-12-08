@@ -105,10 +105,10 @@ fn a_program_never_changes_focus_visibility_right_tab_or_splits() {
     r("close", wb.close(t, P).is_ok());
     r("reopen", wb.reopen_closed(w, P).is_ok());
     r("select", wb.select(w, "file", "a", Source::Left, P).is_ok());
-    r("pin_detail", wb.pin_detail(w, None, P).is_ok());
+    r("pin_inspector", wb.pin_inspector(w, None, P).is_ok());
     r(
         "show_context",
-        wb.show_context(w, Target::Inbox(None), true, P).is_ok(),
+        wb.show_context(w, tgt("inbox", None), true, P).is_ok(),
     );
     r("navigate", wb.navigate(w, "work", P).is_ok());
     r(

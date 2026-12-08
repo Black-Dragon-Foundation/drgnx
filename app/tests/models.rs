@@ -68,6 +68,18 @@ fn decls() -> Vec<Decl> {
     v.push(Decl::TabKind {
         kind: s("terminal"),
     });
+    for (name, inspector, urgent) in [
+        ("inspect", true, false),
+        ("feed", false, true),
+        ("queue", false, true),
+    ] {
+        v.push(Decl::Panel(smidja::PanelDecl {
+            name: s(name),
+            icon: s(name),
+            inspector,
+            urgent,
+        }));
+    }
     v
 }
 

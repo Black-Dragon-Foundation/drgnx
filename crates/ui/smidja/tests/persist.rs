@@ -24,7 +24,7 @@ fn session_wb() -> (Draft, WinId) {
     open(&mut wb, w, file("p"), How::Preview);
     open(&mut wb, w, session("s1"), How::Pin);
     wb.navigate(w, "search", U).unwrap();
-    wb.show_context(w, Target::Agents, false, U).unwrap();
+    wb.show_context(w, tgt("agents", None), false, U).unwrap();
     wb.resize(w, Region::Left, 300, U).unwrap();
     open(&mut wb, w, output("build"), How::Pin);
     (wb, w)
@@ -54,7 +54,7 @@ fn saves_monitor_size_regions_place_right_tab_tree_refs_preview_order_bottom() {
         (w.left_visible, w.left_width, w.left_place.as_deref()),
         (true, 300, Some("search"))
     );
-    assert_eq!((w.right_visible, w.right_tab), (true, RightTab::Agents));
+    assert_eq!((w.right_visible, w.right_tab.as_str()), (true, "agents"));
     assert!(w.bottom_visible);
     assert_eq!(w.bottom_tabs.len(), 1);
     assert_eq!(w.bottom_tabs[0].r, output("build"));
@@ -105,7 +105,7 @@ fn never_saves_selection_focus_overlays_undo() {
     wb.full_size(w, U).unwrap();
     wb.full_size(w, U).unwrap();
     let a = wb.selection(w).cloned();
-    wb.pin_detail(w, a, U).unwrap();
+    wb.pin_inspector(w, a, U).unwrap();
     assert_eq!(wb.save(None), s1);
 }
 

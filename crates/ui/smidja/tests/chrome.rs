@@ -91,10 +91,10 @@ fn chrome_scene_for_flow_f0_at_1920() {
     );
     assert_eq!(wb.chrome(w, &measure).unwrap(), d);
     // the right's four tabs, Detail lit, and Detail's pin
-    let rt: Vec<&Element> = d.of_role(ChromeRole::RightTabItem).collect();
+    let rt: Vec<&Element> = d.of_role(ChromeRole::PanelTab).collect();
     assert_eq!(rt.len(), 4);
     assert!(rt[0].state.lit);
-    one(&d, ChromeRole::DetailPin);
+    one(&d, ChromeRole::InspectorPin);
     // focus that did not come by region cycling has no ring
     assert_eq!(d.of_role(ChromeRole::FocusRing).count(), 0);
     // ids are unique

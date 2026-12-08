@@ -6,9 +6,8 @@
 //! diffs by id and a hit test (`hit`) answers the element under a point. Hover, press and scroll are the glue's; the
 //! description carries only the model's state (active, preview, dirty, counts, focus).
 
-use crate::model::{
-    Draft, Focus, GroupId, Rect, Ref, Region, RightTab, SideFold, TabId, WinId, WindowEdge,
-};
+use crate::decl::PanelDecl;
+use crate::model::{Draft, Focus, GroupId, Rect, Ref, Region, SideFold, TabId, WinId, WindowEdge};
 
 /// What an element is. The glue's style table gives each role its look.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -46,8 +45,8 @@ pub enum ChromeRole {
     BottomStrip,
     RegionHeader,
     RegionTitle,
-    RightTabItem,
-    DetailPin,
+    PanelTab,
+    InspectorPin,
     SectionHeader,
     FoldStrip,
     FoldItem,
@@ -390,23 +389,17 @@ impl Draft {
 
         // the right: open (card, header with the four tabs, Detail's pin) or folded (the strip)
         if let Some(r) = reg(Region::Right).filter(|_| win.right.visible) {
-            let count = |t: RightTab| {
+            let count = |t: &PanelDecl| {
                 self.attention
                     .by_kind
                     .iter()
-                    .find(|(k, _)| k == t.name())
+                    .find(|(k, _)| *k == t.name)
                     .map_or(0, |x| x.1)
-            };
-            let icon = |t: RightTab| match t {
-                RightTab::Detail => "info",
-                RightTab::Agents => "bot",
-                RightTab::Inbox => "inbox",
-                RightTab::PullRequests => "git-pull-request",
             };
             if win.fold.right == SideFold::Folded {
                 let strip = b.push(ChromeRole::FoldStrip, 0, r, None);
                 let item = b.d(RAIL_ITEM);
-                for (i, t) in RightTab::ALL.into_iter().enumerate() {
+                for (i, t) in self.kinds.panels.iter().enumerate() {
                     let y = r.y + b.d(8) + i as i32 * (item + b.d(4));
                     b.push(
                         ChromeRole::FoldItem,
@@ -415,12 +408,11 @@ impl Draft {
                         Some(strip),
                     );
                     let e = b.last();
-                    e.name = t.name().into();
-                    e.icon = icon(t).into();
+                    e.name = t.name.clone();
+                    e.icon = t.icon.clone();
                     e.state.count = count(t);
-                    e.state.needs_you =
-                        matches!(t, RightTab::Agents | RightTab::Inbox) && count(t) > 0;
-                    e.state.changed = win.right.changed.contains(&t);
+                    e.state.needs_you = t.urgent && count(t) > 0;
+                    e.state.changed = win.right.changed.contains(&t.name);
                 }
             } else {
                 let card = b.push(ChromeRole::Card, Region::Right as u64, r, None);
@@ -435,7 +427,7 @@ impl Draft {
                     Some(card),
                 );
                 let mut x = r.x + b.d(6);
-                for (i, t) in RightTab::ALL.into_iter().enumerate() {
+                for (i, t) in self.kinds.panels.iter().enumerate() {
                     let n = count(t);
                     let label = if n > 0 { format!("{n}") } else { String::new() };
                     let tw = b.d(ICON + 2 * 8)
@@ -445,31 +437,36 @@ impl Draft {
                             0
                         };
                     b.push(
-                        ChromeRole::RightTabItem,
+                        ChromeRole::PanelTab,
                         i as u64,
                         rect(x, r.y, tw, hh),
                         Some(hdr),
                     );
                     b.text(&label, TextRole::Ui);
                     let e = b.last();
-                    e.icon = icon(t).into();
-                    e.state.lit = win.right.tab == t;
+                    e.name = t.name.clone();
+                    e.icon = t.icon.clone();
+                    e.state.lit = win.right.tab == t.name;
                     e.state.count = n;
-                    e.state.needs_you = matches!(t, RightTab::Agents | RightTab::Inbox) && n > 0;
-                    e.state.changed = win.right.changed.contains(&t);
+                    e.state.needs_you = t.urgent && n > 0;
+                    e.state.changed = win.right.changed.contains(&t.name);
                     x += tw;
                 }
-                if win.right.tab == RightTab::Detail {
+                if self
+                    .kinds
+                    .inspector()
+                    .is_some_and(|i| i.name == win.right.tab)
+                {
                     let bw = b.d(BUTTON);
                     b.push(
-                        ChromeRole::DetailPin,
+                        ChromeRole::InspectorPin,
                         0,
                         rect(r.x + r.w - bw - b.d(6), r.y + (hh - bw) / 2, bw, bw),
                         Some(hdr),
                     );
                     let e = b.last();
                     e.icon = "pin".into();
-                    e.state.active = win.right.detail_pin.is_some();
+                    e.state.active = win.right.pin.is_some();
                 }
             }
         }

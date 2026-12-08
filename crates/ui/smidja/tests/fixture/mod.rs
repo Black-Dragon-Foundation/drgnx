@@ -65,6 +65,20 @@ pub fn decls() -> Vec<Decl> {
     v.push(Decl::TabKind {
         kind: s("terminal"),
     });
+    // the side panel's tabs, in order: the first shows the selection
+    for (name, icon, inspector, urgent) in [
+        ("detail", "info", true, false),
+        ("agents", "bot", false, true),
+        ("inbox", "inbox", false, true),
+        ("pull-requests", "git-pull-request", false, false),
+    ] {
+        v.push(Decl::Panel(PanelDecl {
+            name: s(name),
+            icon: s(icon),
+            inspector,
+            urgent,
+        }));
+    }
     v.extend(preset_decls());
     v
 }
@@ -139,6 +153,14 @@ pub fn file(p: &str) -> Ref {
     Ref::File {
         path: format!("/p/{p}"),
         at: None,
+    }
+}
+
+/// A side panel's target: the panel's name and what it shows.
+pub fn tgt(panel: &str, key: Option<&str>) -> Target {
+    Target {
+        panel: s(panel),
+        key: key.map(s),
     }
 }
 

@@ -88,7 +88,7 @@ fn every_element_round_trips_to_its_command_id() {
         }
         // the right's four tabs: right-show with the tab's name
         let names: Vec<Vec<Val>> = d
-            .of_role(ChromeRole::RightTabItem)
+            .of_role(ChromeRole::PanelTab)
             .map(|e| {
                 let h = at(&d, e).expect("a right tab");
                 assert_eq!(h.command_id, "right-show");
@@ -116,7 +116,7 @@ fn every_element_round_trips_to_its_command_id() {
                 vec![int(g.0), Val::Sym("right".into())],
             ),
             (ChromeRole::StripMore, "group-more", vec![int(g.0)]),
-            (ChromeRole::DetailPin, "detail-pin", vec![]),
+            (ChromeRole::InspectorPin, "detail-pin", vec![]),
             (ChromeRole::WinMinimize, "window-minimize", vec![]),
             (ChromeRole::WinMaximize, "window-maximize", vec![]),
             (ChromeRole::WinClose, "window-close", vec![]),
@@ -197,5 +197,5 @@ fn a_card_alone_is_not_chrome_for_the_pointer() {
 fn kind_names_are_lisp_names() {
     assert_eq!(kind_name(ChromeRole::Tab), "tab");
     assert_eq!(kind_name(ChromeRole::TabClose), "tab-close");
-    assert_eq!(kind_name(ChromeRole::RightTabItem), "right-tab-item");
+    assert_eq!(kind_name(ChromeRole::PanelTab), "right-tab-item");
 }

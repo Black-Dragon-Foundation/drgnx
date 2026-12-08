@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use crate::intent::Intent;
 use crate::model::{
     Bottom, Center, Draft, Focus, Fold, GroupId, Left, Node, Origin, OsWindow, Parked, Refusal,
-    Right, RightTab, SideFold, TabId, Version, WinId, WinSize, refuse,
+    Right, SideFold, TabId, Version, WinId, WinSize, refuse,
 };
 
 /// What `tear_out` takes into a new OS window.
@@ -54,13 +54,11 @@ impl Draft {
                 full_size: None,
             },
             right: Right {
-                tab: RightTab::Detail,
+                tab: self.kinds.first_panel(),
                 visible: true,
                 width: rw,
-                detail_pin: None,
-                agents_conversation: None,
-                inbox_item: None,
-                pull_request: None,
+                pin: None,
+                keys: BTreeMap::new(),
                 changed: Vec::new(),
             },
             bottom: Bottom {

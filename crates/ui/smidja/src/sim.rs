@@ -55,7 +55,7 @@ pub enum Kind {
     Close,
     ReopenClosed,
     Select,
-    PinDetail,
+    PinInspector,
     ShowContext,
     Navigate,
     Focus,
@@ -184,6 +184,12 @@ fn some_group(wb: &Draft, w: WinId, rng: &mut Rng) -> GroupId {
     rng.pick(&wb.groups(w)).unwrap_or(GroupId(999_999))
 }
 
+/// A declared panel's name (the empty name when none is declared: the intent then refuses).
+fn panel_name(wb: &Draft, rng: &mut Rng) -> String {
+    let names: Vec<String> = wb.kinds.panels.iter().map(|p| p.name.clone()).collect();
+    rng.pick(&names).unwrap_or_default()
+}
+
 fn dir4(rng: &mut Rng) -> Dir4 {
     [Dir4::Left, Dir4::Right, Dir4::Up, Dir4::Down][rng.below(4)]
 }
@@ -233,7 +239,7 @@ pub fn step(wb: &mut Draft, rng: &mut Rng) -> Step {
             let src = match rng.below(4) {
                 0 => Source::Left,
                 1 => Source::Center(g, some_tab(wb, rng)),
-                2 => Source::Right(crate::model::RightTab::Agents),
+                2 => Source::Right(panel_name(wb, rng)),
                 _ => Source::Bottom,
             };
             let id = format!("i{}", rng.below(5));
@@ -247,15 +253,16 @@ pub fn step(wb: &mut Draft, rng: &mut Rng) -> Step {
             let pin = (rng.below(2) == 0)
                 .then(|| wb.selection(w).cloned())
                 .flatten();
-            (Kind::PinDetail, o, wb.pin_detail(w, pin, origin).is_ok())
+            (
+                Kind::PinInspector,
+                o,
+                wb.pin_inspector(w, pin, origin).is_ok(),
+            )
         }
         11 => {
-            let t = match rng.below(5) {
-                0 => Target::Detail,
-                1 => Target::Agents,
-                2 => Target::AgentsSession("s1".into()),
-                3 => Target::Inbox(None),
-                _ => Target::PullRequests(Some("7".into())),
+            let t = Target {
+                panel: panel_name(wb, rng),
+                key: (rng.below(2) == 0).then(|| format!("k{}", rng.below(3))),
             };
             (
                 Kind::ShowContext,

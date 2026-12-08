@@ -189,42 +189,12 @@ pub enum Region {
     Bottom,
 }
 
-/// The right's four fixed tabs [D1].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum RightTab {
-    Detail,
-    Agents,
-    Inbox,
-    PullRequests,
-}
-
-impl RightTab {
-    pub const ALL: [RightTab; 4] = [
-        RightTab::Detail,
-        RightTab::Agents,
-        RightTab::Inbox,
-        RightTab::PullRequests,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            RightTab::Detail => "detail",
-            RightTab::Agents => "agents",
-            RightTab::Inbox => "inbox",
-            RightTab::PullRequests => "pull-requests",
-        }
-    }
-
-    pub fn from_name(s: &str) -> Option<RightTab> {
-        RightTab::ALL.into_iter().find(|t| t.name() == s)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Left,
     Center(GroupId, TabId),
-    Right(RightTab),
+    /// The side panel's tab of this name.
+    Right(String),
     Bottom,
 }
 
@@ -361,15 +331,16 @@ pub struct Center {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Right {
-    pub tab: RightTab,
+    /// The shown panel's name (declared with [`crate::decl::Decl::Panel`]; empty until one is declared).
+    pub tab: String,
     pub visible: bool,
     pub width: u32,
-    pub detail_pin: Option<Selection>,
-    pub agents_conversation: Option<String>,
-    pub inbox_item: Option<String>,
-    pub pull_request: Option<String>,
-    /// Right tabs with a "changed" dot.
-    pub changed: Vec<RightTab>,
+    /// The selection that the inspector panel shows in place of the window's own (none: it follows the selection).
+    pub pin: Option<Selection>,
+    /// What each panel shows, by panel name (a conversation, an item, a request): the caller's key.
+    pub keys: BTreeMap<String, String>,
+    /// Panels with a "changed" dot.
+    pub changed: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

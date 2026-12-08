@@ -233,11 +233,11 @@ fn check_state(rule: Rule, wb: &Draft) -> Result<(), RuleBroken> {
                 {
                     return broken(rule, format!("window {}: two selections", w.id.0));
                 }
-                if wb.detail(w.id) != w.right.detail_pin.as_ref().or(w.selection.as_ref()) {
+                if wb.inspected(w.id) != w.right.pin.as_ref().or(w.selection.as_ref()) {
                     return broken(
                         rule,
                         format!(
-                            "window {}: Detail shows neither its pin nor the selection",
+                            "window {}: the inspector shows neither its pin nor the selection",
                             w.id.0
                         ),
                     );

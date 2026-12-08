@@ -6,8 +6,8 @@
 
 use crate::intent::Intent;
 use crate::model::{
-    Axis, Draft, Focus, GroupId, Node, Origin, Rect, Ref, Refusal, Region, RightTab, SideFold,
-    TabId, Version, WinId, refuse,
+    Axis, Draft, Focus, GroupId, Node, Origin, Rect, Ref, Refusal, Region, SideFold, TabId,
+    Version, WinId, refuse,
 };
 
 /// Where a split puts the new group.
@@ -69,7 +69,7 @@ pub struct LayoutSnapshot {
     pub left_place: Option<String>,
     pub left_visible: bool,
     pub left_width: u32,
-    pub right_tab: RightTab,
+    pub right_tab: String,
     pub right_visible: bool,
     pub right_width: u32,
     pub bottom_visible: bool,
@@ -405,7 +405,7 @@ impl Draft {
             left_place: win.left.place.clone(),
             left_visible: win.left.visible,
             left_width: win.left.width,
-            right_tab: win.right.tab,
+            right_tab: win.right.tab.clone(),
             right_visible: win.right.visible,
             right_width: win.right.width,
             bottom_visible: win.bottom.visible,
@@ -454,7 +454,7 @@ impl Draft {
         win.left.place = s.left_place.clone();
         win.left.visible = s.left_visible;
         win.left.width = s.left_width;
-        win.right.tab = s.right_tab;
+        win.right.tab = s.right_tab.clone();
         win.right.visible = s.right_visible;
         win.right.width = s.right_width;
         win.bottom.visible = s.bottom_visible;
