@@ -7,6 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::TrySendError;
 
 use notify::{EventKind, RecursiveMode, Watcher};
 use skra::StreamId;
@@ -19,22 +21,49 @@ use super::worktrees::{agent_of, check_inner};
 const QUEUE_CAP: usize = 1024;
 
 /// The producer's end of the queue ([`queue`]).
-struct Sender(std::sync::mpsc::Sender<Vec<PathBuf>>);
+struct Sender {
+    tx: std::sync::mpsc::SyncSender<Vec<PathBuf>>,
+    /// A word was dropped because the queue was full: everything is looked at again.
+    lost: Arc<AtomicBool>,
+}
 
 /// The consumer's end of the queue.
-struct Receiver(std::sync::mpsc::Receiver<Vec<PathBuf>>);
+struct Receiver {
+    rx: std::sync::mpsc::Receiver<Vec<PathBuf>>,
+    lost: Arc<AtomicBool>,
+}
 
 /// A queue of CAP words at most. A word is the paths the OS named; an empty one says that words were lost, so everything
-/// is looked at again.
-fn queue(_cap: usize) -> (Sender, Receiver) {
-    let (tx, rx) = std::sync::mpsc::channel();
-    (Sender(tx), Receiver(rx))
+/// is looked at again. A word that finds the queue full is dropped and leaves that mark: the queue never grows, and
+/// nothing is lost without the consumer knowing.
+fn queue(cap: usize) -> (Sender, Receiver) {
+    let (tx, rx) = std::sync::mpsc::sync_channel(cap);
+    let lost = Arc::new(AtomicBool::new(false));
+    (
+        Sender {
+            tx,
+            lost: lost.clone(),
+        },
+        Receiver { rx, lost },
+    )
 }
 
 impl Sender {
     /// WORD queued. False once the consumer is gone.
     fn send(&self, word: Vec<PathBuf>) -> bool {
-        self.0.send(word).is_ok()
+        match self.tx.try_send(word) {
+            Ok(()) => true,
+            Err(TrySendError::Disconnected(_)) => false,
+            Err(TrySendError::Full(_)) => {
+                self.lost.store(true, Ordering::SeqCst);
+                // the consumer may have emptied the queue meanwhile: a lost word then wakes it (in a full queue it
+                // finds the mark after the words it holds)
+                match self.tx.try_send(Vec::new()) {
+                    Ok(()) | Err(TrySendError::Full(_)) => true,
+                    Err(TrySendError::Disconnected(_)) => false,
+                }
+            }
+        }
     }
 }
 
@@ -42,18 +71,26 @@ impl Receiver {
     /// The next words, all that are queued, as one: the paths of them, or none when any of them said that words were
     /// lost (or the queue overflowed). None when the producer is gone and nothing is queued.
     fn next(&self) -> Option<Vec<PathBuf>> {
-        let mut paths = self.0.recv().ok()?;
-        while let Ok(more) = self.0.try_recv() {
-            paths.extend(more);
+        let mut paths = self.rx.recv().ok()?;
+        let mut lost = paths.is_empty();
+        while let Ok(more) = self.rx.try_recv() {
+            lost |= more.is_empty();
+            if !lost {
+                paths.extend(more);
+            }
         }
-        Some(paths)
+        lost |= self.lost.swap(false, Ordering::SeqCst);
+        Some(if lost { Vec::new() } else { paths })
     }
 }
 
 /// Whether P is build output of an agent's worktree (`<worktrees>/<id>/target/…`): a build makes the most events and
 /// none of them is a change the streams look at.
-fn is_build_output(_p: &Path, _worktrees: &Path) -> bool {
-    false
+fn is_build_output(p: &Path, worktrees: &Path) -> bool {
+    p.strip_prefix(worktrees).is_ok_and(|rel| {
+        let mut parts = rel.components();
+        parts.next().is_some() && parts.next().is_some_and(|c| c.as_os_str() == "target")
+    })
 }
 
 impl Service {
@@ -83,10 +120,17 @@ impl Service {
 
     fn start_watch(self: &Arc<Self>) -> villa::Result<notify::RecommendedWatcher> {
         let (tx, rx) = queue(QUEUE_CAP);
+        let worktrees = self.dir.join("worktrees");
         let os = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             let paths = match res {
                 Ok(ev) if matches!(ev.kind, EventKind::Access(_)) => return,
                 Ok(ev) if ev.need_rescan() => Vec::new(),
+                Ok(ev)
+                    if ev.paths.iter().all(|p| is_build_output(p, &worktrees))
+                        && !ev.paths.is_empty() =>
+                {
+                    return;
+                }
                 Ok(ev) => ev.paths,
                 // a lost word: everything is looked at again
                 Err(_) => Vec::new(),

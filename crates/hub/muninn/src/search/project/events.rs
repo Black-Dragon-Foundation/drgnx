@@ -6,8 +6,16 @@ use hrafn::WatchEvent;
 /// pass reads everything, as after the kernel's own overflow.
 pub(super) const EVENT_CAP: usize = 4096;
 
-/// EV queued behind HELD.
+/// EV queued behind HELD. A queue that is one overflow stays one; a queue that is full becomes one.
 pub(super) fn push_event(held: &mut Vec<WatchEvent>, ev: WatchEvent) {
+    if held.first() == Some(&WatchEvent::Overflow) {
+        return;
+    }
+    if held.len() >= EVENT_CAP {
+        held.clear();
+        held.push(WatchEvent::Overflow);
+        return;
+    }
     held.push(ev);
 }
 
