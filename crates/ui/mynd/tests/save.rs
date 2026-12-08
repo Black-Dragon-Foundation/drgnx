@@ -50,7 +50,7 @@ fn file_save_writes_through_document_save_and_a_refusal_is_a_notice() {
     docs.settle_saves(&notices);
     assert_eq!(docs.saves_pending(), 0, "the save's receipt did not land");
     assert_eq!(
-        eitri::read_string(&rw_path).expect("read the file"),
+        eitri::read_string(&rw_path, 1 << 20).expect("read the file"),
         "saved hello\n",
         "file.save did not write the document's text"
     );
@@ -62,7 +62,7 @@ fn file_save_writes_through_document_save_and_a_refusal_is_a_notice() {
     docs.settle_saves(&notices);
     assert_eq!(notices.len(), 1, "a read-only save posted no notice");
     assert_eq!(
-        eitri::read_string(&ro_path).expect("read the file"),
+        eitri::read_string(&ro_path, 1 << 20).expect("read the file"),
         "hello\n"
     );
     let untitled = docs.open_text(Document::untitled(DocId(77)));

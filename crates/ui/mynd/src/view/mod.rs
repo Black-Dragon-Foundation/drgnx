@@ -215,15 +215,34 @@ impl Documents {
         obj
     }
 
-    /// The one writer: edit ED by BY in the document of view V.
+    /// Edit ED by BY in the document of view V, through the one writer ([`crate::DocStore::edit`]); the edit's version.
     pub fn edit(
         &mut self,
         _e: &mut Engine,
         _v: Obj<ViewModel>,
         _by: WriterId,
         _ed: Edit,
-    ) -> villa::Result<()> {
-        Ok(())
+    ) -> villa::Result<u64> {
+        Ok(0)
+    }
+
+    /// The document store: a handle to the one owner of the documents, for another thread (an extension's).
+    pub fn store(&self) -> crate::DocStore {
+        crate::DocStore::new()
+    }
+
+    /// Documents over STORE.
+    pub fn with_store(_store: crate::DocStore) -> Documents {
+        Documents::new()
+    }
+
+    /// Take the store's changes from the bus: each view and excerpt set over a changed document gets the store's version
+    /// (all of them after a lag the bus could not serve). Never waits.
+    pub fn follow(&mut self, _e: &mut Engine) {}
+
+    /// The number the store gave view V (the extension API's name for it).
+    pub fn view_number(&self, _v: Obj<ViewModel>) -> u64 {
+        0
     }
 
     /// Put BY's selections in view V.

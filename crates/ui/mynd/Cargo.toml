@@ -34,10 +34,13 @@ skra = { path = "../../core/skra", version = "0.1.0" }
 # file.save: a refused save is a notice (tidindi); the command's value is JSON (bod)
 tidindi = { path = "../../std/tidindi", version = "0.1.0" }
 serde_json.workspace = true
+# the document store: one lock (saman) over the documents, each edit one version on a change bus (straumr)
+saman.workspace = true
+straumr = { path = "../../hub/straumr", version = "0.1.0" }
 
 [dev-dependencies]
 raun.workspace = true
-saman.workspace = true
+proptest.workspace = true
 stund = { workspace = true, features = ["test-hooks"] }
 # a canvas without its label does not compile (tests/compile)
 trybuild.workspace = true
