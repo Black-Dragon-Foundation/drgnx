@@ -149,7 +149,7 @@ pub fn golden_dir() -> PathBuf {
 }
 
 /// COMPARE `actual` with the golden file NAME. With a file `tests/golden/UPDATE` present, the golden files are
-/// written instead (and the test fails, so that the marker is never left in).
+/// written instead (`no_update_marker_is_left` fails, so that the marker is never left in).
 pub fn golden(name: &str, actual: &str) {
     let path = golden_dir().join(name);
     if golden_dir().join("UPDATE").exists() {
@@ -157,7 +157,7 @@ pub fn golden(name: &str, actual: &str) {
             std::fs::create_dir_all(parent).unwrap();
         }
         eitri::replace_file(&path, actual.as_bytes()).unwrap();
-        panic!("golden file {name} written: review it, then remove tests/golden/UPDATE");
+        return;
     }
     let want = eitri::read_string(&path, eitri::SMALL_FILE)
         .unwrap_or_else(|e| panic!("golden file {name} is missing ({e}): add it"));

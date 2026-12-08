@@ -14,7 +14,7 @@ const PROJECTS: &[&str] = &["$x", "a b", "it's", "plain"];
 
 const CASES: &[Case] = &[
     ("prog jo", &["jobs"]),
-    ("prog inn", &[]),
+    ("prog inner", &[]),
     ("prog jobs al", &["allow"]),
     ("prog jobs allow --tier ", &["full", "reduced"]),
     ("prog jobs allow ", PROJECTS),
@@ -121,6 +121,14 @@ fn scripts_match_golden() {
     common::golden("complete/prog.zsh", &heiti::script(&t, Shell::Zsh));
     common::golden("complete/prog.bash", &heiti::script(&t, Shell::Bash));
     common::golden("complete/prog.fish", &heiti::script(&t, Shell::Fish));
+}
+
+#[test]
+fn no_update_marker_is_left() {
+    assert!(
+        !common::golden_dir().join("UPDATE").exists(),
+        "remove tests/golden/UPDATE: it makes the golden tests write, not compare"
+    );
 }
 
 #[test]
