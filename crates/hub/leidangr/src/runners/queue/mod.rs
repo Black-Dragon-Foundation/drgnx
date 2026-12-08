@@ -2182,6 +2182,9 @@ impl Queue {
 
     /// Runner NAME on a new SESSION (a reconnect, or a changed profile): it says `hello` now and is ready at its
     /// `hello-ok`; its strikes stay. False when no runner of that name is known.
+    ///
+    /// The old session ends without a `Lost` (closing it stops its reader), so a health check that ran on it is dropped
+    /// here, as `link_lost` drops one, never judged: a fresh check is due at once on the new link.
     pub(super) fn set_session_in(&self, st: &mut Core, name: &str, session: Session) -> bool {
         let Some(r) = st.runners.get_mut(name) else {
             return false;
@@ -2192,6 +2195,16 @@ impl Queue {
         });
         r.session = session;
         r.state = RunnerState::Unreachable { since: 0 };
+        let canary = r.check.take().and_then(|c| {
+            r.next_check = 1;
+            tracing::info!(
+                "runners: {name}: a new link replaced the one of the health check; it runs again"
+            );
+            c.canary
+        });
+        if let Some(job) = canary {
+            self.dropped_canary(st, &job, crate::clock::wall_secs() as u64);
+        }
         true
     }
 
