@@ -1,6 +1,6 @@
 //! The `buffers` and `views` interfaces of the API, called from Luau against the real editor: an extension's edit is an
 //! event by the writer the hub's registry gave it, reads are bounded, and a view answers for the user's cursors and rows.
-//! The editor's documents are behind `sattr::surface::Surface`; the test implements it over a `skjal::Docs`.
+//! The editor's documents are behind `skjal::surface::Surface`; the test implements it over a `skjal::Docs`.
 //!
 //! test-pattern: pure (D) over real files in the sandbox's temp HOME; the editor and the Luau host are the real ones.
 
