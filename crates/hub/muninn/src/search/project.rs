@@ -30,6 +30,8 @@
 //!   Idle, it stays idle until a wake finds a key missing or a down source is due. What it does is published as a
 //!   [`Status`].
 
+mod events;
+
 use super::caches::Caches;
 use super::history::{Filter, History, HistoryStatus, SyncReport};
 use super::manage::{META_STATE, PauseWhy, RootState, UserSet, UserState};
@@ -646,7 +648,7 @@ impl Project {
                 let Some(inner) = weak.upgrade() else { return };
                 {
                     let mut held = saman::lock(&inner.events);
-                    held.get_or_insert_with(Vec::new).push(ev);
+                    events::push_event(held.get_or_insert_with(Vec::new), ev);
                 }
                 inner.arrived.send_modify(|n| *n += 1);
             }

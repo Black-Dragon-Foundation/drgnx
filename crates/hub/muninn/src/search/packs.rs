@@ -394,3 +394,45 @@ async fn hold_all(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: pure (files in a temp dir).
+    use super::*;
+
+    /// A store the registry holds open, and the caller's `open` list does not name, is reported through that one open
+    /// handle. No second opener runs on its file: that would delete the `building` segment of a merge in flight.
+    #[test]
+    fn the_sweep_reuses_the_open_store_and_opens_no_second() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let caches = Caches::new(dir.path());
+            let store = caches
+                .open_store("proj", Arc::new(hrafn::chunk::Parsers::text_only()))
+                .unwrap();
+            let path = CodeStore::path_of(dir.path(), "proj");
+            let building = |c: &rusqlite::Connection| -> i64 {
+                c.query_row(
+                    "select count(*) from ngram_seg where state = 'building'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            };
+            // a merge in flight: its `building` segment is in the file
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute("insert into ngram_seg(state) values ('building')", [])
+                .unwrap();
+            assert_eq!(building(&c), 1);
+            let cache = hrafn::VectorCache::open_writer(
+                dir.path(),
+                &"a".repeat(64),
+                r#"{"model_id":"test-model","dims":4}"#,
+            )
+            .unwrap();
+            hold_all(&caches, &cache, &[], 1).await.unwrap();
+            assert_eq!(building(&c), 1, "the sweep did not open the file again");
+            assert!(!store.is_closed(), "the open store is still the open one");
+        });
+    }
+}

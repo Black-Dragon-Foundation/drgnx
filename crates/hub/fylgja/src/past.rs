@@ -456,6 +456,12 @@ impl History {
         self.reads.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Test: what a scan holds while it runs; a handler's call must answer while this is held.
+    #[cfg(test)]
+    fn hold_scan(&self) -> MutexGuard<'_, Inner> {
+        lock(&self.inner)
+    }
+
     /// `scan`, and whether the index changed: every folder is read again (the start, or the OS lost events).  The walk
     /// is stat-only: the files' size and change time are compared with the known ones held in memory; when nothing is
     /// new, changed or gone nothing is opened, written or listed.

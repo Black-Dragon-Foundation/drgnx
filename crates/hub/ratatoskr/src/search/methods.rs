@@ -19,6 +19,7 @@
 
 mod models;
 mod serve;
+mod slots;
 mod transfer;
 
 use super::engine_pool::EnginePool;

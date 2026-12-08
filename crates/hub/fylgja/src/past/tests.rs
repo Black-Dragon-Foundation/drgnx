@@ -470,3 +470,35 @@ fn a_touched_scan_reads_only_the_folders_the_os_named_and_a_full_scan_reads_all(
     std::fs::remove_file(&pb).unwrap();
     assert_eq!(h.history.scan_touched(&[pb]).unwrap(), (1, true));
 }
+
+/// A scan holds what it needs for as long as it runs. Every call a handler makes on a runtime worker still answers
+/// meanwhile: none of them waits for the scan.
+#[test]
+fn a_held_scan_does_not_stop_the_calls_of_the_handlers() {
+    let h = Home::new();
+    h.claude("5f0c", "count the apples");
+    h.history.scan().unwrap();
+    let (done, answered) = std::sync::mpsc::channel();
+    let held = h.history.hold_scan();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let roots = h.history.roots().unwrap();
+            h.history.configure(h.state.join(DB), roots);
+            assert!(!h.history.dirs().is_empty());
+            assert_eq!(h.history.count(), 1);
+            assert_eq!(h.history.sessions().len(), 1);
+            let hits = h.history.search("apples").unwrap();
+            let found = h.history.find(PastProvider::Claude, "5f0c").is_ok();
+            let drift = h.history.drift().is_ok();
+            done.send((hits.len(), found, drift)).unwrap();
+        });
+        let got = answered.recv_timeout(std::time::Duration::from_secs(10));
+        // released first, so that a call that waited ends and the scope can join it
+        drop(held);
+        assert_eq!(
+            got.ok(),
+            Some((1, true, true)),
+            "the calls answered while the scan ran"
+        );
+    });
+}

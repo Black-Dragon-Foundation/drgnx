@@ -807,6 +807,76 @@ fn acp_v2_defaults_per_profile() {
     );
 }
 
+/// A set of overrides whose write to `runtime.db` fails is refused with an error: it is not applied, not published on the
+/// bus and not answered as applied. (The write fails here because the store's thread has ended, as it does at the hub's
+/// stop.)
+#[test]
+fn a_failed_write_of_the_overrides_is_an_error_and_changes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    let db_dir = tempfile::tempdir().unwrap();
+    let (store, db) = vitni::runtime_db::open(db_dir.path()).unwrap();
+    let s = Settings::new();
+    let bus = straumr::Bus::new(straumr::Limits::default());
+    saman::block_on_current(async {
+        s.open(config.clone(), db);
+        s.publish_to(bus.clone());
+        s.refresh().await;
+    });
+    store.shutdown();
+    let id = straumr::StoreId::from(crate::BUS_STORE);
+    let before = bus.head(&id).map(|c| c.version);
+    let set = vec![overrides::Override {
+        name: "agents.history".into(),
+        value: json!(false),
+        source: "test".into(),
+    }];
+    let got = saman::block_on_current(s.set_overrides(None, set));
+    assert!(got.is_err(), "a failed write is an error, not {got:?}");
+    assert!(s.global_overrides().is_empty(), "nothing is applied");
+    assert!(
+        s.current().loaded.values.agents_history,
+        "the value in effect is the old one"
+    );
+    assert_eq!(
+        bus.head(&id).map(|c| c.version),
+        before,
+        "nothing is published"
+    );
+}
+
+/// What is in effect moves from several threads at once: every version is published once, in order. A version that
+/// came before an older one would be counted by the bus as a restart.
+#[test]
+fn the_versions_of_the_settings_are_published_in_order() {
+    const THREADS: u64 = 4;
+    const EACH: u64 = 2000;
+    let s = Settings::new();
+    let bus = straumr::Bus::new(straumr::Limits::default());
+    s.publish_to(bus.clone());
+    let id = straumr::StoreId::from(crate::BUS_STORE);
+    let start = bus.head(&id).map_or(0, |c| c.version);
+    std::thread::scope(|scope| {
+        for _ in 0..THREADS {
+            scope.spawn(|| {
+                for _ in 0..EACH {
+                    s.moved();
+                }
+            });
+        }
+    });
+    let m = bus.metrics();
+    assert_eq!(
+        m.restarts, 0,
+        "no version was published before an older one"
+    );
+    assert_eq!(m.duplicates, 0);
+    assert_eq!(
+        bus.head(&id).map(|c| c.version),
+        Some(start + THREADS * EACH)
+    );
+}
+
 /// `search.rules` reads as a table of the three lists, from the file and from the editor's JSON alike; a key that is
 /// none of them is refused.
 #[test]

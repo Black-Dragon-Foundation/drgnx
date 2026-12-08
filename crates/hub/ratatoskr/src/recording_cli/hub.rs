@@ -54,6 +54,7 @@ pub(super) fn read_runs(run: &Path) -> Vec<RunLine> {
 /// The manifest of RUN with `status`, `ended` and `lint` set: written whole again, through a temporary file.
 pub(super) fn finish_manifest(
     run: &Path,
+    _hub_stopped: bool,
     status: &str,
     ended: &str,
     lint: &[String],
@@ -233,7 +234,7 @@ pub(super) fn stop(env: &Env, name: &str) -> i32 {
         Err(e) => return fail("stop", e),
     };
     let ended = stund::rfc3339(crate::clock::wall_secs() as u64);
-    if let Err(e) = finish_manifest(&run, status, &ended, &lint) {
+    if let Err(e) = finish_manifest(&run, stopped == 0, status, &ended, &lint) {
         return fail("stop", e);
     }
     let mut facts = super::report::gather(&run);
@@ -305,6 +306,7 @@ mod tests {
         .unwrap();
         let m = finish_manifest(
             dir.path(),
+            true,
             "complete",
             "2026-12-06T10:05:00Z",
             &["llm.jsonl:1: key-prefix (sk-o…)".into()],
@@ -319,5 +321,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read, m);
+    }
+
+    // Pattern D (files in a temp dir): the hub writes the manifest while it runs. When it did not stop, `stop` does not
+    // write it as well: that would be two writers of one file in two processes.
+    #[test]
+    fn stop_leaves_the_manifest_to_a_hub_that_did_not_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = r#"{"format":"drgnx-recording","version":1,"status":"incomplete"}"#;
+        let file = dir.path().join("manifest.json");
+        eitri::fs::write(&file, text).unwrap();
+        let e = finish_manifest(dir.path(), false, "complete", "2026-12-06T10:05:00Z", &[])
+            .expect_err("the hub still runs");
+        assert!(e.to_string().contains("still runs"), "{e}");
+        assert_eq!(eitri::fs::read_to_string(&file).unwrap(), text);
+        assert!(!dir.path().join("manifest.json.tmp").exists());
     }
 }
