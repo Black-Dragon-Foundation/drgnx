@@ -235,7 +235,8 @@ impl Reader {
 }
 
 pub struct CodeStore {
-    store: Option<Store>,
+    /// The store thread, until [`CodeStore::closer`] takes it to end it.
+    store: Mutex<Option<Store>>,
     reader: Reader,
     /// The store thread's one writer: only `snapshot.rs` and its children can call it (the type's methods are private
     /// there), so no other module writes a row.
@@ -319,7 +320,7 @@ impl CodeStore {
         let (store, handle) = Store::spawn(spec())?;
         let shared = Arc::new(crate::reads::Shared::open(path)?);
         Ok(CodeStore {
-            store: Some(store),
+            store: Mutex::new(Some(store)),
             writer: crate::snapshot::Writer::new(handle.clone()),
             reader: Reader(handle),
             memo: Default::default(),
@@ -524,10 +525,65 @@ impl CodeStore {
     }
 
     /// Stop the store thread and close the connection. Blocking: not for an async worker.
-    pub fn shutdown(mut self) {
-        if let Some(s) = self.store.take() {
+    pub fn shutdown(self) {
+        let taken = saman::lock(&self.store).take();
+        if let Some(s) = taken {
             s.shutdown();
         }
+    }
+
+    /// What ends this store's thread, whoever else holds the store: [`Closer::close`] queues the stop behind the writes
+    /// already queued, waits for the thread to end and so for the connection to close. It blocks, so it runs on a
+    /// blocking pool and never on an async worker. After it every call on the store (any clone of its `Arc`) is
+    /// `Closed`, and [`CodeStore::is_closed`] is true.
+    pub fn closer(&self) -> Closer {
+        Closer(saman::lock(&self.store).take())
+    }
+
+    /// Whether the store's thread has ended (or is ending): a closed store answers no call, and its file is free for
+    /// another opener.
+    pub fn is_closed(&self) -> bool {
+        saman::lock(&self.store).is_none()
+    }
+}
+
+/// The end of one store's thread ([`CodeStore::closer`]).
+pub struct Closer(Option<Store>);
+
+impl Closer {
+    /// Queue the stop and wait for the thread to end. Blocking.
+    pub fn close(self) {
+        if let Some(s) = self.0 {
+            s.shutdown();
+        }
+    }
+}
+
+/// The open code stores of one state, by file: the one owner of "which handle is on this file". While a store of a file is
+/// open, a second open gets that store and not a second thread on the file; a closed store ([`CodeStore::closer`]) is
+/// never handed out. The hub's caches hold one ([`CodeStores::open_project`] is the project's, the manager's and the packs'
+/// sweep's one opener).
+#[derive(Default)]
+pub struct CodeStores(Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<CodeStore>>>);
+
+impl CodeStores {
+    /// Project ID's store under STATE as [`CodeStore::open_project`] opens it, or the one already open on that file.
+    pub fn open_project(
+        &self,
+        state: &Path,
+        id: &str,
+        parsers: Arc<crate::chunk::Parsers>,
+    ) -> Result<Arc<CodeStore>, StoreError> {
+        let path = CodeStore::path_of(state, id);
+        // the lock is held over the open: two openers of one file never both open it
+        let mut open = saman::lock(&self.0);
+        open.retain(|_, w| w.upgrade().is_some_and(|s| !s.is_closed()));
+        if let Some(store) = open.get(&path).and_then(std::sync::Weak::upgrade) {
+            return Ok(store);
+        }
+        let store = Arc::new(CodeStore::open_project(state, id, parsers)?);
+        open.insert(path, Arc::downgrade(&store));
+        Ok(store)
     }
 }
 
