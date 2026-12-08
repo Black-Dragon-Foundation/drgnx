@@ -183,6 +183,7 @@ fn ready(q: &Queue, runner: &str, free_mib: i64, slots: &[String], images: &[&st
         slots: slots.to_vec(),
         images: images.iter().map(|i| i.to_string()).collect(),
         on_battery: false,
+        sampled_ms: 0,
     };
     frame(q, runner, f, now);
 }
@@ -634,6 +635,7 @@ fn mac_goes_quiet(on_battery: bool) -> (tempfile::TempDir, Arc<Queue>) {
         slots: vec![],
         images: vec![],
         on_battery,
+        sampled_ms: 0,
     };
     frame(&q, "m1", f, 100);
     let mut s = job("x1", Priority::P3, 64);

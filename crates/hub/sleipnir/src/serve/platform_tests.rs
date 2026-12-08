@@ -1,22 +1,22 @@
 //! `serve` against a fake [`Platform`]: the protocol loop reaches the machine only through it (the platform split,
 //! `docs/develop/sleipnir.md`, "Platforms").
 
-use super::platform::fake::{Calls, Fake, Up};
+use super::platform::fake::{Calls, Fake, Shared, Up};
 use super::*;
+use crate::proto::FrameReader;
 use crate::sync::guard::{GB, Why};
 use crate::sync::register::Register;
 use forseti::disk::{DiskItem, ItemKind};
 use forseti::safety::Level;
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 /// What `serve` wrote, shared with the test.
 #[derive(Clone, Default)]
-struct Out(Rc<RefCell<Vec<u8>>>);
+struct Out(Shared<Vec<u8>>);
 
 impl Write for Out {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        self.0.borrow_mut().extend_from_slice(b);
+        saman::lock(&self.0).extend_from_slice(b);
         Ok(b.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -27,7 +27,7 @@ impl Write for Out {
 impl Out {
     /// The frames written since the last call.
     fn take(&self) -> Vec<Frame> {
-        let bytes = std::mem::take(&mut *self.0.borrow_mut());
+        let bytes = std::mem::take(&mut *saman::lock(&self.0));
         let mut r = FrameReader::new(&bytes[..]);
         let mut v = vec![];
         while let Some(f) = r.read().unwrap() {
@@ -37,16 +37,16 @@ impl Out {
     }
 }
 
-fn serve(d: &Path) -> (Serve<Out>, Out, Rc<RefCell<Calls>>, Up) {
-    serve_with(d, Profile::Dedicated, Rc::default())
+fn serve(d: &Path) -> (Serve<Out>, Out, Shared<Calls>, Up) {
+    serve_with(d, Profile::Dedicated, Shared::default())
 }
 
 /// [`serve`] as PROFILE, with the fake's memory-pressure level shared with the test.
 fn serve_with(
     d: &Path,
     profile: Profile,
-    pressure: Rc<Cell<Option<Level>>>,
-) -> (Serve<Out>, Out, Rc<RefCell<Calls>>, Up) {
+    pressure: Shared<Option<Level>>,
+) -> (Serve<Out>, Out, Shared<Calls>, Up) {
     serve_reserving(d, profile, pressure, None)
 }
 
@@ -54,55 +54,48 @@ fn serve_with(
 fn serve_reserving(
     d: &Path,
     profile: Profile,
-    pressure: Rc<Cell<Option<Level>>>,
+    pressure: Shared<Option<Level>>,
     reserve_mib: Option<u64>,
-) -> (Serve<Out>, Out, Rc<RefCell<Calls>>, Up) {
+) -> (Serve<Out>, Out, Shared<Calls>, Up) {
     serve_full(d, profile, pressure, reserve_mib, None)
 }
 
 /// A dedicated [`serve`] with `--island ISLAND`.
-fn serve_island(d: &Path, island: &str) -> (Serve<Out>, Out, Rc<RefCell<Calls>>, Up) {
-    serve_full(d, Profile::Dedicated, Rc::default(), None, Some(island))
+fn serve_island(d: &Path, island: &str) -> (Serve<Out>, Out, Shared<Calls>, Up) {
+    serve_full(d, Profile::Dedicated, Shared::default(), None, Some(island))
 }
 
 /// [`serve_reserving`], with `--island`.
 fn serve_full(
     d: &Path,
     profile: Profile,
-    pressure: Rc<Cell<Option<Level>>>,
+    pressure: Shared<Option<Level>>,
     reserve_mib: Option<u64>,
     island: Option<&str>,
-) -> (Serve<Out>, Out, Rc<RefCell<Calls>>, Up) {
-    serve_up(
-        d,
-        profile,
-        pressure,
-        reserve_mib,
-        island,
-        Rc::new(RefCell::new(BTreeSet::new())),
-    )
+) -> (Serve<Out>, Out, Shared<Calls>, Up) {
+    serve_up(d, profile, pressure, reserve_mib, island, Up::default())
 }
 
 /// [`serve_full`] over the attempt units UP says are running: a `serve` started again beside what an earlier one left.
 fn serve_up(
     d: &Path,
     profile: Profile,
-    pressure: Rc<Cell<Option<Level>>>,
+    pressure: Shared<Option<Level>>,
     reserve_mib: Option<u64>,
     island: Option<&str>,
     up: Up,
-) -> (Serve<Out>, Out, Rc<RefCell<Calls>>, Up) {
+) -> (Serve<Out>, Out, Shared<Calls>, Up) {
     try_serve_up(d, profile, pressure, reserve_mib, island, up).unwrap()
 }
 
 /// A started `serve`, its output, the fake platform's calls and the fake's state.
-type Started = (Serve<Out>, Out, Rc<RefCell<Calls>>, Up);
+type Started = (Serve<Out>, Out, Shared<Calls>, Up);
 
 /// [`serve_up`], as the `Result` of starting.
 fn try_serve_up(
     d: &Path,
     profile: Profile,
-    pressure: Rc<Cell<Option<Level>>>,
+    pressure: Shared<Option<Level>>,
     reserve_mib: Option<u64>,
     island: Option<&str>,
     up: Up,
@@ -114,18 +107,39 @@ fn try_serve_up(
 fn try_serve_as(
     d: &Path,
     profile: Profile,
-    pressure: Rc<Cell<Option<Level>>>,
+    pressure: Shared<Option<Level>>,
     reserve_mib: Option<u64>,
     island: Option<&str>,
     up: Up,
     tweak: impl FnOnce(&mut Config),
 ) -> villa::Result<Started> {
-    let calls = Rc::new(RefCell::new(Calls::default()));
+    let out = Out::default();
+    let island = island.map(str::to_string);
+    let tweak = move |c: &mut Config| {
+        c.reserve_mib = reserve_mib;
+        c.island = island;
+        tweak(c);
+    };
+    let (s, calls) = start_on(d, profile, pressure, up.clone(), tweak, out.clone())?;
+    Ok((s, out, calls, up))
+}
+
+/// A `serve` as PROFILE on the fake (its pressure level and its units UP shared with the test), with TWEAK applied to
+/// the config, writing to OUT.
+fn start_on<W: Write>(
+    d: &Path,
+    profile: Profile,
+    pressure: Shared<Option<Level>>,
+    up: Up,
+    tweak: impl FnOnce(&mut Config),
+    out: W,
+) -> villa::Result<(Serve<W>, Shared<Calls>)> {
+    let calls = Shared::<Calls>::default();
     let runtime = d.join("run");
     fs::create_dir_all(&runtime).unwrap();
     let fake = Fake {
         calls: calls.clone(),
-        up: up.clone(),
+        up,
         pressure,
         ..Fake::new(runtime)
     };
@@ -137,18 +151,106 @@ fn try_serve_as(
         name: "fake".into(),
         watchdog: None,
         allow: Default::default(),
-        reserve_mib,
+        reserve_mib: None,
         io_pct: None,
-        island: island.map(str::to_string),
+        island: None,
         features: vec![],
         exe: None,
         scheduler: None,
         light: false,
     };
     tweak(&mut cfg);
-    let out = Out::default();
-    let s = Serve::with_platform(cfg, out.clone(), Box::new(fake))?;
-    Ok((s, out, calls, up))
+    let s = Serve::with_platform(cfg, out, Box::new(fake))?;
+    Ok((s, calls))
+}
+
+/// [D] (serve frame loop design: a `ready` may be one read old) a `ready` says when the machine was read for it, on the
+/// runner's clock.
+#[test]
+fn a_ready_says_when_its_values_were_read() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out, _, _) = serve(d.path());
+    let before = now_ms();
+    assert!(s.ready() == Next::Go);
+    let after = now_ms();
+    let Some(Frame::Ready { sampled_ms, .. }) = out.take().into_iter().next() else {
+        panic!("no ready");
+    };
+    assert!(
+        (before..=after).contains(&sampled_ms),
+        "{before} <= {sampled_ms} <= {after}"
+    );
+}
+
+/// A link the hub does not read: each write waits until the test lets the link go (drops its end of GATE), and says
+/// first that it has begun (ENTERED); then it keeps what it is given.
+struct Held {
+    gate: mpsc::Receiver<()>,
+    entered: mpsc::Sender<()>,
+    out: Shared<Vec<u8>>,
+}
+
+impl Write for Held {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        annall::done(self.entered.send(()), "the test reads no more");
+        // the test's end of the gate dropped: the hub reads again
+        annall::done(self.gate.recv(), "the gate is open");
+        saman::lock(&self.out).extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// [D] (serve frame loop design, item 1a) The loop writes through the writer thread's bounded queue: while the hub
+/// reads nothing, pongs are queued and the loop goes on; a full queue ends the link at once (a fault, never a wait);
+/// once the hub reads, what was queued goes out in order.
+#[test]
+fn a_pong_is_queued_while_the_pipe_is_full() {
+    let d = tempfile::tempdir().unwrap();
+    let (open, gate) = mpsc::channel::<()>();
+    let (entered_tx, entered) = mpsc::channel();
+    let written = Shared::<Vec<u8>>::default();
+    let held = Held {
+        gate,
+        entered: entered_tx,
+        out: written.clone(),
+    };
+    let (outbox, writer) = outbox::start(held, 2).unwrap();
+    let (mut s, _calls) = start_on(
+        d.path(),
+        Profile::Dedicated,
+        Shared::default(),
+        Up::default(),
+        |_| {},
+        outbox,
+    )
+    .unwrap();
+    let ping = |at| Frame::Ping { at, ms: at * 1000 };
+    // the writer takes the first pong and waits on the link
+    assert!(s.handle(ping(1)) == Next::Go);
+    entered.recv().unwrap();
+    // two more fill the queue: the loop answers them and goes on
+    assert!(s.handle(ping(2)) == Next::Go, "a pong is queued");
+    assert!(s.handle(ping(3)) == Next::Go, "a pong is queued");
+    // the queue is full: the link ends now, rather than the loop waiting for it
+    assert!(
+        s.handle(ping(4)) == Next::Stop,
+        "a full queue is a link fault"
+    );
+    drop(open);
+    drop(s);
+    writer.join().unwrap();
+    let bytes = std::mem::take(&mut *saman::lock(&written));
+    let mut r = FrameReader::new(&bytes[..]);
+    let mut pongs = vec![];
+    while let Some(f) = r.read().unwrap() {
+        if let Frame::Pong { at, .. } = f {
+            pongs.push(at);
+        }
+    }
+    assert_eq!(pongs, vec![1, 2, 3], "what was queued went out, in order");
 }
 
 /// [D] (container-git-reset-org-folder: git climbing out of a cache reset the org folder) A runner folder inside a
@@ -157,8 +259,15 @@ fn try_serve_as(
 fn a_runner_root_inside_a_git_tree_is_refused() {
     let d = tempfile::tempdir().unwrap();
     fs::create_dir_all(d.path().join(".git")).unwrap();
-    let up = Rc::new(RefCell::new(BTreeSet::new()));
-    let Err(e) = try_serve_up(d.path(), Profile::Dedicated, Rc::default(), None, None, up) else {
+    let up = Up::default();
+    let Err(e) = try_serve_up(
+        d.path(),
+        Profile::Dedicated,
+        Shared::default(),
+        None,
+        None,
+        up,
+    ) else {
         panic!("a runner folder in a git work tree started");
     };
     let e = e.to_string();
@@ -167,12 +276,12 @@ fn a_runner_root_inside_a_git_tree_is_refused() {
         "{e}"
     );
     let clean = tempfile::tempdir().unwrap();
-    let up = Rc::new(RefCell::new(BTreeSet::new()));
+    let up = Up::default();
     assert!(
         try_serve_up(
             clean.path(),
             Profile::Dedicated,
-            Rc::default(),
+            Shared::default(),
             None,
             None,
             up
@@ -289,8 +398,12 @@ fn hello_and_probe_come_from_the_platform() {
 #[test]
 fn the_available_memory_and_the_set_reserve_reach_the_hub() {
     let d = tempfile::tempdir().unwrap();
-    let (mut s, out, _, _) =
-        serve_reserving(d.path(), Profile::Workstation, Rc::default(), Some(1024));
+    let (mut s, out, _, _) = serve_reserving(
+        d.path(),
+        Profile::Workstation,
+        Shared::default(),
+        Some(1024),
+    );
     assert!(
         s.handle(Frame::Hello {
             version: PROTO_VERSION,
@@ -323,11 +436,11 @@ fn the_available_memory_and_the_set_reserve_reach_the_hub() {
 
 /// A workstation `serve` on the fake, with TWEAK applied to its config.
 fn serve_tweaked(d: &Path, tweak: impl FnOnce(&mut Config)) -> (Serve<Out>, Out) {
-    let up = Rc::new(RefCell::new(BTreeSet::new()));
+    let up = Up::default();
     let (s, out, _, _) = try_serve_as(
         d,
         Profile::Workstation,
-        Rc::default(),
+        Shared::default(),
         None,
         None,
         up,
@@ -503,15 +616,15 @@ fn an_attempt_runs_through_the_platform() {
     );
     let dir = attempts::dir(&d.path().join("root"), "j1", 1);
     assert_eq!(
-        calls.borrow().launched,
+        saman::lock(&calls).launched,
         vec![("j1".to_string(), dir.join("src"))]
     );
     // a cancel while it runs is the platform's kill, after the reason is written
     s.handle(Frame::Cancel { r: jr() });
-    assert_eq!(calls.borrow().killed, vec!["j1".to_string()]);
+    assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
     // the unit is down: the poll that checks units (tick's, every READY_EVERY) pumps the log, then finished; the
     // ended attempt's cleanup goes through the platform
-    up.borrow_mut().clear();
+    saman::lock(&up).clear();
     assert_eq!(s.pump(&("j1".to_string(), 1), true), Ok(true));
     s.cleanup();
     let frames = out.take();
@@ -523,7 +636,61 @@ fn an_attempt_runs_through_the_platform() {
         frames.iter().any(|f| matches!(f, Frame::Finished { .. })),
         "{frames:?}"
     );
-    assert!(calls.borrow().cleanups >= 1);
+    assert!(saman::lock(&calls).cleanups >= 1);
+}
+
+/// [D] (serve frame loop design, 7b: the hub cancels a running attempt it never gave) An attempt an earlier `serve`
+/// started, which this one only finds in its folder (and lists at hello), is killed by the hub's `cancel` all the same.
+#[test]
+fn a_cancel_for_a_listed_attempt_kills_its_unit() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out, _calls, up) = serve(d.path());
+    hello(&mut s);
+    s.handle(Frame::Offer {
+        r: jr(),
+        spec: Box::new(super::tests_spec()),
+        priority: forseti::Priority::P3,
+        expected: None,
+        input_key: String::new(),
+        grant_hint: None,
+        sizing: None,
+    });
+    s.handle(Frame::Start {
+        r: jr(),
+        image: Some("img".into()),
+        env: vec![],
+        net_hosts: vec![],
+        net: vec![],
+        pins: vec![],
+        parser: String::new(),
+    });
+    assert!(
+        out.take()
+            .iter()
+            .any(|f| matches!(f, Frame::Started { .. })),
+        "it started"
+    );
+    drop(s);
+    // a new `serve` (the link came back): the attempt is only in its folder, its unit up
+    let (mut s2, out2, calls2, _) = serve_up(
+        d.path(),
+        Profile::Dedicated,
+        Shared::default(),
+        None,
+        None,
+        up,
+    );
+    hello(&mut s2);
+    let listed = out2.take().into_iter().find_map(|f| match f {
+        Frame::HelloOk { attempts, .. } => Some(attempts),
+        _ => None,
+    });
+    assert!(
+        listed.is_some_and(|a| a.iter().any(|l| l.r == jr())),
+        "it is listed"
+    );
+    assert!(s2.handle(Frame::Cancel { r: jr() }) == Next::Go);
+    assert_eq!(saman::lock(&calls2).killed, vec!["j1".to_string()]);
 }
 
 /// [D] A `log` frame carries the runner's clock at the read of its chunk (`at_ms`, milliseconds since the epoch), and a
@@ -556,7 +723,7 @@ fn a_log_chunk_carries_the_runners_read_time() {
         parser: String::new(),
     });
     out.take();
-    up.borrow_mut().clear();
+    saman::lock(&up).clear();
     let before = stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -603,7 +770,7 @@ fn the_cleanup_pass_runs_off_the_protocol_loop() {
     s.events = Some(tx);
     s.cleanup();
     s.cleanup();
-    let threads = calls.borrow().cleanup_threads.clone();
+    let threads = saman::lock(&calls).cleanup_threads.clone();
     assert!(matches!(rx.recv().unwrap(), Event::Cleaned));
     assert_eq!(
         *saman::lock(&threads),
@@ -658,15 +825,18 @@ fn offered_with_units(s: &mut Serve<Out>, out: &Out, argv: Option<Vec<String>>) 
 fn a_units_plan_replaces_the_command_and_launches() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, out, calls, _) = serve(d.path());
-    calls.borrow_mut().units = Some("a crates/a\n".into());
+    saman::lock(&calls).units = Some("a crates/a\n".into());
     offered_with_units(&mut s, &out, Some(vec!["list".into()]));
     let frames = out.take();
     assert!(
         matches!(frames.as_slice(), [Frame::Units { text, err: None, .. }] if text == "a crates/a\n"),
         "{frames:?}"
     );
-    assert_eq!(calls.borrow().listed, vec![vec!["list".to_string()]]);
-    assert!(calls.borrow().launched.is_empty(), "it waits for the plan");
+    assert_eq!(saman::lock(&calls).listed, vec![vec!["list".to_string()]]);
+    assert!(
+        saman::lock(&calls).launched.is_empty(),
+        "it waits for the plan"
+    );
     s.handle(Frame::UnitsPlan {
         r: jr(),
         argv: Some(vec!["only".into(), "a".into()]),
@@ -678,7 +848,7 @@ fn a_units_plan_replaces_the_command_and_launches() {
         "{frames:?}"
     );
     assert_eq!(
-        calls.borrow().commands,
+        saman::lock(&calls).commands,
         vec![vec!["only".to_string(), "a".to_string()]]
     );
 }
@@ -688,7 +858,7 @@ fn a_units_plan_replaces_the_command_and_launches() {
 fn a_skipped_plan_passes_without_running() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, out, calls, _) = serve(d.path());
-    calls.borrow_mut().units = Some(String::new());
+    saman::lock(&calls).units = Some(String::new());
     offered_with_units(&mut s, &out, Some(vec!["list".into()]));
     out.take();
     s.handle(Frame::UnitsPlan {
@@ -696,7 +866,7 @@ fn a_skipped_plan_passes_without_running() {
         argv: None,
         skip: true,
     });
-    assert!(calls.borrow().launched.is_empty());
+    assert!(saman::lock(&calls).launched.is_empty());
     let result =
         crate::linux::result::ResultJson::read(&attempts::dir(&d.path().join("root"), "j1", 1))
             .unwrap();
@@ -721,7 +891,10 @@ fn a_failed_listing_or_no_plan_runs_the_job_whole() {
         skip: false,
     });
     assert!(matches!(out.take().first(), Some(Frame::Started { .. })));
-    assert_eq!(calls.borrow().commands, vec![super::tests_spec().command]);
+    assert_eq!(
+        saman::lock(&calls).commands,
+        vec![super::tests_spec().command]
+    );
     let d2 = tempfile::tempdir().unwrap();
     let (mut s2, out2, calls2, _) = serve(d2.path());
     offered_with_units(&mut s2, &out2, Some(vec![]));
@@ -730,7 +903,7 @@ fn a_failed_listing_or_no_plan_runs_the_job_whole() {
         matches!(frames.as_slice(), [Frame::Units { text, err: None, .. }] if text.is_empty()),
         "{frames:?}"
     );
-    assert!(calls2.borrow().listed.is_empty());
+    assert!(saman::lock(&calls2).listed.is_empty());
 }
 
 /// [D] The cleanup runs every ten minutes from the serve loop's tick, besides `serve`'s start and every job's end, so
@@ -748,20 +921,24 @@ fn the_cleanup_runs_every_ten_minutes() {
         hub_id: "hubA".into(),
     });
     out.take();
-    let before = calls.borrow().cleanups;
+    let before = saman::lock(&calls).cleanups;
     assert!(s.tick() == Next::Go);
-    assert_eq!(calls.borrow().cleanups, before, "not before ten minutes");
+    assert_eq!(
+        saman::lock(&calls).cleanups,
+        before,
+        "not before ten minutes"
+    );
     // backdated from the loop's own last-cleanup reading, on the test's clock
     let base = s.last_cleanup;
     s.last_cleanup = base - CLEANUP_EVERY + Duration::from_secs(5);
     assert!(s.tick() == Next::Go);
-    assert_eq!(calls.borrow().cleanups, before, "five seconds early");
+    assert_eq!(saman::lock(&calls).cleanups, before, "five seconds early");
     s.last_cleanup = base - CLEANUP_EVERY;
     assert!(s.tick() == Next::Go);
-    assert_eq!(calls.borrow().cleanups, before + 1);
+    assert_eq!(saman::lock(&calls).cleanups, before + 1);
     assert!(s.tick() == Next::Go);
     assert_eq!(
-        calls.borrow().cleanups,
+        saman::lock(&calls).cleanups,
         before + 1,
         "the timer starts again"
     );
@@ -785,13 +962,13 @@ fn offer(s: &mut Serve<Out>) {
 #[test]
 fn the_platforms_pressure_event_sets_the_ladder() {
     let d = tempfile::tempdir().unwrap();
-    let pressure = Rc::new(Cell::new(Some(Level::Normal)));
+    let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
     let (mut s, out, calls, _) = serve_with(d.path(), Profile::Workstation, pressure.clone());
     s.handle(Frame::Hello {
         version: PROTO_VERSION,
         hub_id: "hubA".into(),
     });
-    pressure.set(Some(Level::Tight));
+    *saman::lock(&pressure) = Some(Level::Tight);
     s.ready();
     out.take();
     offer(&mut s);
@@ -800,7 +977,7 @@ fn the_platforms_pressure_event_sets_the_ladder() {
         matches!(frames.first(), Some(Frame::Refuse { .. })),
         "{frames:?}"
     );
-    pressure.set(Some(Level::Normal));
+    *saman::lock(&pressure) = Some(Level::Normal);
     s.ready();
     out.take();
     offer(&mut s);
@@ -814,9 +991,9 @@ fn the_platforms_pressure_event_sets_the_ladder() {
         pins: vec![],
         parser: String::new(),
     });
-    pressure.set(Some(Level::Danger));
+    *saman::lock(&pressure) = Some(Level::Danger);
     s.ready();
-    assert_eq!(calls.borrow().killed, vec!["j1".to_string()]);
+    assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
     let dir = attempts::dir(&d.path().join("root"), "j1", 1);
     assert_eq!(
         crate::linux::jobexec::read_kill_reason(&dir).as_deref(),
@@ -830,7 +1007,7 @@ fn the_platforms_pressure_event_sets_the_ladder() {
 #[test]
 fn the_ladder_never_evicts_a_health_canary() {
     let d = tempfile::tempdir().unwrap();
-    let pressure = Rc::new(Cell::new(Some(Level::Normal)));
+    let pressure = Arc::new(Mutex::new(Some(Level::Normal)));
     let (mut s, out, calls, _) = serve_with(d.path(), Profile::Dedicated, pressure.clone());
     s.handle(Frame::Hello {
         version: PROTO_VERSION,
@@ -860,9 +1037,9 @@ fn the_ladder_never_evicts_a_health_canary() {
         pins: vec![],
         parser: String::new(),
     });
-    pressure.set(Some(Level::Danger));
+    *saman::lock(&pressure) = Some(Level::Danger);
     s.ready();
-    assert_eq!(calls.borrow().killed, Vec::<String>::new());
+    assert_eq!(saman::lock(&calls).killed, Vec::<String>::new());
     let dir = attempts::dir(&d.path().join("root"), "j1", 1);
     assert_eq!(crate::linux::jobexec::read_kill_reason(&dir), None);
 }
@@ -898,7 +1075,7 @@ fn the_work_slice_moves_off_the_island_and_back() {
         hub_id: "hubA".into(),
     });
     out.take();
-    calls.borrow_mut().islands.clear();
+    saman::lock(&calls).islands.clear();
     let r = offer_timing(&mut s, "t1");
     s.handle(Frame::Start {
         r: r.clone(),
@@ -909,11 +1086,14 @@ fn the_work_slice_moves_off_the_island_and_back() {
         pins: vec![],
         parser: String::new(),
     });
-    assert_eq!(calls.borrow().islands, vec![Some("0-5,12-17".to_string())]);
+    assert_eq!(
+        saman::lock(&calls).islands,
+        vec![Some("0-5,12-17".to_string())]
+    );
     assert!(
-        calls.borrow().envs[0].contains(&("DRGNX_PERF_ISLAND".into(), "0-5,12-17".into())),
+        saman::lock(&calls).envs[0].contains(&("DRGNX_PERF_ISLAND".into(), "0-5,12-17".into())),
         "{:?}",
-        calls.borrow().envs
+        saman::lock(&calls).envs
     );
     out.take();
     offer_timing(&mut s, "t2");
@@ -928,11 +1108,11 @@ fn the_work_slice_moves_off_the_island_and_back() {
         ),
         "{frames:?}"
     );
-    up.borrow_mut().clear();
+    saman::lock(&up).clear();
     assert_eq!(s.pump(&("t1".to_string(), 1), true), Ok(true));
     assert!(s.tick() == Next::Go);
     assert_eq!(
-        calls.borrow().islands,
+        saman::lock(&calls).islands,
         vec![Some("0-5,12-17".to_string()), None]
     );
 }
@@ -959,14 +1139,14 @@ fn a_restart_restores_the_work_slices_cpus() {
         parser: String::new(),
     });
     assert_eq!(
-        calls.borrow().islands.last(),
+        saman::lock(&calls).islands.last(),
         Some(&Some("0-5,12-17".to_string()))
     );
     // killed: nothing of it runs on, and the job went with it
     drop(s);
-    up.borrow_mut().clear();
+    saman::lock(&up).clear();
     let (_s2, _, calls2, _) = serve_island(d.path(), "0-5,12-17");
-    assert_eq!(calls2.borrow().islands, vec![None]);
+    assert_eq!(saman::lock(&calls2).islands, vec![None]);
 }
 
 /// [D] (mem-guard.sh's resume) The ladder lets paused jobs go on one per tick, the oldest paused first (not the first
@@ -974,21 +1154,21 @@ fn a_restart_restores_the_work_slices_cpus() {
 #[test]
 fn the_ladder_resumes_one_paused_job_per_tick_oldest_first() {
     let d = tempfile::tempdir().unwrap();
-    let pressure = Rc::new(Cell::new(Some(Level::Pressure)));
+    let pressure = Arc::new(Mutex::new(Some(Level::Pressure)));
     let (mut s, _, calls, _) = serve_with(d.path(), Profile::Dedicated, pressure.clone());
     s.paused = vec!["zed".into(), "amy".into()];
     s.ready();
     s.ready();
     s.ready();
-    assert!(calls.borrow().unpaused.is_empty(), "under pressure");
-    pressure.set(Some(Level::Normal));
+    assert!(saman::lock(&calls).unpaused.is_empty(), "under pressure");
+    *saman::lock(&pressure) = Some(Level::Normal);
     s.ready();
     s.ready();
-    assert!(calls.borrow().unpaused.is_empty(), "two calm ticks");
+    assert!(saman::lock(&calls).unpaused.is_empty(), "two calm ticks");
     s.ready();
-    assert_eq!(calls.borrow().unpaused, ["zed"]);
+    assert_eq!(saman::lock(&calls).unpaused, ["zed"]);
     s.ready();
-    assert_eq!(calls.borrow().unpaused, ["zed", "amy"]);
+    assert_eq!(saman::lock(&calls).unpaused, ["zed", "amy"]);
     assert!(s.paused.is_empty());
 }
 
@@ -1019,10 +1199,21 @@ fn serve_start_resumes_what_was_paused() {
     crate::linux::jobexec::disturbed(&dir, "paused").unwrap();
     s.paused = vec!["j9".into()];
     drop(s);
-    assert_eq!(calls.borrow().unpaused, ["j9"], "a stop lets its pauses go");
-    let (_s2, _, calls2, _) = serve_up(d.path(), Profile::Dedicated, Rc::default(), None, None, up);
     assert_eq!(
-        calls2.borrow().unpaused,
+        saman::lock(&calls).unpaused,
+        ["j9"],
+        "a stop lets its pauses go"
+    );
+    let (_s2, _, calls2, _) = serve_up(
+        d.path(),
+        Profile::Dedicated,
+        Shared::default(),
+        None,
+        None,
+        up,
+    );
+    assert_eq!(
+        saman::lock(&calls2).unpaused,
         ["j1"],
         "a start lets the left one go"
     );
@@ -1072,7 +1263,7 @@ fn serve_runs_the_guard_before_admission_and_every_ten_minutes() {
     let root = d.path().join("root");
     put(d.path(), "artifacts/old", ItemKind::Artifact, 0);
     // below the stop floor (20 GB of 1 TB): step 1 takes items whatever drgnx's reserve (step 3 keeps it)
-    calls.borrow_mut().disk_free = [10 * GB].into();
+    saman::lock(&calls).disk_free = [10 * GB].into();
     offer(&mut s);
     let frames = out.take();
     assert!(!root.join("artifacts/old").exists(), "the pass ran first");
@@ -1127,7 +1318,7 @@ fn without_the_hub_the_guard_keeps_the_last_pins_and_meets_the_floor() {
     assert!(b.disk.pins.pinned.contains("artifacts/keep"));
     assert!(b.disk.pins.learned_at.is_some());
     // the plan's reading, the first eviction's, then the stop floor (20 GB of 1 TB) is met
-    calls.borrow_mut().disk_free = [10 * GB, 10 * GB, 90 * GB].into();
+    saman::lock(&calls).disk_free = [10 * GB, 10 * GB, 90 * GB].into();
     assert!(b.guard_pass(None) == Next::Go);
     let root = d.path().join("root");
     assert!(!root.join("artifacts/a").exists());
@@ -1234,7 +1425,7 @@ fn image_artifact(d: &Path) -> (String, String) {
 fn a_pass_keeps_the_image_of_a_pinned_image_artifact() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, out, calls, _) = serve(d.path());
-    calls.borrow_mut().quota_gb = Some(1);
+    saman::lock(&calls).quota_gb = Some(1);
     hello(&mut s);
     out.take();
     let (art, image) = image_artifact(d.path());
@@ -1291,7 +1482,7 @@ fn an_active_image_artifacts_image_is_live() {
 fn the_disk_report_carries_classes_and_changed_items() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, out, calls, _) = serve(d.path());
-    calls.borrow_mut().quota_gb = Some(100);
+    saman::lock(&calls).quota_gb = Some(100);
     put(d.path(), "artifacts/x", ItemKind::Artifact, 0);
     put(d.path(), "outputs/y", ItemKind::Output, 0);
     hello(&mut s);
@@ -1358,11 +1549,11 @@ fn the_runner_conf_quota_caps_the_hubs() {
     // the runner's own passes keep its cap
     let d = tempfile::tempdir().unwrap();
     let (s, _, calls, _) = serve(d.path());
-    calls.borrow_mut().quota_gb = Some(200);
+    saman::lock(&calls).quota_gb = Some(200);
     let gb = crate::sync::guard::GB;
     let q = s.disk_policy().quota;
     assert!(q.is_some_and(|q| q <= 200 * gb), "{q:?}");
-    calls.borrow_mut().quota_gb = Some(1);
+    saman::lock(&calls).quota_gb = Some(1);
     assert_eq!(
         s.disk_policy().quota,
         Some(gb),
@@ -1638,7 +1829,7 @@ fn build_net_off_in_runner_conf_drops_the_grant() {
 fn the_disk_report_carries_the_filesystems_and_the_storage_kind() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, out, calls, _) = serve(d.path());
-    calls.borrow_mut().fs = vec![forseti::disk::FsReading {
+    saman::lock(&calls).fs = vec![forseti::disk::FsReading {
         mount: "/srv".into(),
         fstype: "xfs".into(),
         free: 5 * GB,
@@ -1646,7 +1837,7 @@ fn the_disk_report_carries_the_filesystems_and_the_storage_kind() {
         adapter: true,
         ..Default::default()
     }];
-    calls.borrow_mut().storage = super::platform::Storage {
+    saman::lock(&calls).storage = super::platform::Storage {
         ephemeral: true,
         hosted: true,
     };
@@ -1691,13 +1882,13 @@ fn a_btrfs_under_16_gib_runs_a_pass_as_if_below_the_floor() {
     let root = d.path().join("root");
     let idle = crate::sync::register::epoch_s() - 3 * 3600;
     put(d.path(), "outputs/idle3h", ItemKind::Output, idle);
-    calls.borrow_mut().fs = vec![btrfs(40)];
+    saman::lock(&calls).fs = vec![btrfs(40)];
     s.guard_pass(None);
     assert!(
         root.join("outputs/idle3h").exists(),
         "plenty unallocated: nothing goes"
     );
-    calls.borrow_mut().fs = vec![btrfs(10)];
+    saman::lock(&calls).fs = vec![btrfs(10)];
     s.guard_pass(None);
     assert!(
         !root.join("outputs/idle3h").exists(),
@@ -1714,7 +1905,7 @@ fn a_guard_pass_reports_what_the_filesystem_gave_back() {
     out.take();
     put(d.path(), "artifacts/old", ItemKind::Artifact, 0);
     // the pass's own read, then around the removal: 10 GB free before, 14 GB after
-    calls.borrow_mut().disk_free = [10 * GB, 10 * GB, 14 * GB].into();
+    saman::lock(&calls).disk_free = [10 * GB, 10 * GB, 14 * GB].into();
     s.guard_pass(None);
     let frames = out.take();
     let freed = frames.iter().find_map(|f| match f {

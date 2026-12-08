@@ -25,7 +25,9 @@ mod config_args;
 mod config_tests;
 mod copies;
 pub mod disk;
+mod frame_loop;
 mod ladder_link;
+pub mod outbox;
 pub mod platform;
 #[cfg(test)]
 mod platform_tests;
@@ -40,8 +42,7 @@ use crate::linux::reserve::Reservation;
 use crate::linux::resize;
 use crate::linux::result::{RESULT, ResultJson};
 use crate::proto::{
-    AttemptState, Frame, FrameReader, FrameWriter, JobRef, Key, MAX_CHUNK, ManifestEntry,
-    PROTO_VERSION, Sha256,
+    AttemptState, Frame, FrameWriter, JobRef, Key, MAX_CHUNK, ManifestEntry, PROTO_VERSION, Sha256,
 };
 use crate::sync::blobs::Store;
 use crate::sync::bundle::{BundleRef, Receiver};
@@ -55,7 +56,7 @@ use forseti::{JobId, Kind, Limits, Profile, RunningJob, Verdict};
 use platform::{LaunchReq, Platform};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -454,8 +455,8 @@ enum Next {
 pub struct Serve<W: Write> {
     cfg: Config,
     w: FrameWriter<W>,
-    /// The machine: everything `serve` asks of it goes through here.
-    platform: Box<dyn Platform>,
+    /// The machine: everything `serve` asks of it goes through here. Shared, so a call can run on a worker thread.
+    platform: std::sync::Arc<dyn Platform>,
     limits: Limits,
     scheduler: String,
     /// The `bin/<name>` folder this one runs from (empty outside a bundle).
@@ -527,91 +528,7 @@ pub struct Serve<W: Write> {
     waited: BTreeSet<String>,
 }
 
-/// Runs `serve` with CFG on INPUT and OUTPUT until the link ends; the exit status.
-pub fn run<R: Read + Send + 'static, W: Write>(cfg: Config, input: R, output: W) -> i32 {
-    run_on(cfg, input, output, platform::native)
-}
-
-/// [`run`] on the platform MAKE builds for the config (the machine's own: [`platform::native`]).  MAKE runs on the
-/// calling thread, which is the one `serve` runs on: a platform need not be `Send`.
-pub fn run_on<R: Read + Send + 'static, W: Write>(
-    cfg: Config,
-    input: R,
-    output: W,
-    make: impl FnOnce(&Config) -> villa::Result<Box<dyn Platform>>,
-) -> i32 {
-    let (tx, rx) = mpsc::channel();
-    let ended = tx.clone();
-    let reading = saman::spawn_thread("serve-link", move || {
-        let mut r = FrameReader::new(BufReader::new(input));
-        loop {
-            let ev = match r.read() {
-                Ok(Some(f)) => Event::Frame(f),
-                Ok(None) => Event::End,
-                Err(e) => Event::Broken(e.to_string()),
-            };
-            let last = !matches!(ev, Event::Frame(_));
-            if tx.send(ev).is_err() || last {
-                break;
-            }
-        }
-    });
-    if let Err(e) = reading {
-        annall::eline!("sleipnir serve: {e}");
-        return 2;
-    }
-    let mut s = match make(&cfg).and_then(|p| Serve::with_platform(cfg, output, p)) {
-        Ok(s) => s,
-        Err(e) => {
-            annall::eline!("sleipnir serve: {e}");
-            return 2;
-        }
-    };
-    s.events = Some(ended);
-    s.cleanup();
-    loop {
-        match rx.recv_timeout(TICK) {
-            Ok(Event::Frame(f)) => {
-                s.last_frame = Instant::now();
-                s.heard(&f);
-                if s.handle(f) == Next::Stop {
-                    return 0;
-                }
-            }
-            Ok(Event::Fetched(r, result)) => {
-                if s.fetched(&r, result) == Next::Stop {
-                    return 0;
-                }
-            }
-            Ok(Event::Guarded(order, done)) => {
-                if s.guarded(order, done) == Next::Stop {
-                    return 0;
-                }
-            }
-            Ok(Event::Telemetry(f)) => {
-                if s.send(&f) == Next::Stop {
-                    return 0;
-                }
-            }
-            Ok(Event::Staged(copy, staged)) => {
-                if s.staged(&copy, staged) == Next::Stop {
-                    return 0;
-                }
-            }
-            Ok(Event::Cleaned) => s.cleaned(),
-            // an end without `bye` is the hub's link-lost; the attempts run on in their units
-            Ok(Event::End) | Err(mpsc::RecvTimeoutError::Disconnected) => return 0,
-            Ok(Event::Broken(e)) => {
-                annall::eline!("sleipnir serve: the channel: {e}");
-                return 1;
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-        if s.tick() == Next::Stop {
-            return 0;
-        }
-    }
-}
+pub use frame_loop::{run, run_on, start_log};
 
 /// A `serve` that ends lets the jobs it paused go on.
 impl<W: Write> Drop for Serve<W> {
@@ -663,7 +580,7 @@ impl<W: Write> Serve<W> {
         let mut s = Serve {
             cfg,
             w: FrameWriter::new(output),
-            platform,
+            platform: platform.into(),
             limits,
             scheduler,
             bundle,
@@ -977,6 +894,8 @@ impl<W: Write> Serve<W> {
 
     fn ready(&mut self) -> Next {
         self.last_ready = Instant::now();
+        // the values are this read's: the hub ages them by it
+        let sampled_ms = 0; // stub
         let mut m = match self.platform.machine(now_s(), &self.limits) {
             Ok(m) => m,
             Err(e) => {
@@ -990,6 +909,7 @@ impl<W: Write> Serve<W> {
                     slots: vec![],
                     images: vec![],
                     on_battery: false,
+                    sampled_ms,
                 });
             }
         };
@@ -1017,6 +937,7 @@ impl<W: Write> Serve<W> {
             slots: slot::present(&self.cfg.root),
             images,
             on_battery: !m.on_ac,
+            sampled_ms,
         })
     }
 
@@ -1581,17 +1502,17 @@ impl<W: Write> Serve<W> {
             } else {
                 self.platform.list_units(
                     &LaunchReq {
-                        dir: &prep.dir,
-                        meta: &prep.meta,
-                        src,
+                        dir: prep.dir.clone(),
+                        meta: prep.meta.clone(),
+                        src: src.clone(),
                         image: prep.image.clone(),
-                        env: &prep.env,
-                        net_hosts: &prep.net_hosts,
+                        env: prep.env.clone(),
+                        net_hosts: prep.net_hosts.clone(),
                         pins: prep.pins.clone(),
-                        parser: &prep.parser,
-                        git_ro: prep.git_ro.as_deref(),
-                        jobserver: prep.jobserver.as_deref(),
-                        pooled: &prep.pooled,
+                        parser: prep.parser.clone(),
+                        git_ro: prep.git_ro.clone(),
+                        jobserver: prep.jobserver.clone(),
+                        pooled: prep.pooled.clone(),
                     },
                     &argv,
                 )
@@ -1696,17 +1617,17 @@ impl<W: Write> Serve<W> {
                 &net,
             )?;
             self.platform.launch(&LaunchReq {
-                dir: &dir,
-                meta: &meta,
-                src: &src,
+                dir: dir.clone(),
+                meta: meta.clone(),
+                src,
                 image,
-                env: &env,
-                net_hosts: &net_hosts,
+                env,
+                net_hosts,
                 pins,
-                parser: &parser,
-                git_ro: git_ro.as_deref(),
-                jobserver: jobserver.as_deref(),
-                pooled: &pooled,
+                parser,
+                git_ro,
+                jobserver,
+                pooled,
             })
         });
         match launched {

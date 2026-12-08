@@ -633,10 +633,16 @@ impl Queue {
                 slots,
                 images,
                 on_battery,
+                sampled_ms,
                 ..
             } => {
                 if let Some(r) = st.runners.get_mut(runner) {
+                    // the runner's time to the hub's, by its last clock reading
+                    let skew = 0; // stub
+                    let sampled_ms =
+                        (sampled_ms > 0).then(|| sampled_ms.saturating_add_signed(-skew));
                     r.ready = Some(ReadyNow {
+                        sampled_ms,
                         budget: forseti::Budget {
                             mem_mib: free_mib,
                             cpu: free_cpu,

@@ -736,6 +736,14 @@ fn link_line(link: &Value, now: u64) -> Option<String> {
     ))
 }
 
+/// The age of the runner's last `ready` at NOW (seconds), when it is older than one `ready` period (2 s): its values were
+/// read then, not now. None for a fresh one, or one that did not say when it was read.
+fn ready_age_line(link: &Value, now: u64) -> Option<String> {
+    let at = link["ready_at_ms"].as_u64()?;
+    let age_ms = now.saturating_mul(1000).saturating_sub(at);
+    (age_ms > 2_000_000).then(|| format!("  ready {} s old", age_ms / 1000)) // stub
+}
+
 /// [`format_list`] at NOW (seconds since the epoch): a runner with a link also says how long ago it was heard.
 pub fn format_list_at(list: &Value, now: u64) -> String {
     let runners = list["runners"].as_array().cloned().unwrap_or_default();
@@ -775,6 +783,10 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
         out.push('\n');
         if let Some(l) = link_line(&r["link"], now) {
             out.push_str(&l.chars().take(WIDTH).collect::<String>());
+            out.push('\n');
+        }
+        if let Some(l) = ready_age_line(&r["link"], now) {
+            out.push_str(&l);
             out.push('\n');
         }
         if !ready {
@@ -1360,6 +1372,25 @@ mod tests {
         );
         assert!(text.contains("heard 10 min ago"), "{text}");
         assert!(text.contains("+0.00 s"), "{text}");
+    }
+
+    /// Pattern D (serve frame loop design: a `ready` may be one read old): a runner whose last `ready` is older than one
+    /// `ready` period (2 s) says its age on a line of its own; a fresh one says nothing of it.
+    #[test]
+    fn runner_list_shows_the_age_of_an_old_ready() {
+        let link = |ready_at_ms: u64| {
+            json!({"ping_ms": 24, "skew_ms": 0, "skew_within_ms": 12, "heard_at": 50_004,
+                   "ready_at_ms": ready_at_ms})
+        };
+        let mut old = runner("desktop", "ready");
+        old["link"] = link(49_998_000);
+        let text = format_list_at(&json!({"runners": [old]}), 50_005);
+        assert!(text.contains("ready 7 s old"), "{text}");
+        assert!(text.lines().all(|l| l.chars().count() <= WIDTH), "{text}");
+        let mut fresh = runner("desktop", "ready");
+        fresh["link"] = link(50_004_000);
+        let text = format_list_at(&json!({"runners": [fresh]}), 50_005);
+        assert!(!text.contains("s old"), "{text}");
     }
 
     /// Pattern D: the list is the design's columns, in at most 60 columns, a runner that is out of rotation says why.

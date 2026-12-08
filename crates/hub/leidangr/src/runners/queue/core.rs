@@ -343,6 +343,7 @@ impl Core {
             skew_ms: skew.ms,
             skew_within_ms: skew.within_ms,
             heard_at,
+            ready_at_ms: r.ready.as_ref().and_then(|x| x.sampled_ms),
         })
     }
 

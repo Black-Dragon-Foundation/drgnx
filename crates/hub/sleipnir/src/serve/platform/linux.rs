@@ -242,7 +242,7 @@ impl Platform for LinuxPlatform {
     /// The attempt's job slice, its `job.json` (its container's `podman run`), `sleipnir job-exec` in a transient
     /// service.
     fn launch(&self, req: &LaunchReq) -> villa::Result<(String, u32)> {
-        let (dir, meta) = (req.dir, req.meta);
+        let (dir, meta) = (req.dir.as_path(), &req.meta);
         let id = &meta.r.job;
         if !req.env.is_empty() {
             return Err(villa::Error::unavailable(
@@ -261,9 +261,9 @@ impl Platform for LinuxPlatform {
             &self.root,
             &self.exe,
             dir,
-            req.src,
+            &req.src,
             &meta.spec,
-            req.net_hosts,
+            &req.net_hosts,
         )?;
         let canary = super::artifacts::canary_on_host(&meta.spec, req.image.as_deref());
         let plan = match (&files, canary) {
@@ -276,11 +276,11 @@ impl Platform for LinuxPlatform {
             (None, None) => super::artifacts::prepare(
                 &self.root,
                 dir,
-                req.src,
+                &req.src,
                 &meta.spec,
                 &super::artifacts::Attempt {
                     id: &format!("{id}.{}", meta.r.attempt),
-                    pooled: req.pooled,
+                    pooled: &req.pooled,
                     jobs: meta.jobs,
                 },
                 &ra0,
@@ -337,7 +337,7 @@ impl Platform for LinuxPlatform {
             Some(f)
         };
         let parser =
-            Parser::from_name(req.parser).map_err(|e| villa::Error::unavailable(e.message()))?;
+            Parser::from_name(&req.parser).map_err(|e| villa::Error::unavailable(e.message()))?;
         slices::ensure_tree(SLICE_ROOT, self.profile)?;
         // a timing job runs on the island: its slice is under the timing slice, out of the work slice's CPUs
         let slice = if matches!(meta.spec.lane, forseti::Lane::Timing { pinned: Some(_) }) {
@@ -434,8 +434,8 @@ impl Platform for LinuxPlatform {
                     super::artifacts::Plan::Run(r) => r.caches.clone(),
                     _ => vec![],
                 },
-                git_ro: req.git_ro.map(Path::to_path_buf),
-                jobserver: req.jobserver.map(Path::to_path_buf),
+                git_ro: req.git_ro.clone(),
+                jobserver: req.jobserver.clone(),
                 uses: match &plan {
                     super::artifacts::Plan::Run(r) => r.uses.clone(),
                     _ => vec![],
@@ -532,7 +532,7 @@ impl Platform for LinuxPlatform {
     /// ARGV in the attempt's own container (its image, source, caches and outputs; no keys, no network), to completion:
     /// its output. A host stage runs it in its folder. Bounded by [`UNITS_LIMIT`].
     fn list_units(&self, req: &LaunchReq, argv: &[String]) -> villa::Result<String> {
-        let (dir, meta) = (req.dir, req.meta);
+        let (dir, meta) = (req.dir.as_path(), &req.meta);
         let id = &meta.r.job;
         let mut m = meta.clone();
         m.spec.command = argv.to_vec();
@@ -547,11 +547,11 @@ impl Platform for LinuxPlatform {
         let plan = super::artifacts::prepare(
             &self.root,
             dir,
-            req.src,
+            &req.src,
             &m.spec,
             &super::artifacts::Attempt {
                 id: &format!("{id}.{}", meta.r.attempt),
-                pooled: req.pooled,
+                pooled: &req.pooled,
                 jobs: meta.jobs,
             },
             &ra,
@@ -606,8 +606,8 @@ impl Platform for LinuxPlatform {
                         overlay: Some(units_layer.clone()),
                         outputs: r.outputs.clone(),
                         caches: r.caches.clone(),
-                        git_ro: req.git_ro.map(Path::to_path_buf),
-                        jobserver: req.jobserver.map(Path::to_path_buf),
+                        git_ro: req.git_ro.clone(),
+                        jobserver: req.jobserver.clone(),
                         uses: r.uses.clone(),
                         out: r.out.clone(),
                         env: r.env.clone(),

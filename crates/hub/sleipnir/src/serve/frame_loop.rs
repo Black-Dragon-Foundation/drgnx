@@ -1,0 +1,163 @@
+//! `serve`'s loop (serve frame loop design): one thread reads the hub's frames, the loop handles them and the events
+//! of `serve`'s own threads and ticks, and one writer thread writes its frames ([`super::outbox`]).
+
+use super::platform::{self, Platform};
+use super::{Config, Event, Next, Serve, TICK, outbox};
+use crate::proto::FrameReader;
+use std::io::{BufReader, Read, Write};
+use std::sync::mpsc;
+use stund::Instant;
+
+/// `serve`'s own log (serve frame loop design, item 6): `<ROOT>/log/serve-<day>.jsonl` (0700 folder, 0600 files, the
+/// newest 7 kept), and its `eline!` lines go there from now on (and to stderr through the log's worker, so a hub's
+/// pipe that does not drain holds no thread). Held until `serve` ends.
+pub fn start_log(root: &std::path::Path) -> villa::Result<annall::daily::Guard> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = root.join("log");
+    let io = |e: std::io::Error| villa::Error::io(format!("{}: {e}", dir.display()));
+    std::fs::create_dir_all(&dir).map_err(io)?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
+    let guard = annall::daily::init_named(&dir, "serve").map_err(io)?;
+    annall::daily::route_lines();
+    Ok(guard)
+}
+
+/// Runs `serve` with CFG on INPUT and OUTPUT until the link ends; the exit status.
+pub fn run<R: Read + Send + 'static, W: Write + Send + 'static>(
+    cfg: Config,
+    input: R,
+    output: W,
+) -> i32 {
+    run_on(cfg, input, output, platform::native)
+}
+
+/// [`run`] on the platform MAKE builds for the config (the machine's own: [`platform::native`]). The loop writes to
+/// OUTPUT only through its writer thread ([`outbox`]): the frames queued before the end go out before this returns.
+pub fn run_on<R: Read + Send + 'static, W: Write + Send + 'static>(
+    cfg: Config,
+    input: R,
+    output: W,
+    make: impl FnOnce(&Config) -> villa::Result<Box<dyn Platform>>,
+) -> i32 {
+    let (out, writer) = match outbox::start(output, outbox::FRAMES) {
+        Ok(o) => o,
+        Err(e) => {
+            annall::eline!("sleipnir serve: {e}");
+            return 2;
+        }
+    };
+    let rc = run_with(cfg, input, out, make);
+    // the loop and its end of the queue are gone: the writer writes what is queued, then ends
+    annall::done(
+        writer.join().map_err(|_| "it panicked"),
+        "the link's writer",
+    );
+    rc
+}
+
+/// [`run_on`]'s loop, writing to OUTPUT.
+fn run_with<R: Read + Send + 'static>(
+    cfg: Config,
+    input: R,
+    output: outbox::Outbox,
+    make: impl FnOnce(&Config) -> villa::Result<Box<dyn Platform>>,
+) -> i32 {
+    let (tx, rx) = mpsc::channel();
+    let ended = tx.clone();
+    let reading = saman::spawn_thread("serve-link", move || {
+        let mut r = FrameReader::new(BufReader::new(input));
+        loop {
+            let ev = match r.read() {
+                Ok(Some(f)) => Event::Frame(f),
+                Ok(None) => Event::End,
+                Err(e) => Event::Broken(e.to_string()),
+            };
+            let last = !matches!(ev, Event::Frame(_));
+            if tx.send(ev).is_err() || last {
+                break;
+            }
+        }
+    });
+    if let Err(e) = reading {
+        annall::eline!("sleipnir serve: {e}");
+        return 2;
+    }
+    let mut s = match make(&cfg).and_then(|p| Serve::with_platform(cfg, output, p)) {
+        Ok(s) => s,
+        Err(e) => {
+            annall::eline!("sleipnir serve: {e}");
+            return 2;
+        }
+    };
+    s.events = Some(ended);
+    s.cleanup();
+    loop {
+        match rx.recv_timeout(TICK) {
+            Ok(Event::Frame(f)) => {
+                s.last_frame = Instant::now();
+                s.heard(&f);
+                if s.handle(f) == Next::Stop {
+                    return 0;
+                }
+            }
+            Ok(Event::Fetched(r, result)) => {
+                if s.fetched(&r, result) == Next::Stop {
+                    return 0;
+                }
+            }
+            Ok(Event::Guarded(order, done)) => {
+                if s.guarded(order, done) == Next::Stop {
+                    return 0;
+                }
+            }
+            Ok(Event::Telemetry(f)) => {
+                if s.send(&f) == Next::Stop {
+                    return 0;
+                }
+            }
+            Ok(Event::Staged(copy, staged)) => {
+                if s.staged(&copy, staged) == Next::Stop {
+                    return 0;
+                }
+            }
+            Ok(Event::Cleaned) => s.cleaned(),
+            // an end without `bye` is the hub's link-lost; the attempts run on in their units
+            Ok(Event::End) | Err(mpsc::RecvTimeoutError::Disconnected) => return 0,
+            Ok(Event::Broken(e)) => {
+                annall::eline!("sleipnir serve: the channel: {e}");
+                return 1;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if s.tick() == Next::Stop {
+            return 0;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// [D] (serve frame loop design, item 6: a remote runner's stderr was lost with the hub's ssh session) `serve`'s
+    /// lines reach its own log under its folder.
+    #[test]
+    fn serve_lines_reach_its_log() {
+        let d = tempfile::tempdir().unwrap();
+        let guard = start_log(d.path()).unwrap();
+        annall::eline!("sleipnir serve: a line for the log");
+        drop(guard);
+        let log = d.path().join("log");
+        let text: String = std::fs::read_dir(&log)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("serve-"))
+            .map(|e| eitri::fs::read_to_string(e.path()).unwrap())
+            .collect();
+        assert!(
+            text.contains("sleipnir serve: a line for the log"),
+            "{}: {text:?}",
+            log.display()
+        );
+    }
+}

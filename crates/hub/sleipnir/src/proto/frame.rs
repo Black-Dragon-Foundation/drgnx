@@ -339,6 +339,10 @@ pub enum Frame {
         /// The machine runs on battery: a Mac that then goes quiet is asleep, not lost.
         #[serde(default)]
         on_battery: bool,
+        /// When the machine was read for these values, the runner's clock in ms (0: not said). A `ready` may be a
+        /// read old; the hub shows its age when it is older than one `ready` period (2 s).
+        #[serde(default)]
+        sampled_ms: u64,
     },
 
     // ---- placement
