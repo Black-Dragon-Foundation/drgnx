@@ -1204,7 +1204,10 @@ of the hub's process, and the cross-path test runs one gate job through it and t
 
 **`hello`** must come first; a hub id other than `--hub-id` gets `bye`. Each `hello` re-probes the runner contract
 (`missing`) and linger (logind's live answer), and lists this hub's attempts from the folder: `finished` when
-`result.json` is there, `running` while the unit is active, `lost` otherwise, each with its log's length. A `ready`
+`result.json` is there, `running` while the unit is active, `lost` otherwise, each with its log's length. An attempt
+with no unit yet (admitted, not yet started) is `running` while this `serve` holds it: serve's own memory of what it
+admitted is that state's one owner (`attempts::scan_held`), so a second `hello` in the gap between `admit` and `start`
+keeps it alive, and a restarted `serve`, which holds nothing, lists it `lost`. A `ready`
 follows, then one every 2 s and at every job end: free memory and CPU from `forseti::budget` over the live machine
 (this hub's running attempts counted, the others' through their reservations), PSI, the running attempts, the slots
 present (the folders under `<root>/slots`, sorted: `sync::slot::present`) and the images the attempts this `serve`
@@ -1248,7 +1251,9 @@ one also its key mounts and `drgnx-key exec` (its spec's key names, each into th
 with `net_hosts` its proxy, the hosts written to `net-allow` and checked first ("The job helper", "Keys"). What can't
 start (no image, a parser it doesn't know, an allow-list entry that is never reached, a bundle without `drgnx-key` or
 `drgnx-px` for a networked job, and for now container variables) ends `infra: setup`, with the reason in the attempt's log; it is never
-run another way. `key` frames go to the helper ("Keys"), and the helper's `key-use` lines come back as `key-use`
+run another way. The one exception to "no image" is the hub's health canary (`forseti::Kind::Canary`, command `true`)
+on a runner with no image (the hub machine's own): it runs on the host in its own scope (`artifacts::canary_on_host`).
+A user job with no image stays refused. `key` frames go to the helper ("Keys"), and the helper's `key-use` lines come back as `key-use`
 frames. The hub sends no pins (a pin names an address on the hub machine's network; a job that needs one stays there), and
 the job helper's proxy pins nothing.
 

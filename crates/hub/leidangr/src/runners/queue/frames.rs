@@ -44,6 +44,7 @@ impl Queue {
                 nonce: nonce(),
             };
             let mut spec = blank_spec("health check");
+            spec.kind = forseti::Kind::Canary;
             spec.command = vec!["true".into()];
             spec.tree = PathBuf::from("/src/health");
             spec.cwd = PathBuf::from(".");
@@ -361,6 +362,19 @@ impl Queue {
         }
     }
 
+    /// Canary JOB of a health check that was dropped (its link lost or replaced) never ran to a verdict, and ends so (a
+    /// no-op when the loss ended it already); the check is gone, so its end is no verdict on the runner.
+    pub(super) fn dropped_canary(&self, st: &mut Core, job: &str, now: u64) {
+        self.canary_event(
+            st,
+            job,
+            jb::Event::verdict(forseti::Verdict::Cancelled),
+            now,
+        );
+        st.attempts.forget(job);
+        st.refresh_routes(job);
+    }
+
     fn link_lost(&self, st: &mut Core, runner: &str, now: u64, out: &mut Vec<Outcome>) {
         st.telemetry.lost(runner);
         Self::probe_may_end(st, runner);
@@ -414,15 +428,7 @@ impl Queue {
         let jobs = jobs_of(&effects);
         self.apply(st, effects, now, out);
         if let Some(job) = canary {
-            // the check is dropped: its canary never ran to a verdict, and ends so (a no-op when its loss did already)
-            self.canary_event(
-                st,
-                &job,
-                jb::Event::verdict(forseti::Verdict::Cancelled),
-                now,
-            );
-            st.attempts.forget(&job);
-            st.refresh_routes(&job);
+            self.dropped_canary(st, &job, now);
         }
         self.sync_runner(st, runner, now, out);
         let on: BTreeSet<String> = st
@@ -1909,6 +1915,11 @@ impl Queue {
                 Effect::SendCancel { runner, r } => {
                     if let Some(rr) = st.runners.get(&runner) {
                         rr.session.send(Frame::Cancel { r });
+                    }
+                }
+                Effect::SendDone { runner, r } => {
+                    if let Some(rr) = st.runners.get(&runner) {
+                        rr.session.send(Frame::Done { r });
                     }
                 }
             }

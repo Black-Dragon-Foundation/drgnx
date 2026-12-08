@@ -722,9 +722,10 @@ impl<W: Write> Serve<W> {
         Ok(s)
     }
 
-    /// This hub's attempts in the folder.
+    /// This hub's attempts in the folder; one this `serve` admitted and holds is running, launched or not.
     fn ours(&self) -> Vec<attempts::Found> {
-        attempts::scan(&self.cfg.root, &|u| self.platform.active(u))
+        let held = |r: &JobRef| self.live.contains_key(&(r.job.clone(), r.attempt));
+        attempts::scan_held(&self.cfg.root, &|u| self.platform.active(u), &held)
             .into_iter()
             .filter(|f| f.meta.hub_id == self.cfg.hub_id)
             .collect()

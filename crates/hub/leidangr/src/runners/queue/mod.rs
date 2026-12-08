@@ -310,6 +310,10 @@ impl Placement {
     }
 }
 
+/// Why a submitted job of kind canary is refused (`Queue::check_kind`).
+pub const CANARY_IS_THE_HUBS: &str =
+    "canary is the hub's own kind: only the hub's health check makes one";
+
 /// A forseti job spec with nothing declared but its name: the shape a hub job starts from.
 pub fn blank_spec(name: &str) -> JobSpec {
     JobSpec {
@@ -2182,6 +2186,9 @@ impl Queue {
 
     /// Runner NAME on a new SESSION (a reconnect, or a changed profile): it says `hello` now and is ready at its
     /// `hello-ok`; its strikes stay. False when no runner of that name is known.
+    ///
+    /// The old session ends without a `Lost` (closing it stops its reader), so a health check that ran on it is dropped
+    /// here, as `link_lost` drops one, never judged: a fresh check is due at once on the new link.
     pub(super) fn set_session_in(&self, st: &mut Core, name: &str, session: Session) -> bool {
         let Some(r) = st.runners.get_mut(name) else {
             return false;
@@ -2192,6 +2199,16 @@ impl Queue {
         });
         r.session = session;
         r.state = RunnerState::Unreachable { since: 0 };
+        let canary = r.check.take().and_then(|c| {
+            r.next_check = 1;
+            tracing::info!(
+                "runners: {name}: a new link replaced the one of the health check; it runs again"
+            );
+            c.canary
+        });
+        if let Some(job) = canary {
+            self.dropped_canary(st, &job, crate::clock::wall_secs() as u64);
+        }
         true
     }
 
@@ -2548,6 +2565,15 @@ impl Queue {
         }
         st.unread.retain(|id| measured.contains_key(id));
         st.measured = measured;
+    }
+
+    /// Whether a user may submit a job of SPEC's kind: [`forseti::Kind::Canary`] is the hub's own kind, made only by the
+    /// health check (which never submits), so a submitted one is refused with [`CANARY_IS_THE_HUBS`].
+    pub(super) fn check_kind(spec: &JobSpec) -> villa::Result<()> {
+        if spec.kind == forseti::Kind::Canary {
+            return Err(villa::Error::invalid(CANARY_IS_THE_HUBS));
+        }
+        Ok(())
     }
 
     /// Whether a job of SPEC (its name the job's id) may need what it names: each a job the queue holds or saw end,

@@ -5139,7 +5139,10 @@ lives and ends the rest `hub restarted: the server … was gone`.
 and the canary place with the prior number plus one). A runner keeps the folder of each attempt it ran, and refuses an
 offer for a (job, attempt) it holds from another placement (`this runner already holds that job's attempt from another
 placement`); with a reset number, a resubmitted job was refused there for good. Test:
-`runners::job::tests::a_job_submitted_again_never_reuses_an_attempt_number`.
+`runners::job::tests::a_job_submitted_again_never_reuses_an_attempt_number`. An attempt a runner lists at `hello-ok`
+that the hub never gave it (with that nonce) is ignored, and once it no longer runs the runner is told `done`, so its
+folder goes; one that runs is left to end, and an attempt the hub knows is never told so
+(`runners::attempts::tests::a_listed_attempt_the_hub_never_gave_is_told_done`).
 
 **Git that does not answer is not "no project".** `Projects::resolve` gives `Resolved::GitUnanswered` when `norn`'s
 door could not read the tree's git (its 3 s bound over, git not started, not trusted). `Inner::start` refuses the start
@@ -5419,12 +5422,16 @@ or two within 3600 s (`BENCH_WINDOW_S`) bench it; `clear` (a pass, the user's `u
 
 The queue counts a strike at each runner verdict (`Queue::strike_of`) and at a link lost with attempts open (a health
 check's canary is not one: a link lost during the check drops the check unjudged and makes a fresh one due on the next
-link, `Queue::link_lost`), and holds a
+link, `Queue::link_lost`; a new link put in place of a live one, as `runner upgrade` after an install does, closes the
+old one with no `Lost`, so `Queue::set_session_in` drops the check the same way, `Queue::dropped_canary`), and holds a
 benched runner as `RunnerState::Benched`, which `forseti`'s filter keeps every job off; its `hello` doesn't put it back.
 **The check** runs every 300 s per runner (`CHECK_EVERY_S`; `Queue::check_now` makes it due), on a ready or benched one:
 a `probe` frame (its `probe-result`: the contract's missing items, `check_limits`, the free disk), a canary attempt
 offered straight to the runner (job `health<runner><at>`, letters and digits as a runner takes a job id, `true` in
-`RemoteRunner.image`, priority 1, no grace;
+`RemoteRunner.image`, of `forseti::Kind::Canary`, the hub's own kind that only the check makes: a submitted job of that
+kind is refused, "canary is the hub's own kind" (`CANARY_IS_THE_HUBS`, `Queue::check_kind`), priority 1, no grace;
+the machine's own runner has no image, and its `serve` runs this one job, kind canary and command `true`, on the host
+(`artifacts::canary_on_host`); every other job with no image stays refused;
 offered again after a refusal, 2 s later at the soonest: when the runner's `ready` shows another battery state than at
 the refusal, else after `CANARY_HOLD_S` (60 s), so a runner on battery gets at most `CHECK_WAIT_S / CANARY_HOLD_S + 1`
 canaries in a check, not one every 2 s; its verdict never reaches the job layer), and the runner's clock from its last `pong`

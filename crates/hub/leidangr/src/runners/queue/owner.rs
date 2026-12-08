@@ -229,7 +229,9 @@ fn run(
                 fx.outcomes.append(&mut got.outcomes);
                 q.heard.notify_waiters();
             }
-            Msg::Submit { s, reply } => match q.check_needs_in(core, &s.spec) {
+            Msg::Submit { s, reply } => match Queue::check_kind(&s.spec)
+                .and_then(|()| q.check_needs_in(core, &s.spec))
+            {
                 Err(e) => {
                     saman::delivered(reply.send(Err(e.message().to_string())), "submit refusal");
                 }
