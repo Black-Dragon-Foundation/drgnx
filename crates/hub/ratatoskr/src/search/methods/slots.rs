@@ -12,33 +12,35 @@ pub(super) type Slot<T> = tokio::sync::Mutex<Option<T>>;
 /// work.
 pub(super) struct Slots<T> {
     map: tokio::sync::Mutex<HashMap<String, Arc<Slot<T>>>>,
-    one: Arc<Slot<T>>,
 }
 
 impl<T> Default for Slots<T> {
     fn default() -> Self {
         Slots {
             map: tokio::sync::Mutex::new(HashMap::new()),
-            one: Arc::new(tokio::sync::Mutex::new(None)),
         }
     }
 }
 
 impl<T> Slots<T> {
     /// The slot of project ID (made empty when there is none).
-    pub(super) async fn slot(&self, _id: &str) -> Arc<Slot<T>> {
-        let _map = self.map.lock().await;
-        self.one.clone()
+    pub(super) async fn slot(&self, id: &str) -> Arc<Slot<T>> {
+        self.map
+            .lock()
+            .await
+            .entry(id.to_owned())
+            .or_default()
+            .clone()
     }
 
     /// The slot of project ID, none when it has none or while another call holds the map.
-    pub(super) fn find(&self, _id: &str) -> Option<Arc<Slot<T>>> {
-        None
+    pub(super) fn find(&self, id: &str) -> Option<Arc<Slot<T>>> {
+        self.map.try_lock().ok()?.get(id).cloned()
     }
 
     /// Every slot now.
     pub(super) async fn all(&self) -> Vec<Arc<Slot<T>>> {
-        Vec::new()
+        self.map.lock().await.values().cloned().collect()
     }
 }
 

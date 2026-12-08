@@ -113,13 +113,10 @@ impl Hub {
         if let Some((_, engine)) = self.engine(front).await {
             known.push(engine.identity().fp);
         }
-        let projects: Vec<Arc<Project>> = self
-            .projects
-            .lock()
-            .await
-            .values()
-            .map(|o| o.project.clone())
-            .collect();
+        let mut projects: Vec<Arc<Project>> = Vec::new();
+        for slot in self.projects.all().await {
+            projects.extend(slot.lock().await.as_ref().map(|o| o.project.clone()));
+        }
         let open: Vec<s::packs::HeldStore<'_>> = projects
             .iter()
             .map(|p| s::packs::HeldStore {
