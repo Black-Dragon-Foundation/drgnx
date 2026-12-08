@@ -7159,6 +7159,7 @@ dependencies = [
  "proptest",
  "raun",
  "saman",
+ "sha2 0.11.1",
  "stund",
  "vag",
  "vefr",

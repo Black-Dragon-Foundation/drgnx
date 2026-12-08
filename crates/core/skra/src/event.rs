@@ -146,13 +146,31 @@ pub enum Record {
     Saved {
         doc: DocId,
         upto: Option<EventId>,
+        /// Each writer's next event number at the save: a restart never numbers an event twice.
+        seqs: Vec<(WriterId, u64)>,
     },
+    /// The editor's journal only: an event from the bus that the document applied to its text. It is in the journal so a
+    /// replay has every position against the text it was made on. The hub skips it (it has the event).
+    Applied(Event),
+    /// The editor's journal only: a save of `doc` is about to replace the file with bytes of hash `hash` (the text up to
+    /// `upto`). Written and synced before the file is replaced; a restart with no `Saved` after it asks the file.
+    Saving {
+        doc: DocId,
+        upto: Option<EventId>,
+        hash: [u8; 32],
+        seqs: Vec<(WriterId, u64)>,
+    },
+    /// The editor's journal only: the last record of a segment the writer has left. A reader moves on only at it.
+    End,
 }
 
 pub const KIND_EVENT: u8 = 1;
 pub const KIND_SNAPSHOT: u8 = 2;
 pub const KIND_SEAL: u8 = 3;
 pub const KIND_SAVED: u8 = 4;
+pub const KIND_APPLIED: u8 = 5;
+pub const KIND_SAVING: u8 = 6;
+pub const KIND_END: u8 = 7;
 pub const FLAG_REDACTED: u8 = 1;
 /// What a redacted char decodes to.
 pub const REDACTED: char = '\u{fffd}';
@@ -196,10 +214,34 @@ fn put_ids(out: &mut Vec<u8>, ids: &[EventId]) {
     }
 }
 
+fn put_upto(out: &mut Vec<u8>, upto: &Option<EventId>) {
+    match upto {
+        Some(id) => {
+            out.push(1);
+            put_id(out, id);
+        }
+        None => out.push(0),
+    }
+}
+
+fn put_seqs(out: &mut Vec<u8>, seqs: &[(WriterId, u64)]) {
+    put_var(out, seqs.len() as u64);
+    for (w, n) in seqs {
+        out.extend_from_slice(&w.0);
+        put_var(out, *n);
+    }
+}
+
 fn put_head(out: &mut Vec<u8>, kind: u8) {
     put_var(out, u64::from(FORMAT_VERSION));
     out.push(kind);
     out.push(0);
+}
+
+/// The hash (SHA-256) of a file's bytes, as a `Saving` record holds it.
+pub fn content_hash(bytes: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).into()
 }
 
 /// The payload of one record (version, kind, flags, fields), appended to `out`.
@@ -224,17 +266,31 @@ pub fn encode(r: &Record, out: &mut Vec<u8>) {
             out.extend_from_slice(&s.hash);
             out.extend_from_slice(&s.sig);
         }
-        Record::Saved { doc, upto } => {
+        Record::Saved { doc, upto, seqs } => {
             put_head(out, KIND_SAVED);
             put_var(out, doc.0);
-            match upto {
-                Some(id) => {
-                    out.push(1);
-                    put_id(out, id);
-                }
-                None => out.push(0),
-            }
+            put_upto(out, upto);
+            put_seqs(out, seqs);
         }
+        Record::Applied(ev) => {
+            let at = out.len();
+            encode_event(ev, out);
+            // the fields of an event under its own kind (the head is the version byte, then the kind)
+            out[at + 1] = KIND_APPLIED;
+        }
+        Record::Saving {
+            doc,
+            upto,
+            hash,
+            seqs,
+        } => {
+            put_head(out, KIND_SAVING);
+            put_var(out, doc.0);
+            put_upto(out, upto);
+            out.extend_from_slice(hash);
+            put_seqs(out, seqs);
+        }
+        Record::End => put_head(out, KIND_END),
     }
 }
 
@@ -366,6 +422,23 @@ impl Reader<'_> {
         })
     }
 
+    fn upto(&mut self) -> Option<Option<EventId>> {
+        match self.u8()? {
+            0 => Some(None),
+            1 => Some(Some(self.id()?)),
+            _ => None,
+        }
+    }
+
+    fn seqs(&mut self) -> Option<Vec<(WriterId, u64)>> {
+        let n = self.var()? as usize;
+        let mut out = Vec::with_capacity(n.min(1 << 10));
+        for _ in 0..n {
+            out.push((self.writer()?, self.var()?));
+        }
+        Some(out)
+    }
+
     fn ids(&mut self) -> Option<Vec<EventId>> {
         let n = self.var()? as usize;
         let mut v = Vec::with_capacity(n.min(1024));
@@ -457,7 +530,7 @@ pub fn decode(payload: &[u8]) -> villa::Result<Record> {
 
 fn decode_body(r: &mut Reader<'_>, kind: u8, red: bool) -> Option<Record> {
     match kind {
-        KIND_EVENT => {
+        KIND_EVENT | KIND_APPLIED => {
             let (id, task, time_ms, parents) = r.event_header()?;
             let op = match r.u8()? {
                 1 => Op::Insert {
@@ -499,13 +572,18 @@ fn decode_body(r: &mut Reader<'_>, kind: u8, red: bool) -> Option<Record> {
                 },
                 _ => return None,
             };
-            Some(Record::Event(Event {
+            let ev = Event {
                 id,
                 parents,
                 task,
                 time_ms,
                 op,
-            }))
+            };
+            Some(if kind == KIND_APPLIED {
+                Record::Applied(ev)
+            } else {
+                Record::Event(ev)
+            })
         }
         KIND_SNAPSHOT => {
             let at = Version(r.ids()?);
@@ -527,12 +605,16 @@ fn decode_body(r: &mut Reader<'_>, kind: u8, red: bool) -> Option<Record> {
         })),
         KIND_SAVED => Some(Record::Saved {
             doc: DocId(r.var()?),
-            upto: match r.u8()? {
-                0 => None,
-                1 => Some(r.id()?),
-                _ => return None,
-            },
+            upto: r.upto()?,
+            seqs: r.seqs()?,
         }),
+        KIND_SAVING => Some(Record::Saving {
+            doc: DocId(r.var()?),
+            upto: r.upto()?,
+            hash: r.take(32)?.try_into().ok()?,
+            seqs: r.seqs()?,
+        }),
+        KIND_END => Some(Record::End),
         _ => None,
     }
 }

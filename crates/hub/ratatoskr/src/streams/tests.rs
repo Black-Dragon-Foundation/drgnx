@@ -557,3 +557,30 @@ fn a_merged_streams_worktree_is_evictable_at_once() {
         );
     })
 }
+
+#[test]
+fn the_seal_key_is_made_only_when_there_is_none() {
+    let d = tempfile::tempdir().unwrap();
+    let first = seal_key(d.path()).expect("a missing key is made");
+    let again = seal_key(d.path()).expect("the key is read");
+    assert_eq!(first.expose(), again.expose(), "the same key every time");
+
+    // a key file that is cut short is damage, not a missing key: it is refused and not replaced
+    let path = d.path().join("seal.key");
+    eitri::fs::write(&path, [1u8; 10]).unwrap();
+    let refused = seal_key(d.path()).expect_err("a key of the wrong length");
+    assert_eq!(refused.kind(), villa::Kind::Invalid);
+    assert_eq!(
+        eitri::fs::read(&path).unwrap(),
+        vec![1u8; 10],
+        "the damaged file is left as it is"
+    );
+
+    // a key that cannot be read for another reason (here: a folder in its place) is an error too, never a new key
+    let other = tempfile::tempdir().unwrap();
+    std::fs::create_dir(other.path().join("seal.key")).unwrap();
+    assert!(
+        seal_key(other.path()).is_err(),
+        "an unreadable key is not replaced by a new one"
+    );
+}

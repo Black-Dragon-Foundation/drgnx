@@ -43,6 +43,10 @@ impl StreamPort for Stub {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.root.clone()
     }
+
+    fn taken(&self, _doc: skra::DocId) -> Option<skra::JournalPos> {
+        None
+    }
 }
 
 fn skjal_lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

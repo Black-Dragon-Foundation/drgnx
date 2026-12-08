@@ -98,6 +98,20 @@ impl PathIndex {
     }
 }
 
+/// Where a test makes the store stop as a crash would, with the disk left as it is at that point (see
+/// [`Store::inject_crash`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Crash {
+    /// A compaction or redaction has written its new segment files under temporary names; nothing is committed.
+    AfterNewFiles,
+    /// The transaction of a compaction or redaction is committed; no file has been renamed or removed yet.
+    AfterCommit,
+    /// The first rename of the new files is done; the rest and the removal of the old files are not.
+    MidApply,
+    /// A write has put its first event in the active segment and has not synced or committed.
+    InWrite,
+}
+
 /// The store of streams.
 pub struct Store {
     pub(crate) root: PathBuf,
@@ -115,6 +129,8 @@ pub struct Store {
     pub(crate) budget: MergeBudget,
     /// The `(actor, req)` of the command that [`Store::request`] found new: the next change is done under it.
     pub(crate) armed: Option<(String, String)>,
+    /// A crash a test asked for ([`Store::inject_crash`]): it happens once, at its point.
+    crash: Option<Crash>,
 }
 
 /// The document an op is about, for the ops that name one.
@@ -215,6 +231,28 @@ impl Store {
         Store::open_with(root, key, bus, true)
     }
 
+    /// Makes the next compaction, redaction or write stop at `at`, as a crash would: the call returns an error and the
+    /// disk is left as it is at that point, and the store is then dropped and opened again. It works once. `None` clears it.
+    /// For tests of the crash model (spec 4.7.1).
+    pub fn inject_crash(&mut self, at: Option<Crash>) {
+        self.crash = at;
+    }
+
+    /// Whether the crash asked for is `at`: it then is spent.
+    pub(crate) fn crash_at(&mut self, at: Crash) -> bool {
+        if self.crash == Some(at) {
+            self.crash = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The error a crash that a test asked for returns at `at`.
+    pub(crate) fn crashed(at: Crash) -> villa::Error {
+        villa::Error::io(format!("injected crash at {at:?}"))
+    }
+
     /// [`Store::open`], with `synchronous_full` for the SQL file chosen (a test's store skips the sync at each commit).
     pub fn open_with(
         root: &Path,
@@ -252,6 +290,7 @@ impl Store {
             settings: None,
             budget: MergeBudget::default(),
             armed: None,
+            crash: None,
         };
         st.restart()?;
         Ok(st)
@@ -523,7 +562,9 @@ impl Store {
     pub(crate) fn ensure_view(&mut self, s: StreamId) -> villa::Result<()> {
         if !self.logs.contains_key(&s) {
             let committed = self.committed_of(s)?;
-            let log = Log::load(&self.stream_dir(s), committed, self.seg_max)?;
+            let log = Log::load(&self.stream_dir(s), committed, self.seg_max, &|events| {
+                self.seals_hold(s, events)
+            })?;
             self.logs.insert(s, log);
         }
         if !self.prefixes.contains_key(&s) {
@@ -721,6 +762,7 @@ impl Store {
             _ => None,
         };
         let committed = self.logs.get(&s).map_or((0, 0), Log::committed);
+        let fail_after_first = self.crash_at(Crash::InWrite);
         let (written, seal) = if new.is_empty() {
             (None, None)
         } else {
@@ -728,7 +770,7 @@ impl Store {
                 .logs
                 .get_mut(&s)
                 .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?
-                .write(&new)?;
+                .write(&new, fail_after_first)?;
             let refs: Vec<&Event> = new.iter().map(|e| &**e).collect();
             (Some(w), Some(self.signer.seal(&refs)?))
         };
@@ -950,6 +992,25 @@ impl Store {
             ));
         }
         Ok(())
+    }
+
+    /// Whether the seals committed for stream `s` are over exactly `events`, its own events in order: each seal checks
+    /// against its batch and no event is left out. A compaction or redaction that a crash stopped is settled by it: the seals
+    /// are committed in the transaction that makes its new files count.
+    pub(crate) fn seals_hold(&self, s: StreamId, events: &[Arc<Event>]) -> villa::Result<bool> {
+        let mut at = 0usize;
+        for seal in self.seal_rows(s)? {
+            let end = at + seal.count as usize;
+            let Some(batch) = events.get(at..end) else {
+                return Ok(false);
+            };
+            let batch: Vec<&Event> = batch.iter().map(|e| &**e).collect();
+            if self.signer.check(&seal, &batch).is_err() {
+                return Ok(false);
+            }
+            at = end;
+        }
+        Ok(at == events.len())
     }
 
     /// Drops every engine and read-side index: the next read builds them again from the log (after a rewrite).

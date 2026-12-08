@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::common::{Author, bus, open, take, text_of, writer};
 use skra::{StreamId, TaskId, Version};
-use spor::{Keep, Step, Store, compact_step, redact};
+use spor::{Cause, Crash, Keep, Step, Store, TakeFrom, compact_step, redact};
 
 const SECRET: &str = "sk-SECRET-0123456789";
 
@@ -318,4 +318,141 @@ fn redaction_reaches_delete_copies_snapshots_and_forks() {
     );
     sc.st.verify(sc.parent).expect("the parent verifies");
     sc.st.verify(sc.child).expect("the child verifies");
+}
+
+// ---- the crash model (spec 4.7.1): the commit is the truth, the files follow it ----
+
+/// A compaction that a crash stops at `point`: after the restart the stream is whole (text and seals), and the compaction
+/// can be done again to its end.
+fn compaction_survives_a_crash_at(point: Crash) {
+    let d = tempfile::tempdir().expect("a folder");
+    let mut st = open(d.path(), &bus());
+    st.set_segment_events(500);
+    let s = st.trunk("main").expect("a trunk");
+    let w = writer(&mut st, "a");
+    let mut au = Author::new(w);
+    let (doc, first) = au.create("t.txt", "");
+    take(&mut st, s, &first);
+    for chunk in typing(&mut au, doc, 3_000).chunks(500) {
+        take(&mut st, s, chunk);
+    }
+    let before = text_of(&mut st, s, "t.txt");
+    let head = st.stream_version(s).expect("a version");
+    let keep = Keep {
+        versions: vec![head],
+    };
+    st.inject_crash(Some(point));
+    let stopped = compact_step(&mut st, s, &keep, 65_536);
+    assert!(
+        stopped.is_err(),
+        "the injected crash stops the step at {point:?}"
+    );
+    drop(st);
+
+    let mut st = open(d.path(), &bus());
+    assert_eq!(
+        text_of(&mut st, s, "t.txt"),
+        before,
+        "the text after {point:?}"
+    );
+    st.verify(s)
+        .unwrap_or_else(|e| panic!("the seals verify after a crash at {point:?}: {e}"));
+    compact_all(&mut st, s, &keep);
+    assert_eq!(text_of(&mut st, s, "t.txt"), before, "and after the repeat");
+    st.verify(s).expect("the seals verify after the repeat");
+    drop(st);
+    let mut st = open(d.path(), &bus());
+    assert_eq!(
+        text_of(&mut st, s, "t.txt"),
+        before,
+        "and after one more restart"
+    );
+}
+
+#[test]
+fn a_crash_after_the_new_files_leaves_the_old_log_whole() {
+    compaction_survives_a_crash_at(Crash::AfterNewFiles);
+}
+
+#[test]
+fn a_crash_after_the_commit_is_finished_at_the_next_start() {
+    compaction_survives_a_crash_at(Crash::AfterCommit);
+}
+
+#[test]
+fn a_crash_in_the_middle_of_the_renames_is_finished_at_the_next_start() {
+    compaction_survives_a_crash_at(Crash::MidApply);
+}
+
+#[test]
+fn a_write_that_fails_halfway_does_not_wedge_the_stream() {
+    let d = tempfile::tempdir().expect("a folder");
+    let mut st = open(d.path(), &bus());
+    let s = st.trunk("main").expect("a trunk");
+    let w = writer(&mut st, "a");
+    let mut au = Author::new(w);
+    let (doc, first) = au.create("t.txt", "");
+    take(&mut st, s, &first);
+    let evs = vec![
+        au.insert(doc, 0, "a"),
+        au.insert(doc, 1, "b"),
+        au.insert(doc, 2, "c"),
+    ];
+    st.inject_crash(Some(Crash::InWrite));
+    let failed = st.take(s, &evs, &Cause::default(), TakeFrom::Tool);
+    assert!(failed.is_err(), "the write failed after its first event");
+    // the same events again: the stream took nothing the first time, and the failed bytes are not in the way
+    take(&mut st, s, &evs);
+    assert_eq!(text_of(&mut st, s, "t.txt"), "abc");
+    st.verify(s).expect("the seals verify");
+    drop(st);
+    let mut st = open(d.path(), &bus());
+    assert_eq!(text_of(&mut st, s, "t.txt"), "abc", "also after a restart");
+    st.verify(s).expect("the seals verify after a restart");
+}
+
+#[test]
+fn a_crash_between_streams_leaves_the_secret_findable_for_a_repeat() {
+    let sc = scene();
+    let Scene {
+        d,
+        mut st,
+        parent,
+        insert,
+        hub,
+        ..
+    } = sc;
+    st.inject_crash(Some(Crash::AfterCommit));
+    let stopped = redact(&mut st, parent, insert, hub);
+    assert!(stopped.is_err(), "the injected crash stops the redaction");
+    drop(st);
+    let mut st = open(d.path(), &bus());
+    redact(&mut st, parent, insert, hub).expect("the repeat finishes what the crash left");
+    assert_eq!(
+        hits(d.path(), SECRET),
+        0,
+        "no copy is left in any stream, the fork's included"
+    );
+}
+
+#[test]
+fn a_secret_shorter_than_the_minimum_is_refused() {
+    let d = tempfile::tempdir().expect("a folder");
+    let mut st = open(d.path(), &bus());
+    let s = st.trunk("main").expect("a trunk");
+    let (w, hub) = (writer(&mut st, "a"), writer(&mut st, "hub"));
+    let mut au = Author::new(w);
+    let (doc, mut evs) = au.create("t.txt", "");
+    let key = au.insert(doc, 0, "e");
+    let target = key.id;
+    evs.push(key);
+    evs.push(au.insert(doc, 1, "fine text"));
+    take(&mut st, s, &evs);
+    let refused = redact(&mut st, s, target, hub).expect_err("one char matches everything");
+    assert_eq!(refused.kind(), villa::Kind::Invalid);
+    assert_eq!(
+        text_of(&mut st, s, "t.txt"),
+        "efine text",
+        "nothing was removed"
+    );
 }

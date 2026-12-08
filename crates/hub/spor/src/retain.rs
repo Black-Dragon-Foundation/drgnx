@@ -12,7 +12,7 @@ use std::sync::Arc;
 use skra::{DocId, Event, EventId, Op, Snapshot, StreamId, Version, WriterId};
 
 use crate::db;
-use crate::store::{PathIndex, Store, doc_of, is_text, maximal, past_of};
+use crate::store::{Crash, PathIndex, Store, doc_of, is_text, maximal, past_of};
 use crate::stream_state::{RewriteWrite, StreamEvent, parse_version};
 
 /// What a compaction keeps: the versions that must stay readable. The base of every fork of the stream is kept as well.
@@ -182,30 +182,42 @@ pub fn compact_step(
         *f = (*f).max(e.id.seq + 1);
     }
     debug_assert!(!folded.is_empty());
-    let freed = st
+    // new files under temporary names; nothing else changes until the transaction has committed (spec 4.7.1)
+    let (prepared, freed) = st
         .logs
+        .get(&s)
+        .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?
+        .fold_prepare(k, snapshot)?;
+    if st.crash_at(Crash::AfterNewFiles) {
+        return Err(Store::crashed(Crash::AfterNewFiles));
+    }
+    let seals = st.seals_after(s, m)?;
+    let docs = st
+        .logs
+        .get(&s)
+        .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?
+        .index_after(&prepared)?;
+    let committed = prepared.committed();
+    let rewrite = StreamEvent::Rewrite(RewriteWrite {
+        seals,
+        floors: floors.into_iter().collect(),
+        docs,
+        committed,
+    });
+    if let Err(e) = st.run(s, &rewrite, &[s], std::collections::BTreeSet::new()) {
+        if let Some(log) = st.logs.get(&s) {
+            log.discard(&prepared)?;
+        }
+        return Err(e);
+    }
+    if st.crash_at(Crash::AfterCommit) {
+        return Err(Store::crashed(Crash::AfterCommit));
+    }
+    let stop_mid = st.crash_at(Crash::MidApply);
+    st.logs
         .get_mut(&s)
         .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?
-        .fold(k, snapshot)?;
-    let seals = st.seals_after(s, m)?;
-    let (docs, committed) = {
-        let log = st
-            .logs
-            .get(&s)
-            .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?;
-        (log.index()?, log.committed())
-    };
-    st.run(
-        s,
-        &StreamEvent::Rewrite(RewriteWrite {
-            seals,
-            floors: floors.into_iter().collect(),
-            docs,
-            committed,
-        }),
-        &[s],
-        std::collections::BTreeSet::new(),
-    )?;
+        .apply(prepared, stop_mid)?;
     st.forget_reads();
     if k < full_k {
         Ok(Step::More {

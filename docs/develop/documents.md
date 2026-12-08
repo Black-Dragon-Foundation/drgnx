@@ -28,18 +28,36 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
 - **Unsaved and untitled text** come back from the editor's own journal; no hub is asked. `Document::restore(root, id,
   binding)` opens the file at `binding` (an empty text for an untitled document) and replays the journal's events since
   the last save point on it. `Document::untitled(id)` makes a document with no file.
-- **The save point** is a `Record::Saved { doc, upto }` in the journal itself (one record of the journal's state, one
-  writer): the file holds the text up to the event `upto`. A save has three steps, so the UI thread never writes a file:
-  1. `Document::save_job()` takes the file's path and the text now (`Refused` on a read-only document, `Invalid` on one
-     with no file). The job is `Send`.
-  2. `SaveJob::run()` writes the file on any thread (atomically, bytes as they are, the file's mode kept). It never
-     touches the journal. It gives a `SaveReceipt`, which has no public constructor.
-  3. `Document::saved(receipt)` (on the document's owner) writes the record and starts the next segment, so the
-     segments before it can be retired once the hub has taken them. A save point never comes without the file write.
+- **The journal is the one store of the text since the file** (spec 4.7.1). The document's journal handle is its one
+  writer; the hub only reads it. A record is one of: `Event` (a local edit), `Applied` (an event from the bus that the
+  buffer took: `apply_remote` writes it first, so a replay has every position against the text it was made on),
+  `Saving`, `Saved`, and `End` (the last record of a segment the writer has left).
+- **A local edit goes to the journal first, then to the buffer.** If the journal refuses the event, the text, the writer's
+  number and the version are as they were.
+- **Event numbers never repeat.** The `Saving` and `Saved` records hold each writer's next number; a restart takes the larger
+  of that and one more than any number in the events it reads. The hub drops an event whose number it already has, so a
+  repeated number would lose the edit.
+- **The save point** is a `Record::Saved { doc, upto, seqs }` in the journal itself: the file holds the text up to the
+  event `upto`. A save has three steps, so the UI thread never writes a file:
+  1. `Document::save_job()` (on the owner) takes the file's path, the text now, the event it reaches, the writers' next
+     numbers and a handle to the journal (`Refused` on a read-only document, `Invalid` on one with no file). It hashes
+     nothing, writes nothing and waits for nothing: the owner is the UI's thread. The job is `Send`.
+  2. `SaveJob::run()` does all the work, on any thread (the work pool): it hashes the bytes, queues a `Saving { upto,
+     hash, seqs }` record (the intent) and waits until it is on disk, writes the file (atomically, bytes as they are, the
+     file's mode kept), then queues the `Saved` record and starts the next segment. It gives a `SaveReceipt`, which has no
+     public constructor. `SaveJob::run_on(port)` then asks the hub how far it has taken the journal (`StreamPort::taken`)
+     and retires the segments the hub has taken and the file no longer needs (`Journal::retire`, which syncs the journal
+     first), on the job's worker. A hub that does not answer retires nothing and never fails the save.
+  3. `Document::saved(receipt)` (on the document's owner) only checks that the receipt is of this document.
 
-  A restart replays the events after `upto`: an edit made while the job ran is replayed once, and none twice.
-  `Document::save()` is the three steps in a row, for a caller that may wait on the disk. Nothing else writes a
-  document's file.
+  A restart replays the events after `upto`: an edit made while the job ran is replayed once, and none twice. A crash
+  inside step 2, after the file write and before the `Saved` record, leaves a `Saving` with no `Saved`: the restart hashes the file, and if it is the record's bytes
+  the save counts (and the missing `Saved` is written), else the file is the old one and the whole journal is replayed.
+  `Document::save()` is the three steps in a row, for a caller that may wait on the disk (`save_on(port)` with the hub
+  ask). Nothing else writes a document's file.
+- **The hub's reader moves past a segment only at its `End`.** At a rotation the writer queues `End` and then makes the next
+  segment; the syncer is one FIFO, so an idle editor still gives the hub every event. A writer that opens a journal ends
+  the segment a crash left open.
 - **Scratch documents** (`Document::scratch(user)`) are untitled, with a new id each, and belong to the per-user stream
   named by `scratch_stream(user)` (`scratch:<user>`), so they survive and sync like any other document.
 - **Views** are saved per window preset by the editor, as one file `<state>/views/<preset>.toml` (`restore::write`, an
@@ -108,5 +126,6 @@ documents](ui.md); its sample is the file list there, at most 25 lines of plain 
 
 ## The port
 
-`StreamPort` is how a document reaches the hub. Every call returns at once. The wire implementation belongs to the
-viewer's hub link; tests use a stub.
+`StreamPort` is how a document reaches the hub. Every call returns at once, except `taken(doc)`, which asks the hub how far
+it has taken the document's journal (the `taken` rows of the `streams/journal` answer) and waits: only a save job's worker
+calls it. The wire implementation belongs to the viewer's hub link; tests use a stub.

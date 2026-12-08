@@ -11,7 +11,7 @@ Format 1. A record is a payload in a frame.
 **Frame:** `len: u32 LE | crc32(payload): u32 LE | payload | len: u32 LE`. The trailing length lets a reader walk a
 log backwards. A frame that is cut short, whose two lengths differ or whose CRC fails ends the log: it is a torn tail.
 
-**Payload:** a varint format version (`FORMAT_VERSION = 1`), a kind byte (`1` event, `2` snapshot, `3` seal), a flags
+**Payload:** a varint format version (`FORMAT_VERSION = 1`), a kind byte (`1` event, `2` snapshot, `3` seal, `4` saved, `5` applied event, `6` saving, `7` end), a flags
 byte (bit 0: redacted), then the fields. Integers are LEB128 varints; strings and paths are a varint byte length and
 the bytes. A payload of another version is `Kind::Invalid`: there is never a second reader.
 
@@ -50,9 +50,20 @@ everything queued is on disk (shutdown, a save, tests; the editing path never ca
 
 The `Journal` is the editor's per-document journal: `<root>/<doc as 16 hex digits>/NNNN.seg`. **The editor is its one
 writer**: it appends, rotates (at 8 MiB) and removes. The hub only reads it (`Journal::read_from`) and keeps the
-position it took in its own store. `retire_upto(taken, saved)` removes whole segments only when the hub took all of
-them and the document is saved or closed, and never the segment being written. A reader that holds the file open and
-reads nothing never slows the writer.
+position it took in its own store. The journal's records are `Event`, `Applied` (a remote event the buffer took),
+`Saving` and `Saved` (the save intent with the file's SHA-256, and the save point; both hold each writer's next event
+number) and `End`. `End` is the last record of a segment: a rotation queues it before the next segment is made, and
+`Journal::open` ends the segment a crash left open. `read_from` moves past a segment only at its `End`; a segment with no
+`End` is the live tail. `retire(taken)` works from the journal's newest `Saved` record: it keeps the segment that holds the
+save point's event and every later one, removes only segments before both the hub's position and that save point, and never
+the segment being written. With no save point it removes nothing. A reader that holds the file open and reads nothing never
+slows the writer. The hub's position comes from `StreamPort::taken(doc)`, asked on a save job's worker.
+
+**Compaction and redaction** write their new segment files under a temporary name (`events.NNNN.seg.new`), commit the
+store transaction (new seals, index, floors), and only then rename and remove files. `Log::load` finishes a crash anywhere
+in between: it keeps the new files if the committed seals check over their events, and removes them if not. A redaction
+processes the target's own stream last, so a repeat of the call finishes what a crash left, and it refuses a text shorter
+than 8 chars.
 
 `streams/journal {root, paths}` is the editor's door to what it cannot know alone: the journal folder, how far each
 document is taken, **the user's writer** (`user` on machine `editor`, registered in the hub, 32 hex digits) and, for each

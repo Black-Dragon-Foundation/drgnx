@@ -6,8 +6,10 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use skjal::{Docs, Document, Sel, View, Wrap, restore, scratch_stream};
-use skra::{DocId, WriterId};
+use skjal::{
+    Docs, Document, ReqId, Sel, StreamPort, UndoScope, View, Wrap, restore, scratch_stream,
+};
+use skra::{DocId, Event, EventId, Journal, JournalPos, Op, StreamId, Version, WriterId};
 use vefr::Edit;
 
 const ME: WriterId = WriterId([1; 16]);
@@ -30,6 +32,41 @@ fn ins(at: usize, s: &str) -> Edit {
 
 fn text(d: &Document) -> String {
     d.buffer().slice(0..d.buffer().len_chars())
+}
+
+/// A hub that has taken the journal as far as `.0` says (`None`: it does not answer).
+struct Hub(Option<JournalPos>);
+
+impl StreamPort for Hub {
+    fn undo(&self, _s: StreamId, _w: WriterId, _scope: UndoScope, _req: ReqId) {}
+
+    fn journal_root(&self) -> PathBuf {
+        PathBuf::new()
+    }
+
+    fn taken(&self, _doc: DocId) -> Option<JournalPos> {
+        self.0
+    }
+}
+
+/// Every event of the document's journal, as the hub's reader sees it.
+fn journal_events(root: &std::path::Path, doc: DocId) -> Vec<Event> {
+    Journal::read_from(root, doc, JournalPos::default())
+        .expect("the journal reads")
+        .0
+}
+
+fn assert_unique(ids: &[EventId]) -> Result<(), proptest::test_runner::TestCaseError> {
+    let mut sorted = ids.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    proptest::prop_assert_eq!(
+        sorted.len(),
+        ids.len(),
+        "an event id was used twice: {:?}",
+        ids
+    );
+    Ok(())
 }
 
 #[test]
@@ -248,7 +285,249 @@ proptest::proptest! {
         d.sync_journal().expect("sync");
         let last = Document::restore(&root, id, Some(&path)).expect("replays");
         proptest::prop_assert_eq!(text(&last), model);
+        // a restart never numbers an event twice (the hub drops a number it already has)
+        let ids: Vec<EventId> = journal_events(&root, id).iter().map(|e| e.id).collect();
+        assert_unique(&ids)?;
     }
+}
+
+#[test]
+fn an_edit_after_a_restart_never_reuses_an_event_number() {
+    let sb = raun::Sandbox::new();
+    let root = sb.home().join("journals");
+    let path = file(&sb, "a.txt", "hello");
+    let id = {
+        let mut d = Document::open_file(&path, false)
+            .expect("open")
+            .with_journal_root(root.clone());
+        d.edit(ME, ins(5, " world")).expect("typing");
+        d.save().expect("saves");
+        d.id
+    };
+    let mut d = Document::restore(&root, id, Some(&path)).expect("replays");
+    d.edit(ME, ins(0, ">")).expect("typing after the restart");
+    d.sync_journal().expect("sync");
+    let ids: Vec<EventId> = journal_events(&root, id).iter().map(|e| e.id).collect();
+    assert_eq!(ids.len(), 2);
+    assert_ne!(
+        ids[0], ids[1],
+        "the edit after the restart has a number of its own"
+    );
+}
+
+#[test]
+fn remote_events_are_journaled_so_a_restart_gives_the_same_text() {
+    let sb = raun::Sandbox::new();
+    let root = sb.home().join("journals");
+    let path = file(&sb, "a.txt", "ab");
+    let mut d = Document::open_file(&path, false)
+        .expect("open")
+        .with_journal_root(root.clone());
+    let remote = Event {
+        id: EventId {
+            writer: YOU,
+            seq: 0,
+        },
+        parents: Version::default(),
+        task: None,
+        time_ms: 0,
+        op: Op::Insert {
+            doc: d.id,
+            pos: 0,
+            text: "XYZ".into(),
+        },
+    };
+    d.apply_remote(&[remote]).expect("the bus event applies");
+    d.edit(ME, ins(5, "!")).expect("a local edit after it");
+    d.sync_journal().expect("sync");
+    assert_eq!(text(&d), "XYZab!");
+    let back = Document::restore(&root, d.id, Some(&path));
+    assert!(
+        back.is_ok(),
+        "the replay has every position against the text it was made on"
+    );
+    assert_eq!(text(&back.expect("replays")), "XYZab!");
+}
+
+/// The records of the journal segment `n` of document `doc`, as they are on disk.
+fn segment_records(root: &std::path::Path, doc: DocId, n: u32) -> Vec<skra::Record> {
+    let dir = root.join(format!("{:016x}", doc.0));
+    skra::Segment::reader(&dir, &format!("{n:04}.seg"), 0)
+        .map(|r| r.expect("a whole record").1)
+        .collect()
+}
+
+fn is_save_record(r: &skra::Record) -> bool {
+    matches!(r, skra::Record::Saving { .. } | skra::Record::Saved { .. })
+}
+
+#[test]
+fn a_held_save_job_has_done_no_journal_write_and_the_owner_still_answers_edits() {
+    let sb = raun::Sandbox::new();
+    let root = sb.home().join("journals");
+    let path = file(&sb, "a.txt", "hello");
+    let mut d = Document::open_file(&path, false)
+        .expect("open")
+        .with_journal_root(root.clone());
+    d.edit(ME, ins(5, " world")).expect("typing");
+    let job = d.save_job().expect("the owner takes the job");
+    d.sync_journal().expect("sync");
+    assert!(
+        !segment_records(&root, d.id, 0).iter().any(is_save_record),
+        "taking the job hashes nothing and writes no save record: that is the worker's"
+    );
+    d.edit(ME, ins(11, "!"))
+        .expect("the owner answers an edit while the job is held");
+    assert_eq!(text(&d), "hello world!");
+    assert_eq!(
+        eitri::fs::read_to_string(&path).expect("reads"),
+        "hello",
+        "the file is not written until the job runs"
+    );
+    let receipt = job.run().expect("the worker runs it");
+    d.saved(receipt)
+        .expect("the receipt lands, and writes nothing");
+    d.sync_journal().expect("sync");
+    let saves: Vec<skra::Record> = segment_records(&root, d.id, 0)
+        .into_iter()
+        .filter(is_save_record)
+        .collect();
+    assert!(
+        matches!(
+            saves.as_slice(),
+            [skra::Record::Saving { .. }, skra::Record::Saved { .. }]
+        ),
+        "the job wrote the intent and then the save point"
+    );
+}
+
+#[test]
+fn a_save_point_the_job_wrote_survives_a_receipt_that_never_landed() {
+    let sb = raun::Sandbox::new();
+    let root = sb.home().join("journals");
+    let path = file(&sb, "a.txt", "hello");
+    let mut d = Document::open_file(&path, false)
+        .expect("open")
+        .with_journal_root(root.clone());
+    d.edit(ME, ins(5, " world")).expect("typing");
+    d.sync_journal().expect("sync");
+    let id = d.id;
+    let receipt = d
+        .save_job()
+        .expect("the job")
+        .run()
+        .expect("the file is written");
+    // the process dies here: no `saved` call
+    drop((receipt, d));
+    assert_eq!(
+        eitri::fs::read_to_string(&path).expect("reads"),
+        "hello world"
+    );
+    let back = Document::restore(&root, id, Some(&path)).expect("replays");
+    assert_eq!(
+        text(&back),
+        "hello world",
+        "the file has the edit: the journal's copy of it is not applied again"
+    );
+}
+
+#[test]
+fn a_crash_before_the_file_write_replays_everything() {
+    let sb = raun::Sandbox::new();
+    let root = sb.home().join("journals");
+    let path = file(&sb, "a.txt", "hello");
+    let mut d = Document::open_file(&path, false)
+        .expect("open")
+        .with_journal_root(root.clone());
+    d.edit(ME, ins(5, " world")).expect("typing");
+    d.sync_journal().expect("sync");
+    let id = d.id;
+    let job = d.save_job().expect("the job");
+    // the process dies before the job runs
+    drop((job, d));
+    let back = Document::restore(&root, id, Some(&path)).expect("replays");
+    assert_eq!(
+        text(&back),
+        "hello world",
+        "the file is the old one: the whole journal is replayed"
+    );
+}
+
+#[test]
+fn a_journal_that_cannot_open_leaves_the_text_and_the_numbers_as_they_were() {
+    let sb = raun::Sandbox::new();
+    let path = file(&sb, "a.txt", "hello");
+    let not_a_folder = file(&sb, "journals", "a file where the journal folder should be");
+    let mut d = Document::open_file(&path, false)
+        .expect("open")
+        .with_journal_root(not_a_folder);
+    d.edit(ME, ins(5, "!"))
+        .expect_err("the journal cannot be opened");
+    assert_eq!(
+        text(&d),
+        "hello",
+        "an edit the journal refused is not in the text"
+    );
+    assert!(d.writers().is_empty(), "and it used no event number");
+}
+
+fn segment_exists(root: &std::path::Path, doc: DocId, n: u32) -> bool {
+    root.join(format!("{:016x}", doc.0))
+        .join(format!("{n:04}.seg"))
+        .exists()
+}
+
+#[test]
+fn a_save_retires_the_segments_the_hub_has_taken() {
+    let sb = raun::Sandbox::new();
+    let root = sb.home().join("journals");
+    let path = file(&sb, "a.txt", "hello");
+    let mut d = Document::open_file(&path, false)
+        .expect("open")
+        .with_journal_root(root.clone());
+    let hub = Hub(Some(JournalPos {
+        segment: 99,
+        offset: 0,
+    }));
+    d.edit(ME, ins(5, " world")).expect("typing");
+    d.save_on(&hub).expect("the first save");
+    d.edit(ME, ins(11, "!")).expect("typing");
+    d.save_on(&hub).expect("the second save");
+    d.sync_journal().expect("sync");
+    assert!(
+        !segment_exists(&root, d.id, 0),
+        "the hub has all of segment 0 and the file no longer needs it"
+    );
+    assert!(
+        segment_exists(&root, d.id, 1),
+        "the one holding the file's last event stays"
+    );
+    let back = Document::restore(&root, d.id, Some(&path)).expect("replays");
+    assert_eq!(text(&back), "hello world!");
+}
+
+#[test]
+fn a_save_whose_hub_does_not_answer_retires_nothing_and_still_saves() {
+    let sb = raun::Sandbox::new();
+    let root = sb.home().join("journals");
+    let path = file(&sb, "a.txt", "hello");
+    let mut d = Document::open_file(&path, false)
+        .expect("open")
+        .with_journal_root(root.clone());
+    let silent = Hub(None);
+    d.edit(ME, ins(5, " world")).expect("typing");
+    d.save_on(&silent).expect("the first save");
+    d.edit(ME, ins(11, "!")).expect("typing");
+    d.save_on(&silent).expect("the second save");
+    d.sync_journal().expect("sync");
+    assert!(
+        segment_exists(&root, d.id, 0),
+        "nothing was taken, so nothing goes"
+    );
+    assert_eq!(
+        eitri::fs::read_to_string(&path).expect("reads"),
+        "hello world!"
+    );
 }
 
 #[test]

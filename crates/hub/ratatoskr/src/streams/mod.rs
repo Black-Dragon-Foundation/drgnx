@@ -345,13 +345,23 @@ pub fn start(front: &Arc<crate::front::Front>) {
 #[cfg(test)]
 mod tests;
 
-/// The key that seals the batches of this store: 32 random bytes made once, kept in a file only its owner reads.
+/// The key that seals the batches of this store: 32 random bytes made once, kept in a file only its owner reads. A key is
+/// made only when the file is not there: a file that cannot be read, or is not 32 bytes, is an error and is never replaced
+/// (a new key would make every seal made with the old one fail).
 fn seal_key(dir: &Path) -> villa::Result<Secret<[u8; 32]>> {
     let path = dir.join("seal.key");
-    if let Ok(bytes) = eitri::fs::read(&path)
-        && let Ok(key) = <[u8; 32]>::try_from(bytes.as_slice())
-    {
-        return Ok(Secret::new(key));
+    match eitri::fs::read(&path) {
+        Ok(bytes) => {
+            return <[u8; 32]>::try_from(bytes.as_slice())
+                .map(Secret::new)
+                .map_err(|_| {
+                    villa::Error::invalid("the seal key file is not 32 bytes; it is left as it is")
+                });
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(villa::Error::io("the seal key could not be read").with_source(e));
+        }
     }
     let mut key = [0u8; 32];
     getrandom::fill(&mut key)

@@ -58,6 +58,27 @@ fn damaged(dir: &Path, why: &str) -> villa::Error {
     ))
 }
 
+/// The log's own events as they would be if the `.new` files of segments `news` took the place of the segment files: what a
+/// compaction or rewrite that crashed would have committed. Reads only.
+fn events_with_new(dir: &Path, last: u32, news: &[u32]) -> villa::Result<Vec<Arc<Event>>> {
+    let mut events: Vec<Arc<Event>> = Vec::new();
+    for n in numbers(dir)?.into_iter().filter(|n| *n <= last) {
+        let name = if news.contains(&n) {
+            new_name(n)
+        } else {
+            seg_name(n)
+        };
+        for item in Segment::reader(dir, &name, 0) {
+            match item?.1 {
+                Record::Event(ev) => events.push(Arc::new(ev)),
+                Record::Snapshot(_) => events.clear(),
+                _ => {}
+            }
+        }
+    }
+    Ok(events)
+}
+
 /// The numbers of the segment files in `dir`, ascending.
 fn numbers(dir: &Path) -> villa::Result<Vec<u32>> {
     let rd = match std::fs::read_dir(dir) {
@@ -81,9 +102,81 @@ fn numbers(dir: &Path) -> villa::Result<Vec<u32>> {
     Ok(out)
 }
 
+/// The name a segment's new file has until the transaction that makes it count has committed.
+fn new_name(n: u32) -> String {
+    format!("{}.new", seg_name(n))
+}
+
+/// The numbers of the segments that have a new file (`events.NNNN.seg.new`) in `dir`, ascending.
+fn new_files(dir: &Path) -> villa::Result<Vec<u32>> {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut out = Vec::new();
+    for e in rd {
+        let name = e?.file_name().to_string_lossy().into_owned();
+        if let Some(n) = name
+            .strip_prefix("events.")
+            .and_then(|r| r.strip_suffix(".seg.new"))
+            .and_then(|r| r.parse::<u32>().ok())
+        {
+            out.push(n);
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+/// What a compaction or a rewrite has made ready, and changed nothing else: its new segment files are under their
+/// temporary names. The store commits its transaction, then [`Log::apply`] puts the files in place and the new state in
+/// the log; a crash before the commit leaves the old log whole (spec 4.7.1).
+pub(crate) struct Prepared {
+    /// Segments whose `.new` file takes the place of the segment file.
+    renames: Vec<u32>,
+    /// Old segment files that go once the renames are done.
+    removes: Vec<u32>,
+    segs: Vec<SegMeta>,
+    events: Vec<Arc<Event>>,
+    snapshot: Option<Snapshot>,
+    committed: (u32, u64),
+}
+
+impl Prepared {
+    /// What the last commit will hold: the active segment's number and length.
+    pub(crate) fn committed(&self) -> (u32, u64) {
+        self.committed
+    }
+
+    /// The events the log will hold, in order.
+    pub(crate) fn events(&self) -> &[Arc<Event>] {
+        &self.events
+    }
+}
+
 impl Log {
-    /// The log in `dir` as its last commit holds it.
-    pub(crate) fn load(dir: &Path, committed: (u32, u64), seg_max: u32) -> villa::Result<Log> {
+    /// The log in `dir` as its last commit holds it. When a compaction or redaction left new segment files (`.new`), they
+    /// count if `new_holds` says the seals of the commit are over the events they give, and they are removed if not: the
+    /// seals are committed in the same transaction that makes the files count, so they say which side of it the crash was.
+    pub(crate) fn load(
+        dir: &Path,
+        committed: (u32, u64),
+        seg_max: u32,
+        new_holds: &dyn Fn(&[Arc<Event>]) -> villa::Result<bool>,
+    ) -> villa::Result<Log> {
+        let news = new_files(dir)?;
+        if !news.is_empty() {
+            let candidate = events_with_new(dir, committed.0, &news)?;
+            let take_new = new_holds(&candidate)?;
+            for n in &news {
+                if take_new {
+                    eitri::fs::rename(dir.join(new_name(*n)), dir.join(seg_name(*n)))?;
+                } else {
+                    std::fs::remove_file(dir.join(new_name(*n)))?;
+                }
+            }
+        }
         let mut log = Log {
             dir: dir.to_path_buf(),
             seg_max,
@@ -101,8 +194,15 @@ impl Log {
             std::fs::remove_file(dir.join(seg_name(*n)))?;
         }
         log.cut_to_commit()?;
-        for n in nums.into_iter().filter(|n| *n <= committed.0) {
-            log.read_segment(n)?;
+        let kept: Vec<u32> = nums.into_iter().filter(|n| *n <= committed.0).collect();
+        for n in &kept {
+            log.read_segment(*n)?;
+        }
+        // a compaction that the crash stopped before it removed the segments its snapshot replaces
+        if let Some(first) = log.segs.first().map(|m| m.num) {
+            for n in kept.iter().filter(|n| **n < first) {
+                std::fs::remove_file(dir.join(seg_name(*n)))?;
+            }
         }
         Ok(log)
     }
@@ -145,7 +245,14 @@ impl Log {
                     self.snapshot = Some(s);
                     count = 0;
                 }
-                (_, Record::Seal(_) | Record::Saved { .. }) => {}
+                (
+                    _,
+                    Record::Seal(_)
+                    | Record::Saved { .. }
+                    | Record::Applied(_)
+                    | Record::Saving { .. }
+                    | Record::End,
+                ) => {}
             }
         }
         if records.next_offset() != len {
@@ -180,11 +287,19 @@ impl Log {
     }
 
     /// Appends `evs` as one batch to the log's files and syncs them. Nothing counts until [`Log::commit`].
-    pub(crate) fn write(&mut self, evs: &[Arc<Event>]) -> villa::Result<Written> {
+    ///
+    /// `dirty` is set before the first byte goes out: whatever fails after that, the next write cleans up what this one
+    /// staged first (a test's `fail_after_first` makes it stop after its first event, with that event on disk).
+    pub(crate) fn write(
+        &mut self,
+        evs: &[Arc<Event>],
+        fail_after_first: bool,
+    ) -> villa::Result<Written> {
         if self.dirty {
             self.discard_staged()?;
         }
         self.ensure()?;
+        self.dirty = true;
         let full = self
             .segs
             .last()
@@ -199,6 +314,12 @@ impl Log {
         let mut docs: Vec<(DocId, u32, u32, u64)> = Vec::new();
         for ev in evs {
             let off = seg.append(&Record::Event((**ev).clone()))?;
+            if fail_after_first {
+                seg.sync()?;
+                return Err(villa::Error::io(
+                    "injected crash: a write stopped after its first event",
+                ));
+            }
             if let Some(doc) = crate::doc_of(&ev.op) {
                 match docs.iter_mut().find(|d| d.0 == doc) {
                     Some(d) => d.1 += 1,
@@ -207,7 +328,6 @@ impl Log {
             }
         }
         seg.sync()?;
-        self.dirty = true;
         Ok(Written {
             seg: self.active_num,
             end: seg.next_offset(),
@@ -247,10 +367,14 @@ impl Log {
             .collect())
     }
 
-    /// Folds the events of the first `k` segments into `snapshot`: the snapshot is written (atomically) as the whole file
-    /// of segment `k - 1`, then the files before it go. Never the last segment: the active one stays as it is. The bytes
-    /// freed.
-    pub(crate) fn fold(&mut self, k: usize, snapshot: Snapshot) -> villa::Result<u64> {
+    /// Makes ready the fold of the events of the first `k` segments into `snapshot`: the snapshot is written as the new file
+    /// of segment `k - 1` (under its temporary name), and the files before it will go. Never the last segment: the active
+    /// one stays as it is. Nothing else changes until [`Log::apply`], after the store's commit. The bytes it will free.
+    pub(crate) fn fold_prepare(
+        &self,
+        k: usize,
+        snapshot: Snapshot,
+    ) -> villa::Result<(Prepared, u64)> {
         if k == 0 || k >= self.segs.len() {
             return Err(villa::Error::internal(
                 "a fold of no segment, or of the active one",
@@ -266,34 +390,34 @@ impl Log {
         let mut bytes = Vec::with_capacity(payload.len() + skra::FRAME);
         skra::frame(&payload, &mut bytes);
         let keep = self.segs[k - 1].num;
-        eitri::fs::write_mode(self.dir.join(seg_name(keep)), &bytes, 0o600)?;
-        for m in &self.segs[..k - 1] {
-            std::fs::remove_file(self.dir.join(seg_name(m.num)))?;
-        }
-        let gone: Vec<Arc<Event>> = self.events.drain(..folded).collect();
-        for ev in gone {
-            self.known.remove(&ev.id);
-        }
-        self.segs.drain(..k - 1);
-        if let Some(m) = self.segs.first_mut() {
+        eitri::fs::write_mode(self.dir.join(new_name(keep)), &bytes, 0o600)?;
+        let mut segs = self.segs[k - 1..].to_vec();
+        if let Some(m) = segs.first_mut() {
             m.count = 0;
         }
-        self.snapshot = Some(snapshot);
-        Ok(before.saturating_sub(bytes.len() as u64))
+        let prepared = Prepared {
+            renames: vec![keep],
+            removes: self.segs[..k - 1].iter().map(|m| m.num).collect(),
+            segs,
+            events: self.events[folded..].to_vec(),
+            snapshot: Some(snapshot),
+            committed: self.committed,
+        };
+        Ok((prepared, before.saturating_sub(bytes.len() as u64)))
     }
 
-    /// Every record of every segment file made again by `f`, which says what to do with each: used by redaction. A file
-    /// with no changed record is not written. The active segment is closed (the file may be replaced); what the files hold
-    /// is read again into the log. The new commit and the changed records' counts: `(events, snapshots)`.
-    pub(crate) fn rewrite(
-        &mut self,
+    /// Makes ready every record of every segment file made again by `f`, which says what to do with each: used by
+    /// redaction. A segment with a changed record gets a new file under its temporary name; the others are not touched.
+    /// Nothing else changes until [`Log::apply`]. The changed records' counts: `(events, snapshots)`.
+    pub(crate) fn rewrite_prepare(
+        &self,
         mut f: impl FnMut(&mut Record) -> Rw,
-    ) -> villa::Result<((u32, u64), (u32, u32))> {
+    ) -> villa::Result<(Prepared, (u32, u32))> {
         let (mut events_changed, mut snapshots_changed) = (0u32, 0u32);
-        self.active = None;
-        self.dirty = false;
         let mut events: Vec<Arc<Event>> = Vec::with_capacity(self.events.len());
         let mut snapshot = self.snapshot.clone();
+        let mut committed = self.committed;
+        let mut renames = Vec::new();
         for m in &self.segs {
             let name = seg_name(m.num);
             let mut out = Vec::new();
@@ -311,33 +435,91 @@ impl Log {
                     match rec {
                         Record::Event(_) => events_changed += 1,
                         Record::Snapshot(_) => snapshots_changed += 1,
-                        Record::Seal(_) | Record::Saved { .. } => {}
+                        Record::Seal(_)
+                        | Record::Saved { .. }
+                        | Record::Applied(_)
+                        | Record::Saving { .. }
+                        | Record::End => {}
                     }
                 }
                 match &rec {
                     Record::Event(ev) => events.push(Arc::new(ev.clone())),
                     Record::Snapshot(s) => snapshot = Some(s.clone()),
-                    Record::Seal(_) | Record::Saved { .. } => {}
+                    Record::Seal(_)
+                    | Record::Saved { .. }
+                    | Record::Applied(_)
+                    | Record::Saving { .. }
+                    | Record::End => {}
                 }
                 skra::frame(&payload, &mut out);
             }
             if any {
-                eitri::fs::write_mode(self.dir.join(&name), &out, 0o600)?;
-            }
-            if m.num == self.committed.0 {
-                self.committed.1 = std::fs::metadata(self.dir.join(&name))?.len();
+                eitri::fs::write_mode(self.dir.join(new_name(m.num)), &out, 0o600)?;
+                renames.push(m.num);
+                if m.num == committed.0 {
+                    committed.1 = out.len() as u64;
+                }
             }
         }
-        self.events = events;
-        self.snapshot = snapshot;
-        Ok((self.committed, (events_changed, snapshots_changed)))
+        let prepared = Prepared {
+            renames,
+            removes: Vec::new(),
+            segs: self.segs.clone(),
+            events,
+            snapshot,
+            committed,
+        };
+        Ok((prepared, (events_changed, snapshots_changed)))
     }
 
-    /// Where each document's first event is in the files, for the index: `(doc, events, segment, offset)`.
-    pub(crate) fn index(&self) -> villa::Result<Vec<(DocId, u32, u32, u64)>> {
+    /// The store has committed what `p` made ready: the new files take their place, the old ones go, and the log holds the
+    /// new state. `stop_mid` (a test) stops after the first rename, as a crash would. A crash anywhere in here is finished
+    /// by [`Log::load`] at the next start.
+    pub(crate) fn apply(&mut self, p: Prepared, stop_mid: bool) -> villa::Result<()> {
+        self.active = None;
+        self.dirty = false;
+        for (i, n) in p.renames.iter().enumerate() {
+            eitri::fs::rename(self.dir.join(new_name(*n)), self.dir.join(seg_name(*n)))?;
+            if stop_mid && i == 0 {
+                return Err(villa::Error::io(
+                    "injected crash: the renames stopped after the first",
+                ));
+            }
+        }
+        for n in &p.removes {
+            std::fs::remove_file(self.dir.join(seg_name(*n)))?;
+        }
+        self.known = p.events.iter().map(|e| e.id).collect();
+        self.events = p.events;
+        self.segs = p.segs;
+        self.snapshot = p.snapshot;
+        self.committed = p.committed;
+        Ok(())
+    }
+
+    /// The commit of what `p` made ready failed: its new files are removed, and the log is as it was.
+    pub(crate) fn discard(&self, p: &Prepared) -> villa::Result<()> {
+        for n in &p.renames {
+            match std::fs::remove_file(self.dir.join(new_name(*n))) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Where each document's first event is in the files as `p` will leave them (its new files read where there are any),
+    /// for the index: `(doc, events, segment, offset)`.
+    pub(crate) fn index_after(&self, p: &Prepared) -> villa::Result<Vec<(DocId, u32, u32, u64)>> {
         let mut docs: Vec<(DocId, u32, u32, u64)> = Vec::new();
-        for m in &self.segs {
-            for item in Segment::reader(&self.dir, &seg_name(m.num), 0) {
+        for m in &p.segs {
+            let name = if p.renames.contains(&m.num) {
+                new_name(m.num)
+            } else {
+                seg_name(m.num)
+            };
+            for item in Segment::reader(&self.dir, &name, 0) {
                 let (off, rec) = item?;
                 if let Record::Event(ev) = rec
                     && let Some(doc) = crate::doc_of(&ev.op)

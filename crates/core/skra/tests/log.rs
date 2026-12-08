@@ -160,42 +160,47 @@ fn retire_removes_only_segments_taken_and_saved() {
     let sb = raun::Sandbox::new();
     let root = dir(&sb, "journals");
     let j = Journal::open(&root, DocId(2)).expect("open");
-    let big = "x".repeat(1 << 20);
-    for i in 0..20 {
-        j.append(&ev(i, &big)).expect("append");
-    }
-    j.sync().expect("sync");
-    let pos = j.pos();
-    assert!(pos.segment >= 2, "20 MiB makes three segments: {pos:?}");
     let folder = root.join(format!("{:016x}", 2));
-    let count = || {
-        std::fs::read_dir(&folder)
-            .expect("the journal folder")
-            .count()
-    };
-    assert_eq!(count() as u32, pos.segment + 1);
-
-    let taken = JournalPos {
-        segment: 1,
-        offset: 0,
-    };
+    let at = |segment| JournalPos { segment, offset: 0 };
+    j.append(&ev(0, "a")).expect("append");
+    j.append(&ev(1, "b")).expect("append");
     assert_eq!(
-        j.retire_upto(taken, false).expect("retire"),
+        j.retire(at(9)).expect("retire"),
         0,
-        "not saved: nothing goes"
+        "no save point: nothing goes, whatever the hub has taken"
+    );
+    j.mark_saved(DocId(2), Some(ev(1, "b").id), Vec::new())
+        .expect("save point 1");
+    j.append(&ev(2, "c")).expect("append");
+    j.mark_saved(DocId(2), Some(ev(2, "c").id), Vec::new())
+        .expect("save point 2");
+    j.sync().expect("sync");
+    assert_eq!(j.pos().segment, 2, "each save point starts a segment");
+
+    assert_eq!(
+        j.retire(at(0)).expect("retire"),
+        0,
+        "the hub has taken none of it"
     );
     assert_eq!(
-        j.retire_upto(taken, true).expect("retire"),
+        j.retire(at(9)).expect("retire"),
         1,
-        "only segment 0 is before the taken one"
+        "the hub has taken all: only segment 0 is before the segment of the newest save point's event"
     );
     assert!(!folder.join("0000.seg").exists());
-    assert!(folder.join("0001.seg").exists());
-    // the hub has taken everything, but the segment being written stays
-    assert_eq!(j.retire_upto(pos, true).expect("retire"), pos.segment - 1);
-    assert!(folder.join(format!("{:04}.seg", pos.segment)).exists());
-    let (events, _) = Journal::read_from(&root, DocId(2), taken).expect("read");
-    assert!(!events.is_empty(), "what is left still reads");
+    assert!(
+        folder.join("0001.seg").exists(),
+        "it holds the event the file has"
+    );
+    assert!(
+        folder.join("0002.seg").exists(),
+        "the segment being written stays"
+    );
+    assert_eq!(
+        j.retire(at(9)).expect("retire"),
+        0,
+        "nothing more to remove"
+    );
 }
 
 #[test]
@@ -207,8 +212,6 @@ fn a_journal_segment_is_never_opened_through_a_link() {
     let mut f = eitri::create_exclusive(&target, 0o600).expect("a file");
     f.flush().expect("flush");
     std::os::unix::fs::symlink(&target, folder.join("0000.seg")).expect("a link");
-    let e = Journal::open(&root, DocId(3))
-        .err()
-        .expect("a link at the segment's path is refused");
+    let e = Journal::open(&root, DocId(3)).expect_err("a link at the segment's path is refused");
     assert_eq!(e.kind(), villa::Kind::Refused);
 }
