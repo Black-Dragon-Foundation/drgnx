@@ -301,7 +301,7 @@ impl Emit<'_> {
             let bar = Rect::new(Px(r.x + cell(at.col)), Px(y_of(at.row)), Px(bar_w), Px(lh));
             if *w == me {
                 if vin.focused && vin.blink {
-                    quads.push(Prim::Quad {
+                    overlay.push(Prim::Quad {
                         id: row_id(name, at.row, 2),
                         rect: bar.intersect(&clip),
                         radius: 0.0,
