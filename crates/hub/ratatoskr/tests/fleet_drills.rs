@@ -242,8 +242,6 @@ struct Drill {
     t: Arc<OpensshTransport>,
     q: Arc<Queue>,
     events: UnboundedReceiver<LinkEvent>,
-    store: Option<urdr::Store>,
-    db: urdr::Handle,
     outcomes: Vec<Outcome>,
     lost: Vec<String>,
     clocks: usize,
@@ -272,9 +270,8 @@ impl Drill {
         for d in ["exec", "run", "hub"] {
             std::fs::create_dir_all(dir.path().join(d)).unwrap();
         }
-        let (store, db) = jobs_db::open(&dir.path().join("hub")).unwrap();
         let t = Arc::new(OpensshTransport::new(dir.path().join("run")));
-        let (q, events) = Self::queue(dir.path(), &format!("hub-{name}"), db.clone());
+        let (q, events) = Self::queue(dir.path(), &format!("hub-{name}"));
         let told = Arc::new(Mutex::new(vec![]));
         let to = told.clone();
         q.keys()
@@ -290,8 +287,6 @@ impl Drill {
             t,
             q,
             events,
-            store: Some(store),
-            db,
             outcomes: vec![],
             lost: vec![],
             clocks: 0,
@@ -305,16 +300,11 @@ impl Drill {
         }
     }
 
-    fn queue(
-        dir: &Path,
-        hub: &str,
-        db: urdr::Handle,
-    ) -> (Arc<Queue>, UnboundedReceiver<LinkEvent>) {
+    fn queue(dir: &Path, hub: &str) -> (Arc<Queue>, UnboundedReceiver<LinkEvent>) {
         let (q, events) = Queue::new(QueueCfg {
             hub_id: hub.into(),
             exec_root: dir.join("exec"),
             local: LocalRunner::new(Admission::Fixed(1), dir),
-            db: Some(db),
             store: dir.join("jobs.db"),
         });
         q.adopt_on_owner("xbusy", Priority::P1, now());
@@ -624,7 +614,7 @@ impl Drill {
     /// Job ID's attempts as `runtime.db` holds them now.
     async fn kept(&self, id: &str) -> Vec<Kept> {
         self.q.flush().await;
-        kept(&self.db, id).await
+        kept(self.dir.path(), id)
     }
 
     /// Pumps the queue until `runtime.db` says ID has exactly one attempt and it is in STATE.
@@ -632,15 +622,15 @@ impl Drill {
         let what = format!("{id}'s one attempt {state} in runtime.db");
         skuld::wait_until_async(&what, WAIT, || {
             self.pump();
-            let (q, db, id, state) = (
+            let (q, dir, id, state) = (
                 self.q.clone(),
-                self.db.clone(),
+                self.dir.path().to_path_buf(),
                 id.to_string(),
                 state.to_string(),
             );
             async move {
                 q.flush().await;
-                let k = kept(&db, &id).await;
+                let k = kept(&dir, &id);
                 (k.len() == 1 && k[0].state == state).then(|| k[0].clone())
             }
         })
@@ -765,38 +755,41 @@ impl Drill {
         assert_eq!(r.strikes, 0, "{r:?}");
     }
 
-    /// The row's end: the link closed, the master stopped, the store shut.
+    /// The row's end: the link closed, the master stopped, the queue (and its store) shut.
     async fn end(mut self) {
         self.unlink().await;
         self.t.stop(&self.runner).await;
-        if let Some(s) = self.store.take() {
-            saman::spawn_blocking("shut-store", move || s.shutdown())
-                .await
-                .unwrap();
-        }
+        let q = self.q.clone();
+        saman::spawn_blocking("shut-queue", move || q.shutdown())
+            .await
+            .unwrap();
     }
 }
 
-/// Job ID's attempts in the `runtime.db` behind DB (the job store's `attempt` table).
-async fn kept(db: &urdr::Handle, id: &str) -> Vec<Kept> {
-    let id = id.to_string();
-    db.read(move |c| {
-        let mut st = c.prepare(
+/// Job ID's attempts in the `jobs.db` of the hub folder under DIR (the job store's `attempt` table), read on a
+/// read-only connection of its own.
+fn kept(dir: &Path, id: &str) -> Vec<Kept> {
+    let file = urdr::open_store(&urdr::StoreSpec {
+        path: dir.join("jobs.db"),
+        mode: urdr::Mode::ReadOnly,
+        schema: Some(&jobs_db::SCHEMA),
+    })
+    .unwrap();
+    let mut st = file
+        .prepare(
             "select n, json_extract(body, '$.nonce'), json_extract(body, '$.state.state') from attempt \
              where job = ?1 order by n",
-        )?;
-        let rows = st
-            .query_map([&id], |r| {
-                Ok(Kept {
-                    attempt: r.get::<_, i64>(0)? as u32,
-                    nonce: r.get::<_, String>(1)?,
-                    state: r.get::<_, String>(2)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
+        )
+        .unwrap();
+    st.query_map([id], |r| {
+        Ok(Kept {
+            attempt: r.get::<_, i64>(0)? as u32,
+            nonce: r.get::<_, String>(1)?,
+            state: r.get::<_, String>(2)?,
+        })
     })
-    .await
+    .unwrap()
+    .collect::<Result<Vec<_>, _>>()
     .unwrap()
 }
 
@@ -1023,15 +1016,14 @@ mod drill {
         // the hub stops: its link ends, its queue goes, its store shuts; the transport leaves the master for the next
         d.unlink().await;
         d.q.flush().await;
-        let store = d.store.take().unwrap();
-        saman::spawn_blocking("shut-store", move || store.shutdown())
+        let old = d.q.clone();
+        saman::spawn_blocking("shut-queue", move || old.shutdown())
             .await
             .unwrap();
         let masters = d.masters();
         d.t = Arc::new(OpensshTransport::new(d.dir.path().join("run")));
         // the hub starts again on the same folders
-        let (store, db) = jobs_db::open(&d.dir.path().join("hub")).unwrap();
-        let (q, events) = Drill::queue(d.dir.path(), &d.hub, db.clone());
+        let (q, events) = Drill::queue(d.dir.path(), &d.hub);
         // the job store kept it, with its attempt
         let kept = q.job_on_owner(&id);
         assert!(
@@ -1042,9 +1034,9 @@ mod drill {
         q.keys()
             .set_tell(move |e, data| saman::lock(&to).push((e.to_string(), data)));
         // its restart story, from the store alone: nothing here ran, the attempt on r1 is detached until its hello
-        q.restore_kept_on_owner(rq::kept(&db, None).await);
+        q.restore_kept_on_owner(rq::kept(&q, None).await);
         q.restart_on_owner(Default::default(), d.now());
-        (d.q, d.events, d.store, d.db) = (q, events, Some(store), db);
+        (d.q, d.events) = (q, events);
         if editor {
             d.hold(&v);
         }

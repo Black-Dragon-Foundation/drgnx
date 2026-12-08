@@ -5046,7 +5046,9 @@ writes, waits until no launch is in flight (`Queue::launches_settled`: a slot is
 `restore` with `Inner::live_units` as `alive`, the jobs whose process still lives, and records the ends the store
 settled that no folder records, `Inner::unrecorded_ends`). So no running job ends. The route rows of jobs that hold no
 attempt go with the restart. The ends of checks that the job layer was given and did not acknowledge are given again.
-If the store does not open, or the rebuild itself panics, the old state stays and the error is logged. The owner makes
+The rebuild lets the old store's connection go first (`Store::release`), so `jobs.db` has one writing connection at every
+moment; if the store then does not open, the owner ends (every ask is cancelled), as the file is gone from the old state. If the
+rebuild itself panics, the old state stays and the error is logged. The owner makes
 at most three rebuilds in a minute (the hub's clock): the fourth stops it with an error in the log, and every ask is
 then cancelled.
 
@@ -5133,7 +5135,11 @@ admit by count (4; `DRGNX_TEST_JOB_SLOTS=N`), so no row depends on the machine i
 **`jobs.db`** (the runners' file since `runtime.db`'s step 12): the jobs are the job store's (below, "Runners: the job store": `job`, `job_input`, `attempt`,
 `job_event`, migrations 20 and 21; the artifacts are `artifact` and `artifact_copy`, step 11, which dropped the old `rq_job`, `rq_attempt`, `rq_offer`,
 `rq_admission`, `rq_detached` and `rq_input`); the queue keeps `rq_history` and `rq_rows` (§7.4's columns, migration
-9), written in order on a task of its own (`Queue::flush` waits for what is queued). The queue holds no job of its own:
+9), the graph's events and the disk register's rows, all written by the owner on the job store's connection, which is the
+one connection that writes the file (the hub opens the file to make or migrate it and closes it again; a rebuild lets the old connection go before it
+opens the fresh one; a test counts the descriptors that hold the file for writing, `jobs_db_has_one_writing_connection`). The owner does that IO on
+its own thread: that is a known fault (the owner waits on the disk), and the next stage of the work moves it behind a writer thread.
+`Queue::flush` is a turn of the owner. The queue holds no job of its own:
 every look reads the store. A restart is the store's restart story (`Queue::restart`): the attempt protocol gets the
 attempts back from `attempt`, queued jobs wait again, jobs on runners keep their attempts, detached until the runner's
 `hello` lists them, and jobs running here go on only when the job layer adopted their unit (the rest end `hub

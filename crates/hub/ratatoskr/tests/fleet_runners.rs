@@ -309,7 +309,6 @@ fn queue_with_r1(
         hub_id: hub.into(),
         exec_root: dir.to_path_buf(),
         local: LocalRunner::new(Admission::Fixed(1), dir),
-        db: None,
         store: dir.join("runtime.db"),
     });
     q.adopt_on_owner("xbusy", Priority::P1, now());
@@ -503,7 +502,6 @@ mod queue {
                 hub_id: hub.into(),
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-                db: None,
                 store: dir.path().join("runtime.db"),
             });
             q.adopt_on_owner("xbusy", Priority::P1, now());
@@ -634,7 +632,6 @@ mod drill {
                 hub_id: hub.into(),
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-                db: None,
                 store: dir.path().join("runtime.db"),
             });
             q.adopt_on_owner("xbusy", Priority::P1, now());
@@ -936,7 +933,6 @@ mod watchdog {
                 hub_id: hub.into(),
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-                db: None,
                 store: dir.path().join("runtime.db"),
             });
             // this machine's one slot is taken, so the requeued job has nowhere to go

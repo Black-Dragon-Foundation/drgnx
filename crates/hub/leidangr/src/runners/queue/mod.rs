@@ -771,14 +771,6 @@ fn is_canary(job: &str) -> bool {
     job.starts_with("health")
 }
 
-/// A write to `runtime.db`, in order.
-type DbOp = Box<dyn FnOnce(&urdr::Connection) -> Result<(), urdr::Error> + Send>;
-
-enum Db {
-    Op(DbOp),
-    Flush(tokio::sync::oneshot::Sender<()>),
-}
-
 /// How often this machine's disk guard passes, seconds (a runner's serve does it as often).
 const LOCAL_DISK_EVERY_S: u64 = 600;
 
@@ -984,32 +976,31 @@ pub struct Kept {
     pub graph: super::graph::Graph,
 }
 
-/// What `rq_rows`, `rq_history` and `graph_event` of `jobs.db` hold, and the machines the sessions' rows in SESSIONS
-/// (`runtime.db`, none: no sessions' file) name.
-pub async fn kept(db: &urdr::Handle, sessions: Option<&urdr::Handle>) -> Kept {
-    let rows = db
-        .read(|c| {
-            let mut st = c.prepare("select job, attempt, row, verdict, machine from rq_rows")?;
-            let rows = st
-                .query_map([], |r| {
-                    Ok(StoredRow {
-                        job: r.get(0)?,
-                        attempt: r.get::<_, i64>(1)?.max(0) as u32,
-                        row: r.get(2)?,
-                        verdict: r.get(3)?,
-                        machine: r.get(4)?,
-                    })
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!("runners: the rows in runtime.db: {e}");
-            vec![]
-        });
-    let history = db
-        .read(|c| {
+/// What `rq_rows`, `rq_history` and `graph_event` of `jobs.db` hold (read on the queue's owner, over the job store's one
+/// connection, before its restore), and the machines the sessions' rows in SESSIONS (`runtime.db`, none: no sessions'
+/// file) name.
+pub async fn kept(queue: &Queue, sessions: Option<&urdr::Handle>) -> Kept {
+    let rows = ask_rows(queue, |c| {
+        let mut st = c.prepare("select job, attempt, row, verdict, machine from rq_rows")?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(StoredRow {
+                    job: r.get(0)?,
+                    attempt: r.get::<_, i64>(1)?.max(0) as u32,
+                    row: r.get(2)?,
+                    verdict: r.get(3)?,
+                    machine: r.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("runners: the rows in jobs.db: {e}");
+        vec![]
+    });
+    let history = ask_rows(queue, |c| {
             let mut st = c.prepare(
                 "select key, machine, warm, wall, cpu, peak_mib, verdict, at, io_mib, censored_mem, cap_mib, \
                  reserve_mib, cores, jobs, reuse, predicted, warm_figure_mib, censored_cpu, units \
@@ -1044,7 +1035,7 @@ pub async fn kept(db: &urdr::Handle, sessions: Option<&urdr::Handle>) -> Kept {
         })
         .await
         .unwrap_or_else(|e| {
-            tracing::warn!("runners: the history in runtime.db: {e}");
+            tracing::warn!("runners: the history in jobs.db: {e}");
             vec![]
         })
         .into_iter()
@@ -1067,11 +1058,10 @@ pub async fn kept(db: &urdr::Handle, sessions: Option<&urdr::Handle>) -> Kept {
             }),
         None => vec![],
     };
-    let graph = db
-        .read(|c| super::graph::at_db(c, u64::MAX, None))
+    let graph = ask_rows(queue, |c| super::graph::at_db(c, u64::MAX, None))
         .await
         .unwrap_or_else(|e| {
-            tracing::warn!("runners: the graph's events in runtime.db: {e}");
+            tracing::warn!("runners: the graph's events in jobs.db: {e}");
             Default::default()
         });
     Kept {
@@ -1080,6 +1070,14 @@ pub async fn kept(db: &urdr::Handle, sessions: Option<&urdr::Handle>) -> Kept {
         prefs,
         graph,
     }
+}
+
+/// F over the job store's connection, on the queue's owner, before its restore has run ([`kept`]).
+async fn ask_rows<R: Send + 'static>(
+    queue: &Queue,
+    f: impl FnOnce(&urdr::Connection) -> Result<R, urdr::Error> + Send + 'static,
+) -> villa::Result<R> {
+    queue.setup_ask(move |_, st| st.store.read_with(f)).await?
 }
 
 /// A keyed attempt's log as the hub writes it: every key sent masked, and how far into the runner's log it has read.
@@ -1096,10 +1094,8 @@ pub struct QueueCfg {
     /// `<state>/hub/exec`: each job's folder, where a runner's log frames go.
     pub exec_root: PathBuf,
     pub local: LocalRunner,
-    /// `runtime.db`; none: the queue's other state lives in memory only (unit tests).
-    pub db: Option<urdr::Handle>,
-    /// The `runtime.db` file the job store ([`super::job::Store`]) opens its own connection on: `<state>/hub/runtime.db`
-    /// (a test's own file when `db` is none).
+    /// The `jobs.db` file the job store ([`super::job::Store`]) opens its one connection on: `<state>/hub/jobs.db`. Every
+    /// table of the file (the jobs, and the queue's own rows) is written through that connection and no other.
     pub store: PathBuf,
 }
 
@@ -1112,7 +1108,6 @@ pub struct Queue {
     feed: crate::exec::feed::LogFeed,
     /// The connections that follow running jobs' test progress, told by the owner at each change.
     tests_feed: TestsFeed,
-    db: Option<mpsc::UnboundedSender<Db>>,
     links: mpsc::UnboundedSender<LinkEvent>,
     /// Told when a job enters the queue, so an idle tick loop wakes.
     wake: tokio::sync::Notify,
@@ -1499,24 +1494,6 @@ impl Queue {
     /// store or an owner thread that does not open is an error, never a panic: the hub's start goes on with its runners
     /// down and says why ([`crate::exec::Runner::open`]).
     pub fn open(cfg: QueueCfg) -> villa::Result<(Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>)> {
-        let db = cfg.db.map(|handle| {
-            let (tx, mut rx) = mpsc::unbounded_channel::<Db>();
-            crate::clock::spawn("runners:queue-db", async move {
-                while let Some(op) = rx.recv().await {
-                    match op {
-                        Db::Op(op) => {
-                            if let Err(e) = handle.write(op).await {
-                                tracing::warn!("runners: the queue's runtime.db write: {e}");
-                            }
-                        }
-                        Db::Flush(done) => {
-                            annall::done(done.send(()), "done send");
-                        }
-                    }
-                }
-            });
-            tx
-        });
         let (links, rx) = mpsc::unbounded_channel();
         // the hub opened (and migrated) this file before the queue: a store that can't open is no queue at all
         let store = jb::Store::open(&cfg.store).map_err(|e| {
@@ -1536,7 +1513,7 @@ impl Queue {
         let (mail, inbox) = saman::owner::Mailbox::new("runners-queue", MAILBOX);
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         // the state is the owner thread's alone: it goes into the thread, and no other thread holds it
-        let core = Self::core_over(store, &db);
+        let core = Self::core_over(store);
         let routes = core.routes.clone();
         let q = Queue {
             local: cfg.local,
@@ -1544,7 +1521,6 @@ impl Queue {
             exec_root: cfg.exec_root,
             feed: Default::default(),
             tests_feed: Default::default(),
-            db,
             links,
             wake: tokio::sync::Notify::new(),
             heard: tokio::sync::Notify::new(),
@@ -1593,15 +1569,21 @@ impl Queue {
         Ok((q, rx))
     }
 
-    /// The queue's state over STORE: its disk register writes its rows through the queue's store thread (DB).
-    fn core_over(store: jb::Store, db: &Option<mpsc::UnboundedSender<Db>>) -> Core {
+    /// The queue's state over STORE: its disk register collects its row writes, and the owner runs them on the store's
+    /// connection at the end of each batch ([`Queue::write_disk_rows`]).
+    fn core_over(store: jb::Store) -> Core {
         let mut st = Core::new(store);
-        if let Some(tx) = db.clone() {
-            st.disk = super::disk::DiskRegister::new().with_persist(move |op| {
-                annall::done(tx.send(Db::Op(op)), "db send");
-            });
-        }
+        st.disk = super::disk::DiskRegister::new().queued();
         st
+    }
+
+    /// The disk register's decided rows go to `jobs.db` through the job store's one connection.
+    pub(super) fn write_disk_rows(st: &mut Core) {
+        for op in st.disk.take_rows() {
+            if let Err(e) = st.store.write_rows(op) {
+                tracing::warn!("runners: the disk rows are not kept: {}", e.message());
+            }
+        }
     }
 
     /// Every job the job store holds, read from the file as it was last committed, with no ask: for the readers that hold
@@ -1773,20 +1755,20 @@ impl Queue {
             .extend(out.sent);
     }
 
-    fn persist(&self, op: DbOp) {
-        if let Some(db) = &self.db {
-            annall::done(db.send(Db::Op(op)), "db send");
+    /// Writes the queue's own rows (OP) to `jobs.db` through the job store's connection, in one transaction.
+    fn persist(st: &mut Core, op: jb::RowOp) {
+        if let Err(e) = st.store.write_rows(op) {
+            tracing::warn!("runners: the queue's rows are not kept: {}", e.message());
         }
     }
 
-    /// Waits until every write queued so far is done.
+    /// Waits until every write made so far is done: the owner runs each write itself, so a turn of the owner is the
+    /// barrier.
     pub async fn flush(&self) {
-        if let Some(db) = &self.db {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            if db.send(Db::Flush(tx)).is_ok() {
-                annall::done(rx.await, "queue");
-            }
-        }
+        annall::done(
+            self.setup_ask(|_, st| Queue::write_disk_rows(st)).await,
+            "queue flush",
+        );
     }
 
     /// Where a runner's session sends its events.
@@ -2287,10 +2269,13 @@ impl Queue {
     fn drop_rows(&self, st: &mut Core, id: &str) {
         st.rows.remove(id);
         let id = id.to_string();
-        self.persist(Box::new(move |c| {
-            c.execute("delete from rq_rows where job = ?1", [&id])?;
-            Ok(())
-        }));
+        Self::persist(
+            st,
+            Box::new(move |c| {
+                c.execute("delete from rq_rows where job = ?1", [&id])?;
+                Ok(())
+            }),
+        );
     }
 
     /// Writes JOB's attempts through to the job store as the attempt protocol has them now (a restart reads them back).
@@ -2314,13 +2299,16 @@ impl Queue {
             verdict.to_string(),
             runner.to_string(),
         );
-        self.persist(Box::new(move |c| {
-            c.execute(
+        Self::persist(
+            st,
+            Box::new(move |c| {
+                c.execute(
                 "insert or replace into rq_rows(job, attempt, row, verdict, machine) values (?1, ?2, ?3, ?4, ?5)",
                 (job, attempt, row, verdict, machine),
             )?;
-            Ok(())
-        }));
+                Ok(())
+            }),
+        );
     }
 
     /// The rows the hub's copy of attempt N's log at PATH shows, read with PARSER up to its last whole line, recorded
@@ -2378,8 +2366,10 @@ impl Queue {
         // the row and the prune of its key on its machine are one write: the table keeps what the list keeps
         let settings = st.settings_of(&machine, None);
         let dropped = st.learn(row, &settings);
-        self.persist(Box::new(move |c| {
-            c.execute(
+        Self::persist(
+            st,
+            Box::new(move |c| {
+                c.execute(
                 "insert into rq_history(key, machine, warm, wall, cpu, peak_mib, verdict, at, io_mib) \
                  values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                 (
@@ -2394,8 +2384,8 @@ impl Queue {
                     r.io_mib as i64,
                 ),
             )?;
-            // the sizing columns of the row just inserted
-            c.execute(
+                // the sizing columns of the row just inserted
+                c.execute(
                 "update rq_history set censored_mem = ?1, cap_mib = ?2, reserve_mib = ?3, cores = ?4, jobs = ?5, \
                  reuse = ?6, predicted = ?7, warm_figure_mib = ?8, censored_cpu = ?9, units = ?10 \
                  where rowid = last_insert_rowid()",
@@ -2412,15 +2402,16 @@ impl Queue {
                     units,
                 ),
             )?;
-            for gone in dropped {
-                c.execute(
-                    "delete from rq_history where rowid = (select rowid from rq_history \
+                for gone in dropped {
+                    c.execute(
+                        "delete from rq_history where rowid = (select rowid from rq_history \
                      where key = ?1 and machine = ?2 and at = ?3 order by rowid limit 1)",
-                    (&key, &machine, gone as f64),
-                )?;
-            }
-            Ok(())
-        }));
+                        (&key, &machine, gone as f64),
+                    )?;
+                }
+                Ok(())
+            }),
+        );
     }
 
     /// The rows and the history the database kept (a hub restart): each job's rows come back, and placement learns

@@ -362,13 +362,16 @@ impl Queue {
         if prune {
             st.graph_pruned = now;
         }
-        self.persist(Box::new(move |c| {
-            super::graph::save(c, &events)?;
-            if prune {
-                super::graph::prune(c, now)?;
-            }
-            Ok(())
-        }));
+        Self::persist(
+            st,
+            Box::new(move |c| {
+                super::graph::save(c, &events)?;
+                if prune {
+                    super::graph::prune(c, now)?;
+                }
+                Ok(())
+            }),
+        );
     }
 
     /// This machine's switches ([`LocalRunner`]): the ones given are set (`heavy_for_min` 0 and `max_job_mib` 0 clear

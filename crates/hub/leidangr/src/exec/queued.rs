@@ -544,10 +544,7 @@ impl Inner {
     /// again, those on runners keep their attempts, detached until their runner's `hello`, and those that ran here
     /// end unless their unit was adopted (RUNNING).
     pub(super) async fn restore(self: Arc<Self>, running: HashSet<String>) {
-        let kept = match &self.hooks.jobs {
-            Some(db) => queue::kept(db, self.hooks.runtime.as_ref()).await,
-            None => queue::Kept::default(),
-        };
+        let kept = queue::kept(&self.queue, self.hooks.runtime.as_ref()).await;
         // the owner holds every other message until this has run; its effects come back through the queue's output
         if let Err(e) = self.queue.restore_owned(kept, running).await {
             tracing::warn!("runners: the queue was not restored: {}", e.message());
@@ -559,7 +556,7 @@ impl Inner {
     fn rebuilt(self: &Arc<Self>) {
         let me = self.clone();
         crate::clock::spawn("exec:queue-rebuilt", async move {
-            // the writes the old state queued reach `runtime.db` first: the restart reads rows from there
+            // the writes the old state decided reach `jobs.db` first: the restart reads rows from there
             me.queue.flush().await;
             // a launch in flight has not stored its process yet: the units that live are read when none is
             me.queue.launches_settled().await;

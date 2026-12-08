@@ -1830,7 +1830,6 @@ fn left_running(
         hub_id: "hub".into(),
         exec_root: exec.clone(),
         local: LocalRunner::new(Admission::Fixed(1), &exec),
-        db: None,
         store: root.join("jobs.db"),
     });
     let s = spec(

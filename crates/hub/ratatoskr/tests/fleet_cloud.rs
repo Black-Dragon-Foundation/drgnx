@@ -469,7 +469,6 @@ mod cloud {
             hub_id: hub.into(),
             exec_root: dir.to_path_buf(),
             local: LocalRunner::new(Admission::Fixed(1), dir),
-            db: None,
             store: dir.join("runtime.db"),
         });
         q.adopt_on_owner("xbusy", Priority::P1, now());

@@ -39,8 +39,8 @@ pub trait DiskSource: Send + Sync {
     fn remove(&self, id: &str) -> villa::Result<u64>;
 }
 
-/// A write to `runtime.db`, as the queue's store thread runs it.
-pub type DiskOp = Box<dyn FnOnce(&urdr::Connection) -> Result<(), urdr::Error> + Send>;
+/// A write to `jobs.db`, as the queue's owner runs it on the job store's connection.
+pub type DiskOp = super::job::RowOp;
 
 /// What the register knows of one machine.
 #[derive(Clone, Debug, Default)]
@@ -123,6 +123,8 @@ pub struct DiskRegister {
     /// Orders sent and not answered yet: order → machine and the ids it would evict.
     open: BTreeMap<u64, (String, Vec<String>)>,
     persist: Option<Box<dyn Fn(DiskOp) + Send + Sync>>,
+    /// The writes [`DiskRegister::queued`] collects, until [`DiskRegister::take_rows`].
+    queued: Arc<std::sync::Mutex<Vec<DiskOp>>>,
     /// Notices decided and not taken yet ([`DiskRegister::take_notices`]).
     notices: Vec<DiskNotice>,
 }
@@ -152,8 +154,21 @@ impl DiskRegister {
             next_order: 1,
             open: BTreeMap::new(),
             persist: None,
+            queued: Arc::default(),
             notices: Vec::new(),
         }
+    }
+
+    /// The register collecting its writes, for its owner to run on the job store's connection ([`DiskRegister::take_rows`]).
+    pub fn queued(mut self) -> DiskRegister {
+        let to = self.queued.clone();
+        self.persist = Some(Box::new(move |op| saman::lock(&to).push(op)));
+        self
+    }
+
+    /// The writes decided since the last call, in order: the owner runs them in a transaction each.
+    pub fn take_rows(&self) -> Vec<DiskOp> {
+        std::mem::take(&mut *saman::lock(&self.queued))
     }
 
     /// FROM's hub-side producers become this register's (a rebuilt state keeps what the hub's start gave it).
@@ -177,7 +192,7 @@ impl DiskRegister {
         self.machines.entry(machine.to_string()).or_default().merged = ids;
     }
 
-    /// The register writing its rows through PERSIST (the queue's store thread).
+    /// The register writing its rows through PERSIST (a test's own connection; the queue uses [`DiskRegister::queued`]).
     pub fn with_persist(
         mut self,
         persist: impl Fn(DiskOp) + Send + Sync + 'static,

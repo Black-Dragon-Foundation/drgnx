@@ -319,8 +319,6 @@ pub struct Hooks {
     /// How this machine admits the queue's jobs (`runners::local`): live on Linux, else by count.  The user's servers
     /// (no time box) never queue.
     pub admission: Admission,
-    /// `jobs.db`, where the queue is kept; none: in memory only.
-    pub jobs: Option<urdr::Handle>,
     /// `runtime.db`: what the queue reads of the sessions' rows once, at its restart story (the machine a session was
     /// moved to, `asession.machine`); none: no such preference.
     pub runtime: Option<urdr::Handle>,
@@ -427,7 +425,6 @@ impl Default for Hooks {
             } else {
                 Admission::default()
             },
-            jobs: None,
             runtime: None,
             shell_env: crate::shell_env::ShellEnv::default(),
             nevers: None,
@@ -759,8 +756,6 @@ pub struct Runner {
     down: OnceLock<String>,
     /// Held while [`Runner::open`] runs: one open at a time.
     opening: Mutex<()>,
-    /// `jobs.db`'s store thread, set by the hub before the runner opens ([`Runner::set_jobs`]).
-    jobs: OnceLock<urdr::Handle>,
     live: Arc<Live>,
     events: tokio::sync::broadcast::Sender<JobEvent>,
     /// The worktrees of the sessions whose `exec/start` is on its way (one entry per start; [`Runner::starting`]).
@@ -785,7 +780,6 @@ impl Runner {
             inner: OnceLock::new(),
             down: OnceLock::new(),
             opening: Mutex::new(()),
-            jobs: OnceLock::new(),
             live: Arc::new(Live::with_bus(bus)),
             events: tokio::sync::broadcast::channel(256).0,
             starting: Mutex::default(),
@@ -997,7 +991,6 @@ impl Runner {
             hub_id: "hub".into(),
             exec_root: root.clone(),
             local: LocalRunner::new(hooks.admission, &root),
-            db: hooks.jobs.clone(),
             store: crate::runners::job::store::file_beside(&root),
         }) {
             Ok(q) => q,
@@ -1082,20 +1075,17 @@ impl Runner {
         Inner::run_queue(Arc::downgrade(&inner), links);
     }
 
+    /// The queue's owner thread ended and joined, which closes `jobs.db`'s one connection: the hub's stop calls it, off the
+    /// runtime (it blocks). Nothing happens when the runners never opened.
+    pub fn shutdown_queue(&self) {
+        if let Some(inner) = self.inner.get() {
+            inner.queue.shutdown();
+        }
+    }
+
     /// Why the runners are down: their queue did not open ([`Runner::open`]). None while they are open or not yet opened.
     pub fn down(&self) -> Option<&str> {
         self.down.get().map(String::as_str)
-    }
-
-    /// `jobs.db`'s store thread: the queue's rows are written through it, once the runner is open. Set once, before
-    /// [`Runner::open`] (a second call changes nothing).
-    pub fn set_jobs(&self, jobs: urdr::Handle) {
-        annall::done(self.jobs.set(jobs).map_err(|_| "set"), "jobs.db's handle");
-    }
-
-    /// `jobs.db`'s store thread, once [`Runner::set_jobs`] was called.
-    pub fn jobs_db(&self) -> Option<urdr::Handle> {
-        self.jobs.get().cloned()
     }
 
     /// The running jobs, by starter.

@@ -473,6 +473,96 @@ fn a_rebuild_keeps_the_disk_sources_the_watchers_and_the_upgrade_drain() {
     assert_eq!(seen(&q), (1, 1, true), "kept by the rebuild");
 }
 
+/// How many open file descriptors of this process hold the file PATH with a write mode: each SQLite connection that may
+/// write it holds one.
+#[cfg(target_os = "linux")]
+fn writers_of(path: &std::path::Path) -> usize {
+    let want = path.canonicalize().unwrap();
+    let mut n = 0;
+    for fd in std::fs::read_dir("/proc/self/fd").unwrap().flatten() {
+        if std::fs::read_link(fd.path()).is_ok_and(|to| to == want) {
+            let info = eitri::read_string(
+                std::path::Path::new(&format!("/proc/self/fdinfo/{}", fd.file_name().display())),
+                4096,
+            )
+            .unwrap_or_default();
+            let flags = info
+                .lines()
+                .find_map(|l| l.strip_prefix("flags:"))
+                .and_then(|f| u32::from_str_radix(f.trim(), 8).ok())
+                .unwrap_or(0);
+            // O_WRONLY or O_RDWR
+            if flags & 0o3 != 0 {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// How many rows table TABLE of the `jobs.db` in DIR holds, read on a read-only connection of its own.
+#[cfg(target_os = "linux")]
+fn rows_of(dir: &std::path::Path, table: &str) -> i64 {
+    let file = urdr::open_store(&urdr::StoreSpec {
+        path: dir.join("jobs.db"),
+        mode: urdr::Mode::ReadOnly,
+        schema: Some(&crate::jobs_db::SCHEMA),
+    })
+    .unwrap();
+    file.query_row(&format!("select count(*) from {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+// `jobs.db` has one writing connection, the job store's, at every moment (data-flow design: one writer per file): the
+// queue's own rows (the history placement learns from, the graph's events, the disk register's) go through it, and a
+// rebuild lets the old connection go before the fresh one opens. Green with the one writer (S3b-2 stage 1).
+#[cfg(target_os = "linux")]
+#[test]
+fn jobs_db_has_one_writing_connection() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("jobs.db");
+    let (q, mut out) = busy_queue(&rt, dir.path());
+    assert_eq!(writers_of(&file), 1, "the job store's connection only");
+    // a run the queue learns from is kept in `rq_history`, through that connection
+    let mut spec = blank_spec("x1");
+    spec.command = vec!["make".into(), "check".into()];
+    let ran = json!({"verdict": "Pass", "wall_s": 600.0, "cpu_s": 600.0, "mem_peak_mib": 100,
+                     "io_mib": 1200, "disturbed": false});
+    q.hand(move |q, st| q.record_run(st, &spec, "desktop", &ran, 10));
+    rt.block_on(q.flush());
+    assert_eq!(rows_of(dir.path(), "rq_history"), 1, "the run is kept");
+    assert_eq!(
+        writers_of(&file),
+        1,
+        "after a write of the queue's own rows"
+    );
+    // a panic builds the state again: the old connection ends first, then the fresh one opens
+    assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
+    assert!(
+        reached("the owner says it rebuilt", || rebuilt_told(&mut out)),
+        "the owner rebuilt"
+    );
+    assert_eq!(writers_of(&file), 1, "after a rebuild");
+    assert_eq!(
+        rows_of(dir.path(), "rq_history"),
+        1,
+        "the rows are the file's"
+    );
+}
+
+// a store that lets go of its file holds no connection to it: the rebuild calls it before it opens the fresh store
+#[cfg(target_os = "linux")]
+#[test]
+fn a_released_store_holds_no_connection_to_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("jobs.db");
+    let mut store = jb::Store::open(&file).unwrap();
+    assert_eq!(writers_of(&file), 1, "open");
+    store.release();
+    assert_eq!(writers_of(&file), 0, "released");
+}
+
 // the rebuild's own panic is caught: the owner stays up with its old state
 #[test]
 fn a_panic_in_the_rebuild_keeps_the_owner_up() {

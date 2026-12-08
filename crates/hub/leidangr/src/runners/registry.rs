@@ -2336,7 +2336,6 @@ mod tests {
             hub_id: "h".into(),
             exec_root: dir.path().join("exec"),
             local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-            db: None,
             store: dir.path().join("jobs.db"),
         });
         // the registry asks the owner thread, which holds every message until its restore has run
