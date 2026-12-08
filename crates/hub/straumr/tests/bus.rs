@@ -485,9 +485,9 @@ fn docs_deltas_join_and_a_full_ring_of_them_never_waits() {
         });
     }
     let got = drain(&mut slow);
-    let last = got.iter().rev().find_map(|d| match d {
-        Delivery::Change(c) => Some(c.version),
-        Delivery::Resync(r) => Some(r.head.version),
+    let last = got.last().map(|d| match d {
+        Delivery::Change(c) => c.version,
+        Delivery::Resync(r) => r.head.version,
     });
     assert_eq!(
         last,
