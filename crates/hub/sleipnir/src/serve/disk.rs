@@ -9,8 +9,9 @@
 //! - Job folders, runner bundles and telemetry day files are items like any other: a running attempt's folder is
 //!   active, an uncollected one a queued job's pin until `keep-uncollected` ([`job_folder_holds`]); older bundles go by
 //!   [`old_bundles`]; day files go past their kind's `max-age`.
-//! - A pass on a live link runs on a thread of its own (a removal may wait up to a minute on IO pressure), so pings go
-//!   on; an offer that comes while it runs is refused, and admitted once it is done.
+//! - A pass runs on the `serve-guard` class (its plan reads the register and the folder; a removal may wait up to a
+//!   minute on IO pressure), and so does the free-space check's reconcile and sizing: the loop never waits for them.
+//!   One pass at a time; the hub's orders that come meanwhile wait for it.
 //! - The hub's `pins` are kept in `<root>/pins.json`: without the hub, `serve` goes on with the last ones it had.
 //! - After a pass, and at hello and on the timer, a `disk` frame reports the items changed or gone since the last.
 
@@ -569,11 +570,225 @@ impl Ctx {
     }
 }
 
+/// What is in use now in ROOT: HELD (what the live attempts hold, [`Serve::live_held`]) and what the hub's PINS say is
+/// active (an active image artifact's podman image with it, read from its folder).
+pub(super) fn live_ids(root: &Path, pins: &Pins, held: BTreeSet<String>) -> BTreeSet<String> {
+    let mut out = pass_pins(root, pins).active;
+    out.extend(held);
+    out
+}
+
+/// What a disk guard pass is given by the loop.
+struct GuardIn {
+    /// The hub's order (its number, its removals); none: the plan for the register now.
+    order: Option<(u64, Vec<fplan::Evict>)>,
+    /// Nothing runs here.
+    idle: bool,
+    /// What the live attempts hold ([`Serve::live_held`]).
+    held: BTreeSet<String>,
+    /// The hub's last pins.
+    pins: Pins,
+    /// The loop's events, on a live link: the hub hears `evicting` before the first removal. None: driven by hand.
+    events: Option<std::sync::mpsc::Sender<Event>>,
+}
+
+/// What a pass did: for the hub's order NUMBER, the removals DONE, and the `evicting` items a pass driven by hand
+/// kept for the loop to send.
+struct GuardOut {
+    number: Option<u64>,
+    done: Vec<Evicted>,
+    going: Vec<sg::Going>,
+}
+
+/// What the free-space check read: the disk (none when `df` failed), the items the register lost.
+struct TimerRead {
+    df: Option<Df>,
+    gone: Vec<String>,
+}
+
+impl Ctx {
+    /// The free-space check's reads: `df`, the register reconciled with the folder and sized (a bounded walk).
+    fn guard_read(&self) -> TimerRead {
+        let root = &self.cfg.root;
+        let df = self.platform.df(root).ok();
+        let mut gone = vec![];
+        if let Ok(mut reg) = Register::open(root) {
+            for rel in reg.reconcile() {
+                annall::eline!(
+                    "sleipnir serve: the disk register doesn't know {}: reported, kept",
+                    rel.display()
+                );
+            }
+            gone = reg.take_gone();
+            reg.measure(MEASURE_BUDGET);
+        }
+        TimerRead { df, gone }
+    }
+
+    /// One pass: G's order, or the plan for the register now, carried out. None: nothing to do, or the register or
+    /// the disk can't be read.
+    fn guard(&self, g: GuardIn) -> Option<GuardOut> {
+        let GuardIn {
+            order,
+            idle,
+            held,
+            pins: hub_pins,
+            events,
+        } = g;
+        let root = self.cfg.root.clone();
+        let live = live_ids(&root, &hub_pins, held);
+        let (number, plan, policy) = match order {
+            Some((n, p)) => (Some(n), p, self.disk_policy()),
+            None => {
+                let (plan, policy) = self.plan(&hub_pins, &live, idle)?;
+                (None, plan, policy)
+            }
+        };
+        if plan.is_empty() && number.is_none() {
+            return None;
+        }
+        let planned = plan_pins(&root, &hub_pins, BTreeSet::new());
+        let mut going: Vec<sg::Going> = vec![];
+        let done = match events {
+            Some(tx) => {
+                // the hub hears which artifacts go before the first removal: the loop sends it in order
+                let mut evicting = |items: &[sg::Going]| {
+                    let f = Frame::Evicting {
+                        items: items.to_vec(),
+                    };
+                    if tx.send(Event::Telemetry(f)).is_err() {
+                        tracing::debug!("the disk guard's evicting came after serve ended");
+                    }
+                };
+                run_pass(
+                    &root,
+                    &plan,
+                    (&live, &planned),
+                    &mut evicting,
+                    &mut || sg::df(&root),
+                    &mut io_full10_now,
+                    &policy,
+                )
+            }
+            None => run_pass(
+                &root,
+                &plan,
+                (&live, &planned),
+                &mut |items: &[sg::Going]| going.extend_from_slice(items),
+                &mut || self.platform.df(&root),
+                &mut || {
+                    self.platform
+                        .machine(epoch_s(), &self.limits)
+                        .map_or(0.0, |m| m.psi.io_full10)
+                },
+                &policy,
+            ),
+        };
+        Some(GuardOut {
+            number,
+            done,
+            going,
+        })
+    }
+
+    /// The plan for the register now, with the policy it was made under (LIVE: what is in use now; IDLE: nothing
+    /// runs here). None when the register or the disk can't be read.
+    fn plan(
+        &self,
+        hub_pins: &Pins,
+        live: &BTreeSet<String>,
+        idle: bool,
+    ) -> Option<(Vec<fplan::Evict>, DiskPolicy)> {
+        let root = &self.cfg.root;
+        let mut reg = Register::open(root).ok()?;
+        let df = self.platform.df(root).ok()?;
+        let policy = self.disk_policy_for(df.total);
+        // what slots left under `slots-target/` from before is registered idle and goes at the next pass
+        if let Err(e) = outputs::register_legacy_targets(&mut reg, epoch_s()) {
+            annall::eline!("sleipnir serve: the legacy build dirs: {e}");
+        }
+        // the runner bundles and the telemetry day files are items too (spec §12)
+        let bundles = super::cleanup::bundles(root);
+        super::note(
+            "the disk register",
+            super::cleanup::register_bundles(&mut reg, &bundles),
+        );
+        super::note(
+            "the disk register",
+            super::telemetry_store::Store::at(&root.join("telemetry"))
+                .register_days(&mut reg)
+                .map(|_| ()),
+        );
+        // a running attempt's folder is active; an uncollected one a queued job's pin, for `keep-uncollected`
+        let folders = super::attempts::scan(root, &|u| self.platform.active(u));
+        let (running, uncollected) = job_folder_holds(root, &folders, policy.keep_uncollected_s);
+        let keep_newest = policy.kind(ItemKind::Version).keep_newest.unwrap_or(1);
+        let old = old_bundles(&self.bundle, &bundles, &folders, keep_newest);
+        // btrfs under 16 GiB unallocated plans as if below the stop floor, whatever `df` says
+        let forced = self.fs_now().iter().any(|r| {
+            r.btrfs
+                .as_ref()
+                .is_some_and(|b| forseti::disk::btrfs_level(b) >= forseti::disk::BtrfsLevel::Floor)
+        });
+        let pass = Pass {
+            df: Df {
+                total: df.total,
+                avail: if forced { 0 } else { df.avail },
+            },
+            trash_pending: 0,
+            idle,
+            now: epoch_s(),
+        };
+        let mut pins = plan_pins(root, hub_pins, live.clone());
+        pins.active.extend(running);
+        pins.queued.extend(uncollected);
+        // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one, the
+        // newest older one) is never taken, not even at the stop floor
+        pins.active.extend(
+            bundles
+                .iter()
+                .filter(|b| !old.contains(&b.name))
+                .map(|b| format!("version:{}", b.name)),
+        );
+        let mut plan = sg::plan_pass(&reg, &policy, &pass, &pins);
+        plan.extend(old.iter().map(|name| fplan::Evict {
+            id: format!("version:{name}"),
+            step: 0,
+            why: fplan::Why::Ordered("an older runner bundle".into()),
+            score: None,
+            rule: "disk.kinds.version.keep-newest".into(),
+        }));
+        if forced {
+            // a removal for the stop floor stops once `df` says the floor is met: these are planned by btrfs's
+            // allocation, which `df` does not show
+            for e in plan.iter_mut().filter(|e| e.step == 1) {
+                e.step = 0;
+                e.why = fplan::Why::Ordered("btrfs under 16 GiB unallocated".into());
+            }
+        }
+        let legacy: Vec<fplan::Evict> = reg
+            .items()
+            .iter()
+            .filter(|i| i.kind == ItemKind::BuildDir && i.last_used == 0)
+            .filter(|i| !plan.iter().any(|e| e.id == i.id))
+            .map(|i| fplan::Evict {
+                id: i.id.clone(),
+                step: 0,
+                why: fplan::Why::Ordered("a build dir from before the output pool".into()),
+                score: None,
+                rule: "legacy".into(),
+            })
+            .collect();
+        plan.extend(legacy);
+        Some((plan, policy))
+    }
+}
+
 impl<W: Write + 'static> Serve<W> {
-    /// What is in use now: the live attempts' job folders, their slots and build dirs, and what the hub's pins say is
-    /// active (an active image artifact's podman image with it).
-    pub(super) fn live_ids(&self) -> BTreeSet<String> {
-        let mut out = pass_pins(&self.cfg.root, &self.disk.pins).active;
+    /// What the live attempts hold now: their job folders, their slots and build dirs, and the caches they mount
+    /// (with the hub's active pins, [`live_ids`]: what is in use).
+    pub(super) fn live_held(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
         for l in self.live.values() {
             if let Ok(rel) = l.dir.strip_prefix(&self.cfg.root) {
                 out.insert(rel.display().to_string());
@@ -674,10 +889,36 @@ impl<W: Write + 'static> Serve<W> {
 
     /// The free-space check (for writers outside drgnx): the register reconciled with the folder and sized (a bounded
     /// walk), a pass, a report; the next check's interval set by the fill rate since the last.
+    /// The reads run on the guard class ([`Ctx::guard_read`]).
     pub(super) fn guard_timer(&mut self) -> Next {
         self.disk.last_pass = Instant::now();
-        if let Ok(df) = self.platform.df(&self.cfg.root) {
-            let policy = self.ctx().disk_policy_for(df.total);
+        if self.running("guard-timer") {
+            return Next::Go;
+        }
+        let ctx = self.ctx();
+        self.call(
+            &calls::GUARD,
+            "guard-timer",
+            None,
+            move || {
+                let read = ctx.guard_read();
+                let policy = read.df.map(|df| ctx.disk_policy_for(df.total));
+                (read, policy)
+            },
+            |s, done| match done {
+                Ok((read, policy)) => s.guard_timed(read, policy),
+                Err(e) => {
+                    annall::eline!("sleipnir serve: the free-space check: {e}");
+                    Next::Go
+                }
+            },
+        )
+    }
+
+    /// The free-space check read READ (POLICY: the disk's, when `df` answered): the next check's interval, then a
+    /// pass and a report.
+    fn guard_timed(&mut self, read: TimerRead, policy: Option<DiskPolicy>) -> Next {
+        if let (Some(df), Some(policy)) = (read.df, policy) {
             let rate = self.disk.last_free.and_then(|(at, free)| {
                 let s = at.elapsed().as_secs_f64();
                 (s > 0.0).then(|| (free as f64 - df.avail as f64) / s)
@@ -685,24 +926,15 @@ impl<W: Write + 'static> Serve<W> {
             self.disk.last_free = Some((Instant::now(), df.avail));
             self.disk.next_check = check_interval(policy.check, df.avail, policy.clean_below, rate);
         }
-        if let Ok(mut reg) = Register::open(&self.cfg.root) {
-            for rel in reg.reconcile() {
-                annall::eline!(
-                    "sleipnir serve: the disk register doesn't know {}: reported, kept",
-                    rel.display()
-                );
-            }
-            self.disk.gone.extend(reg.take_gone());
-            reg.measure(MEASURE_BUDGET);
-        }
+        self.disk.gone.extend(read.gone);
         if self.guard_pass(None) == Next::Stop {
             return Next::Stop;
         }
         self.disk_report()
     }
 
-    /// One pass: ORDER's evictions, or the plan for the register now. On a live link it runs on a thread of its own;
-    /// in a test (no events) it runs here.
+    /// One pass: ORDER's evictions, or the plan for the register now, on the guard class ([`Ctx::guard`]); one at a
+    /// time, and an order that comes meanwhile waits for it.
     pub(super) fn guard_pass(&mut self, order: Option<(u64, Vec<fplan::Evict>)>) -> Next {
         if self.disk.guarding {
             if let Some(o) = order {
@@ -710,156 +942,46 @@ impl<W: Write + 'static> Serve<W> {
             }
             return Next::Go;
         }
-        let root = self.cfg.root.clone();
-        let ctx = self.ctx();
-        let (number, plan, policy) = match order {
-            Some((n, p)) => (Some(n), p, ctx.disk_policy()),
-            None => {
-                let Ok(mut reg) = Register::open(&root) else {
-                    return Next::Go;
-                };
-                let Ok(df) = self.platform.df(&root) else {
-                    return Next::Go;
-                };
-                let policy = ctx.disk_policy_for(df.total);
-                // what slots left under `slots-target/` from before is registered idle and goes at the next pass
-                if let Err(e) = outputs::register_legacy_targets(&mut reg, epoch_s()) {
-                    annall::eline!("sleipnir serve: the legacy build dirs: {e}");
-                }
-                // the runner bundles and the telemetry day files are items too (spec §12)
-                let bundles = super::cleanup::bundles(&root);
-                super::note(
-                    "the disk register",
-                    super::cleanup::register_bundles(&mut reg, &bundles),
-                );
-                super::note(
-                    "the disk register",
-                    super::telemetry_store::Store::at(&root.join("telemetry"))
-                        .register_days(&mut reg)
-                        .map(|_| ()),
-                );
-                // a running attempt's folder is active; an uncollected one a queued job's pin, for `keep-uncollected`
-                let folders = super::attempts::scan(&root, &|u| self.platform.active(u));
-                let (running, uncollected) =
-                    job_folder_holds(&root, &folders, policy.keep_uncollected_s);
-                let keep_newest = policy.kind(ItemKind::Version).keep_newest.unwrap_or(1);
-                let old = old_bundles(&self.bundle, &bundles, &folders, keep_newest);
-                // btrfs under 16 GiB unallocated plans as if below the stop floor, whatever `df` says
-                let forced = ctx.fs_now().iter().any(|r| {
-                    r.btrfs.as_ref().is_some_and(|b| {
-                        forseti::disk::btrfs_level(b) >= forseti::disk::BtrfsLevel::Floor
-                    })
-                });
-                let pass = Pass {
-                    df: Df {
-                        total: df.total,
-                        avail: if forced { 0 } else { df.avail },
-                    },
-                    trash_pending: 0,
-                    idle: self.live.is_empty(),
-                    now: epoch_s(),
-                };
-                let mut pins = plan_pins(&root, &self.disk.pins, self.live_ids());
-                pins.active.extend(running);
-                pins.queued.extend(uncollected);
-                // a bundle that does not go by `versions_to_drop` (the one serve runs from, a newer one, a held one,
-                // the newest older one) is never taken, not even at the stop floor
-                pins.active.extend(
-                    bundles
-                        .iter()
-                        .filter(|b| !old.contains(&b.name))
-                        .map(|b| format!("version:{}", b.name)),
-                );
-                let mut plan = sg::plan_pass(&reg, &policy, &pass, &pins);
-                plan.extend(old.iter().map(|name| fplan::Evict {
-                    id: format!("version:{name}"),
-                    step: 0,
-                    why: fplan::Why::Ordered("an older runner bundle".into()),
-                    score: None,
-                    rule: "disk.kinds.version.keep-newest".into(),
-                }));
-                if forced {
-                    // a removal for the stop floor stops once `df` says the floor is met: these are planned by btrfs's
-                    // allocation, which `df` does not show
-                    for e in plan.iter_mut().filter(|e| e.step == 1) {
-                        e.step = 0;
-                        e.why = fplan::Why::Ordered("btrfs under 16 GiB unallocated".into());
-                    }
-                }
-                let legacy: Vec<fplan::Evict> = reg
-                    .items()
-                    .iter()
-                    .filter(|i| i.kind == ItemKind::BuildDir && i.last_used == 0)
-                    .filter(|i| !plan.iter().any(|e| e.id == i.id))
-                    .map(|i| fplan::Evict {
-                        id: i.id.clone(),
-                        step: 0,
-                        why: fplan::Why::Ordered("a build dir from before the output pool".into()),
-                        score: None,
-                        rule: "legacy".into(),
-                    })
-                    .collect();
-                plan.extend(legacy);
-                (None, plan, policy)
-            }
+        let g = GuardIn {
+            order,
+            idle: self.live.is_empty(),
+            held: self.live_held(),
+            pins: self.disk.pins.clone(),
+            events: self.events.clone(),
         };
-        if plan.is_empty() && number.is_none() {
-            return Next::Go;
-        }
-        let live = self.live_ids();
-        let planned = plan_pins(&root, &self.disk.pins, BTreeSet::new());
-        if let Some(tx) = self.events.clone() {
-            let started = saman::spawn_thread("sleipnir-disk-guard", move || {
-                // the hub hears which artifacts go before the first removal: the loop sends it in order
-                let told = tx.clone();
-                let mut evicting = |items: &[sg::Going]| {
-                    let f = Frame::Evicting {
-                        items: items.to_vec(),
-                    };
-                    if told.send(Event::Telemetry(f)).is_err() {
-                        tracing::debug!("the disk guard's evicting came after serve ended");
+        let ctx = self.ctx();
+        self.disk.guarding = true;
+        self.call(
+            &calls::GUARD,
+            "guard",
+            None,
+            move || ctx.guard(g),
+            |s, done| match done {
+                Ok(Some(g)) => {
+                    if !g.going.is_empty()
+                        && s.send(&Frame::Evicting { items: g.going }) == Next::Stop
+                    {
+                        return Next::Stop;
                     }
-                };
-                let done = run_pass(
-                    &root,
-                    &plan,
-                    (&live, &planned),
-                    &mut evicting,
-                    &mut || sg::df(&root),
-                    &mut io_full10_now,
-                    &policy,
-                );
-                // the loop may have ended meanwhile: nothing then waits for the answer
-                if tx.send(Event::Guarded(number, done)).is_err() {
-                    tracing::debug!("the disk guard's answer came after serve ended");
+                    s.guarded(g.number, g.done)
                 }
-            });
-            match started {
-                Ok(_) => self.disk.guarding = true,
-                Err(e) => annall::eline!("sleipnir serve: the disk guard did not start: {e}"),
-            }
+                Ok(None) => s.guard_idle(),
+                Err(e) => {
+                    annall::eline!("sleipnir serve: the disk guard: {e}");
+                    s.guard_idle()
+                }
+            },
+        )
+    }
+
+    /// No pass runs now: an order that waited runs next.
+    fn guard_idle(&mut self) -> Next {
+        self.disk.guarding = false;
+        if self.disk.pending.is_empty() {
             return Next::Go;
         }
-        let platform = &self.platform;
-        let limits = &self.limits;
-        let mut going: Vec<sg::Going> = vec![];
-        let done = run_pass(
-            &root,
-            &plan,
-            (&live, &planned),
-            &mut |items: &[sg::Going]| going.extend_from_slice(items),
-            &mut || platform.df(&root),
-            &mut || {
-                platform
-                    .machine(epoch_s(), limits)
-                    .map_or(0.0, |m| m.psi.io_full10)
-            },
-            &policy,
-        );
-        if !going.is_empty() && self.send(&Frame::Evicting { items: going }) == Next::Stop {
-            return Next::Stop;
-        }
-        self.guarded(number, done)
+        let next = self.disk.pending.remove(0);
+        self.guard_pass(Some(next))
     }
 
     /// A pass ended with DONE (for the hub's order NUMBER): the hub hears what went and what stayed, and the disk now;
@@ -885,11 +1007,7 @@ impl<W: Write + 'static> Serve<W> {
         if self.disk_report() == Next::Stop {
             return Next::Stop;
         }
-        if !self.disk.pending.is_empty() {
-            let next = self.disk.pending.remove(0);
-            return self.guard_pass(Some(next));
-        }
-        Next::Go
+        self.guard_idle()
     }
 
     /// The `inventory` frame, at hello: every artifact this runner holds, whole (the hub's presence is the runner's word).

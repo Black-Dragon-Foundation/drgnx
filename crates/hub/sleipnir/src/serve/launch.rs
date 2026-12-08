@@ -230,12 +230,40 @@ impl Ctx {
 }
 
 impl<W: Write + 'static> Serve<W> {
+    /// The hub's `start` for attempt R: a job that takes part in the machine's jobserver waits for its pool while it is
+    /// made ([`Serve::jobserver_open`]); then [`Serve::start_with`].
     pub(super) fn start(&mut self, r: &JobRef, ask: StartAsk) -> Next {
         let Some(l) = self.find(r) else {
             annall::eline!("sleipnir serve: start for an attempt not admitted here: {r:?}");
             return Next::Go;
         };
-        if l.meta.started.is_some() || l.fetching {
+        if !l.meta.spec.derived.jobserver {
+            return self.start_with(r, ask, None);
+        }
+        match &self.jobserver {
+            super::JobPool::Open(fifo, _) => {
+                let fifo = fifo.clone();
+                self.start_with(r, ask, Some(fifo))
+            }
+            super::JobPool::Closed | super::JobPool::Opening(_) => {
+                self.jobserver_open(r.clone(), ask)
+            }
+        }
+    }
+
+    /// Attempt R starts as ASK says, with the jobserver's fifo JOBSERVER when it takes part: on the attempt class,
+    /// holding the attempt.
+    pub(super) fn start_with(
+        &mut self,
+        r: &JobRef,
+        ask: StartAsk,
+        jobserver: Option<std::path::PathBuf>,
+    ) -> Next {
+        let Some(l) = self.find(r) else {
+            return Next::Go;
+        };
+        // an attempt cancelled or ended while it waited for the jobserver does not start
+        if l.meta.started.is_some() || l.fetching || l.ended {
             return Next::Go;
         }
         let (dir, meta, sync) = (l.dir.clone(), l.meta.clone(), l.sync.clone());
@@ -246,7 +274,6 @@ impl<W: Write + 'static> Serve<W> {
             // its harness checks its CPUs by this before it measures
             ask.env.push(("DRGNX_PERF_ISLAND".into(), island));
         }
-        let jobserver = self.jobserver_for(&meta.spec);
         // the island goes on for a timing job before it starts (set here as asked: the call sets it)
         let island = if timing { self.island_change() } else { None };
         let key: AttemptKey = (r.job.clone(), r.attempt);

@@ -38,6 +38,10 @@ pub(super) static CONTROL: Class = Class::new("serve-control", 2, 64);
 pub(super) static SYNC: Class = Class::new("serve-sync", 2, 32);
 /// The log reads of every attempt: one pass at a time.
 pub(super) static PUMP: Class = Class::new("serve-pump", 1, 1);
+/// The disk guard: the free-space check's reconcile and sizing, a pass's plan and its removals (one pass at a time).
+pub(super) static GUARD: Class = Class::new("serve-guard", 1, 2);
+/// The artifact copies: an export's staging and its chunks' reads, an import's chunks' writes and its end.
+pub(super) static COPY: Class = Class::new("serve-copy", 2, 32);
 
 /// The workers that start the calls and wait for their classes (the calls themselves run on the classes' threads).
 const WORKERS: usize = 2;
@@ -46,11 +50,16 @@ const WORKERS: usize = 2;
 pub(super) const OWNER_BUDGET: Duration = Duration::from_secs(1);
 /// How often the watchdog reads the owner's beat.
 const WATCH_EVERY: Duration = Duration::from_millis(250);
-/// What the owner's beat names: [`Serve`]'s three kinds of work.
-pub(super) const OWNER_LABELS: &[&str] = &["frame", "event", "tick"];
+/// What the owner's beat names: [`Serve`]'s three kinds of work, and its start (before the first frame).
+pub(super) const OWNER_LABELS: &[&str] = &["frame", "event", "tick", "start"];
 
-/// An attempt, by job and attempt number.
+/// What a call holds: an attempt, by job and attempt number (from 1); or an artifact copy ([`copy_key`]).
 pub(super) type AttemptKey = (String, u32);
+
+/// The key of artifact copy COPY: its frames wait their turn as an attempt's do (attempt 0, which no job has).
+pub(super) fn copy_key(copy: &str) -> AttemptKey {
+    (format!("copy:{copy}"), 0)
+}
 
 /// What the owner does with a call's result.
 type Then<W> = Box<dyn FnOnce(&mut Serve<W>, villa::Result<Box<dyn Any + Send>>) -> Next>;
@@ -93,9 +102,13 @@ impl<W: Write + 'static> Calls<W> {
     }
 }
 
-/// The attempt a frame from the hub is for; none: the runner's own frame.
+/// The attempt (or copy) a frame from the hub is for; none: the runner's own frame.
 pub(super) fn attempt_of(f: &Frame) -> Option<AttemptKey> {
     let r: &JobRef = match f {
+        Frame::Export { copy, .. }
+        | Frame::ImportBegin { copy, .. }
+        | Frame::ImportChunk { copy, .. }
+        | Frame::CopyCancel { copy } => return Some(copy_key(copy)),
         Frame::Offer { r, .. }
         | Frame::SyncHave { r, .. }
         | Frame::Blob { r, .. }
@@ -236,21 +249,27 @@ impl<W: Write + 'static> Serve<W> {
         let (id, f) = self.calls.flight.iter().next()?;
         Some(SlowCall {
             label: f.label.to_string(),
-            attempt: f.key.as_ref().map(|(job, a)| format!("{job}.{a}")),
+            attempt: f.key.as_ref().map(|(job, a)| match a {
+                0 => job.clone(),
+                _ => format!("{job}.{a}"),
+            }),
             age_ms: u64::try_from(f.since.since(Instant::now()).as_millis()).unwrap_or(u64::MAX),
             call: *id,
         })
     }
 }
 
+/// Where the owner's watchdog says a stand-still of the loop.
+pub(super) type Say = Box<dyn Fn(&str) + Send>;
+
 /// The owner's beat: busy with a label while the loop handles a frame, an event or a tick, idle while it waits.
 pub(super) fn owner_beat() -> Arc<saman::beat::Beat> {
     saman::beat::Beat::new("serve-owner", OWNER_LABELS, OWNER_BUDGET, false)
 }
 
-/// A thread that reads BEAT and writes one line to `serve`'s log for each stand-still of the loop past its budget;
+/// A thread that reads BEAT and says one line to SAY (`serve`'s log) for each stand-still of the loop past its budget;
 /// it ends with the beat.
-pub(super) fn watch_owner(beat: Weak<saman::beat::Beat>) -> villa::Result<()> {
+pub(super) fn watch_owner(beat: Weak<saman::beat::Beat>, say: Say) -> villa::Result<()> {
     saman::spawn_thread("serve-watchdog", move || {
         let mut told: Option<u64> = None;
         loop {
@@ -261,7 +280,7 @@ pub(super) fn watch_owner(beat: Weak<saman::beat::Beat>) -> villa::Result<()> {
             let now = b.now();
             drop(b);
             if let Some(line) = stand_still(&now, &mut told) {
-                annall::eline!("{line}");
+                say(&line);
             }
         }
     })

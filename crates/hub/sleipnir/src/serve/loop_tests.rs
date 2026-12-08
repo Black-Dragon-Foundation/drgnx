@@ -81,6 +81,11 @@ fn cfg(d: &Path) -> Config {
 
 /// `serve`'s loop on a thread over the fake FAKE in D; the hub's end of its link.
 fn start(d: &Path, fake: Fake) -> Hub {
+    start_said(d, fake, Box::new(|_| {}))
+}
+
+/// [`start`], with the owner's watchdog saying to SAY.
+fn start_said(d: &Path, fake: Fake, say: calls::Say) -> Hub {
     let (to, rx) = mpsc::channel();
     let (out_tx, out_rx) = mpsc::channel();
     let (frames_tx, from) = mpsc::channel();
@@ -92,9 +97,13 @@ fn start(d: &Path, fake: Fake) -> Hub {
         at: 0,
     };
     saman::spawn_thread("serve-under-test", move || {
-        let rc = run_on(cfg, input, ChanWrite(out_tx), move |_| {
-            Ok(Box::new(fake) as Box<dyn Platform>)
-        });
+        let rc = frame_loop::run_said(
+            cfg,
+            input,
+            ChanWrite(out_tx),
+            move |_| Ok(Box::new(fake) as Box<dyn Platform>),
+            say,
+        );
         saman::delivered(ended_tx.send(rc), "the test's end");
     })
     .unwrap();
@@ -311,6 +320,33 @@ fn a_frame_for_a_busy_attempt_waits_its_turn() {
     });
     heard(&said, "kill");
     assert_eq!(saman::lock(&calls).killed, vec!["j1".to_string()]);
+    hub.close();
+}
+
+/// [D] (serve frame loop design, item 5; Batch 2b) The loop held past its budget (1 s) in one step, here the making of
+/// its first cleanup pass at its start: the owner's watchdog says so, naming the step, while the loop is still held.
+#[test]
+fn the_watchdog_says_when_the_loop_stands_still() {
+    let d = tempfile::tempdir().unwrap();
+    let (fake, open, said) = gated(d.path(), "cleanup-pass");
+    let (say_tx, lines) = mpsc::channel::<String>();
+    let hub = start_said(
+        d.path(),
+        fake,
+        Box::new(move |line| {
+            saman::delivered(say_tx.send(line.to_string()), "a line");
+        }),
+    );
+    heard(&said, "cleanup-pass");
+    let line = lines
+        .recv_timeout(WAIT)
+        .expect("the watchdog said nothing while the loop was held");
+    assert!(line.contains("stood still in a start"), "{line}");
+    drop(open);
+    hub.hello();
+    hub.next("the hello-ok", |f| {
+        matches!(f, Frame::HelloOk { .. }).then_some(())
+    });
     hub.close();
 }
 
