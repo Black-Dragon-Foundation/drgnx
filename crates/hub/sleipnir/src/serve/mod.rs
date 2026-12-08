@@ -895,7 +895,7 @@ impl<W: Write> Serve<W> {
     fn ready(&mut self) -> Next {
         self.last_ready = Instant::now();
         // the values are this read's: the hub ages them by it
-        let sampled_ms = 0; // stub
+        let sampled_ms = now_ms();
         let mut m = match self.platform.machine(now_s(), &self.limits) {
             Ok(m) => m,
             Err(e) => {

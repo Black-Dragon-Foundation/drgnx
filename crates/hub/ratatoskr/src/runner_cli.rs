@@ -741,7 +741,7 @@ fn link_line(link: &Value, now: u64) -> Option<String> {
 fn ready_age_line(link: &Value, now: u64) -> Option<String> {
     let at = link["ready_at_ms"].as_u64()?;
     let age_ms = now.saturating_mul(1000).saturating_sub(at);
-    (age_ms > 2_000_000).then(|| format!("  ready {} s old", age_ms / 1000)) // stub
+    (age_ms > 2000).then(|| format!("  ready {} s old", age_ms / 1000))
 }
 
 /// [`format_list`] at NOW (seconds since the epoch): a runner with a link also says how long ago it was heard.

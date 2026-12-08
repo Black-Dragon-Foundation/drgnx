@@ -638,7 +638,7 @@ impl Queue {
             } => {
                 if let Some(r) = st.runners.get_mut(runner) {
                     // the runner's time to the hub's, by its last clock reading
-                    let skew = 0; // stub
+                    let skew = r.skew.map_or(0, |s| s.ms);
                     let sampled_ms =
                         (sampled_ms > 0).then(|| sampled_ms.saturating_add_signed(-skew));
                     r.ready = Some(ReadyNow {
