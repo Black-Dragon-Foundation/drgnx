@@ -51,8 +51,35 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
 ## The extension API's view of documents
 
 `surface::Surface` is what the extension API (`sattr`) needs from the editor's document owner: read text, language and
-writers of a document by number, edit as a writer, read a view's cursors and projection. The owner (`mynd::Documents`)
-implements it, so it needs no dependency on the extension host. `sattr` calls through it and keeps no list of documents.
+writers of a document by number, edit as a writer, read a view's cursors and projection. The owner (`mynd::DocStore`,
+below) implements it, so it needs no dependency on the extension host. `sattr` calls through it and keeps no list of
+documents. A document's number is its id; a view's is the number the store gave it (`Documents::view_number`).
+
+## The document store
+
+`mynd::DocStore` is the one owner of the app's open documents (`skjal::Docs`), the views' `skjal::View`s and the
+excerpt sets. It is `Send` and `Sync`, and a cheap handle (a clone shares it): the UI thread and an extension's thread
+both edit through it, and neither waits on the other's thread.
+
+- **One lock, short holds.** The state is behind one `saman::lock`, held for one edit or one read, never for a wait on
+  the disk. A frame's read of a view (its buffer and cursors, for the visible rows) is one read.
+- **One writer.** `DocStore::edit` (and its body `write`, which the UI's `Documents::edit`, the IME's commit and the
+  excerpts' edits call) edits the document, moves every view's cursors and every excerpt set over it through the edit,
+  and publishes the change, all under the lock. Nothing else edits a document. A view's cursors and the user's writer
+  change through `update`, which is no edit.
+- **One version on a bus.** The store owns a `straumr::Bus` with one `Volatile` store `docs`. Each edit is one more
+  version, published under the lock as a `Delta::Docs` naming the document, so the versions are strictly ordered. A
+  publish never waits: a full ring joins or drops its oldest entries. `DocStore::version` is the last edit's.
+- **The UI follows.** `Documents` holds the store's handle and one subscription. `Documents::follow` (at the start of
+  each frame, and after the UI's own edit) drains it without waiting and gives the version of the last change to every
+  `ViewModel` and `ExcerptsModel` over a changed document. After a lag the ring could not serve (a resync), it gives
+  the store's version to every view. The UI keeps only its own parts: each pane's display map and the IME's preedit.
+- **Saves.** A save takes its job under the lock (`DocStore::save_job`), writes the file on the work pool off it
+  (`SaveJob::run`, on a file thread), and lands the receipt under it (`DocStore::saved`). An edit made while the file
+  is written comes after the save point, and a restart replays it once. `file.save` is this path.
+- **Restart story.** The store is live state. A document's restart story is its journal (`Document::restore`);
+  `DocStore::sync_journals` takes the journals' handles under the lock and waits for the disk off it. A new store is a
+  new instance on its bus, so a follower of an earlier one resyncs once.
 
 ## Excerpts and the text projection
 

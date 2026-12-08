@@ -16,6 +16,8 @@ use crate::block::{Role, Size, Style};
 use crate::form::{Form, Level};
 use crate::spatial::Pen;
 use crate::ui::{BlockRef, Ui};
+use crate::value::Icon;
+use crate::view::{Deco, ExcerptsModel, RangeFn, Source, ViewModel};
 
 /// The registry key of the function that makes a `ui` table from a build's dispatcher.
 pub(crate) const MAKE_UI: &str = "drgnx.make_ui";
@@ -25,7 +27,8 @@ pub(crate) const MAKE_UI_SRC: &str = r#"
 local d = ...
 local t = {}
 for _, n in ipairs({ "text", "label", "heading", "input", "row", "column", "card", "spacer", "list", "each",
-    "show", "state", "match", "filter", "canvas", "when" }) do
+    "show", "state", "shared", "match", "filter", "canvas", "when", "button", "icon_button", "stack", "split", "view",
+    "excerpts", "minimap" }) do
   t[n] = function(...) return d(n, ...) end
 end
 return t
@@ -306,7 +309,7 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
             apply(&mut b, opts(&args, 2))?;
             none()
         }
-        "row" | "column" | "card" => {
+        "row" | "column" | "card" | "stack" => {
             let f = func(&args, name)?;
             let o = opts(&args, 0);
             let lv = level(&o)?;
@@ -315,6 +318,7 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
                 let b = match name {
                     "row" => ui.row(|u| inner(u)),
                     "column" => ui.column(|u| inner(u)),
+                    "stack" => ui.stack(|u| inner(u)),
                     _ => ui.card(lv, |u| inner(u)),
                 };
                 id = Some(b.id());
@@ -322,6 +326,114 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
             if let Some(id) = id {
                 apply(&mut ui.block(id), o)?;
             }
+            none()
+        }
+        "split" => {
+            let l = list_arg(ctx, &args, name)?;
+            let pair = ctx.types.borrow().pair(l.ty()).ok_or_else(|| {
+                err(format!(
+                    "`ui.split`: the type `{}` is not an alignment (`expose_pairs`)",
+                    l.ty()
+                ))
+            })?;
+            let f = func(&args, name)?;
+            let mut id = None;
+            nested(ctx, &f, |inner| {
+                id = Some(ui.split_any(l, pair, |u| inner(u)).id());
+            })?;
+            if let Some(id) = id {
+                apply(&mut ui.block(id), opts(&args, 1))?;
+            }
+            none()
+        }
+        "button" => {
+            let Some(Value::String(cmd)) = args.first() else {
+                return Err(err("`ui.button` needs a command's id first"));
+            };
+            let cmd = cmd.to_str()?.to_string();
+            let arg = match args.get(1) {
+                Some(Value::Table(t)) if t.metatable().is_some() => match ctx.handle(t, None) {
+                    Some(Handle::Obj(o)) => Some(o),
+                    _ => return Err(err("`ui.button`'s argument is not an object")),
+                },
+                _ => None,
+            };
+            let mut b = ui.button_any(&cmd, arg);
+            apply(&mut b, opts(&args, 1))?;
+            none()
+        }
+        "icon_button" => {
+            let s = |i: usize| -> mlua::Result<String> {
+                match args.get(i) {
+                    Some(Value::String(s)) => Ok(s.to_str()?.to_string()),
+                    _ => Err(err(
+                        "`ui.icon_button` needs an icon, a label and a command's id",
+                    )),
+                }
+            };
+            let (icon, label, cmd) = (s(0)?, s(1)?, s(2)?);
+            let icon = glitnir::icon::names()
+                .find(|n| *n == icon)
+                .ok_or_else(|| err(format!("there is no icon `{icon}`")))?;
+            let mut b = ui.icon_button(Icon(icon), &label, &cmd);
+            apply(&mut b, opts(&args, 3))?;
+            none()
+        }
+        "view" | "excerpts" => {
+            let o = obj_arg(ctx, &args, name)?;
+            let src = if name == "view" {
+                o.downcast::<ViewModel>().map(Source::View)
+            } else {
+                o.downcast::<ExcerptsModel>().map(Source::Excerpts)
+            }
+            .ok_or_else(|| {
+                err(format!(
+                    "`ui.{name}` needs a {name} object, not a {}",
+                    o.ty()
+                ))
+            })?;
+            let (mut read_only, mut decos) = (false, Vec::new());
+            let rest = ctx.vm.create_table()?;
+            if let Some(t) = opts(&args, 1) {
+                for pair in t.pairs::<String, Value>() {
+                    let (k, v) = pair?;
+                    match k.as_str() {
+                        "read_only" => read_only = truthy(&v),
+                        "decorate" => decos = decorations(ctx, &v)?,
+                        _ => rest.raw_set(k, v)?,
+                    }
+                }
+            }
+            let mut b = ui.view_of(src);
+            if read_only {
+                b = b.read_only();
+            }
+            for (set, range, kind) in decos {
+                b = b.decorate_any(set, range, kind);
+            }
+            let id = b.id();
+            apply(&mut ui.block(id), Some(rest))?;
+            none()
+        }
+        "minimap" => {
+            let o = obj_arg(ctx, &args, name)?;
+            let v = o
+                .downcast::<ViewModel>()
+                .ok_or_else(|| err(format!("`ui.minimap` needs a view, not a {}", o.ty())))?;
+            if let Some(t) = opts(&args, 1) {
+                for pair in t.pairs::<String, Value>() {
+                    let (k, v) = pair?;
+                    match (k.as_str(), &v) {
+                        ("at", Value::String(s)) if &*s.to_str()? == "right" => {}
+                        _ => {
+                            return Err(err(format!(
+                                "`ui.minimap` takes `at = \"right\"` only, not `{k}`"
+                            )));
+                        }
+                    }
+                }
+            }
+            ui.minimap(v);
             none()
         }
         "spacer" => {
@@ -346,20 +458,36 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
             apply(&mut b, opts(&args, 2))?;
             none()
         }
-        "state" => {
+        "state" | "shared" => {
             let Some(Value::Table(init)) = args.first() else {
-                return Err(err(
-                    "`ui.state` needs a table of fields and their first values",
-                ));
+                return Err(err(format!(
+                    "`ui.{name}` needs a table of fields and their first values"
+                )));
             };
+            let shared = name == "shared";
             let mut fields = Vec::new();
             for pair in init.pairs::<String, Value>() {
                 let (k, v) = pair?;
                 let h = match &v {
-                    Value::String(s) => StateH::Str(ui.state(&k, s.to_str()?.to_string())),
-                    Value::Boolean(b) => StateH::Bool(ui.state(&k, *b)),
+                    Value::String(s) => {
+                        let s = s.to_str()?.to_string();
+                        StateH::Str(if shared {
+                            ui.state_shared(&k, s)
+                        } else {
+                            ui.state(&k, s)
+                        })
+                    }
+                    Value::Boolean(b) => StateH::Bool(if shared {
+                        ui.state_shared(&k, *b)
+                    } else {
+                        ui.state(&k, *b)
+                    }),
                     v => match num(v) {
-                        Some(n) => StateH::Num(ui.state(&k, n)),
+                        Some(n) => StateH::Num(if shared {
+                            ui.state_shared(&k, n)
+                        } else {
+                            ui.state(&k, n)
+                        }),
                         None => {
                             return Err(err(format!(
                                 "the state field `{k}` is a {}: a state holds a string, a number or a boolean",
@@ -468,6 +596,43 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
         }
         other => Err(err(format!("there is no `ui.{other}`"))),
     }
+}
+
+/// A view's `decorate` option V: a list of `{ set, kind }`, each set a collection of a decoration type
+/// (`expose_ranged`), each kind a [`Deco`]'s name.
+fn decorations(ctx: &Ctx, v: &Value) -> mlua::Result<Vec<(AnyList, RangeFn, Deco)>> {
+    let Value::Table(t) = v else {
+        return Err(err("`decorate` is a list of `{ set, kind }`"));
+    };
+    let mut out = Vec::new();
+    for entry in t.sequence_values::<Table>() {
+        let entry = entry?;
+        let set = match entry.raw_get::<Value>(1)? {
+            Value::Table(s) => match ctx.handle(&s, None) {
+                Some(Handle::List(l)) => l,
+                _ => return Err(err("a decoration's set is not a collection")),
+            },
+            _ => return Err(err("a decoration is `{ set, kind }`")),
+        };
+        let kind = match entry.raw_get::<Option<String>>(2)?.as_deref() {
+            Some("selection") => Deco::Selection,
+            Some("match") => Deco::Match,
+            Some("current_line") => Deco::CurrentLine,
+            Some("added") => Deco::Added,
+            Some("removed") => Deco::Removed,
+            Some("cursor") => Deco::Cursor,
+            Some("presented") => Deco::Presented,
+            k => return Err(err(format!("there is no decoration kind `{k:?}`"))),
+        };
+        let range = ctx.types.borrow().range(set.ty()).ok_or_else(|| {
+            err(format!(
+                "the type `{}` is not a decoration's (`expose_ranged`)",
+                set.ty()
+            ))
+        })?;
+        out.push((set, range, kind));
+    }
+    Ok(out)
 }
 
 /// Run draw function F with a pen over PEN: `pen.rect(x, y, w, h, opts)`, `pen.circle(x, y, r, opts)`,

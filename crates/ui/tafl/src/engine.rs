@@ -48,6 +48,11 @@ impl Engine {
         }
     }
 
+    /// The work pool the engine runs its jobs on: the app's own jobs (a file save) go to the same pool.
+    pub fn pool(&self) -> Arc<saman::Executor> {
+        self.core.pool.clone()
+    }
+
     /// A slab for the instance OWNER: its cells are freed together by [`Engine::drop_slab`].
     pub fn slab(&mut self, owner: InstanceKey) -> SlabId {
         self.core.new_slab(owner)

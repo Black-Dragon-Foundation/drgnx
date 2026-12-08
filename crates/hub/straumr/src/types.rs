@@ -60,6 +60,8 @@ pub enum Delta {
     },
     /// A published snapshot (Hrafn): the change's version is its epoch; there is nothing to name.
     Snapshot,
+    /// The editor's open documents (`mynd::DocStore`, in the editor's own process): the documents (by id) edited.
+    Docs { ids: BTreeSet<String> },
 }
 
 impl Delta {
@@ -71,7 +73,10 @@ impl Delta {
         };
         let set = match self {
             Delta::Streams { streams, .. } => Some(streams),
-            Delta::Records { ids } | Delta::Jobs { ids } | Delta::Sessions { ids } => Some(ids),
+            Delta::Records { ids }
+            | Delta::Jobs { ids }
+            | Delta::Sessions { ids }
+            | Delta::Docs { ids } => Some(ids),
             Delta::Settings { keys } | Delta::Presence { keys } => Some(keys),
             Delta::Coord { rows } => Some(rows),
             Delta::Privacy { projects } => Some(projects),
@@ -96,6 +101,7 @@ impl Delta {
             (Delta::Records { ids: a }, Delta::Records { ids: b })
             | (Delta::Jobs { ids: a }, Delta::Jobs { ids: b })
             | (Delta::Sessions { ids: a }, Delta::Sessions { ids: b })
+            | (Delta::Docs { ids: a }, Delta::Docs { ids: b })
             | (Delta::Settings { keys: a }, Delta::Settings { keys: b })
             | (Delta::Presence { keys: a }, Delta::Presence { keys: b })
             | (Delta::Coord { rows: a }, Delta::Coord { rows: b })

@@ -87,6 +87,12 @@ device exists only while `Ready`.
   A list with any other primitive is `refused`, and the CPU draws it. `glitnir::blur::geometry` gives both units the
   same area and radii. Every result is read back into the layer's buffer.
 - The kernels are WGSL compute shaders in `crates/ui/logi/src/kernels.wgsl`; each draw is one submit, waited for.
+- The measured gates are `logi`'s benches (`cargo bench -p logi`, each a `vag` report): `plan_oracle` draws each
+  frame of a mixed script on both units and holds the plan's choice wrong in ≤ 10 % of the frames; `ui_gpu_effect`
+  runs the palette's 300 ms blur-in and holds that it ran on the GPU, that the layer is demoted after it, and that the
+  device is gone 2 s after the last GPU work.
+- The tests that drive lavapipe (`logi`'s `gpu` tests) run one at a time (`.config/nextest.toml`, test group
+  `lavapipe`): each device starts a thread per core, so several at once wait for a core past the 10 s bound of a run.
 
 ### In the editor
 

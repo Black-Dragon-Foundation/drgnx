@@ -4557,6 +4557,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 name = "logi"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "bytemuck",
  "glitnir",
  "kvardi",
@@ -4565,6 +4566,7 @@ dependencies = [
  "saman",
  "stund",
  "tidindi",
+ "vag",
  "villa",
  "wgpu",
 ]
@@ -4871,6 +4873,7 @@ dependencies = [
 name = "mynd"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "bod",
  "eitri",
  "glitnir",
@@ -4880,15 +4883,24 @@ dependencies = [
  "mlua",
  "mot",
  "notify",
+ "proptest",
  "raun",
  "saman",
  "serde",
+ "serde_json",
+ "skjal",
+ "skra",
+ "skuggsja",
  "stafr",
+ "straumr",
  "stund",
  "tafl",
+ "tidindi",
  "tracing",
  "trybuild",
  "unicode-segmentation",
+ "vag",
+ "vefr",
  "villa",
 ]
 
@@ -7682,6 +7694,7 @@ name = "stund"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "rustix",
  "skuld",
  "stund",
  "tokio",

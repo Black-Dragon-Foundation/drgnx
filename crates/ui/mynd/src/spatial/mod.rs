@@ -2,8 +2,11 @@
 //! alignment's anchor pairs, a `stack` whose children sit at free positions (a `place`d child on a layer of its own, so
 //! a move is a property change), and a `canvas` that draws shapes with a [`Pen`]; a shape may present an object.
 
+use std::sync::Arc;
+
+use glitnir::path::Path;
 use kvardi::Lp;
-use tafl::{AnyObj, List, Model, Obj, Rd, Stage};
+use tafl::{AnyObj, List, Model, Obj, Rd, Stage, Wr};
 
 use crate::block::{BlockId, Kind};
 use crate::host::Documents;
@@ -16,11 +19,15 @@ pub trait Pair: Model {
 }
 
 /// One shape a canvas drew.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Geom {
     Line((Lp, Lp), (Lp, Lp)),
     Rect((Lp, Lp), (Lp, Lp)),
     Circle((Lp, Lp), Lp),
+    /// A filled path, its points in canvas logical px.
+    Path(Arc<Path>),
+    /// One line of text whose top-left is at the point.
+    Text((Lp, Lp), Arc<str>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -28,7 +35,14 @@ pub(crate) struct ShapeSpec {
     pub geom: Geom,
     pub token: Option<mot::Token>,
     pub obj: Option<AnyObj>,
+    /// The shape's name for an assistive technology (a presented shape is a node of its own).
+    pub label: Option<String>,
 }
+
+/// The width of a minimap (logical px).
+pub const MINIMAP_W: f32 = 80.0;
+/// The height of one line's bar in a minimap (logical px).
+pub const MINIMAP_ROW: f32 = 2.0;
 
 /// What a canvas's draw function draws with: each call adds a shape, in canvas coordinates (logical px).
 #[derive(Default)]
@@ -48,6 +62,7 @@ impl Pen {
             geom,
             token: None,
             obj: None,
+            label: None,
         });
         let i = self.shapes.len() - 1;
         Shape { pen: self, i }
@@ -65,6 +80,16 @@ impl Pen {
     /// The circle at CENTRE of radius R.
     pub fn circle(&mut self, centre: (Lp, Lp), r: Lp) -> Shape<'_> {
         self.add(Geom::Circle(centre, r))
+    }
+
+    /// The filled path P, its points in canvas logical px.
+    pub fn path(&mut self, p: &Path) -> Shape<'_> {
+        self.add(Geom::Path(Arc::new(p.clone())))
+    }
+
+    /// TEXT, one line, its top-left at AT.
+    pub fn text(&mut self, at: (Lp, Lp), text: &str) -> Shape<'_> {
+        self.add(Geom::Text(at, Arc::from(text)))
     }
 }
 
@@ -89,6 +114,14 @@ impl Shape<'_> {
         }
         self
     }
+
+    /// The shape's name for an assistive technology (a presented shape's node; its type's name without one).
+    pub fn label(self, l: &str) -> Self {
+        if let Some(s) = self.pen.shapes.get_mut(self.i) {
+            s.label = Some(l.to_string());
+        }
+        self
+    }
 }
 
 impl Geom {
@@ -97,6 +130,7 @@ impl Geom {
         match *self {
             Geom::Rect((l, t), (w, h)) => x >= l.0 && y >= t.0 && x < l.0 + w.0 && y < t.0 + h.0,
             Geom::Circle((cx, cy), r) => (x - cx.0).hypot(y - cy.0) <= r.0,
+            Geom::Path(_) | Geom::Text(..) => false,
             Geom::Line((ax, ay), (bx, by)) => {
                 let (dx, dy) = (bx.0 - ax.0, by.0 - ay.0);
                 let len2 = dx * dx + dy * dy;
@@ -146,6 +180,23 @@ impl Ui<'_> {
         self.track(Kind::Split { pairs }, f)
     }
 
+    /// A split over ALIGN, whose item type is known by name only (Luau's), its pairs read through PAIR.
+    pub(crate) fn split_any(
+        &mut self,
+        align: tafl::AnyList,
+        pair: crate::lua::types::PairFn,
+        f: impl FnOnce(&mut Ui),
+    ) -> BlockRef<'_> {
+        let pairs = self.e.formula(self.slab, Stage::Formula, move |r| {
+            align
+                .window(r, 0..align.len(r))
+                .into_iter()
+                .filter_map(|o| pair(o, r))
+                .collect()
+        });
+        self.track(Kind::Split { pairs }, f)
+    }
+
     /// Children at free positions, in z order: a [`Ui::place`]d child sits where its position says.
     pub fn stack(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
         self.track(Kind::Stack, f)
@@ -180,6 +231,68 @@ impl Ui<'_> {
             },
             |_| {},
         )
+    }
+
+    /// View V's lines as bars, with its viewport, at the right edge of the stack it is in, on a layer of its own.
+    pub fn minimap(&mut self, v: Obj<crate::view::ViewModel>) -> BlockRef<'_> {
+        self.track(Kind::Minimap { view: v }, |_| {})
+    }
+}
+
+/// What a type's `move` command runs: the object and the offset it was dragged by (logical px).
+pub(crate) type MoveFn = std::rc::Rc<dyn Fn(&mut Wr, AnyObj, (Lp, Lp)) -> villa::Result<()>>;
+
+impl Documents {
+    /// T's `move` command ID: a T dragged inside a canvas and dropped on no target moves by the drag's offset.
+    pub fn move_command<T: Model>(
+        &mut self,
+        id: &str,
+        f: impl Fn(&mut Wr, Obj<T>, (Lp, Lp)) -> villa::Result<()> + 'static,
+    ) {
+        let name = id.to_string();
+        let run: MoveFn = std::rc::Rc::new(move |w, o, by| {
+            let it = o.downcast::<T>().ok_or_else(|| {
+                villa::Error::invalid(format!("The command `{name}` moves a {}.", T::TYPE))
+            })?;
+            f(w, it, by)
+        });
+        self.cmds
+            .moves
+            .insert(T::TYPE, (bod::CommandId::from(id), run));
+    }
+
+    /// Run the `move` of the shape dragged by D (when its type has one), by its offset.
+    pub(crate) fn move_shape(&mut self, e: &mut tafl::Engine, d: &crate::drag::Drag) {
+        let (Some(s), Some((id, run))) = (d.shape, self.cmds.moves.get(d.ty).cloned()) else {
+            return;
+        };
+        let by = (Lp(s.to.0.0 - s.from.0.0), Lp(s.to.1.0 - s.from.1.0));
+        if let Err(err) = e.write(tafl::Origin::User, |w| run(w, d.obj, by)) {
+            tracing::warn!("the command `{id}` failed: {err}");
+        }
+    }
+
+    /// The shape of canvas B under AT (window logical px) that presents an object: its index and its object.
+    pub(crate) fn shape_index_at(&self, b: BlockId, at: (Lp, Lp)) -> Option<(usize, AnyObj)> {
+        let p = self.placed(b)?;
+        let shapes = self.lay.shapes.get(&b)?;
+        let (x, y) = (at.0.0 - p.rect.x.0, at.1.0 - p.rect.y.0);
+        shapes
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, s)| s.geom.holds(x, y))
+            .find_map(|(i, s)| Some((i, s.obj?)))
+    }
+
+    /// T's alignment pairs are readable by name: Luau's `ui.split` over a collection of T. T is exposed too.
+    pub fn expose_pairs<T: Pair + Send + Sync>(&mut self) {
+        self.types.borrow_mut().expose_pairs::<T>();
+    }
+
+    /// T's ranges are readable by name: Luau's decorations of T. T is exposed too.
+    pub fn expose_ranged<T: crate::view::Ranged + Send + Sync>(&mut self) {
+        self.types.borrow_mut().expose_ranged::<T>();
     }
 }
 
@@ -223,14 +336,6 @@ impl Documents {
 
     /// The object of the topmost shape of canvas B under AT (window logical px) that presents one.
     pub(crate) fn shape_at(&self, b: BlockId, at: (Lp, Lp)) -> Option<AnyObj> {
-        let p = self.placed(b)?;
-        let shapes = self.lay.shapes.get(&b)?;
-        let (x, y) = (at.0.0 - p.rect.x.0, at.1.0 - p.rect.y.0);
-        shapes
-            .iter()
-            .rev()
-            .filter(|s| s.obj.is_some())
-            .find(|s| s.geom.holds(x, y))
-            .and_then(|s| s.obj)
+        self.shape_index_at(b, at).map(|(_, o)| o)
     }
 }

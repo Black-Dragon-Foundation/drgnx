@@ -128,6 +128,42 @@ an id (a canvas's 254th shape and later) are compared together. A shadow's bound
 hold its reach. A rectangle that another one holds is dropped. An equal re-run, and a hide and a show between two frames,
 give no damage. The first frame of a window damages all of its instances' rectangles.
 
+## The view block
+
+`ui.view(v)` shows a document's text; `ui.excerpts(x)` shows a set of excerpts (ranges of several documents) the same
+way. Code: `crates/ui/mynd/src/view/`.
+
+- **One owner, one writer.** The documents, the views' cursors and the excerpt sets are `mynd::DocStore`'s
+  ([develop/documents.md](documents.md), "The document store"); `Documents` holds its handle (`Documents::store`).
+  `open_text(doc)` adds a document, `open_view(e, doc)` gives a `ViewModel` object, `open_excerpts(e, x)` an
+  `ExcerptsModel`. `Documents::edit(e, v, by, edit)` edits through the store's one writer as the writer `by` and gives
+  the edit's version; the IME, the keys, the excerpts' edits and the extensions' edits all go through the same writer.
+  Each edit is one version on the store's bus; `Documents::follow` (each frame's start, and after the UI's own edit)
+  gives it to every view and excerpt set over the changed document. Nothing else edits a document.
+- **Extensions.** The store itself is the `skjal::surface::Surface` the extension API reads and edits through, from the
+  extension host's own thread (`Box::new(docs.store())`); a view's number is `Documents::view_number(v)`.
+- **Rows.** A view keeps a `skuggsja` display map per pane, keyed by its buffer's `local_version`: a map older than its
+  buffer is synced (only the changed lines) before it is read. `skuggsja::layout_visible` shapes only the visible rows,
+  so a keystroke shapes and damages one row, also in a file of 100,000 lines.
+- **Decorations.** `.decorate(set, Deco::…)` takes a model collection whose type implements `Ranged` (a `TextPos`
+  pair, kept as `vefr` anchors, so an edit above moves them). Background kinds (`Selection`, `Match`, `CurrentLine`,
+  `Added`, `Removed`) are inset, rounded quads behind the row's text; `Selection` is quieter while the view has no
+  focus. `Presented` draws the item's type's presentation: its menu and its default command work on a click.
+- **The overlay.** The caret, the other writers' cursors (in the accent colours, with a name tag from `name_writer`)
+  and the tags are on the view's float layer, so the caret's blink (530 ms, read only while the view has the focus)
+  rasterises no text. A tag goes below its cursor on the first row and moves past a neighbour's tag.
+- **IME.** A preedit is display-only (an inlay at the caret); a commit is one edit at the caret, and the caret moves
+  after it. A read-only view (`.read_only()`) takes no edit.
+- **Meaning.** A view is a `MultilineTextInput` node. Its children are `TextRun` nodes for 500 lines around the caret,
+  each line split at 255 chars, with their character lengths and the text selection.
+- **Saving.** `file.save` (a `bod` command) saves the focused view's document with no file IO on the UI thread: the UI
+  thread takes the job under the store's lock (`DocStore::save_job`), the pool writes the file (`SaveJob::run`) and
+  lands the receipt in the store (`DocStore::saved`, the journal's save point). A read-only document, one with no file
+  and a failed write are notices (`tidindi`), never errors: a refusal at once, a failed write when the app's loop
+  lands the finished saves (`Documents::land_saves`; a tool waits with `settle_saves`).
+- **Minimap.** `ui.minimap(v)` is a strip of one bar per line (its indent and length) and a band for the view's visible
+  rows, on its own float layer.
+
 ## Luau
 
 `mynd::lua::Lua` is one Luau state (one per trust: `Builtin`, `User`, `Extension(id)`). `load(e, docs, path)` runs a
@@ -137,7 +173,9 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
 - **The builder.** A document's function gets a `ui` and its arguments (an object or a collection each). The `ui` has
   `text`, `label`, `heading`, `input(state, field, opts)`, `row`, `column`, `card(opts, f)`, `spacer`, `list`, `each`,
   `show(obj, form, opts)`, `state { field = first value }`, `match(list, field, query)`, `filter(list, f)`,
-  `canvas(label, f)` and `when(cond, f)`. A function where a value is expected is a formula; a string or a number is a
+  `canvas(label, f)`, `when(cond, f)`, `button(cmd, obj)`, `icon_button(icon, label, cmd, obj)`,
+  `shared { field = first value }` (one state for every instance of the document), `split(f)`, `stack(f)`, `view(v)`
+  (with `read_only` and `decorate = { kind, set }` options), `excerpts(x)` and `minimap(v)`. A function where a value is expected is a formula; a string or a number is a
   static value; a table is the options (`hint`, `label`, `role`, `style`, `width`, `height`, `gap`, `focused`,
   `max_rows`, `drop`, `group`, a card's `level`). Each build has its own `ui`: the outer one used inside a nested build
   raises.
@@ -146,7 +184,9 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   a formula raises. `rawget`, `rawset`, `rawlen` and `rawequal` on a proxy raise. A state field is a named state of
   its first value's type (string, number or boolean), so it survives a rebuild by name.
 - **In place.** A Luau error in a formula (a write to state, a raw read, a loop past the 8 ms budget) ends the run as
-  the formula's panic: the old value stays, and `Documents::error(e, b)` gives the message to show in place.
+  the formula's panic: the old value stays, and `Documents::error(e, b)` gives the message to show in place. The
+  budget is the UI thread's CPU time in Luau (`stund::real::thread_cpu`): a wait for a core on a loaded machine uses
+  none of it, and the CPU time of a proxy read (the engine's work) is given back.
 - **Types by name.** `Documents::expose::<T>()` puts T in the one types table (`lua/types.rs`) that every Luau state
   reads: a field read by name, `ui.match` (a native fuzzy matcher through `filter_by`, on the pool past 10,000 items)
   and `ui.filter` (a Luau function per item, refused past 10,000 items).

@@ -36,6 +36,12 @@ pub(crate) struct Emit<'a> {
     pub floats: Vec<Float>,
     /// The float the walk is inside, else `None` (the content layer).
     pub into: Option<usize>,
+    /// The documents' text, which the view blocks draw (and record what they drew in).
+    pub text: &'a mut crate::view::Texts,
+    /// What the frame read for each view block: its focus, its blink, its decorations.
+    pub views: &'a std::collections::HashMap<BlockId, crate::view::ViewIn>,
+    /// The canvas shape being dragged, drawn again on a layer of its own.
+    pub drag: Option<crate::drag::ShapeDrag>,
 }
 
 /// A floating layer's block, its items and its origin in the window (device px).
@@ -214,62 +220,108 @@ impl Emit<'_> {
                     _ => self.text(name.item(1), (TextRole::Ui, Token::Fg), text, r, clip, pad)?,
                 }
             }
-            Kind::Canvas { .. } => self.canvas(b, r, clip),
+            Kind::Canvas { .. } => self.canvas(b, r, clip)?,
+            Kind::View(_) => self.view(b, r, clip)?,
+            Kind::Minimap { view } => self.minimap(b, *view, r, clip)?,
             _ => {}
         }
         Ok(())
     }
 
     /// Canvas B's shapes at R (device px), clipped to R inside CLIP: a rectangle and a circle are quads, a line a path
-    /// one hairline wide. Each shape is an item of its own (the 254th and later share the last id: the damage compares
-    /// an id's items together).
-    fn canvas(&mut self, b: BlockId, r: Rect, clip: Rect) {
+    /// one hairline wide, a path a filled path, a text one run. Each shape is an item of its own (the 254th and later
+    /// share the last id: the damage compares an id's items together). A shape being dragged is drawn again on a layer
+    /// of its own, at the drag's offset: moving it moves the layer, never its pixels.
+    fn canvas(&mut self, b: BlockId, r: Rect, clip: Rect) -> villa::Result<()> {
         let (Some(n), Some(shapes)) = (self.tree.get(b), self.lay.shapes.get(&b).cloned()) else {
-            return;
+            return Ok(());
         };
-        let (t, s, name) = (self.theme, self.scale, n.key);
+        let name = n.key;
+        let inner = r.intersect(&clip);
+        self.push(Prim::Clip {
+            id: name.item(0),
+            rect: inner,
+        });
+        for (i, shape) in shapes.iter().enumerate() {
+            let id = name.item(u8::try_from(i + 1).unwrap_or(254).min(254));
+            if let Some(p) = self.shape(shape, id, r, inner)? {
+                self.push(p);
+            }
+        }
+        self.push(Prim::Unclip { id: name.item(255) });
+        if let Some(d) = self.drag.filter(|d| d.canvas == b)
+            && let Some(shape) = shapes.get(d.index)
+            && let Some(p) = self.shape(shape, name.item(1), r, r)?
+        {
+            let s = self.scale;
+            let dx = Lp(d.to.0.0 - d.from.0.0).to_px(s).0;
+            let dy = Lp(d.to.1.0 - d.from.1.0).to_px(s).0;
+            self.floats.push((b, vec![p], (dx, dy)));
+        }
+        Ok(())
+    }
+
+    /// SHAPE's item as ID, the canvas at R (device px), clipped to CLIP (its text's).
+    fn shape(
+        &mut self,
+        shape: &crate::spatial::ShapeSpec,
+        id: u64,
+        r: Rect,
+        clip: Rect,
+    ) -> villa::Result<Option<Prim>> {
+        let (t, s) = (self.theme, self.scale);
         let at = |p: (Lp, Lp)| (r.x as f32 + p.0.to_px_f32(s), r.y as f32 + p.1.to_px_f32(s));
         let rect = |x: Lp, y: Lp, w: Lp, h: Lp| {
             LpRect::new(x, y, w, h).to_px(s).translate(Px(r.x), Px(r.y))
         };
-        self.push(Prim::Clip {
-            id: name.item(0),
-            rect: r.intersect(&clip),
-        });
-        for (i, shape) in shapes.iter().enumerate() {
-            let id = name.item(u8::try_from(i + 1).unwrap_or(254).min(254));
-            let fill = t.colour(shape.token.unwrap_or(Token::Fg)).to_argb();
-            let p = match shape.geom {
-                Geom::Rect((x, y), (w, h)) => Prim::Quad {
-                    id,
-                    rect: rect(x, y, w, h),
-                    radius: 0.0,
-                    fill,
-                },
-                Geom::Circle((cx, cy), rad) => Prim::Quad {
-                    id,
-                    rect: rect(
-                        Lp(cx.0 - rad.0),
-                        Lp(cy.0 - rad.0),
-                        Lp(2.0 * rad.0),
-                        Lp(2.0 * rad.0),
-                    ),
-                    radius: rad.to_px_f32(s),
-                    fill,
-                },
-                Geom::Line(a, z) => Prim::Path {
-                    id,
-                    path: Arc::new(Path::stroke_line(
-                        at(a),
-                        at(z),
-                        HAIRLINE.to_px_f32(s).max(1.0),
-                    )),
-                    fill,
-                },
-            };
-            self.push(p);
-        }
-        self.push(Prim::Unclip { id: name.item(255) });
+        let token = shape.token.unwrap_or(Token::Fg);
+        let fill = t.colour(token).to_argb();
+        Ok(Some(match shape.geom.clone() {
+            Geom::Text(p, text) => {
+                let (x, y) = at(p);
+                let h = self.fonts.metrics(TextRole::Ui, s).line_height.0;
+                let (x, y) = (x.round() as i32, y.round() as i32);
+                let tr = Rect::new(Px(x), Px(y), Px((r.x + r.w - x).max(0)), Px(h));
+                return self.text_prim(id, (TextRole::Ui, token), &text, tr, clip, 0);
+            }
+            Geom::Path(p) => Prim::Path {
+                id,
+                path: Arc::new(Path {
+                    contours: p
+                        .contours
+                        .iter()
+                        .map(|c| c.iter().map(|q| at((Lp(q.0), Lp(q.1)))).collect())
+                        .collect(),
+                }),
+                fill,
+            },
+            Geom::Rect((x, y), (w, h)) => Prim::Quad {
+                id,
+                rect: rect(x, y, w, h),
+                radius: 0.0,
+                fill,
+            },
+            Geom::Circle((cx, cy), rad) => Prim::Quad {
+                id,
+                rect: rect(
+                    Lp(cx.0 - rad.0),
+                    Lp(cy.0 - rad.0),
+                    Lp(2.0 * rad.0),
+                    Lp(2.0 * rad.0),
+                ),
+                radius: rad.to_px_f32(s),
+                fill,
+            },
+            Geom::Line(a, z) => Prim::Path {
+                id,
+                path: Arc::new(Path::stroke_line(
+                    at(a),
+                    at(z),
+                    HAIRLINE.to_px_f32(s).max(1.0),
+                )),
+                fill,
+            },
+        }))
     }
 
     /// TEXT in ROLE and COLOUR as item ID: from INSET past R's left edge, centred in R's height by the font's ascent
@@ -277,14 +329,30 @@ impl Emit<'_> {
     fn text(
         &mut self,
         id: u64,
-        (role, colour): (TextRole, Token),
+        style: (TextRole, Token),
         text: &str,
         r: Rect,
         clip: Rect,
         inset: i32,
     ) -> villa::Result<()> {
+        if let Some(p) = self.text_prim(id, style, text, r, clip, inset)? {
+            self.push(p);
+        }
+        Ok(())
+    }
+
+    /// The item [`Emit::text`] pushes, none for no text.
+    fn text_prim(
+        &mut self,
+        id: u64,
+        (role, colour): (TextRole, Token),
+        text: &str,
+        r: Rect,
+        clip: Rect,
+        inset: i32,
+    ) -> villa::Result<Option<Prim>> {
         if text.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let run = self.cache.get(self.fonts, role, text, None, self.scale);
         for g in &run.glyphs {
@@ -299,8 +367,7 @@ impl Emit<'_> {
         run.baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
         run.color = premultiplied(self.theme.colour(colour));
         run.clip = r.intersect(&clip);
-        self.push(Prim::Text { id, run });
-        Ok(())
+        Ok(Some(Prim::Text { id, run }))
     }
 
     /// Icon NAME as item ID, centred in R, tinted with COLOUR.

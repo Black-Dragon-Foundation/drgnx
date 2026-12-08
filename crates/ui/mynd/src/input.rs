@@ -112,6 +112,7 @@ impl Documents {
                     return Handled::No;
                 };
                 if self.inp.drag.is_some() {
+                    self.drag_to(at);
                     return Handled::Yes;
                 }
                 let far = (at.0.0 - p.at.0.0).hypot(at.1.0 - p.at.1.0) > DRAG_THRESHOLD;
@@ -119,7 +120,10 @@ impl Documents {
                     return Handled::No;
                 }
                 match p.block {
-                    Some(b) if self.start_drag(e, b) => Handled::Yes,
+                    Some(b) if self.start_drag(e, b, p.at) => {
+                        self.drag_to(at);
+                        Handled::Yes
+                    }
                     _ => Handled::No,
                 }
             }
@@ -142,13 +146,17 @@ impl Documents {
     }
 
     /// A click of BUTTON on block B in window WINDOW, at AT. On a canvas, the shape under AT that presents an object
-    /// is that object's.
+    /// is that object's; in a view, the presented decoration under AT.
     fn click(&mut self, e: &mut Engine, window: u64, b: BlockId, button: Button, at: (Lp, Lp)) {
         let target = self.hit_of(b);
         if let Some(f) = target.blocks.iter().find(|x| self.focusable(**x)) {
             self.inp.focus.insert(window, *f);
         }
-        let Some(obj) = self.shape_at(b, at).or(target.object) else {
+        let Some(obj) = self
+            .shape_at(b, at)
+            .or_else(|| self.deco_at(b, at))
+            .or(target.object)
+        else {
             if button == Button::Primary {
                 self.press_button(e, &target.blocks);
             }

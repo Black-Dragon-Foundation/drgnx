@@ -148,6 +148,12 @@ pub(crate) enum Kind {
         label: String,
         draw: Formula<Vec<ShapeSpec>>,
     },
+    /// `view` and `excerpts`: a document's rows (or several documents' excerpts), its decorations and cursors.
+    View(crate::view::ViewKind),
+    /// `minimap`: view VIEW's lines as bars and its viewport, at its stack's right edge, on a layer of its own.
+    Minimap {
+        view: tafl::Obj<crate::view::ViewModel>,
+    },
     /// An instance's root.
     Root,
 }
@@ -174,6 +180,11 @@ impl Kind {
             Kind::Stack => "stack",
             Kind::Place { .. } => "place",
             Kind::Canvas { .. } => "canvas",
+            Kind::View(v) => match v.src {
+                crate::view::Source::View(_) => "view",
+                crate::view::Source::Excerpts(_) => "excerpts",
+            },
+            Kind::Minimap { .. } => "minimap",
             Kind::Root => "root",
         }
     }

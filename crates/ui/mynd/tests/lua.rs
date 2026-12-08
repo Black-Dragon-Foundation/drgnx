@@ -374,6 +374,110 @@ end)
     );
 }
 
+#[test]
+fn a_luau_shared_state_is_one_for_every_instance() {
+    let (sb, mut e) = engine();
+    let mut w = win("dark");
+    let mut docs = Documents::new();
+    let mut l = lua(&mut e, &mut docs);
+    let p = module(
+        &sb,
+        "shared.luau",
+        r#"
+local ui = require "drgnx.ui"
+ui.doc("shared", function(ui)
+  local s = ui.shared { q = "" }
+  ui.input(s, "q", { hint = "Filter" })
+  ui.text(function() return "q=" .. s.q end)
+end)
+"#,
+    );
+    l.load(&mut e, &mut docs, &p).expect("load");
+    let a = docs
+        .open(&mut e, "shared", Args::new(), at(400.0, 100.0))
+        .expect("open the first");
+    let b = docs
+        .open(&mut e, "shared", Args::new(), at(400.0, 100.0))
+        .expect("open the second");
+    frame(&mut docs, &mut e, &mut w, 1.0, &[a, b]);
+    assert!(docs.set_focus(1, first(&docs, a, "input")));
+    docs.text_input(&mut e, 1, TextEv::Commit("rs".into()));
+    assert!(
+        text(&docs, &mut e, b).contains("q=rs"),
+        "the other instance has its own state: {:?}",
+        text(&docs, &mut e, b)
+    );
+}
+
+#[test]
+fn luau_buttons_run_their_commands_and_are_named() {
+    let (sb, mut e) = engine();
+    let mut w = win("dark");
+    let mut docs = Documents::new();
+    docs.command::<File>("file.touch", |wr, f| {
+        f.update(wr, |v| v.dir = "touched".into());
+        Ok(())
+    });
+    let mut l = lua(&mut e, &mut docs);
+    let p = module(
+        &sb,
+        "tools.luau",
+        r#"
+local ui = require "drgnx.ui"
+ui.doc("tools", function(ui, f)
+  ui.row(function(ui)
+    ui.button("file.touch", f)
+    ui.icon_button("x", "Close", "file.close")
+  end)
+end)
+"#,
+    );
+    l.load(&mut e, &mut docs, &p).expect("load");
+    let f = file(&mut e, "main.rs");
+    let i = docs
+        .open(&mut e, "tools", Args::new().with_obj(f), at(400.0, 100.0))
+        .expect("open");
+    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+    let root = docs.root(i).expect("the root");
+    let buttons = docs.find(root, "button");
+    assert_eq!(buttons.len(), 2, "the buttons were not built");
+    assert!(
+        docs.unnamed_controls(&mut e, i).is_empty(),
+        "a button has no name"
+    );
+    let r = docs.placed(buttons[0]).expect("the button's place").rect;
+    let p = (
+        kvardi::Lp(r.x.0 + r.w.0 / 2.0),
+        kvardi::Lp(r.y.0 + r.h.0 / 2.0),
+    );
+    let button = mynd::Button::Primary;
+    docs.pointer(
+        &mut e,
+        mynd::PointerEv::Down {
+            window: 1,
+            at: p,
+            button,
+        },
+    );
+    docs.pointer(
+        &mut e,
+        mynd::PointerEv::Up {
+            window: 1,
+            at: p,
+            button,
+        },
+    );
+    let dir = e.write(Origin::Model, |wr| {
+        let mut d = String::new();
+        f.update(wr, |v| d = v.dir.to_string());
+        d
+    });
+    assert_eq!(
+        dir, "touched",
+        "the button did not run its command on its object"
+    );
+}
+
 const SAMPLE: &str = include_str!("../examples/files.luau");
 
 #[test]

@@ -104,11 +104,23 @@ pub struct Documents {
     pub(crate) mean: crate::meaning::Meaning,
     /// The types readable by name (`expose`): the one table, shared with every Luau state.
     pub(crate) types: Rc<RefCell<crate::lua::types::Types>>,
+    /// The documents' text: the app's one document set, its views and excerpt sets (`crate::view`).
+    pub(crate) text: crate::view::Texts,
+    /// The states shared by every instance of a document (`Ui::state_shared`), kept across a rebuild.
+    pub(crate) shared: crate::ui::Shared,
 }
 
 impl Documents {
     pub fn new() -> Documents {
         Documents::default()
+    }
+
+    /// Documents whose text is TEXT (a store of the caller's: `Documents::with_store`).
+    pub(crate) fn with_text(text: crate::view::Texts) -> Documents {
+        Documents {
+            text,
+            ..Documents::default()
+        }
     }
 
     /// Document NAME is built by F (an error, such as an argument of the wrong type, fails the open). A later
@@ -200,6 +212,7 @@ impl Documents {
                 doc: name.clone(),
                 path,
                 parent: root,
+                shared: &mut self.shared,
             };
             if let Err(err) = f(&mut ui, &args) {
                 tracing::warn!("the document `{name}` failed to build again: {err}");
@@ -274,6 +287,7 @@ impl Documents {
                 doc: doc.clone(),
                 path: path.clone(),
                 parent: root,
+                shared: &mut self.shared,
             };
             f(&mut ui, &args)
         };
@@ -291,6 +305,17 @@ impl Documents {
             args,
         }));
         Ok(inst)
+    }
+
+    /// Move or resize instance I to AT (a window's resize): the next frame lays it out there.
+    pub fn place(&mut self, i: InstanceId, at: Placement) -> villa::Result<()> {
+        let x = self
+            .instances
+            .get_mut(i.0 as usize)
+            .and_then(Option::as_mut)
+            .ok_or_else(|| villa::Error::not_found("That document is not open."))?;
+        x.at = at;
+        Ok(())
     }
 
     /// Close instance I: its blocks and its cells go (its named states are kept by name).
@@ -442,6 +467,7 @@ impl Documents {
             doc,
             path,
             parent: b,
+            shared: &mut self.shared,
         };
         f(&mut ui);
     }

@@ -24,7 +24,7 @@ mod view;
 pub use context::{ViewKind, context_of};
 pub use cursors::{Cursors, Sel};
 pub use document::{
-    Docs, Document, LANGUAGE_KEY, LanguageId, SaveJob, SaveReceipt, scratch_stream,
+    Docs, Document, JournalSync, LANGUAGE_KEY, LanguageId, SaveJob, SaveReceipt, scratch_stream,
 };
 pub use excerpt::{ExcerptPos, Excerpts, ExcerptsView};
 pub use features::{Features, feature_key};

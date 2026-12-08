@@ -9,8 +9,11 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use bod::CommandId;
-use common::{File, at, engine, file, frame, win};
+use common::{File, at, content_prims, engine, file, frame, win};
 use glitnir::layer::LayerKind;
+use glitnir::path::Path;
+use glitnir::prim::Prim;
+use greidi::accesskit::{NodeId, Role as AkRole, TreeId};
 use kvardi::Lp;
 use mynd::spatial::Pair;
 use mynd::{Args, Button, Commands, Documents, Obj, PointerEv, Present, Rd, Ui};
@@ -234,4 +237,238 @@ fn a_canvas_redraws_only_when_its_reads_change() {
 fn canvas_needs_its_label() {
     let t = trybuild::TestCases::new();
     t.compile_fail("tests/compile/canvas_without_label.rs");
+}
+
+#[test]
+fn a_canvas_draws_paths_and_text() {
+    let (_sb, mut e) = engine();
+    let mut w = win("dark");
+    let mut docs = Documents::new();
+    docs.register("shapes", |ui, _| {
+        ui.canvas("Shapes", |_r, pen| {
+            pen.path(&Path::polygon(&[(0.0, 0.0), (20.0, 0.0), (10.0, 20.0)]));
+            pen.text((Lp(30.0), Lp(5.0)), "label");
+        })
+        .height(Lp(50.0));
+        Ok(())
+    });
+    let i = docs
+        .open(&mut e, "shapes", Args::new(), at(400.0, 300.0))
+        .expect("open");
+    let prims = content_prims(&frame(&mut docs, &mut e, &mut w, 1.0, &[i]));
+    let path = prims.iter().find_map(|p| match p {
+        Prim::Path { path, .. } => Some(glitnir::path::bounds(path)),
+        _ => None,
+    });
+    assert_eq!(
+        path.map(|r| (r.x, r.y, r.w, r.h)),
+        Some((0, 0, 20, 20)),
+        "the path was not drawn where the pen put it"
+    );
+    assert!(
+        prims
+            .iter()
+            .any(|p| matches!(p, Prim::Text { run, .. } if run.x >= 30 && !run.glyphs.is_empty())),
+        "the text was not drawn"
+    );
+}
+
+#[test]
+fn each_presented_shape_is_a_child_node_of_its_canvas() {
+    let (_sb, mut e) = engine();
+    let mut w = win("dark");
+    let (a, b) = (file(&mut e, "a.rs"), file(&mut e, "b.rs"));
+    let mut docs = Documents::new();
+    docs.present::<File>();
+    docs.register("graph", move |ui, _| {
+        ui.canvas("Graph", move |_r, pen| {
+            pen.circle((Lp(20.0), Lp(20.0)), Lp(10.0))
+                .present(a)
+                .label("a.rs");
+            pen.rect((Lp(40.0), Lp(0.0)), (Lp(5.0), Lp(5.0)));
+            pen.circle((Lp(80.0), Lp(20.0)), Lp(10.0))
+                .present(b)
+                .label("b.rs");
+        })
+        .height(Lp(60.0));
+        Ok(())
+    });
+    let i = docs
+        .open(&mut e, "graph", Args::new(), at(400.0, 300.0))
+        .expect("open");
+    frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+    let mut t = greidi::Tree::detached(1, true);
+    docs.meaning(&mut e, &mut t);
+    let canvas = docs
+        .key_of(docs.find(docs.root(i).expect("the root"), "canvas")[0])
+        .expect("the canvas's key");
+    let node = t
+        .node(TreeId::ROOT, NodeId(canvas.item(0)))
+        .expect("the canvas's node");
+    let kids: Vec<(AkRole, String)> = node
+        .children()
+        .iter()
+        .filter_map(|k| t.node(TreeId::ROOT, *k))
+        .map(|n| (n.role(), n.label().unwrap_or_default().to_string()))
+        .collect();
+    assert_eq!(
+        kids,
+        vec![
+            (AkRole::Button, "a.rs".to_string()),
+            (AkRole::Button, "b.rs".to_string())
+        ],
+        "the presented shapes are not the canvas's children"
+    );
+}
+
+#[test]
+fn dragging_a_canvas_shape_moves_its_layer_and_runs_move() {
+    let (_sb, mut e) = engine();
+    let mut w = win("dark");
+    let f = file(&mut e, "main.rs");
+    let moved = Rc::new(Cell::new(None::<(f32, f32)>));
+    let out = moved.clone();
+    let mut docs = Documents::new();
+    docs.present::<File>();
+    docs.move_command::<File>("file.move", move |_w, _f, (dx, dy)| {
+        out.set(Some((dx.0, dy.0)));
+        Ok(())
+    });
+    docs.register("graph", move |ui, _| {
+        ui.canvas("Graph", move |_r, pen| {
+            pen.circle((Lp(40.0), Lp(40.0)), Lp(10.0)).present(f);
+        })
+        .height(Lp(200.0));
+        Ok(())
+    });
+    let i = docs
+        .open(&mut e, "graph", Args::new(), at(400.0, 300.0))
+        .expect("open");
+    let before = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+    let floats = |c: &[glitnir::layer::LayerCommit]| {
+        c.iter()
+            .filter(|c| c.kind == LayerKind::Floating)
+            .map(|c| c.id)
+            .collect::<Vec<_>>()
+    };
+    let was = floats(&before);
+    let button = Button::Primary;
+    let mv = |docs: &mut Documents, e: &mut Engine, x: f32, y: f32| {
+        docs.pointer(
+            e,
+            PointerEv::Move {
+                window: 1,
+                at: (Lp(x), Lp(y)),
+            },
+        );
+    };
+    docs.pointer(
+        &mut e,
+        PointerEv::Down {
+            window: 1,
+            at: (Lp(40.0), Lp(40.0)),
+            button,
+        },
+    );
+    mv(&mut docs, &mut e, 60.0, 70.0);
+    let lifted = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+    let ghost = lifted
+        .iter()
+        .find(|c| c.kind == LayerKind::Floating && !was.contains(&c.id))
+        .expect("the dragged shape is not on a layer of its own")
+        .id;
+    mv(&mut docs, &mut e, 80.0, 90.0);
+    let dragged = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+    let c = dragged
+        .iter()
+        .find(|c| c.id == ghost)
+        .expect("the dragged shape's layer");
+    assert!(c.scene.is_none(), "the drag rastered the shape");
+    assert!(c.damage.is_empty(), "the drag damaged the shape's layer");
+    assert_eq!(
+        c.props.pos,
+        (kvardi::Px(40), kvardi::Px(50)),
+        "the layer is not at the drag's offset"
+    );
+    for other in dragged.iter().filter(|c| c.id != ghost) {
+        assert!(
+            other.damage.is_empty(),
+            "the drag damaged layer {:?}",
+            other.id
+        );
+    }
+    docs.pointer(
+        &mut e,
+        PointerEv::Up {
+            window: 1,
+            at: (Lp(80.0), Lp(90.0)),
+            button,
+        },
+    );
+    assert_eq!(
+        moved.get(),
+        Some((40.0, 50.0)),
+        "the type's move did not run with the offset"
+    );
+}
+
+#[test]
+fn a_minimap_is_a_layer_of_bars_and_its_viewport() {
+    let (sb, mut e) = engine();
+    let mut w = win("dark");
+    let mut docs = Documents::new();
+    let text: String = (0..1000).map(|i| format!("line {i}\n")).collect();
+    let p = sb.home().join("map.txt");
+    eitri::replace_file(&p, text.as_bytes()).expect("the file");
+    let doc = docs.open_text(skjal::Document::open_file(&p, false).expect("open the file"));
+    let v = docs.open_view(&mut e, doc).expect("the view");
+    docs.register("map", move |ui, _| {
+        ui.stack(|ui| {
+            ui.view(v).width(Lp(800.0)).height(Lp(600.0));
+            ui.minimap(v);
+        });
+        Ok(())
+    });
+    let i = docs
+        .open(&mut e, "map", Args::new(), at(800.0, 600.0))
+        .expect("open");
+    let commits = frame(&mut docs, &mut e, &mut w, 1.0, &[i]);
+    let quads = |c: &glitnir::layer::LayerCommit| -> Vec<glitnir::geom::Rect> {
+        c.scene
+            .iter()
+            .flat_map(|s| s.layers.iter().flat_map(|l| l.prims.iter()))
+            .filter_map(|p| match p {
+                Prim::Quad { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .collect()
+    };
+    let map = commits
+        .iter()
+        .filter(|c| c.kind == LayerKind::Floating)
+        .map(quads)
+        .max_by_key(Vec::len)
+        .unwrap_or_default();
+    let rows = (600.0 / mynd::spatial::MINIMAP_ROW) as usize;
+    assert_eq!(
+        map.len(),
+        rows + 1,
+        "the minimap is not a bar per row and the viewport"
+    );
+    let lh = w
+        .fonts
+        .metrics(stafr::Role::Code, &common::scale(1.0))
+        .line_height
+        .0;
+    let shown = (600 + lh - 1) / lh;
+    let band = map[map.len() - 1];
+    assert_eq!(
+        band.h,
+        shown * mynd::spatial::MINIMAP_ROW as i32,
+        "the viewport band is not the rows the view shows"
+    );
+    assert!(
+        map[0].x >= 800 - mynd::spatial::MINIMAP_W as i32,
+        "the minimap is not at the right edge"
+    );
 }
