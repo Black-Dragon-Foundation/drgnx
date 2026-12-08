@@ -296,10 +296,13 @@ pub async fn run(args: ServeArgs) -> Exit {
         let (f, p) = (front.clone(), published.clone());
         crate::clock::spawn("control:publish", async move {
             let mut every = crate::clock::real_interval(Duration::from_secs(1));
+            let mut sessions = 0;
             loop {
                 every.tick().await;
                 let depth = f.core.exec.queue().map_or(0, |q| q.owner_report().depth);
-                p.publish(depth, f.mcp.status().sessions as usize);
+                // a locked table keeps the last count: this worker never waits for the lock's holder
+                sessions = f.mcp.sessions_now().unwrap_or(sessions);
+                p.publish(depth, sessions);
             }
         });
     }

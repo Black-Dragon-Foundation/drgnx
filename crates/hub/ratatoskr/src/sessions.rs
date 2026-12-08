@@ -850,6 +850,16 @@ impl Sessions {
         }
     }
 
+    /// How many sessions are live, or none when the table is locked now: for the once-a-second publisher on a
+    /// runtime worker, which never waits for a holder (a bind under the lock, a slow disk) and keeps its last count.
+    pub fn sessions_now(&self) -> Option<usize> {
+        match self.live.try_lock() {
+            Ok(live) => Some(live.len()),
+            Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner().len()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
     /// `mcp/session`.
     pub async fn open(&self, p: SessionParams) -> Result<SessionAnswer, Error> {
         self.open_with(p, bind_socket).await
@@ -1856,6 +1866,24 @@ mod tests {
             assert!(h.front.mcp.close(&a.sid).await.unwrap());
             assert!(!saman::lock(&h.front.mcp.project_chats).contains(&a.sid));
             assert!(!saman::lock(&h.front.mcp.before_tool).contains(&a.sid));
+        })
+    }
+
+    // the publisher's count never waits for the table's lock: a holder makes it answer "none", at once
+    #[test]
+    fn the_session_count_does_not_wait_for_a_holder_of_the_table() {
+        saman::block_on_current(async move {
+            let h = hub();
+            h.front
+                .mcp
+                .open(params(json!({"agent": "s-1", "owner": me()})))
+                .await
+                .unwrap();
+            assert_eq!(h.front.mcp.sessions_now(), Some(1));
+            let held = saman::lock(&h.front.mcp.live);
+            assert_eq!(h.front.mcp.sessions_now(), None);
+            drop(held);
+            assert_eq!(h.front.mcp.sessions_now(), Some(1));
         })
     }
 
