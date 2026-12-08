@@ -145,54 +145,77 @@ fn move_runner_tables(tx: &urdr::Transaction<'_>) -> urdr::Result<()> {
     }
     let dir = file.parent().unwrap_or_else(|| Path::new("."));
     let mut jobs = urdr::open_store(&crate::jobs_db::spec(dir))?;
-    jobs.execute(
-        "attach database ?1 as old",
-        [file.to_string_lossy().as_ref()],
-    )?;
+    // The rows are read through this transaction (an earlier step of the same open may have made a table that no other
+    // connection sees yet) and written through jobs.db's own.
     {
         let copy = jobs.transaction()?;
         for t in &present {
-            // the columns both files have: a table of an older file lacks the columns its later steps added in the
-            // base of jobs.db (they take their defaults)
-            let mut cols = vec![];
-            {
-                let mut st = copy.prepare(
-                    "select m.name from pragma_table_info(?1, 'main') m \
-                     join pragma_table_info(?1, 'old') o on o.name = m.name order by m.cid",
-                )?;
-                let rows = st.query_map([t], |r| r.get::<_, String>(0))?;
-                for c in rows {
-                    cols.push(c?);
-                }
-            }
-            let cols = cols.join(", ");
-            copy.execute(&format!("delete from main.{t}"), [])?;
-            copy.execute(
-                &format!("insert into main.{t} ({cols}) select {cols} from old.{t}"),
-                [],
-            )?;
+            copy_rows(tx, &copy, t, None)?;
         }
         for t in ["outbox", "version", "req"] {
-            copy.execute(
-                &format!("delete from main.{t} where store = ?1"),
-                [crate::jobs_db::STORE],
-            )?;
-            copy.execute(
-                &format!("insert into main.{t} select * from old.{t} where store = ?1"),
-                [crate::jobs_db::STORE],
-            )?;
+            if held(t)? {
+                copy_rows(tx, &copy, t, Some(crate::jobs_db::STORE))?;
+            }
         }
         copy.commit()?;
     }
-    jobs.execute("detach database old", [])?;
     for t in &present {
         tx.execute(&format!("drop table {t}"), [])?;
     }
     for t in ["outbox", "version", "req"] {
-        tx.execute(
-            &format!("delete from {t} where store = ?1"),
-            [crate::jobs_db::STORE],
-        )?;
+        if held(t)? {
+            tx.execute(
+                &format!("delete from {t} where store = ?1"),
+                [crate::jobs_db::STORE],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The column names of table T on CONN, in table order.
+fn columns_of(conn: &urdr::Connection, t: &str) -> urdr::Result<Vec<String>> {
+    let mut st = conn.prepare("select name from pragma_table_info(?1) order by cid")?;
+    let rows = st.query_map([t], |r| r.get::<_, String>(0))?;
+    let mut out = vec![];
+    for c in rows {
+        out.push(c?);
+    }
+    Ok(out)
+}
+
+/// Table T of SRC copied into DST, replacing what DST holds of it (all of it, or the rows of store STORE): the columns
+/// both have; one that SRC lacks (a table of an older file) takes its default in DST.
+fn copy_rows(
+    src: &urdr::Connection,
+    dst: &urdr::Connection,
+    t: &str,
+    store: Option<&str>,
+) -> urdr::Result<()> {
+    let have = columns_of(src, t)?;
+    let cols: Vec<String> = columns_of(dst, t)?
+        .into_iter()
+        .filter(|c| have.contains(c))
+        .collect();
+    let names = cols.join(", ");
+    let marks = vec!["?"; cols.len()].join(", ");
+    let (filter, args): (&str, Vec<&str>) = match store {
+        Some(s) => (" where store = ?1", vec![s]),
+        None => ("", vec![]),
+    };
+    dst.execute(
+        &format!("delete from {t}{filter}"),
+        urdr::params_from_iter(args.clone()),
+    )?;
+    let mut read = src.prepare(&format!("select {names} from {t}{filter}"))?;
+    let mut write = dst.prepare(&format!("insert into {t} ({names}) values ({marks})"))?;
+    let mut rows = read.query(urdr::params_from_iter(args))?;
+    while let Some(r) = rows.next()? {
+        let mut values = Vec::with_capacity(cols.len());
+        for i in 0..cols.len() {
+            values.push(r.get::<_, urdr::Value>(i)?);
+        }
+        write.execute(urdr::params_from_iter(values))?;
     }
     Ok(())
 }
