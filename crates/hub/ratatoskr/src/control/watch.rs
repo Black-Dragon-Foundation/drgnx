@@ -111,7 +111,8 @@ impl Watch {
     pub(crate) fn is_stalled(&self, i: usize, b: &BeatNow) -> bool {
         match b.state {
             State::Dead => true,
-            State::Idle => false,
+            // a commit that takes as long as the disk takes: its age is reported, never judged (see `State::Slow`)
+            State::Idle | State::Slow => false,
             State::Busy => self.tracks.get(i).is_some_and(|t| t.still > b.budget),
         }
     }

@@ -869,14 +869,14 @@ impl State {
                             Err(_) => break,
                         }
                     }
-                    self.batch(batch);
+                    self.batch(batch, beat);
                 }
             }
         }
     }
 
     /// One `BEGIN IMMEDIATE … COMMIT` over the batch, a savepoint per request; every answer after `COMMIT`.
-    fn batch(&mut self, items: Vec<Item>) {
+    fn batch(&mut self, items: Vec<Item>, beat: &saman::beat::Beat) {
         if let Err(e) = self.writable() {
             for it in items {
                 it.job.finish(Err(e.clone()));
@@ -948,7 +948,8 @@ impl State {
             h(n);
         }
         let started = Instant::now();
-        if let Err(e) = conn.execute_batch("COMMIT") {
+        // the beat says `Slow` for the commit: no stall, however long the disk takes
+        if let Err(e) = crate::thread::commit(conn, beat) {
             // A failed COMMIT can leave the transaction open (a deferred constraint): end it.
             crate::thread::rollback(conn);
             fail(ran, &e.to_string());
