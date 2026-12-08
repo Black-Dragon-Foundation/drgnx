@@ -4,7 +4,7 @@ use fixture::*;
 use smidja::*;
 
 /// What a program must never change: visibility, the right's tab, focus, the tree, the windows.
-fn shown(wb: &Workbench) -> Vec<String> {
+fn shown(wb: &Draft) -> Vec<String> {
     wb.windows()
         .into_iter()
         .map(|w| {

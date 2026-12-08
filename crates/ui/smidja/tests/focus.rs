@@ -3,7 +3,7 @@ mod fixture;
 use fixture::*;
 use smidja::*;
 
-fn ov(wb: &mut Workbench, w: WinId, k: OverlayKind) -> OverlayId {
+fn ov(wb: &mut Draft, w: WinId, k: OverlayKind) -> OverlayId {
     wb.overlay(w, k, "", U).unwrap().1
 }
 

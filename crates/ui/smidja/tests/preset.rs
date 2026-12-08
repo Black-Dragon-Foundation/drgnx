@@ -3,11 +3,11 @@ mod fixture;
 use fixture::*;
 use smidja::*;
 
-fn active_ref(wb: &Workbench, g: GroupId) -> Option<Ref> {
+fn active_ref(wb: &Draft, g: GroupId) -> Option<Ref> {
     wb.group(g)?.active.map(|t| wb.tab(t).unwrap().r.clone())
 }
 
-fn apply(wb: &mut Workbench, w: WinId, name: &str) {
+fn apply(wb: &mut Draft, w: WinId, name: &str) {
     wb.apply_preset(w, name, U).unwrap();
 }
 
@@ -137,7 +137,7 @@ fn a_preset_never_closes_a_buffer_unnamed_tabs_join_the_first_group() {
 fn a_preset_pushes_a_snapshot() {
     let (mut wb, w) = wb_1920();
     let (_, _) = two_groups(&mut wb, w);
-    let tree_refs = |wb: &Workbench| {
+    let tree_refs = |wb: &Draft| {
         wb.groups(w)
             .into_iter()
             .map(|g| titles(wb, g))
@@ -216,7 +216,7 @@ fn agent_editor_browser_presets_do_not_exist() {
 /// Presets are declarations: a workbench that declared none has none, and a declared one applies (manager, W4).
 #[test]
 fn an_undeclared_preset_is_refused_and_a_declared_one_applies() {
-    let mut wb = Workbench::new();
+    let mut wb = Draft::new();
     for d in decls()
         .into_iter()
         .filter(|d| !matches!(d, Decl::Preset(_)))

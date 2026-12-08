@@ -7,8 +7,7 @@
 use crate::intent::Intent;
 use crate::layout::LayoutSnapshot;
 use crate::model::{
-    Focus, Node, Origin, Ref, Refusal, RightTab, SavedLayout, TabId, Version, WinId, Workbench,
-    refuse,
+    Draft, Focus, Node, Origin, Ref, Refusal, RightTab, SavedLayout, TabId, Version, WinId, refuse,
 };
 
 /// What a preset puts in the center.
@@ -44,7 +43,7 @@ pub struct Preset {
     pub hide_chrome: bool,
 }
 
-impl Workbench {
+impl Draft {
     /// Apply a preset by name to an OS window.
     pub fn apply_preset(
         &mut self,
@@ -85,7 +84,7 @@ impl Workbench {
                 CenterSpec::Split(a, b) => ((**a).clone(), Some((**b).clone())),
                 c => (c.clone(), None),
             };
-            let goes_right = |wb: &Workbench, t: &TabId| match &b {
+            let goes_right = |wb: &Draft, t: &TabId| match &b {
                 Some(CenterSpec::Recent) => wb.tabs[t].r.is_text(),
                 Some(CenterSpec::Page(k)) => wb.tabs[t].r.page_kind() == Some(k.as_str()),
                 _ => false,

@@ -465,36 +465,11 @@ pub struct SavedLayout {
     pub layout: LayoutSnapshot,
 }
 
-/// The first tab each strip showed at the last chrome build: what the chrome drew, not the model's state, so never
-/// part of a comparison.
-#[derive(Debug, Default)]
-pub struct StripShown(pub(crate) std::sync::Mutex<BTreeMap<GroupId, usize>>);
-
-impl StripShown {
-    pub(crate) fn get(&self, g: GroupId) -> usize {
-        saman::lock(&self.0).get(&g).copied().unwrap_or(0)
-    }
-
-    pub(crate) fn set(&self, g: GroupId, first: usize) {
-        saman::lock(&self.0).insert(g, first);
-    }
-}
-
-impl Clone for StripShown {
-    fn clone(&self) -> Self {
-        StripShown(std::sync::Mutex::new(saman::lock(&self.0).clone()))
-    }
-}
-
-impl PartialEq for StripShown {
-    fn eq(&self, _: &Self) -> bool {
-        true
-    }
-}
-
-/// The whole model, process-wide.
+/// One call's working copy of the workbench's data. The data's one store is the app's `tafl` models: the app reads a
+/// `Draft` from them, runs an intent on it ([`crate::transact`]) and writes the [`crate::Change`]s the intent made back.
+/// A `Draft` is never kept between calls; `smidja` keeps no state of its own.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Workbench {
+pub struct Draft {
     pub(crate) windows: Vec<OsWindow>,
     pub(crate) attention: Attention,
     pub(crate) kinds: KindTable,
@@ -508,15 +483,9 @@ pub struct Workbench {
     pub(crate) restore: Restore,
     pub(crate) notices: Vec<String>,
     pub(crate) next_id: u64,
-    /// Tab strips the user scrolled: the first tab shown and the active tab then (`drag.rs`).
-    pub(crate) strip_scroll: BTreeMap<GroupId, (usize, Option<TabId>)>,
-    /// The first tab each strip showed when the chrome was last built.
-    pub(crate) strip_shown: StripShown,
-    /// The chrome's own changes that are not the model's (a strip scrolled).
-    pub(crate) chrome_gen: u64,
 }
 
-impl Workbench {
+impl Draft {
     pub fn new() -> Self {
         Self::default()
     }

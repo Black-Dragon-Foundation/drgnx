@@ -3,14 +3,14 @@ mod fixture;
 use fixture::*;
 use smidja::*;
 
-fn two_monitors() -> (Workbench, WinId, WinId) {
+fn two_monitors() -> (Draft, WinId, WinId) {
     let (mut wb, w1) = wb_1920();
     wb.set_monitors(vec!["m0".into(), "m1".into()]);
     let w2 = wb.window_new("m1", WinSize::Px { w: 2560, h: 1440 }, 1.0, false);
     (wb, w1, w2)
 }
 
-fn layout_of(wb: &Workbench) -> Vec<(WinId, Vec<Vec<Ref>>)> {
+fn layout_of(wb: &Draft) -> Vec<(WinId, Vec<Vec<Ref>>)> {
     wb.windows()
         .into_iter()
         .map(|w| {

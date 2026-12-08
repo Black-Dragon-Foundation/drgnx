@@ -7,8 +7,8 @@
 
 use crate::model::Origin;
 use crate::model::{
-    Focus, GroupId, OverlayKind, PlaceState, Ref, Refusal, Region, RightTab, Selection, SideFold,
-    Source, TabId, Version, WinId, Workbench, refuse,
+    Draft, Focus, GroupId, OverlayKind, PlaceState, Ref, Refusal, Region, RightTab, Selection,
+    SideFold, Source, TabId, Version, WinId, refuse,
 };
 
 /// What an origin may do with an intent.
@@ -96,7 +96,7 @@ pub struct TabFields {
 
 const PROGRAM_ONLY_MARKS: &str = "a program may only mark; the user did not ask for this";
 
-impl Workbench {
+impl Draft {
     /// The origin rule's gate; a user intent during a restore drops the restore's pending part (§4.9).
     pub(crate) fn gate(&mut self, origin: Origin, intent: Intent) -> Result<Allowed, Refusal> {
         let a = allowed(origin, intent);

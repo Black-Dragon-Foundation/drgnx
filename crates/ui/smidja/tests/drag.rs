@@ -37,7 +37,7 @@ fn px(lp: f32, scale: f32) -> i32 {
 }
 
 /// Two groups side by side (a.rs, b.rs in the first; c.rs in the second) and the bottom shown, at SCALE.
-fn scene(scale: f32) -> (Workbench, WinId, GroupId, GroupId, TabId) {
+fn scene(scale: f32) -> (Draft, WinId, GroupId, GroupId, TabId) {
     let (mut wb, w) = wb_1920();
     wb.set_window_size(w, WinSize::Px { w: 1920, h: 1080 }, scale)
         .unwrap();
@@ -53,7 +53,7 @@ fn scene(scale: f32) -> (Workbench, WinId, GroupId, GroupId, TabId) {
 
 /// Drag tab T of DESC from its middle to (X, Y): what the drop zone lights, and the drop's command.
 fn drop_at(
-    wb: &Workbench,
+    wb: &Draft,
     w: WinId,
     d: &ChromeDesc,
     t: TabId,
@@ -193,7 +193,7 @@ fn live_resize_is_one_realisation_per_frame_at_most() {
 }
 
 /// One group in a 900 px wide window with tabs t0..t11, the last active.
-fn crowded(scale: f32) -> (Workbench, WinId, GroupId, Vec<TabId>) {
+fn crowded(scale: f32) -> (Draft, WinId, GroupId, Vec<TabId>) {
     let (mut wb, w) = wb_at(900, 700);
     wb.set_window_size(w, WinSize::Px { w: 900, h: 700 }, scale)
         .unwrap();
@@ -218,7 +218,7 @@ fn inside(e: &Element, r: Rect) -> bool {
 #[test]
 fn strip_keeps_the_active_tab_in_view() {
     for scale in [1.0, 2.0] {
-        let (mut wb, w, g, tabs) = crowded(scale);
+        let (mut wb, w, _g, tabs) = crowded(scale);
         let d = wb.chrome(w, &measure).unwrap();
         let s = strip(&d);
         let last = tab(&d, tabs[11]).expect("the active tab is shown");
@@ -237,15 +237,7 @@ fn strip_keeps_the_active_tab_in_view() {
                 e.rect
             );
         }
-        // the wheel scrolls to the start, past the active tab; the chrome is new, the model's version is not
-        let (v, n) = (wb.version(), wb.chrome_generation());
-        assert!(wb.tab_strip_scroll(g, -20));
-        assert_eq!(wb.version(), v);
-        assert!(wb.chrome_generation() > n);
-        let d = wb.chrome(w, &measure).unwrap();
-        assert!(tab(&d, tabs[0]).is_some_and(|e| inside(e, s)));
-        assert!(tab(&d, tabs[11]).is_none());
-        assert!(!wb.tab_strip_scroll(g, -1), "already at the start");
+        // a strip's scroll is the tab strip document's own state (`app/chrome/tabs.luau`), not the model's
         // activating a hidden tab brings it into view again
         open(&mut wb, w, file("tab-10.rs"), How::Pin);
         let d = wb.chrome(w, &measure).unwrap();

@@ -1,0 +1,272 @@
+//! The UI's models (`drgnx::models`): the workbench as `tafl` models with one writer, the hub cell, and the notices'
+//! window. test-pattern: a real engine on the sandbox's virtual clock; no hub, no window.
+
+use std::sync::Arc;
+
+use drgnx::models::notices::{Rows, TOASTS};
+use drgnx::models::workbench::Models;
+use smidja::read::{changes, transact};
+use smidja::sim::{self, Rng};
+use smidja::{Decl, Draft, How, OpenOpts, Origin, Ref, WorkbenchRead, rules};
+use tafl::Engine;
+use tidindi::{DedupTag, Level, Notice, Notices};
+
+fn engine() -> (raun::Sandbox, Engine) {
+    let sb = raun::Sandbox::new();
+    let pool = Arc::new(saman::Executor::new(1).expect("the work pool"));
+    let e = Engine::new(pool, Arc::new(sb.clock().clone()));
+    (sb, e)
+}
+
+/// Layout A's places and kinds, as the editor declares them (the app gives them to `smidja` as data).
+fn decls() -> Vec<Decl> {
+    let s = |x: &str| x.to_string();
+    let mut v = Vec::new();
+    for (place, home, foot) in [
+        ("work", Some("graph"), false),
+        ("files", None, false),
+        ("search", None, false),
+        ("changes", None, false),
+        ("run", None, false),
+        ("settings", Some("settings"), true),
+    ] {
+        v.push(Decl::Place {
+            place: s(place),
+            icon: s(place),
+            view: None,
+            sections: Vec::new(),
+            home: home.map(s),
+            foot,
+        });
+    }
+    for (kind, title, place) in [
+        ("graph", "Graph", Some("work")),
+        ("settings", "Settings", Some("settings")),
+        ("review", "Review", Some("changes")),
+        ("diff", "Diff", None),
+        ("start", "Start", None),
+        ("notices", "Notices", None),
+    ] {
+        v.push(Decl::PageKind {
+            kind: s(kind),
+            title: s(title),
+            icon: s(kind),
+            place: place.map(s),
+            selects: None,
+            view: None,
+        });
+    }
+    for k in ["file", "task"] {
+        v.push(Decl::SelectionKind {
+            kind: s(k),
+            detail: None,
+        });
+    }
+    for k in ["problems", "output", "terminal", "results"] {
+        v.push(Decl::BottomKind { kind: s(k) });
+    }
+    v.push(Decl::TabKind {
+        kind: s("terminal"),
+    });
+    v
+}
+
+/// The models holding WB (the one write that seeds them).
+fn seeded(e: &mut Engine, wb: &Draft) -> Models {
+    let m = Models::new(e);
+    let snap = m.snapshot(e);
+    let ch = changes(snap.parts(), &wb.clone().into_parts());
+    m.write(e, &snap, &ch);
+    m
+}
+
+fn file(p: &str) -> Ref {
+    Ref::File {
+        path: format!("/p/{p}"),
+        at: None,
+    }
+}
+
+#[test]
+fn a_workbench_written_to_the_models_reads_back_equal() {
+    let (_sb, mut e) = engine();
+    let mut wb = sim::start(&decls());
+    let w = wb.windows()[0];
+    wb.open(w, file("a"), How::Pin, OpenOpts::default(), Origin::User)
+        .expect("open a");
+    wb.open(w, file("b"), How::Pin, OpenOpts::default(), Origin::User)
+        .expect("open b");
+    let m = seeded(&mut e, &wb);
+    assert_eq!(m.snapshot(&mut e).read(), wb);
+}
+
+#[test]
+fn a_refused_intent_writes_nothing_to_the_models() {
+    let (_sb, mut e) = engine();
+    let wb = sim::start(&decls());
+    let m = seeded(&mut e, &wb);
+    let snap = m.snapshot(&mut e);
+    let w = wb.windows()[0];
+    let refused = transact(&snap, |d| {
+        d.open(w, file("a"), How::Pin, OpenOpts::default(), Origin::User)?;
+        d.close_group(smidja::GroupId(9999), Origin::User)
+            .map(|_| ())
+    });
+    assert!(refused.is_err());
+    assert_eq!(m.snapshot(&mut e).read(), wb);
+}
+
+/// W1–W10 after every step of random intents that run through the models, and the models hold what a plain run of the
+/// same steps holds (the state rule: restarts are the reseed at the end).
+#[test]
+fn the_rules_hold_over_random_intents_on_the_tafl_models() {
+    for seed in 1..=6u64 {
+        let (_sb, mut e) = engine();
+        let mut plain = sim::start(&decls());
+        let m = seeded(&mut e, &plain);
+        let (mut rng_plain, mut rng_models) = (Rng::new(seed), Rng::new(seed));
+        for i in 0..60 {
+            let before = plain.clone();
+            let step = sim::step(&mut plain, &mut rng_plain);
+            let snap = m.snapshot(&mut e);
+            let (step2, ch) = transact(&snap, |d| Ok(sim::step(d, &mut rng_models)))
+                .expect("a step never refuses");
+            m.write(&mut e, &snap, &ch);
+            let now = m.snapshot(&mut e).read();
+            assert_eq!(
+                now, plain,
+                "seed {seed} step {i}: the models differ from a plain run"
+            );
+            assert_eq!(step.ok, step2.ok);
+            rules::check_step(&before, &now, &step2)
+                .unwrap_or_else(|b| panic!("seed {seed} step {i}: {b:?}"));
+        }
+        // a restart: models made again from what the old ones hold read back the same
+        let held = m.snapshot(&mut e).read();
+        let (_sb2, mut e2) = engine();
+        let again = seeded(&mut e2, &held);
+        assert_eq!(
+            again.snapshot(&mut e2).read(),
+            held,
+            "seed {seed}: a restart"
+        );
+    }
+}
+
+fn note(source: &str, text: &str, key: Option<&str>) -> Notice {
+    Notice {
+        source: source.into(),
+        level: Level::Info,
+        text: text.into(),
+        key: key.map(|k| DedupTag(k.into())),
+        ..Notice::default()
+    }
+}
+
+#[test]
+fn a_repeat_notice_only_counts() {
+    let (_sb, mut e) = engine();
+    let rows = Rows::new(&mut e);
+    let n = Notices::new();
+    n.post(note("hub", "restart", Some("k")));
+    n.post(note("hub", "restart", Some("k")));
+    assert!(rows.sync(&mut e, &n));
+    let list = rows.rows(&mut e);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].count, 2);
+}
+
+#[test]
+fn at_most_three_toasts() {
+    let (_sb, mut e) = engine();
+    let rows = Rows::new(&mut e);
+    let n = Notices::new();
+    for i in 0..5 {
+        n.post(note("hub", &format!("n{i}"), None));
+    }
+    rows.sync(&mut e, &n);
+    let toasts = rows.toast_rows(&mut e);
+    assert_eq!(toasts.len(), TOASTS);
+    assert_eq!(rows.rows(&mut e).len(), 5);
+    assert_eq!(toasts[0].text, "n4", "newest first");
+}
+
+#[test]
+fn a_notice_posted_from_a_pool_task_shows_at_the_next_frame() {
+    let (_sb, mut e) = engine();
+    let rows = Rows::new(&mut e);
+    let n = Arc::new(Notices::new());
+    assert!(
+        !rows.sync(&mut e, &n),
+        "nothing posted: the lists are of this version"
+    );
+    let posted = n.clone();
+    saman::spawn_thread("test:post", move || {
+        posted.post(note("hub", "from the pool", None));
+    })
+    .expect("a thread")
+    .join()
+    .expect("the thread posted");
+    assert!(
+        rows.sync(&mut e, &n),
+        "the version moved: the next frame rebuilds"
+    );
+    assert_eq!(rows.rows(&mut e)[0].text, "from the pool");
+    assert!(
+        !rows.sync(&mut e, &n),
+        "the same version: nothing is rebuilt"
+    );
+}
+
+/// The index's read model is a cell of the UI thread: the pool's tasks post their reads, and no lock guards the value.
+#[test]
+fn an_older_index_read_is_dropped_on_the_ui_thread() {
+    let src = eitri::read_string(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/index.rs"),
+        4 << 20,
+    )
+    .expect("the index's source");
+    for banned in ["Mutex", "RwLock", "saman::lock"] {
+        assert!(!src.contains(banned), "app::index holds a lock: {banned}");
+    }
+    let (_sb, mut e) = engine();
+    let held = drgnx::index::Held::new(&mut e);
+    let at = |v: u64| straumr::Cursor {
+        store: straumr::StoreId::from("hrafn-state/abc"),
+        instance_id: "i1".into(),
+        version: v,
+    };
+    let read = |files: u64, v: u64| drgnx::index::View {
+        root: "/r".into(),
+        state: runstav::methods::search::IndexState::Idle,
+        files,
+        chunks: 0,
+        version: Some(at(v)),
+    };
+    // two reads posted out of order: the newer one stays
+    assert!(held.accept(&mut e, read(7, 7)));
+    assert!(!held.accept(&mut e, read(3, 3)));
+    assert_eq!(held.get(&e).expect("a read").files, 7);
+}
+
+/// The notices have one store (`tidindi::Notices`): no model of a notice itself exists in the app, only the window's row.
+#[test]
+fn notices_have_one_store() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut stack = vec![src];
+    let mut found = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("a folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = eitri::read_string(&path, 4 << 20).expect("a source");
+                if text.contains("pub struct Notice {") || text.contains("pub struct Notice{") {
+                    found.push(path.display().to_string());
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "a second store of the notices: {found:?}");
+}

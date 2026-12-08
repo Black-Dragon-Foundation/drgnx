@@ -5,7 +5,7 @@
 //! applies only to open sides. Every visible column (rail, left, center, right or its strip) costs one gap.
 
 use crate::model::{
-    Focus, Fold, OverlayKind, Refusal, Region, SideFold, Version, WinId, WinSize, Workbench,
+    Draft, Focus, Fold, OverlayKind, Refusal, Region, SideFold, Version, WinId, WinSize,
 };
 
 /// One unit system's fold rule.
@@ -99,7 +99,7 @@ pub fn compute(
     (f(left_folded), f(right_folded))
 }
 
-impl Workbench {
+impl Draft {
     pub(crate) fn table(&self, wi: usize) -> &'static FoldTable {
         if self.windows[wi].tty {
             &FOLD_CELLS

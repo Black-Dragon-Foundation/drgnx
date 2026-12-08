@@ -39,6 +39,20 @@ impl<T> Clone for List<T> {
 }
 impl<T> Copy for List<T> {}
 
+/// Two handles are equal when they name the same collection (so a model may hold a collection as a field).
+impl<T> PartialEq for List<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+impl<T> Eq for List<T> {}
+
+impl<T> std::fmt::Debug for List<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "List({:?})", self.0)
+    }
+}
+
 /// A collection whose item type is known by name only; [`AnyList::downcast`] gives the typed handle back.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct AnyList {

@@ -6,7 +6,7 @@ use crate::focus::{BottomRef, Dir, FocusTarget, Vis};
 use crate::intent::{How, OpenOpts, TabFields, Target};
 use crate::layout::{Dir4, MoveTarget, Side};
 use crate::model::{
-    GroupId, Origin, OverlayKind, Ref, Region, Source, TabId, WinId, WinSize, Workbench,
+    Draft, GroupId, Origin, OverlayKind, Ref, Region, Source, TabId, WinId, WinSize,
 };
 use crate::multi::TearOut;
 use crate::rules::RuleBroken;
@@ -121,7 +121,7 @@ pub struct Step {
 
 const MONITORS: [&str; 2] = ["m0", "m1"];
 
-fn rand_ref(wb: &Workbench, rng: &mut Rng) -> Ref {
+fn rand_ref(wb: &Draft, rng: &mut Rng) -> Ref {
     match rng.below(6) {
         0 | 1 => Ref::File {
             path: format!("/p/f{}.txt", rng.below(8)),
@@ -171,7 +171,7 @@ fn rand_size(rng: &mut Rng, tty: bool) -> WinSize {
     }
 }
 
-fn some_tab(wb: &Workbench, rng: &mut Rng) -> TabId {
+fn some_tab(wb: &Draft, rng: &mut Rng) -> TabId {
     let ts: Vec<TabId> = wb.tabs.keys().copied().collect();
     if rng.below(20) == 0 {
         TabId(999_999)
@@ -180,7 +180,7 @@ fn some_tab(wb: &Workbench, rng: &mut Rng) -> TabId {
     }
 }
 
-fn some_group(wb: &Workbench, w: WinId, rng: &mut Rng) -> GroupId {
+fn some_group(wb: &Draft, w: WinId, rng: &mut Rng) -> GroupId {
     rng.pick(&wb.groups(w)).unwrap_or(GroupId(999_999))
 }
 
@@ -193,8 +193,8 @@ fn vis(rng: &mut Rng) -> Vis {
 }
 
 /// A fresh workbench for a run: the declarations given, one graphical window 1920×1080 on monitor m0.
-pub fn start(decls: &[crate::decl::Decl]) -> Workbench {
-    let mut wb = Workbench::new();
+pub fn start(decls: &[crate::decl::Decl]) -> Draft {
+    let mut wb = Draft::new();
     for d in decls {
         wb.declare(d.clone());
     }
@@ -204,7 +204,7 @@ pub fn start(decls: &[crate::decl::Decl]) -> Workbench {
 }
 
 /// Do one random step.
-pub fn step(wb: &mut Workbench, rng: &mut Rng) -> Step {
+pub fn step(wb: &mut Draft, rng: &mut Rng) -> Step {
     let wins = wb.windows();
     let w = rng.pick(&wins).expect("a window is always there");
     let origin = if rng.below(4) == 0 {
@@ -481,10 +481,10 @@ pub fn step(wb: &mut Workbench, rng: &mut Rng) -> Step {
 
 /// Run `steps` random steps from `start`, checking each with `check`; the first broken rule stops the run.
 pub fn run(
-    mut wb: Workbench,
+    mut wb: Draft,
     seed: u64,
     steps: usize,
-    mut check: impl FnMut(&Workbench, &Workbench, &Step) -> Result<(), RuleBroken>,
+    mut check: impl FnMut(&Draft, &Draft, &Step) -> Result<(), RuleBroken>,
 ) -> Result<(), (usize, Step, RuleBroken)> {
     let mut rng = Rng::new(seed);
     for i in 0..steps {

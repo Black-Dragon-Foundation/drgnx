@@ -10,8 +10,8 @@ fn fold_at(width: u32) -> Fold {
     wb.fold(w).unwrap()
 }
 
-fn tty_at(cols: u32) -> (Workbench, WinId) {
-    let mut wb = Workbench::new();
+fn tty_at(cols: u32) -> (Draft, WinId) {
+    let mut wb = Draft::new();
     for d in decls() {
         wb.declare(d);
     }
@@ -152,7 +152,7 @@ fn folds_recompute_on_side_resize() {
 #[test]
 fn every_breakpoint_plus_minus_one() {
     let (mut wb, w) = wb_1920();
-    let px = |wb: &mut Workbench, width| {
+    let px = |wb: &mut Draft, width| {
         wb.set_window_size(w, WinSize::Px { w: width, h: 1000 }, 1.0)
             .unwrap();
         let f = wb.fold(w).unwrap();

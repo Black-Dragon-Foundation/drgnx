@@ -7,8 +7,8 @@
 
 use crate::intent::Intent;
 use crate::model::{
-    Focus, GroupId, Origin, Overlay, OverlayId, OverlayKind, Ref, Refusal, Region, SideFold, TabId,
-    Version, WinId, Workbench, refuse,
+    Draft, Focus, GroupId, Origin, Overlay, OverlayId, OverlayKind, Ref, Refusal, Region, SideFold,
+    TabId, Version, WinId, refuse,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +46,7 @@ enum Stop {
     Bottom,
 }
 
-impl Workbench {
+impl Draft {
     /// Move focus to a region, a group or a tab: a pointer click into a region, so the ring goes.
     pub fn focus(
         &mut self,

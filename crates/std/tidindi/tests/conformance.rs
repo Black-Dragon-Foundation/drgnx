@@ -1,5 +1,7 @@
-//! The attention standard's conformance test: one list, the same key updates a notice in place, and the list is
-//! rows (docs/develop/standards/attention.md).
+//! The attention standard's conformance test: one list, the same key updates a notice in place, and the list is a
+//! versioned window (docs/develop/standards/attention.md).
+//!
+//! test-pattern: plain cases over a `Notices` list; no clock and no threads.
 
 use tidindi::{Action, DedupTag, Level, Notice, NoticeId, Notices};
 
@@ -73,22 +75,95 @@ fn notice_dedup_updates_in_place() {
 }
 
 #[test]
-fn the_list_is_rows_with_a_text_projection() {
+fn the_list_is_a_window_with_a_text_line() {
     let n = Notices::new();
     let a = n.post(notice(Level::Info, "Indexing", Some("index")));
     n.post(notice(Level::Info, "Indexing", Some("index")));
     n.post(notice(Level::Error, "Failed", None));
-    let rows = n.rows();
-    assert_eq!(rows.len(), 2);
-    // newest first, each keyed by its id, the text is what search and a screen reader see
-    assert_eq!(rows[0].text, "error: Failed: details");
-    assert_eq!(rows[1].key, format!("notice:{}", a.0));
-    assert_eq!(rows[1].text, "info: Indexing (\u{d7}2): details");
-    // the level is a standard face, so a theme colours it
+    let w = n.window(0, 10);
+    assert_eq!(w.len, 2);
+    assert_eq!(w.entries.len(), 2);
+    // newest first, each with its id; the line is what search and a screen reader see
+    assert_eq!(w.entries[0].line(), "error: Failed: details");
+    assert_eq!(w.entries[1].id, a);
+    assert_eq!(w.entries[1].line(), "info: Indexing (\u{d7}2): details");
+    // a part of the list: from the second newest, one notice
+    let part = n.window(1, 1);
+    assert_eq!(part.entries.len(), 1);
+    assert_eq!(part.entries[0].id, a);
+}
+
+#[test]
+fn tidindi_has_no_rows() {
+    // the list is not rows: `rodd` is no dependency of the standard
+    let manifest = include_str!("../Cargo.toml");
     assert!(
-        rows[0].runs.iter().any(|(_, _, f)| f == "error"),
-        "{:?}",
-        rows[0].runs
+        !manifest.contains("rodd"),
+        "tidindi's manifest names rodd:\n{manifest}"
+    );
+}
+
+#[test]
+fn a_repeat_notice_only_counts() {
+    let n = Notices::new();
+    let a = n.post(notice(Level::Info, "Indexing", Some("index")));
+    let again = n.post(notice(Level::Info, "Indexing", Some("index")));
+    assert_eq!(again, a);
+    assert_eq!(n.len(), 1);
+    let w = n.window(0, 5);
+    assert_eq!(w.entries[0].count, 2, "the repeat counted");
+}
+
+#[test]
+fn the_version_goes_up_with_every_change_of_the_list() {
+    let n = Notices::new();
+    let v0 = n.version();
+    let a = n.post(notice(Level::Info, "One", None));
+    let v1 = n.version();
+    assert!(v1 > v0, "a post raised the version");
+    assert_eq!(n.window(0, 5).version, v1, "a window names its version");
+    n.post(notice(Level::Info, "Two", Some("k")));
+    n.post(notice(Level::Info, "Two", Some("k")));
+    let v3 = n.version();
+    assert!(v3 > v1, "a repeat is a change too: its count");
+    n.dismiss(a).expect("dismisses");
+    assert!(n.version() > v3, "a dismiss raised the version");
+    let v = n.version();
+    assert!(n.dismiss(a).is_err());
+    assert_eq!(n.version(), v, "a dismiss that failed changed nothing");
+}
+
+#[test]
+fn the_ring_and_the_per_source_cap_drop_the_oldest() {
+    let n = Notices::new();
+    for i in 0..(tidindi::PER_SOURCE + 20) {
+        n.post(Notice {
+            source: "hub".into(),
+            text: format!("hub {i}"),
+            ..Notice::default()
+        });
+    }
+    assert_eq!(n.len(), tidindi::PER_SOURCE, "one source keeps its cap");
+    let newest = n.window(0, 1).entries.remove(0);
+    assert_eq!(
+        newest.notice.text,
+        format!("hub {}", tidindi::PER_SOURCE + 19)
+    );
+    // many sources: the ring holds
+    for s in 0..10 {
+        for i in 0..40 {
+            n.post(Notice {
+                source: format!("source-{s}"),
+                text: format!("{s}/{i}"),
+                ..Notice::default()
+            });
+        }
+    }
+    assert_eq!(n.len(), tidindi::RING, "the list keeps the ring");
+    assert_eq!(
+        n.window(0, 1).entries[0].notice.text,
+        "9/39",
+        "the newest stays"
     );
 }
 

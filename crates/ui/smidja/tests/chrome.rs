@@ -13,7 +13,7 @@ fn rect(x: i32, y: i32, w: i32, h: i32) -> Rect {
 }
 
 /// Layout A at 1920 × 1080: Files with two sections on the left, two tabs in the center, the right open on Detail.
-fn f0(scale: f32) -> (Workbench, WinId, TabId, TabId) {
+fn f0(scale: f32) -> (Draft, WinId, TabId, TabId) {
     let (mut wb, w) = wb_1920();
     wb.declare(Decl::Place {
         place: "files".into(),
@@ -242,7 +242,7 @@ fn band_rects_equal_the_edges_sent() {
 
 #[test]
 fn a_terminal_window_has_no_graphical_chrome() {
-    let mut wb = Workbench::new();
+    let mut wb = Draft::new();
     let w = wb.window_new(
         "m0",
         WinSize::Cells {
@@ -273,7 +273,7 @@ fn element_at_answers_the_deepest_element() {
 #[test]
 fn ring_shows_only_after_keyboard_region_cycling() {
     let (mut wb, w, a, _) = f0(1.0);
-    let rings = |wb: &Workbench| -> Vec<Rect> {
+    let rings = |wb: &Draft| -> Vec<Rect> {
         let d = wb.chrome(w, &measure).unwrap();
         d.of_role(ChromeRole::FocusRing).map(|e| e.rect).collect()
     };

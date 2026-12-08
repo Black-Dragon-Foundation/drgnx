@@ -11,7 +11,7 @@
 use crate::chrome::{ChromeDesc, ChromeRole, Element, element_at};
 use crate::hit::element_key;
 use crate::layout::{MoveTarget, Side};
-use crate::model::{Axis, GroupId, Node, Rect, Region, TabId, WinId, Workbench};
+use crate::model::{Axis, Draft, GroupId, Node, Rect, Region, TabId, WinId};
 use crate::val::Val;
 
 /// LP logical pixels at the window's SCALE, through the one conversion (the scale-zoom standard).
@@ -230,7 +230,7 @@ impl Drag {
     }
 
     /// The pointer moved to (X, Y); a divider's resize there waits for [`Drag::take_live`].
-    pub fn motion(&mut self, wb: &Workbench, desc: &ChromeDesc, x: i32, y: i32) {
+    pub fn motion(&mut self, wb: &Draft, desc: &ChromeDesc, x: i32, y: i32) {
         self.at = (x, y);
         let t = px(THRESHOLD, desc.scale);
         if (x - self.from.0).abs() >= t || (y - self.from.1).abs() >= t {
@@ -285,7 +285,7 @@ impl Drag {
 
     /// The drag ends at (X, Y): its one command, if any.  A tab not moved past the threshold, or dropped on its own
     /// group's middle, moves nothing; a divider not moved resizes nothing.
-    pub fn end(mut self, wb: &Workbench, desc: &ChromeDesc, x: i32, y: i32) -> Option<DropCommand> {
+    pub fn end(mut self, wb: &Draft, desc: &ChromeDesc, x: i32, y: i32) -> Option<DropCommand> {
         self.motion(wb, desc, x, y);
         if !self.started {
             return None;
@@ -305,7 +305,7 @@ impl Drag {
     }
 
     /// The resize the pointer asks for now.
-    fn resize(&self, wb: &Workbench, desc: &ChromeDesc) -> Option<DropCommand> {
+    fn resize(&self, wb: &Draft, desc: &ChromeDesc) -> Option<DropCommand> {
         let s = desc.scale;
         let (x, y) = self.at;
         match &self.what {
@@ -367,7 +367,7 @@ fn node_at<'a>(n: &'a Node, path: &[usize]) -> Option<&'a Node> {
     }
 }
 
-impl Workbench {
+impl Draft {
     /// A press at (X, Y) of OS window W's chrome DESC starts a drag: on a tab (not its ×) a tab drag, on a divider a
     /// resize; None elsewhere.
     pub fn drag_begin(&self, w: WinId, desc: &ChromeDesc, x: i32, y: i32) -> Option<Drag> {
@@ -452,37 +452,5 @@ impl Workbench {
         all.into_iter()
             .find(|(_, _, _, r)| near(*r))
             .map(|(path, index, axis, _)| What::Split { path, index, axis })
-    }
-
-    /// Scroll group G's tab strip by DELTA tabs (negative: towards its start) from what it shows; whether it moved.
-    /// The chrome is built anew ([`Workbench::chrome_generation`]); the model's version does not change.
-    pub fn tab_strip_scroll(&mut self, g: GroupId, delta: i32) -> bool {
-        let Some(grp) = self.groups.get(&g) else {
-            return false;
-        };
-        let (n, active) = (grp.tabs.len(), grp.active);
-        let shown = self.strip_shown.get(g);
-        let to = (shown as i64 + i64::from(delta)).clamp(0, n.saturating_sub(1) as i64) as usize;
-        if to == shown {
-            return false;
-        }
-        self.strip_scroll.insert(g, (to, active));
-        self.chrome_gen += 1;
-        true
-    }
-
-    /// Where group G's strip starts: the user's scroll while the tab it was made under is still active (false: keep
-    /// it), else what it showed last with the active tab to be brought into view (true).
-    pub(crate) fn strip_start(&self, g: GroupId) -> (usize, bool) {
-        let active = self.groups.get(&g).and_then(|grp| grp.active);
-        match self.strip_scroll.get(&g) {
-            Some((first, a)) if *a == active => (*first, false),
-            _ => (self.strip_shown.get(g), true),
-        }
-    }
-
-    /// Counts the chrome's changes that are not the model's (a strip scrolled).
-    pub fn chrome_generation(&self) -> u64 {
-        self.chrome_gen
     }
 }

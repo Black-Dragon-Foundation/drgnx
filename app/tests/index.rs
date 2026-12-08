@@ -205,15 +205,20 @@ async fn a_bus_change_of_the_root_rereads_the_status_once() {
 
 async fn a_resync_rereads_the_status_and_an_older_answer_is_dropped() {
     // the model: an older read never replaces a newer one, and another instance of the store replaces
-    let held = Held::default();
-    assert!(held.accept(read(None, 1)), "the first read");
-    assert!(held.accept(read(Some(at("i1", 5)), 2)));
-    assert!(!held.accept(read(Some(at("i1", 4)), 3)), "older");
-    assert!(!held.accept(read(None, 4)), "the read made at open is older than any change");
-    assert_eq!(held.get().unwrap().files, 2);
-    assert!(held.accept(read(Some(at("i1", 5)), 5)), "the same version is read again");
-    assert!(held.accept(read(Some(at("i2", 1)), 6)), "another instance starts again");
-    assert_eq!(held.get().unwrap().files, 6);
+    let sb = raun::Sandbox::new();
+    let mut e = tafl::Engine::new(
+        Arc::new(saman::Executor::new(1).unwrap()),
+        Arc::new(sb.clock().clone()),
+    );
+    let held = Held::new(&mut e);
+    assert!(held.accept(&mut e, read(None, 1)), "the first read");
+    assert!(held.accept(&mut e, read(Some(at("i1", 5)), 2)));
+    assert!(!held.accept(&mut e, read(Some(at("i1", 4)), 3)), "older");
+    assert!(!held.accept(&mut e, read(None, 4)), "the read made at open is older than any change");
+    assert_eq!(held.get(&e).unwrap().files, 2);
+    assert!(held.accept(&mut e, read(Some(at("i1", 5)), 5)), "the same version is read again");
+    assert!(held.accept(&mut e, read(Some(at("i2", 1)), 6)), "another instance starts again");
+    assert_eq!(held.get(&e).unwrap().files, 6);
     // on the wire: a resync is one read, and the view says the head it answers
     let dir = tempfile::tempdir().unwrap();
     let mut stub = Stub::start(false);
@@ -227,7 +232,8 @@ async fn a_resync_rereads_the_status_and_an_older_answer_is_dropped() {
     let v = app.index_state().unwrap();
     assert_eq!(v.state, IndexState::Stopped);
     assert_eq!(v.version, Some(at("i1", 9)));
-    app
+    // the engine owns a pool too: it leaves the runtime with the app
+    (app, e)
 }
 
 async fn no_hub_says_why() {

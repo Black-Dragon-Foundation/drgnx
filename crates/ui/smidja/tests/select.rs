@@ -3,7 +3,7 @@ mod fixture;
 use fixture::*;
 use smidja::*;
 
-fn sel(wb: &Workbench, w: WinId) -> Option<String> {
+fn sel(wb: &Draft, w: WinId) -> Option<String> {
     wb.detail(w).map(|s| s.id.clone())
 }
 
@@ -205,7 +205,7 @@ fn each_place_restores_its_own_selection_and_scroll() {
 #[test]
 fn rail_lit_place_equals_the_left_place() {
     let (mut wb, w) = wb_1920();
-    let lit = |wb: &Workbench| {
+    let lit = |wb: &Draft| {
         let r = wb
             .roles(w)
             .into_iter()

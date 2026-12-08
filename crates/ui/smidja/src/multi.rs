@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 
 use crate::intent::Intent;
 use crate::model::{
-    Bottom, Center, Focus, Fold, GroupId, Left, Node, Origin, OsWindow, Parked, Refusal, Right,
-    RightTab, SideFold, TabId, Version, WinId, WinSize, Workbench, refuse,
+    Bottom, Center, Draft, Focus, Fold, GroupId, Left, Node, Origin, OsWindow, Parked, Refusal,
+    Right, RightTab, SideFold, TabId, Version, WinId, WinSize, refuse,
 };
 
 /// What `tear_out` takes into a new OS window.
@@ -19,7 +19,7 @@ pub enum TearOut {
     Group(GroupId),
 }
 
-impl Workbench {
+impl Draft {
     /// A new OS window: one empty group, the left on the default place, the right on Detail.
     pub fn window_new(&mut self, monitor: &str, size: WinSize, scale: f32, tty: bool) -> WinId {
         let id = WinId(self.fresh());

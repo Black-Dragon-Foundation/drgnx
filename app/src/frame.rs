@@ -8,6 +8,7 @@ use crate::fonts;
 use crate::inbox::{self, Inbox};
 use crate::index::{self, Index, Missing};
 use crate::link::{Link, Msg};
+use crate::models;
 use crate::project::{Open, Project, Recent};
 use crate::settings::{self, Applied, Settings};
 use crate::trace::{Trace, trace};
@@ -22,6 +23,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
+use tafl::Engine;
 use tidindi::Notices;
 
 /// The root layer of every window.
@@ -101,12 +103,33 @@ pub struct App {
     link: Option<Link>,
     /// What asks the user a question (`index.delete`); none until the UI has a way to ask ([`App::set_ask`]).
     ask: Option<spurn::Ask>,
-    /// The open project's index: a read model of the hub's state; `open_path` replaces it.
-    index: Index,
+    /// The task that reads the open project's index; `open_path` replaces it.
+    _index: Index,
+    /// The UI's one engine: the models below are its cells and lists, and `App` is their one writer.
+    engine: Engine,
+    /// The open project's index as the hub last said it (a cell: the one store; `poll_hub` is its one writer).
+    held: index::Held,
+    /// The hub link's state (a cell; `poll_hub` is its one writer).
+    hub_state: models::hub::Link,
+    /// The window of the notices that the chrome shows (`tidindi::Notices` stays the one store).
+    rows: models::notices::Rows,
+    /// The workbench's models (their one writer is the app's intents).
+    workbench: models::workbench::Models,
+    /// What tells the UI thread that the hub link's state changed.
+    _hub_watch: Option<saman::Task<()>>,
     /// The theme of the `ui.theme` setting: `poll_settings` applies a change.
     theme: ThemeSwitch,
     /// The shaped lines of the windows' text (the title).
     lines: stafr::LineCache,
+}
+
+/// The engine and the handles of the UI's models: what a document or a test reads through ([`App::models`]).
+pub struct Models<'a> {
+    pub engine: &'a mut Engine,
+    pub workbench: models::workbench::Models,
+    pub rows: models::notices::Rows,
+    pub hub: models::hub::Link,
+    pub index: index::Held,
 }
 
 /// How many shaped lines the windows' text keeps.
@@ -163,7 +186,37 @@ impl App {
                 theme.current().name()
             );
         }
+        // the engine's work pool: the UI thread's own jobs (a file save, a filter) go here, never on the UI thread
+        let pool = Arc::new(saman::Executor::new(1)?);
+        let mut engine = Engine::new(pool, Arc::new(crate::displays::Clock));
+        let held = index::Held::new(&mut engine);
+        let hub_state = models::hub::Link::new(
+            &mut engine,
+            // an app with no link has no hub to wait for: its link is closed
+            link.as_ref().map_or(
+                erindi::State::Closed {
+                    why: erindi::CloseReason::ByUser,
+                },
+                |l| l.hub().state(),
+            ),
+        );
+        let rows = models::notices::Rows::new(&mut engine);
+        let workbench = models::workbench::Models::new(&mut engine);
+        let _hub_watch = link.as_ref().map(|l| {
+            let (link, mut rx) = (l.clone(), l.hub().watch_state());
+            l.pool().spawn("app:hub-state-watch", async move {
+                while rx.changed().await.is_ok() {
+                    link.tell(Msg::Hub);
+                }
+            })
+        });
         Ok(App {
+            engine,
+            held,
+            hub_state,
+            rows,
+            workbench,
+            _hub_watch,
             windows: BTreeMap::new(),
             commits: 0,
             presented: false,
@@ -178,7 +231,7 @@ impl App {
             recent,
             link,
             ask: None,
-            index: Index::none(),
+            _index: Index::none(),
             theme,
             lines: stafr::LineCache::new(LINES),
         })
@@ -195,7 +248,7 @@ impl App {
         if self.project.is_none() {
             return Err(Missing::NoProject);
         }
-        if let Some(v) = self.index.view() {
+        if let Some(v) = self.held.get(&self.engine) {
             return Ok(v);
         }
         match self.link.as_ref().map(|l| l.hub().state()) {
@@ -251,7 +304,8 @@ impl App {
         let project = Project::open(path)?;
         self.recent.remember(project.root())?;
         // the index of the project before it ends with it; the new one reads once and then follows the bus
-        self.index = match &self.link {
+        self.held.clear(&mut self.engine);
+        self._index = match &self.link {
             Some(link) => Index::open(link, project.root().to_string_lossy().into_owned()),
             None => Index::none(),
         };
@@ -299,6 +353,17 @@ impl App {
         &self.notices
     }
 
+    /// The UI's one engine and the handles of its models, for a document to read (the writers stay in the app).
+    pub fn models(&mut self) -> Models<'_> {
+        Models {
+            engine: &mut self.engine,
+            workbench: self.workbench,
+            rows: self.rows,
+            hub: self.hub_state,
+            index: self.held,
+        }
+    }
+
     /// Turns readable while the hub link has something for the UI thread.
     pub fn inbox_fd(&self) -> std::os::fd::BorrowedFd<'_> {
         self.inbox.wake_fd()
@@ -306,11 +371,30 @@ impl App {
 
     /// Take what the hub link posted (never waits): the settings it read again show at once.
     pub fn poll_hub(&mut self) -> villa::Result<Changed> {
-        // every message says only what to read again, and the settings' own watch says what changed
+        // a settings message only says to read them again (the settings' own watch says what changed); an index message
+        // carries a read, and this is the one place that decides which read is the newer one
         let told = self.inbox.take();
         let settings = self.poll_settings()?;
-        // the index's state shows in the status bar: its window draws again
-        if told.contains(&Msg::Index) && self.all_dirty() == Changed::Redraw {
+        let mut shown = false;
+        for m in told {
+            match m {
+                Msg::Settings => {}
+                Msg::Index(read) => {
+                    // a read of a project that is closed now is dropped
+                    let open = self.project.as_ref().map(|p| p.root().to_string_lossy());
+                    if open.as_deref() == Some(read.root.as_str()) {
+                        shown |= self.held.accept(&mut self.engine, *read);
+                    }
+                }
+                Msg::Hub => {
+                    if let Some(l) = &self.link {
+                        shown |= self.hub_state.set(&mut self.engine, l.hub().state());
+                    }
+                }
+            }
+        }
+        // the index's and the hub's state show in the status bar: its window draws again
+        if shown && self.all_dirty() == Changed::Redraw {
             return Ok(Changed::Redraw);
         }
         Ok(settings)
@@ -481,6 +565,10 @@ impl App {
     /// draws) and, as damage, what differs from its last frame's scene. A change that draws the same scene is no frame,
     /// unless a configure waits for its ack.
     pub fn commit(&mut self) -> Option<Frame> {
+        // a notice posted since the last frame (from any thread) shows in this one
+        if self.rows.sync(&mut self.engine, &self.notices) {
+            self.all_dirty();
+        }
         let ready: Vec<u64> = self
             .windows
             .iter()

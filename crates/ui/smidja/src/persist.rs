@@ -30,7 +30,7 @@ macro_rules! putln {
 
 use crate::layout::{SnapGroup, SnapNode, SnapTab};
 use crate::model::{
-    Axis, GroupId, Node, Ref, Refusal, RightTab, TabId, Version, WinId, WinSize, Workbench, refuse,
+    Axis, Draft, GroupId, Node, Ref, Refusal, RightTab, TabId, Version, WinId, WinSize, refuse,
 };
 
 pub const HEADER: &str = "smidja-layout 1";
@@ -188,7 +188,7 @@ fn opt_idx(v: Option<usize>) -> String {
     v.map_or("-".to_string(), |x| x.to_string())
 }
 
-impl Workbench {
+impl Draft {
     /// The layout as text: one OS window, or every one (parked windows are left out).
     pub fn save(&self, w: Option<WinId>) -> String {
         let mut out = String::from(HEADER);
@@ -469,7 +469,7 @@ pub fn load(text: &str) -> Result<Pending, Refusal> {
     Ok(Pending { windows })
 }
 
-impl Workbench {
+impl Draft {
     /// Start restoring: windows (the existing ones first, in order, then new ones) get their sizes, sides and empty
     /// groups at once; every tab waits for `resolve`. Tabs already open join the first group.
     pub fn restore_begin(&mut self, p: Pending) -> Result<Vec<WinId>, Refusal> {

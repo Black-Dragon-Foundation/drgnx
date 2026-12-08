@@ -2,7 +2,7 @@
 //!
 //! Kinds, places and their homes are data the hub and Lisp declare; the crate names none of them.
 
-use crate::model::{Ref, Version, Workbench};
+use crate::model::{Draft, Ref, Version};
 
 /// One declaration. Declaring the same thing again changes nothing; a changed one replaces the old in its place.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -190,7 +190,7 @@ impl Default for Defaults {
     }
 }
 
-impl Workbench {
+impl Draft {
     /// Declare a kind, place or selection kind. Returns the version, bumped only when the table changed.
     pub fn declare(&mut self, d: Decl) -> Version {
         let changed = match d {

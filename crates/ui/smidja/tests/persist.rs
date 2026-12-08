@@ -6,7 +6,7 @@ use smidja::*;
 
 /// A session worth saving: a split, a preview, a page with a key, a session, the left on Search, the right on
 /// Agents, a wider left, the bottom with Output.
-fn session_wb() -> (Workbench, WinId) {
+fn session_wb() -> (Draft, WinId) {
     let (mut wb, w) = wb_1920();
     open(&mut wb, w, file("a"), How::Pin);
     open(
@@ -31,7 +31,7 @@ fn session_wb() -> (Workbench, WinId) {
 }
 
 /// Load text into a fresh workbench and resolve every ref at once.
-fn restore_all(text: &str) -> (Workbench, WinId) {
+fn restore_all(text: &str) -> (Draft, WinId) {
     let (mut wb, _) = wb_1920();
     let ids = wb.restore_begin(load(text).unwrap()).unwrap();
     for r in wb.pending_refs() {
@@ -115,7 +115,7 @@ fn round_trips_byte_for_byte() {
     let text = wb.save(None);
     let (wb2, _) = restore_all(&text);
     assert_eq!(wb2.save(None), text);
-    let mut tty = Workbench::new();
+    let mut tty = Draft::new();
     for d in decls() {
         tty.declare(d);
     }
@@ -130,7 +130,7 @@ fn round_trips_byte_for_byte() {
     );
     open(&mut tty, w, file("x"), How::Preview);
     let t = tty.save(None);
-    let mut back = Workbench::new();
+    let mut back = Draft::new();
     for d in decls() {
         back.declare(d);
     }

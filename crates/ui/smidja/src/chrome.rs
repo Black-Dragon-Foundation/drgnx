@@ -7,7 +7,7 @@
 //! description carries only the model's state (active, preview, dirty, counts, focus).
 
 use crate::model::{
-    Focus, GroupId, Rect, Ref, Region, RightTab, SideFold, TabId, WinId, WindowEdge, Workbench,
+    Draft, Focus, GroupId, Rect, Ref, Region, RightTab, SideFold, TabId, WinId, WindowEdge,
 };
 
 /// What an element is. The glue's style table gives each role its look.
@@ -192,7 +192,7 @@ fn ref_crumb(r: &Ref) -> String {
     }
 }
 
-impl Workbench {
+impl Draft {
     /// The chrome of OS window `w` (None: no such window, or a terminal one: its chrome is text, §6.6). `measure`
     /// gives a text's width in device px in a role's font.
     pub fn chrome(&self, w: WinId, measure: &dyn Fn(&str, TextRole) -> u32) -> Option<ChromeDesc> {
@@ -510,14 +510,10 @@ impl Workbench {
         } else {
             let lim = avail - b.d(COUNT) - 2 * b.d(ARROW);
             let fits = |from: usize, to: usize| widths[from..to].iter().sum::<i32>() <= lim;
-            let (mut first, reveal) = self.strip_start(g);
-            first = first.min(tabs.len() - 1);
-            if let Some(ai) = grp
-                .active
-                .and_then(|a| tabs.iter().position(|t| *t == a))
-                .filter(|_| reveal)
-            {
-                first = first.min(ai);
+            // a strip's scroll is the tab strip document's own state: this description starts at the first tab and
+            // brings the active tab into view
+            let mut first = 0;
+            if let Some(ai) = grp.active.and_then(|a| tabs.iter().position(|t| *t == a)) {
                 while first < ai && !fits(first, ai + 1) {
                     first += 1;
                 }
@@ -531,7 +527,6 @@ impl Workbench {
                 .max(1);
             (first, n)
         };
-        self.strip_shown.set(g, first);
         self.tabs_chrome(b, strip, r.x, r.y, th, &tabs[first..first + n], grp.active);
         if n < tabs.len() {
             let mut x = x0 + avail - b.d(COUNT) - 2 * b.d(ARROW);

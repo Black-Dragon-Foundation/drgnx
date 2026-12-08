@@ -6,8 +6,8 @@
 
 use crate::intent::Intent;
 use crate::model::{
-    Axis, Focus, GroupId, Node, Origin, Rect, Ref, Refusal, Region, RightTab, SideFold, TabId,
-    Version, WinId, Workbench, refuse,
+    Axis, Draft, Focus, GroupId, Node, Origin, Rect, Ref, Refusal, Region, RightTab, SideFold,
+    TabId, Version, WinId, refuse,
 };
 
 /// Where a split puts the new group.
@@ -213,7 +213,7 @@ fn rects(n: &Node, r: (f64, f64, f64, f64), out: &mut Vec<(GroupId, Rect)>) {
     }
 }
 
-impl Workbench {
+impl Draft {
     /// The center's rectangle in the window's units (px or cells), and each region's.
     pub(crate) fn region_rects(&self, wi: usize) -> Vec<(Region, Rect)> {
         let win = &self.windows[wi];
