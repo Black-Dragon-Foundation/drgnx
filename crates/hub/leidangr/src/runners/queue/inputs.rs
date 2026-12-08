@@ -208,8 +208,11 @@ impl Queue {
             return Some(Unreach::NoSource);
         };
         let project = &spec.project;
-        // a pull (a base image, or a registry's image for the key): only a digest the project allows
-        if let Some(ib) = b.derived.build.as_ref().and_then(|ab| ab.image.as_ref())
+        // a pull (a base image, or a registry's image for the key): only a digest the project allows. A tree in no
+        // registered project (its id empty) has no allow-lists to key on: as `not_allowed` does for its jobs, the hub
+        // leaves its pull to the runner's check against the list the build carries
+        if *project != ProjectId::default()
+            && let Some(ib) = b.derived.build.as_ref().and_then(|ab| ab.image.as_ref())
             && let Some(d) = ib.digest.as_deref()
             && !st.allow.image_allowed(project, d, ib.index.as_deref())
         {

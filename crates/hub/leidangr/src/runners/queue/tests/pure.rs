@@ -1034,6 +1034,8 @@ fn a_job_only_a_grant_or_an_unbench_can_place_ends_at_once_saying_how() {
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
+        // r1 has its own build-net grant: what keeps it from the build is the bench alone
+        enable(&q, &[(Feature::BuildNet, "p")]);
         q.core(|st| {
             st.runners.get_mut("r1").unwrap().state = RunnerState::Benched("infra: setup".into())
         });
@@ -1111,6 +1113,7 @@ fn a_stop_of_a_build_offered_to_a_runner_answers_stopping() {
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
         ready(&q, "r1", 8000, &[], &[], 100);
+        enable(&q, &[(Feature::BuildNet, "p")]);
         let (s, _) = image_consumer("use", 'n');
         let art = image_build_on('n', "r1");
         q.submit_on_owner(s, 101);
@@ -1319,6 +1322,7 @@ fn a_fetch_build_job_gets_its_own_hosts_not_its_consumers() {
         let (q, _rx) = test_queue(dir.path(), None, true);
         add(&q, "r1", 600);
         hello(&q, "r1", true, 100);
+        enable(&q, &[(Feature::BuildNet, "p")]);
         let (mut s, _) = image_consumer("use", 'i');
         s.place.net_hosts = vec!["consumer.example:443".into()];
         s.spec.artifacts[0].build.as_mut().unwrap().derived.hosts = vec!["crates.io:443".into()];

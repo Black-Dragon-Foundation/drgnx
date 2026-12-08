@@ -1342,17 +1342,16 @@ fn way_text(w: &forseti::Way) -> String {
     }
 }
 
-/// Why an input can't be made present, in words.
+/// Why an input can't be made present, in words. The command that ends a refusal is its class's ([`unreach_class`]),
+/// which the refusal's words add once (`job::render::refusal`).
 fn unreach_text(u: &forseti::Unreach) -> String {
     match u {
-        forseti::Unreach::NoGrant {
-            feature, command, ..
-        } => format!("its build needs {feature}, not granted (`{command}`)"),
-        forseti::Unreach::NoAllow {
-            class,
-            value,
-            command,
-        } => format!("{value} is not on the project's {class} list (`{command}`)"),
+        forseti::Unreach::NoGrant { feature, .. } => {
+            format!("its build needs {feature}, not granted")
+        }
+        forseti::Unreach::NoAllow { class, value, .. } => {
+            format!("{value} is not on the project's {class} list")
+        }
         forseti::Unreach::TrustForbids { machine, trust } => {
             format!("{machine} ({trust}) may not hold it")
         }
