@@ -131,27 +131,64 @@ pub const PROBES: &[Probe] = &[
 
 /// The folders that a probe's STDOUT names for PLACE. A line or a colon-separated item that is not an absolute path is
 /// dropped; for zsh, only the folders that hold completion files (`site-functions`, `vendor-completions`).
-pub fn parse_probe(_place: Place, _stdout: &str) -> Vec<PathBuf> {
-    Vec::new()
+pub fn parse_probe(place: Place, stdout: &str) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for item in stdout.lines().flat_map(|l| l.split(':')) {
+        let item = item.trim();
+        if !item.starts_with('/') {
+            continue;
+        }
+        let path = PathBuf::from(item);
+        if place == Place::ZshFunctions {
+            let holds_completions = path
+                .file_name()
+                .is_some_and(|n| n == "site-functions" || n == "vendor-completions");
+            if !holds_completions {
+                continue;
+            }
+        }
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
 }
 
 /// The places of one machine: a probe's answer where it gave one, else the system's fallback.
 #[derive(Debug, Clone)]
 pub struct Places {
     system: System,
-    home: PathBuf,
-    config: PathBuf,
+    home: Option<PathBuf>,
     by_place: BTreeMap<Place, Vec<PathBuf>>,
 }
 
 impl Places {
     /// The places from the probes' ANSWERS (`None`: the program is missing or failed), for SYSTEM, in ENV.
-    pub fn resolve(_answers: &[(Place, Option<String>)], system: System, _env: &Env) -> Places {
+    pub fn resolve(answers: &[(Place, Option<String>)], system: System, env: &Env) -> Places {
+        let by_place = Place::ALL
+            .into_iter()
+            .map(|place| {
+                let probed = answers
+                    .iter()
+                    .find(|(p, _)| *p == place)
+                    .and_then(|(_, text)| text.as_deref())
+                    .map(|text| parse_probe(place, text))
+                    .unwrap_or_default();
+                let paths = if probed.is_empty() {
+                    fallback(system, place)
+                        .iter()
+                        .filter_map(|e| e.resolve(env))
+                        .collect()
+                } else {
+                    probed
+                };
+                (place, paths)
+            })
+            .collect();
         Places {
             system,
-            home: PathBuf::new(),
-            config: PathBuf::new(),
-            by_place: BTreeMap::new(),
+            home: env.home().filter(|h| h.starts_with('/')).map(PathBuf::from),
+            by_place,
         }
     }
 
@@ -166,7 +203,13 @@ impl Places {
 
     /// The start file of the user's shell SHELL_NAME (`zsh`, `bash`, `fish`) that a PATH or `fpath` line goes in:
     /// zsh's is under ZDOTDIR when it is set; fish needs none (None).
-    pub fn user_rc(&self, _shell_name: &str, _zdotdir: Option<&Path>) -> Option<PathBuf> {
-        self.home.parent().and(self.config.parent()).and(None)
+    pub fn user_rc(&self, shell_name: &str, zdotdir: Option<&Path>) -> Option<PathBuf> {
+        let home = self.home.as_deref()?;
+        match shell_name {
+            "zsh" => Some(zdotdir.unwrap_or(home).join(".zshrc")),
+            "bash" if self.system.is_macos() => Some(home.join(".bash_profile")),
+            "bash" => Some(home.join(".bashrc")),
+            _ => None,
+        }
     }
 }
