@@ -26,6 +26,9 @@ let status = child.wait_deadline(Duration::from_secs(30)).await?;
   harness that tests what a sandbox does when the system refuses a call it needs. `Opts::inherit_group` leaves the child
   in the parent's process group, for a harness that tests a helper which must make its own session (a group leader
   cannot).
+- `draugr::limit_cores()` sets the calling process's soft core-dump limit to one byte (`RLIMIT_CORE`), and its children
+  inherit it. A test that makes a worker crash on purpose calls it first: where `core_pattern` is a pipe, the dump of a
+  process with a model in memory takes seconds, and the pipe ignores a limit of 0. Never for the hub.
 
 **Enforced by:** clippy's `disallowed-methods` on `std::process::Command::new` and `tokio::process::Command::new`.
 Owner: `draugr`, over `hlaup` (the fork lock and exec; its own tests start raw children to prove ETXTBSY), declared as `co_owners` in `standards.toml`. `draugr` lives in `crates/hub/draugr` until it moves into `crates/std`. Conformance:

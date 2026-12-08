@@ -184,6 +184,8 @@ fn a_library_whose_hash_is_not_the_given_one_is_refused_and_the_pack_ends_up_tex
 /// gets a new worker (until three failures make the pack text). This test process is the proof the caller survives.
 #[test]
 fn a_grammar_that_faults_costs_the_worker_never_the_caller() {
+    // the workers fault on purpose: no core dump for the kernel to write (a piped `core_pattern` takes seconds each)
+    draugr::limit_cores().unwrap();
     let (lib, sha) = lib_of("fixture:crashy");
     let (mut w, pids) = worker("crashy", "crashy", lib, sha, fixture_init());
     for _ in 0..2 {
