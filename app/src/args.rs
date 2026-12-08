@@ -1,4 +1,4 @@
-//! The command line: `drgnx [PATH] [--profile NAME] [--no-ensure]`, and `drgnx scene NAME --out DIR`.
+//! The command line: `drgnx [PATH] [--profile NAME] [--no-ensure] [--default-chrome]`, and `drgnx scene NAME --out DIR`.
 
 use crate::scene::SceneArgs;
 use std::ffi::OsString;
@@ -17,6 +17,8 @@ pub struct Args {
     pub scene: Option<SceneArgs>,
     /// `--self-check`: test the parts a new editor needs (fonts, themes) with no window, and end.
     pub self_check: bool,
+    /// `--default-chrome`: run only the chrome parts the editor ships, whatever the overrides folder holds.
+    pub default_chrome: bool,
 }
 
 impl Args {
@@ -39,6 +41,8 @@ impl Args {
                 out.no_ensure = true;
             } else if a == "--self-check" {
                 out.self_check = true;
+            } else if a == "--default-chrome" {
+                out.default_chrome = true;
             } else if a.to_str().is_some_and(|s| s.starts_with("--")) {
                 return Err(villa::Error::invalid(format!(
                     "{} is not an option drgnx knows.",

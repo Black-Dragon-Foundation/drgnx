@@ -7,11 +7,13 @@
 //! | the hub link | [`hub::Link`]'s cell | `App::poll_hub`, on each message of the link |
 //! | the index of the open project | [`crate::index`]'s cell | `App::poll_hub` |
 //! | the chrome's view models (title row, status bar, breadcrumb, dock headers) | [`chrome`]'s cells: views of the rows above, never a source | [`chrome::Chrome::sync`], in the transition that changes a source |
+//! | each window's view (regions, widths, the centre's tree of groups) | [`view`]'s models: a view of the workbench, never a source | [`view::Views::sync`], in the same step as the workbench write |
 //! | the notices | `tidindi::Notices` (its `version`); [`notices`] holds only the window the chrome shows | `tidindi`; [`notices::Rows::sync`] rebuilds the window at a new version |
 
 pub mod chrome;
 pub mod hub;
 pub mod notices;
+pub mod view;
 pub mod workbench;
 
 use tafl::{Dyn, IntoDyn, Key, List, Model, Obj, Splice, Wr};

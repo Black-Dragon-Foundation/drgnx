@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use kvardi::Lp;
 use mlua::{Function, MultiValue, Table, Value};
-use tafl::{AnyList, AnyObj};
+use tafl::{AnyList, AnyObj, Stage};
 
 use super::proxy::{Ctx, Handle, StateH, message};
 use super::types::{Pred, Query};
@@ -28,7 +28,7 @@ local d = ...
 local t = {}
 for _, n in ipairs({ "text", "label", "heading", "input", "row", "column", "card", "spacer", "list", "each",
     "show", "state", "shared", "match", "filter", "canvas", "when", "button", "icon_button", "stack", "split", "view",
-    "excerpts", "minimap", "icon" }) do
+    "excerpts", "minimap", "icon", "switch", "field", "items" }) do
   t[n] = function(...) return d(n, ...) end
 end
 return t
@@ -165,7 +165,16 @@ fn size(v: &Value) -> mlua::Result<Size> {
     match v {
         Value::String(s) if &*s.to_str()? == "fill" => Ok(Size::Fill(1.0)),
         Value::String(s) if &*s.to_str()? == "fit" => Ok(Size::Fit),
-        _ => Err(err("a size is a number of logical px, \"fill\" or \"fit\"")),
+        // `{ fill = 2 }`: a share of what the track has left (a plain "fill" is a share of 1)
+        Value::Table(t) => match t.raw_get::<Option<f64>>("fill")? {
+            Some(w) if w > 0.0 => Ok(Size::Fill(w as f32)),
+            _ => Err(err(
+                "a size table is `{ fill = weight }`, with a weight over 0",
+            )),
+        },
+        _ => Err(err(
+            "a size is a number of logical px, \"fill\", \"fit\" or `{ fill = weight }`",
+        )),
     }
 }
 
@@ -721,6 +730,61 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
                 move |u| build_later(&c2, u, &f, Vec::new()),
             );
             none()
+        }
+        "switch" => {
+            let (Some(Value::Function(key)), Some(Value::Function(arm))) =
+                (args.first(), args.get(1))
+            else {
+                return Err(err(
+                    "`ui.switch` needs a key function and a build function: `ui.switch(function() return k end, function(ui, k) … end)`",
+                ));
+            };
+            let (c, key, c2, arm) = (ctx.clone(), key.clone(), ctx.clone(), arm.clone());
+            ui.switch(
+                move |r| c.formula(r, || key.call::<Value>(()).and_then(text_of)),
+                move |u, k: &String| match c2.vm.create_string(k) {
+                    Ok(s) => build_later(&c2, u, &arm, vec![Value::String(s)]),
+                    Err(e) => tracing::warn!("a switch's key: {}", message(&e)),
+                },
+            );
+            none()
+        }
+        "items" => {
+            // the objects of a collection now, as a Luau array: for a row or a column that a build writes out (a tab strip,
+            // the centre's groups). It is not reactive: a build that uses it sits in a `ui.switch` whose key changes with
+            // the collection.
+            let l = list_arg(ctx, &args, "items")?;
+            let slab = ui.slab;
+            let read =
+                ui.e.formula(slab, Stage::Formula, move |r| l.window(r, 0..l.len(r)));
+            let t = ctx.vm.create_table()?;
+            for (i, o) in ui.e.pull(read).into_iter().enumerate() {
+                t.raw_set(i + 1, Value::Table(ctx.obj(o)?))?;
+            }
+            Ok(MultiValue::from_iter([Value::Table(t)]))
+        }
+        "field" => {
+            // a read of one field at build time, for a handle (an object or a collection) a nested block is made from:
+            // a proxy is otherwise read only inside a formula. It is not reactive: a change of the field is a new build.
+            let Some(Value::String(name)) = args.get(1) else {
+                return Err(err("`ui.field` needs an object and a field's name"));
+            };
+            let name = name.to_str()?.to_string();
+            let o = obj_arg(ctx, &args, "field")?;
+            let ty = ctx
+                .types
+                .borrow()
+                .get(o.ty())
+                .ok_or_else(|| err(format!("the type `{}` is not exposed", o.ty())))?;
+            let slab = ui.slab;
+            let f = name.clone();
+            let read = ui.e.formula(slab, Stage::Formula, move |r| {
+                (ty.read)(r, o.model_ref(), &f)
+            });
+            match ui.e.pull(read) {
+                Some(d) => Ok(MultiValue::from_iter([ctx.to_lua(d)?])),
+                None => Err(err(format!("`{}` has no field `{name}`", o.ty()))),
+            }
         }
         other => Err(err(format!("there is no `ui.{other}`"))),
     }

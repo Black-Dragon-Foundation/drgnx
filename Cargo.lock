@@ -1612,6 +1612,7 @@ dependencies = [
  "kvardi",
  "logi",
  "mot",
+ "mynd",
  "png 0.18.1",
  "raun",
  "runstav",

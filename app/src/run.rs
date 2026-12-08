@@ -6,7 +6,8 @@
 //! presented only whole: the app commits it complete, and its root layer's buffer changes in one `Window::commit`.
 
 use crate::args::Args;
-use crate::frame::{App, Changed, ROOT};
+use crate::chrome::Mode;
+use crate::frame::{App, Changed, ROOT, WindowAct};
 use crate::raster::{Composed, Raster, Scenes};
 use crate::settings::Files;
 use crate::trace::{Trace, trace};
@@ -51,6 +52,12 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
     let hub = erindi::Hub::open(&env, hub_opts(args.no_ensure), &pool.handle());
     let files = Files::in_dir(stig::config()).recent_in(stig::state());
     let mut app = App::open(&files, hub, pool.handle())?;
+    // the chrome's parts: the shipped ones, and the user's overrides in the config folder (`--default-chrome`: no override)
+    app.start_chrome(if args.default_chrome {
+        Mode::Shipped
+    } else {
+        Mode::Overrides(stig::config().join("chrome"))
+    })?;
     // what `ratatoskr update` did to the install: a rolled-back update now, a new hub version whenever the link says
     crate::install::say_last_update(&runstav::paths::data_dir(&env), app.notices());
     app.watch_hub_version(crate::install::OWN_COMMIT);
@@ -90,8 +97,14 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
     let mut idle_said = false;
     loop {
         while let Some(rec) = shell.next_event() {
-            if app.step(rec)? == Changed::Quit {
-                return Ok(ExitCode::SUCCESS);
+            match app.step(rec)? {
+                Changed::Quit => return Ok(ExitCode::SUCCESS),
+                Changed::Shell => {
+                    if shell_acts(&mut shell, &mut app) == Changed::Quit {
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                }
+                Changed::Nothing | Changed::Redraw => {}
             }
         }
         // what the hub link posted, and a setting that changed (`ui.zoom`), show with the next frame
@@ -116,8 +129,33 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
         }
         // SAFETY: the shell keeps its wake descriptor open while it lives, which is past this wait.
         let fd = unsafe { BorrowedFd::borrow_raw(shell.wake_fd()) };
-        saman::ui::wait_readable(&[fd, raster.wake_fd(), app.inbox_fd()])?;
+        // an override of a chrome part that is edited wakes the loop too
+        let mut fds = vec![fd, raster.wake_fd(), app.inbox_fd()];
+        fds.extend(app.chrome_watch_fd());
+        saman::ui::wait_readable(&fds)?;
     }
+}
+
+/// Do what the clicks on the window's buttons asked of the shell. [`Changed::Quit`] when the last window closed.
+fn shell_acts(shell: &mut Native, app: &mut App) -> Changed {
+    let mut out = Changed::Nothing;
+    for (id, act) in app.take_shell_acts() {
+        let done = match act {
+            WindowAct::Close => {
+                let r = shell.backend().window_destroy(id);
+                if app.window_closed(id) == Changed::Quit {
+                    out = Changed::Quit;
+                }
+                r
+            }
+            WindowAct::Minimise => shell.backend().minimize(id),
+            WindowAct::Maximise(on) => shell.backend().set_maximized(id, on),
+        };
+        if let Err(e) = done {
+            tracing::warn!("the window {id} could not do {act:?}: {e:?}");
+        }
+    }
+    out
 }
 
 /// The hub link's options: `ratatoskr ensure` is the `ratatoskr` beside this binary, when there is one and NO_ENSURE is not

@@ -285,6 +285,11 @@ pub struct Snap {
 }
 
 impl Snap {
+    /// The id of the tab that object O is (none: no such tab in the models).
+    pub fn tab_id(&self, o: Obj<Tab>) -> Option<u64> {
+        self.tabs.iter().find(|(_, x)| *x == o).map(|(id, _)| *id)
+    }
+
     /// The data, by its parts.
     pub fn parts(&self) -> &Parts {
         &self.parts

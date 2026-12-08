@@ -182,6 +182,19 @@ impl Documents {
         }
     }
 
+    /// The command a click at AT in window WINDOW runs, and its object: the innermost button, or block that says what a
+    /// click on it runs (`press`), at that point. The app runs it (a `bod` command is the app's, not a typed command's).
+    pub fn press_at(&self, window: u64, at: (Lp, Lp)) -> Option<(bod::CommandId, Option<AnyObj>)> {
+        let h = self.hit(window, at)?;
+        h.blocks.iter().find_map(|x| {
+            let n = self.tree.get(*x)?;
+            match &n.kind {
+                Kind::Button { cmd, arg, .. } => Some((cmd.clone(), *arg)),
+                _ => n.mods.press.clone(),
+            }
+        })
+    }
+
     /// A button among BLOCKS (innermost first) runs its command with its argument; whether there was one.
     fn press_button(&mut self, e: &mut Engine, blocks: &[BlockId]) -> bool {
         let Some((cmd, arg)) = blocks.iter().find_map(|x| {

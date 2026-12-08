@@ -203,6 +203,16 @@ impl Emit<'_> {
                         argb: premultiplied(t.colour(ring)),
                     });
                 }
+                // a card's own `ring` (a focus ring) lies over its surface
+                if let Some(own_ring) = n.mods.ring {
+                    self.push(Prim::Ring {
+                        id: name.item(4),
+                        rect: r,
+                        radius,
+                        width: hairline(s) * 2,
+                        argb: t.colour(own_ring).to_argb(),
+                    });
+                }
             }
             Kind::Text { heading, .. } => {
                 let (role, colour) = text_style(n.mods.style, *heading);
