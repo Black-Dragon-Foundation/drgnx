@@ -319,12 +319,14 @@ impl Document {
             *next = (*next).max(*n);
         }
         d.last_journaled = unsaved.events.last().map(|e| e.id);
-        if let Some(upto) = unsaved.resolved {
+        // opened now, not at the first edit: a save job takes the handle (`save_job` cannot open it), and the replayed
+        // events still need their save point
+        d.journal()?;
+        if let Some(upto) = unsaved.resolved
+            && let Some(j) = &d.journal
+        {
             // a save reached the file and the crash came before its save point: write the point now
-            let seqs = d.seqs_list();
-            if let Some(j) = d.journal()? {
-                j.mark_saved(id, upto, seqs)?;
-            }
+            j.mark_saved(id, upto, d.seqs_list())?;
         }
         Ok(d)
     }
