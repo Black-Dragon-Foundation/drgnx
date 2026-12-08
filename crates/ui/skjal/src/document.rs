@@ -149,6 +149,19 @@ impl Document {
     /// restart replays only what is typed after it. This is the one save: the write and the save point are never apart.
     /// `Refused` on a read-only document, `Invalid` on one with no file.
     pub fn save(&mut self) -> villa::Result<()> {
+        if self.read_only {
+            return Err(villa::Error::refused("This document is read-only."));
+        }
+        let Some(path) = self.binding.clone() else {
+            return Err(villa::Error::invalid(
+                "This document has no file to save to.",
+            ));
+        };
+        let rope = self.buffer.rope();
+        let bytes = rope.bytes_in(0..rope.len())?;
+        eitri::replace_file(&path, &bytes).map_err(|e| {
+            villa::Error::io("The file could not be written.").with_detail(format!("{e:?}"))
+        })?;
         self.saved()
     }
 
