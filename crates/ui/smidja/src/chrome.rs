@@ -12,18 +12,8 @@ use crate::model::{Draft, Focus, GroupId, Rect, Ref, Region, SideFold, TabId, Wi
 /// What an element is. The glue's style table gives each role its look.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ChromeRole {
-    TitleRow,
-    TitleProject,
-    TitleSearch,
-    TitleNeedsYou,
-    TitleAgents,
-    WinMinimize,
-    WinMaximize,
-    WinClose,
     Rail,
     RailItem,
-    StatusBar,
-    StatusNeedsYou,
     /// A region's or group's card: the islands (radius 10, gaps 6).
     Card,
     FocusRing,
@@ -32,7 +22,8 @@ pub enum ChromeRole {
     TabIcon,
     TabTitle,
     TabDirty,
-    TabAgent,
+    /// A mark the tab carries (`Tab::marks`): a small dot.
+    TabMark,
     TabClose,
     StripSplit,
     StripMore,
@@ -68,7 +59,8 @@ pub struct State {
     pub active: bool,
     pub preview: bool,
     pub dirty: bool,
-    pub agent: bool,
+    /// The tab carries a mark.
+    pub marked: bool,
     pub changed: bool,
     /// The lit rail place, the shown right tab.
     pub lit: bool,
@@ -130,8 +122,6 @@ const COUNT: i32 = 36;
 const FADE: i32 = 24;
 const BUTTON: i32 = 28;
 const RAIL_ITEM: i32 = 36;
-const CHIP: i32 = 28;
-const SEARCH_W: i32 = 480;
 
 struct Builder<'a> {
     s: f32,
@@ -212,79 +202,7 @@ impl Draft {
         // the ring is `:focus-visible': only for focus that came by key (F6, Shift-F6, Esc to the center)
         let ring = win.focus_visible;
 
-        // the frame strips: title row, status bar (the rail is a region)
-        if !win.chrome_hidden {
-            let th = b.d(d.title_row as i32);
-            let title = b.push(ChromeRole::TitleRow, 0, rect(0, 0, fw, th), None);
-            let name = win.project.clone().unwrap_or_default();
-            let pw = b.width(&name, TextRole::UiStrong);
-            b.push(
-                ChromeRole::TitleProject,
-                0,
-                rect(b.d(PAD + 4), 0, pw, th),
-                Some(title),
-            );
-            b.text(&name, TextRole::UiStrong);
-            let sw = b.d(SEARCH_W).min(fw / 3);
-            b.push(
-                ChromeRole::TitleSearch,
-                0,
-                rect((fw - sw) / 2, b.d(5), sw, th - b.d(10)),
-                Some(title),
-            );
-            b.last().icon = "search".into();
-            let chip = b.d(CHIP);
-            // window controls at the right, then the chips left of them
-            let step = b.d(BUTTON + 8);
-            let mut x = fw - 3 * step;
-            for (i, (role, icon)) in [
-                (ChromeRole::WinMinimize, "minus"),
-                (ChromeRole::WinMaximize, "square"),
-                (ChromeRole::WinClose, "x"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                b.push(
-                    role,
-                    0,
-                    rect(x + i as i32 * step, (th - chip) / 2, b.d(BUTTON), chip),
-                    Some(title),
-                );
-                b.last().icon = icon.into();
-            }
-            x -= b.d(8);
-            for (role, key, icon) in [
-                (ChromeRole::TitleAgents, 1, "bot"),
-                (ChromeRole::TitleNeedsYou, 0, "bell"),
-            ] {
-                x -= b.d(CHIP + 20);
-                b.push(
-                    role,
-                    key,
-                    rect(x, (th - chip) / 2, b.d(CHIP + 16), chip),
-                    Some(title),
-                );
-                let e = b.last();
-                e.icon = icon.into();
-                if role == ChromeRole::TitleNeedsYou {
-                    e.state.count = self.attention.count;
-                    e.state.needs_you = self.attention.count > 0;
-                }
-            }
-            let sh = b.d(d.status_bar as i32);
-            let status = b.push(ChromeRole::StatusBar, 0, rect(0, fh - sh, fw, sh), None);
-            b.push(
-                ChromeRole::StatusNeedsYou,
-                0,
-                rect(fw - b.d(80), fh - sh, b.d(72), sh),
-                Some(status),
-            );
-            let e = b.last();
-            e.icon = "bell".into();
-            e.state.count = self.attention.count;
-            e.state.needs_you = self.attention.count > 0;
-        }
+        // the window's frame (the title row and the status bar) is the app's: its documents draw it
 
         // the rail: the places in declaration order, the foot ones at the bottom
         if let Some(r) =
@@ -585,7 +503,7 @@ impl Draft {
         } else {
             TextRole::Ui
         };
-        let marks = i32::from(tab.dirty) + i32::from(tab.marks.iter().any(|m| m == "agent"));
+        let marks = i32::from(tab.dirty) + i32::from(!tab.marks.is_empty());
         // pad, icon, gap, title, gap to the marks (4 + 2), each mark, ×, pad
         let parts = b.d(PAD)
             + b.d(ICON)
@@ -598,7 +516,7 @@ impl Draft {
         (parts + b.width(&tab.title, role)).clamp(b.d(TAB_MIN), b.d(TAB_MAX))
     }
 
-    /// TABS laid out in a strip of height TH from (X, Y): icon, title (italic for a preview), dirty dot, agent mark, ×.
+    /// TABS laid out in a strip of height TH from (X, Y): icon, title (italic for a preview), dirty dot, mark, ×.
     #[allow(clippy::too_many_arguments)]
     fn tabs_chrome(
         &self,
@@ -627,7 +545,7 @@ impl Draft {
                 e.state.active = active == Some(*t);
                 e.state.preview = tab.preview;
                 e.state.dirty = tab.dirty;
-                e.state.agent = tab.marks.iter().any(|m| m == "agent");
+                e.state.marked = !tab.marks.is_empty();
                 e.state.changed = tab.changed;
             }
             let icon = b.d(ICON);
@@ -643,10 +561,10 @@ impl Draft {
             let cx = x + w - b.d(PAD) - close;
             let tx = ix + icon + b.d(6);
             let mut mx = cx - b.d(2);
-            if tab.marks.iter().any(|m| m == "agent") {
+            if !tab.marks.is_empty() {
                 mx -= b.d(6);
                 b.push(
-                    ChromeRole::TabAgent,
+                    ChromeRole::TabMark,
                     t.0,
                     rect(mx, y + (th - b.d(6)) / 2, b.d(6), b.d(6)),
                     Some(id),

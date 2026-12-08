@@ -43,8 +43,6 @@ fn chrome_scene_for_flow_f0_at_1920() {
     let d = wb.chrome(w, &measure).expect("a graphical window");
     assert_eq!((d.width, d.height), (1920, 1080));
     // the frame strips
-    assert_eq!(one(&d, ChromeRole::TitleRow).rect, rect(0, 0, 1920, 38));
-    assert_eq!(one(&d, ChromeRole::StatusBar).rect, rect(0, 1056, 1920, 24));
     assert_eq!(one(&d, ChromeRole::Rail).rect, rect(0, 38, 44, 1018));
     assert_eq!(d.of_role(ChromeRole::RailItem).count(), 9);
     // the cards: left after the rail and a 6 px gap, the center after the left and a gap, the right after the center
@@ -108,7 +106,6 @@ fn chrome_scene_for_flow_f0_at_1920() {
 fn chrome_scales_to_device_px() {
     let (wb, w, _, _) = f0(2.0);
     let d = wb.chrome(w, &measure).unwrap();
-    assert_eq!(one(&d, ChromeRole::TitleRow).rect, rect(0, 0, 3840, 76));
     assert_eq!(one(&d, ChromeRole::TabStrip).rect.h, 68);
     assert_eq!(one(&d, ChromeRole::Breadcrumb).rect.h, 44);
 }
@@ -153,9 +150,9 @@ fn dirty_dot_and_agent_mark_on_tabs() {
         .get(element_id(ChromeRole::TabDirty, a.0))
         .expect("a's dirty dot");
     assert_eq!(dot.parent, Some(element_id(ChromeRole::Tab, a.0)));
-    assert!(d.get(element_id(ChromeRole::TabAgent, a.0)).is_none());
+    assert!(d.get(element_id(ChromeRole::TabMark, a.0)).is_none());
     assert!(
-        d.get(element_id(ChromeRole::TabAgent, b.0)).is_some(),
+        d.get(element_id(ChromeRole::TabMark, b.0)).is_some(),
         "b's agent mark"
     );
     assert!(d.get(element_id(ChromeRole::TabDirty, b.0)).is_none());
@@ -200,8 +197,6 @@ fn folded_right_strip_icons_and_counts_ember_when_needs_you() {
             ("pull-requests".into(), "git-pull-request".into(), 1, false),
         ]
     );
-    let chip = one(&d, ChromeRole::TitleNeedsYou);
-    assert_eq!((chip.state.count, chip.state.needs_you), (3, true));
 }
 
 #[test]

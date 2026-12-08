@@ -379,7 +379,7 @@ impl Draft {
                         | ChromeRole::TabIcon
                         | ChromeRole::TabTitle
                         | ChromeRole::TabDirty
-                        | ChromeRole::TabAgent
+                        | ChromeRole::TabMark
                 ) =>
             {
                 // a tab the model has (a stale description's is no drag)

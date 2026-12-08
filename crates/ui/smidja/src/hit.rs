@@ -50,10 +50,9 @@ pub fn element_key(id: u64) -> u64 {
 /// The element a part belongs to for hover and clicks: a tab's icon, title and marks are the tab's.
 fn owner(desc: &ChromeDesc, e: &Element) -> u64 {
     match e.role {
-        ChromeRole::TabIcon
-        | ChromeRole::TabTitle
-        | ChromeRole::TabDirty
-        | ChromeRole::TabAgent => e.parent.filter(|p| desc.get(*p).is_some()).unwrap_or(e.id),
+        ChromeRole::TabIcon | ChromeRole::TabTitle | ChromeRole::TabDirty | ChromeRole::TabMark => {
+            e.parent.filter(|p| desc.get(*p).is_some()).unwrap_or(e.id)
+        }
         _ => e.id,
     }
 }
@@ -72,18 +71,12 @@ pub fn target_of(desc: &ChromeDesc, id: u64) -> Option<HitTarget> {
         ChromeRole::TabClose => ("tab-close", vec![int(k)]),
         ChromeRole::RailItem => ("place-go", vec![Val::Str(e.name.clone())]),
         ChromeRole::PanelTab | ChromeRole::FoldItem => ("right-show", vec![sym(&e.name)]),
-        ChromeRole::TitleAgents => ("right-show", vec![sym("agents")]),
-        ChromeRole::TitleNeedsYou | ChromeRole::StatusNeedsYou => ("needs-you-show", vec![]),
-        ChromeRole::TitleSearch => ("quick-open", vec![]),
         ChromeRole::StripSplit => ("group-split", vec![int(k), sym("right")]),
         ChromeRole::StripMore | ChromeRole::StripCount => ("group-more", vec![int(k)]),
         // the glue scrolls the strip itself (`Draft::tab_strip_scroll`), with no Lisp
         ChromeRole::StripScrollLeft => ("strip-scroll", vec![int(k), Val::Int(-1)]),
         ChromeRole::StripScrollRight => ("strip-scroll", vec![int(k), Val::Int(1)]),
         ChromeRole::InspectorPin => ("detail-pin", vec![]),
-        ChromeRole::WinMinimize => ("window-minimize", vec![]),
-        ChromeRole::WinMaximize => ("window-maximize", vec![]),
-        ChromeRole::WinClose => ("window-close", vec![]),
         _ => return None,
     };
     Some(HitTarget {

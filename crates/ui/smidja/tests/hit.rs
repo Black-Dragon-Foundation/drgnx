@@ -102,14 +102,6 @@ fn every_element_round_trips_to_its_command_id() {
         assert_eq!(names, want);
         // status and title segments, the strip's buttons, the window controls
         for (role, cmd, args) in [
-            (ChromeRole::StatusNeedsYou, "needs-you-show", vec![]),
-            (ChromeRole::TitleNeedsYou, "needs-you-show", vec![]),
-            (
-                ChromeRole::TitleAgents,
-                "right-show",
-                vec![Val::Sym("agents".into())],
-            ),
-            (ChromeRole::TitleSearch, "quick-open", vec![]),
             (
                 ChromeRole::StripSplit,
                 "group-split",
@@ -117,9 +109,6 @@ fn every_element_round_trips_to_its_command_id() {
             ),
             (ChromeRole::StripMore, "group-more", vec![int(g.0)]),
             (ChromeRole::InspectorPin, "detail-pin", vec![]),
-            (ChromeRole::WinMinimize, "window-minimize", vec![]),
-            (ChromeRole::WinMaximize, "window-maximize", vec![]),
-            (ChromeRole::WinClose, "window-close", vec![]),
         ] {
             let e = first(&d, role, |_| true);
             let h = at(&d, e).unwrap_or_else(|| panic!("{role:?}"));
@@ -130,12 +119,7 @@ fn every_element_round_trips_to_its_command_id() {
             );
         }
         // backgrounds act on nothing
-        for role in [
-            ChromeRole::TitleRow,
-            ChromeRole::StatusBar,
-            ChromeRole::Breadcrumb,
-            ChromeRole::RegionHeader,
-        ] {
+        for role in [ChromeRole::Breadcrumb, ChromeRole::RegionHeader] {
             let e = first(&d, role, |_| true);
             let (x, _) = center(e);
             // a corner of it no child covers
