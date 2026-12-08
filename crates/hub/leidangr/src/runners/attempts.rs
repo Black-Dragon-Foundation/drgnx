@@ -164,6 +164,8 @@ pub enum Effect {
     KeepLate { job: String, attempt: u32 },
     /// Send `cancel` for R to RUNNER.
     SendCancel { runner: String, r: JobRef },
+    /// Send `done` for R to RUNNER: an attempt it holds that the hub never gave it, ended there, so its folder may go.
+    SendDone { runner: String, r: JobRef },
 }
 
 /// One attempt (as the job store's `attempt` table keeps it, written through at every step).
@@ -1038,6 +1040,36 @@ mod tests {
             union_result(&latest, &Rows::default(), &forseti::Expect::default()),
             latest
         );
+    }
+
+    // [D] pure (the stale attempts of 2026-12-08: a runner listed ten old canaries at every hello, for days): an ended
+    // attempt the hub never gave the runner is told `done` there, so its folder goes; one still running is left alone,
+    // and one the hub knows is never told `done` by a hello
+    #[test]
+    fn a_listed_attempt_the_hub_never_gave_is_told_done() {
+        let stale = |n: u8, state| Listed {
+            r: JobRef {
+                job: format!("old{n}"),
+                attempt: 1,
+                nonce: Nonce([n; 16]),
+            },
+            state,
+            log_offset: 0,
+        };
+        let mut c = running(600, true);
+        let mut list = listed(ListedState::Running);
+        list.push(stale(2, ListedState::Lost));
+        list.push(stale(3, ListedState::Finished));
+        list.push(stale(4, ListedState::Running));
+        let e = hello(&mut c, list);
+        let done: Vec<String> = e
+            .iter()
+            .filter_map(|x| match x {
+                Effect::SendDone { runner, r } if runner == A => Some(r.job.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(done, ["old2", "old3"], "{e:?}");
     }
 
     // [D] pure: the grace comes from the runner's config; without linger a lost link ends the attempt at once

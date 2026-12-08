@@ -265,13 +265,15 @@ impl Platform for LinuxPlatform {
             &meta.spec,
             req.net_hosts,
         )?;
-        let plan = match &files {
-            Some(argv) => super::artifacts::Plan::Host {
+        let canary = super::artifacts::canary_on_host(&meta.spec, req.image.as_deref());
+        let plan = match (&files, canary) {
+            (Some(argv), _) => super::artifacts::Plan::Host {
                 argv: argv.clone(),
                 env: vec![],
                 cwd: None,
             },
-            None => super::artifacts::prepare(
+            (None, Some(host)) => host,
+            (None, None) => super::artifacts::prepare(
                 &self.root,
                 dir,
                 req.src,

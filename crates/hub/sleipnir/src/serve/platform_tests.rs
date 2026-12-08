@@ -1683,3 +1683,43 @@ fn a_guard_pass_reports_what_the_filesystem_gave_back() {
     });
     assert_eq!(freed, Some(Some(4 * GB)), "{frames:?}");
 }
+
+/// How the last `hello-ok` among FRAMES lists attempt j1.1.
+fn listed_j1(frames: &[Frame]) -> Option<AttemptState> {
+    frames.iter().rev().find_map(|f| match f {
+        Frame::HelloOk { attempts, .. } => attempts.iter().find(|a| a.r == jr()).map(|a| a.state),
+        _ => None,
+    })
+}
+
+/// [D] (the health-check fault, 2026-12-08: a second `hello` before the launch ended the canary as lost) An attempt this
+/// `serve` admitted and holds, not launched yet, is running in the list a second `hello` gets.
+#[test]
+fn an_admitted_attempt_is_alive_at_a_second_hello() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, out, _, _) = serve(d.path());
+    hello(&mut s);
+    offer(&mut s);
+    assert!(
+        matches!(out.take().last(), Some(Frame::Admit { .. })),
+        "admitted"
+    );
+    hello(&mut s);
+    assert_eq!(listed_j1(&out.take()), Some(AttemptState::Running));
+}
+
+/// [D] (the same fault) A `serve` started again before the launch holds no such attempt: it can never launch, so it is
+/// lost in the new `serve`'s list.
+#[test]
+fn an_admitted_attempt_is_lost_after_a_serve_restart() {
+    let d = tempfile::tempdir().unwrap();
+    {
+        let (mut s, out, _, _) = serve(d.path());
+        hello(&mut s);
+        offer(&mut s);
+        out.take();
+    }
+    let (mut s, out, _, _) = serve(d.path());
+    hello(&mut s);
+    assert_eq!(listed_j1(&out.take()), Some(AttemptState::Lost));
+}

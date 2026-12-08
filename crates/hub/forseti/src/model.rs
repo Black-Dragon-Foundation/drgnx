@@ -148,6 +148,8 @@ pub enum Kind {
     Check,
     Timing,
     Other,
+    /// A health check's canary: the hub's own job, made only by the check, never a user's.
+    Canary,
 }
 
 impl Kind {
@@ -158,6 +160,7 @@ impl Kind {
             Kind::Check => "check",
             Kind::Timing => "timing",
             Kind::Other => "other",
+            Kind::Canary => "canary",
         }
     }
 }

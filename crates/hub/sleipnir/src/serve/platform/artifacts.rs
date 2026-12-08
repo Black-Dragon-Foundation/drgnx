@@ -249,6 +249,12 @@ pub(super) fn files_job(
     Ok(Some(argv))
 }
 
+/// The host plan of a health check's canary that the hub gave no image (this machine's own runner has none): the
+/// canary `true`, run with no container. None for any other job: a job with no image stays a container job, refused.
+pub(super) fn canary_on_host(_spec: &JobSpec, _image: Option<&str>) -> Option<Plan> {
+    None
+}
+
 /// Resolves SPEC for `launch`: ATTEMPT is `<job>.<attempt>`, SRC the source the job reads, DIR its folder under ROOT.
 pub(super) fn prepare(
     root: &Path,
@@ -757,6 +763,51 @@ fn commit_image(
 mod tests {
     use super::*;
     use forseti::{OutputDecl, Point, Reuse, TrimDecl};
+
+    /// A health check's canary as the hub sends it: `true`, of kind canary.
+    fn canary() -> JobSpec {
+        let mut s = crate::serve::tests_spec();
+        s.kind = forseti::Kind::Canary;
+        s.command = vec!["true".into()];
+        s
+    }
+
+    fn host_argv(p: Option<Plan>) -> Option<Vec<String>> {
+        match p {
+            Some(Plan::Host { argv, .. }) => Some(argv),
+            _ => None,
+        }
+    }
+
+    /// [D] pure (health-check fault 2, since 84e4c8be0: this machine's runner has no image, and its canary was refused
+    /// every 5 minutes): the canary `true` with no image runs on the host
+    #[test]
+    fn the_health_canary_runs_on_the_host_without_an_image() {
+        assert_eq!(
+            host_argv(canary_on_host(&canary(), None)),
+            Some(vec!["true".to_string()])
+        );
+    }
+
+    /// [D] pure: a user's job with no image stays refused (no host plan), whatever its command; a canary of another
+    /// command, or one given an image, is no host plan either
+    #[test]
+    fn a_user_job_without_an_image_stays_refused() {
+        let mut user = crate::serve::tests_spec();
+        user.command = vec!["true".into()];
+        for kind in [
+            forseti::Kind::Other,
+            forseti::Kind::Check,
+            forseti::Kind::Test,
+        ] {
+            user.kind = kind;
+            assert!(host_argv(canary_on_host(&user, None)).is_none(), "{kind:?}");
+        }
+        let mut other = canary();
+        other.command = vec!["sh".into(), "-c".into(), "true".into()];
+        assert!(host_argv(canary_on_host(&other, None)).is_none());
+        assert!(host_argv(canary_on_host(&canary(), Some("img"))).is_none());
+    }
 
     /// [D] tmpfs (placement spec §6.2, §11 M2): an image copied from another runner (its record's source `copied`, its ID
     /// checked against the source's digest at the import) is used by its key, as a pulled one is: a base or a

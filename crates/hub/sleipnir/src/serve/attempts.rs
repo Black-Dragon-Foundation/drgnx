@@ -118,6 +118,15 @@ pub fn state(dir: &Path, meta: &Meta, active: &dyn Fn(&str) -> bool) -> AttemptS
 
 /// Every attempt folder under ROOT with a readable record, of any hub.
 pub fn scan(root: &Path, active: &dyn Fn(&str) -> bool) -> Vec<Found> {
+    scan_held(root, active, &|_| false)
+}
+
+/// [`scan`] by the `serve` that holds the attempts HELD says (admitted, not yet launched): those are running.
+pub fn scan_held(
+    root: &Path,
+    active: &dyn Fn(&str) -> bool,
+    _held: &dyn Fn(&JobRef) -> bool,
+) -> Vec<Found> {
     let Ok(rd) = fs::read_dir(jobs(root)) else {
         return vec![];
     };

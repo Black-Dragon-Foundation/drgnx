@@ -1911,6 +1911,11 @@ impl Queue {
                         rr.session.send(Frame::Cancel { r });
                     }
                 }
+                Effect::SendDone { runner, r } => {
+                    if let Some(rr) = st.runners.get(&runner) {
+                        rr.session.send(Frame::Done { r });
+                    }
+                }
             }
         }
     }

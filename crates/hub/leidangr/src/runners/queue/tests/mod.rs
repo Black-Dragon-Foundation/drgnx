@@ -4,6 +4,7 @@ mod artifact_copies;
 mod canary_hold;
 mod cross_path;
 mod disk_pins;
+mod health_relink;
 mod jobs_end;
 mod link_health;
 mod live_facts;

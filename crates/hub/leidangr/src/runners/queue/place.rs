@@ -1254,7 +1254,7 @@ pub(super) fn jobs_of(effects: &[Effect]) -> Vec<String> {
             | Effect::ResumeLog { job, .. }
             | Effect::KeepLate { job, .. } => Some(job.clone()),
             Effect::SendCancel { r, .. } => Some(r.job.clone()),
-            Effect::Ignore { .. } => None,
+            Effect::Ignore { .. } | Effect::SendDone { .. } => None,
         })
         .collect()
 }
