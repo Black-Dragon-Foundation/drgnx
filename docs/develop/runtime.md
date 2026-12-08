@@ -751,7 +751,9 @@ domr connect-as --socket PATH
 
 - One target, Ratatoskr: every row runs against the one hub binary. There is no Lisp hub and no stand-in backend; a
   row that needs a second process (an agent, a provider, a proxy) starts one of `ratatoskr-mock`'s.
-- `--only GLOB` matches the scenario name (`*` and `?`); `--only-tag TAG` the rows that require the tag.
+- `--only GLOB` matches the scenario name (`*` and `?`); `--only-tag TAG` the rows that require the tag. A run whose
+  filters select no row exits 2 and names the filters, after the summary line: 0 rows prove nothing, and a gate must
+  not read such a run as a pass (a wrong group name in `conformance=GROUP/*`).
 - `--shard K/N` (1 <= K <= N): of the rows the other filters select, in path order, the Kth of every N, so N runs
   (macOS CI's conformance jobs) split the suite evenly and together run every row once.
 - Output: one `PASS name`, `SKIP name (reason)` or `FAIL name: step N (VERB): what` line per scenario, then

@@ -208,8 +208,16 @@ fn selected_by(only: &[String], name: &str) -> bool {
 
 /// A run whose filters (`--only`, `--only-tag`) select no row proves nothing, and a gate that reads its exit code must
 /// not take it for a pass: the reason to refuse it, or None when a row was selected or no filter was given.
-fn empty_selection(_only: &[String], _only_tag: Option<&str>, _selected: usize) -> Option<String> {
-    None
+fn empty_selection(only: &[String], only_tag: Option<&str>, selected: usize) -> Option<String> {
+    if selected > 0 || (only.is_empty() && only_tag.is_none()) {
+        return None;
+    }
+    let mut filters: Vec<String> = only.iter().map(|g| format!("--only {g}")).collect();
+    filters.extend(only_tag.map(|t| format!("--only-tag {t}")));
+    Some(format!(
+        "{} selects no row: a run of 0 rows proves nothing (check the group's name under the scenarios folder)",
+        filters.join(" ")
+    ))
 }
 
 fn main() -> ExitCode {
