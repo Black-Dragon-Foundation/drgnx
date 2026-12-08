@@ -1026,6 +1026,15 @@ next session never sees it. DeepSeek Harness's `profiles` is not shared (it writ
 start); a gateway Codex shares nothing (its `log` and `sessions` may hold the session's gateway token). The reduced tier
 and macOS cannot bind: such a launch is refused, "this CLI needs the full sandbox tier". A gateway plan's `gateway_url_env` names the
 variables that get the relay's URL beside `ANTHROPIC_BASE_URL` (Kimi Code's, DeepSeek Harness's).
+**Kimi Code on the user's own sign-in** (`login = "user"`, `las::kimi_user_login`; the mirror of the Codex user-login
+profile) has its own hub-owned home, `<state>/agents/kimi-code-user` (`las::KIMI_USER_HOME`, per session like the others),
+and is for chats only: `las::job_login_refusal` refuses it for a job. Its `credentials` entry is `LoginUse::User`:
+`dromi` binds the user's `~/.kimi-code/credentials` read-write there (Kimi Code refreshes its token in place), and refuses
+the launch (`Rule::Setup`) when that folder is missing. Nothing else of the user's `~/.kimi-code` is visible.
+`LaunchPlan` writes the home's `config.toml` from drgnx's own rules plus `las::kimi_user_tables`: the user's
+`default_model`, the providers with an `oauth` table (no `api_key`, no `env`) and their models, nothing else (no hooks, no
+other provider). `einherjar::net::provider_hosts` adds `las::KIMI_LOGIN_HOSTS` (`api.kimi.com`, `auth.kimi.com`) for such
+a profile. drgnx never signs Kimi Code in. Conformance: `locks/kimi-user-login-hides-the-users-home`.
 
 **The `before_tool` tool** (`einherjar/src/before_tool_tool.rs`): a Codex session whose hooks subscribe to a kind other than
 `drgnx` is marked before its MCP session opens (`Sessions::mark_before_tool`), and its socket serves `before_tool

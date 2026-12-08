@@ -154,6 +154,81 @@ pub const KIMI_HOME: &str = "kimi-code";
 pub const DSH_HOME: &str = "dsh";
 /// The hub-owned home of a gateway Codex profile (`CODEX_HOME`), beside them.
 pub const CODEX_HUB_HOME: &str = "codex";
+/// The hub-owned home of a Kimi Code profile that runs on the user's own sign-in (`login = "user"`): per session like
+/// [`KIMI_HOME`], with the user's `credentials` folder bound in it ([`LoginUse::User`]).
+pub const KIMI_USER_HOME: &str = "kimi-code-user";
+
+/// Whether P is a Kimi Code profile that runs on the user's own Kimi Code sign-in (`login = "user"`): for the user's own
+/// chats only, never a job ([`job_login_refusal`]).
+pub fn kimi_user_login(p: &AgentProfile) -> bool {
+    p.provider() == Some(Provider::Kimi) && p.login == Some(Login::User)
+}
+
+/// The name of P's hub-owned Kimi Code home: its own for a profile on the user's sign-in.
+fn kimi_home_name(p: &AgentProfile) -> &'static str {
+    if kimi_user_login(p) {
+        KIMI_USER_HOME
+    } else {
+        KIMI_HOME
+    }
+}
+
+/// Kimi Code's folder in the user's own home HOME (`~/.kimi-code`).
+pub fn kimi_user_home(home: &Path) -> PathBuf {
+    home.join(".kimi-code")
+}
+
+/// Kimi Code's credentials folder in the user's own home HOME (`~/.kimi-code/credentials`).
+pub fn kimi_user_credentials(home: &Path) -> PathBuf {
+    kimi_user_home(home).join("credentials")
+}
+
+/// The hosts a Kimi Code session on the user's own sign-in reaches: its model service and its sign-in host (Kimi
+/// Code's `DEFAULT_KIMI_CODE_OAUTH_HOST`, `https://auth.kimi.com`; the managed provider's `base_url`,
+/// `https://api.kimi.com/coding/v1`).
+pub const KIMI_LOGIN_HOSTS: [&str; 2] = ["api.kimi.com:443", "auth.kimi.com:443"];
+
+/// BASE (the hub's Kimi Code config) with the sign-in's part of the user's own `config.toml` USER added: its
+/// `default_model`, every provider that has an `oauth` table (its `api_key` and `env` left out) and the models of those
+/// providers.  Nothing else of the user's file (hooks, MCP servers, other providers' keys) is carried.
+pub fn kimi_user_tables(user: &str, base: &str) -> String {
+    let (Ok(user), Ok(mut out)) = (user.parse::<toml::Table>(), base.parse::<toml::Table>()) else {
+        return base.to_string();
+    };
+    let table = |t: &toml::Table, key: &str| match t.get(key) {
+        Some(toml::Value::Table(x)) => x.clone(),
+        _ => toml::Table::new(),
+    };
+    let mut providers = toml::Table::new();
+    for (name, p) in table(&user, "providers") {
+        if let toml::Value::Table(mut p) = p
+            && matches!(p.get("oauth"), Some(toml::Value::Table(_)))
+        {
+            p.remove("api_key");
+            p.remove("env");
+            providers.insert(name, toml::Value::Table(p));
+        }
+    }
+    if providers.is_empty() {
+        return base.to_string();
+    }
+    let models: toml::Table = table(&user, "models")
+        .into_iter()
+        .filter(|(_, m)| {
+            m.get("provider")
+                .and_then(toml::Value::as_str)
+                .is_some_and(|p| providers.contains_key(p))
+        })
+        .collect();
+    if let Some(toml::Value::String(d)) = user.get("default_model")
+        && models.contains_key(d)
+    {
+        out.insert("default_model".into(), toml::Value::String(d.clone()));
+    }
+    out.insert("providers".into(), toml::Value::Table(providers));
+    out.insert("models".into(), toml::Value::Table(models));
+    toml::to_string(&out).unwrap_or_else(|_| base.to_string())
+}
 
 /// Whether P is a gateway Codex profile: one with an `ai` chain that is not `login = "user"`.  It signs in through
 /// the hub's gateway (ACP `authenticate` with the `gateway` method) and runs in the hub-owned Codex home, never
@@ -165,6 +240,11 @@ pub fn codex_gateway(p: &AgentProfile) -> bool {
 /// The refusal of a job's session of P when P runs on the user's own sign-in (a user-login Codex profile): a job
 /// never sees `auth.json`.  `None` for any other profile, and for a session that no job started.
 pub fn job_login_refusal(p: &AgentProfile, job: bool) -> Option<String> {
+    if job && kimi_user_login(p) {
+        return Some(
+            "a job never runs on your Kimi Code sign-in: use a gateway Kimi profile".to_string(),
+        );
+    }
     (job && p.provider() == Some(Provider::Codex) && !codex_gateway(p)).then(|| {
         "a job never runs on your ChatGPT sign-in: use a gateway Codex profile".to_string()
     })
@@ -184,7 +264,7 @@ pub enum HomeRoot {
 /// [`CODEX_HUB_HOME`]) are per session; the user's own are hidden but for their entries.
 pub fn home_root(login_dir: &Path) -> HomeRoot {
     match login_dir.file_name().and_then(|n| n.to_str()) {
-        Some(KIMI_HOME | DSH_HOME | CODEX_HUB_HOME) => HomeRoot::PerSession,
+        Some(KIMI_HOME | KIMI_USER_HOME | DSH_HOME | CODEX_HUB_HOME) => HomeRoot::PerSession,
         _ => HomeRoot::Hidden,
     }
 }
@@ -401,7 +481,7 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
         Some(Provider::Kimi) => {
             // no mode that does not ask; its one config file is the hub's (`with_locks` writes the ask rules)
             argv = strip(argv, &KIMI_NO_ASK, &[]);
-            if let Some(home) = hub_home(KIMI_HOME) {
+            if let Some(home) = hub_home(kimi_home_name(p)) {
                 env.push((
                     "KIMI_CODE_HOME".to_string(),
                     home.to_string_lossy().into_owned(),
@@ -441,7 +521,7 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
             Provider::Codex => ".codex",
             Provider::Gemini => ".gemini",
             Provider::Agy => ".gemini/antigravity-cli",
-            Provider::Kimi => return hub_home(KIMI_HOME),
+            Provider::Kimi => return hub_home(kimi_home_name(p)),
             Provider::DeepSeek => return hub_home(DSH_HOME),
         };
         std::env::var_os(stig::HOME_VAR)
@@ -863,10 +943,18 @@ impl LaunchPlan {
             }
             Some(Provider::Kimi) => {
                 if let Some(home) = self.login_dir.clone() {
-                    self.put_file(
-                        home.join("config.toml"),
-                        kimi_config(&kinds, at.record.as_deref()),
-                    );
+                    let mut config = kimi_config(&kinds, at.record.as_deref());
+                    if kimi_user_login(p)
+                        && let Some(h) = std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())
+                        && let Ok(user) = eitri::fs::read_to_string(
+                            kimi_user_home(Path::new(&h)).join("config.toml"),
+                        )
+                    {
+                        // the sign-in's part of the user's own config only (providers with `oauth`, their models)
+                        config =
+                            kimi_user_tables(&user, &String::from_utf8_lossy(&config)).into_bytes();
+                    }
+                    self.put_file(home.join("config.toml"), config);
                 }
             }
             Some(Provider::DeepSeek) => {
@@ -1144,6 +1232,9 @@ pub enum LoginUse {
     /// The folder where it keeps every session it runs, yours too: each sandboxed session gets an empty one of its
     /// own in that place (`sandbox::login_grants`), never yours.
     Own,
+    /// The user's own sign-in, in the user's own home (Kimi Code's `~/.kimi-code/credentials`): bound read-write, since
+    /// the CLI refreshes its token in place, at this place of the session's home.
+    User,
 }
 
 /// What a CLI uses in its login dir LOGIN_DIR during a session, relative to it: what it loads, the token file it
@@ -1153,7 +1244,7 @@ pub enum LoginUse {
 /// commands, agents, skills, plugins, `CLAUDE.md`/`AGENTS.md`/`GEMINI.md`, Codex's `config.toml` and rules) is
 /// writable.  Claude's project folder is [`claude_project`]'s.
 pub fn login_entries(login_dir: &Path) -> &'static [(&'static str, LoginUse)] {
-    use LoginUse::{Dir, File, Own, Read};
+    use LoginUse::{Dir, File, Own, Read, User};
     match login_dir.file_name().and_then(|n| n.to_str()) {
         Some(".claude") => &[
             (".credentials.json", File),
@@ -1189,6 +1280,18 @@ pub fn login_entries(login_dir: &Path) -> &'static [(&'static str, LoginUse)] {
         // the hub-owned homes: drgnx's sessions of the CLI only, never the user's own
         Some(KIMI_HOME) => &[
             ("credentials", Dir),
+            ("sessions", Dir),
+            ("logs", Dir),
+            ("locks", Dir),
+            ("config.toml", Read),
+            ("mcp.json", Read),
+            ("plugins", Read),
+            ("skills", Read),
+            ("AGENTS.md", Read),
+        ],
+        // Kimi Code on the user's own sign-in: the same, but `credentials` is the user's own folder, bound here
+        Some(KIMI_USER_HOME) => &[
+            ("credentials", User),
             ("sessions", Dir),
             ("logs", Dir),
             ("locks", Dir),

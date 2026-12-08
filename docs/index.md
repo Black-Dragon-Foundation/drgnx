@@ -41,7 +41,7 @@ some of them still describe that version's Emacs side, and they are revised as t
 
 User guides: [agents outside drgnx](guide/outside-agents.md) (Claude Code, Codex… joining the work, and binding them
 to a role); [Codex](guide/codex.md) (a gateway profile or your own sign-in, and which one a job may use; the pinned
-codex-acp: [develop/agent-tools.md](develop/agent-tools.md)); [Antigravity CLI](guide/antigravity.md) (`agy acp` as an agent: profile, sign-in, modes, what drgnx shows); [your agent's tools](guide/agents.md) (`ratatoskr agents setup`, and the hook that points an agent from
+codex-acp: [develop/agent-tools.md](develop/agent-tools.md)); [Kimi Code](guide/kimi.md) (a profile on your own Kimi Code sign-in, for your own chats only); [Antigravity CLI](guide/antigravity.md) (`agy acp` as an agent: profile, sign-in, modes, what drgnx shows); [your agent's tools](guide/agents.md) (`ratatoskr agents setup`, and the hook that points an agent from
 grep to drgnx's search); [search](guide/search.md) (the engine per GPU, the download and its total, your CPU, memory and GPU limits);
 [writing style](guide/writing-style.md) (`ai.writing-style`: one style of prose for every agent, and your own style files);
 [memory and research](guide/memory.md) (what agents remember as records, candidates you confirm, `ratatoskr memory`);

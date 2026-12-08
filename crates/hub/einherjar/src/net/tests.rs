@@ -166,6 +166,28 @@ fn a_gateway_codex_profile_reaches_no_openai_host() {
     }
 }
 
+/// A Kimi Code profile on the user's own sign-in reaches Kimi's model service and its sign-in host; a gateway Kimi
+/// profile reaches neither (its requests go through the gateway).
+#[test]
+fn a_kimi_user_login_profile_reaches_kimi_hosts_a_gateway_one_does_not() {
+    let none: &[ProviderConfig] = &[];
+    let names = |p: &AgentProfile| {
+        provider_hosts(p, none, &NetHosts::new(), NetCell::ProviderOnly)
+            .iter()
+            .map(Target::to_string)
+            .collect::<Vec<_>>()
+    };
+    let gateway = profile("kimi", Some("kimi-moonshot"));
+    let mut mine = profile("kimi", None);
+    mine.login = Some(crate::settings::profiles::Login::User);
+    let got = names(&mine);
+    for host in ["api.kimi.com:443", "auth.kimi.com:443"] {
+        assert!(got.iter().any(|h| h == host), "{host} in {got:?}");
+    }
+    let got = names(&gateway);
+    assert!(!got.iter().any(|h| h.ends_with("kimi.com:443")), "{got:?}");
+}
+
 /// Antigravity CLI reaches its model service (`daily-cloudcode-pa`, seen in a live `agy` 1.5.20 prompt) and Google's token
 /// refresh; its optional hosts (telemetry, the avatar) are not allowed.
 #[test]
