@@ -1,6 +1,7 @@
 //! The cleanup `serve` runs when it starts, at every job end and every ten minutes. It removes only what is this hub's:
 //! containers with both its prefix and its `drgnx.runner=<hub id>` label whose attempt has ended or whose job slice is
-//! gone, and its own units that no longer run. Anything of another hub, another prefix or another scheduler stays,
+//! gone, its own units that no longer run, and the job slices of its jobs whose attempts all ended (systemd keeps an
+//! empty slice up until it is stopped). Anything of another hub, another prefix or another scheduler stays,
 //! whatever it looks like. Job folders and runner bundles are the disk engine's (runner disk spec §12): they are register
 //! items ([`register_bundles`]; a job folder's hold is [`super::disk::job_folder_holds`]) and go by the disk plan.
 
@@ -130,7 +131,6 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
             let of_job = |f: &&Found| f.meta.r.job == *job;
             seen.folders.iter().filter(of_job).any(|f| ours(&f))
                 && !seen.folders.iter().filter(of_job).any(|f| running(&f))
-                && job.is_empty() // stub
         })
         .collect();
     ended.sort_unstable();

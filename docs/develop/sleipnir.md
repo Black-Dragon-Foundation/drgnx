@@ -1301,7 +1301,10 @@ runs at a time; one asked for meanwhile runs when it ends (`Event::Cleaned`). Wh
   while its job slice `drgnx-runner-work-<id>.slice` is up (`cleanup::slices`, from `systemctl --user list-units`;
   when that can't be asked, the folders alone decide): a labelled container whose slice is gone is an orphan and goes.
   A container without the label is never touched (the user's own `nidhogg-build-*`);
-- this hub's ended units (named in its own attempt records) still loaded.
+- this hub's ended units (named in its own attempt records) still loaded;
+- the job slice `drgnx-runner-work-<id>.slice` of a job of this hub whose attempts all ended (finished or lost):
+  systemd keeps an empty slice up until it is stopped (`systemctl --user stop`). A job that any hub's attempt still
+  runs keeps its slice, and so does a slice that no folder names.
 
 Job folders and old bundles are disk items: the disk guard (above) removes them through the register, by its policy.
 
