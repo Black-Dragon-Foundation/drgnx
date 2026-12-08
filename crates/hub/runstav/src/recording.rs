@@ -1698,6 +1698,40 @@ mod tests {
         assert_eq!(lint_run(&fixture).unwrap(), vec![]);
     }
 
+    // Pattern D (pure, on a temp dir): a gateway Codex session's `authenticate` carries its token as the value of
+    // an `Authorization` header in its `headers` object. The scrub drops every name of the never list from such an
+    // object (the lint refuses the name, whatever its value), keeps an allowlisted header, and sets any other value
+    // to `$SECRET`; so the stream line it writes passes the lint.
+    #[test]
+    fn a_sign_in_headers_object_stores_no_name_of_the_never_list() {
+        let s = Scrub::default();
+        let line = s.value(&json!({"seq": 3, "t_ms": 1, "dir": "in", "msg": {
+            "method": "authenticate",
+            "params": {"methodId": "gateway", "_meta": {"gateway": {
+                "baseUrl": "http://127.0.0.1:1/v1", "providerName": "drgnx",
+                "headers": {"Authorization": "Bearer abcdefgh", "Cookie": "a=b",
+                            "Content-Type": "application/json", "X-Other": "v"}}}}}}));
+        let h = line["msg"]["params"]["_meta"]["gateway"]["headers"]
+            .as_object()
+            .unwrap();
+        for name in h.keys() {
+            assert!(
+                !NEVER_HEADERS.contains(&name.to_ascii_lowercase().as_str()),
+                "{name} is stored"
+            );
+        }
+        assert_eq!(h["Content-Type"], "application/json");
+        assert_eq!(h["X-Other"], SECRET);
+
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("2026-11-06-x");
+        std::fs::create_dir_all(run.join("acp")).unwrap();
+        let m = manifest("live", "2026-11-06T00:00:00Z", "abc", "test", &roots("L"));
+        crate::testfs::write(run.join("manifest.json"), m.to_string()).unwrap();
+        crate::testfs::write(run.join("acp/1.jsonl"), format!("{line}\n")).unwrap();
+        assert_eq!(lint_run(&run).unwrap(), vec![]);
+    }
+
     // Pattern D (pure): a reader refuses what it cannot read.
     #[test]
     fn manifest_refuses_a_newer_version() {

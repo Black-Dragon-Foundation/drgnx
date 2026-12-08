@@ -173,12 +173,10 @@ fn codex_config_is_in_the_environment_not_argv() {
     assert_eq!(c["sandbox_mode"], "read-only");
     assert_eq!(c["web_search"], "disabled");
     assert!(c.get("profiles").is_none(), "{c}");
-    for server in ["drgnx", "drgnx-search", "drgnx-plugins"] {
-        assert_eq!(
-            c["mcp_servers"][server]["default_tools_approval_mode"], "prompt",
-            "{server}"
-        );
-    }
+    // codex-acp 2.13 skips a requested MCP server whose name the Codex config already defines (and Codex then has an
+    // entry with no transport): CODEX_CONFIG names none, and the filtering is off so the hub's servers are the session's
+    assert!(c.get("mcp_servers").is_none(), "{c}");
+    assert_eq!(env_of(&plan, "DISABLE_MCP_CONFIG_FILTERING"), Some("true"));
     let cwd = d.path().join("wt");
     assert_eq!(
         c["projects"][cwd.to_str().unwrap()]["trust_level"],
@@ -199,6 +197,30 @@ fn codex_config_is_in_the_environment_not_argv() {
     let hook = file_of(&none, Path::new("/etc/codex/config.toml")).unwrap();
     assert!(!hook.contains("mcp_tool"), "{hook}");
     assert!(env_of(&none, "CODEX_CONFIG").is_some());
+}
+
+// [D] pure: the MCP tools of the hub's three servers prompt, from the managed (system) layer, whatever is subscribed:
+// the layers merge by table, so the entry that codex-acp adds for the session's server keeps the prompt mode.
+#[test]
+fn codex_mcp_tools_prompt_from_the_managed_file() {
+    let d = tempfile::tempdir().unwrap();
+    let p = profile(&["codex-acp"], None, &[], Some(Provider::Codex));
+    for kinds in [&["execute"][..], &[][..]] {
+        let plan = locked(&p, kinds, d.path());
+        let managed = file_of(&plan, Path::new("/etc/codex/config.toml")).unwrap();
+        let lines: Vec<&str> = managed.lines().collect();
+        for server in ["drgnx", "drgnx-search", "drgnx-plugins"] {
+            let at = lines
+                .iter()
+                .position(|l| *l == format!("[mcp_servers.{server}]"))
+                .unwrap_or_else(|| panic!("{server} with {kinds:?} in {managed}"));
+            assert_eq!(
+                lines.get(at + 1),
+                Some(&"default_tools_approval_mode = \"prompt\""),
+                "{server} with {kinds:?}"
+            );
+        }
+    }
 }
 
 // [D] pure: the requirements layer the agent cannot edit pins the policy of the lock's mode (a turn in any other

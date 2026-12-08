@@ -687,6 +687,11 @@ impl Agent {
                 {
                     return rpc_error(&id, -32603, &why);
                 }
+                if self.kind == Kind::Codex
+                    && let Some(why) = codex::refused_mcp(&params)
+                {
+                    return rpc_error(&id, -32603, &why);
+                }
                 let sid = self.open(&params);
                 self.save(&sid);
                 self.log("session/new", json!({"sessionId": sid, "mcpServers": params["mcpServers"], "cwd": params["cwd"]}));

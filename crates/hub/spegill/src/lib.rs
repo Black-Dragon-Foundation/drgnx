@@ -1164,7 +1164,8 @@ mod tests {
         let gateway = got
             .pointer("/msg/params/_meta/gateway")
             .unwrap_or_else(|| panic!("the request is kept: {got}"));
-        assert_eq!(gateway["headers"], json!({"Authorization": "$SECRET"}));
+        // the token's header name is of the lint's never list: it is not stored at all
+        assert_eq!(gateway["headers"], json!({}));
         assert_eq!(gateway["baseUrl"], "http://127.0.0.1:3129/v1");
         assert_eq!(gateway["providerName"], "drgnx");
     }
