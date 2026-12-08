@@ -333,7 +333,9 @@ fn the_watchdog_says_when_the_loop_stands_still() {
     let hub = start_said(
         d.path(),
         fake,
-        Box::new(move |line| saman::delivered(say_tx.send(line.to_string()), "a line")),
+        Box::new(move |line| {
+            saman::delivered(say_tx.send(line.to_string()), "a line");
+        }),
     );
     heard(&said, "cleanup-pass");
     let line = lines
