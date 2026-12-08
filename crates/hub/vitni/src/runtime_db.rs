@@ -152,8 +152,25 @@ fn move_runner_tables(tx: &urdr::Transaction<'_>) -> urdr::Result<()> {
     {
         let copy = jobs.transaction()?;
         for t in &present {
+            // the columns both files have: a table of an older file lacks the columns its later steps added in the
+            // base of jobs.db (they take their defaults)
+            let mut cols = vec![];
+            {
+                let mut st = copy.prepare(
+                    "select m.name from pragma_table_info(?1, 'main') m \
+                     join pragma_table_info(?1, 'old') o on o.name = m.name order by m.cid",
+                )?;
+                let rows = st.query_map([t], |r| r.get::<_, String>(0))?;
+                for c in rows {
+                    cols.push(c?);
+                }
+            }
+            let cols = cols.join(", ");
             copy.execute(&format!("delete from main.{t}"), [])?;
-            copy.execute(&format!("insert into main.{t} select * from old.{t}"), [])?;
+            copy.execute(
+                &format!("insert into main.{t} ({cols}) select {cols} from old.{t}"),
+                [],
+            )?;
         }
         for t in ["outbox", "version", "req"] {
             copy.execute(

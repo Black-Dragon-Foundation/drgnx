@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc c185b48a422eed778f4ffa765d8ee4ebf99ef8045fcf6cf7f12d1d33165ab88a # shrinks to events = [Edit(3), Restart, Restart, Restart, Restart, Git, Edit(0), Pass(false), Restart, Restart, Pass(false), Edit(2), Edit(3), Restart, Edit(2), Git, Git]
+cc 8f290bbb0caba51b767d3604a3f8234f39d0674873f588f48126ce182efe2bbc # shrinks to events = [Pass(true), Edit(0), Pass(false), Pass(true), Edit(2), Pass(true), Pass(true), Restart, Restart, Restart, Pass(true), Restart]

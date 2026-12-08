@@ -2279,7 +2279,7 @@
                 "type": "object"
               },
               {
-                "description": "runtime.db job store: jobs written.",
+                "description": "jobs.db job store: jobs written.",
                 "properties": {
                   "ids": {
                     "items": {
