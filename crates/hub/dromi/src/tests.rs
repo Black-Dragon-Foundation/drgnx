@@ -1389,6 +1389,45 @@ fn a_hub_owned_home_is_refused_on_a_tier_that_cannot_bind() {
     assert!(login_grants(&dir, &shape, &scratch, Target::LinuxReduced).is_ok());
 }
 
+/// The user's own Kimi Code sign-in is the one folder of the real home a session sees: `HOME/.kimi-code/credentials`,
+/// read-write, at the given place; a missing home, folder or a link in its place is refused with the reason, and the
+/// refusal does not name anything but that folder. The home is the fixture's (a temp dir), never the user's.
+#[test]
+fn the_users_kimi_sign_in_is_bound_as_one_folder_and_refused_when_missing() {
+    let fx = Fx::new();
+    let home = fx.p("kimihome");
+    let dest = fx.p("state/agents/kimi-code-user/credentials");
+    let refused = |home: Option<&std::ffi::OsStr>| {
+        let r = user_login_bind(home, dest.clone())
+            .err()
+            .unwrap_or_else(|| panic!("{home:?} is refused"));
+        assert_eq!(r.rule, Rule::Setup);
+        assert_eq!(
+            r.message,
+            "Kimi Code has no sign-in of yours here: sign in with Kimi Code first"
+        );
+    };
+    // no home, an empty home, a home with no `.kimi-code`
+    refused(None);
+    refused(Some(std::ffi::OsStr::new("")));
+    fs::create_dir_all(&home).unwrap();
+    refused(Some(home.as_os_str()));
+    // a `credentials` that is a file, or a link to a folder, is not granted
+    let creds = home.join(".kimi-code/credentials");
+    fs::create_dir_all(creds.parent().unwrap()).unwrap();
+    eitri::fs::write(&creds, "x").unwrap();
+    refused(Some(home.as_os_str()));
+    fs::remove_file(&creds).unwrap();
+    std::os::unix::fs::symlink(fx.p("real-data"), &creds).unwrap();
+    refused(Some(home.as_os_str()));
+    fs::remove_file(&creds).unwrap();
+    // the real folder: bound read-write, from the home's own path, at the place asked
+    fs::create_dir_all(&creds).unwrap();
+    eitri::fs::write(creds.join("managed-kimi-code.json"), "{}").unwrap();
+    let b = user_login_bind(Some(home.as_os_str()), dest.clone()).unwrap_or_else(|r| panic!("{r}"));
+    assert_eq!((b.mode, b.source, b.dest), (Mode::Rw, creds, dest));
+}
+
 /// Doc B §2 for real, in bwrap (`ctr.sh --sandbox`), with a shell stand-in for the CLI: a session writes at its home's
 /// root (a file, a lock file made with `O_EXCL`, a cache folder) and in a shared entry; after it, the real home has
 /// only the shared entry's file, and the next session's root shows nothing the first one made there.
