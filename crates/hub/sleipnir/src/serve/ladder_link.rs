@@ -35,7 +35,7 @@ impl<W: Write> Serve<W> {
 
     /// The runner-wide ladder on our slice tree: tight stops admissions; at pressure and danger the scheduler
     /// holding the most memory pauses a build, then evicts (dedicated) or kills our newest (workstation), writing the
-    /// reason first. One step, then a settle ([`forseti::ladder::step`]).
+    /// reason first. One step, then a settle ([`forseti::ladder::step`]). The hub's health canary is never a candidate.
     pub(super) fn ladder(&mut self, m: &forseti::MachineState) {
         // a platform with the kernel's own pressure event (a Mac) sets the level, and evicts rather than kills
         let event = self.platform.pressure();
@@ -62,9 +62,16 @@ impl<W: Write> Serve<W> {
             platform: event,
             over_high_s: None,
         };
+        // the hub's health canary is never weighed: it frees nothing, and its end would fail the runner's check
+        let canary = |job: &str| {
+            self.live
+                .values()
+                .any(|l| l.meta.r.job == job && l.meta.spec.kind == forseti::Kind::Canary)
+        };
         let jobs: Vec<forseti::LadderJob> = m
             .running
             .iter()
+            .filter(|rj| !canary(&rj.id.0))
             .map(|rj| forseti::LadderJob {
                 job: rj.clone(),
                 grew_mib: rj.current_mib.saturating_sub(rj.reserve_mib),
