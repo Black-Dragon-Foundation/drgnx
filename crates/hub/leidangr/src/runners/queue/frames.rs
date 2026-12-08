@@ -281,6 +281,11 @@ impl Queue {
             LinkEvent::Clock { runner, skew, slow } => {
                 if let Some(r) = st.runners.get_mut(&runner) {
                     r.skew = Some(skew);
+                    if let Some(s) = health::past_bound(slow.as_ref())
+                        && let Some(line) = health::slow_warning(&runner, s, &mut r.slow_told)
+                    {
+                        tracing::warn!("{line}");
+                    }
                     r.slow = slow;
                 }
             }

@@ -24,6 +24,37 @@ pub const CLOCK_SKEW_S: i64 = 2;
 /// A clock reading less sure than this (half its round trip) judges nothing: the check says so and never benches.
 pub const CLOCK_JUDGE_MAX_MS: u64 = 5_000;
 
+/// How long a call of a runner's `serve` may run before the hub says it is stuck (serve frame loop design, item 5): one
+/// WARN per call, and `runner list` shows it. Not a strike: the runner answers.
+pub const SLOW_CALL_S: u64 = 60;
+
+/// SLOW, the oldest call RUNNER's `serve` had in flight at its last `pong`, when it has run past [`SLOW_CALL_S`].
+pub fn past_bound(slow: Option<&sleipnir::proto::SlowCall>) -> Option<&sleipnir::proto::SlowCall> {
+    slow.filter(|s| s.age_ms >= SLOW_CALL_S * 1000)
+}
+
+/// The WARN for SLOW on RUNNER, once per call: TOLD is the call last warned of, and becomes this one.
+pub fn slow_warning(
+    runner: &str,
+    slow: &sleipnir::proto::SlowCall,
+    told: &mut Option<u64>,
+) -> Option<String> {
+    if *told == Some(slow.call) {
+        return None;
+    }
+    *told = Some(slow.call);
+    let attempt = slow
+        .attempt
+        .as_deref()
+        .map(|a| format!(" ({a})"))
+        .unwrap_or_default();
+    Some(format!(
+        "runners: {runner}: serve's `{}`{attempt} runs for {} s",
+        slow.label,
+        slow.age_ms / 1000
+    ))
+}
+
 /// The runner's clock against the hub's, read NTP-style from one `ping`/`pong`: MS the runner's minus the hub's, and
 /// WITHIN_MS how sure that is (half the round trip: the runner answered somewhere inside it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

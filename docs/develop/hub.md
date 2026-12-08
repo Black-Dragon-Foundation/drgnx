@@ -5478,6 +5478,14 @@ follows the store from it misses nothing. `runner list` prints a line `ping 24 m
 ago` (minutes after 120 s). Tests: `runners::queue::tests::link_health::` [D], `runner_cli::tests::`
 `runner_list_prints_ping_skew_and_last_heard`, conformance `runners/list-carries-link-health`.
 
+**A runner's slow call (`LinkHealth.slow`).** Each `pong` from `serve` names its oldest call in flight (`SlowCall
+{label, attempt, age_ms, call}`; none when no call runs), and the clock reading keeps it (`Remote.slow`).
+`health::past_bound` passes it on only at `SLOW_CALL_S` (60 s) or more: `link_health` carries it as `slow`, and
+`health::slow_warning` writes one WARN to the hub's log per call (`Remote.slow_told` holds the call last warned of).
+`runner list` prints `serve's `LABEL` (JOB.ATTEMPT) runs for N s` under the link line. The conformance hub has no
+runner, so the slow call has no conformance case; the tests are in `runners::queue::tests::link_health::` and
+`runner_cli::tests::`.
+
 Tests: `runners::health::` [D] (the strike table, two in an hour, the check's parts); `runners::queue::tests::`
 `an_added_runner_gets_no_job_before_its_canary_passes`, `an_unproven_runner_that_fails_its_check_stays_out_across_a_restart`,
 `an_upgrade_drain_waits_for_the_running_attempt`, `an_upgrade_drain_past_its_limit_names_the_attempts_and_ends` [D];

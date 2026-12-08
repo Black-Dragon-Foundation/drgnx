@@ -744,6 +744,19 @@ fn ready_age_line(link: &Value, now: u64) -> Option<String> {
     (age_ms > 2000).then(|| format!("  ready {} s old", age_ms / 1000))
 }
 
+/// The call the runner's `serve` has run past the hub's bound (serve frame loop design, item 5): its label, its attempt
+/// and its age. None when the link shows none.
+fn slow_line(link: &Value) -> Option<String> {
+    let s = &link["slow"];
+    let label = s["label"].as_str()?;
+    let attempt = s["attempt"]
+        .as_str()
+        .map(|a| format!(" ({a})"))
+        .unwrap_or_default();
+    let age_s = s["age_ms"].as_u64()? / 1000;
+    Some(format!("  serve's `{label}`{attempt} runs for {age_s} s"))
+}
+
 /// [`format_list`] at NOW (seconds since the epoch): a runner with a link also says how long ago it was heard.
 pub fn format_list_at(list: &Value, now: u64) -> String {
     let runners = list["runners"].as_array().cloned().unwrap_or_default();
@@ -787,6 +800,10 @@ pub fn format_list_at(list: &Value, now: u64) -> String {
         }
         if let Some(l) = ready_age_line(&r["link"], now) {
             out.push_str(&l);
+            out.push('\n');
+        }
+        if let Some(l) = slow_line(&r["link"]) {
+            out.push_str(&l.chars().take(WIDTH).collect::<String>());
             out.push('\n');
         }
         if !ready {
