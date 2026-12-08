@@ -16,7 +16,7 @@ eitri.workspace = true  # files are read and written through it
 stund.workspace = true  # clocks
 stig.workspace = true  # the name of the home variable a push's ssh needs
 gix.workspace = true
-similar = "2.7"  # the line diff of an ingest
+similar = { workspace = true }  # the line diff of an ingest
 
 [dev-dependencies]
 hulda.workspace = true

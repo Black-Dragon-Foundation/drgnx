@@ -47,13 +47,13 @@ rusqlite.workspace = true  # the history store's SQL (its tables are muninn's ow
 hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true
-http = "1"
-bytes = "1"
-base64 = "0.23"  # the vector server's vectors
+http = { workspace = true }
+bytes = { workspace = true }
+base64 = { workspace = true }  # the vector server's vectors
 rustls.workspace = true
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { workspace = true }
 # the vector server's self-signed certificate, made once
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rcgen = { workspace = true }
 ring = { version = "0.17", default-features = false, features = ["alloc"] }  # its token and the remote index's digests
 subtle.workspace = true  # the vector server's token, compared in constant time
 inventory.workspace = true  # the commit history's `Schema` in urdr's registry

@@ -42,7 +42,7 @@ mimir = { path = "../mimir", version = "0.1.0" }  # the provider proxy's keys
 norn = { path = "../norn", version = "0.1.0" }
 hermod = { path = "../hermod", version = "0.1.0" }  # the ACP client of every session
 spor = { path = "../spor", version = "0.1.0" }  # an edit's cause in the stream
-similar = "2.7"
+similar = { workspace = true }
 sha2.workspace = true  # a pair write's content hash (pair::disk)
 rustix = { workspace = true, features = ["pipe"] }  # the keychain bus's ready pipe (net::SecretsBus)
 serde.workspace = true

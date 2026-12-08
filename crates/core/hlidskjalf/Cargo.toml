@@ -18,7 +18,7 @@ stund.workspace = true
 villa.workspace = true
 saman.workspace = true
 vefr = { path = "../vefr", version = "0.1.0" }  # the text the model reads: chars, lines, versions
-regex-lite = { version = "=0.1.6", default-features = false, features = ["std", "string"] }
+regex-lite = { workspace = true }
 
 [lints]
 workspace = true
