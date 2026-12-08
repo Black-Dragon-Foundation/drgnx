@@ -237,6 +237,7 @@ impl Document {
             return Err(villa::Error::invalid("This save is of another document."));
         }
         let id = self.id;
+        let _not_built_yet = receipt.taken;
         if let Some(j) = self.journal()? {
             j.mark_saved(id, receipt.upto, Vec::new())?;
         }
