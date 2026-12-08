@@ -180,8 +180,9 @@ impl Documents {
             );
             self.drop_children(e, root);
             e.drop_slab(old);
+            // MUTATION m12: the reload drops the state table (a new key finds no named state).
             let slab = e.slab(InstanceKey {
-                doc: name.clone(),
+                doc: format!("{name}~reload").into(),
                 path: path.clone(),
             });
             if let Some(x) = self.instances[i].as_mut() {
