@@ -59,7 +59,19 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
     let Some((git_dir, _common)) = dirs else {
         return;
     };
-    if f.core.runs.git().is_touched(root).await.unwrap_or(true) {
+    // the ledger read waits on work.db's read lock (std, held by others for a while): it runs on a blocking thread, never
+    // on a worker (a worker held there stalls the runtime's tasks: `timeline/cap-prunes-finished-first`)
+    let (git, handle, r) = (
+        f.core.runs.git(),
+        tokio::runtime::Handle::current(),
+        root.to_path_buf(),
+    );
+    let sandboxed = crate::clock::blocking(move || {
+        handle.block_on(async move { git.is_touched(&r).await.unwrap_or(true) })
+    })
+    .await
+    .unwrap_or(true);
+    if sandboxed {
         return;
     }
     let key = muninn::search::key::worktree_key(root, &git_dir);
