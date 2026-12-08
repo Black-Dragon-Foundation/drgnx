@@ -8,7 +8,7 @@ use forseti::{Action, Profile};
 use std::io::Write;
 use stund::Instant;
 
-impl<W: Write> Serve<W> {
+impl<W: Write + 'static> Serve<W> {
     /// The hub's live switches for a light runner, from the next admission on: jobs may start on battery, the
     /// laptop-only mode ends at HEAVY_UNTIL, the per-job memory ceiling. Any other runner keeps its own rules.
     pub(super) fn rules(
@@ -36,9 +36,9 @@ impl<W: Write> Serve<W> {
     /// The runner-wide ladder on our slice tree: tight stops admissions; at pressure and danger the scheduler
     /// holding the most memory pauses a build, then evicts (dedicated) or kills our newest (workstation), writing the
     /// reason first. One step, then a settle ([`forseti::ladder::step`]). The hub's health canary is never a candidate.
-    pub(super) fn ladder(&mut self, m: &forseti::MachineState) {
-        // a platform with the kernel's own pressure event (a Mac) sets the level, and evicts rather than kills
-        let event = self.platform.pressure();
+    /// EVENT: the kernel's own pressure level at the read, on a platform that has one (a Mac): it sets the level, and
+    /// evicts rather than kills. The pauses, resumes and kills run on the control class.
+    pub(super) fn ladder(&mut self, m: &forseti::MachineState, event: Option<Level>) {
         let now = now_s();
         let fall_mib_s = match self
             .last_avail
@@ -99,7 +99,7 @@ impl<W: Write> Serve<W> {
         // paused builds go on one per tick, the oldest first, after three calm ticks in a row
         let calm = forseti::calm(level, m, &self.limits);
         if let Some(id) = self.resume.step(calm, &mut self.paused) {
-            self.unpause(&id);
+            self.unpause_call(&id);
         }
         if !forseti::ladder_acts(&self.scheduler, &m.running, &m.others) {
             return;
@@ -122,10 +122,11 @@ impl<W: Write> Serve<W> {
             };
             if let Some(l) = self.live.values().find(|l| l.meta.r.job == id.0) {
                 annall::eline!("sleipnir serve: the ladder at {level:?}: {reason} {}", id.0);
-                if matches!(a, Action::Evict(_)) {
-                    note("evicted mark", jobexec::disturbed(&l.dir, "evicted"));
-                }
-                self.kill(&l.dir.clone(), &l.meta.r.job.clone(), &reason);
+                let evicted: fn(&std::path::Path) =
+                    |d| note("evicted mark", jobexec::disturbed(d, "evicted"));
+                let first = matches!(a, Action::Evict(_)).then_some(evicted);
+                let (dir, job) = (l.dir.clone(), l.meta.r.job.clone());
+                self.kill(None, first, &dir, &job, &reason);
             }
         }
     }

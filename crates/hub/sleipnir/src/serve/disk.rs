@@ -15,7 +15,9 @@
 //! - After a pass, and at hello and on the timer, a `disk` frame reports the items changed or gone since the last.
 
 use super::attempts::Found;
+use super::calls;
 use super::cleanup::Bundle;
+use super::work::Ctx;
 use super::{Event, Next, Serve};
 use crate::proto::Frame;
 use crate::sync::guard::{self as sg, Df, Evicted, Pins};
@@ -252,7 +254,7 @@ fn plan_pins(root: &Path, pins: &Pins, live: BTreeSet<String>) -> PlanPins {
 }
 
 /// The bytes are GiB, rounded up.
-fn gib(bytes: u64) -> u64 {
+pub(super) fn gib(bytes: u64) -> u64 {
     bytes.div_ceil(1 << 30)
 }
 
@@ -381,7 +383,18 @@ pub fn old_px(items: &[DiskItem], current: &str) -> Vec<String> {
 /// The register's name of the relay sidecar's images.
 pub const PX_NAME: &str = "localhost/drgnx-px";
 
-impl<W: Write> Serve<W> {
+/// What a `disk` report reads of the folder and the machine ([`Ctx::disk_read`]); the owner makes the report of it.
+pub(super) struct DiskRead {
+    items: Vec<DiskItem>,
+    df: Df,
+    quota: Option<u64>,
+    btrfs_unallocated: Option<u64>,
+    fs: Vec<forseti::disk::FsReading>,
+    storage: super::platform::Storage,
+    rules: DiskRules,
+}
+
+impl Ctx {
     /// The policy this runner's passes keep (runner disk spec §5.2, §9): the hub's last `disk-policy`, else the built-in
     /// one for this disk's size and profile; the owner's own cap (`runner.conf` `[disk] quota_gb`) lowers the quota.
     pub(super) fn disk_policy(&self) -> DiskPolicy {
@@ -391,7 +404,7 @@ impl<W: Write> Serve<W> {
 
     /// [`Self::disk_policy`] for a disk of TOTAL bytes: a pass that has read `df` takes its size from that reading, so
     /// one decision costs one `statvfs`.
-    fn disk_policy_for(&self, total: u64) -> DiskPolicy {
+    pub(super) fn disk_policy_for(&self, total: u64) -> DiskPolicy {
         let root = &self.cfg.root;
         let mut p = match Register::open(root) {
             Ok(reg) => reg.policy_or_builtin(total, self.cfg.profile),
@@ -426,6 +439,137 @@ impl<W: Write> Serve<W> {
             .fs_readings(std::slice::from_ref(&self.cfg.root))
     }
 
+    /// What the `disk` report reads now; none, said on stderr, when the register can't be read: a torn register is
+    /// never reported as empty.
+    fn disk_read(&self) -> Option<DiskRead> {
+        let root = &self.cfg.root;
+        let reg = match Register::open(root) {
+            Ok(r) => r,
+            Err(e) => {
+                annall::eline!("sleipnir serve: the disk register: {e}: no disk report");
+                return None;
+            }
+        };
+        let df: Df = self.platform.df(root).ok()?;
+        Some(DiskRead {
+            items: reg.items(),
+            df,
+            quota: self.disk_policy_for(df.total).quota,
+            btrfs_unallocated: self.platform.btrfs_unallocated(root),
+            fs: self.fs_now(),
+            storage: self.platform.storage(),
+            rules: self.report_rules(),
+        })
+    }
+
+    /// The `inventory` frame: every artifact this runner holds, whole (the hub's presence is the runner's word). A
+    /// register that can't be read says nothing: a torn register is never an empty inventory.
+    fn inventory(&self) -> Option<Frame> {
+        let reg = match Register::open(&self.cfg.root) {
+            Ok(r) => r,
+            Err(e) => {
+                annall::eline!("sleipnir serve: the disk register: {e}: no inventory");
+                return None;
+            }
+        };
+        let artifacts = holdings(&self.cfg.root, &reg.items());
+        Some(Frame::Inventory { artifacts })
+    }
+
+    /// Whether a pass is due now ([`needs_pass`]: a budget over, the disk low).
+    fn pass_due(&self) -> bool {
+        let root = &self.cfg.root;
+        let (Ok(reg), Ok(df)) = (Register::open(root), self.platform.df(root)) else {
+            return false;
+        };
+        needs_pass(&reg.items(), &self.disk_policy_for(df.total), df, 0)
+    }
+
+    /// The `committed` frame of SPEC's artifact build, which passed with RESULT (none: SPEC builds no artifact).
+    pub(super) fn committed_of(
+        &self,
+        spec: &forseti::JobSpec,
+        result: &serde_json::Value,
+    ) -> Option<Frame> {
+        let b = spec.derived.build.as_ref()?;
+        Some(committed(
+            &self.cfg.root,
+            &spec.project,
+            spec.role,
+            &b.kind,
+            &b.key,
+            job_cost(result).unwrap_or(0.0),
+        ))
+    }
+
+    /// The attempt in DIR (job SPEC's) joins the register as a job folder, at admission.
+    pub(super) fn register_job(&self, dir: &Path, spec: &forseti::JobSpec) {
+        let Ok(rel) = dir.strip_prefix(&self.cfg.root) else {
+            return;
+        };
+        let key = SlotFamily::of(spec);
+        let now = epoch_s();
+        let item = DiskItem {
+            id: rel.display().to_string(),
+            kind: ItemKind::JobFolder,
+            owner: key.project,
+            machine: String::new(),
+            bytes: 0,
+            last_used: now,
+            created: now,
+            name: None,
+            budget_bytes: None,
+            trust: key.trust,
+        };
+        let added = Register::open(&self.cfg.root).and_then(|mut r| r.add(item, rel));
+        super::note("the disk register", added);
+    }
+
+    /// Instance N of the slot family job SPEC runs on joins the register (or is used again), at its start.
+    pub(super) fn register_slot(&self, spec: &forseti::JobSpec, n: u32) {
+        let key = SlotFamily::of(spec);
+        let p = slot::paths(&self.cfg.root, &key, n);
+        let added = Register::open(&self.cfg.root)
+            .and_then(|mut r| slot::register(&mut r, &p, &key, n, epoch_s()));
+        super::note("the disk register", added);
+    }
+
+    /// How many instances a slot family may have here: what the free disk above `clean-below` holds at the p95 sizes
+    /// the register measured ([`slot::slot_limit`]), at most the runner's `max_slots`.
+    pub(super) fn slot_limit(&self) -> u32 {
+        let free = self.platform.df(&self.cfg.root).map_or(0, |d| d.avail);
+        let floor = self.disk_policy().clean_below;
+        let (slot_p95, build_p95) = Register::open(&self.cfg.root).map_or((0, 0), |r| {
+            (r.p95(ItemKind::Slot), r.p95(ItemKind::BuildDir))
+        });
+        slot::slot_limit(
+            free.saturating_sub(floor),
+            slot_p95,
+            build_p95,
+            self.platform.max_slots(),
+        )
+    }
+
+    /// What the attempt in DIR took on the disk at its end, GiB: its folder and its slot's build dir (`st_blocks`).
+    /// The register keeps the folder's size.
+    pub(super) fn measured_gib(&self, dir: &Path, slot: Option<&str>) -> u64 {
+        let own = blocks_bytes(dir);
+        let build = slot.map_or(0, |sid| {
+            blocks_bytes(&self.cfg.root.join("slots-target").join(sid))
+        });
+        if let Ok(rel) = dir.strip_prefix(&self.cfg.root)
+            && let Ok(mut reg) = Register::open(&self.cfg.root)
+            && let Some((mut item, rel_kept)) = reg.get(&rel.display().to_string())
+        {
+            item.bytes = own;
+            item.last_used = epoch_s();
+            super::note("the disk register", reg.add(item, &rel_kept));
+        }
+        gib(own + build)
+    }
+}
+
+impl<W: Write + 'static> Serve<W> {
     /// What is in use now: the live attempts' job folders, their slots and build dirs, and what the hub's pins say is
     /// active (an active image artifact's podman image with it).
     pub(super) fn live_ids(&self) -> BTreeSet<String> {
@@ -457,36 +601,29 @@ impl<W: Write> Serve<W> {
         out
     }
 
-    /// The `committed` frame of SPEC's artifact build, which passed with RESULT (none: SPEC builds no artifact).
-    pub(super) fn committed_of(
-        &self,
-        spec: &forseti::JobSpec,
-        result: &serde_json::Value,
-    ) -> Option<Frame> {
-        let b = spec.derived.build.as_ref()?;
-        Some(committed(
-            &self.cfg.root,
-            &spec.project,
-            spec.role,
-            &b.kind,
-            &b.key,
-            job_cost(result).unwrap_or(0.0),
-        ))
-    }
-
-    /// The pins the hub sent: kept, and written down for a `serve` that runs without the hub.
+    /// The pins the hub sent: kept, and written down (on the control class) for a `serve` that runs without the hub.
     pub(super) fn pins(&mut self, mut pins: Pins) -> Next {
         pins.learned_at = Some(epoch_s());
         let body = serde_json::to_vec(&pins).unwrap_or_default();
-        super::note(
-            "pins",
-            eitri::replace_file(
-                std::path::Path::new(&self.cfg.root.join(PINS)),
-                AsRef::<[u8]>::as_ref(&body),
-            ),
-        );
         self.disk.pins = pins;
-        Next::Go
+        let path = self.cfg.root.join(PINS);
+        self.call(
+            &calls::CONTROL,
+            "pins",
+            None,
+            move || {
+                super::note(
+                    "pins",
+                    eitri::replace_file(std::path::Path::new(&path), AsRef::<[u8]>::as_ref(&body)),
+                )
+            },
+            |_, done| {
+                if let Err(e) = done {
+                    annall::eline!("sleipnir serve: the pins: {e}");
+                }
+                Next::Go
+            },
+        )
     }
 
     /// The hub's order ORDER: IDS removed for WHY, each re-checked first.
@@ -504,22 +641,6 @@ impl<W: Write> Serve<W> {
         self.guard_pass(Some((order, plan)))
     }
 
-    /// Before an admission: below `clean-below` a pass runs first. True while it runs on its thread (the offer waits
-    /// for it).
-    pub(super) fn guard_before_admission(&mut self) -> bool {
-        if self.disk.guarding {
-            return true;
-        }
-        let low = self
-            .platform
-            .df(&self.cfg.root)
-            .is_ok_and(|d| d.avail < self.disk_policy_for(d.total).clean_below);
-        if low {
-            self.guard_pass(None);
-        }
-        self.disk.guarding
-    }
-
     /// The free-space check is due (spec §6.3): the interval the last check set has passed since the last pass.
     pub(super) fn disk_check_due(&self) -> bool {
         !self.disk.guarding
@@ -531,17 +652,24 @@ impl<W: Write> Serve<W> {
 
     /// An event that may need a pass (spec §6.3: a job's end): a pass runs when [`needs_pass`] says so.
     pub(super) fn disk_event(&mut self) -> Next {
-        if self.disk.guarding {
+        if self.disk.guarding || self.running("disk-event") {
             return Next::Go;
         }
-        let root = &self.cfg.root;
-        let (Ok(reg), Ok(df)) = (Register::open(root), self.platform.df(root)) else {
-            return Next::Go;
-        };
-        if needs_pass(&reg.items(), &self.disk_policy_for(df.total), df, 0) {
-            return self.guard_pass(None);
-        }
-        Next::Go
+        let ctx = self.ctx();
+        self.call(
+            &calls::PROBE,
+            "disk-event",
+            None,
+            move || ctx.pass_due(),
+            |s, due| match due {
+                Ok(true) if !s.disk.guarding => s.guard_pass(None),
+                Ok(_) => Next::Go,
+                Err(e) => {
+                    annall::eline!("sleipnir serve: the disk event: {e}");
+                    Next::Go
+                }
+            },
+        )
     }
 
     /// The free-space check (for writers outside drgnx): the register reconciled with the folder and sized (a bounded
@@ -549,7 +677,7 @@ impl<W: Write> Serve<W> {
     pub(super) fn guard_timer(&mut self) -> Next {
         self.disk.last_pass = Instant::now();
         if let Ok(df) = self.platform.df(&self.cfg.root) {
-            let policy = self.disk_policy_for(df.total);
+            let policy = self.ctx().disk_policy_for(df.total);
             let rate = self.disk.last_free.and_then(|(at, free)| {
                 let s = at.elapsed().as_secs_f64();
                 (s > 0.0).then(|| (free as f64 - df.avail as f64) / s)
@@ -583,8 +711,9 @@ impl<W: Write> Serve<W> {
             return Next::Go;
         }
         let root = self.cfg.root.clone();
+        let ctx = self.ctx();
         let (number, plan, policy) = match order {
-            Some((n, p)) => (Some(n), p, self.disk_policy()),
+            Some((n, p)) => (Some(n), p, ctx.disk_policy()),
             None => {
                 let Ok(mut reg) = Register::open(&root) else {
                     return Next::Go;
@@ -592,7 +721,7 @@ impl<W: Write> Serve<W> {
                 let Ok(df) = self.platform.df(&root) else {
                     return Next::Go;
                 };
-                let policy = self.disk_policy_for(df.total);
+                let policy = ctx.disk_policy_for(df.total);
                 // what slots left under `slots-target/` from before is registered idle and goes at the next pass
                 if let Err(e) = outputs::register_legacy_targets(&mut reg, epoch_s()) {
                     annall::eline!("sleipnir serve: the legacy build dirs: {e}");
@@ -616,7 +745,7 @@ impl<W: Write> Serve<W> {
                 let keep_newest = policy.kind(ItemKind::Version).keep_newest.unwrap_or(1);
                 let old = old_bundles(&self.bundle, &bundles, &folders, keep_newest);
                 // btrfs under 16 GiB unallocated plans as if below the stop floor, whatever `df` says
-                let forced = self.fs_now().iter().any(|r| {
+                let forced = ctx.fs_now().iter().any(|r| {
                     r.btrfs.as_ref().is_some_and(|b| {
                         forseti::disk::btrfs_level(b) >= forseti::disk::BtrfsLevel::Floor
                     })
@@ -766,15 +895,21 @@ impl<W: Write> Serve<W> {
     /// The `inventory` frame, at hello: every artifact this runner holds, whole (the hub's presence is the runner's word).
     /// A register that can't be read says nothing: a torn register is never an empty inventory.
     pub(super) fn inventory(&mut self) -> Next {
-        let reg = match Register::open(&self.cfg.root) {
-            Ok(r) => r,
-            Err(e) => {
-                annall::eline!("sleipnir serve: the disk register: {e}: no inventory");
-                return Next::Go;
-            }
-        };
-        let artifacts = holdings(&self.cfg.root, &reg.items());
-        self.send(&Frame::Inventory { artifacts })
+        let ctx = self.ctx();
+        self.call(
+            &calls::PROBE,
+            "inventory",
+            None,
+            move || ctx.inventory(),
+            |s, done| match done {
+                Ok(Some(f)) => s.send(&f),
+                Ok(None) => Next::Go,
+                Err(e) => {
+                    annall::eline!("sleipnir serve: the inventory: {e}");
+                    Next::Go
+                }
+            },
+        )
     }
 
     /// The `disk` frame: the disk now and the items changed or gone since the last one (none sent before a hello).
@@ -782,25 +917,37 @@ impl<W: Write> Serve<W> {
         if !self.hello {
             return Next::Go;
         }
-        let Some(report) = self.disk_now() else {
-            return Next::Go;
-        };
-        self.send(&Frame::Disk(report))
+        let ctx = self.ctx();
+        self.call(
+            &calls::PROBE,
+            "disk-report",
+            None,
+            move || ctx.disk_read(),
+            |s, done| match done {
+                Ok(Some(read)) => {
+                    let report = s.disk_now(read);
+                    s.send(&Frame::Disk(report))
+                }
+                Ok(None) => Next::Go,
+                Err(e) => {
+                    annall::eline!("sleipnir serve: the disk report: {e}");
+                    Next::Go
+                }
+            },
+        )
     }
 
-    /// The report as it stands; the items it carries become the last reported. None, said on stderr, when the
-    /// register can't be read: a torn register is never reported as empty.
-    fn disk_now(&mut self) -> Option<DiskReport> {
-        let root = self.cfg.root.clone();
-        let reg = match Register::open(&root) {
-            Ok(r) => r,
-            Err(e) => {
-                annall::eline!("sleipnir serve: the disk register: {e}: no disk report");
-                return None;
-            }
-        };
-        let df: Df = self.platform.df(&root).ok()?;
-        let items = reg.items();
+    /// The report of what READ found; the items it carries become the last reported.
+    fn disk_now(&mut self, read: DiskRead) -> DiskReport {
+        let DiskRead {
+            items,
+            df,
+            quota,
+            btrfs_unallocated,
+            fs,
+            storage,
+            rules,
+        } = read;
         let now: BTreeMap<String, DiskItem> =
             items.iter().map(|i| (i.id.clone(), i.clone())).collect();
         let changed: Vec<DiskItem> = items
@@ -817,100 +964,21 @@ impl<W: Write> Serve<W> {
                 .cloned(),
         );
         gone.retain(|id| !now.contains_key(id));
-        let rules = self.report_rules();
-        let storage = self.platform.storage();
         let report = DiskReport {
             free: df.avail,
             total: df.total,
             ours: items.iter().map(|i| i.bytes).sum(),
-            quota: self.disk_policy().quota,
-            btrfs_unallocated: self.platform.btrfs_unallocated(&root),
+            quota,
+            btrfs_unallocated,
             classes: classes(&items, epoch_s(), &self.disk.pins, &rules),
             changed,
             gone: gone.into_iter().collect(),
-            fs: self.fs_now(),
+            fs,
             ephemeral: storage.ephemeral,
             hosted: storage.hosted,
         };
         self.disk.reported = now;
-        Some(report)
-    }
-
-    /// The attempt in DIR (job SPEC's) joins the register as a job folder, at admission.
-    pub(super) fn register_job(&self, dir: &Path, spec: &forseti::JobSpec) {
-        let Ok(rel) = dir.strip_prefix(&self.cfg.root) else {
-            return;
-        };
-        let key = SlotFamily::of(spec);
-        let now = epoch_s();
-        let item = DiskItem {
-            id: rel.display().to_string(),
-            kind: ItemKind::JobFolder,
-            owner: key.project,
-            machine: String::new(),
-            bytes: 0,
-            last_used: now,
-            created: now,
-            name: None,
-            budget_bytes: None,
-            trust: key.trust,
-        };
-        let added = Register::open(&self.cfg.root).and_then(|mut r| r.add(item, rel));
-        super::note("the disk register", added);
-    }
-
-    /// Instance N of the slot family job SPEC runs on joins the register (or is used again), at its start.
-    pub(super) fn register_slot(&self, spec: &forseti::JobSpec, n: u32) {
-        let key = SlotFamily::of(spec);
-        let p = slot::paths(&self.cfg.root, &key, n);
-        let added = Register::open(&self.cfg.root)
-            .and_then(|mut r| slot::register(&mut r, &p, &key, n, epoch_s()));
-        super::note("the disk register", added);
-    }
-
-    /// How many instances a slot family may have here: what the free disk above `clean-below` holds at the p95 sizes
-    /// the register measured ([`slot::slot_limit`]), at most the runner's `max_slots`.
-    pub(super) fn slot_limit(&self) -> u32 {
-        let free = self.platform.df(&self.cfg.root).map_or(0, |d| d.avail);
-        let floor = self.disk_policy().clean_below;
-        let (slot_p95, build_p95) = Register::open(&self.cfg.root).map_or((0, 0), |r| {
-            (r.p95(ItemKind::Slot), r.p95(ItemKind::BuildDir))
-        });
-        slot::slot_limit(
-            free.saturating_sub(floor),
-            slot_p95,
-            build_p95,
-            self.platform.max_slots(),
-        )
-    }
-
-    /// What the attempt in DIR took on the disk at its end, GiB: its folder and its slot's build dir (`st_blocks`).
-    /// The register keeps the folder's size.
-    pub(super) fn measured_gib(&self, dir: &Path, slot: Option<&str>) -> u64 {
-        let own = blocks_bytes(dir);
-        let build = slot.map_or(0, |sid| {
-            blocks_bytes(&self.cfg.root.join("slots-target").join(sid))
-        });
-        if let Ok(rel) = dir.strip_prefix(&self.cfg.root)
-            && let Ok(mut reg) = Register::open(&self.cfg.root)
-            && let Some((mut item, rel_kept)) = reg.get(&rel.display().to_string())
-        {
-            item.bytes = own;
-            item.last_used = epoch_s();
-            super::note("the disk register", reg.add(item, &rel_kept));
-        }
-        gib(own + build)
-    }
-
-    /// The running jobs' declared disk need they have not used yet, GiB (admission counts it as taken).
-    pub(super) fn disk_unused_gib(&self) -> u64 {
-        self.live
-            .values()
-            .filter(|l| {
-                l.meta.started.is_some() && !l.dir.join(crate::linux::result::RESULT).exists()
-            })
-            .map(|l| u64::from(l.meta.spec.disk_gib).saturating_sub(gib(blocks_bytes(&l.dir))))
-            .sum()
+        report
     }
 }
 

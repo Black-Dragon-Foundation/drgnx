@@ -3,6 +3,7 @@
 
 use super::platform::fake::{Calls, Fake, Shared, Up};
 use super::*;
+use crate::linux::result::RESULT;
 use crate::proto::FrameReader;
 use crate::sync::guard::{GB, Why};
 use crate::sync::register::Register;
@@ -625,7 +626,7 @@ fn an_attempt_runs_through_the_platform() {
     // the unit is down: the poll that checks units (tick's, every READY_EVERY) pumps the log, then finished; the
     // ended attempt's cleanup goes through the platform
     saman::lock(&up).clear();
-    assert_eq!(s.pump(&("j1".to_string(), 1), true), Ok(true));
+    assert!(s.pump(true) == Next::Go);
     s.cleanup();
     let frames = out.take();
     assert!(
@@ -732,7 +733,7 @@ fn a_log_chunk_carries_the_runners_read_time() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
-    assert_eq!(s.pump(&("j1".to_string(), 1), true), Ok(true));
+    assert!(s.pump(true) == Next::Go);
     let after = stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -1113,7 +1114,7 @@ fn the_work_slice_moves_off_the_island_and_back() {
         "{frames:?}"
     );
     saman::lock(&up).clear();
-    assert_eq!(s.pump(&("t1".to_string(), 1), true), Ok(true));
+    assert!(s.pump(true) == Next::Go);
     assert!(s.tick() == Next::Go);
     assert_eq!(
         saman::lock(&calls).islands,
@@ -1555,11 +1556,11 @@ fn the_runner_conf_quota_caps_the_hubs() {
     let (s, _, calls, _) = serve(d.path());
     saman::lock(&calls).quota_gb = Some(200);
     let gb = crate::sync::guard::GB;
-    let q = s.disk_policy().quota;
+    let q = s.ctx().disk_policy().quota;
     assert!(q.is_some_and(|q| q <= 200 * gb), "{q:?}");
     saman::lock(&calls).quota_gb = Some(1);
     assert_eq!(
-        s.disk_policy().quota,
+        s.ctx().disk_policy().quota,
         Some(gb),
         "the owner's cap lowers the policy's"
     );
