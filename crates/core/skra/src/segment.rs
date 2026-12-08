@@ -61,6 +61,12 @@ pub struct Segment {
     inner: Arc<Inner>,
 }
 
+impl std::fmt::Debug for Segment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Segment")
+    }
+}
+
 impl Segment {
     /// Opens (or makes) the segment `name` in `dir`. A torn tail (a frame cut short, or one whose lengths or CRC
     /// disagree) and everything after it is cut off.
