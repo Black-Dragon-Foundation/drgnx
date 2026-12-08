@@ -556,6 +556,48 @@ fn jobs_db_has_one_writing_connection() {
     );
 }
 
+// the disk register's decided rows reach `jobs.db` through the job store's connection when the queue flushes
+#[cfg(target_os = "linux")]
+#[test]
+fn the_disk_registers_rows_reach_jobs_db_on_a_flush() {
+    use forseti::disk::{DiskItem, DiskReport, ItemKind};
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _out) = busy_queue(&rt, dir.path());
+    let item = DiskItem {
+        id: "i1".into(),
+        kind: ItemKind::Output,
+        owner: "p".into(),
+        machine: String::new(),
+        bytes: 1 << 30,
+        last_used: 900,
+        created: 900,
+        name: None,
+        budget_bytes: None,
+        trust: forseti::JobTrust::Private,
+    };
+    let report = DiskReport {
+        free: 500 << 30,
+        total: 1000 << 30,
+        ours: 1 << 30,
+        quota: None,
+        btrfs_unallocated: None,
+        classes: vec![],
+        changed: vec![item],
+        gone: vec![],
+        fs: vec![],
+        ephemeral: false,
+        hosted: false,
+    };
+    q.hand(move |_, st| st.disk.report("desktop", &report, 1000));
+    rt.block_on(q.flush());
+    assert_eq!(
+        rows_of(dir.path(), "disk_items"),
+        1,
+        "the report's item is kept"
+    );
+}
+
 // a store that lets go of its file holds no connection to it: the rebuild calls it before it opens the fresh store
 #[cfg(target_os = "linux")]
 #[test]
