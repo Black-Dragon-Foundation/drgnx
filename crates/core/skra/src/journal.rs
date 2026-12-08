@@ -477,6 +477,8 @@ pub struct BadRecord {
 pub enum BadWhy {
     /// The payload does not decode (an unknown kind or format, or damaged fields); the detail is the decoder's.
     Undecodable(String),
+    /// An event whose parent the stream did not get within the hub's wait (the bound or the time limit): the missing parent.
+    MissingParent(EventId),
 }
 
 /// What a restart replays: the events the file does not hold, in order, and each writer's next event number.

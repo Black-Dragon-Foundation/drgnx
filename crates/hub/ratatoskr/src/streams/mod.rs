@@ -161,6 +161,12 @@ impl Service {
         &self.dir
     }
 
+    /// How long, and for how many events of a document, intake holds an event whose parent the stream lacks before it
+    /// quarantines it.
+    pub fn set_hold(&self, max: usize, limit: std::time::Duration) {
+        let _not_built_yet = (max, limit);
+    }
+
     pub fn set_hooks(&self, hooks: Hooks) {
         *saman::lock(&self.hooks) = hooks;
     }

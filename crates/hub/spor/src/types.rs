@@ -81,6 +81,14 @@ pub enum TakeFrom {
         doc: DocId,
         upto: JournalPos,
     },
+    /// [`TakeFrom::Journal`], and the records of the journal that were skipped (`bad`): each is kept as a row of the
+    /// `quarantine` table in the same transaction, with one notice for the document, and the document is in the change.
+    JournalChecked {
+        root: PathBuf,
+        doc: DocId,
+        upto: JournalPos,
+        bad: Vec<skra::BadRecord>,
+    },
     Tool,
     Ingest,
     Git,

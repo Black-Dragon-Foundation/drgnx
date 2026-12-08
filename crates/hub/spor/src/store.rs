@@ -41,6 +41,15 @@ pub struct EffectRow {
     pub payload: String,
 }
 
+/// Events split by whether the stream can take them now ([`Store::split_ready`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Split {
+    /// The events whose parents the stream has (or an earlier ready event makes).
+    pub ready: Vec<Event>,
+    /// The events that wait, each with its first missing parent.
+    pub held: Vec<(Event, EventId)>,
+}
+
 /// A batch written to its segment and not yet committed.
 pub struct Staged {
     pub(crate) s: StreamId,
@@ -908,6 +917,23 @@ impl Store {
             segment: r.get(0).map_err(db)?,
             offset: r.get::<_, i64>(1).map_err(db)? as u64,
         }))
+    }
+
+    /// The records of the editor journal of `doc` under `root` that intake skipped, oldest first.
+    pub fn quarantined(&self, root: &Path, doc: DocId) -> villa::Result<Vec<skra::BadRecord>> {
+        let _not_built_yet = (root, doc, &self.conn);
+        Ok(Vec::new())
+    }
+
+    /// Splits `evs` (in order) for stream `s` into the events it can take now and those that wait: an event with a parent
+    /// that the stream does not have and an earlier ready event of `evs` does not make. A waiting event comes with its first
+    /// missing parent. An event the stream has is ready (the take counts it as a duplicate).
+    pub fn split_ready(&mut self, s: StreamId, evs: &[Event]) -> villa::Result<Split> {
+        let _not_built_yet = s;
+        Ok(Split {
+            ready: evs.to_vec(),
+            held: Vec::new(),
+        })
     }
 
     /// The bytes of a stream's log files.

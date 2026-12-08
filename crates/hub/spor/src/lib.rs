@@ -39,7 +39,7 @@ pub use redact::{Redacted, redact};
 pub use retain::{Keep, Step, compact_step};
 pub use revert::{RevertCmd, RevertEvent, RevertRow, RevertState, TakeHunk, UndoFile, revert_next};
 pub use schema::SCHEMA_CHAIN;
-pub use store::{Crash, EffectRow, Staged, Store, doc_of};
+pub use store::{Crash, EffectRow, Split, Staged, Store, doc_of};
 pub use stream_state::{
     Effect, RewriteWrite, StreamEvent, TakeWrite, id_str, parse_id, transition,
 };
