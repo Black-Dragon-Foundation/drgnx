@@ -41,9 +41,9 @@ snapshot, whatever you edit meanwhile.
   runs"). While its artifact is made present, its row says `inputs: …`. If the machine that held it is gone, the stage
   waits for another way, never for that machine.
 - A job that only you can place ends at once, and so does your check: this machine refuses it (an image build without
-  `build-net` granted here, say) and every runner refuses it for a reason only you end (benched, a missing feature, a
-  login, trust). The end names every machine with the command that ends its refusal: `local: not granted (ratatoskr
-  runner feature local build-net on --project P); desktop: benched (ratatoskr runner unbench desktop)`. With no runner
+  `build-net` for its project, say) and every runner refuses it for a reason only you end (benched, a missing feature, a
+  login, trust). The end names every machine with the command that ends its refusal: `local: not granted (drgnx jobs
+  allow P build-net mine); desktop: benched (ratatoskr runner unbench desktop)`. With no runner
   at all it says `ratatoskr runner add HOST`. A runner that is only away for now (unreachable, draining) keeps the job
   waiting, and the wait names each machine the same way.
 - A wait that may never be met ends after an hour (the setting `jobs.wait-limit`, in seconds: `ratatoskr settings set
@@ -210,8 +210,11 @@ ratatoskr jobs retire NAME...                              # git worktree remove
 ratatoskr jobs project add PATH [--name N]                 # register the repository PATH is in; prints its id
 ratatoskr jobs project list                                # the registered projects: id, name, origin
 ratatoskr jobs project remove ID                           # forget project ID and its clones' mappings
-ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]          # add (--rm: remove) VALUE in PROJECT's image|tool|host|net list; no VALUE: list it
+ratatoskr jobs allow PROJECT CLASS [VALUE] [--rm]          # add (--rm: remove) VALUE in PROJECT's image|tool|host|net|build-net list; no VALUE: list it
 ```
+
+A `build-net` entry has one value, `mine`: every `mine` machine may build PROJECT's images from the tree with the
+network ([Runners](runners.md)).
 
 PROJECT is the name or the id of a registered project (`jobs project list`). The hub keeps an allow-list under the
 id, and its answer names the id, so a list added by the name is the list the jobs of that project read. A PROJECT that

@@ -614,7 +614,7 @@ impl Queue {
 
     /// Why this machine may not take JOB, with how that ends: a container job without podman here
     /// ([`Self::no_podman_here`]), or an image build it can't make (it needs podman here and, built from the tree,
-    /// build-net granted here for the project: the user's grant). None: it may.
+    /// build-net for the project here: [`Self::build_net_refusal`]). None: it may.
     fn local_refusal(st: &Core, job: &Job) -> Option<(WaitReason, Class)> {
         if let Some(r) = Self::no_podman_here(st, &job.spec) {
             return Some(r);
@@ -628,18 +628,15 @@ impl Queue {
             let from_tree = b.image.as_ref().is_none_or(|i| i.digest.is_none());
             let project = &job.spec.project;
             if from_tree
-                && !st
-                    .local_enabled
-                    .contains(&(Feature::BuildNet, project.clone()))
+                && let Some(forseti::Unreach::NoGrant { command, .. }) =
+                    Self::build_net_refusal(st, LOCAL, project)
             {
                 return Some((
                     WaitReason::Trust(format!(
                         "the image build of {} needs build-net, not granted here",
                         b.name
                     )),
-                    Class::NeedsUser(format!(
-                        "ratatoskr runner feature local build-net on --project {project}"
-                    )),
+                    Class::NeedsUser(command),
                 ));
             }
         }

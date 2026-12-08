@@ -93,7 +93,7 @@ impl Queue {
 
     /// The inputs of a job of SPEC as machine M reads them: for each artifact, the variant that serves it (the first
     /// that is present on a machine that is up, else the one the job builds), and the copies of it on machines that are
-    /// up, but a source that gave a wrong digest before.
+    /// up, but a source whose copy gave a wrong digest (its row's `suspect` mark).
     pub(super) fn inputs_on(st: &Core, spec: &JobSpec, m: &str) -> Vec<Input> {
         let p = &spec.project.0;
         spec.artifacts
@@ -103,16 +103,7 @@ impl Queue {
                 let copies_of = |v: Variant| -> Vec<(String, CopyState)> {
                     astore::copies(&st.store, p, &u.key.0, v)
                         .into_iter()
-                        .filter(|(at, _)| {
-                            Self::is_up(st, at)
-                                && (at == m
-                                    || !st.suspects.contains(&(
-                                        p.clone(),
-                                        u.key.0.clone(),
-                                        v,
-                                        at.clone(),
-                                    )))
-                        })
+                        .filter(|(at, c)| Self::is_up(st, at) && (at == m || !c.suspect()))
                         .collect()
                 };
                 let variant = forseti::artifact::serving(&u.kind, spec.role)
@@ -173,14 +164,64 @@ impl Queue {
             * 60.0
     }
 
+    /// Why M may not build PROJECT's image from the tree, which reaches the network (placement spec, decision 2; none: it
+    /// may), with the command that ends it. It may with M's own grant for the project (this machine's `runner feature
+    /// local`, a runner's `runner feature M`), or with the project's one consent (`jobs allow P build-net mine`) when M
+    /// is the user's own (`mine`; this machine is). The runner's own `runner.conf` saying `build-net = "off"` (its probe's
+    /// `build-net-off`) wins over both.
+    pub(super) fn build_net_refusal(st: &Core, m: &str, project: &ProjectId) -> Option<Unreach> {
+        let r = st.runners.get(m);
+        let refuse = |command: String| {
+            Some(Unreach::NoGrant {
+                feature: "build-net".into(),
+                machines: vec![m.into()],
+                command,
+            })
+        };
+        if r.is_some_and(|r| r.features.iter().any(|f| f == "build-net-off")) {
+            return refuse(format!(
+                "remove `build-net = \"off\"` from the [features] of {m}'s runner.conf"
+            ));
+        }
+        let entry = (Feature::BuildNet, project.clone());
+        let own = if m == LOCAL {
+            st.local_enabled.contains(&entry)
+        } else {
+            r.is_some_and(|r| r.enabled.contains(&entry))
+        };
+        let mine = m == LOCAL || r.is_some_and(|r| r.r.trust == RunnerTrust::Mine);
+        if own || (mine && st.allow.allowed(project, "build-net", "mine")) {
+            return None;
+        }
+        refuse(if mine {
+            format!("drgnx jobs allow {project} build-net mine")
+        } else {
+            format!("ratatoskr runner feature {m} build-net on --project {project}")
+        })
+    }
+
     /// Why a build of input I may not run on M (none: it may): it serves another variant, nothing says how to build it,
-    /// M has no runner, or M lacks a feature the build needs for its project (an image needs podman; one built from the
-    /// tree needs build-net here).
+    /// it pulls a digest the project's `image` list lacks, M has no runner, or M lacks a feature the build needs for its
+    /// project (an image needs podman; one built from the tree needs build-net there, [`Self::build_net_refusal`]).
     fn may_build(st: &Core, i: &Input, spec: &JobSpec, m: &str) -> Option<Unreach> {
         let Some(b) = i.u.build.as_ref().filter(|_| i.own) else {
             return Some(Unreach::NoSource);
         };
         let project = &spec.project;
+        // a pull (a base image, or a registry's image for the key): only a digest the project allows. A tree in no
+        // registered project (its id empty) has no allow-lists to key on: as `not_allowed` does for its jobs, the hub
+        // leaves its pull to the runner's check against the list the build carries
+        if *project != ProjectId::default()
+            && let Some(ib) = b.derived.build.as_ref().and_then(|ab| ab.image.as_ref())
+            && let Some(d) = ib.digest.as_deref()
+            && !st.allow.image_allowed(project, d, ib.index.as_deref())
+        {
+            return Some(Unreach::NoAllow {
+                class: "image".into(),
+                value: d.into(),
+                command: format!("drgnx jobs allow {project} image {d}"),
+            });
+        }
         // a build runs on a runner (this machine's own included): no runner, no build there
         let Some(r) = st.runners.get(m) else {
             return Some(Unreach::NoSource);
@@ -206,17 +247,8 @@ impl Queue {
         }
         let from_tree =
             image.is_some_and(|ab| ab.image.as_ref().is_none_or(|i| i.digest.is_none()));
-        if from_tree
-            && m == LOCAL
-            && !st
-                .local_enabled
-                .contains(&(Feature::BuildNet, project.clone()))
-        {
-            return Some(Unreach::NoGrant {
-                feature: "build-net".into(),
-                machines: vec![m.into()],
-                command: format!("ratatoskr runner feature local build-net on --project {project}"),
-            });
+        if from_tree {
+            return Self::build_net_refusal(st, m, project);
         }
         None
     }
@@ -615,13 +647,14 @@ impl Queue {
                         if mismatch
                             && matches!(c, CopyState::Copying { .. })
                             && let Some(f) = &from
+                            && let Ok(got) = &result
                         {
-                            st.suspects.insert((
-                                k.project.clone(),
-                                k.key.clone(),
-                                k.variant,
-                                f.clone(),
-                            ));
+                            let src = CopyId {
+                                machine: f.clone(),
+                                ..k.clone()
+                            };
+                            let ev = CEvent::SourceMismatch { got: got.clone() };
+                            self.copy_apply(st, &src, ev, now);
                         }
                     }
                 }

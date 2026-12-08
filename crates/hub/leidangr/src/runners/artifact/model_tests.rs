@@ -521,12 +521,14 @@ fn states() -> Vec<CopyState> {
             since: 1,
             verified: 1,
             digest: "d1".into(),
+            suspect: None,
         },
         CopyState::Evicting {
             why: Why::Quota,
             since: 1,
             digest: "d1".into(),
             wanted: set(&[]),
+            suspect: None,
         },
         CopyState::Stopping {
             job: "j1".into(),
@@ -652,6 +654,10 @@ fn events() -> Vec<(&'static str, Event)> {
             },
         ),
         ("evicted", Event::Evicted { why: Why::Quota }),
+        (
+            "source-mismatch",
+            Event::SourceMismatch { got: "d2".into() },
+        ),
         ("runner-removed", Event::RunnerRemoved),
         ("restart", Event::Restart),
     ]
@@ -694,6 +700,9 @@ fn table(state: &str, event: &str) -> Option<&'static str> {
             "want" | "unwant-last" | "held" | "held-other" | "committed" | "committed-other",
         ) => "present",
         ("present", "evict-planned") => "evicting",
+        // a copy from here gave another digest: the copy is marked, never moved
+        ("present", "source-mismatch") => "present",
+        ("evicting", "source-mismatch") => "evicting",
         ("present", "not-held" | "evicted") => "gone",
         ("evicting", "want" | "unwant-last" | "evict-planned") => "evicting",
         ("evicting", "evict-refused" | "held" | "held-other") => "present",
@@ -873,6 +882,7 @@ fn a_want_while_evicting_is_kept_and_served_after() {
         since: 1,
         verified: 1,
         digest: "d1".into(),
+        suspect: None,
     };
     let (evicting, _) = transition(
         &present,
@@ -898,7 +908,8 @@ fn a_want_while_evicting_is_kept_and_served_after() {
             why: Why::Step(1),
             since: 1,
             digest: "d1".into(),
-            wanted: set(&["c1"])
+            wanted: set(&["c1"]),
+            suspect: None,
         }
     );
     assert_eq!(fx, vec![Effect::SendPins("m0".into())]);
@@ -918,7 +929,8 @@ fn a_want_while_evicting_is_kept_and_served_after() {
         CopyState::Present {
             since: 1,
             verified: 7,
-            digest: "d1".into()
+            digest: "d1".into(),
+            suspect: None,
         }
     );
     assert_eq!(fx, vec![Effect::Wake(set(&["c1"]))]);
@@ -932,4 +944,39 @@ fn a_want_while_evicting_is_kept_and_served_after() {
         }
     );
     assert_eq!(fx, vec![Effect::Wake(set(&["c1"]))]);
+}
+
+#[test]
+fn a_suspect_mark_stays_with_the_content_and_a_restart() {
+    // [D] pure (manager's ruling, 2026-12-08: the suspect mark is the store's, through `transition`): a copy whose copy
+    // to another machine gave another digest is marked; the mark stays through a restart, a hello with the same digest
+    // and a refused eviction, and goes with new content
+    let a = row();
+    let present = CopyState::Present {
+        since: 1,
+        verified: 1,
+        digest: "d1".into(),
+        suspect: None,
+    };
+    let mismatch = Event::SourceMismatch { got: "d2".into() };
+    let (marked, fx) = transition(&present, &mismatch, &a, "m1", 5).unwrap();
+    assert!(marked.suspect(), "{marked:?}");
+    assert!(fx.is_empty());
+    assert_eq!(on_restart(&marked), RestartStep::Keep);
+    let (s, _) = transition(&marked, &Event::Restart, &a, "m1", 6).unwrap();
+    assert!(s.suspect(), "a restart keeps it");
+    let held = |d: &str| Event::Held { digest: d.into() };
+    let (s, _) = transition(&s, &held("d1"), &a, "m1", 7).unwrap();
+    assert!(s.suspect(), "the same content keeps it");
+    let (s, _) = transition(&s, &Event::EvictPlanned { why: Why::Quota }, &a, "m1", 8).unwrap();
+    assert!(s.suspect(), "planned: {s:?}");
+    let refused = Event::EvictRefused {
+        why: "pinned".into(),
+    };
+    let (s, _) = transition(&s, &refused, &a, "m1", 9).unwrap();
+    assert!(s.suspect(), "refused: {s:?}");
+    let (s, _) = transition(&s, &held("d3"), &a, "m1", 10).unwrap();
+    assert!(!s.suspect(), "new content: {s:?}");
+    // only a copy that is there may be marked
+    assert!(transition(&absent(), &mismatch, &a, "m1", 11).is_err());
 }
