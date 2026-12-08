@@ -175,7 +175,7 @@ fn a_receipt_of_another_document_is_refused() {
     let a = file(&sb, "a.txt", "a");
     let b = file(&sb, "b.txt", "b");
     let mut da = Document::open_file(&a, false).expect("open");
-    let mut db = Document::open_file(&b, false).expect("open");
+    let db = Document::open_file(&b, false).expect("open");
     let receipt = db.save_job().expect("job").run().expect("runs");
     assert_eq!(
         da.saved(receipt).expect_err("not its receipt").kind(),
