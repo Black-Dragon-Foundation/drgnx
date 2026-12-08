@@ -8,10 +8,12 @@
 //! - [`reap`]: the orphan reaper, which kills the process groups a crashed hub left behind, and nothing else.
 //! - [`groups`]: the live process groups of the async children, which the hub's forced end kills.
 //! - [`git`]: git from a root-owned path, with overrides no repository can undo, and the trusted-repository check.
+//! - [`places`]: the probes of `stig::places` run with a time limit, and the programs of the system's bin folders.
 
 pub mod env;
 pub mod git;
 pub mod groups;
+pub mod places;
 pub mod reap;
 pub mod run;
 pub mod spawn;

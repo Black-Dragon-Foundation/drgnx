@@ -21,7 +21,8 @@
 [crates]
 villa = { clean = true, state = true }
 annall = { clean = true, state = true }
-stig = { clean = true, state = true }
+stig = { clean = true, state = true, places = true }
+heiti = { clean = true, state = true, places = true }
 raun = { clean = true, state = true }
 saman = { clean = true, state = true }
 hulda = { clean = true, state = true }
@@ -134,6 +135,23 @@ owner = "stig"
 clippy = ["std::env::home_dir"]
 scan = ["no-env-home"]
 conformance = "crates/std/stig/tests/conformance.rs"
+
+# Places: where the system expects a file (a man folder, a shell's rc file, a desktop-file folder, a system bin folder).
+# One owner asks the system (probes, run by draugr) and holds the per-system fallback table. The rule is enforced on a
+# crate marked `places` in [crates]; the others list their sites with a count until the audit's task (docs/plans) moves
+# each one.
+[[standard]]
+id = "places"
+owner = "stig"
+scan = ["no-system-place"]
+conformance = "crates/std/stig/tests/places.rs"
+
+# The command line: one table per program drives the parser, the help, the man pages and the shell completion. The scanner
+# rule that refuses argv walking outside heiti comes with the migration of the programs (no program has moved yet).
+[[standard]]
+id = "cli"
+owner = "heiti"
+conformance = "crates/std/heiti/tests/parse.rs"
 
 [[standard]]
 id = "test-harness"
