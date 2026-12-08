@@ -22,7 +22,7 @@
 
 use leidangr::runners::queue::Queue;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -113,34 +113,54 @@ fn queue() -> Option<Arc<Queue>> {
 pub struct Part {
     pub title: &'static str,
     pub text: Arc<dyn Fn() -> String + Send + Sync>,
+    /// Set while the part's thread runs: a dump that finds it set does not ask the part again.
+    busy: Option<&'static AtomicBool>,
 }
 
 impl Part {
+    /// A part with no flag: every dump asks it.
     pub fn new(title: &'static str, text: impl Fn() -> String + Send + Sync + 'static) -> Part {
         Part {
             title,
             text: Arc::new(text),
+            busy: None,
+        }
+    }
+
+    /// A part whose BUSY flag outlives the dump that made it, so the next dump sees a thread that is still stuck.
+    fn flagged(
+        title: &'static str,
+        busy: &'static AtomicBool,
+        text: impl Fn() -> String + Send + Sync + 'static,
+    ) -> Part {
+        Part {
+            title,
+            text: Arc::new(text),
+            busy: Some(busy),
         }
     }
 }
 
+/// The flags of the hub's parts, in the order of [`parts`].
+static BUSY: [AtomicBool; 6] = [const { AtomicBool::new(false) }; 6];
+
 /// The hub's parts, in the order they are written.
 pub fn parts() -> Vec<Part> {
     vec![
-        Part::new("threads", threads_text),
-        Part::new("accept loop", accept_text),
-        Part::new("runners queue: owner thread", || match queue() {
+        Part::flagged("threads", &BUSY[0], threads_text),
+        Part::flagged("accept loop", &BUSY[1], accept_text),
+        Part::flagged("runners queue: owner thread", &BUSY[2], || match queue() {
             None => "no runners queue yet".to_string(),
             Some(q) => owner_text(&q.owner_report()),
         }),
-        Part::new("runners queue: last frames", || match queue() {
+        Part::flagged("runners queue: last frames", &BUSY[3], || match queue() {
             None => "no runners queue yet".to_string(),
             Some(q) => q.recent_frames().join("\n"),
         }),
-        Part::new("runtime workers", || {
+        Part::flagged("runtime workers", &BUSY[4], || {
             workers_lines(&saman::stall::holders(Duration::ZERO))
         }),
-        Part::new("runtime tasks", tasks_text),
+        Part::flagged("runtime tasks", &BUSY[5], tasks_text),
     ]
 }
 
@@ -207,6 +227,23 @@ fn tasks_text() -> String {
 
 // ---- the dump ----
 
+/// A part's place: held by its thread, freed when the thread ends (by a panic too). One thread at most per part,
+/// however many dumps ask.
+struct Running(&'static AtomicBool);
+
+impl Running {
+    /// The place of the part with flag BUSY, or none when its thread runs still.
+    fn enter(busy: &'static AtomicBool) -> Option<Running> {
+        (!busy.swap(true, Ordering::AcqRel)).then_some(Running(busy))
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// PARTS run at once, each on a thread of its own; every one has WAIT from now, so the whole takes WAIT at most. The text:
 /// a header with the pid and the time, then each part under its title, in order. A part that did not answer says so.
 pub fn render(header: &str, parts: &[Part], wait: Duration) -> String {
@@ -214,13 +251,26 @@ pub fn render(header: &str, parts: &[Part], wait: Duration) -> String {
     let pending: Vec<_> = parts
         .iter()
         .map(|p| {
+            // a part whose thread from an earlier dump is stuck is not asked again: each dump during a long stall
+            // would leave one more thread behind
+            let running = match p.busy.map(Running::enter) {
+                Some(None) => {
+                    return (
+                        p.title,
+                        Err("its thread from an earlier dump has not ended".into()),
+                    );
+                }
+                Some(Some(running)) => Some(running),
+                None => None,
+            };
             let (tx, rx) = std::sync::mpsc::channel();
             let text = p.text.clone();
             let spawned = saman::spawn_thread("hub-stacks-part", move || {
+                let _running = running;
                 // a dump that gave up on this part no longer listens
                 saman::delivered(tx.send(text()), "a stacks part");
             });
-            (p.title, spawned.map(|_| rx))
+            (p.title, spawned.map(|_| rx).map_err(|e| e.to_string()))
         })
         .collect();
     let mut out = format!("{header}\n");
@@ -305,10 +355,36 @@ fn wake() {
 extern "C" fn on_signal(_sig: libc::c_int) {
     let fd = WAKE_FD.load(Ordering::Relaxed);
     if fd >= 0 {
-        let byte = 1u8;
-        // SAFETY: write(2) is async-signal-safe; the pointer names one live byte. A full pipe (EAGAIN) drops the byte:
-        // a dump is already waiting to be made.
-        unsafe { libc::write(fd, (&raw const byte).cast(), 1) };
+        write_byte_keeping_errno(fd);
+    }
+}
+
+/// The address of the calling thread's `errno`.
+fn errno_place() -> *mut libc::c_int {
+    // SAFETY: both functions return the address of the calling thread's own errno; they take no argument and cannot fail.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe {
+        libc::__errno_location()
+    }
+    // SAFETY: as above.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    unsafe {
+        libc::__error()
+    }
+}
+
+/// One byte into the pipe FD, `errno` as it was before (signal-safety(7): a handler saves and restores it, or the
+/// interrupted code reads the failure of a call it never made). A full pipe (EAGAIN) drops the byte: a dump is already
+/// waiting to be made.
+fn write_byte_keeping_errno(fd: i32) {
+    let byte = 1u8;
+    let place = errno_place();
+    // SAFETY: `place` is this thread's errno, read and written by this thread only; write(2) is async-signal-safe and the
+    // pointer names one live byte.
+    unsafe {
+        let saved = *place;
+        libc::write(fd, (&raw const byte).cast(), 1);
+        *place = saved;
     }
 }
 
