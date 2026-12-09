@@ -54,23 +54,26 @@ pub struct Inputs {
 
 /// Captures the inputs of the worktree whose top level is `repo`, with the declared gitignored `extra` paths
 /// (relative to `repo`; a directory is taken whole). Every missing extra refuses the capture, all named at once.
-pub fn capture(repo: &Path, extra: &[PathBuf]) -> Result<Inputs> {
-    capture_with(repo, extra, &global_config_files())
+pub fn capture(b: &saman::Blocking, repo: &Path, extra: &[PathBuf]) -> Result<Inputs> {
+    capture_with(b, repo, extra, &global_config_files())
 }
 
 /// `capture`, reading the user's `core.excludesFile` from `global_configs`.
 pub(crate) fn capture_with(
+    b2: &saman::Blocking,
     repo: &Path,
     extra: &[PathBuf],
     global_configs: &[PathBuf],
 ) -> Result<Inputs> {
     let git = Git::for_worktree(repo)?;
     let commit = line(&run(
+        b2,
         "read HEAD",
         git.cmd(["rev-parse", "--verify", "HEAD^{commit}"]),
         None,
     )?);
     let tree = line(&run(
+        b2,
         "read HEAD's tree",
         git.cmd(["rev-parse", "--verify", "HEAD^{tree}"]),
         None,
@@ -78,6 +81,7 @@ pub(crate) fn capture_with(
 
     let mut manifest = BTreeMap::new();
     let diff = run(
+        b2,
         "diff against HEAD",
         git.cmd([
             "diff",
@@ -108,12 +112,12 @@ pub(crate) fn capture_with(
         "-z".into(),
         "--exclude-standard".into(),
     ];
-    if let Some(file) = excludes_file(&git, global_configs)? {
+    if let Some(file) = excludes_file(b2, &git, global_configs)? {
         let mut c = OsString::from("core.excludesFile=");
         c.push(file);
         ls.splice(0..0, [OsString::from("-c"), c]);
     }
-    let untracked = run("list untracked files", git.cmd(ls), None)?;
+    let untracked = run(b2, "list untracked files", git.cmd(ls), None)?;
     for path in untracked.split(|&b| b == 0).filter(|p| !p.is_empty()) {
         if path.ends_with(b"/") {
             return Err(refused(
@@ -250,11 +254,15 @@ fn hash(mut r: impl Read) -> io::Result<([u8; 32], u64)> {
 /// The user's `core.excludesFile`, which git would read from their global config (or the repository's): git runs
 /// here with no global config, and the user's ignored files must still stay out of the overlay. The files are read
 /// as data (`git config --file`); nothing in them runs.
-fn excludes_file(git: &Git, global_configs: &[PathBuf]) -> Result<Option<OsString>> {
+fn excludes_file(
+    b: &saman::Blocking,
+    git: &Git,
+    global_configs: &[PathBuf],
+) -> Result<Option<OsString>> {
     let mut found = None;
     let mut look = |mut args: Vec<OsString>| -> Result<()> {
         args.extend(["--includes", "--path", "--get", "core.excludesFile"].map(OsString::from));
-        let ran = spawn(git.cmd(args), None)?;
+        let ran = spawn(b, git.cmd(args), None)?;
         match ran.code {
             Some(0) => found = Some(OsString::from_vec(line(&ran.stdout).into_bytes())),
             Some(1) => {} // not set there

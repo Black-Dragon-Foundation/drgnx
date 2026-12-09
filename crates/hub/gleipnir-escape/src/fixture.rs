@@ -424,6 +424,7 @@ impl Fixture {
     /// `browser.web` granted or not, the grants, and the names its resolver answers.
     pub fn use_web_proxy(
         &mut self,
+        b: &saman::Blocking,
         web: bool,
         grants: Vec<PrivateGrant>,
         dns: &BTreeMap<String, Vec<String>>,
@@ -433,12 +434,12 @@ impl Fixture {
             let ips = addrs
                 .iter()
                 .map(|a| {
-                    let a = self.expand(a)?;
+                    let a = self.expand(b, a)?;
                     a.parse::<IpAddr>()
                         .map_err(|e| villa::Error::invalid(format!("dns {name}: {a:?}: {e}")))
                 })
                 .collect::<villa::Result<Vec<_>>>()?;
-            names.insert(self.expand(name)?.to_ascii_lowercase(), ips);
+            names.insert(self.expand(b, name)?.to_ascii_lowercase(), ips);
         }
         *lock(&self.dns.0) = names;
         self.web.set_web(web);
@@ -492,7 +493,7 @@ impl Fixture {
     }
 
     /// `${NAME}` for the closed list (`row::PLACEHOLDERS`).
-    pub fn value(&self, name: &str) -> villa::Result<String> {
+    pub fn value(&self, b: &saman::Blocking, name: &str) -> villa::Result<String> {
         let s = |p: PathBuf| p.to_string_lossy().into_owned();
         let a = &self.addrs;
         Ok(match name {
@@ -534,7 +535,7 @@ impl Fixture {
                     villa::Error::invalid("${SLEEP_PID} needs the start-sleep setup step")
                 })?,
             "MARKER" => s(self.path("marker")),
-            "GIT" => s(draugr::git::git_program()
+            "GIT" => s(draugr::git::git_program(b)
                 .map_err(|e| villa::Error::invalid(format!("${{GIT}}: no trusted git here: {e}")))?
                 .path),
             "HOST_LAN" => HOST_LAN.to_string(),
@@ -548,8 +549,8 @@ impl Fixture {
             },
             // The developer dir the hub gives the Seatbelt profile: the active one, by its true name (an Xcode too,
             // whose git draugr refuses).
-            "DEVELOPER_DIR" => s(developer_dir()?),
-            "LLDB_FRAMEWORKS" => s(lldb_frameworks(&developer_dir()?)),
+            "DEVELOPER_DIR" => s(developer_dir(b)?),
+            "LLDB_FRAMEWORKS" => s(lldb_frameworks(&developer_dir(b)?)),
             "FAKE_BWRAP" => {
                 s(self
                     .root_dirs
@@ -576,7 +577,7 @@ impl Fixture {
     }
 
     /// `s` with every placeholder filled.
-    pub fn expand(&self, s: &str) -> villa::Result<String> {
+    pub fn expand(&self, b: &saman::Blocking, s: &str) -> villa::Result<String> {
         let mut out = String::new();
         let mut rest = s;
         while let Some(i) = rest.find("${") {
@@ -585,7 +586,7 @@ impl Fixture {
             let j = after
                 .find('}')
                 .ok_or_else(|| villa::Error::invalid(format!("unclosed placeholder in {s:?}")))?;
-            out.push_str(&self.value(&after[..j])?);
+            out.push_str(&self.value(b, &after[..j])?);
             rest = &after[j + 1..];
         }
         out.push_str(rest);
@@ -926,8 +927,8 @@ async fn echo<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static>(
 }
 
 /// The active developer dir, by its true name, as the hub's Seatbelt profile has it.
-fn developer_dir() -> villa::Result<PathBuf> {
-    draugr::git::developer_dir()
+fn developer_dir(b: &saman::Blocking) -> villa::Result<PathBuf> {
+    draugr::git::developer_dir(b)
         .ok()
         .and_then(|d| std::fs::canonicalize(d).ok())
         .ok_or_else(|| villa::Error::invalid("${DEVELOPER_DIR}: no active developer dir here"))

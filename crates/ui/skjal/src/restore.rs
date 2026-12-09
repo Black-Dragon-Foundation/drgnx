@@ -200,20 +200,31 @@ fn file_of(state: &Path, preset: &str) -> villa::Result<PathBuf> {
 }
 
 /// Writes the views of PRESET under STATE, as one atomic write (the old file stays whole until the new one is complete).
-pub fn write(state: &Path, preset: &str, views: &[View], docs: &Docs) -> villa::Result<()> {
+pub fn write(
+    b: &saman::Blocking,
+    state: &Path,
+    preset: &str,
+    views: &[View],
+    docs: &Docs,
+) -> villa::Result<()> {
     let file = file_of(state, preset)?;
     let text = save(preset, views, docs)?;
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    eitri::fs::write_atomic(&file, &text)?;
+    eitri::fs::write_atomic(b, &file, &text)?;
     Ok(())
 }
 
 /// Reads the views of PRESET under STATE; none when it was never saved.
-pub fn read(state: &Path, preset: &str, docs: &Docs) -> villa::Result<Vec<View>> {
+pub fn read(
+    b: &saman::Blocking,
+    state: &Path,
+    preset: &str,
+    docs: &Docs,
+) -> villa::Result<Vec<View>> {
     let file = file_of(state, preset)?;
-    match eitri::fs::read_to_string(&file) {
+    match eitri::fs::read_to_string(b, &file) {
         Ok(text) => load(&text, docs),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(e.into()),

@@ -109,7 +109,13 @@ pub fn stop_floor(root: &Path, total: u64) -> u64 {
 
 /// One reading: below the floor, and DIR's job grew most, it is stopped (its reason first, then its container).
 /// True when it stopped DIR's job.
-pub fn check(probe: &Probe, root: &Path, dir: &Path, container: Option<&str>) -> bool {
+pub fn check(
+    b: &saman::Blocking,
+    probe: &Probe,
+    root: &Path,
+    dir: &Path,
+    container: Option<&str>,
+) -> bool {
     if dir.join(KILL_REASON).exists() {
         return false;
     }
@@ -134,6 +140,7 @@ pub fn check(probe: &Probe, root: &Path, dir: &Path, container: Option<&str>) ->
     }
     if let Some(name) = container
         && let Err(e) = crate::linux::run::limited(
+            b,
             Path::new("podman"),
             &["kill", name],
             &[],
@@ -155,14 +162,14 @@ pub fn watch(root: PathBuf, dir: PathBuf, container: Option<String>) {
     ) {
         tracing::warn!(error = %e, "the disk watch could not record its start size");
     }
-    let watch = saman::spawn_thread("sleipnir-disk-watch", move || {
+    let watch = saman::spawn_thread("sleipnir-disk-watch", move |b| {
         let Ok(probe) = Probe::system("", "", "drgnx-runner", &root, forseti::Profile::Dedicated)
         else {
             return;
         };
         loop {
             stund::sleep_blocking(EVERY);
-            if check(&probe, &root, &dir, container.as_deref()) {
+            if check(b, &probe, &root, &dir, container.as_deref()) {
                 crate::helper::say(
                     &dir,
                     "below the disk floor, this job grew most: stopped (infra: disk)",

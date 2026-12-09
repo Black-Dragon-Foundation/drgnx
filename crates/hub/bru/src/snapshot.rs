@@ -73,15 +73,16 @@ fn write_tree(
 
 /// The tree of the files of stream `s`.
 pub(crate) fn tree_of(
+    b: &saman::Blocking,
     repo: &gix::Repository,
     st: &mut Store,
     s: StreamId,
 ) -> villa::Result<gix::ObjectId> {
     let mut root = BTreeMap::new();
-    for path in st.paths(s)?.into_keys() {
+    for path in st.paths(b, s)?.into_keys() {
         plain(&path)?;
         let bytes = st
-            .text(s, &path)?
+            .text(b, s, &path)?
             .ok_or_else(|| villa::Error::internal("a listed path has no document"))?;
         let blob = repo
             .write_blob(&bytes)
@@ -126,12 +127,13 @@ pub(crate) fn commit_of(
 
 /// A commit whose tree is the files of stream `s`, byte for byte, with `parent` as its parent. No ref is touched.
 pub fn snapshot(
+    b: &saman::Blocking,
     repo: &gix::Repository,
     st: &mut Store,
     s: StreamId,
     parent: Option<gix::ObjectId>,
     msg: &str,
 ) -> villa::Result<gix::ObjectId> {
-    let tree = tree_of(repo, st, s)?;
+    let tree = tree_of(b, repo, st, s)?;
     commit_of(repo, tree, parent, msg)
 }

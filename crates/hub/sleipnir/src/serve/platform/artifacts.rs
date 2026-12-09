@@ -85,7 +85,11 @@ fn variant(spec: &JobSpec, kind: &str) -> forseti::artifact::Variant {
 }
 
 /// The image of a committed `image` artifact at DIR: its ID, and the label it proves it by.
-fn image_of(dir: &Path, key: &ArtifactKey) -> villa::Result<(String, Option<String>)> {
+fn image_of(
+    b: &saman::Blocking,
+    dir: &Path,
+    key: &ArtifactKey,
+) -> villa::Result<(String, Option<String>)> {
     let text = eitri::read_string(std::path::Path::new(&dir.join(RECORD)), eitri::SMALL_FILE)
         .map_err(|e| villa::Error::io(format!("{}: {e}", dir.join(RECORD).display())))?;
     let rec: Recorded = serde_json::from_str(&text).map_err(|e| {
@@ -96,7 +100,7 @@ fn image_of(dir: &Path, key: &ArtifactKey) -> villa::Result<(String, Option<Stri
     })?;
     let label = match rec.source.as_str() {
         // built here: the image's own label is the proof
-        "built" => image::label_of(&rec.id)?,
+        "built" => image::label_of(b, &rec.id)?,
         // pulled by digest from the allow-listed registry, which this runner checked and recorded for this key
         "pulled" => Some(key.0.clone()),
         // copied from another runner, its image ID checked against the source's digest at the import: the source's proof
@@ -170,6 +174,7 @@ fn suite_caches(spec: &JobSpec) -> Vec<SuiteCache> {
 /// An attempt of SPEC (id ATTEMPT, `<job>.<attempt>`) in DIR ended: its private caches go with it (a private cache's
 /// `keep` is `0s`; every cache of a networked job is private, so what its network brought is never read by another job).
 pub(super) fn attempt_ended(
+    b: &saman::Blocking,
     root: &Path,
     dir: &Path,
     spec: &JobSpec,
@@ -192,7 +197,7 @@ pub(super) fn attempt_ended(
         outputs_dir: &outputs_dir,
     };
     let mut reg = Register::open(root)?;
-    cache::remove_private(&mut reg, &job, &caches)
+    cache::remove_private(b, &mut reg, &job, &caches)
 }
 
 /// The command line of a `files` download (a fetch with no steps): the runner's own `EXE files-fetch`, which reads the
@@ -262,6 +267,7 @@ pub(super) fn canary_on_host(spec: &JobSpec, image: Option<&str>) -> Option<Plan
 
 /// Resolves SPEC for `launch`: ATTEMPT is `<job>.<attempt>`, SRC the source the job reads, DIR its folder under ROOT.
 pub(super) fn prepare(
+    b2: &saman::Blocking,
     root: &Path,
     dir: &Path,
     src: &Path,
@@ -275,7 +281,7 @@ pub(super) fn prepare(
     if let Some(b) = &spec.derived.build
         && b.kind == "image"
     {
-        return image_job(root, dir, src, spec, at, ra).map(|argv| Plan::Host {
+        return image_job(b2, root, dir, src, spec, at, ra).map(|argv| Plan::Host {
             argv,
             env: vec![],
             cwd: None,
@@ -313,7 +319,16 @@ pub(super) fn prepare(
         ..Ctx::default()
     };
     for u in &spec.artifacts {
-        use_of(&store, spec, u, &mut image, &mut uses, &mut ctx.arts, dir)?;
+        use_of(
+            b2,
+            &store,
+            spec,
+            u,
+            &mut image,
+            &mut uses,
+            &mut ctx.arts,
+            dir,
+        )?;
     }
     // the caches, by role
     let outputs_dir = dir.join(OUTPUTS_DIR);
@@ -502,6 +517,7 @@ fn host_stage(
 
 /// One use of an artifact by the job: a read-only mount, or the image the job runs in.
 fn use_of(
+    b: &saman::Blocking,
     store: &Store,
     spec: &JobSpec,
     u: &ArtifactUse,
@@ -569,7 +585,7 @@ fn use_of(
             arts.insert(u.name.clone(), inside_of(u));
         }
         ("image", "ro") => {
-            let (id, label) = image_of(&dir, &u.key)?;
+            let (id, label) = image_of(b, &dir, &u.key)?;
             if label.as_deref() != Some(u.key.0.as_str()) {
                 return Err(bad(format!(
                     "the image of {} does not carry its key's label",
@@ -586,7 +602,7 @@ fn use_of(
             if !matches!(image, ImageRef::Name(_)) {
                 return Err(bad("a job runs in one image: it names two"));
             }
-            let (id, label) = image_of(&dir, &u.key)?;
+            let (id, label) = image_of(b, &dir, &u.key)?;
             *image = ImageRef::Id {
                 id,
                 key: u.key.clone(),
@@ -618,6 +634,7 @@ fn inside_of(u: &ArtifactUse) -> String {
 /// download stays between builds. A package is named by its checksum, which dnf and mise check, and the image's key
 /// does not read the cache. A gate's build never reads an author's cache.
 fn image_job(
+    b2: &saman::Blocking,
     root: &Path,
     dir: &Path,
     src: &Path,
@@ -663,7 +680,7 @@ fn image_job(
                         u.name, u.key.0
                     ))
                 })?;
-            Some(image_of(&at, &u.key)?.0)
+            Some(image_of(b2, &at, &u.key)?.0)
         }
         None => None,
     };
@@ -678,6 +695,7 @@ const IMAGE_BUILD_CACHE: &str = "image-build";
 /// An artifact build ended: PASSED (the job's verdict) commits what it made into the store, else drops it. A key the
 /// store holds already answers [`super::ArtifactEnd::AlreadyPresent`] and leaves the store as it is.
 pub(super) fn done(
+    b2: &saman::Blocking,
     root: &Path,
     dir: &Path,
     spec: &JobSpec,
@@ -713,10 +731,10 @@ pub(super) fn done(
                 return Ok(super::ArtifactEnd::AlreadyPresent);
             };
             // the hosts its proxy connected to (a job that connected to none has no file)
-            let reached = eitri::fs::read_to_string(dir.join(crate::net::REACHED_FILE))
+            let reached = eitri::fs::read_to_string(b2, dir.join(crate::net::REACHED_FILE))
                 .map(|t| crate::net::reached_hosts(&t))
                 .unwrap_or_default();
-            crate::artifact::fetch::finish(part, passed, &b.key.0, &reached, &mut reg, now)?;
+            crate::artifact::fetch::finish(b2, part, passed, &b.key.0, &reached, &mut reg, now)?;
         }
         "image" => {
             let Begun::Part(part) =
@@ -731,11 +749,11 @@ pub(super) fn done(
             let (id, source, reference) = match &i.digest {
                 Some(d) => {
                     let r = format!("{}@{d}", i.repo);
-                    (image::id_of(&r)?, "pulled", Some(r))
+                    (image::id_of(b2, &r)?, "pulled", Some(r))
                 }
                 None => (image::built_id(&dir.join(image::IIDFILE))?, "built", None),
             };
-            if source == "built" && image::label_of(&id)?.as_deref() != Some(b.key.0.as_str()) {
+            if source == "built" && image::label_of(b2, &id)?.as_deref() != Some(b.key.0.as_str()) {
                 return Err(bad(format!(
                     "the image built for {} does not carry its key's label",
                     b.key.0

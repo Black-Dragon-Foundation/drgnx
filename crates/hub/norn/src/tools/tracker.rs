@@ -270,11 +270,12 @@ pub(super) async fn caller_of(
                     let dir = home.clone();
                     // git that cannot answer is an error here, never "no project" (nothing is kept: the next call
                     // asks again)
-                    let p =
-                        saman::spawn_blocking("project-resolve", move |_b| project::resolve(&dir))
-                            .await
-                            .map_err(|e| format!("the project of {}: {e}", home.display()))?
-                            .map_err(|e| format!("the project of {}: {e}", home.display()))?;
+                    let p = saman::spawn_blocking("project-resolve", move |b| {
+                        project::resolve(b, &dir)
+                    })
+                    .await
+                    .map_err(|e| format!("the project of {}: {e}", home.display()))?
+                    .map_err(|e| format!("the project of {}: {e}", home.display()))?;
                     saman::lock(coord.projects()).insert(home.clone(), p.clone());
                     p
                 }

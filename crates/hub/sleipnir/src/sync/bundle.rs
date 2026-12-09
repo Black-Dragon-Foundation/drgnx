@@ -100,7 +100,7 @@ impl Receiver {
 
     /// Checks the complete bundle's sha256 and fetches it into the mirror. The partial file is removed, unless the
     /// bundle is not complete yet.
-    pub fn finish(self) -> Result<()> {
+    pub fn finish(self, b: &saman::Blocking) -> Result<()> {
         let name = self.path.as_os_str().as_bytes();
         if self.offset != self.want.size {
             return Err(refused(name, "the bundle is not complete"));
@@ -119,7 +119,7 @@ impl Receiver {
         let r = if h.finalize()[..] != self.want.sha256[..] {
             Err(refused(name, "the bundle's bytes don't hash to its sha256"))
         } else {
-            Mirror::ensure(&self.root, &self.repo).and_then(|m| m.fetch_bundle(&self.path))
+            Mirror::ensure(b, &self.root, &self.repo).and_then(|m| m.fetch_bundle(b, &self.path))
         };
         match fs::remove_file(&self.path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),

@@ -28,13 +28,13 @@ fn plain(s: &str) -> bool {
 
 /// Makes `<root>.slice` and `<root>-work.slice` (starting the child starts its parent), with the workstation's weights
 /// on the root so the person at the machine comes first on CPU and IO.
-pub fn ensure_tree(root: &str, profile: Profile) -> villa::Result<()> {
+pub fn ensure_tree(b: &saman::Blocking, root: &str, profile: Profile) -> villa::Result<()> {
     if !plain(root) {
         return Err(villa::Error::invalid(format!(
             "the slice root {root:?} is not a plain name"
         )));
     }
-    run::systemctl_ok(&["start", &format!("{root}-work.slice")])?;
+    run::systemctl_ok(b, &["start", &format!("{root}-work.slice")])?;
     if profile == Profile::Workstation {
         set(
             &format!("{root}.slice"),
@@ -66,8 +66,8 @@ pub fn job_slice(root: &str, id: &str) -> villa::Result<String> {
 }
 
 /// Stops SLICE and everything in it (its services and its containers' scopes), without waiting.
-pub fn stop(slice: &str) -> villa::Result<()> {
-    run::systemctl_ok(&["stop", "--no-block", slice]).map(|_| ())
+pub fn stop(b: &saman::Blocking, slice: &str) -> villa::Result<()> {
+    run::systemctl_ok(b, &["stop", "--no-block", slice]).map(|_| ())
 }
 
 /// A job slice's memory properties from its grant (design §3 #3): `MemoryHigh` throttles at RESERVE plus a fifth (at
@@ -82,14 +82,14 @@ pub fn job_props(reserve_mib: u64, cap_mib: u64) -> [(&'static str, String); 2] 
 
 /// A job's SLICE once the job ended: stopped, and the properties [`set`] gave it dropped (`revert` removes the
 /// runtime drop-ins, which would otherwise pile up until the next boot, one per job).
-pub fn forget(slice: &str) -> villa::Result<()> {
-    stop(slice)?;
-    revert(slice)
+pub fn forget(b: &saman::Blocking, slice: &str) -> villa::Result<()> {
+    stop(b, slice)?;
+    revert(b, slice)
 }
 
 /// Drops the properties [`set`] gave SLICE (its runtime drop-ins).
-pub fn revert(slice: &str) -> villa::Result<()> {
-    run::systemctl_ok(&["revert", slice]).map(|_| ())
+pub fn revert(b: &saman::Blocking, slice: &str) -> villa::Result<()> {
+    run::systemctl_ok(b, &["revert", slice]).map(|_| ())
 }
 
 /// Pins SLICE (under the user manager's cgroup MANAGER) to CPUS (a kernel CPU list; empty: every CPU again). Every
@@ -247,6 +247,7 @@ pub fn island_whole_l3(cpu_dir: &Path, island: &str) -> villa::Result<()> {
 /// through SAID) and the work slice the rest, so every running work job moves at once; off, the work slice gets
 /// every CPU again. BY_SYSTEMD as [`set_cpus`].
 pub fn island_on(
+    b: &saman::Blocking,
     manager: &Path,
     root: &str,
     on: Option<(&str, &str)>,
@@ -258,7 +259,7 @@ pub fn island_on(
         return set_cpus(manager, &work, "", by_systemd).map(|()| None);
     };
     let timing = timing_slice(root, island)?;
-    run::systemctl_ok(&["start", &timing])?;
+    run::systemctl_ok(b, &["start", &timing])?;
     // work first, so the island is free before the timing job starts on it
     set_cpus(manager, &work, rest, by_systemd)?;
     set_cpus(manager, &timing, island, by_systemd)?;

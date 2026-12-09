@@ -164,6 +164,7 @@ fn line_offsets(text: &str) -> Vec<usize> {
 
 /// The targets of one commit, or none.
 fn targets_of(
+    b: &saman::Blocking,
     set: &crate::chunk::ParserSet,
     repo: &Path,
     git: &dyn Git,
@@ -175,7 +176,7 @@ fn targets_of(
         if ch.added || ch.hunks.is_empty() {
             continue;
         }
-        let Ok(bytes) = git.show(repo, &c.id, &ch.path) else {
+        let Ok(bytes) = git.show(b, repo, &c.id, &ch.path) else {
             continue;
         };
         let (lang, _) = classify(&ch.path, &bytes[..bytes.len().min(64 * 1024)]);

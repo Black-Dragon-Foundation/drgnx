@@ -110,6 +110,7 @@ fn floor_of(step: u8, policy: &DiskPolicy) -> Option<u64> {
 /// LIVE names, one whose lock a job holds or one behind a link is kept, `Refuse` recorded. A folder goes into trash
 /// ([`trash`]) and is emptied ([`empty`]); an image goes by podman. Every outcome goes to LOG and is returned.
 pub fn carry_out(
+    b2: &saman::Blocking,
     reg: &mut Register,
     plan: &[fplan::Evict],
     live: &dyn Fn(&str) -> bool,
@@ -157,7 +158,7 @@ pub fn carry_out(
                     // what the filesystem gives back is the `df` delta around the removal, not the item's measured
                     // size (on btrfs `st_blocks` counts shared extents twice)
                     let before = last.take().or_else(|| df().ok());
-                    match remove_one(reg, &e.id, e, &remove_image) {
+                    match remove_one(b2, reg, &e.id, e, &remove_image) {
                         Ok(()) => {
                             let after = df().ok();
                             freed = before
@@ -212,6 +213,7 @@ pub struct Told<'a> {
 /// [`carry_out`], and the hub is told (TOLD): the plan's artifact items go out in one `evicting` before any removal, and
 /// an item that a pin added since the plan names `active` or `queued` is refused at its removal.
 pub fn carry_out_told(
+    b: &saman::Blocking,
     reg: &mut Register,
     plan: &[fplan::Evict],
     told: &mut Told,
@@ -236,7 +238,7 @@ pub fn carry_out_told(
             names(&p.active, id) || names(&p.queued, id)
         }
     };
-    carry_out(reg, plan, &now_live, df, io_full10, policy, log)
+    carry_out(b, reg, plan, &now_live, df, io_full10, policy, log)
 }
 
 /// Item ID planned for EVICT: `Doomed` (from `Kept`; one already `Doomed` stays). Any other state refuses: a held item
@@ -273,6 +275,7 @@ fn refuse(reg: &mut Register, id: &str, evict: &fplan::Evict, why: &str) {
 /// Removes item ID for EVICT: an image by RM_IMAGE (podman, with its bare id), never through trash; any other item by
 /// [`trash`] and [`empty`]. A refusal is recorded as the item's state and returned.
 pub fn remove_one(
+    b: &saman::Blocking,
     reg: &mut Register,
     id: &str,
     evict: &fplan::Evict,
@@ -286,14 +289,14 @@ pub fn remove_one(
     };
     if item.kind != ItemKind::Image {
         let image = reg.image_of(id);
-        trash(reg, id, evict)?;
+        trash(b, reg, id, evict)?;
         // an image artifact's podman image is a part of its item: it goes with the folder (artifact placement §7.1)
         if let Some(img) = image
             && let Err(e) = rm_image(bare_id(&img))
         {
             tracing::warn!(id, image = %img, error = %e, "the guard: an artifact's image stays");
         }
-        return empty(reg, id);
+        return empty(b, reg, id);
     }
     doom(reg, id, evict)?;
     match rm_image(id.strip_prefix("image:").unwrap_or("")) {
@@ -384,7 +387,7 @@ fn plain(rel: &Path) -> io::Result<()> {
 
 /// Each of PATHS (under ROOT) can be moved: a plain path whose parents hold no link and which is no link itself (one
 /// that is not there is fine). Checked before the intent is recorded, so a refusal leaves the item `Kept`.
-fn movable(root: &Path, paths: &[PathBuf]) -> io::Result<()> {
+fn movable(b: &saman::Blocking, root: &Path, paths: &[PathBuf]) -> io::Result<()> {
     for rel in paths {
         plain(rel)?;
         let from = root.join(rel);
@@ -397,7 +400,7 @@ fn movable(root: &Path, paths: &[PathBuf]) -> io::Result<()> {
             return Err(io::Error::other(format!("{} is a link", rel.display())));
         }
         let parent = from.parent().unwrap_or(root);
-        eitri::open_path(parent, eitri::Kind::Dir).map_err(io::Error::from)?;
+        eitri::open_path(b, parent, eitri::Kind::Dir).map_err(io::Error::from)?;
     }
     Ok(())
 }
@@ -429,7 +432,12 @@ fn move_into(root: &Path, paths: &[PathBuf], trash: &str) -> io::Result<()> {
 /// The first half of a folder's removal (spec §6.1): `Doomed`, then the intent recorded (`Trashed` with a fresh trash
 /// folder) before any file moves, then each of the item's paths renamed into `<root>/trash/<n>/<i>` (a slot's three
 /// paths together, under its locks; a pool folder under its partition's lock). Returns the trash folder.
-pub fn trash(reg: &mut Register, id: &str, evict: &fplan::Evict) -> io::Result<String> {
+pub fn trash(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    id: &str,
+    evict: &fplan::Evict,
+) -> io::Result<String> {
     let Some((item, rel)) = reg.get(id) else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -445,7 +453,7 @@ pub fn trash(reg: &mut Register, id: &str, evict: &fplan::Evict) -> io::Result<S
             .and_then(|()| paths_of(&item, &rel))
             .and_then(|paths| {
                 let holds = hold_for_removal(reg.root(), &item, &rel)?;
-                movable(reg.root(), &paths)?;
+                movable(b, reg.root(), &paths)?;
                 Ok((paths, holds))
             })
     };
@@ -467,8 +475,8 @@ pub fn trash(reg: &mut Register, id: &str, evict: &fplan::Evict) -> io::Result<S
 
 /// Removes ROOT/REL whole: `eitri::remove_tree`, and through `podman unshare` a tree another uid of the user's range
 /// owns (a rootless container's). Gone already counts as removed.
-fn remove_tree(root: &Path, rel: &Path) -> io::Result<()> {
-    match remove_beneath(root, rel) {
+fn remove_tree(b: &saman::Blocking, root: &Path, rel: &Path) -> io::Result<()> {
+    match remove_beneath(b, root, rel) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         r => r,
     }
@@ -476,12 +484,12 @@ fn remove_tree(root: &Path, rel: &Path) -> io::Result<()> {
 
 /// The second half: item ID's trash folder emptied (the podman-unshare fallback for another uid's tree), then `Gone`.
 /// A slot's build dir item goes with it.
-pub fn empty(reg: &mut Register, id: &str) -> io::Result<()> {
+pub fn empty(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Result<()> {
     let Some(ItemState::Trashed { trash, .. }) = reg.state(id) else {
         return Err(io::Error::other(format!("{id} is not in the trash")));
     };
     let kind = reg.get(id).map(|(i, _)| i.kind);
-    remove_tree(reg.root(), Path::new(&trash))?;
+    remove_tree(b, reg.root(), Path::new(&trash))?;
     reg.transition(id, Change::State(Event::Emptied(epoch_s())), epoch_s())
         .map_err(io::Error::other)?;
     if kind == Some(ItemKind::Slot)
@@ -496,7 +504,7 @@ pub fn empty(reg: &mut Register, id: &str) -> io::Result<()> {
 /// At start (spec §6.4): what each item's state asks, read from the register. `Making` goes into trash, `Doomed` is
 /// `Kept` again, `Trashed` renames what is still outside its trash folder and empties it, `Held` is released (the
 /// holder was this runner's, which stopped). Returns how many items it acted on.
-pub fn restart(reg: &mut Register) -> usize {
+pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
     let mut acted = 0;
     let now = epoch_s();
     for (id, state) in reg.states() {
@@ -525,8 +533,8 @@ pub fn restart(reg: &mut Register) -> usize {
                     reg.transition(&id, Change::State(Event::MakeFailed { evict, trash }), now)
                 })
                 .map_err(io::Error::other)
-                .and_then(|_| finish(reg, &id)),
-            RestartStep::FinishRemoval(_) => finish(reg, &id),
+                .and_then(|_| finish(b, reg, &id)),
+            RestartStep::FinishRemoval(_) => finish(b, reg, &id),
         };
         acted += 1;
         if let Err(e) = r {
@@ -538,13 +546,13 @@ pub fn restart(reg: &mut Register) -> usize {
 
 /// The rest of item ID's removal from `Trashed`: its paths renamed again (one already moved is skipped), the trash
 /// emptied.
-fn finish(reg: &mut Register, id: &str) -> io::Result<()> {
+fn finish(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Result<()> {
     let (Some((item, rel)), Some(ItemState::Trashed { trash, .. })) = (reg.get(id), reg.state(id))
     else {
         return Err(io::Error::other(format!("{id} is not in the trash")));
     };
     move_into(reg.root(), &paths_of(&item, &rel)?, &trash)?;
-    empty(reg, id)
+    empty(b, reg, id)
 }
 
 /// Waits while IO_FULL10 is above POLICY's `pace-io`, in steps of at most a second, `pace-max` at most.
@@ -580,9 +588,9 @@ fn slot_id<'a>(rel: &'a Path, parent: &str) -> io::Result<&'a str> {
 /// A tree a rootless podman container wrote belongs to another uid of the user's range (a folder of mode 000 there is
 /// the common case): the user can't open or change it. That removal goes through `podman unshare`, which enters the
 /// user's namespace where those uids are the user's own ([`remove_unshared`]).
-pub(super) fn remove_beneath(root: &Path, rel: &Path) -> io::Result<()> {
+pub(super) fn remove_beneath(b: &saman::Blocking, root: &Path, rel: &Path) -> io::Result<()> {
     match eitri::remove_tree(root, rel) {
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => remove_unshared(root, rel)
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => remove_unshared(b, root, rel)
             .map_err(|u| io::Error::new(e.kind(), format!("{e}; podman unshare: {u}"))),
         r => r,
     }
@@ -597,14 +605,14 @@ fn unshare_rm_args(path: &str) -> Vec<String> {
 
 /// Removes `root/rel` in the user's namespace. REL was checked plain (no `..`, no root) by `eitri::remove_tree`; a link
 /// as its last name is removed as a link, as `rm` does.
-fn remove_unshared(root: &Path, rel: &Path) -> io::Result<()> {
+fn remove_unshared(b: &saman::Blocking, root: &Path, rel: &Path) -> io::Result<()> {
     let path = root.join(rel);
     let path = path
         .to_str()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a UTF-8 path"))?;
     let args = unshare_rm_args(path);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = podman(&refs, PODMAN_LIMIT)?;
+    let out = podman(b, &refs, PODMAN_LIMIT)?;
     if out.status.success() {
         Ok(())
     } else {
@@ -641,18 +649,18 @@ const PODMAN_LIMIT: Duration = Duration::from_secs(120);
 const PULL_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// `podman ARGS`, stdin closed, its output captured, ended when it outlives LIMIT.
-fn podman(args: &[&str], limit: Duration) -> io::Result<crate::tool::Output> {
-    crate::tool::limited(Path::new("podman"), args, &[], limit).map_err(io::Error::other)
+fn podman(b: &saman::Blocking, args: &[&str], limit: Duration) -> io::Result<crate::tool::Output> {
+    crate::tool::limited(b, Path::new("podman"), args, &[], limit).map_err(io::Error::other)
 }
 
-fn remove_image(id: &str) -> io::Result<()> {
+fn remove_image(b2: &saman::Blocking, id: &str) -> io::Result<()> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not an image id",
         ));
     }
-    let out = podman(&["image", "rm", id], PODMAN_LIMIT)?;
+    let out = podman(b2, &["image", "rm", id], PODMAN_LIMIT)?;
     if out.status.success() {
         Ok(())
     } else {
@@ -715,9 +723,15 @@ pub fn image_item(id: &str, reference: &str, owner: &str, now: u64) -> DiskItem 
 
 /// Pulls `reference` (checked by `check_pull`) and registers it as ours (`image_item`); returns podman's id. Jobs run
 /// `--pull=never`.
-pub fn pull(reg: &mut Register, reference: &str, allow: &[String], owner: &str) -> Result<String> {
+pub fn pull(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    reference: &str,
+    allow: &[String],
+    owner: &str,
+) -> Result<String> {
     check_pull(reference, None, allow)?;
-    let out = podman(&["pull", "-q", reference], PULL_LIMIT)?;
+    let out = podman(b, &["pull", "-q", reference], PULL_LIMIT)?;
     let id = bare_id(
         String::from_utf8_lossy(&out.stdout)
             .lines()

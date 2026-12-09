@@ -62,7 +62,12 @@ fn quoted(p: &Path) -> Result<String> {
 }
 
 /// Starts serving `cred` under the runner folder `root`; `helper` is the `sleipnir` binary git runs.
-pub(crate) fn serve(root: &Path, cred: &OriginCred, helper: &Path) -> Result<Served> {
+pub(crate) fn serve(
+    b2: &saman::Blocking,
+    root: &Path,
+    cred: &OriginCred,
+    helper: &Path,
+) -> Result<Served> {
     let dir = root.join("run");
     fs::create_dir_all(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
@@ -85,7 +90,7 @@ pub(crate) fn serve(root: &Path, cred: &OriginCred, helper: &Path) -> Result<Ser
             let stop = Arc::new(AtomicBool::new(false));
             let token = SecretString::from(token.expose_secret().to_owned());
             let st = stop.clone();
-            let thread = saman::spawn_thread("sleipnir-cred", move || {
+            let thread = saman::spawn_thread("sleipnir-cred", move |_b| {
                 for s in l.incoming() {
                     if st.load(Ordering::SeqCst) {
                         break;
@@ -118,6 +123,7 @@ pub(crate) fn serve(root: &Path, cred: &OriginCred, helper: &Path) -> Result<Ser
             // is the handshake
             let sock_arg = sock.to_string_lossy().into_owned();
             let out = crate::tool::limited(
+                b2,
                 Path::new("ssh-agent"),
                 &["-s", "-t", "600", "-a", sock_arg.as_str()],
                 &[],
@@ -159,7 +165,7 @@ pub(crate) fn serve(root: &Path, cred: &OriginCred, helper: &Path) -> Result<Ser
                 ],
             );
             add.stdin_null = false;
-            let out = draugr::run_with_input(add, input, AGENT_LIMIT)?;
+            let out = draugr::run_with_input(b2, add, input, AGENT_LIMIT)?;
             if !out.status.success() {
                 return Err(
                     io::Error::other(format!("ssh-add: {}", out.stderr_text().trim())).into(),

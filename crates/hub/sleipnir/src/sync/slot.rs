@@ -337,7 +337,13 @@ const ATTRIBUTES: &str = "* -text -ident -filter -working-tree-encoding\n";
 
 /// Moves the slot to `commit` (which the bare `mirror` holds) plus `overlay`. Every path and the commit id are
 /// checked before anything changes. The caller holds the update lock ([`hold`] does).
-pub fn update(p: &SlotPaths, mirror: &Path, commit: &str, overlay: &Overlay) -> Result<()> {
+pub fn update(
+    b2: &saman::Blocking,
+    p: &SlotPaths,
+    mirror: &Path,
+    commit: &str,
+    overlay: &Overlay,
+) -> Result<()> {
     let oid_ok = matches!(commit.len(), 40 | 64)
         && commit
             .bytes()
@@ -368,6 +374,7 @@ pub fn update(p: &SlotPaths, mirror: &Path, commit: &str, overlay: &Overlay) -> 
         fs::create_dir_all(&p.git_dir)?;
         fs::create_dir_all(&p.slot)?;
         run(
+            b2,
             "make the slot's git dir",
             git.cmd(["init", "-q", "--template="]),
             None,
@@ -397,7 +404,12 @@ pub fn update(p: &SlotPaths, mirror: &Path, commit: &str, overlay: &Overlay) -> 
         super::git::set_env(&mut c, "GIT_INDEX_FILE", &next);
         c
     };
-    run("read the commit", with_next(&["read-tree", commit]), None)?;
+    run(
+        b2,
+        "read the commit",
+        with_next(&["read-tree", commit]),
+        None,
+    )?;
     let files: Vec<(&[u8], u32, PathBuf)> = entries
         .iter()
         .filter_map(|e| match e {
@@ -423,6 +435,7 @@ pub fn update(p: &SlotPaths, mirror: &Path, commit: &str, overlay: &Overlay) -> 
             list.push(b'\n');
         }
         let out = run(
+            b2,
             "store the overlay",
             git.cmd(["hash-object", "-w", "--no-filters", "--stdin-paths"]),
             Some(&list),
@@ -457,11 +470,13 @@ pub fn update(p: &SlotPaths, mirror: &Path, commit: &str, overlay: &Overlay) -> 
         info.push(0);
     }
     run(
+        b2,
         "add the overlay",
         with_next(&["update-index", "-z", "--index-info"]),
         Some(&info),
     )?;
     let tree = line(&run(
+        b2,
         "write the wanted tree",
         with_next(&["write-tree"]),
         None,
@@ -469,16 +484,18 @@ pub fn update(p: &SlotPaths, mirror: &Path, commit: &str, overlay: &Overlay) -> 
     remove_if_there(&next)?;
 
     // stat changes alone (a touch, a relabel) are not changes: refresh them, so only content is rewritten
-    let refresh = spawn(git.cmd(["update-index", "-q", "--refresh"]), None)?;
+    let refresh = spawn(b2, git.cmd(["update-index", "-q", "--refresh"]), None)?;
     if !matches!(refresh.code, Some(0 | 1)) {
         return Err(refresh.failed("refresh the slot's index"));
     }
     run(
+        b2,
         "update the checkout",
         git.cmd(["read-tree", "--reset", "-u", &tree]),
         None,
     )?;
     run(
+        b2,
         "detach HEAD at the commit",
         git.cmd(["update-ref", "--no-deref", "HEAD", commit]),
         None,
@@ -506,12 +523,13 @@ fn remove_dot_git(dir: &Path) -> io::Result<()> {
 
 /// Every file of slot P with its blob id, as the slot's index holds it after `update` (what the output pool compares
 /// with a folder's manifest). Paths that are not UTF-8 are left out.
-pub fn tree_blobs(p: &SlotPaths) -> Result<Vec<(String, String)>> {
+pub fn tree_blobs(b2: &saman::Blocking, p: &SlotPaths) -> Result<Vec<(String, String)>> {
     let git = Git {
         git_dir: p.git_dir.clone(),
         work_tree: Some(p.slot.clone()),
     };
     let out = run(
+        b2,
         "list the slot's files",
         git.cmd(["ls-files", "-s", "-z"]),
         None,

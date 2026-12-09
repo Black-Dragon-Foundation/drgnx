@@ -140,8 +140,8 @@ impl CoordTool for QueueWriteTool {
             let repo = match &args {
                 QueueWrite::Add { repo, .. } => {
                     let dir = std::path::PathBuf::from(repo);
-                    let found = saman::spawn_blocking("queue-repo", move |_b| {
-                        crate::project::repo_of(&dir)
+                    let found = saman::spawn_blocking("queue-repo", move |b| {
+                        crate::project::repo_of(b, &dir)
                     })
                     .await
                     .map_err(|e| format!("git: {e}"))?

@@ -157,8 +157,8 @@ pub fn set_weight(unit: &str, weight: u32) -> villa::Result<()> {
     slices::set(unit, &[("CPUWeight", weight.to_string())])
 }
 
-fn podman(args: &[&str]) -> villa::Result<String> {
-    let out = run::limited(Path::new("podman"), args, &[], run::SYSTEMCTL_LIMIT)?;
+fn podman(b: &saman::Blocking, args: &[&str]) -> villa::Result<String> {
+    let out = run::limited(b, Path::new("podman"), args, &[], run::SYSTEMCTL_LIMIT)?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
@@ -171,8 +171,8 @@ fn podman(args: &[&str]) -> villa::Result<String> {
 }
 
 /// The cgroup directory of container NAME, from its process's `/proc/<pid>/cgroup`.
-pub fn container_cgroup(name: &str) -> villa::Result<PathBuf> {
-    let pid = podman(&["inspect", "--format", "{{.State.Pid}}", name])?;
+pub fn container_cgroup(b: &saman::Blocking, name: &str) -> villa::Result<PathBuf> {
+    let pid = podman(b, &["inspect", "--format", "{{.State.Pid}}", name])?;
     let pid: u32 = pid
         .parse()
         .ok()
@@ -213,8 +213,8 @@ pub fn current_mib(cg: &Path) -> villa::Result<u64> {
 
 /// Carries R out on its container: a grow raises the scope first, then the container; a shrink lowers the container
 /// first, and only while it uses no more than the new cap.
-pub fn apply(r: &Resize) -> villa::Result<()> {
-    let cg = container_cgroup(&r.container)?;
+pub fn apply(b: &saman::Blocking, r: &Resize) -> villa::Result<()> {
+    let cg = container_cgroup(b, &r.container)?;
     let scope = scope_of(&cg).ok_or_else(|| {
         villa::Error::unavailable(format!(
             "{}'s cgroup has no systemd scope: {}",
@@ -234,8 +234,13 @@ pub fn apply(r: &Resize) -> villa::Result<()> {
     }
     let m = format!("{}M", r.to_mib);
     let scope_cap = || slices::set(&scope, &[("MemoryMax", m.clone())]);
-    let container_cap =
-        || podman(&["update", "--memory", &m, "--memory-swap", &m, &r.container]).map(|_| ());
+    let container_cap = || {
+        podman(
+            b,
+            &["update", "--memory", &m, "--memory-swap", &m, &r.container],
+        )
+        .map(|_| ())
+    };
     if r.grows() {
         scope_cap()?;
         container_cap()
@@ -246,13 +251,13 @@ pub fn apply(r: &Resize) -> villa::Result<()> {
 }
 
 /// Pauses container NAME (`podman pause`: the cgroup freezer).
-pub fn pause(name: &str) -> villa::Result<()> {
-    podman(&["pause", name]).map(|_| ())
+pub fn pause(b: &saman::Blocking, name: &str) -> villa::Result<()> {
+    podman(b, &["pause", name]).map(|_| ())
 }
 
 /// Lets container NAME run again.
-pub fn unpause(name: &str) -> villa::Result<()> {
-    podman(&["unpause", name]).map(|_| ())
+pub fn unpause(b: &saman::Blocking, name: &str) -> villa::Result<()> {
+    podman(b, &["unpause", name]).map(|_| ())
 }
 
 #[cfg(test)]

@@ -36,7 +36,7 @@ pub fn redact(
     target: EventId,
     by: WriterId,
 ) -> villa::Result<Redacted> {
-    let list = st.list(s)?;
+    let list = st.list(b, s)?;
     let secret: String = match list.iter().find(|e| e.id == target).map(|e| &e.op) {
         Some(Op::Insert { text, .. } | Op::Delete { text, .. }) => text.clone(),
         Some(_) => {
@@ -60,7 +60,7 @@ pub fn redact(
     let mut streams = st.all_streams()?;
     streams.sort_by_key(|id| *id == s);
     for id in streams {
-        st.ensure_view(id)?;
+        st.ensure_view(b, id)?;
         let holds = |text: &str| {
             text.contains(&secret) || (text.chars().count() >= MIN_PART && secret.contains(text))
         };
@@ -124,7 +124,7 @@ pub fn redact(
         }
     }
     st.forget_reads();
-    let seq = st.next_seq(s, by)?;
+    let seq = st.next_seq(b, s, by)?;
     let note = Event {
         id: EventId { writer: by, seq },
         parents: Version::default(),
@@ -136,7 +136,7 @@ pub fn redact(
         step: Some("redact".into()),
         ..Cause::default()
     };
-    let staged = st.stage_inner(s, &[note], &cause, TakeFrom::Tool, false)?;
+    let staged = st.stage_inner(b, s, &[note], &cause, TakeFrom::Tool, false)?;
     st.commit_as(staged, true)?;
     Ok(out)
 }

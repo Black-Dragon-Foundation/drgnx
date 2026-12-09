@@ -61,6 +61,7 @@ type Reads = Vec<Result<(u64, Vec<u8>), String>>;
 /// The artifact's stream made into a staging file in ROOT for copy COPY: a folder's tar, an image's archive. The
 /// artifact (ITEM) and the file are held for the copy.
 fn stage(
+    b: &saman::Blocking,
     root: &Path,
     copy: &str,
     item: &str,
@@ -85,7 +86,7 @@ fn stage(
             variant,
             kind,
             key,
-            &|at| crate::artifact::image::save(&rec.id, at),
+            &|at| crate::artifact::image::save(b, &rec.id, at),
             now,
         )
     } else {
@@ -222,7 +223,7 @@ impl<W: Write + 'static> Serve<W> {
                     &calls::COPY,
                     "import-begin",
                     Some(hold),
-                    move || {
+                    move |_b| {
                         Import::begin(&store, &project, variant, &kind, &key, total, &digest).map(
                             |i| {
                                 let have = i.have();
@@ -298,8 +299,8 @@ impl<W: Write + 'static> Serve<W> {
             &calls::COPY,
             "export-stage",
             Some(copy_key(&copy)),
-            move || {
-                let staged = stage(&root, &c, &item, (&project, variant, &kind, &key))?;
+            move |b| {
+                let staged = stage(b, &root, &c, &item, (&project, variant, &kind, &key))?;
                 let digest = Register::open(&root)
                     .ok()
                     .and_then(|reg| reg.digest_of(&item))
@@ -339,7 +340,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::COPY,
             "export-end",
             None,
-            move || match Register::open(&root) {
+            move |_b| match Register::open(&root) {
                 Ok(mut reg) => {
                     super::note("the export", export::release(&mut reg, &x.item, epoch_s()));
                     export::unstage(&mut reg, &x.staged);
@@ -376,7 +377,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::COPY,
             "copies",
             None,
-            move || {
+            move |_b| {
                 asks.into_iter()
                     .map(|(copy, path, offset, total)| {
                         (copy, offset, read_chunks(&path, offset, total))
@@ -468,7 +469,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::COPY,
             "import-chunk",
             Some(copy_key(&copy)),
-            move || take_chunk(&root, c, imp, (offset, total, bytes)),
+            move |_b| take_chunk(&root, c, imp, (offset, total, bytes)),
             move |s, done| match done {
                 Ok(Chunked::Kept(imp)) => {
                     s.disk.copies.imports.insert(copy, imp);

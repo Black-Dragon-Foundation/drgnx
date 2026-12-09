@@ -592,8 +592,8 @@ impl ProjectCache {
     /// Resolve DIR now ([`resolve`]: blocking, runs git) and keep the answer; a known `n` is kept while the
     /// resolved repository is the same one (its git dir, with a root commit in common). When git cannot answer,
     /// nothing is kept (the next look asks again) and the error is returned.
-    pub fn fill(&mut self, dir: &Path) -> villa::Result<Option<&ProjectRef>> {
-        let resolved = resolve(dir)?;
+    pub fn fill(&mut self, b: &saman::Blocking, dir: &Path) -> villa::Result<Option<&ProjectRef>> {
+        let resolved = resolve(b, dir)?;
         let n = match (self.dirs.get(dir), &resolved) {
             (Some(Some((old, n))), Some(new))
                 if old.look.key == new.look.key && !old.look.roots.is_disjoint(&new.look.roots) =>
@@ -746,18 +746,18 @@ impl Door {
     }
 
     /// [`observe`] DIR with this door's git.
-    fn observe_here(&self, dir: &Path) -> villa::Result<Observed> {
+    fn observe_here(&self, b: &saman::Blocking, dir: &Path) -> villa::Result<Observed> {
         #[cfg(feature = "test-hooks")]
         if let Some(g) = &self.git {
             return observe_by(dir, |d, a| g(d, a));
         }
-        observe(dir)
+        observe(b, dir)
     }
 
     /// A door to a project table of its own, in DIR (`work.db`, made whole when first used): what a test opens its
     /// project with. The same DIR is the same table, so a project keeps its id across a reopen.
-    pub fn in_dir(dir: &Path) -> Door {
-        Door::new(CoordDb::spawn(dir.join(crate::schema::FILE)))
+    pub fn in_dir(b: &saman::Blocking, dir: &Path) -> Door {
+        Door::new(CoordDb::spawn(b, dir.join(crate::schema::FILE)))
     }
 
     /// The project DIR is in: git is read on a blocking thread, then the table is read, and written only when DIR
@@ -777,8 +777,8 @@ impl Door {
         let at = dir.to_path_buf();
         let door = self.clone();
         let observed = saman::blocking::GIT
-            .run("project-observe", move |_b| {
-                door.observe_here(&at).map_err(|e| {
+            .run("project-observe", move |b| {
+                door.observe_here(b, &at).map_err(|e| {
                     // the folder as git could not read it: its real path, so a known place still matches
                     (e, std::fs::canonicalize(&at).unwrap_or(at))
                 })

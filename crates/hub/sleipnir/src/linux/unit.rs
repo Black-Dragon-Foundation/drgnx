@@ -108,9 +108,10 @@ pub fn run_args(r: &UnitReq) -> villa::Result<Vec<String>> {
 }
 
 /// Starts R; the unit's name.
-pub fn start(r: &UnitReq) -> villa::Result<String> {
+pub fn start(b: &saman::Blocking, r: &UnitReq) -> villa::Result<String> {
     let args = run_args(r)?;
     let out = run::limited(
+        b,
         std::path::Path::new("systemd-run"),
         &args,
         &[],
@@ -127,13 +128,13 @@ pub fn start(r: &UnitReq) -> villa::Result<String> {
 }
 
 /// Stops UNIT (and with it the processes in it), without waiting.
-pub fn stop(unit: &str) -> villa::Result<()> {
-    run::systemctl_ok(&["stop", "--no-block", unit]).map(|_| ())
+pub fn stop(b: &saman::Blocking, unit: &str) -> villa::Result<()> {
+    run::systemctl_ok(b, &["stop", "--no-block", unit]).map(|_| ())
 }
 
 /// Whether UNIT is running (`active` or still starting).
-pub fn active(unit: &str) -> bool {
-    run::systemctl(&["is-active", unit]).is_ok_and(|o| {
+pub fn active(b: &saman::Blocking, unit: &str) -> bool {
+    run::systemctl(b, &["is-active", unit]).is_ok_and(|o| {
         let s = String::from_utf8_lossy(&o.stdout);
         matches!(s.trim(), "active" | "activating" | "reloading")
     })

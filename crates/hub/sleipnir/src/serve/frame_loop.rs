@@ -25,22 +25,25 @@ pub fn start_log(root: &std::path::Path) -> villa::Result<annall::daily::Guard> 
 
 /// Runs `serve` with CFG on INPUT and OUTPUT until the link ends; the exit status.
 pub fn run<R: Read + Send + 'static, W: Write + Send + 'static>(
+    b: &saman::Blocking,
     cfg: Config,
     input: R,
     output: W,
 ) -> i32 {
-    run_on(cfg, input, output, platform::native)
+    run_on(b, cfg, input, output, platform::native)
 }
 
 /// [`run`] on the platform MAKE builds for the config (the machine's own: [`platform::native`]). The loop writes to
 /// OUTPUT only through its writer thread ([`outbox`]): the frames queued before the end go out before this returns.
 pub fn run_on<R: Read + Send + 'static, W: Write + Send + 'static>(
+    b: &saman::Blocking,
     cfg: Config,
     input: R,
     output: W,
     make: impl FnOnce(&Config) -> villa::Result<Box<dyn Platform>>,
 ) -> i32 {
     run_said(
+        b,
         cfg,
         input,
         output,
@@ -51,6 +54,7 @@ pub fn run_on<R: Read + Send + 'static, W: Write + Send + 'static>(
 
 /// [`run_on`], with the owner's watchdog saying each stand-still of the loop to SAY (`serve`'s log in [`run_on`]).
 pub(super) fn run_said<R: Read + Send + 'static, W: Write + Send + 'static>(
+    b: &saman::Blocking,
     cfg: Config,
     input: R,
     output: W,
@@ -64,7 +68,7 @@ pub(super) fn run_said<R: Read + Send + 'static, W: Write + Send + 'static>(
             return 2;
         }
     };
-    let rc = run_with(cfg, input, out, make, say);
+    let rc = run_with(b, cfg, input, out, make, say);
     // the loop and its end of the queue are gone: the writer writes what is queued, then ends
     annall::done(
         writer.join().map_err(|_| "it panicked"),
@@ -75,6 +79,7 @@ pub(super) fn run_said<R: Read + Send + 'static, W: Write + Send + 'static>(
 
 /// [`run_on`]'s loop, writing to OUTPUT; its watchdog says to SAY.
 fn run_with<R: Read + Send + 'static>(
+    b2: &saman::Blocking,
     cfg: Config,
     input: R,
     output: outbox::Outbox,
@@ -83,7 +88,7 @@ fn run_with<R: Read + Send + 'static>(
 ) -> i32 {
     let (tx, rx) = mpsc::channel();
     let ended = tx.clone();
-    let reading = saman::spawn_thread("serve-link", move || {
+    let reading = saman::spawn_thread("serve-link", move |_b| {
         let mut r = FrameReader::new(BufReader::new(input));
         loop {
             let ev = match r.read() {
@@ -101,7 +106,7 @@ fn run_with<R: Read + Send + 'static>(
         annall::eline!("sleipnir serve: {e}");
         return 2;
     }
-    let mut s = match make(&cfg).and_then(|p| Serve::with_platform(cfg, output, p)) {
+    let mut s = match make(&cfg).and_then(|p| Serve::with_platform(b2, cfg, output, p)) {
         Ok(s) => s,
         Err(e) => {
             annall::eline!("sleipnir serve: {e}");
@@ -115,7 +120,7 @@ fn run_with<R: Read + Send + 'static>(
         annall::eline!("sleipnir serve: {e}");
     }
     beat.busy(3);
-    s.cleanup();
+    s.cleanup(b2);
     loop {
         beat.idle();
         let got = rx.recv_timeout(TICK);
@@ -128,12 +133,12 @@ fn run_with<R: Read + Send + 'static>(
             Ok(Event::Frame(f)) => {
                 s.last_frame = Instant::now();
                 s.heard(&f);
-                if s.handle(f) == Next::Stop {
+                if s.handle(b2, f) == Next::Stop {
                     return 0;
                 }
             }
             Ok(Event::Done(id, done)) => {
-                if s.call_done(id, done) == Next::Stop {
+                if s.call_done(b2, id, done) == Next::Stop {
                     return 0;
                 }
             }
@@ -142,7 +147,7 @@ fn run_with<R: Read + Send + 'static>(
                     return 0;
                 }
             }
-            Ok(Event::Cleaned) => s.cleaned(),
+            Ok(Event::Cleaned) => s.cleaned(b2),
             // an end without `bye` is the hub's link-lost; the attempts run on in their units
             Ok(Event::End) | Err(mpsc::RecvTimeoutError::Disconnected) => return 0,
             Ok(Event::Broken(e)) => {
@@ -152,7 +157,7 @@ fn run_with<R: Read + Send + 'static>(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         beat.busy(2);
-        if s.tick() == Next::Stop {
+        if s.tick(b2) == Next::Stop {
             return 0;
         }
     }

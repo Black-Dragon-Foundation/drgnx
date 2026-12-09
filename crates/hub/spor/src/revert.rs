@@ -266,19 +266,20 @@ impl Store {
     /// Nothing is written.
     pub fn undo_preview(
         &mut self,
+        b: &saman::Blocking,
         s: StreamId,
         w: WriterId,
         ids: &[EventId],
     ) -> villa::Result<Vec<UndoFile>> {
-        let (undone, _) = self.undo_marks(s)?;
+        let (undone, _) = self.undo_marks(b, s)?;
         let targets: Vec<EventId> = ids
             .iter()
             .filter(|i| !undone.contains(i))
             .copied()
             .collect();
-        let mut seq = self.next_seq(s, w)?;
-        let back = self.inverse(s, &targets, w, &mut seq)?;
-        let list = self.list(s)?;
+        let mut seq = self.next_seq(b, s, w)?;
+        let back = self.inverse(b, s, &targets, w, &mut seq)?;
+        let list = self.list(b, s)?;
         // per document: the chars the group wrote and deleted, the chars the inverse takes back and writes again
         let mut docs: BTreeMap<DocId, [usize; 4]> = BTreeMap::new();
         for e in &list {
@@ -303,13 +304,13 @@ impl Store {
             }
         }
         let by_doc: BTreeMap<DocId, PathBuf> =
-            self.paths(s)?.into_iter().map(|(p, d)| (d, p)).collect();
+            self.paths(b, s)?.into_iter().map(|(p, d)| (d, p)).collect();
         let mut out = Vec::new();
         for (doc, [wrote, deleted, fixed_del, fixed_ins]) in docs {
             let Some(path) = by_doc.get(&doc) else {
                 continue;
             };
-            let now: Vec<char> = self.engine(s, doc)?.text().to_vec();
+            let now: Vec<char> = self.engine(b, s, doc)?.text().to_vec();
             let mut after = now.clone();
             for e in &back {
                 match &e.op {
@@ -340,35 +341,47 @@ impl Store {
     /// batch is marked as an undo of `ids` (so a take of the inverse events is the redo). The inverse events it wrote.
     pub fn undo_group(
         &mut self,
+        b: &saman::Blocking,
         s: StreamId,
         w: WriterId,
         ids: &[EventId],
         who: &Cause,
     ) -> villa::Result<Vec<Event>> {
-        let (undone, _) = self.undo_marks(s)?;
+        let (undone, _) = self.undo_marks(b, s)?;
         let targets: Vec<EventId> = ids
             .iter()
             .filter(|i| !undone.contains(i))
             .copied()
             .collect();
-        let mut seq = self.next_seq(s, w)?;
-        let evs = self.inverse(s, &targets, w, &mut seq)?;
+        let mut seq = self.next_seq(b, s, w)?;
+        let evs = self.inverse(b, s, &targets, w, &mut seq)?;
         if evs.is_empty() {
             return Ok(evs);
         }
-        self.take(s, &evs, &undo_cause(who, "undo", &targets), TakeFrom::Tool)?;
+        self.take(
+            b,
+            s,
+            &evs,
+            &undo_cause(who, "undo", &targets),
+            TakeFrom::Tool,
+        )?;
         Ok(evs)
     }
 
     /// The hunks of the take that starts at list index `take`, in order.
-    pub fn take_hunks(&mut self, s: StreamId, take: usize) -> villa::Result<Vec<TakeHunk>> {
-        let takes = self.takes(s)?;
+    pub fn take_hunks(
+        &mut self,
+        b2: &saman::Blocking,
+        s: StreamId,
+        take: usize,
+    ) -> villa::Result<Vec<TakeHunk>> {
+        let takes = self.takes(b2, s)?;
         let Some(row) = takes.iter().find(|t| t.index == take) else {
             return Err(villa::Error::not_found(format!(
                 "the stream has no take at {take}"
             )));
         };
-        let list = self.list(s)?;
+        let list = self.list(b2, s)?;
         let end = (row.index + row.count).min(list.len());
         let evs: Vec<_> = list[row.index.min(end)..end].to_vec();
         // the takes that took events back: their first index and the events
@@ -386,8 +399,11 @@ impl Store {
                 (t.index, ids)
             })
             .collect();
-        let by_doc: BTreeMap<DocId, PathBuf> =
-            self.paths(s)?.into_iter().map(|(p, d)| (d, p)).collect();
+        let by_doc: BTreeMap<DocId, PathBuf> = self
+            .paths(b2, s)?
+            .into_iter()
+            .map(|(p, d)| (d, p))
+            .collect();
         // a delete and the insert that follows it at its place are one hunk (a replacement)
         let mut groups: Vec<Vec<Event>> = Vec::new();
         for e in evs.iter().filter(|e| is_text(&e.op)) {
@@ -421,7 +437,7 @@ impl Store {
             let (mut inserted, mut deleted) = (String::new(), String::new());
             let (mut live_chars, mut live_del): (Vec<(usize, char)>, bool) = (Vec::new(), false);
             let mut stood: Option<usize> = None;
-            let eng = self.engine(s, doc)?;
+            let eng = self.engine(b2, s, doc)?;
             let tip = eng.tip().clone();
             let now: Vec<char> = eng.text().to_vec();
             for e in &g {
@@ -514,11 +530,12 @@ impl Store {
     /// A fork of `parent` for `task` whose base is the version after the parent's first `len` events.
     pub fn fork_at(
         &mut self,
+        b: &saman::Blocking,
         parent: StreamId,
         task: TaskId,
         len: usize,
     ) -> villa::Result<StreamId> {
-        let base = self.version_at(parent, len)?;
+        let base = self.version_at(b, parent, len)?;
         let id = self.next_stream_id()?;
         self.run(
             id,

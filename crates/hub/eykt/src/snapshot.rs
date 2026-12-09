@@ -44,12 +44,13 @@ pub fn repo_of(root: &Path, worktree: &Path) -> PathBuf {
 }
 
 fn git(
+    b: &saman::Blocking,
     repo: &Path,
     worktree: Option<&Path>,
     index: Option<&Path>,
     args: &[&str],
 ) -> villa::Result<String> {
-    let out = git_bytes(repo, worktree, index, args)?;
+    let out = git_bytes(b, repo, worktree, index, args)?;
     Ok(String::from_utf8_lossy(&out).trim().to_string())
 }
 
@@ -57,16 +58,18 @@ fn git(
 /// with WORKTREE as its work tree), with the same environment as the snapshots' own: its output, trimmed.  For the
 /// debug bisect's trees (`debug::bisect`).
 pub fn run_git(
+    b: &saman::Blocking,
     repo: &Path,
     worktree: Option<&Path>,
     index: Option<&Path>,
     args: &[&str],
 ) -> villa::Result<String> {
-    git(repo, worktree, index, args)
+    git(b, repo, worktree, index, args)
 }
 
 /// [`git`]'s output as it is: not trimmed, not decoded.
 fn git_bytes(
+    b: &saman::Blocking,
     repo: &Path,
     worktree: Option<&Path>,
     index: Option<&Path>,
@@ -89,7 +92,7 @@ fn git_bytes(
     }
     let out = c
         .args(args)
-        .output()
+        .output(b)
         .map_err(|e| villa::Error::invalid(format!("git: {e}")))?;
     if !out.status.success() {
         return Err(villa::Error::invalid(format!(
@@ -102,9 +105,16 @@ fn git_bytes(
 }
 
 /// PATH's bytes in TREE of WORKTREE's shadow repository (the worktree is not looked at).
-pub fn blob(root: &Path, worktree: &Path, tree: &str, path: &str) -> villa::Result<Vec<u8>> {
+pub fn blob(
+    b: &saman::Blocking,
+    root: &Path,
+    worktree: &Path,
+    tree: &str,
+    path: &str,
+) -> villa::Result<Vec<u8>> {
     let repo = repo_of(root, worktree);
     git_bytes(
+        b,
         &repo,
         None,
         None,
@@ -113,9 +123,16 @@ pub fn blob(root: &Path, worktree: &Path, tree: &str, path: &str) -> villa::Resu
 }
 
 /// PATH's blob id in TREE of WORKTREE's shadow repository; none when TREE has no such file.
-pub fn blob_id(root: &Path, worktree: &Path, tree: &str, path: &str) -> Option<String> {
+pub fn blob_id(
+    b: &saman::Blocking,
+    root: &Path,
+    worktree: &Path,
+    tree: &str,
+    path: &str,
+) -> Option<String> {
     let repo = repo_of(root, worktree);
     git(
+        b,
         &repo,
         None,
         None,
@@ -127,6 +144,7 @@ pub fn blob_id(root: &Path, worktree: &Path, tree: &str, path: &str) -> Option<S
 
 /// The unified diff of PATH between FROM_TREE and TO_TREE of WORKTREE's shadow repository.
 pub fn patch(
+    b: &saman::Blocking,
     root: &Path,
     worktree: &Path,
     from_tree: &str,
@@ -135,6 +153,7 @@ pub fn patch(
 ) -> villa::Result<String> {
     let repo = repo_of(root, worktree);
     let out = git_bytes(
+        b,
         &repo,
         None,
         None,
@@ -175,21 +194,30 @@ pub fn excludes(extra: &[String]) -> Vec<String> {
 /// A tree of WORKTREE, kept as `refs/drgnx/s/<SID>/<SEQ>` in its shadow repository under ROOT; answers the tree id.
 /// EXTRA are more paths to leave out (relative to the worktree).  Blocking: callers run it off the async threads.
 pub fn take(
+    b: &saman::Blocking,
     root: &Path,
     worktree: &Path,
     sid: &str,
     seq: u64,
     extra: &[String],
 ) -> villa::Result<String> {
-    let (_, tree) = write_tree(root, worktree, sid, extra)?;
-    put(root, worktree, sid, seq, &tree)?;
+    let (_, tree) = write_tree(b, root, worktree, sid, extra)?;
+    put(b, root, worktree, sid, seq, &tree)?;
     Ok(tree)
 }
 
 /// TREE kept as SID's step SEQ (`refs/drgnx/s/<SID>/<SEQ>`) in WORKTREE's shadow repository under ROOT.
-fn put(root: &Path, worktree: &Path, sid: &str, seq: u64, tree: &str) -> villa::Result<()> {
+fn put(
+    b: &saman::Blocking,
+    root: &Path,
+    worktree: &Path,
+    sid: &str,
+    seq: u64,
+    tree: &str,
+) -> villa::Result<()> {
     let name = format!("refs/drgnx/s/{}/{seq}", safe(sid));
     git(
+        b,
         &repo_of(root, worktree),
         None,
         None,
@@ -206,21 +234,27 @@ fn turn_ref(sid: &str) -> String {
 /// A tree of WORKTREE as it is before SID's turn reaches its agent, through an index of its own (the step writer's is
 /// never shared) and held by a ref until [`put_turn_tree`] keeps it as the turn's first step, so a collection in
 /// between does not remove it.
-pub fn turn_tree(root: &Path, worktree: &Path, sid: &str) -> villa::Result<String> {
-    let (repo, tree) = write_tree(root, worktree, &format!("turn-{sid}"), &[])?;
-    git(&repo, None, None, &["update-ref", &turn_ref(sid), &tree])?;
+pub fn turn_tree(
+    b: &saman::Blocking,
+    root: &Path,
+    worktree: &Path,
+    sid: &str,
+) -> villa::Result<String> {
+    let (repo, tree) = write_tree(b, root, worktree, &format!("turn-{sid}"), &[])?;
+    git(b, &repo, None, None, &["update-ref", &turn_ref(sid), &tree])?;
     Ok(tree)
 }
 
 /// TREE (a [`turn_tree`]) kept as SID's step SEQ, and its holding ref gone.
 pub fn put_turn_tree(
+    b: &saman::Blocking,
     root: &Path,
     worktree: &Path,
     sid: &str,
     seq: u64,
     tree: &str,
 ) -> villa::Result<()> {
-    put_held(root, worktree, sid, seq, tree, &turn_ref(sid))
+    put_held(b, root, worktree, sid, seq, tree, &turn_ref(sid))
 }
 
 /// The refs that hold SID's trees taken before a write ([`write_tree_before`]), each until its step is written.
@@ -231,9 +265,15 @@ fn write_refs(sid: &str) -> String {
 /// A tree of WORKTREE as it is before the hub serves one of SID's agent's writes: the checkpoint of the edit steps that
 /// closed before it and whose rows are not written yet.  Through an index of its own, and held by a ref until
 /// [`put_write_tree`] keeps it as a step's.
-pub fn write_tree_before(root: &Path, worktree: &Path, sid: &str) -> villa::Result<String> {
-    let (repo, tree) = write_tree(root, worktree, &format!("write-{sid}"), &[])?;
+pub fn write_tree_before(
+    b: &saman::Blocking,
+    root: &Path,
+    worktree: &Path,
+    sid: &str,
+) -> villa::Result<String> {
+    let (repo, tree) = write_tree(b, root, worktree, &format!("write-{sid}"), &[])?;
     git(
+        b,
         &repo,
         None,
         None,
@@ -244,6 +284,7 @@ pub fn write_tree_before(root: &Path, worktree: &Path, sid: &str) -> villa::Resu
 
 /// TREE (a [`write_tree_before`]) kept as SID's step SEQ, and its holding ref gone.
 pub fn put_write_tree(
+    b: &saman::Blocking,
     root: &Path,
     worktree: &Path,
     sid: &str,
@@ -251,6 +292,7 @@ pub fn put_write_tree(
     tree: &str,
 ) -> villa::Result<()> {
     put_held(
+        b,
         root,
         worktree,
         sid,
@@ -262,6 +304,7 @@ pub fn put_write_tree(
 
 /// TREE kept as SID's step SEQ, and the ref HELD that held it until then gone.
 fn put_held(
+    b: &saman::Blocking,
     root: &Path,
     worktree: &Path,
     sid: &str,
@@ -269,8 +312,9 @@ fn put_held(
     tree: &str,
     held: &str,
 ) -> villa::Result<()> {
-    put(root, worktree, sid, seq, tree)?;
+    put(b, root, worktree, sid, seq, tree)?;
     git(
+        b,
         &repo_of(root, worktree),
         None,
         None,
@@ -281,18 +325,30 @@ fn put_held(
 
 /// A tree of WORKTREE when the user took SID's wheel, kept as `refs/drgnx/s/<SID>/wheel` (so it goes with the
 /// session's other refs); answers the tree id.  Blocking.
-pub fn take_held(root: &Path, worktree: &Path, sid: &str) -> villa::Result<String> {
-    let (repo, tree) = write_tree(root, worktree, &format!("wheel-{sid}"), &[])?;
+pub fn take_held(
+    b: &saman::Blocking,
+    root: &Path,
+    worktree: &Path,
+    sid: &str,
+) -> villa::Result<String> {
+    let (repo, tree) = write_tree(b, root, worktree, &format!("wheel-{sid}"), &[])?;
     let name = format!("refs/drgnx/s/{}/wheel", safe(sid));
-    git(&repo, None, None, &["update-ref", &name, &tree])?;
+    git(b, &repo, None, None, &["update-ref", &name, &tree])?;
     Ok(tree)
 }
 
 /// The unified diff of every file of WORKTREE from FROM_TREE to what it holds now (a tree written through an index of its
 /// own, never the step writer's, kept nowhere).  Blocking.
-pub fn diff_now(root: &Path, worktree: &Path, sid: &str, from_tree: &str) -> villa::Result<String> {
-    let (repo, tree) = write_tree(root, worktree, &format!("diff-{sid}"), &[])?;
+pub fn diff_now(
+    b: &saman::Blocking,
+    root: &Path,
+    worktree: &Path,
+    sid: &str,
+    from_tree: &str,
+) -> villa::Result<String> {
+    let (repo, tree) = write_tree(b, root, worktree, &format!("diff-{sid}"), &[])?;
     let out = git_bytes(
+        b,
         &repo,
         None,
         None,
@@ -304,24 +360,26 @@ pub fn diff_now(root: &Path, worktree: &Path, sid: &str, from_tree: &str) -> vil
 /// The tree of WORKTREE with the persistent index of KEY, written into its shadow repository; the repository and the
 /// tree id.
 fn write_tree(
+    b: &saman::Blocking,
     root: &Path,
     worktree: &Path,
     key: &str,
     extra: &[String],
 ) -> villa::Result<(PathBuf, String)> {
     let repo = repo_of(root, worktree);
-    let tree = write_tree_in(&repo, worktree, key, extra)?;
+    let tree = write_tree_in(b, &repo, worktree, key, extra)?;
     Ok((repo, tree))
 }
 
 /// The tree of WORKTREE with the persistent index of KEY, written into the shadow repository REPO; the tree id.
 fn write_tree_in(
+    b: &saman::Blocking,
     repo: &Path,
     worktree: &Path,
     key: &str,
     extra: &[String],
 ) -> villa::Result<String> {
-    made(repo)?;
+    made(b, repo)?;
     let index = repo.join(format!("index-{}", safe(key)));
     let mut add: Vec<String> = ["add", "-A", "--ignore-errors", "--", "."]
         .iter()
@@ -329,21 +387,21 @@ fn write_tree_in(
         .collect();
     add.extend(excludes(extra));
     let add: Vec<&str> = add.iter().map(String::as_str).collect();
-    git(repo, Some(worktree), Some(&index), &add)?;
-    git(repo, Some(worktree), Some(&index), &["write-tree"])
+    git(b, repo, Some(worktree), Some(&index), &add)?;
+    git(b, repo, Some(worktree), Some(&index), &["write-tree"])
 }
 
 /// WORKTREE's shadow repository under ROOT, made when it is missing: its path (a sent debug run's files go in).
-pub fn ensure_repo(root: &Path, worktree: &Path) -> villa::Result<PathBuf> {
+pub fn ensure_repo(b: &saman::Blocking, root: &Path, worktree: &Path) -> villa::Result<PathBuf> {
     let repo = repo_of(root, worktree);
-    made(&repo)?;
+    made(b, &repo)?;
     Ok(repo)
 }
 
 /// The shadow repository REPO, made when it is missing: `git init` in a folder of its own beside it, then renamed into
 /// place, so snapshots taken at once (a turn's and a base's, a session's first two) never init the same folder, where
 /// one's template copy fails on the other's files.  A rename that loses to another's leaves that one.
-fn made(repo: &Path) -> villa::Result<()> {
+fn made(b: &saman::Blocking, repo: &Path) -> villa::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     if repo.join("HEAD").exists() {
@@ -364,8 +422,8 @@ fn made(repo: &Path) -> villa::Result<()> {
     annall::done(std::fs::remove_dir_all(&tmp), "std::fs::remove_dir_all");
     let done = std::fs::create_dir(&tmp)
         .map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))
-        .and_then(|()| git(&tmp, None, None, &["init", "--bare", "-q", "."]))
-        .and_then(|_| match eitri::fs::rename(&tmp, repo) {
+        .and_then(|()| git(b, &tmp, None, None, &["init", "--bare", "-q", "."]))
+        .and_then(|_| match eitri::fs::rename(b, &tmp, repo) {
             Ok(()) => Ok(()),
             Err(_) if repo.join("HEAD").exists() => Ok(()),
             Err(e) => Err(villa::Error::io(format!("{}: {e}", repo.display()))),
@@ -377,12 +435,13 @@ fn made(repo: &Path) -> villa::Result<()> {
 /// The tree of WORKTREE as it is when it is made, kept as `refs/drgnx/base/<hash>` in its shadow repository: the base
 /// the interim diffs measure from (an agent's own tree never runs git for it). KEY names the index it is written
 /// through (its branch or session). None when it cannot be taken.
-pub fn take_base(root: &Path, worktree: &Path, key: &str) -> Option<String> {
-    let (repo, tree) = write_tree(root, worktree, &format!("base-{key}"), &[])
+pub fn take_base(b: &saman::Blocking, root: &Path, worktree: &Path, key: &str) -> Option<String> {
+    let (repo, tree) = write_tree(b, root, worktree, &format!("base-{key}"), &[])
         .map_err(|e| tracing::warn!("base snapshot not taken: {e}"))
         .ok()?;
     let stem = repo.file_stem()?.to_string_lossy().into_owned();
     git(
+        b,
         &repo,
         None,
         None,
@@ -406,12 +465,12 @@ pub struct FileCount {
 /// through `eitri` (a link in any component and a FIFO are refused at once).  A `.git` file (a linked worktree) is
 /// followed through its `gitdir:` and that folder's `commondir`.  Runs no git.  An agent writes these files, so a ref
 /// name must stay under `refs/` and only a full hex object id is ever answered: a hint, checked before use.
-pub fn head_of(worktree: &Path) -> Option<String> {
+pub fn head_of(b2: &saman::Blocking, worktree: &Path) -> Option<String> {
     use eitri::{Kind, open_beneath, open_path, read_regular};
     use std::os::fd::{AsFd, BorrowedFd};
     const MAX: u64 = 1 << 20;
     let text = |dir: BorrowedFd<'_>, rel: &str| -> Option<String> {
-        String::from_utf8(read_regular(dir, Path::new(rel), MAX).ok()?).ok()
+        String::from_utf8(read_regular(b2, dir, Path::new(rel), MAX).ok()?).ok()
     };
     let is_id = |s: &str| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit());
     let wt = rustix::fs::open(
@@ -430,9 +489,9 @@ pub fn head_of(worktree: &Path) -> Option<String> {
         // the folder the hub was told (`/tmp`, `/var` on macOS) may lie behind one
         let base = std::fs::canonicalize(worktree).unwrap_or_else(|_| worktree.to_owned());
         let to = base.join(line.trim_end().strip_prefix("gitdir: ")?);
-        let gitdir = open_path(&to, Kind::Dir).ok()?.fd;
+        let gitdir = open_path(b2, &to, Kind::Dir).ok()?.fd;
         let common = text(gitdir.as_fd(), "commondir")
-            .and_then(|c| open_path(&to.join(c.trim_end()), Kind::Dir).ok());
+            .and_then(|c| open_path(b2, &to.join(c.trim_end()), Kind::Dir).ok());
         (gitdir, common.map(|p| p.fd))
     };
     let refs = common.as_ref().unwrap_or(&gitdir).as_fd();
@@ -464,13 +523,20 @@ pub fn head_of(worktree: &Path) -> Option<String> {
 
 /// The tree of SID's nearest snapshot at or below step SEQ in WORKTREE's shadow repository (`refs/drgnx/s/<sid>/<n>`
 /// with the largest N not above SEQ); none when it has none.
-pub fn tree_at(root: &Path, worktree: &Path, sid: &str, seq: i64) -> Option<String> {
+pub fn tree_at(
+    b: &saman::Blocking,
+    root: &Path,
+    worktree: &Path,
+    sid: &str,
+    seq: i64,
+) -> Option<String> {
     let repo = repo_of(root, worktree);
     if !repo.join("HEAD").exists() {
         return None;
     }
     let prefix = format!("refs/drgnx/s/{}/", safe(sid));
     let out = git(
+        b,
         &repo,
         None,
         None,
@@ -499,6 +565,7 @@ pub struct TreeChange {
 /// The paths that differ between FROM and TO of WORKTREE's shadow repository, with both sides' modes
 /// (`diff-tree -r -z --raw --no-renames`, in the shadow repository only: the worktree is never looked at).
 pub fn changed(
+    b2: &saman::Blocking,
     root: &Path,
     worktree: &Path,
     from: &str,
@@ -507,6 +574,7 @@ pub fn changed(
     use std::os::unix::ffi::OsStrExt;
     let repo = repo_of(root, worktree);
     let out = git_bytes(
+        b2,
         &repo,
         None,
         None,
@@ -585,6 +653,7 @@ fn make_parents(dir: std::os::fd::BorrowedFd<'_>, rel: &Path) -> Result<(), eitr
 /// What TARGET holds now, written as a tree into SOURCE's shadow repository under ROOT (an index of TARGET's own; git
 /// runs in the shadow repository only, with TARGET as its work tree), less the secret files and EXTRA.
 pub fn tree_now(
+    b: &saman::Blocking,
     root: &Path,
     source: &Path,
     target: &Path,
@@ -595,6 +664,7 @@ pub fn tree_now(
         .trim_end_matches(".git")
         .to_string();
     write_tree_in(
+        b,
         &repo_of(root, source),
         target,
         &format!("restore-{key}"),
@@ -603,8 +673,15 @@ pub fn tree_now(
 }
 
 /// TREE kept as the ref NAME (`refs/drgnx/…`) of WORKTREE's shadow repository under ROOT, so it is never pruned.
-pub fn keep(root: &Path, worktree: &Path, name: &str, tree: &str) -> villa::Result<()> {
+pub fn keep(
+    b: &saman::Blocking,
+    root: &Path,
+    worktree: &Path,
+    name: &str,
+    tree: &str,
+) -> villa::Result<()> {
     git(
+        b,
         &repo_of(root, worktree),
         None,
         None,
@@ -615,15 +692,27 @@ pub fn keep(root: &Path, worktree: &Path, name: &str, tree: &str) -> villa::Resu
 
 /// A tree of WORKTREE written through the persistent index of KEY and kept as the ref NAME (`refs/drgnx/…`) of its
 /// shadow repository under ROOT, so it is never pruned (a debug run's launch snapshot); answers the tree id. Blocking.
-pub fn take_kept(root: &Path, worktree: &Path, key: &str, name: &str) -> villa::Result<String> {
-    let (repo, tree) = write_tree(root, worktree, key, &[])?;
-    git(&repo, None, None, &["update-ref", name, &tree])?;
+pub fn take_kept(
+    b: &saman::Blocking,
+    root: &Path,
+    worktree: &Path,
+    key: &str,
+    name: &str,
+) -> villa::Result<String> {
+    let (repo, tree) = write_tree(b, root, worktree, key, &[])?;
+    git(b, &repo, None, None, &["update-ref", name, &tree])?;
     Ok(tree)
 }
 
 /// The ref NAME of WORKTREE's shadow repository under ROOT gone (its tree is collected with the next prune). Blocking.
-pub fn drop_kept(root: &Path, worktree: &Path, name: &str) -> villa::Result<()> {
+pub fn drop_kept(
+    b: &saman::Blocking,
+    root: &Path,
+    worktree: &Path,
+    name: &str,
+) -> villa::Result<()> {
     git(
+        b,
         &repo_of(root, worktree),
         None,
         None,
@@ -639,6 +728,7 @@ pub fn drop_kept(root: &Path, worktree: &Path, name: &str) -> villa::Result<()> 
 /// TARGET holds now is first written as a tree into the same shadow repository (git runs there only, with TARGET as
 /// its work tree, as a snapshot does).  Nothing is chmodded through a path; a write that fails is listed, not fatal.
 pub fn restore_into(
+    b2: &saman::Blocking,
     root: &Path,
     source: &Path,
     target: &Path,
@@ -649,8 +739,8 @@ pub fn restore_into(
 ) -> villa::Result<Restored> {
     use std::os::fd::AsFd;
     let repo = repo_of(root, source);
-    let now = tree_now(root, source, target, extra)?;
-    let changes = changed(root, source, &now, to)?;
+    let now = tree_now(b2, root, source, target, extra)?;
+    let changes = changed(b2, root, source, &now, to)?;
     let dir = rustix::fs::open(
         target,
         rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
@@ -669,11 +759,11 @@ pub fn restore_into(
         }
         let bytes = || -> Result<Vec<u8>, eitri::FsError> {
             let blob = c.to_blob.as_deref().unwrap_or_default();
-            git_bytes(&repo, None, None, &["cat-file", "blob", blob])
+            git_bytes(b2, &repo, None, None, &["cat-file", "blob", blob])
                 .map_err(|e| eitri::FsError::Io(std::io::Error::other(e)))
         };
         let done = match c.to_mode {
-            0 => eitri::remove_beneath(dir, &c.path),
+            0 => eitri::remove_beneath(b2, dir, &c.path),
             0o100644 | 0o100755 => bytes().and_then(|b| {
                 make_parents(dir, &c.path)?;
                 eitri::write_regular(dir, &c.path, &b, c.to_mode & 0o777)
@@ -721,7 +811,7 @@ pub fn size(repos: &[PathBuf]) -> u64 {
 /// Bring REPOS (a project's shadow repositories) under CAP bytes: the refs of FINISHED sessions (oldest first) go one
 /// session at a time, then the repositories are collected (`git gc --prune=now`).  A running session's refs are never
 /// removed: over the cap with no finished session left answers [`Pruned::Stop`].
-pub fn prune(repos: &[PathBuf], cap: u64, finished: &[String]) -> Pruned {
+pub fn prune(b: &saman::Blocking, repos: &[PathBuf], cap: u64, finished: &[String]) -> Pruned {
     if size(repos) <= cap {
         return Pruned::Fits;
     }
@@ -731,6 +821,7 @@ pub fn prune(repos: &[PathBuf], cap: u64, finished: &[String]) -> Pruned {
         let mut any = false;
         for repo in repos {
             let Ok(refs) = git(
+                b,
                 repo,
                 None,
                 None,
@@ -739,20 +830,21 @@ pub fn prune(repos: &[PathBuf], cap: u64, finished: &[String]) -> Pruned {
                 continue;
             };
             for r in refs.lines().filter(|l| !l.is_empty()) {
-                any |= git(repo, None, None, &["update-ref", "-d", r]).is_ok();
+                any |= git(b, repo, None, None, &["update-ref", "-d", r]).is_ok();
             }
             annall::done(
-                git(repo, None, None, &["update-ref", "-d", &turn_ref(sid)]),
+                git(b, repo, None, None, &["update-ref", "-d", &turn_ref(sid)]),
                 "git",
             );
             if let Ok(held) = git(
+                b,
                 repo,
                 None,
                 None,
                 &["for-each-ref", "--format=%(refname)", &write_refs(sid)],
             ) {
                 for r in held.lines().filter(|l| !l.is_empty()) {
-                    annall::done(git(repo, None, None, &["update-ref", "-d", r]), "git");
+                    annall::done(git(b, repo, None, None, &["update-ref", "-d", r]), "git");
                 }
             }
             annall::done(
@@ -776,7 +868,10 @@ pub fn prune(repos: &[PathBuf], cap: u64, finished: &[String]) -> Pruned {
         }
         gone.push(sid.clone());
         for repo in repos {
-            annall::done(git(repo, None, None, &["gc", "-q", "--prune=now"]), "git");
+            annall::done(
+                git(b, repo, None, None, &["gc", "-q", "--prune=now"]),
+                "git",
+            );
         }
         if size(repos) <= cap {
             return Pruned::Freed(gone);

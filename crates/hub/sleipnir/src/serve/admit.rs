@@ -83,6 +83,7 @@ pub struct Admitted {
 /// included), asks `forseti::admit`, sizes the grant and writes the reservation, held by this process (PID with its
 /// start time) until the attempt's job-exec takes it over.
 pub fn admit(
+    b: &saman::Blocking,
     probe: &dyn Platform,
     limits: &Limits,
     scheduler: &str,
@@ -94,7 +95,7 @@ pub fn admit(
     let rs = probe.reservations();
     rs.with_admit_lock(|| {
         let mut m = probe
-            .machine(now, limits)
+            .machine(b, now, limits)
             .map_err(|e| Refused::because(format!("the machine can't be read: {e}")))?;
         m.running = ours.to_vec();
         m.last_start = last.at;
@@ -192,6 +193,7 @@ impl HeadHere {
 /// (held by SCHEDULER) then holds the share it added, so no scheduler admits into it. None: no grow; a grow APPLY
 /// couldn't carry out leaves the reservation as it was.
 pub fn grow(
+    b: &saman::Blocking,
     probe: &dyn Platform,
     limits: &Limits,
     scheduler: &str,
@@ -203,7 +205,7 @@ pub fn grow(
     let rs = probe.reservations();
     rs.with_admit_lock(|| {
         let mut m = probe
-            .machine(now, limits)
+            .machine(b, now, limits)
             .map_err(|e| Refused::because(format!("the machine can't be read: {e}")))?;
         m.running = ours.to_vec();
         let budget = forseti::budget(&m, limits);

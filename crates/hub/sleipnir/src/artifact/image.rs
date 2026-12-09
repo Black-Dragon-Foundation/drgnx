@@ -285,11 +285,12 @@ const MOVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// `podman save --format oci-archive` of image ID into the new file AT (artifact placement spec §6.2): an OCI archive
 /// keeps the image's id through a `load`, whatever format it was built in.
-pub fn save(id: &str, at: &std::path::Path) -> villa::Result<()> {
+pub fn save(b: &saman::Blocking, id: &str, at: &std::path::Path) -> villa::Result<()> {
     let at_s = at
         .to_str()
         .ok_or_else(|| villa::Error::invalid("not a UTF-8 path"))?;
     let out = crate::tool::limited(
+        b,
         std::path::Path::new("podman"),
         &["save", "--format", "oci-archive", "-o", at_s, id],
         &[],
@@ -306,11 +307,12 @@ pub fn save(id: &str, at: &std::path::Path) -> villa::Result<()> {
 }
 
 /// `podman load` of the archive AT: the id of the image it loaded.
-pub fn load(at: &std::path::Path) -> villa::Result<String> {
+pub fn load(b2: &saman::Blocking, at: &std::path::Path) -> villa::Result<String> {
     let at_s = at
         .to_str()
         .ok_or_else(|| villa::Error::invalid("not a UTF-8 path"))?;
     let out = crate::tool::limited(
+        b2,
         std::path::Path::new("podman"),
         &["load", "-q", "-i", at_s],
         &[],
@@ -329,14 +331,15 @@ pub fn load(at: &std::path::Path) -> villa::Result<String> {
     if bare.len() == 64 && bare.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(bare.to_string())
     } else {
-        id_of(last)
+        id_of(b2, last)
     }
 }
 
 /// The label of image ID (the artifact key it was built for), read from podman; none: it has none.
-pub fn label_of(id: &str) -> villa::Result<Option<String>> {
+pub fn label_of(b: &saman::Blocking, id: &str) -> villa::Result<Option<String>> {
     let format = format!("{{{{ index .Config.Labels \"{}\" }}}}", super::LABEL);
     let out = crate::tool::limited(
+        b,
         std::path::Path::new("podman"),
         &["image", "inspect", "--format", &format, id],
         &[],
@@ -353,8 +356,9 @@ pub fn label_of(id: &str) -> villa::Result<Option<String>> {
 }
 
 /// The ID podman gives image REFERENCE (`podman image inspect`).
-pub fn id_of(reference: &str) -> villa::Result<String> {
+pub fn id_of(b: &saman::Blocking, reference: &str) -> villa::Result<String> {
     let out = crate::tool::limited(
+        b,
         std::path::Path::new("podman"),
         &["image", "inspect", "--format", "{{.Id}}", reference],
         &[],

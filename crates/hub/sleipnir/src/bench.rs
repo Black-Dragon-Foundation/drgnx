@@ -158,22 +158,23 @@ fn link_hint() -> Option<u64> {
 }
 
 /// Runs the bench with ROOT as the runner folder and IMAGE as its image; the result and the caps it ran under.
-pub fn run(root: &Path, image: &str) -> villa::Result<(BenchResult, Timings)> {
+pub fn run(b: &saman::Blocking, root: &Path, image: &str) -> villa::Result<(BenchResult, Timings)> {
     let dir = root.join("bench");
     let (src, target) = (dir.join("src"), dir.join("target"));
     for d in [&src, &target] {
         fs::create_dir_all(d)
             .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())).with_source(e))?;
     }
-    slices::ensure_tree(crate::serve::SLICE_ROOT, forseti::Profile::Dedicated)?;
+    slices::ensure_tree(b, crate::serve::SLICE_ROOT, forseti::Profile::Dedicated)?;
     let args = argv(image, &src, &target)?;
     let name = format!("{PREFIX}{ID}");
-    let out = run::limited(Path::new("podman"), &args, &[], LIMIT);
+    let out = run::limited(b, Path::new("podman"), &args, &[], LIMIT);
     let out = match out {
         Ok(o) => o,
         Err(e) => {
             // the container may be gone already; what is left is the bench's own failure
             if let Err(rm) = run::limited(
+                b,
                 Path::new("podman"),
                 &["rm", "-f", "-t", "0", &name],
                 &[],

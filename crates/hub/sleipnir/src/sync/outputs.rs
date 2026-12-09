@@ -198,7 +198,7 @@ fn sync_mtimes(
 }
 
 /// Removes the files under DIR that were neither read nor written since CUTOFF (epoch seconds); links are not followed.
-fn drop_unread(root: &Path, dir: &Path, cutoff: u64) -> villa::Result<()> {
+fn drop_unread(b: &saman::Blocking, root: &Path, dir: &Path, cutoff: u64) -> villa::Result<()> {
     let Ok(rd) = fs::read_dir(dir) else {
         return Ok(());
     };
@@ -208,11 +208,11 @@ fn drop_unread(root: &Path, dir: &Path, cutoff: u64) -> villa::Result<()> {
             continue;
         };
         if m.is_dir() {
-            drop_unread(root, &p, cutoff)?;
+            drop_unread(b, root, &p, cutoff)?;
         } else if (m.atime().max(m.mtime()) as u64) < cutoff
             && let Ok(rel) = p.strip_prefix(root)
         {
-            remove_beneath(root, rel).map_err(|e| io_err("a file to trim", e))?;
+            remove_beneath(b, root, rel).map_err(|e| io_err("a file to trim", e))?;
         }
     }
     Ok(())
@@ -434,11 +434,12 @@ impl Pool {
     /// [`Pool::release_with`] with no cost measured.
     pub fn release(
         &mut self,
+        b: &saman::Blocking,
         l: Lease,
         worktree: &str,
         tree: &[(String, String)],
     ) -> villa::Result<()> {
-        self.release_with(l, worktree, tree, None)
+        self.release_with(b, l, worktree, tree, None)
     }
 
     /// L's job ended at TREE on WORKTREE, costing COST_S (`max(cpu_s, wall_s)`; none: not measured): the folder records
@@ -446,6 +447,7 @@ impl Pool {
     /// spec §5.1); a folder over the folder cap is trimmed by its `drop-order` now.
     pub fn release_with(
         &mut self,
+        b: &saman::Blocking,
         l: Lease,
         worktree: &str,
         tree: &[(String, String)],
@@ -473,14 +475,21 @@ impl Pool {
             reg.record_borrow(&rel.display().to_string(), l.borrow, cost)?;
         }
         if blocks_bytes(&l.dir.join("data")) > self.cap {
-            self.trim_released(&part, &l, &meta.trim, now)?;
+            self.trim_released(b, &part, &l, &meta.trim, now)?;
         }
         Ok(())
     }
 
     /// L's folder, over the cap at its release, trimmed by T: under PART's lock, and only once no job holds the folder
     /// (the released lease's own lock turns exclusive; a job-exec that still holds it keeps the folder as it is).
-    fn trim_released(&self, part: &Path, l: &Lease, t: &TrimDecl, now: u64) -> villa::Result<()> {
+    fn trim_released(
+        &self,
+        b: &saman::Blocking,
+        part: &Path,
+        l: &Lease,
+        t: &TrimDecl,
+        now: u64,
+    ) -> villa::Result<()> {
         let gate = eitri::open_lock(std::path::Path::new(&part.join("lock")), 0o600)
             .map_err(|e| io_err("its lock", e))?;
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
@@ -490,7 +499,8 @@ impl Pool {
             return Ok(());
         }
         drop(gate);
-        self.trim_held(&l.dir, t, self.cap, None, now).map(|_| ())
+        self.trim_held(b, &l.dir, t, self.cap, None, now)
+            .map(|_| ())
     }
 
     /// Trims folder N of K's partition, unless a job holds it: files under `t.dirs` unread for `unread_days` (the
@@ -498,6 +508,7 @@ impl Pool {
     /// output has no rule. Returns the bytes freed; the folder stays.
     pub fn trim(
         &mut self,
+        b: &saman::Blocking,
         k: &PoolSlot,
         n: u32,
         t: &TrimDecl,
@@ -506,12 +517,15 @@ impl Pool {
         now: u64,
     ) -> villa::Result<u64> {
         let dir = self.partition(k).join(format!("o{n}"));
-        Ok(self.trim_dir(&dir, t, cap, unread_days, now)?.unwrap_or(0))
+        Ok(self
+            .trim_dir(b, &dir, t, cap, unread_days, now)?
+            .unwrap_or(0))
     }
 
     /// `trim` of the folder DIR; none when a job holds it.
     fn trim_dir(
         &self,
+        b: &saman::Blocking,
         dir: &Path,
         t: &TrimDecl,
         cap: u64,
@@ -531,12 +545,13 @@ impl Pool {
         }
         // held now: a borrow takes another folder while this one is trimmed
         drop(gate);
-        self.trim_held(dir, t, cap, unread_days, now).map(Some)
+        self.trim_held(b, dir, t, cap, unread_days, now).map(Some)
     }
 
     /// `trim` of the folder DIR, which the caller holds exclusively: the bytes freed.
     fn trim_held(
         &self,
+        b: &saman::Blocking,
         dir: &Path,
         t: &TrimDecl,
         cap: u64,
@@ -548,14 +563,14 @@ impl Pool {
         let days = u64::from(unread_days.unwrap_or(t.unread_days));
         let cutoff = now.saturating_sub(days * DAY_S);
         for d in &t.dirs {
-            drop_unread(&self.root, &data.join(d), cutoff)?;
+            drop_unread(b, &self.root, &data.join(d), cutoff)?;
         }
         let mut size = blocks_bytes(&data);
         if size > cap {
             if *t == TrimDecl::default() {
                 for c in subdirs(&data) {
                     if let Ok(rel) = c.strip_prefix(&self.root) {
-                        remove_beneath(&self.root, rel)
+                        remove_beneath(b, &self.root, rel)
                             .map_err(|e| io_err("a folder to empty", e))?;
                     }
                 }
@@ -568,7 +583,7 @@ impl Pool {
                 let Ok(rel) = rel.strip_prefix(&self.root) else {
                     continue;
                 };
-                match remove_beneath(&self.root, rel) {
+                match remove_beneath(b, &self.root, rel) {
                     Err(e) if e.kind() != io::ErrorKind::NotFound => {
                         return Err(io_err("an entry to drop", e));
                     }

@@ -167,7 +167,7 @@ pub fn watch(slice: std::path::PathBuf, pattern: Option<&str>) -> Option<Watch> 
     };
     let stop = saman::Cancel::new();
     let flag = stop.clone();
-    match saman::spawn_thread("sleipnir-peaks", move || {
+    match saman::spawn_thread("sleipnir-peaks", move |_b| {
         while !flag.is_cancelled() {
             sampler.sample(scan(&slice));
             stund::sleep_blocking(EVERY);

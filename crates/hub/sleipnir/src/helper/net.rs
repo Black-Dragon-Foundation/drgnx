@@ -75,7 +75,7 @@ impl KeySource for KeyServer {
             request.to_string(),
         );
         Box::pin(async move {
-            let a = saman::spawn_blocking("job-helper-key-answer", move || {
+            let a = saman::spawn_blocking("job-helper-key-answer", move |_b| {
                 keys::answer(&store, &dir, wait, &req)
             })
             .await

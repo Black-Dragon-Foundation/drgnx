@@ -230,12 +230,12 @@ impl Keymap {
 
     /// Keep the user's decisions in FILE (the user's `keys.toml`): read now (a missing file is no decisions), and written
     /// atomically after every rebinding or unbinding, so a restart finds them.
-    pub fn attach_user_file(&mut self, file: &Path) -> villa::Result<()> {
+    pub fn attach_user_file(&mut self, b: &saman::Blocking, file: &Path) -> villa::Result<()> {
         self.user_file = Some(file.to_path_buf());
         if !file.exists() {
             return Ok(());
         }
-        let bytes = read_file(file)?;
+        let bytes = read_file(b, file)?;
         let (overrides, problems) = parse_user(&bytes)?;
         if let Some(p) = problems.first() {
             return Err(villa::Error::invalid(format!(
@@ -605,7 +605,7 @@ pub struct Profiles {
 }
 
 impl Profiles {
-    pub fn load(dir: &Path) -> villa::Result<Profiles> {
+    pub fn load(b2: &saman::Blocking, dir: &Path) -> villa::Result<Profiles> {
         let mut out = Profiles::default();
         let entries = std::fs::read_dir(dir).map_err(villa::Error::from)?;
         let mut files: Vec<_> = entries
@@ -618,7 +618,7 @@ impl Profiles {
             let Some(name) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
                 continue;
             };
-            match read_file(&path).and_then(|b| Profile::parse(&name, &b)) {
+            match read_file(b2, &path).and_then(|b| Profile::parse(&name, &b)) {
                 Ok((p, problems)) => {
                     out.problems.extend(problems);
                     out.profiles.insert(name, p);

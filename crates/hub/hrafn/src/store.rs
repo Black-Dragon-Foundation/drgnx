@@ -294,8 +294,8 @@ impl CodeStore {
     /// This is the text-only open: its parser set has no grammar, so every file reads as text. It stays `pub` for the
     /// integration tests (ten files open a store this way); product code opens through [`CodeStore::open_with`], which
     /// takes the hub's shared parsers.
-    pub fn open(path: &Path) -> Result<CodeStore, StoreError> {
-        CodeStore::open_with(path, Arc::new(crate::chunk::Parsers::text_only()))
+    pub fn open(b: &saman::Blocking, path: &Path) -> Result<CodeStore, StoreError> {
+        CodeStore::open_with(b, path, Arc::new(crate::chunk::Parsers::text_only()))
     }
 
     /// [`CodeStore::open`] with PARSERS, the holder of the parser set its passes chunk with (the hub's, shared by every
@@ -571,6 +571,7 @@ impl CodeStores {
     /// Project ID's store under STATE as [`CodeStore::open_project`] opens it, or the one already open on that file.
     pub fn open_project(
         &self,
+        b: &saman::Blocking,
         state: &Path,
         id: &str,
         parsers: Arc<crate::chunk::Parsers>,
@@ -582,7 +583,7 @@ impl CodeStores {
         if let Some(store) = open.get(&path).and_then(std::sync::Weak::upgrade) {
             return Ok(store);
         }
-        let store = Arc::new(CodeStore::open_project(state, id, parsers)?);
+        let store = Arc::new(CodeStore::open_project(b, state, id, parsers)?);
         open.insert(path, Arc::downgrade(&store));
         Ok(store)
     }

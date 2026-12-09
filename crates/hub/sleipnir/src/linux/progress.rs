@@ -290,7 +290,13 @@ const TOP_LIMIT: Duration = Duration::from_secs(20);
 /// Writes [`STUCK`] into DIR for STOP of the job in SLICE (its cgroup folder) with LOG: the rule, the slice's
 /// processes (pid, state, CPU seconds, name), `podman top` of each container in it, the log's last 60 lines and the
 /// slice's `memory.events`.
-pub fn stuck_report(dir: &Path, stop: &Stop, slice: Option<&Path>, log: &Path) -> io::Result<()> {
+pub fn stuck_report(
+    b2: &saman::Blocking,
+    dir: &Path,
+    stop: &Stop,
+    slice: Option<&Path>,
+    log: &Path,
+) -> io::Result<()> {
     let mut t = format!(
         "{}: no progress for {} min\n",
         verdict_text(stop),
@@ -326,9 +332,15 @@ pub fn stuck_report(dir: &Path, stop: &Stop, slice: Option<&Path>, log: &Path) -
     }
     for c in &containers {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let top = super::run::limited(Path::new("podman"), &["top", c.as_str()], &[], TOP_LIMIT)
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_else(|e| format!("({e})\n"));
+        let top = super::run::limited(
+            b2,
+            Path::new("podman"),
+            &["top", c.as_str()],
+            &[],
+            TOP_LIMIT,
+        )
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_else(|e| format!("({e})\n"));
         // no podman to ask where jobs never run (Android)
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let top = String::from("(no podman here)\n");

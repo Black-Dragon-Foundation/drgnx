@@ -186,6 +186,7 @@ pub fn for_network(caches: Vec<SuiteCache>) -> Vec<SuiteCache> {
 /// Removes the private caches of JOB's attempt (those of SUITE_CACHES that are `private`; every one for a networked job)
 /// with their items in REG: a private cache's `keep` is `0s`, so it is gone with its job, never kept for another.
 pub fn remove_private(
+    b: &saman::Blocking,
     reg: &mut Register,
     job: &CacheJob,
     suite_caches: &[SuiteCache],
@@ -207,7 +208,7 @@ pub fn remove_private(
         let id = format!("cache:{}", rel.display());
         if reg.state(&id).is_none() {
             // never registered (the job ended before its caches were): only its folder, if any
-            match super::guard::remove_beneath(reg.root(), &rel) {
+            match super::guard::remove_beneath(b, reg.root(), &rel) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(&m, e)),
                 _ => continue,
             }
@@ -220,8 +221,8 @@ pub fn remove_private(
             score: None,
             rule: "disk.kinds.cache.keep".into(),
         };
-        super::guard::trash(reg, &id, &evict)
-            .and_then(|_| super::guard::empty(reg, &id))
+        super::guard::trash(b, reg, &id, &evict)
+            .and_then(|_| super::guard::empty(b, reg, &id))
             .map_err(|e| failed(&m, e))?;
     }
     Ok(())

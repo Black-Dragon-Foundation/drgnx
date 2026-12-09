@@ -279,29 +279,50 @@ fn uncommitted_edit_changes_blob() {
 struct Hashes(std::cell::RefCell<Vec<Vec<String>>>);
 
 impl hrafn::Git for Hashes {
-    fn ls_files(&self, root: &Path) -> std::io::Result<Vec<String>> {
+    fn ls_files(&self, _b: &saman::Blocking, root: &Path) -> std::io::Result<Vec<String>> {
         GitCli.ls_files(root)
     }
-    fn ignored(&self, root: &Path) -> std::io::Result<Vec<String>> {
+    fn ignored(&self, _b: &saman::Blocking, root: &Path) -> std::io::Result<Vec<String>> {
         GitCli.ignored(root)
     }
-    fn blobs(&self, root: &Path, paths: &[String]) -> std::io::Result<Vec<String>> {
+    fn blobs(
+        &self,
+        _b: &saman::Blocking,
+        root: &Path,
+        paths: &[String],
+    ) -> std::io::Result<Vec<String>> {
         self.0.borrow_mut().push(paths.to_vec());
         GitCli.blobs(root, paths)
     }
-    fn head(&self, root: &Path) -> std::io::Result<String> {
+    fn head(&self, _b: &saman::Blocking, root: &Path) -> std::io::Result<String> {
         GitCli.head(root)
     }
-    fn nested(&self, root: &Path) -> std::io::Result<Vec<String>> {
+    fn nested(&self, _b: &saman::Blocking, root: &Path) -> std::io::Result<Vec<String>> {
         GitCli.nested(root)
     }
-    fn generated(&self, root: &Path, paths: &[String]) -> std::io::Result<Vec<String>> {
+    fn generated(
+        &self,
+        _b: &saman::Blocking,
+        root: &Path,
+        paths: &[String],
+    ) -> std::io::Result<Vec<String>> {
         GitCli.generated(root, paths)
     }
-    fn history(&self, root: &Path, limit: usize) -> std::io::Result<Vec<hrafn::Commit>> {
+    fn history(
+        &self,
+        _b: &saman::Blocking,
+        root: &Path,
+        limit: usize,
+    ) -> std::io::Result<Vec<hrafn::Commit>> {
         GitCli.history(root, limit)
     }
-    fn show(&self, root: &Path, rev: &str, path: &str) -> std::io::Result<Vec<u8>> {
+    fn show(
+        &self,
+        _b: &saman::Blocking,
+        root: &Path,
+        rev: &str,
+        path: &str,
+    ) -> std::io::Result<Vec<u8>> {
         GitCli.show(root, rev, path)
     }
 }

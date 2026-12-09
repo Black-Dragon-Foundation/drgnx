@@ -57,7 +57,7 @@ struct StartIn {
 impl Ctx {
     /// The work of a `start`: the checkout (synced inputs: the slot or a private copy of it; none: an empty source),
     /// the island, the output folders, then the units listing (the attempt parks for the hub's plan) or the launch.
-    fn start(&self, s: StartIn) -> Started {
+    fn start(&self, b: &saman::Blocking, s: StartIn) -> Started {
         let StartIn {
             dir,
             mut meta,
@@ -72,7 +72,7 @@ impl Ctx {
         let mut tree = vec![];
         let src = match &sync {
             Some(s) => self
-                .checkout(&dir, &meta, s)
+                .checkout(b, &dir, &meta, s)
                 .map(|c| {
                     meta.slot = Some(c.slot);
                     slot_held = c.held;
@@ -89,7 +89,7 @@ impl Ctx {
         }
         // work leaves the island before the timing job starts on it
         if let Some(on) = island
-            && let Err(e) = self.platform.island(on.as_deref())
+            && let Err(e) = self.platform.island(b, on.as_deref())
         {
             annall::eline!("sleipnir serve: the timing island: {e}");
         }
@@ -125,6 +125,7 @@ impl Ctx {
                 Ok(String::new())
             } else {
                 self.platform.list_units(
+                    b,
                     &LaunchReq {
                         dir: prep.dir.clone(),
                         meta: prep.meta.clone(),
@@ -152,12 +153,12 @@ impl Ctx {
             };
             return Started::Parked(Box::new(prep), frame);
         }
-        Started::Launched(self.launch(prep))
+        Started::Launched(self.launch(b, prep))
     }
 
     /// Launches the prepared attempt P: its record says its unit and start, and its reservation passes to its
     /// job-exec; one that can't start ends `infra: setup` (or `infra: pack`), never runs some other way.
-    fn launch(&self, p: Prepared) -> Launched {
+    fn launch(&self, b: &saman::Blocking, p: Prepared) -> Launched {
         let Prepared {
             dir,
             mut meta,
@@ -184,19 +185,22 @@ impl Ctx {
                 &net_hosts,
                 &net,
             )?;
-            self.platform.launch(&LaunchReq {
-                dir: dir.clone(),
-                meta: meta.clone(),
-                src,
-                image,
-                env,
-                net_hosts,
-                pins,
-                parser,
-                git_ro,
-                jobserver,
-                pooled,
-            })
+            self.platform.launch(
+                b,
+                &LaunchReq {
+                    dir: dir.clone(),
+                    meta: meta.clone(),
+                    src,
+                    image,
+                    env,
+                    net_hosts,
+                    pins,
+                    parser,
+                    git_ro,
+                    jobserver,
+                    pooled,
+                },
+            )
         });
         match launched {
             Ok((unit, pid)) => {
@@ -232,7 +236,7 @@ impl Ctx {
 impl<W: Write + 'static> Serve<W> {
     /// The hub's `start` for attempt R: a job that takes part in the machine's jobserver waits for its pool while it is
     /// made ([`Serve::jobserver_open`]); then [`Serve::start_with`].
-    pub(super) fn start(&mut self, r: &JobRef, ask: StartAsk) -> Next {
+    pub(super) fn start(&mut self, b: &saman::Blocking, r: &JobRef, ask: StartAsk) -> Next {
         let Some(l) = self.find(r) else {
             annall::eline!("sleipnir serve: start for an attempt not admitted here: {r:?}");
             return Next::Go;
@@ -246,7 +250,7 @@ impl<W: Write + 'static> Serve<W> {
                 self.start_with(r, ask, Some(fifo))
             }
             super::JobPool::Closed | super::JobPool::Opening(_) => {
-                self.jobserver_open(r.clone(), ask)
+                self.jobserver_open(b, r.clone(), ask)
             }
         }
     }
@@ -293,7 +297,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::ATTEMPT,
             "start",
             Some(key.clone()),
-            move || ctx.start(job),
+            move |b| ctx.start(b, job),
             move |s, done| match done {
                 Ok(Started::Parked(mut prep, frame)) => {
                     // what the attempt holds is in its record already, so a cancel or an end while it waits lets go
@@ -329,7 +333,7 @@ impl<W: Write + 'static> Serve<W> {
                 &calls::ATTEMPT,
                 "units-skip",
                 Some(key),
-                move || {
+                move |_b| {
                     ctx.write_result(&dir, &meta, Verdict::Pass);
                     // what the parked attempt held goes with its end
                     drop(prep);
@@ -383,7 +387,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::ATTEMPT,
             "launch",
             Some((r.job.clone(), r.attempt)),
-            move || ctx.launch(p),
+            move |b| ctx.launch(b, p),
             move |s, done| match done {
                 Ok(l) => s.launched(&r, l),
                 Err(e) => s.refused_start(&r, &e),

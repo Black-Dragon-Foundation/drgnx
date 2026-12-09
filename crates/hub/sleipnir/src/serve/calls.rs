@@ -187,7 +187,12 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// Call ID ended with DONE: its result applied, then the frames that waited for its attempt handed on.
-    pub(super) fn call_done(&mut self, id: u64, done: villa::Result<Box<dyn Any + Send>>) -> Next {
+    pub(super) fn call_done(
+        &mut self,
+        b: &saman::Blocking,
+        id: u64,
+        done: villa::Result<Box<dyn Any + Send>>,
+    ) -> Next {
         let Some(f) = self.calls.flight.remove(&id) else {
             return Next::Go;
         };
@@ -195,7 +200,7 @@ impl<W: Write + 'static> Serve<W> {
             return Next::Stop;
         }
         match f.key {
-            Some(key) => self.hand_on(&key),
+            Some(key) => self.hand_on(b, &key),
             None => Next::Go,
         }
     }
@@ -226,7 +231,7 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// The frames that waited for attempt KEY, in order, until a call holds it again.
-    fn hand_on(&mut self, key: &AttemptKey) -> Next {
+    fn hand_on(&mut self, b: &saman::Blocking, key: &AttemptKey) -> Next {
         while !self.busy(key) {
             let Some(q) = self.calls.waiting.get_mut(key) else {
                 break;
@@ -238,7 +243,7 @@ impl<W: Write + 'static> Serve<W> {
             let Some(f) = next else {
                 break;
             };
-            if self.dispatch(f) == Next::Stop {
+            if self.dispatch(b, f) == Next::Stop {
                 return Next::Stop;
             }
         }
@@ -271,7 +276,7 @@ pub(super) fn owner_beat() -> Arc<saman::beat::Beat> {
 /// A thread that reads BEAT and says one line to SAY (`serve`'s log) for each stand-still of the loop past its budget;
 /// it ends with the beat.
 pub(super) fn watch_owner(beat: Weak<saman::beat::Beat>, say: Say) -> villa::Result<()> {
-    saman::spawn_thread("serve-watchdog", move || {
+    saman::spawn_thread("serve-watchdog", move |_b| {
         let mut told: Option<u64> = None;
         loop {
             stund::real::sleep_blocking(WATCH_EVERY);

@@ -158,7 +158,13 @@ const MISE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 /// `PATH`. mise's data, cache, state and config are under ROOT, and so is the HOME mise runs with (`tools/home`): a
 /// tool that keeps its own home in `$HOME` (`~/.name`) keeps it there, for any language, and nothing lands in the
 /// account's own home. What a tool exports comes back through `mise env`.
-pub fn install(mise: &Path, root: &Path, base_path: &str, pins: &[String]) -> Vec<Outcome> {
+pub fn install(
+    b: &saman::Blocking,
+    mise: &Path,
+    root: &Path,
+    base_path: &str,
+    pins: &[String],
+) -> Vec<Outcome> {
     let tools = root.join("tools");
     let vars: Vec<(String, String)> = [
         ("MISE_DATA_DIR", tools.join("mise")),
@@ -194,7 +200,7 @@ pub fn install(mise: &Path, root: &Path, base_path: &str, pins: &[String]) -> Ve
             pass_fds: vec![],
             new_session: false,
         };
-        let out = draugr::run(spec, MISE_LIMIT).map_err(|e| format!("mise: {e}"))?;
+        let out = draugr::run(b, spec, MISE_LIMIT).map_err(|e| format!("mise: {e}"))?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {

@@ -103,7 +103,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::SAMPLE,
             "telemetry",
             None,
-            move || {
+            move |b| {
                 let rates = rates_in(&ctx.cfg.root);
                 let jobs = work::running_of(&started, |id| ctx.platform.current_mib(id));
                 let mut targets = Vec::new();
@@ -125,7 +125,7 @@ impl<W: Write + 'static> Serve<W> {
                 }
                 let headroom = ctx
                     .platform
-                    .machine(now_s(), &ctx.limits)
+                    .machine(b, now_s(), &ctx.limits)
                     .ok()
                     .map(|mut m| {
                         m.running = jobs;

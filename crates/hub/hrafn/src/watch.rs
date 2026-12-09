@@ -88,7 +88,7 @@ pub trait Watch: Send + Sync {
         Arc::default()
     }
     /// Serve one more tree on this same instance (blocking: it walks directories and runs git).
-    fn add_tree(&self, _spec: TreeSpec) -> Result<(), AddError> {
+    fn add_tree(&self, _b: &saman::Blocking, _spec: TreeSpec) -> Result<(), AddError> {
         Ok(())
     }
     /// Stop serving a tree.
@@ -128,10 +128,10 @@ impl ProjectWatch {
         saman::lock(&self.inst).is_some()
     }
 
-    pub fn add_tree(&self, spec: TreeSpec) -> Result<(), AddError> {
+    pub fn add_tree(&self, b: &saman::Blocking, spec: TreeSpec) -> Result<(), AddError> {
         self.instance()
             .map_err(|e| AddError::Other(format!("the watcher could not start: {e}")))?
-            .add_tree(spec)
+            .add_tree(b, spec)
     }
 
     /// Watch the branch BRANCH's ref itself ([`Watch::watch_ref`]).
@@ -161,8 +161,8 @@ impl Watch for ProjectWatch {
             Err(_) => Arc::default(),
         }
     }
-    fn add_tree(&self, spec: TreeSpec) -> Result<(), AddError> {
-        ProjectWatch::add_tree(self, spec)
+    fn add_tree(&self, b: &saman::Blocking, spec: TreeSpec) -> Result<(), AddError> {
+        ProjectWatch::add_tree(self, b, spec)
     }
     fn remove_tree(&self, key: &str) {
         ProjectWatch::remove_tree(self, key);
@@ -560,8 +560,8 @@ mod host {
 
     /// Git's view of the ignored directories under ROOT (root-relative, no trailing `/`).
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-    pub(super) fn ignored_dirs(root: &Path) -> Vec<String> {
-        crate::files::ignored_dirs(root)
+    pub(super) fn ignored_dirs(b: &saman::Blocking, root: &Path) -> Vec<String> {
+        crate::files::ignored_dirs(b, root)
             .map(|v| {
                 v.into_iter()
                     .map(|d| d.trim_end_matches('/').to_string())
@@ -778,14 +778,14 @@ mod inotify_backend {
             }
         }
 
-        fn add_tree(&self, spec: TreeSpec) -> Result<(), AddError> {
+        fn add_tree(&self, b: &saman::Blocking, spec: TreeSpec) -> Result<(), AddError> {
             self.remove_tree(&spec.key);
             let ignored = ignored_dirs(&spec.root);
             let root = spec.root.clone();
             let check = Box::new(move |d: &Path| {
                 d.strip_prefix(&root)
                     .ok()
-                    .is_some_and(|rel| crate::files::is_ignored_dir(&root, rel))
+                    .is_some_and(|rel| crate::files::is_ignored_dir(b, &root, rel))
             });
             let common = lock(&self.shared.router).common.clone();
             let mut walker = Walker::new(
@@ -1014,7 +1014,7 @@ mod macos {
             }
         }
 
-        fn add_tree(&self, spec: TreeSpec) -> Result<(), AddError> {
+        fn add_tree(&self, _b: &saman::Blocking, spec: TreeSpec) -> Result<(), AddError> {
             let skip = ignored_dirs(&spec.root);
             let (mut w, mut ig, mut r) = (
                 saman::lock(&self.watcher),
@@ -1465,7 +1465,7 @@ mod route_tests {
         fn events(&self) -> Receiver<WatchEvent> {
             std::sync::mpsc::channel().1
         }
-        fn add_tree(&self, spec: TreeSpec) -> Result<(), AddError> {
+        fn add_tree(&self, _b: &saman::Blocking, spec: TreeSpec) -> Result<(), AddError> {
             saman::lock(&self.trees).push(spec.key);
             Ok(())
         }

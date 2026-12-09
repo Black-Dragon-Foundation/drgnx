@@ -59,7 +59,7 @@ pub fn launch(
     let pid = child.id();
     // read before the reaper runs: an exited child stays a zombie (and readable) until it is waited for
     let start = reserve::start_time(pid).unwrap_or(0);
-    saman::spawn_thread("attempt-reaper", move || {
+    saman::spawn_thread("attempt-reaper", move |_b| {
         // the exit status is job-exec's own record's to tell; this only reaps the zombie
         if let Err(e) = child.wait() {
             tracing::debug!(error = %e, "reaping job-exec");

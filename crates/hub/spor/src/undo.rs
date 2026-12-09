@@ -45,9 +45,10 @@ impl Store {
     /// The events of stream `s` that undo wrote, and the events they took back.
     pub(crate) fn undo_marks(
         &mut self,
+        b: &saman::Blocking,
         s: StreamId,
     ) -> villa::Result<(HashSet<EventId>, HashSet<EventId>)> {
-        self.ensure_view(s)?;
+        self.ensure_view(b, s)?;
         let (_, log) = self.parts(s)?;
         let mut st = self
             .conn
@@ -102,12 +103,13 @@ impl Store {
     /// as its parent, and positions are those of the text each one meets.
     pub(crate) fn inverse(
         &mut self,
+        b2: &saman::Blocking,
         s: StreamId,
         targets: &[EventId],
         by: WriterId,
         seq: &mut u64,
     ) -> villa::Result<Vec<Event>> {
-        let list = self.list(s)?;
+        let list = self.list(b2, s)?;
         let by_id: HashMap<EventId, &Arc<Event>> = list.iter().map(|e| (e.id, e)).collect();
         let mut per_doc: BTreeMap<DocId, Vec<&Arc<Event>>> = BTreeMap::new();
         for t in targets {
@@ -121,7 +123,7 @@ impl Store {
         let now = self.now_ms();
         let mut out: Vec<Event> = Vec::new();
         for (doc, evs) in per_doc {
-            let eng = self.engine(s, doc)?;
+            let eng = self.engine(b2, s, doc)?;
             let tip = eng.tip().clone();
             let mut fixes: Vec<Fix> = Vec::new();
             for e in evs {
@@ -226,12 +228,13 @@ impl Store {
     /// The inverse events it wrote; none when the writer has nothing to take back.
     pub fn undo_writer(
         &mut self,
+        b: &saman::Blocking,
         s: StreamId,
         w: WriterId,
         scope: UndoScope,
     ) -> villa::Result<Vec<Event>> {
-        let list = self.list(s)?;
-        let (undone, written) = self.undo_marks(s)?;
+        let list = self.list(b, s)?;
+        let (undone, written) = self.undo_marks(b, s)?;
         let candidates: Vec<EventId> = match &scope {
             UndoScope::Last => list
                 .iter()
@@ -250,13 +253,13 @@ impl Store {
                 .copied()
                 .collect(),
         };
-        let mut seq = self.next_seq(s, w)?;
+        let mut seq = self.next_seq(b, s, w)?;
         let (targets, evs) = match scope {
             UndoScope::Last => {
                 let mut found = (Vec::new(), Vec::new());
                 for c in candidates {
                     let mut at = seq;
-                    let evs = self.inverse(s, &[c], w, &mut at)?;
+                    let evs = self.inverse(b, s, &[c], w, &mut at)?;
                     if !evs.is_empty() {
                         found = (vec![c], evs);
                         break;
@@ -265,7 +268,7 @@ impl Store {
                 found
             }
             UndoScope::Group(_) => {
-                let evs = self.inverse(s, &candidates, w, &mut seq)?;
+                let evs = self.inverse(b, s, &candidates, w, &mut seq)?;
                 (candidates, evs)
             }
         };
@@ -273,6 +276,7 @@ impl Store {
             return Ok(evs);
         }
         self.take(
+            b,
             s,
             &evs,
             &undo_cause(&Cause::default(), "undo", &targets),
@@ -282,8 +286,12 @@ impl Store {
     }
 
     /// The conflicts of stream `s` that no `Resolve` event answers.
-    pub fn conflicts(&mut self, s: StreamId) -> villa::Result<Vec<ConflictView>> {
-        let list = self.list(s)?;
+    pub fn conflicts(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+    ) -> villa::Result<Vec<ConflictView>> {
+        let list = self.list(b, s)?;
         let resolved: HashSet<EventId> = list
             .iter()
             .filter_map(|e| match &e.op {
@@ -305,7 +313,7 @@ impl Store {
             if resolved.contains(&e.id) {
                 continue;
             }
-            let eng = self.engine(s, *doc)?;
+            let eng = self.engine(b, s, *doc)?;
             let base_f = eng.frontier_of(&base.0)?;
             let base_s: String = eng.text_at(&base_f)?.into_iter().collect();
             let mut texts = [String::new(), String::new()];
@@ -334,12 +342,13 @@ impl Store {
     /// says what was kept. One commit.
     pub fn resolve(
         &mut self,
+        b: &saman::Blocking,
         s: StreamId,
         conflict: EventId,
         keep: Vec<EventId>,
         by: WriterId,
     ) -> villa::Result<Event> {
-        let list = self.list(s)?;
+        let list = self.list(b, s)?;
         let Some(sides) = list.iter().find_map(|e| match &e.op {
             Op::Conflict { sides, .. } if e.id == conflict => Some(sides.clone()),
             _ => None,
@@ -358,8 +367,8 @@ impl Store {
             .filter(|i| !keep.contains(i))
             .copied()
             .collect();
-        let mut seq = self.next_seq(s, by)?;
-        let mut evs = self.inverse(s, &drop, by, &mut seq)?;
+        let mut seq = self.next_seq(b, s, by)?;
+        let mut evs = self.inverse(b, s, &drop, by, &mut seq)?;
         let resolve = Event {
             id: EventId { writer: by, seq },
             parents: Version::default(),
@@ -369,6 +378,7 @@ impl Store {
         };
         evs.push(resolve.clone());
         self.take(
+            b,
             s,
             &evs,
             &undo_cause(&Cause::default(), "resolve", &drop),

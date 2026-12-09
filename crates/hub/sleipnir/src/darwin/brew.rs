@@ -178,7 +178,7 @@ pub fn run(args: &[String]) -> i32 {
 
 /// Makes `<root>/bin/brew-shim/brew` a link to EXE (the runner's `sleipnir`), replacing a stale one atomically. The
 /// shim's folder.
-pub fn ensure_shim(root: &Path, exe: &Path) -> villa::Result<PathBuf> {
+pub fn ensure_shim(b: &saman::Blocking, root: &Path, exe: &Path) -> villa::Result<PathBuf> {
     let dir = shim_dir(root);
     let link = dir.join("brew");
     if std::fs::read_link(&link).ok().as_deref() == Some(exe) {
@@ -187,7 +187,7 @@ pub fn ensure_shim(root: &Path, exe: &Path) -> villa::Result<PathBuf> {
     std::fs::create_dir_all(&dir)
         .map_err(|e| villa::Error::from(e).with_detail(format!("creating {}", dir.display())))?;
     // a link made beside the old one and renamed over it, so a job that runs `brew` meanwhile finds one or the other
-    let pinned = eitri::open_path(&dir, eitri::Kind::Dir)?;
+    let pinned = eitri::open_path(b, &dir, eitri::Kind::Dir)?;
     eitri::symlink_beneath(
         std::os::fd::AsFd::as_fd(&pinned.fd),
         Path::new("brew"),

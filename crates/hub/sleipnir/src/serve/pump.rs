@@ -104,13 +104,13 @@ fn key_uses(dir: &Path, r: &JobRef) -> Vec<Frame> {
 impl Ctx {
     /// One attempt's part of a pump pass: a unit that ended without job-exec's result (killed from outside) gets one
     /// (CHECK_UNIT: the units are looked at this pass), and once the hub attached, what its log has past the offset.
-    fn pump_one(&self, mut p: PumpIn, check_unit: bool) -> PumpOut {
+    fn pump_one(&self, b: &saman::Blocking, mut p: PumpIn, check_unit: bool) -> PumpOut {
         let (dir, meta) = (&p.dir, &p.meta);
         if check_unit && meta.started.is_some() && !dir.join(RESULT).exists() {
             let up = meta
                 .unit
                 .as_deref()
-                .is_some_and(|u| self.platform.active(u));
+                .is_some_and(|u| self.platform.active(b, u));
             if !up && !dir.join(RESULT).exists() {
                 log_line(
                     dir,
@@ -180,7 +180,13 @@ impl Ctx {
     /// The end of the attempt in DIR (META's), its pool folders POOL: its result made whole (the hub's own cancel, an
     /// artifact's commit, a proxy's refusal, the disk it took, its sizing facts), its private caches dropped, what it
     /// gives back written, its reservation gone.
-    fn finish(&self, dir: &Path, meta: &Meta, pool: Option<PoolLent>) -> Finished {
+    fn finish(
+        &self,
+        b2: &saman::Blocking,
+        dir: &Path,
+        meta: &Meta,
+        pool: Option<PoolLent>,
+    ) -> Finished {
         let mut result: serde_json::Value = fs::read(dir.join(RESULT))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
@@ -200,7 +206,7 @@ impl Ctx {
             );
         }
         if let Some(p) = pool {
-            self.release_pool(p, &result);
+            self.release_pool(b2, p, &result);
         }
         let mut committed = None;
         if meta.spec.derived.build.is_some() {
@@ -208,7 +214,7 @@ impl Ctx {
             // store held already is the same artifact, so the pass stands, with its reason
             let passed = result["verdict"].as_str() == Some("Pass");
             match (
-                self.platform.artifact_done(dir, &meta.spec, passed),
+                self.platform.artifact_done(b2, dir, &meta.spec, passed),
                 result.as_object_mut(),
             ) {
                 (Err(e), Some(o)) => {
@@ -230,7 +236,7 @@ impl Ctx {
         }
         // a job that failed after its proxy refused a target names it, and the command that allows it
         if result["verdict"].as_str() != Some("Pass")
-            && let Ok(text) = eitri::fs::read_to_string(dir.join(crate::net::REFUSED_FILE))
+            && let Ok(text) = eitri::fs::read_to_string(b2, dir.join(crate::net::REFUSED_FILE))
         {
             let why = crate::net::refusal_why(meta.spec.project.as_str(), &text);
             if !why.is_empty()
@@ -242,6 +248,7 @@ impl Ctx {
         note(
             "private caches",
             self.platform.attempt_ended(
+                b2,
                 dir,
                 &meta.spec,
                 &format!("{}.{}", meta.r.job, meta.r.attempt),
@@ -268,7 +275,7 @@ impl Ctx {
 impl<W: Write + 'static> Serve<W> {
     /// One pump pass over every attempt no call holds, on its class (one pass at a time); CHECK_UNIT: the units are
     /// looked at this pass. The owner sends what it read ([`Serve::pumped`]).
-    pub(super) fn pump(&mut self, check_unit: bool) -> Next {
+    pub(super) fn pump(&mut self, b2: &saman::Blocking, check_unit: bool) -> Next {
         if self.running("pump") {
             return Next::Go;
         }
@@ -299,13 +306,13 @@ impl<W: Write + 'static> Serve<W> {
             &calls::PUMP,
             "pump",
             None,
-            move || {
+            move |b| {
                 ins.into_iter()
-                    .map(|p| ctx.pump_one(p, check_unit))
+                    .map(|p| ctx.pump_one(b, p, check_unit))
                     .collect::<Vec<PumpOut>>()
             },
             |s, done| match done {
-                Ok(outs) => s.pumped(outs),
+                Ok(outs) => s.pumped(b2, outs),
                 Err(e) => {
                     // the pass never ran: its feeds are made again at the next one, from the log's start
                     annall::eline!("sleipnir serve: the pump: {e}");
@@ -317,7 +324,7 @@ impl<W: Write + 'static> Serve<W> {
 
     /// A pump pass read OUTS: each attempt's frames sent (unless the hub moved its offset meanwhile: an `attach`), its
     /// keys handed on, and those that finished end.
-    fn pumped(&mut self, outs: Vec<PumpOut>) -> Next {
+    fn pumped(&mut self, b: &saman::Blocking, outs: Vec<PumpOut>) -> Next {
         let mut finished = vec![];
         for o in outs {
             let Some(l) = self.live.get_mut(&o.key).filter(|l| l.meta.r == o.r) else {
@@ -345,7 +352,7 @@ impl<W: Write + 'static> Serve<W> {
             }
         }
         for key in finished {
-            if self.finish(key) == Next::Stop {
+            if self.finish(b, key) == Next::Stop {
                 return Next::Stop;
             }
         }
@@ -354,7 +361,7 @@ impl<W: Write + 'static> Serve<W> {
 
     /// Attempt KEY ended and its log is all sent: its end on its class, then its rows and `finished`, and what an end
     /// sets off here (a cleanup, a disk event, a `ready`).
-    fn finish(&mut self, key: AttemptKey) -> Next {
+    fn finish(&mut self, b2: &saman::Blocking, key: AttemptKey) -> Next {
         if self.busy(&key) {
             return Next::Go;
         }
@@ -368,9 +375,9 @@ impl<W: Write + 'static> Serve<W> {
             &calls::ATTEMPT,
             "finish",
             Some(key),
-            move || ctx.finish(&dir, &meta, pool),
+            move |b| ctx.finish(b, &dir, &meta, pool),
             move |s, done| match done {
-                Ok(f) => s.finished(&k, f),
+                Ok(f) => s.finished(b2, &k, f),
                 Err(e) => {
                     // the next pump finds it at its end again and tries once more
                     annall::eline!("sleipnir serve: {}'s end: {e}", k.0);
@@ -381,7 +388,7 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// Attempt KEY's end F: the hub hears its artifact, what it gives back, its rows and `finished`.
-    fn finished(&mut self, key: &AttemptKey, f: Finished) -> Next {
+    fn finished(&mut self, b: &saman::Blocking, key: &AttemptKey, f: Finished) -> Next {
         let Some(l) = self.live.get(key) else {
             return Next::Go;
         };
@@ -414,12 +421,12 @@ impl<W: Write + 'static> Serve<W> {
         {
             return Next::Stop;
         }
-        self.cleanup();
+        self.cleanup(b);
         // a job's end is a disk event: a pass when a budget is over or the disk is low
         if self.disk_event() == Next::Stop {
             return Next::Stop;
         }
-        self.ready()
+        self.ready(b)
     }
 
     /// What attempt R gives back, in `returned` pieces of at most a chunk each; a part over its limit is only named.

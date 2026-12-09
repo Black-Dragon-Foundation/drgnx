@@ -258,8 +258,8 @@ fn refused_text(found: u32, why: &urdr::schema::RefuseWhy) -> String {
 /// The writer's opening rule for the file at PATH. The schema manager opens the file now (before the writer does): it
 /// makes it, keeps it, moves it forward after a backup, or refuses it. The rule then answers for what the writer's own
 /// connection finds: a file of this schema is ready; an empty one (a file put in place while the hub runs) is made.
-pub fn open_rule(path: &Path) -> OpenRule {
-    open_rule_with(path, &urdr::schema::install(path))
+pub fn open_rule(b: &saman::Blocking, path: &Path) -> OpenRule {
+    open_rule_with(b, path, &urdr::schema::install(path))
 }
 
 /// [`open_rule`] under INSTALL (who opens the file, and where the snapshots go): `ratatoskr update` and the tests that

@@ -73,7 +73,7 @@ pub fn run(
     let pool = e.pool();
     let task = pool.spawn("mynd-file-save", async move {
         let receipt = saman::blocking::FS
-            .run("mynd-file-save", move || job.run())
+            .run("mynd-file-save", move |_b| job.run())
             .await??;
         store.saved(doc, receipt)
     });

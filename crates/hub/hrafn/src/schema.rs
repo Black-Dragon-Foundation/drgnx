@@ -37,6 +37,7 @@ impl crate::CodeStore {
     /// Project ID's store under STATE (made, with its folder, when there is none), its passes chunking with the set
     /// PARSERS holds.
     pub fn open_project(
+        b: &saman::Blocking,
         state: &std::path::Path,
         id: &str,
         parsers: std::sync::Arc<crate::chunk::Parsers>,
@@ -45,7 +46,7 @@ impl crate::CodeStore {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(crate::StoreError::Io)?;
         }
-        crate::CodeStore::open_with(&path, parsers)
+        crate::CodeStore::open_with(b, &path, parsers)
     }
 
     /// The ids (file stems) of the projects' stores under STATE, sorted.
@@ -64,10 +65,11 @@ impl crate::CodeStore {
 
     /// The store in the scratch folder DIR (an evaluation's own state, not a project's): `DIR/code.db`.
     pub fn open_scratch(
+        b: &saman::Blocking,
         dir: &std::path::Path,
         parsers: std::sync::Arc<crate::chunk::Parsers>,
     ) -> Result<crate::CodeStore, crate::StoreError> {
-        crate::CodeStore::open_with(&dir.join(SCRATCH_DB), parsers)
+        crate::CodeStore::open_with(b, &dir.join(SCRATCH_DB), parsers)
     }
 }
 

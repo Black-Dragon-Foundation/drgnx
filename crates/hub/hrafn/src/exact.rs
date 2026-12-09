@@ -193,13 +193,14 @@ pub(crate) fn blob_id(bytes: &[u8]) -> String {
 /// and, when Q includes ignored files, for the files git ignores that the one admission lets in (ALLOW is the hub's
 /// deny-list, as the listing takes it). The hits are in path order, each file's in file order.
 pub fn scan(
+    b: &saman::Blocking,
     snap: &Snapshot,
     root: &Path,
     door: &dyn TreeGit,
     allow: &dyn Fn(&str) -> bool,
     q: &ExactQuery,
 ) -> Result<ExactAnswer, ExactError> {
-    scan_with(snap, root, door, allow, q, None)
+    scan_with(b, snap, root, door, allow, q, None)
 }
 
 /// What a file must hold to be a match of Q: the input of [`crate::CodeStore::snapshot_narrowed`]. Smart case reads as
@@ -377,7 +378,7 @@ fn over(
         })
         .collect();
     let ignored: Vec<String> = if q.include_ignored {
-        crate::files::ignored_admitted(root, door.as_git(), allow)
+        crate::files::ignored_admitted(b, root, door.as_git(), allow)
             .map_err(ExactError::Io)?
             .into_iter()
             .filter(|p| {
@@ -485,7 +486,7 @@ fn over(
             .iter()
             .map(|(i, _)| items[*i].path.to_string())
             .collect();
-        let now = door.blobs(root, &paths).map_err(ExactError::Io)?;
+        let now = door.blobs(b, root, &paths).map_err(ExactError::Io)?;
         for ((i, bytes), b) in differ.into_iter().zip(now) {
             let path = items[i].path;
             // the door's blob applies git's conversions: the same blob is the snapshot's text, converted

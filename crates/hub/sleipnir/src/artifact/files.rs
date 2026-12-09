@@ -190,7 +190,7 @@ pub struct Job<'a> {
 
 /// Runs JOB: its lists are read, a proxy of the job's own (the allow-list, on a loopback port) is started for its
 /// life, and [`fetch`] downloads through it.
-pub fn run_job(job: &Job) -> villa::Result<FilesReport> {
+pub fn run_job(b: &saman::Blocking, job: &Job) -> villa::Result<FilesReport> {
     let list = lists_of(job.src, job.pins)?;
     let allow = crate::net::allow_list(&job.hosts.join("\n"))?;
     let mut cfg = crate::net::proxy_config(allow);
@@ -220,7 +220,7 @@ pub fn run_job(job: &Job) -> villa::Result<FilesReport> {
         Ok::<_, villa::Error>((proxy, port, events))
     })?;
     let made = ProxyGet::new(&format!("http://127.0.0.1:{port}"))
-        .and_then(|get| fetch(&list, job.out, job.hosts, &get));
+        .and_then(|get| fetch(b, &list, job.out, job.hosts, &get));
     // the proxy ends, its event channel with it, and every line it said is written before the job reports
     drop(proxy);
     if let Err(e) = runtime.block_on(events) {

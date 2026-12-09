@@ -221,8 +221,8 @@ pub async fn restamp(store: &CodeStore, root: &Path, now_ns: i128) -> Result<u32
     }
     let at = i64::try_from(now_ns).unwrap_or(i64::MAX);
     let root = root.to_path_buf();
-    let read = saman::spawn_blocking("hrafn-restamp", move |_b| {
-        let root_fd = eitri::open_path(&root, eitri::Kind::Dir)?;
+    let read = saman::spawn_blocking("hrafn-restamp", move |b| {
+        let root_fd = eitri::open_path(b, &root, eitri::Kind::Dir)?;
         let (mut stamps, mut dirty, mut differ) = (Vec::new(), Vec::new(), Vec::new());
         for (path, blob) in rows {
             let Ok((bytes, before, after)) =
@@ -254,7 +254,7 @@ pub async fn restamp(store: &CodeStore, root: &Path, now_ns: i128) -> Result<u32
             Vec::new()
         } else {
             let paths: Vec<String> = differ.iter().map(|d| d.0.clone()).collect();
-            crate::files::Git::blobs(&crate::files::GitCli, &root, &paths).unwrap_or_default()
+            crate::files::Git::blobs(&crate::files::GitCli, b, &root, &paths).unwrap_or_default()
         };
         #[cfg(not(feature = "host"))]
         let ids: Vec<String> = Vec::new();

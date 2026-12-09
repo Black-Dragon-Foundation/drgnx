@@ -55,6 +55,7 @@ pub fn spec<S: AsRef<OsStr>>(program: &Path, args: &[S], env: &[(&str, &str)]) -
 
 /// Runs PROGRAM ARGS with ENV added; kills it and says so when it outlives LIMIT. The error names the program.
 pub fn limited<S: AsRef<OsStr>>(
+    b: &saman::Blocking,
     program: &Path,
     args: &[S],
     env: &[(&str, &str)],
@@ -73,7 +74,7 @@ pub fn limited<S: AsRef<OsStr>>(
             format!("{name}: `{w}` is never run by the runner"),
         ));
     }
-    match draugr::run(spec(program, args, env), limit) {
+    match draugr::run(b, spec(program, args, env), limit) {
         Ok(o) => Ok(o),
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(villa::Error::timeout(format!(
             "{name} took longer than {}s",

@@ -101,13 +101,18 @@ fn leads_session() -> bool {
 
 /// Runs SPEC from the attempt's folder DIR and writes `result.json` there; the result. However the job ended (by
 /// itself, a timeout, a kill reason), this process's group goes after the result is written: nothing of it lives on.
-pub fn run(dir: &Path, spec: &JobExec) -> ResultJson {
-    run_with(dir, spec, None)
+pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
+    run_with(b, dir, spec, None)
 }
 
 /// [`run`], with SETUP as a failure found before it (the job's proxy couldn't start): the job then runs nothing.
-pub fn run_with(dir: &Path, spec: &JobExec, setup: Option<String>) -> ResultJson {
-    let (result, _stop) = run_unchecked(dir, spec, refusal(spec).or(setup));
+pub fn run_with(
+    b: &saman::Blocking,
+    dir: &Path,
+    spec: &JobExec,
+    setup: Option<String>,
+) -> ResultJson {
+    let (result, _stop) = run_unchecked(b, dir, spec, refusal(spec).or(setup));
     if leads_session() {
         // SAFETY: SIGKILL to our own process group (job-exec and every process of the job that stayed in it)
         unsafe { libc::killpg(0, libc::SIGKILL) };
@@ -116,7 +121,12 @@ pub fn run_with(dir: &Path, spec: &JobExec, setup: Option<String>) -> ResultJson
 }
 
 /// [`run`] with REFUSED as the setup failure (none: it runs), returning whether the group must be stopped.
-fn run_unchecked(dir: &Path, spec: &JobExec, refused: Option<String>) -> (ResultJson, bool) {
+fn run_unchecked(
+    b: &saman::Blocking,
+    dir: &Path,
+    spec: &JobExec,
+    refused: Option<String>,
+) -> (ResultJson, bool) {
     let t0 = mono_s();
     let mut seen = Seen {
         setup: refused,
@@ -165,6 +175,7 @@ fn run_unchecked(dir: &Path, spec: &JobExec, refused: Option<String>) -> (Result
                         new_session: !leads_session(),
                     };
                     watch(
+                        b,
                         dir,
                         spec,
                         (job, opts),
@@ -199,7 +210,7 @@ const DRAIN: Duration = Duration::from_secs(2);
 /// What reaches R copied into LOG on a thread of its own; the receiver hears when R reached its end.
 fn copy_into(mut r: std::io::PipeReader, mut log: fs::File) -> std::sync::mpsc::Receiver<()> {
     let (tx, rx) = std::sync::mpsc::channel();
-    let started = saman::spawn_thread("job-log-copy", move || {
+    let started = saman::spawn_thread("job-log-copy", move |_b| {
         // the copy ends when the job's processes are gone; how it ended does not change the verdict
         if let Err(e) = std::io::copy(&mut r, &mut log) {
             tracing::debug!(error = %e, "copying the job's output into its log");
@@ -238,6 +249,7 @@ impl Awake {
 }
 
 fn watch(
+    b: &saman::Blocking,
     dir: &Path,
     spec: &JobExec,
     (job, opts): (draugr::Spec, draugr::Opts),
@@ -286,7 +298,7 @@ fn watch(
             && let (Some(p), Some(r)) = (&probe, &root)
         {
             // writes the kill reason when it is this job's to stop; the check below stops it
-            disk::check(p, r, dir, None);
+            disk::check(b, p, r, dir, None);
         }
         if tick.is_multiple_of(every) {
             let s = memwatch::scan(me, sid, born, marker);

@@ -682,25 +682,46 @@ impl TreeGit for Racing<'_> {
     fn kind(&self) -> DoorKind {
         self.inner.kind()
     }
-    fn head(&self, root: &Path) -> std::io::Result<hrafn::Head> {
+    fn head(&self, _b: &saman::Blocking, root: &Path) -> std::io::Result<hrafn::Head> {
         self.inner.head(root)
     }
-    fn tree_diff(&self, root: &Path, a: &str, b: &str) -> std::io::Result<Vec<hrafn::TreeChange>> {
+    fn tree_diff(
+        &self,
+        _b2: &saman::Blocking,
+        root: &Path,
+        a: &str,
+        b: &str,
+    ) -> std::io::Result<Vec<hrafn::TreeChange>> {
         self.inner.tree_diff(root, a, b)
     }
-    fn stat_status(&self, root: &Path) -> std::io::Result<hrafn::Status> {
+    fn stat_status(&self, _b: &saman::Blocking, root: &Path) -> std::io::Result<hrafn::Status> {
         self.inner.stat_status(root)
     }
-    fn ls_tree(&self, root: &Path, commit: &str) -> std::io::Result<Vec<hrafn::TreeEntry>> {
+    fn ls_tree(
+        &self,
+        _b: &saman::Blocking,
+        root: &Path,
+        commit: &str,
+    ) -> std::io::Result<Vec<hrafn::TreeEntry>> {
         self.inner.ls_tree(root, commit)
     }
-    fn blobs(&self, root: &Path, paths: &[String]) -> std::io::Result<Vec<hrafn::Blob>> {
+    fn blobs(
+        &self,
+        _b: &saman::Blocking,
+        root: &Path,
+        paths: &[String],
+    ) -> std::io::Result<Vec<hrafn::Blob>> {
         if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
             eitri::replace_file(&self.file, self.text.as_bytes()).unwrap();
         }
         self.inner.blobs(root, paths)
     }
-    fn filtered(&self, root: &Path, paths: &[String]) -> std::io::Result<Vec<String>> {
+    fn filtered(
+        &self,
+        _b: &saman::Blocking,
+        root: &Path,
+        paths: &[String],
+    ) -> std::io::Result<Vec<String>> {
         self.inner.filtered(root, paths)
     }
     fn as_git(&self) -> &dyn hrafn::Git {

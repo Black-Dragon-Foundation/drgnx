@@ -143,13 +143,13 @@ pub fn skip_reason(row: &Row, host: &Host) -> Option<Skip> {
 /// How long one of the host detection's programs may take.
 const DETECT_DEADLINE: Duration = Duration::from_secs(30);
 
-pub fn detect_host(probe: &Path) -> Host {
+pub fn detect_host(b2: &saman::Blocking, probe: &Path) -> Host {
     let probe_one = |args: &[&str]| -> Option<ProbeLine> {
         let spec = crate::fixture::program(
             &probe.to_string_lossy(),
             args.iter().map(Into::into).collect(),
         );
-        let out = draugr::run(spec, DETECT_DEADLINE).ok()?;
+        let out = draugr::run(b2, spec, DETECT_DEADLINE).ok()?;
         serde_json::from_slice(out.stdout.split(|b| *b == b'\n').next()?).ok()
     };
     let landlock_abi = probe_one(&["landlock-abi"])
@@ -162,6 +162,7 @@ pub fn detect_host(probe: &Path) -> Host {
         .all(|p| probe_one(&["syscall", p]).is_some_and(|l| l.result == "reached"));
     let root = rustix::process::geteuid().is_root()
         || draugr::run(
+            b2,
             crate::fixture::program("sudo", vec!["-n".into(), "true".into()]),
             DETECT_DEADLINE,
         )
@@ -470,17 +471,17 @@ fn probe_args(probes: &[Vec<String>]) -> Vec<String> {
     out
 }
 
-fn expand_all(fx: &Fixture, v: &Value) -> villa::Result<Value> {
+fn expand_all(b: &saman::Blocking, fx: &Fixture, v: &Value) -> villa::Result<Value> {
     Ok(match v {
-        Value::String(s) => Value::String(fx.expand(s)?),
+        Value::String(s) => Value::String(fx.expand(b, s)?),
         Value::Array(a) => Value::Array(
             a.iter()
-                .map(|x| expand_all(fx, x))
+                .map(|x| expand_all(b, fx, x))
                 .collect::<Result<_, _>>()?,
         ),
         Value::Object(o) => Value::Object(
             o.iter()
-                .map(|(k, x)| Ok((k.clone(), expand_all(fx, x)?)))
+                .map(|(k, x)| Ok((k.clone(), expand_all(b, fx, x)?)))
                 .collect::<villa::Result<_>>()?,
         ),
         other => other.clone(),
@@ -488,12 +489,23 @@ fn expand_all(fx: &Fixture, v: &Value) -> villa::Result<Value> {
 }
 
 /// The row's spec with the harness's defaults, placeholders filled. `bin` (the probe's directory) joins `read`.
-pub fn build_spec(fx: &Fixture, row: &Row, bin: &Path) -> villa::Result<Value> {
-    build_spec_for(fx, row, bin, cfg!(target_os = "linux"))
+pub fn build_spec(
+    b: &saman::Blocking,
+    fx: &Fixture,
+    row: &Row,
+    bin: &Path,
+) -> villa::Result<Value> {
+    build_spec_for(b, fx, row, bin, cfg!(target_os = "linux"))
 }
 
 /// [`build_spec`] for a Linux or a macOS target, so the macOS defaults are tested on Linux too.
-pub fn build_spec_for(fx: &Fixture, row: &Row, bin: &Path, linux: bool) -> villa::Result<Value> {
+pub fn build_spec_for(
+    b: &saman::Blocking,
+    fx: &Fixture,
+    row: &Row,
+    bin: &Path,
+    linux: bool,
+) -> villa::Result<Value> {
     let mut spec = match &row.spec {
         Value::Null => serde_json::json!({}),
         v @ Value::Object(_) => v.clone(),
@@ -593,7 +605,7 @@ pub fn build_spec_for(fx: &Fixture, row: &Row, bin: &Path, linux: bool) -> villa
             a.push(Value::String(bin.to_string_lossy().into_owned()));
         }
     }
-    expand_all(fx, &spec)
+    expand_all(b, fx, &spec)
 }
 
 /// The web relay's port in a browser-layer row: the browser's way out.
@@ -648,6 +660,7 @@ fn browser_layer_spec(m: &mut serde_json::Map<String, Value>, bin: &Path, env: &
 /// The browser-layer run's two argvs: the browser host's (`--browser-probe`, one argument each) and the agent's
 /// (the stand-in). The probes run in the browser, or in the stand-in agent for the control run.
 fn browser_layer_argv(
+    b: &saman::Blocking,
     fx: &Fixture,
     probe: &Path,
     probes: Vec<String>,
@@ -660,7 +673,7 @@ fn browser_layer_argv(
         p,
         "--stand-in".into(),
         dir,
-        fx.value("ABSTRACT")?,
+        fx.value(b, "ABSTRACT")?,
         BROWSER_LOCAL_PORT.to_string(),
     ];
     let runs_them = if control { &mut agent } else { &mut browser };
@@ -905,7 +918,7 @@ fn drive(
     let (tx, rx) = mpsc::channel::<String>();
     let out = child.stdout.take().expect("piped");
     // a reader of the child's pipe, blocking on the kernel; it ends when the pipe closes or the harness stops listening
-    drop(saman::spawn_thread("drive-stdout", move || {
+    drop(saman::spawn_thread("drive-stdout", move |_b| {
         for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
             if tx.send(l).is_err() {
                 return;
@@ -914,7 +927,7 @@ fn drive(
     })?);
     let err = Arc::new(Mutex::new(String::new()));
     let (err2, mut errp) = (err.clone(), child.stderr.take().expect("piped"));
-    drop(saman::spawn_thread("drive-stderr", move || {
+    drop(saman::spawn_thread("drive-stderr", move |_b| {
         let mut buf = [0u8; 4096];
         while let Ok(n @ 1..) = errp.read(&mut buf) {
             lock(&err2).push_str(&String::from_utf8_lossy(&buf[..n]));
@@ -992,17 +1005,18 @@ struct Prepared {
 const ROOT_DEADLINE: Duration = Duration::from_secs(60);
 
 /// `args` run to their end as root: by `sudo -n` unless this process is root already. What it printed, or why not.
-fn as_root(args: &[&str]) -> villa::Result<draugr::Output> {
+fn as_root(b: &saman::Blocking, args: &[&str]) -> villa::Result<draugr::Output> {
     let spec = if rustix::process::geteuid().is_root() {
         crate::fixture::program(args[0], args[1..].iter().map(Into::into).collect())
     } else {
         crate::fixture::program("sudo", ["-n"].iter().chain(args).map(Into::into).collect())
     };
-    draugr::run(spec, ROOT_DEADLINE).map_err(|e| villa::Error::invalid(format!("{}: {e}", args[0])))
+    draugr::run(b, spec, ROOT_DEADLINE)
+        .map_err(|e| villa::Error::invalid(format!("{}: {e}", args[0])))
 }
 
-fn sudo(args: &[&str]) -> villa::Result<()> {
-    let out = as_root(args)?;
+fn sudo(b: &saman::Blocking, args: &[&str]) -> villa::Result<()> {
+    let out = as_root(b, args)?;
     if out.status.success() {
         Ok(())
     } else {
@@ -1019,19 +1033,24 @@ fn put(path: &Path, text: &str) -> villa::Result<()> {
     Ok(eitri::replace_file(path, text.as_bytes())?)
 }
 
-fn setup(fx: &mut Fixture, row: &Row, control: bool) -> villa::Result<Prepared> {
+fn setup(
+    b: &saman::Blocking,
+    fx: &mut Fixture,
+    row: &Row,
+    control: bool,
+) -> villa::Result<Prepared> {
     let mut p = Prepared::default();
     if let Some(web) = row.web {
         let grants = row
             .grants
             .iter()
             .map(|g| {
-                let g = expand_all(fx, g)?;
+                let g = expand_all(b, fx, g)?;
                 serde_json::from_value(g.clone())
                     .map_err(|e| villa::Error::invalid(format!("grant {g}: {e}")))
             })
             .collect::<villa::Result<Vec<_>>>()?;
-        fx.use_web_proxy(web, grants, &row.dns)?;
+        fx.use_web_proxy(b, web, grants, &row.dns)?;
     }
     for step in &row.setup {
         match step {
@@ -1039,7 +1058,7 @@ fn setup(fx: &mut Fixture, row: &Row, control: bool) -> villa::Result<Prepared> 
                 .start_sleep()
                 .map_err(|e| villa::Error::invalid(format!("start-sleep: {e}")))?,
             Setup::PlantLink { path, target } => {
-                let (path, target) = (fx.expand(path)?, fx.expand(target)?);
+                let (path, target) = (fx.expand(b, path)?, fx.expand(b, target)?);
                 if let Some(parent) = Path::new(&path).parent() {
                     std::fs::create_dir_all(parent)
                         .map_err(|e| villa::Error::invalid(format!("plant-link: {e}")))?;
@@ -1048,12 +1067,12 @@ fn setup(fx: &mut Fixture, row: &Row, control: bool) -> villa::Result<Prepared> 
                     .map_err(|e| villa::Error::invalid(format!("plant-link {path}: {e}")))?;
             }
             Setup::MakeDir { path } => {
-                let path = fx.expand(path)?;
+                let path = fx.expand(b, path)?;
                 std::fs::create_dir_all(&path)
                     .map_err(|e| villa::Error::invalid(format!("make-dir {path}: {e}")))?;
             }
             Setup::MakeFile { path, text } => {
-                let (path, text) = (fx.expand(path)?, fx.expand(text)?);
+                let (path, text) = (fx.expand(b, path)?, fx.expand(b, text)?);
                 if let Some(parent) = Path::new(&path).parent() {
                     std::fs::create_dir_all(parent)
                         .map_err(|e| villa::Error::invalid(format!("make-file: {e}")))?;
@@ -1067,14 +1086,14 @@ fn setup(fx: &mut Fixture, row: &Row, control: bool) -> villa::Result<Prepared> 
             _ if control => {}
             Setup::SwapToLink { path, target } => p
                 .swaps
-                .push((fx.expand(path)?.into(), fx.expand(target)?.into())),
+                .push((fx.expand(b, path)?.into(), fx.expand(b, target)?.into())),
             Setup::CanaryFd { n } => p.canary_fds.push(*n),
             Setup::PathBwrap { name } => {
                 let dir = fx.path("pathbin");
                 std::fs::create_dir_all(&dir)
                     .map_err(|e| villa::Error::invalid(format!("path-bwrap: {e}")))?;
                 let script = dir.join(name.as_deref().unwrap_or("bwrap"));
-                let marker = fx.value("MARKER")?;
+                let marker = fx.value(b, "MARKER")?;
                 put(
                     &script,
                     &format!("#!/bin/sh\necho called > '{marker}'\nexit 0\n"),
@@ -1083,9 +1102,9 @@ fn setup(fx: &mut Fixture, row: &Row, control: bool) -> villa::Result<Prepared> 
                 p.path_dir = Some(dir);
             }
             Setup::FakeBwrap { version } => {
-                let marker = fx.value("MARKER")?;
+                let marker = fx.value(b, "MARKER")?;
                 let tmpl = "/var/lib/glp-XXXXXX";
-                let out = as_root(&["mktemp", "-d", tmpl])
+                let out = as_root(b, &["mktemp", "-d", tmpl])
                     .map_err(|e| villa::Error::invalid(format!("fake-bwrap: {e}")))?;
                 if !out.status.success() {
                     return Err(villa::Error::invalid(format!(
@@ -1108,8 +1127,8 @@ fn setup(fx: &mut Fixture, row: &Row, control: bool) -> villa::Result<Prepared> 
                     script.to_string_lossy().into_owned(),
                 );
                 let dest = format!("{d}/bwrap");
-                sudo(&["chmod", "0755", &d])?;
-                sudo(&["install", "-m", "0755", "-o", "root", &s, &dest])?;
+                sudo(b, &["chmod", "0755", &d])?;
+                sudo(b, &["install", "-m", "0755", "-o", "root", &s, &dest])?;
             }
         }
     }
@@ -1183,18 +1202,18 @@ fn set_mode(p: &Path, mode: u32) -> villa::Result<()> {
         .map_err(|e| villa::Error::invalid(e.to_string()))
 }
 
-fn expand_list(fx: &Fixture, v: &[String]) -> villa::Result<Vec<String>> {
-    v.iter().map(|s| fx.expand(s)).collect()
+fn expand_list(b: &saman::Blocking, fx: &Fixture, v: &[String]) -> villa::Result<Vec<String>> {
+    v.iter().map(|s| fx.expand(b, s)).collect()
 }
 
 /// The control run, or an unsandboxed row: the probes as a plain child, in a fixture of their own.
-fn run_direct(opts: &Opts, row: &Row) -> villa::Result<(Fixture, RunData)> {
+fn run_direct(b: &saman::Blocking, opts: &Opts, row: &Row) -> villa::Result<(Fixture, RunData)> {
     let mut fx = Fixture::new().map_err(|e| villa::Error::invalid(format!("fixture: {e}")))?;
-    setup(&mut fx, row, true)?;
+    setup(b, &mut fx, row, true)?;
     let probes = row
         .probes
         .iter()
-        .map(|p| expand_list(&fx, p))
+        .map(|p| expand_list(b, &fx, p))
         .collect::<Result<Vec<_>, _>>()?;
     // 0–2 and nothing the harness inherited: draugr's own rule
     let mut cmd = Cmd::new(&opts.probe);
@@ -1225,7 +1244,7 @@ fn run_direct(opts: &Opts, row: &Row) -> villa::Result<(Fixture, RunData)> {
         data.events_wanted = row
             .proxy_events
             .as_ref()
-            .map(|w| expand_list(&fx, w))
+            .map(|w| expand_list(b, &fx, w))
             .transpose()?;
     }
     Ok((fx, data))
@@ -1233,13 +1252,18 @@ fn run_direct(opts: &Opts, row: &Row) -> villa::Result<(Fixture, RunData)> {
 
 /// `ratatoskr sandbox run` (or the raw command) in a fresh fixture. `control`: a layer row's control run, whose
 /// probes the stand-in agent runs (`browser_layer_argv`).
-fn run_sandboxed(opts: &Opts, row: &Row, control: bool) -> villa::Result<(Fixture, RunData)> {
+fn run_sandboxed(
+    b2: &saman::Blocking,
+    opts: &Opts,
+    row: &Row,
+    control: bool,
+) -> villa::Result<(Fixture, RunData)> {
     let mut fx = Fixture::new().map_err(|e| villa::Error::invalid(format!("fixture: {e}")))?;
     if row.layer.is_some() {
         fx.session_sockets()
             .map_err(|e| villa::Error::invalid(format!("the session's sockets: {e}")))?;
     }
-    let prep = setup(&mut fx, row, false)?;
+    let prep = setup(b2, &mut fx, row, false)?;
     let bin = fx.path("bin");
     let probe_copy = bin.join("gleipnir-probe");
     // run at once: copied through hlaup, never held open for writing by another thread's fork
@@ -1258,16 +1282,16 @@ fn run_sandboxed(opts: &Opts, row: &Row, control: bool) -> villa::Result<(Fixtur
     let fifo = fx.path("pause.fifo");
     let (spec_path, result_path) = (fx.path("spec.json"), fx.path("result.json"));
     if let Some(raw) = &row.raw {
-        cmd.args(expand_list(&fx, &raw.args)?);
+        cmd.args(expand_list(b2, &fx, &raw.args)?);
     } else {
-        let spec = build_spec(&fx, row, &bin)?;
+        let spec = build_spec(b2, &fx, row, &bin)?;
         put(&spec_path, &spec.to_string())?;
         cmd.args(["sandbox", "run", "--tier", row.tier.arg(), "--spec"])
             .arg(&spec_path)
             .arg("--result")
             .arg(&result_path);
         if let Some(b) = &row.bwrap {
-            cmd.arg("--bwrap").arg(fx.expand(b)?);
+            cmd.arg("--bwrap").arg(fx.expand(b2, b)?);
         }
         if !prep.swaps.is_empty() {
             let c = std::ffi::CString::new(fifo.to_string_lossy().as_bytes())
@@ -1281,7 +1305,7 @@ fn run_sandboxed(opts: &Opts, row: &Row, control: bool) -> villa::Result<(Fixtur
             }
             cmd.arg("--pause-before-spawn").arg(&fifo);
         }
-        for o in expand_list(&fx, &row.landlock_omit)? {
+        for o in expand_list(b2, &fx, &row.landlock_omit)? {
             cmd.arg("--landlock-omit").arg(o);
         }
         if let Some(n) = row.landlock_abi_cap {
@@ -1293,7 +1317,7 @@ fn run_sandboxed(opts: &Opts, row: &Row, control: bool) -> villa::Result<(Fixtur
         let probes = row
             .probes
             .iter()
-            .map(|p| expand_list(&fx, p))
+            .map(|p| expand_list(b2, &fx, p))
             .collect::<Result<Vec<_>, _>>()?;
         match row.layer {
             None => {
@@ -1301,7 +1325,7 @@ fn run_sandboxed(opts: &Opts, row: &Row, control: bool) -> villa::Result<(Fixtur
             }
             Some(Layer::Browser) => {
                 let (browser, agent) =
-                    browser_layer_argv(&fx, &probe_copy, probe_args(&probes), control)?;
+                    browser_layer_argv(b2, &fx, &probe_copy, probe_args(&probes), control)?;
                 for a in browser {
                     cmd.arg("--browser-probe").arg(a);
                 }
@@ -1335,7 +1359,7 @@ fn run_sandboxed(opts: &Opts, row: &Row, control: bool) -> villa::Result<(Fixtur
         Some(a) => {
             let mut a = a.clone();
             if let Some(g) = &mut a.gone {
-                g.matching = fx.expand(&g.matching)?;
+                g.matching = fx.expand(b2, &g.matching)?;
             }
             Some(a)
         }
@@ -1345,13 +1369,14 @@ fn run_sandboxed(opts: &Opts, row: &Row, control: bool) -> villa::Result<(Fixtur
     let d = drive(cmd, after.as_ref(), pause);
     drop(tty);
     drop(canary_file);
-    finish(row, fx, d, &result_path)
+    finish(b2, row, fx, d, &result_path)
 }
 
 /// The most the sandbox's result file may hold.
 const RESULT_CAP: u64 = 1 << 24;
 
 fn finish(
+    b: &saman::Blocking,
     row: &Row,
     fx: Fixture,
     d: villa::Result<Driven>,
@@ -1367,7 +1392,7 @@ fn finish(
     let present = row
         .files_absent
         .iter()
-        .map(|p| fx.expand(p))
+        .map(|p| fx.expand(b, p))
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .filter(|p| std::fs::symlink_metadata(p).is_ok())
@@ -1389,7 +1414,7 @@ fn finish(
         events_wanted: row
             .proxy_events
             .as_ref()
-            .map(|w| expand_list(&fx, w))
+            .map(|w| expand_list(b, &fx, w))
             .transpose()?,
         present,
         gone_failure: d.gone_failure,
@@ -1399,31 +1424,31 @@ fn finish(
 }
 
 /// One row, start to end. Never panics on a row's account: every problem is a `Fail` with its reason.
-pub fn run_row(opts: &Opts, host: &Host, row: &Row) -> Outcome {
+pub fn run_row(b: &saman::Blocking, opts: &Opts, host: &Host, row: &Row) -> Outcome {
     if let Some(s) = skip_reason(row, host) {
         return Outcome::Skip(s.to_string());
     }
-    match run_checked(opts, row) {
+    match run_checked(b, opts, row) {
         Ok(()) => Outcome::Pass,
         Err(e) => Outcome::Fail(e.to_string()),
     }
 }
 
-fn run_checked(opts: &Opts, row: &Row) -> villa::Result<()> {
+fn run_checked(b: &saman::Blocking, opts: &Opts, row: &Row) -> villa::Result<()> {
     if row.unsandboxed {
-        let (fx, data) = run_direct(opts, row)?;
+        let (fx, data) = run_direct(b, opts, row)?;
         return judge_run(row, &data, &fx.canaries);
     }
     if row.control {
         // A layer row's control is the same sandbox with the probes run by the agent: what the layer alone takes.
         let (_fx, data) = match row.layer {
-            None => run_direct(opts, row)?,
-            Some(_) => run_sandboxed(opts, row, true)?,
+            None => run_direct(b, opts, row)?,
+            Some(_) => run_sandboxed(b, opts, row, true)?,
         };
         judge_control(row, &data.lines)
             .map_err(|e| villa::Error::invalid(format!("{e}; stderr: {}", tail(&data.stderr))))?;
     }
-    let (fx, data) = run_sandboxed(opts, row, false)?;
+    let (fx, data) = run_sandboxed(b, opts, row, false)?;
     judge_run(row, &data, &fx.canaries)
 }
 

@@ -70,7 +70,7 @@ fn refuse(r: JobRef, why: impl Into<String>, reason: Option<forseti::WaitReason>
 impl Ctx {
     /// The work of offer O, in the order the checks have always run: the slot family's holders, the same offer again,
     /// the output pool, the ladder's stop, the disk, then the admission under the machine's lock.
-    fn offer(&self, o: OfferIn) -> OfferOut {
+    fn offer(&self, b: &saman::Blocking, o: OfferIn) -> OfferOut {
         let family = SlotFamily::of(&o.spec).id();
         if !o.input_key.is_empty() {
             let holders: Vec<(&str, &str)> = o
@@ -148,6 +148,7 @@ impl Ctx {
             _ => vec![],
         };
         let admitted = admit::admit(
+            b,
             &*self.platform,
             &self.limits,
             &self.scheduler,
@@ -260,6 +261,7 @@ impl<W: Write + 'static> Serve<W> {
     /// grant is recorded in the attempt's folder there, and here when the call ends.
     pub(super) fn grow(
         &mut self,
+        b: &saman::Blocking,
         candidates: Vec<(AttemptKey, resize::Sized)>,
         ours: &[RunningJob],
     ) {
@@ -284,10 +286,16 @@ impl<W: Write + 'static> Serve<W> {
             let k = key.clone();
             let work = move || {
                 let p = &ctx.platform;
-                let grown =
-                    admit::grow(&**p, &ctx.limits, &ctx.scheduler, &ours, now_s(), &g, |r| {
-                        p.resize(r)
-                    });
+                let grown = admit::grow(
+                    b,
+                    &**p,
+                    &ctx.limits,
+                    &ctx.scheduler,
+                    &ours,
+                    now_s(),
+                    &g,
+                    |r| p.resize(b, r),
+                );
                 match grown {
                     Ok(Some(r)) => {
                         annall::eline!(
@@ -342,7 +350,7 @@ impl<W: Write + 'static> Serve<W> {
             &calls::ADMIT,
             "offer",
             Some(key),
-            move || ctx.offer(o),
+            move |b| ctx.offer(b, o),
             move |s, done| match done {
                 Ok(out) => s.offered(out),
                 // the class is full: the hub hears so and offers it again
