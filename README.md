@@ -83,6 +83,12 @@ drgnx follows the model of editors such as Zed:
 Today every crate is GPL-3.0-or-later. A library moves to Apache-2.0 once an audit confirms it is entirely our own
 code. Code and data adapted from other projects are listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 
+## Support drgnx
+
+drgnx is built in the open, and your support pays for the test machines, the GPUs and the time to ship it.
+
+<a href="https://buymeacoffee.com/upmanyu"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buy-me-a-coffee&logoColor=black" alt="Buy me a coffee"></a>
+
 ## Contributing
 
 Contributions are welcome; please open an issue before a large change. Every contributor signs our
