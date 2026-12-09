@@ -143,9 +143,12 @@ fn a_span_from_a_macro_is_reported_not_rewritten() {
     assert_eq!(diags.len(), 1, "{diags:?}");
     assert!(diags[0].from_macro, "{diags:?}");
     let mut left = Vec::new();
-    let groups = saman::entry(|b| super::groups_of(b, &[&Rename], root, &diags, &mut left))
-        .unwrap()
-        .unwrap();
+    let groups = saman::entry(|b| {
+        let tree = super::Tree::new(b, Vec::new());
+        super::groups_of(&tree, &[&Rename], root, &diags, &mut left)
+    })
+    .unwrap()
+    .unwrap();
     assert!(groups.is_empty());
     assert_eq!(left.len(), 1, "{left:?}");
     let (rule, file, at, why) = &left[0];
