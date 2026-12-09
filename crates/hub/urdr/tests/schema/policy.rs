@@ -372,6 +372,31 @@ fn an_install_snapshot_is_not_made_twice() {
 }
 
 #[test]
+fn remove_derived_deletes_a_derived_store_with_its_side_files_and_refuses_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = path_in(dir.path());
+    let side = |suffix: &str| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        std::path::PathBuf::from(name)
+    };
+    for p in [path.clone(), side("-wal"), side("-shm"), side("-journal")] {
+        eitri::replace_file(&p, b"x").unwrap();
+    }
+    for class in [Class::Source, Class::Live] {
+        let refused = urdr::schema::remove_derived(&t(class), &path);
+        assert!(refused.is_err(), "{class:?} is never deleted");
+        assert!(path.exists(), "{class:?}: the file is kept");
+    }
+    urdr::schema::remove_derived(&t(Class::Derived), &path).unwrap();
+    for p in [path.clone(), side("-wal"), side("-shm"), side("-journal")] {
+        assert!(!p.exists(), "{} is gone", p.display());
+    }
+    // no file: nothing to do
+    urdr::schema::remove_derived(&t(Class::Derived), &path).unwrap();
+}
+
+#[test]
 fn sweep_deletes_the_temporary_files_of_an_earlier_run() {
     let dir = tempfile::tempdir().unwrap();
     let pre = dir.path().join("backup").join("pre-old");

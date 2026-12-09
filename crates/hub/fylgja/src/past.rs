@@ -307,16 +307,13 @@ pub(crate) static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
 
 inventory::submit!(urdr::schema::Registered(&SCHEMA_CHAIN));
 
-/// The index at DB_PATH and its side files, deleted. The one place that deletes them.
+/// The index at DB_PATH and its side files, deleted by the schema manager (the file is derived: it is read again from
+/// the transcripts when it is on). The one place that deletes them.
 fn remove_index(db_path: &Path) {
-    for suffix in ["", "-journal", "-wal", "-shm"] {
-        let mut p = db_path.as_os_str().to_owned();
-        p.push(suffix);
-        annall::done(
-            std::fs::remove_file(PathBuf::from(p)),
-            "std::fs::remove_file",
-        );
-    }
+    annall::done(
+        urdr::schema::remove_derived(&SCHEMA_CHAIN, db_path),
+        "urdr::schema::remove_derived",
+    );
 }
 
 /// The index at PATH, made with mode 0600 when missing (and set back to it when it is not).
