@@ -425,7 +425,7 @@ pub(crate) async fn fork_tree(
     stages.at("the repository and its import");
     let base = crate::clock::blocking(move |b| {
         head.filter(|h| verifies(b, &r, h))
-            .or_else(|| recorded.filter(|b| verifies(b, &r, b)))
+            .or_else(|| recorded.filter(|c| verifies(b, &r, c)))
     })
     .await
     .map_err(|e| internal(e.to_string()))?

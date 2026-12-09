@@ -261,9 +261,9 @@ pub async fn drop_fork(f: &Front, c: &Caller, p: w::ForkDropParams) -> Result<w:
 pub async fn compare(f: &Front, c: &Caller, p: w::CompareParams) -> Result<w::Compared, Error> {
     user_only(c)?;
     let svc = streams(f)?;
-    let (a, b) = (p.a.clone(), p.b.clone());
+    let (a, b2) = (p.a.clone(), p.b.clone());
     let found = svc
-        .call(move |b, st| crate::streams::branches::compare(b, st, &a, &b))
+        .call(move |b, st| crate::streams::branches::compare(b, st, &a, &b2))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;

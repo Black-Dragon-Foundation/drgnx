@@ -126,7 +126,7 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
 }
 
 /// Opens the runner from the front's folders, store and subscribers ([`ensure_open`]); an open runner is kept.
-fn open(b: &saman::Blocking, f: &Front) -> Result<&Runner, Error> {
+fn open<'a>(b: &saman::Blocking, f: &'a Front) -> Result<&'a Runner, Error> {
     let r = &f.core.exec;
     if !r.is_open() {
         let dirs = f

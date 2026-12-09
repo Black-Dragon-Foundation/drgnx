@@ -136,12 +136,12 @@ mod tests {
                             st.text(b, s, Path::new(p))
                                 .map(|t| t.map(|b| String::from_utf8_lossy(&b).into_owned()))
                         };
-                        let (a, b) = (text(st, "a.txt")?, text(st, "b.txt")?);
+                        let (ta, tb) = (text(st, "a.txt")?, text(st, "b.txt")?);
                         let last = st.takes(b, s)?.pop().expect("a take");
                         let writer = st
                             .writer_at(b, s, last.index)?
                             .and_then(|w| st.writer_of(w));
-                        Ok((events, (a, b), (last.cause.step, writer.map(|w| w.name))))
+                        Ok((events, (ta, tb), (last.cause.step, writer.map(|w| w.name))))
                     })
                     .await
                     .unwrap()

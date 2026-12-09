@@ -537,7 +537,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                 },
                 tree: &*files,
             };
-            graph::graph(
+            let planned = graph::graph(
                 b,
                 &found,
                 &req,
@@ -546,11 +546,13 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                 &mut TagDigests::default(),
                 allow,
             )
-            .map_err(villa_err)
+            .map_err(villa_err)?;
+            Ok((found, planned))
         })
         .await
         .map_err(|e| error(ErrorCode::Internal, e.to_string()))??
     };
+    let (found, planned) = planned;
     // a fetch's build is given the files it names, never the whole tree (`Frozen::for_fetch`)
     // (it reads the base commit's `config` files from git: on a git thread)
     let frozen = keep_fetches_of(
