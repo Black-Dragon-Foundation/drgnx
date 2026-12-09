@@ -29,8 +29,11 @@ pub struct Delta {
 
 /// What turns the rows WRITTEN into the rows LIVE says.
 pub fn diff(written: &BTreeSet<(i32, u64)>, live: &[draugr::Record]) -> Delta {
-    drop((written, live));
-    Delta::default()
+    // stub: every live group is new, every written row is gone
+    Delta {
+        add: live.to_vec(),
+        remove: written.iter().copied().collect(),
+    }
 }
 
 /// The writer, owned by the hub: [`Recorder::stop`] ends it after its last diff; a dropped recorder ends it too.
