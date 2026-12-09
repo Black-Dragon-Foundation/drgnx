@@ -94,7 +94,7 @@ fn main() -> ExitCode {
 /// `sleipnir files-fetch --src D --out D --pin GLOB... --host HOST:PORT... [--reached F] [--refused F]`: a `files` fetch
 /// job (a fetch with no steps): the lists the pins name in `src`, downloaded through a proxy of the job's own.
 #[cfg(feature = "runner")]
-fn files_fetch(args: &[&str]) -> ExitCode {
+fn files_fetch(b: &saman::Blocking, args: &[&str]) -> ExitCode {
     let (mut src, mut out, mut reached, mut refused) = (None, None, None, None);
     let (mut pins, mut hosts) = (vec![], vec![]);
     let mut it = args.iter();
@@ -129,7 +129,7 @@ fn files_fetch(args: &[&str]) -> ExitCode {
         refused: refused.as_deref(),
         pinned: vec![],
     };
-    match sleipnir::artifact::files::run_job(&job) {
+    match sleipnir::artifact::files::run_job(b, &job) {
         Ok(r) => {
             for (name, size) in r.files {
                 annall::oline!("sleipnir files-fetch: {name} ({size} bytes)");
@@ -171,7 +171,7 @@ fn setup_io(_root: &str) -> ExitCode {
 }
 
 #[cfg(all(feature = "runner", any(target_os = "linux", target_os = "macos")))]
-fn serve(args: &[&str]) -> ExitCode {
+fn serve(b: &saman::Blocking, args: &[&str]) -> ExitCode {
     match sleipnir::serve::Config::parse(args) {
         Ok(cfg) => {
             // its own log, `<root>/log/serve-<day>.jsonl`: its stderr is the hub's ssh pipe, which nobody keeps
@@ -183,7 +183,8 @@ fn serve(args: &[&str]) -> ExitCode {
                 }
             };
             ExitCode::from(
-                sleipnir::serve::run(cfg, std::io::stdin(), annall::raw_out()).clamp(0, 255) as u8,
+                sleipnir::serve::run(b, cfg, std::io::stdin(), annall::raw_out()).clamp(0, 255)
+                    as u8,
             )
         }
         Err(e) => {
@@ -204,9 +205,9 @@ fn serve(_args: &[&str]) -> ExitCode {
 }
 
 #[cfg(all(feature = "runner", target_os = "linux"))]
-fn watchdog(args: &[&str]) -> ExitCode {
+fn watchdog(b: &saman::Blocking, args: &[&str]) -> ExitCode {
     match sleipnir::watchdog::Args::parse(args) {
-        Ok(a) => ExitCode::from(sleipnir::watchdog::run(a).clamp(0, 255) as u8),
+        Ok(a) => ExitCode::from(sleipnir::watchdog::run(b, a).clamp(0, 255) as u8),
         Err(e) => {
             annall::eline!("sleipnir watchdog: {e}\n{USAGE}");
             ExitCode::from(2)
@@ -223,13 +224,13 @@ fn watchdog(_args: &[&str]) -> ExitCode {
 
 /// The result as JSON on stdout; the caps the workload ran under on stderr.
 #[cfg(all(feature = "runner", target_os = "linux"))]
-fn bench(root: &str, image: &str) -> ExitCode {
+fn bench(b: &saman::Blocking, root: &str, image: &str) -> ExitCode {
     let root = std::path::Path::new(root);
     if !root.is_absolute() {
         annall::eline!("sleipnir bench: --root must be absolute");
         return ExitCode::from(2);
     }
-    match sleipnir::bench::run(root, image) {
+    match sleipnir::bench::run(b, root, image) {
         Ok((result, t)) => {
             annall::eline!(
                 "sleipnir bench: cpu {:.2} s, io {:.2} s, inside memory.max={} cpu.max={}",
@@ -350,10 +351,10 @@ fn job_setup_failed(dir: &std::path::Path, why: &str) -> ExitCode {
 }
 
 #[cfg(target_os = "linux")]
-fn job_exec(dir: &std::path::Path) -> ExitCode {
+fn job_exec(b: &saman::Blocking, dir: &std::path::Path) -> ExitCode {
     match sleipnir::linux::jobexec::JobExec::read(dir) {
         Ok(spec) => {
-            sleipnir::linux::jobexec::run(dir, &spec);
+            sleipnir::linux::jobexec::run(b, dir, &spec);
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -439,8 +440,8 @@ mod sync {
 
     use sleipnir::sync::{cred, mirror};
 
-    pub fn git_receive(root: &str, repo: &str) -> ExitCode {
-        match mirror::git_receive(Path::new(root), repo) {
+    pub fn git_receive(b: &saman::Blocking, root: &str, repo: &str) -> ExitCode {
+        match mirror::git_receive(b, Path::new(root), repo) {
             // exec only returns on failure
             Ok(spec) => {
                 let e = draugr::exec(&spec);
@@ -468,7 +469,7 @@ mod sync {
     /// start and after every chunk, and `done` once it is in the mirror. At EOF before the end the partial file
     /// stays, for the next connection to resume.
     #[cfg(feature = "test-hooks")]
-    pub fn bundle(root: &str, repo: &str, sha: &str, size: &str) -> ExitCode {
+    pub fn bundle(b: &saman::Blocking, root: &str, repo: &str, sha: &str, size: &str) -> ExitCode {
         use sleipnir::sync::bundle::{BundleRef, CHUNK, Receiver};
         use std::io::Read;
         let run = || -> Result<bool, Box<dyn std::error::Error>> {
@@ -488,7 +489,7 @@ mod sync {
                 r.append(&buf[..n])?;
                 annall::oline!("at {}", r.offset());
             }
-            r.finish()?;
+            r.finish(b)?;
             annall::oline!("done");
             Ok(true)
         };
@@ -504,7 +505,7 @@ mod sync {
     /// Test-only: fetches the origin URL into the mirror REPO under ROOT with the deploy key read from stdin, as the
     /// `origin-fetch` frame's key would come; exit 0 when the fetch went through.
     #[cfg(feature = "test-hooks")]
-    pub fn fetch(root: &str, repo: &str, url: &str) -> ExitCode {
+    pub fn fetch(b: &saman::Blocking, root: &str, repo: &str, url: &str) -> ExitCode {
         use secrecy::SecretString;
         use sleipnir::sync::cred::OriginCred;
         use std::io::Read;
@@ -514,8 +515,8 @@ mod sync {
             return ExitCode::from(2);
         }
         let key = OriginCred::SshKey(SecretString::from(key));
-        let r = mirror::Mirror::ensure(Path::new(root), repo)
-            .and_then(|m| m.fetch_origin(url, Some(key)));
+        let r = mirror::Mirror::ensure(b, Path::new(root), repo)
+            .and_then(|m| m.fetch_origin(b, url, Some(key)));
         match r {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {

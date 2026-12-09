@@ -958,15 +958,22 @@ impl Settings {
     }
 
     /// LIST as the `override` level of the stack for PROJECT (none: every project): the whole set replaces the last.
-    fn mirror(&self, b: &saman::Blocking, project: Option<&str>, list: &[Override]) {
-        self.stack.clear_overrides(project);
-        for o in list {
-            if let Err(e) = self
-                .stack
-                .set_override(b, &o.name, o.value.clone(), project, &o.source)
-            {
-                tracing::warn!("the override of {} does not apply: {e}", o.name);
+    /// The stack's write runs on the `FS` class.
+    async fn mirror(&self, project: Option<&str>, list: &[Override]) {
+        let stack = self.stack.clone();
+        let (project, list) = (project.map(str::to_owned), list.to_vec());
+        let put = saman::blocking::FS.run("hattr-mirror", move |b| {
+            stack.clear_overrides(project.as_deref());
+            for o in &list {
+                if let Err(e) =
+                    stack.set_override(b, &o.name, o.value.clone(), project.as_deref(), &o.source)
+                {
+                    tracing::warn!("the override of {} does not apply: {e}", o.name);
+                }
             }
+        });
+        if let Err(e) = put.await {
+            tracing::warn!("the overrides do not apply: {e}");
         }
     }
 
@@ -1001,7 +1008,7 @@ impl Settings {
             ));
         }
         let n = list.len() as u64;
-        self.mirror(project, &list);
+        self.mirror(project, &list).await;
         saman::lock(&self.overrides).set(project, list);
         self.recompute();
         Ok(n)
@@ -1166,7 +1173,7 @@ impl Settings {
                 // a set sent before the first read stays
                 let sent = saman::lock(&self.overrides).scope(scope).is_some();
                 if !sent && let Some(list) = kept.scope(scope) {
-                    self.mirror(scope, list);
+                    self.mirror(scope, list).await;
                     saman::lock(&self.overrides).set(scope, list.to_vec());
                 }
             }

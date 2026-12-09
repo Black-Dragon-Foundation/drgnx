@@ -5,6 +5,11 @@ use super::{By, Install, Opened, Schema, check, open};
 use crate::Connection;
 use std::path::{Path, PathBuf};
 
+/// F with the blocking token on the test's own thread, which no runtime owns (the owner crates need no `saman`).
+pub fn with_token<T>(f: impl FnOnce(&saman::Blocking) -> T) -> T {
+    saman::entry(f).expect("a test thread that no runtime owns")
+}
+
 fn dump_dir(manifest: &str, s: &Schema) -> PathBuf {
     Path::new(manifest).join("schema").join(s.slug())
 }

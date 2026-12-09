@@ -9,11 +9,11 @@ use stofn::proc::{Command, Io};
 const MOCK: &str = env!("CARGO_BIN_EXE_ratatoskr-mock");
 
 /// A recording of one connection whose last exchange (a prompt and its answer) the replay below never sends.
-fn recording(dir: &std::path::Path) {
+fn recording(b: &saman::Blocking, dir: &std::path::Path) {
     std::fs::create_dir_all(dir.join("acp")).unwrap();
     let manifest = json!({"format": "drgnx-recording", "version": 1, "status": "complete",
         "provenance": "mock", "roots": {}, "connections": [{"n": 1}]});
-    eitri::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    eitri::fs::write(b, dir.join("manifest.json"), manifest.to_string()).unwrap();
     let lines = [
         json!({"seq": 1, "t_ms": 0, "dir": "in", "msg": {"jsonrpc": "2.0", "id": 1, "method": "initialize",
             "params": {"protocolVersion": 1}}}),
@@ -29,7 +29,7 @@ fn recording(dir: &std::path::Path) {
             "result": {"stopReason": "end_turn"}}}),
     ];
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    eitri::fs::write(dir.join("acp/1.jsonl"), text).unwrap();
+    eitri::fs::write(b, dir.join("acp/1.jsonl"), text).unwrap();
 }
 
 /// Replay DIR, send the first two requests, wait for their answers, close stdin: the exit code, and the misses file.
@@ -39,7 +39,7 @@ fn replay(strict: bool) -> (Option<i32>, String) {
 
 /// As [`replay`], but with TERM the end is a SIGTERM with stdin still open, as the hub ends a session's process group
 /// (`draugr::kill_group`).
-fn replay_ended(strict: bool, term: bool) -> (Option<i32>, String) {
+fn replay_ended(b: &saman::Blocking, strict: bool, term: bool) -> (Option<i32>, String) {
     let root = tempfile::tempdir().unwrap();
     let run = root.path().join("run");
     recording(&run);
@@ -75,19 +75,23 @@ fn replay_ended(strict: bool, term: bool) -> (Option<i32>, String) {
         drop(stdin);
     }
     let code = child.wait().unwrap().code();
-    (code, eitri::fs::read_to_string(&misses).unwrap_or_default())
+    (
+        code,
+        eitri::fs::read_to_string(b, &misses).unwrap_or_default(),
+    )
 }
 
 /// A recording made under the root `/rec/base` (an update names a path in it, as a recorded token and as raw text),
 /// replayed under `/live/base`: the update arrives with the live root.
 #[test]
 fn a_replay_under_another_root_sends_its_own_paths() {
+    saman::entry(|b| {
     let root = tempfile::tempdir().unwrap();
     let run = root.path().join("run");
     std::fs::create_dir_all(run.join("acp")).unwrap();
     let manifest = json!({"format": "drgnx-recording", "version": 1, "status": "complete",
         "provenance": "mock", "roots": {"$HOME": "/rec/base"}, "connections": [{"n": 1}]});
-    eitri::fs::write(run.join("manifest.json"), manifest.to_string()).unwrap();
+    eitri::fs::write(b, run.join("manifest.json"), manifest.to_string()).unwrap();
     let lines = [
         json!({"seq": 1, "t_ms": 0, "dir": "in", "msg": {"jsonrpc": "2.0", "id": 1, "method": "session/new",
             "params": {"cwd": "/rec/base/work", "mcpServers": []}}}),
@@ -97,7 +101,7 @@ fn a_replay_under_another_root_sends_its_own_paths() {
             "params": {"sessionId": "s1", "raw": "/rec/base/work/a.txt", "token": "$HOME/work/b.txt"}}}),
     ];
     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    eitri::fs::write(run.join("acp/1.jsonl"), text).unwrap();
+    eitri::fs::write(b, run.join("acp/1.jsonl"), text).unwrap();
     let mut child = Command::new(MOCK)
         .args(["acp", "--replay"])
         .arg(&run)
@@ -130,6 +134,7 @@ fn a_replay_under_another_root_sends_its_own_paths() {
         !seen.contains("/rec/base") && !seen.contains("$HOME"),
         "{seen}"
     );
+}).unwrap();
 }
 
 #[test]
