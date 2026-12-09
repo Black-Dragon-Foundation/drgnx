@@ -558,7 +558,11 @@ mod host {
             if !in_refs && self.skip(dir) {
                 return Ok(());
             }
-            self.watch(dir)?;
+            match self.watch(dir) {
+                // made and removed before its watch: nothing to watch, nothing lost
+                Err(AddError::Gone(_)) => return Ok(()),
+                r => r?,
+            }
             let Ok(rd) = std::fs::read_dir(dir) else {
                 return Ok(());
             };
@@ -619,14 +623,18 @@ mod inotify_backend {
         .union(WatchMask::DELETE_SELF)
         .union(WatchMask::MOVE_SELF);
 
-    /// `ENOSPC` (the user's watch budget) is its own error; everything else is the message.
+    /// `ENOSPC` (the user's watch budget) and `ENOENT` (the directory is gone) are their own errors; everything else is
+    /// the message.
     pub(super) fn map_add_error(e: &std::io::Error, dir: &Path) -> AddError {
-        if e.raw_os_error() == Some(libc::ENOSPC) {
-            AddError::NoSpace(format!("{}: {e}", dir.display()))
-        } else {
-            AddError::Other(format!("{}: {e}", dir.display()))
+        match e.raw_os_error() {
+            Some(libc::ENOSPC) => AddError::NoSpace(format!("{}: {e}", dir.display())),
+            Some(libc::ENOENT) => AddError::Gone(format!("{}: {e}", dir.display())),
+            _ => AddError::Other(format!("{}: {e}", dir.display())),
         }
     }
+
+    /// The name of a cookie file in a tree's gitdir, then the cookie's id.
+    const COOKIE: &str = "hrafn.cookie.";
 
     /// What one inotify event means, before it is routed.
     #[derive(Debug, PartialEq, Eq)]
@@ -682,6 +690,10 @@ mod inotify_backend {
         router: Mutex<Router>,
         state: Arc<Mutex<WatchState>>,
         tx: Sender<WatchEvent>,
+        /// The ids of the cookies written whose events have not come back: (tree, id).
+        cookies: Mutex<HashSet<(String, u64)>>,
+        /// The next cookie's id.
+        next_cookie: std::sync::atomic::AtomicU64,
         /// A test's door onto a failing `inotify_add_watch`: the error number every add fails with.
         #[cfg(test)]
         refuse: Mutex<Option<i32>>,
@@ -756,6 +768,8 @@ mod inotify_backend {
                 router: Mutex::new(Router::new(common)),
                 state: Arc::default(),
                 tx,
+                cookies: Mutex::default(),
+                next_cookie: 1.into(),
                 #[cfg(test)]
                 refuse: Mutex::default(),
             });
@@ -803,6 +817,40 @@ mod inotify_backend {
             }
             st.unwatched.retain(|(k, _)| k != key);
             st.unwatched.push((key.to_string(), why));
+        }
+
+        /// KEY lost its watches while it was served (a created directory could not be watched): the tree leaves the router
+        /// and the doctor's list, and the project is told in the same step, so that it never answers from a tree it
+        /// believes watched.
+        fn lose(&self, key: &str, why: String) {
+            self.unwatch(key, why.clone());
+            lock(&self.cookies).retain(|(k, _)| k != key);
+            saman::delivered(
+                self.tx.send(WatchEvent::Lost {
+                    tree: key.to_string(),
+                    why,
+                }),
+                "watch event",
+            );
+        }
+
+        /// The cookie file of tree KEY's event path PATH: its (tree, id) while the cookie is outstanding.
+        fn cookie_of(&self, path: &Path) -> Option<(String, u64)> {
+            let id: u64 = path
+                .file_name()?
+                .to_str()?
+                .strip_prefix(COOKIE)?
+                .parse()
+                .ok()?;
+            let gitdir = path.parent()?;
+            let key = lock(&self.router)
+                .trees
+                .iter()
+                .find(|(t, _)| t.gitdir == gitdir)?
+                .0
+                .key
+                .clone();
+            Some((key, id))
         }
     }
 
@@ -858,6 +906,27 @@ mod inotify_backend {
 
         fn watch_ref(&self, branch: &str) {
             lock(&self.shared.router).watch_ref(branch);
+        }
+
+        fn cookie(&self, key: &str) -> Option<u64> {
+            let gitdir = lock(&self.shared.router)
+                .trees
+                .iter()
+                .find(|(t, _)| t.key == key)?
+                .0
+                .gitdir
+                .clone();
+            let id = self
+                .shared
+                .next_cookie
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // outstanding before the file exists: its event can come back at once
+            lock(&self.shared.cookies).insert((key.to_string(), id));
+            if eitri::fs::write(gitdir.join(format!("{COOKIE}{id}")), "").is_err() {
+                lock(&self.shared.cookies).remove(&(key.to_string(), id));
+                return None;
+            }
+            Some(id)
         }
 
         fn remove_tree(&self, key: &str) {
@@ -916,6 +985,24 @@ mod inotify_backend {
                     t.walker.gone(&dir);
                 }
             }
+            Raw::Changed(path)
+                if path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(COOKIE)) =>
+            {
+                // a cookie's event comes after every event before it: the proof is sent in order
+                if let Some(c) = s.cookie_of(&path)
+                    && lock(&s.cookies).remove(&c)
+                {
+                    if let Err(e) = std::fs::remove_file(&path) {
+                        tracing::debug!("a cookie file that was gone already: {e}");
+                    }
+                    saman::delivered(
+                        s.tx.send(WatchEvent::Cookie { tree: c.0, id: c.1 }),
+                        "watch event",
+                    );
+                }
+            }
             Raw::Changed(path) => {
                 for e in lock(&s.router).route(&path) {
                     saman::delivered(s.tx.send(e), "watch event");
@@ -942,7 +1029,7 @@ mod inotify_backend {
                 }
                 Err(e) => {
                     t.walker.clear();
-                    s.unwatch(&t.spec.key, e.to_string());
+                    s.lose(&t.spec.key, e.to_string());
                 }
             }
         }
@@ -975,7 +1062,7 @@ mod inotify_backend {
             }
             Err(e) => {
                 t.walker.clear();
-                s.unwatch(&key, e.to_string());
+                s.lose(&key, e.to_string());
             }
         }
         s.refresh_state(&trees);
