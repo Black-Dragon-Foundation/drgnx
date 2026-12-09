@@ -420,6 +420,27 @@ impl Hub {
         lines[lines.len().saturating_sub(n)..].join("\n")
     }
 
+    /// The last N warnings and errors of the hub's own log: what a failure needs when the log's tail is all stack dumps.
+    pub fn jsonl_problems_n(&self, n: usize) -> String {
+        let dir = self.state_dir().join("hub").join("log");
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        files.sort();
+        let text = files
+            .last()
+            .and_then(|f| eitri::fs::read_to_string(f).ok())
+            .unwrap_or_default();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("\"level\":\"WARN\"") || l.contains("\"level\":\"ERROR\""))
+            .collect();
+        lines[lines.len().saturating_sub(n)..].join("\n")
+    }
+
     pub fn log_tail(&self) -> String {
         self.log_tail_n(15)
     }

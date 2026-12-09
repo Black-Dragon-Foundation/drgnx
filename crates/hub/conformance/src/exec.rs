@@ -156,6 +156,38 @@ pub(crate) fn run_scenario(cfg: &Config, s: &Scenario, perf: &mut Vec<(String, V
 /// How many lines of each hub's logs a failure keeps.
 const FAILURE_LOG_LINES: usize = 60;
 
+/// How many lines of each kept file a failure shows.
+const FAILURE_FILE_LINES: usize = 40;
+
+/// The last lines of the files a row's helpers write in its root: every `*.log` and `*.jsonl` of the root's top folder
+/// (a mock agent's `--log`, the mock LLM's request log) and the replayer's `tmp/replay/misses.jsonl`.
+fn kept_files(root: &Path) -> String {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "log" || x == "jsonl"))
+        .collect();
+    files.sort();
+    files.push(root.join("tmp").join("replay").join("misses.jsonl"));
+    let mut out = String::new();
+    for f in files {
+        let Ok(text) = eitri::fs::read_to_string(&f) else {
+            continue;
+        };
+        let lines: Vec<&str> = text.lines().collect();
+        let from = lines.len().saturating_sub(FAILURE_FILE_LINES);
+        let name = f.strip_prefix(root).unwrap_or(&f).display().to_string();
+        out.push_str(&format!(
+            "\nkept file {name} ({} lines), its last lines:\n{}",
+            lines.len(),
+            lines[from..].join("\n")
+        ));
+    }
+    out
+}
+
 /// What the hub's threads are doing (state letter, kernel wait channel, name) and the machine's load, for a failure
 /// that names a silent hub: an expect that sees nothing within its real time is either a hub that waits on something
 /// or a machine too busy to run it, and these lines tell which.  Best effort: nothing where `/proc` is not there.
@@ -222,6 +254,16 @@ impl Runner<'_> {
                 h.jsonl_tail_n(FAILURE_LOG_LINES),
                 proc_waits(h.pid)
             ));
+            notes.push_str(&format!(
+                "\nhub {}: its last warnings and errors:\n{}",
+                h.name,
+                h.jsonl_problems_n(FAILURE_LOG_LINES)
+            ));
+        }
+        // the files the row's helpers kept (a mock agent's `--log`, the recording's replay misses): gone with the root
+        // once the row fails, so they are read here
+        if let Some(root) = self.current_root(None).ok().flatten() {
+            notes.push_str(&kept_files(root.path()));
         }
         // the processes the row spawned as connections (`spawn_conn`, a bridge): their stderr, which goes to the root,
         // and what each waits on, so a child that never answered says where it stood
