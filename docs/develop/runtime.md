@@ -1759,11 +1759,13 @@ with no SQLite, no tree-sitter and no C, so the crate builds for `aarch64-linux-
   Weights stay f16 where the adapter has `SHADER_F16`, with an f32 sum (`kernels-f16.wgsl`); otherwise f32, at about 0.7× the
   speed and 2× the weights' VRAM. Linear weights are always transposed. Sizes come from `ModelConfig`: the model's shape
   is written in front of `kernels.wgsl` as constants, because WGSL sizes a function's arrays with constants only, and a
-  kernel's input and output widths are pipeline overrides. There is one submit per layer, each waited for up to 10 s, so
+  kernel's input and output widths are pipeline overrides. There is one submit per layer, each waited for, so
   there is a pause point between any two layers and no submit can run into a driver's watchdog (Forward's `worst_submit`
-  reports the longest). The shaders run without `wgpu`'s bounds checks, which cost 14 to 29 % on the Radeon; `embed_ids`
+  reports the longest). A wait ends only on the device's own word: the work is done, or `wgpu` reports the device lost.
+  It polls in 250 ms slices and reads the recorded fault after each one, and no clock decides a loss (a software adapter
+  on a loaded machine is slow, not lost; a hung driver ends its own submit and reports it). The shaders run without `wgpu`'s bounds checks, which cost 14 to 29 % on the Radeon; `embed_ids`
   bounds every id and length, and `load` checks each weight's shape. `load` refuses an adapter whose limits don't fit a
-  buffer. A timeout, the device-lost callback, any
+  buffer. The device-lost callback, any
   uncaptured error, or the panic `wgpu` raises out of `poll` on a lost device all end in `EmbedFail::DeviceLost`, so the
   caller can take the CPU path. `libvulkan` is opened at run time, so a machine with no loader has no adapters.
 - **The CPU path (`cpu/`).** The same forward pass in pure Rust, for machines with no usable GPU and for a lost device, and it
