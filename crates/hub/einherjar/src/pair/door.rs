@@ -1069,6 +1069,17 @@ mod tests {
             .collect()
     }
 
+    /// The events sent, once the first is there: a write reaches the editor only after its disk read's blocking hop,
+    /// so the test waits for the line, never for a number of yields.
+    async fn wait_sent(out: &Outbox) -> Vec<serde_json::Value> {
+        let first = stund::real::timeout(std::time::Duration::from_secs(5), out.next()).await;
+        assert!(
+            matches!(first, Ok(Some(_))),
+            "nothing was sent to the editor within 5 s"
+        );
+        events(out)
+    }
+
     /// [D] A file the editor has open as a large or remote buffer refuses a pair write with the reason, and the
     /// editor is sent nothing; a file no editor has goes to the disk (refused there without a read).
     #[test]
@@ -1131,9 +1142,7 @@ mod tests {
                 };
                 d2.write_with("s1", 7, &r2, &e2, &path, edit, None).await
             });
-            // the write runs to its wait on the editor's answer without yielding: one yield lets it get there
-            tokio::task::yield_now().await;
-            let sent = events(&out);
+            let sent = wait_sent(&out).await;
             assert_eq!(sent.len(), 1, "{sent:?}");
             assert_eq!(sent[0]["event"], "pair-apply");
             assert_eq!(sent[0]["data"]["step"], 7, "{sent:?}");
@@ -1161,8 +1170,7 @@ mod tests {
             let first = crate::clock::spawn_untracked(module_path!(), async move {
                 d2.write("s1", &r2, &e2, &p2, edit()).await
             });
-            tokio::task::yield_now().await;
-            let sent = events(&out);
+            let sent = wait_sent(&out).await;
             assert_eq!(sent[0]["event"], "pair-apply");
             let id = sent[0]["data"]["write"].as_u64().unwrap();
             // the user's turn waits behind the write in the editor
@@ -1200,8 +1208,7 @@ mod tests {
                 "nothing sent during the user's turn"
             );
             drop(held);
-            tokio::task::yield_now().await;
-            let sent = events(&out);
+            let sent = wait_sent(&out).await;
             assert_eq!(sent.len(), 1, "{sent:?}");
             assert_eq!(sent[0]["event"], "pair-apply");
             second.abort();
@@ -1254,9 +1261,7 @@ mod tests {
             let first = crate::clock::spawn_untracked(module_path!(), async move {
                 d2.write("s1", &r2, &e2, &p2, edit()).await
             });
-            // the write runs to its wait on the editor's answer without yielding: one yield lets it get there
-            tokio::task::yield_now().await;
-            let sent = events(&out);
+            let sent = wait_sent(&out).await;
             assert_eq!(sent.len(), 1, "{sent:?}");
             assert_eq!(sent[0]["event"], "pair-apply");
             let id = sent[0]["data"]["write"].as_u64().unwrap();
@@ -1292,8 +1297,7 @@ mod tests {
             let _later = crate::clock::spawn_untracked(module_path!(), async move {
                 d3.write("s1", &r3, &e3, &p3, edit()).await
             });
-            tokio::task::yield_now().await;
-            let sent = events(&out);
+            let sent = wait_sent(&out).await;
             assert_eq!(sent.len(), 1, "{sent:?}");
             assert_eq!(sent[0]["event"], "pair-apply");
         })
@@ -1325,8 +1329,7 @@ mod tests {
             let first = crate::clock::spawn_untracked(module_path!(), async move {
                 d2.write("s1", &r2, &e2, &p2, edit()).await
             });
-            tokio::task::yield_now().await;
-            let sent = events(&out);
+            let sent = wait_sent(&out).await;
             assert_eq!(sent.len(), 1, "{sent:?}");
             assert_eq!(sent[0]["event"], "pair-apply");
             let id = sent[0]["data"]["write"].as_u64().unwrap();
