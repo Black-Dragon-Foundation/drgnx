@@ -655,7 +655,10 @@ proptest::proptest! {
                             state::dirty(&s).await.unwrap(),
                             state::index_state(&s).await.unwrap(),
                         );
-                        drop(s);
+                        // on a runtime thread a drop cannot wait for the store thread: the open below would meet its close
+                        saman::spawn_blocking("hrafn-test", move |_b| s.shutdown())
+                            .await
+                            .unwrap();
                         s = crate::open_store_on(&db).await.unwrap();
                         assert_eq!(state::dirty(&s).await.unwrap(), rows, "a restart keeps the dirty rows");
                         assert_eq!(state::index_state(&s).await.unwrap(), st, "a restart keeps the state");

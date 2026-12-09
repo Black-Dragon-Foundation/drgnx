@@ -2,7 +2,7 @@
 //! any two and no single submit can run into a driver's watchdog.
 //!
 //! `libvulkan` is opened at run time, so a machine with no loader simply has no adapters. A driver that fails shows up as
-//! a callback, an uncaptured error, a timeout, or a panic out of `Device::poll` (wgpu treats a lost device there as fatal);
+//! a callback, an uncaptured error, a refused submit, or a panic out of `Device::poll` (wgpu treats a lost device there as fatal);
 //! all of them end in `EmbedFail::DeviceLost`, so the caller can take the CPU path.
 
 mod net;
@@ -16,7 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use wgpu::PollType;
 
-const WAIT: Duration = Duration::from_secs(10);
+/// How long one poll blocks before the wait reads the device's fault again. It decides nothing: a wait ends when the work
+/// is done or the device says it is lost.
+const SLICE: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterKind {
@@ -89,6 +91,35 @@ fn record(fault: &Mutex<Option<String>>, value: String) {
     }
 }
 
+fn fault_of(fault: &Mutex<Option<String>>) -> Result<(), EmbedFail> {
+    match &*saman::lock(fault) {
+        Some(m) => Err(EmbedFail::DeviceLost(m.clone())),
+        None => Ok(()),
+    }
+}
+
+/// What one slice of a wait found.
+enum Slice {
+    Done,
+    Pending,
+    Lost(String),
+}
+
+/// Slices until the work is done or the device is lost. Each slice's end reads the fault the callbacks recorded, so a
+/// loss that wgpu reports through a callback ends the wait too. No count and no clock decides the outcome.
+fn until_settled(
+    fault: &Mutex<Option<String>>,
+    mut slice: impl FnMut() -> Slice,
+) -> Result<(), EmbedFail> {
+    loop {
+        match slice() {
+            Slice::Done => return fault_of(fault),
+            Slice::Lost(m) => return Err(EmbedFail::DeviceLost(m)),
+            Slice::Pending => fault_of(fault)?,
+        }
+    }
+}
+
 impl GpuEngine {
     pub(crate) fn load(
         config: &ModelConfig,
@@ -149,28 +180,30 @@ impl GpuEngine {
     }
 
     fn check(&self) -> Result<(), EmbedFail> {
-        match &*saman::lock(&self.fault) {
-            Some(m) => Err(EmbedFail::DeviceLost(m.clone())),
-            None => Ok(()),
-        }
+        fault_of(&self.fault)
     }
 
+    /// Waits for the submission, and ends only on the device's own word: the work is done, or wgpu reports the device
+    /// lost (the callback, an uncaptured error, a refused submit, a panic out of `poll`). A slow answer is not a loss: a
+    /// software adapter on a busy machine takes seconds for a submit that a GPU takes milliseconds for, and a clock
+    /// cannot tell the two apart. A driver that hangs ends its own submit (the kernel driver's job timeout, Metal's
+    /// command-buffer error) and reports the loss through the same callback.
     fn wait(&self, submission_index: Option<wgpu::SubmissionIndex>) -> Result<(), EmbedFail> {
-        let poll = catch_unwind(AssertUnwindSafe(|| {
-            self.device.poll(PollType::Wait {
-                submission_index,
-                timeout: Some(WAIT),
-            })
-        }));
-        match poll {
-            Ok(Ok(_)) => self.check(),
-            Ok(Err(wgpu::PollError::Timeout)) => {
-                Err(EmbedFail::DeviceLost(format!("no answer in {WAIT:?}")))
+        until_settled(&self.fault, || {
+            let poll = catch_unwind(AssertUnwindSafe(|| {
+                self.device.poll(PollType::Wait {
+                    submission_index: submission_index.clone(),
+                    timeout: Some(SLICE),
+                })
+            }));
+            match poll {
+                Ok(Ok(_)) => Slice::Done,
+                Ok(Err(wgpu::PollError::Timeout)) => Slice::Pending,
+                // a wrong index means the submit was refused, which only a dead device does
+                Ok(Err(e)) => Slice::Lost(e.to_string()),
+                Err(_) => Slice::Lost("the driver lost the device".into()),
             }
-            // a wrong index means the submit was refused, which only a dead device does
-            Ok(Err(e)) => Err(EmbedFail::DeviceLost(e.to_string())),
-            Err(_) => Err(EmbedFail::DeviceLost("the driver lost the device".into())),
-        }
+        })
     }
 
     fn read_back(&self, chunks: usize) -> Result<Vec<Vec<f32>>, EmbedFail> {
@@ -248,5 +281,70 @@ impl Engine for GpuEngine {
 
     fn lose_device(&self) {
         self.device.destroy();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: pure (D): the wait's slices are given by the test, so no clock and no device decide anything.
+    use super::*;
+
+    /// A wait that finds the work pending a thousand times, far past any count or time a bound would have been, still
+    /// ends with the answer: slow is not lost.
+    #[test]
+    fn a_slow_answer_is_not_a_lost_device() {
+        let fault = Mutex::new(None);
+        let mut left = 1000;
+        let done = until_settled(&fault, || {
+            if left == 0 {
+                return Slice::Done;
+            }
+            left -= 1;
+            Slice::Pending
+        });
+        assert_eq!(done, Ok(()));
+        assert_eq!(left, 0, "every slice was asked");
+    }
+
+    /// The device's callback records a fault between two slices: the wait ends with that fault, and not at the work.
+    #[test]
+    fn a_fault_the_callbacks_recorded_ends_the_wait() {
+        let fault = Mutex::new(None);
+        let mut asked = 0;
+        let done = until_settled(&fault, || {
+            asked += 1;
+            // a wait that never reads the fault fails here, and does not run on
+            assert!(asked <= 4, "the wait went on past the recorded fault");
+            if asked == 3 {
+                record(&fault, "Destroyed: the device was destroyed".into());
+            }
+            Slice::Pending
+        });
+        assert_eq!(
+            done,
+            Err(EmbedFail::DeviceLost(
+                "Destroyed: the device was destroyed".into()
+            ))
+        );
+        assert_eq!(asked, 3, "it ended at the slice that saw the fault");
+    }
+
+    /// A fault that arrives with the finished work is still a loss: the result is not trusted.
+    #[test]
+    fn a_fault_with_the_finished_work_is_a_loss() {
+        let fault = Mutex::new(Some("out of memory".to_string()));
+        let done = until_settled(&fault, || Slice::Done);
+        assert_eq!(done, Err(EmbedFail::DeviceLost("out of memory".into())));
+    }
+
+    /// A poll that says the device is lost ends the wait at once, with its own words.
+    #[test]
+    fn a_lost_poll_ends_the_wait() {
+        let fault = Mutex::new(None);
+        let done = until_settled(&fault, || Slice::Lost("the driver lost the device".into()));
+        assert_eq!(
+            done,
+            Err(EmbedFail::DeviceLost("the driver lost the device".into()))
+        );
     }
 }
