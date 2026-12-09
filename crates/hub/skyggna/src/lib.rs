@@ -610,6 +610,24 @@ impl Debug {
         self.store_on(root, |s| s.owner(id)).await
     }
 
+    /// The path of ROOT's breakpoint ID, once the start's load ended (a lookup during the load waits for it: "none"
+    /// is never the answer of a store that is not read yet).
+    pub async fn breakpoint_path(&self, root: &str, id: u64) -> Option<String> {
+        self.store_on(root, |s| s.path_of(id)).await
+    }
+
+    /// ROOT's breakpoint at PATH, LINE and COLUMN (characters), once the start's load ended, as
+    /// [`Debug::breakpoint_path`].
+    pub async fn breakpoint_at(
+        &self,
+        root: &str,
+        path: &str,
+        line: u32,
+        column: Option<u32>,
+    ) -> Option<u64> {
+        self.store_on(root, |s| s.at(path, line, column)).await
+    }
+
     /// F on ROOT's breakpoint store, once the start's load ended (else [`Loading`]: refused, never waited for). It never
     /// reads a file: a root the load did not find gets an empty store, saved to its file from its first change.
     pub fn store<R>(&self, root: &str, f: impl FnOnce(&mut Store) -> R) -> Result<R, Loading> {

@@ -810,6 +810,33 @@ fn a_sync_call_before_the_load_ends_is_refused() {
     })
 }
 
+/// [D] A breakpoint lookup started before the start's load ended waits for the load and answers the breakpoint the
+/// load read, never "none" (a session that starts early must not run past the user's breakpoints).
+#[test]
+fn a_lookup_during_the_load_answers_the_stored_breakpoint() {
+    saman::block_on_paused(async move {
+        let ev = Arc::new(Events::default());
+        let terms = Arc::new(NoTerms(Mutex::default()));
+        let (done, loaded) = tokio::sync::watch::channel(false);
+        let d = Debug::make(ev, terms, None, loaded);
+        // the load: the store it read goes in, then it says it ended (after the lookups began)
+        let load = async {
+            let mut s = super::breakpoints::Store::empty(None);
+            s.apply(add_bp("/p/a.js", 3, None));
+            let id = s.at("/p/a.js", 3, None).expect("the stored breakpoint");
+            saman::lock(&d.inner.stores).insert(root_key("/p"), s);
+            done.send(true).unwrap();
+            id
+        };
+        let (at, id) = tokio::join!(d.breakpoint_at("/p", "/p/a.js", 3, None), load);
+        assert_eq!(at, Some(id), "the lookup waited for the load");
+        assert_eq!(
+            d.breakpoint_path("/p", id).await.as_deref(),
+            Some("/p/a.js")
+        );
+    })
+}
+
 /// [D] Two saves of one root keep their order: the file holds the second.
 #[test]
 fn two_saves_of_one_root_land_in_order() {

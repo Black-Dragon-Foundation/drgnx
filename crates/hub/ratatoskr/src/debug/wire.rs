@@ -904,9 +904,8 @@ async fn breakpoints(
             line,
             column: Some(c),
         }) => d
-            .store(&p.root, |s| s.path_of(*id))
-            .ok()
-            .flatten()
+            .breakpoint_path(&p.root, *id)
+            .await
             .map(|path| (path, *line, c)),
         _ => None,
     };
@@ -924,10 +923,7 @@ async fn breakpoints(
     // adding a breakpoint that is there names that one
     if let Some((path, line, column)) = existing
         && v.get("added").is_none()
-        && let Some(id) = d
-            .store(&p.root, |s| s.at(&path, line, column))
-            .ok()
-            .flatten()
+        && let Some(id) = d.breakpoint_at(&p.root, &path, line, column).await
     {
         v["added"] = json!(id);
     }
