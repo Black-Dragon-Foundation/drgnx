@@ -4829,6 +4829,7 @@ dependencies = [
  "eitri",
  "kvardi",
  "raun",
+ "saman",
  "villa",
 ]
 
