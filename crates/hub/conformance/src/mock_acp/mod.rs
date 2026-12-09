@@ -1761,10 +1761,11 @@ fn mcp_call(spec: Option<&Value>, tool: &str, args: &str) -> String {
     for r in requests {
         annall::done(stdin.write_all(format!("{r}\n").as_bytes()), "a request");
     }
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // The answer, or the end of the server (its stdout closes, the channel with it): no clock decides, so a stalled hub
+    // never turns a call into a lost one.  A tool that never answers ends with the scenario's bound.
     let mut out = "no answer".to_string();
-    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
-        match rx.recv_timeout(left) {
+    loop {
+        match rx.recv() {
             Ok(v) if v["id"] == 2 => {
                 out = v["result"]["content"][0]["text"]
                     .as_str()
