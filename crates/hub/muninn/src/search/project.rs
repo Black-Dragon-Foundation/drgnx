@@ -1566,6 +1566,14 @@ fn same_path(a: &Path, b: &Path) -> bool {
         )
 }
 
+/// What tier 1's pass saw before it runs ([`Inner::refresh_locked`]'s token steps): the save MARK, the HEAD commit and
+/// the file list, LISTED.
+struct Seen {
+    mark: u64,
+    head: Option<String>,
+    listed: io::Result<Vec<Listed>>,
+}
+
 impl Inner {
     fn live<R>(&self, t: hrafn::TreeId, f: impl FnOnce(&mut Live) -> R) -> R {
         let mut g = saman::lock(&self.trees);
@@ -2057,9 +2065,25 @@ impl Inner {
         listed: Option<Vec<Listed>>,
     ) -> Result<Refresh, ProjectError> {
         let _one = self.tier1.lock().await;
+        // a row a save wrote after this point is the save's: the pass lists the tree after it
+        let mark = self.save_seq.load(std::sync::atomic::Ordering::SeqCst);
+        // the token steps (git and the listing) on a blocking thread of their own: they may start a runtime of their
+        // own, which they cannot inside the `block_on` that drives the pass below
+        let lister = self.clone();
+        let (head, listed) = crate::clock::blocking(move |b| {
+            let head = GitCli.head(b, &lister.base).ok();
+            let listed = match listed {
+                Some(l) => Ok(l),
+                None => lister.list(b),
+            };
+            (head, listed)
+        })
+        .await
+        .map_err(io::Error::other)?;
         let job = self.clone();
         let rt = tokio::runtime::Handle::current();
-        let r = crate::clock::blocking(move |b| rt.block_on(job.refresh(b, cause, listed)))
+        let seen = Seen { mark, head, listed };
+        let r = crate::clock::blocking(move |_b| rt.block_on(job.refresh(cause, seen)))
             .await
             .map_err(io::Error::other)??;
         if r.keys_missing > 0 || r.files_changed > 0 {
@@ -2148,27 +2172,17 @@ impl Inner {
     }
 
     /// Tier 1's pass for CAUSE (none: a first build, a git change when the commit moved since the last pass, else an
-    /// edit), over LISTED or a listing of its own. A listing that fails is the pass's failure, kept in the store. It
-    /// runs on a blocking thread (B its token: [`Inner::refresh_locked`] drives it there).
-    async fn refresh(
-        &self,
-        b: &saman::Blocking,
-        cause: Option<Cause>,
-        listed: Option<Vec<Listed>>,
-    ) -> Result<Refresh, ProjectError> {
-        // a row a save wrote after this point is the save's: the pass listed the tree before it
-        let mark = self.save_seq.load(std::sync::atomic::Ordering::SeqCst);
+    /// edit), over what [`Inner::refresh_locked`] SEEN before it. A listing that failed is the pass's failure, kept in
+    /// the store. It runs on a blocking thread, under the `block_on` [`Inner::refresh_locked`] drives it with: it takes
+    /// no token step of its own.
+    async fn refresh(&self, cause: Option<Cause>, seen: Seen) -> Result<Refresh, ProjectError> {
+        let Seen { mark, head, listed } = seen;
         let built = self.store.meta_get(hrafn::index::META_BUILT_FROM).await?;
-        let head = GitCli.head(b, &self.base).ok();
         let cause = cause.unwrap_or(match &built {
             None => Cause::Startup,
             Some(b) if head.as_ref() != Some(b) => Cause::Git,
             Some(_) => Cause::Edit,
         });
-        let listed = match listed {
-            Some(l) => Ok(l),
-            None => self.list(b),
-        };
         // the files' git recency is read again for the next batch
         {
             let mut r = saman::lock(&self.recency);
