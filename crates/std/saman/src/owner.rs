@@ -399,6 +399,19 @@ mod tests {
         })
     }
 
+    // a tell takes no permit: with every permit held it is still queued, and the owner takes it with the rest (the job
+    // store's ack, `Msg::Acked`, is a tell, so a full mailbox never loses it)
+    #[test]
+    fn a_tell_is_queued_when_every_permit_is_held() {
+        crate::block_on_current(async move {
+            let (mb, mut inbox) = Mailbox::<M>::new("t", 1);
+            assert!(mb.send(M::Plain(1)).await.is_ok());
+            mb.tell(M::Plain(2));
+            let batch = inbox.batch(8).expect("a batch");
+            assert_eq!(batch.msgs.len(), 2, "the tell came with the held message");
+        })
+    }
+
     // the report's ages follow the clock the thread reads: a test moves a phase's age by advancing its virtual clock
     #[test]
     fn the_report_ages_with_the_clock_it_reads() {

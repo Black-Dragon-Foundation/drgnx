@@ -408,6 +408,43 @@ impl Queue {
         self.hand(move |_, st| f(st))
     }
 
+    /// The job store's writer takes no batch until the guard is dropped (a test holds it to look at an owner whose disk is
+    /// slow). Stub until the writer is in.
+    #[cfg(test)]
+    pub(super) fn pause_writer(&self) -> jb::writer::Pause {
+        self.hand(|_, st| st.store.pause_writer())
+    }
+
+    /// The last batch the owner sent to the writer.
+    #[cfg(test)]
+    pub(super) fn writer_seq(&self) -> u64 {
+        self.hand(|_, st| st.store.seq())
+    }
+
+    /// The last batch the writer acknowledged.
+    #[cfg(test)]
+    pub(super) fn writer_acked(&self) -> u64 {
+        self.hand(|_, st| st.store.acked())
+    }
+
+    /// The owner's start count.
+    #[cfg(test)]
+    pub(super) fn owner_epoch(&self) -> u64 {
+        self.hand(|_, st| st.store.epoch())
+    }
+
+    /// The next batch fails in the writer (a test of the commit's failure).
+    #[cfg(test)]
+    pub(super) fn fail_next_batch(&self) {
+        self.hand(|_, st| st.store.fail_next_batch())
+    }
+
+    /// How many effects wait for an ack. Stub until the gate is in.
+    #[cfg(test)]
+    pub(super) fn held_effects(&self) -> usize {
+        0
+    }
+
     /// Runner NAME's bundle passed a check at AT, before the test (a runner recorded and proven).
     #[cfg(test)]
     pub(crate) fn proven(&self, name: &str, at: u64) {

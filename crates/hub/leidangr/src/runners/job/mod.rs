@@ -12,6 +12,7 @@ pub mod render;
 pub mod store;
 pub mod tables;
 pub mod transition;
+pub mod writer;
 
 pub use passes::{Evidence, StageRef, UnitResult};
 pub use phase::{

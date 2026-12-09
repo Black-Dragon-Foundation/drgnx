@@ -49,6 +49,18 @@ pub struct Changes {
     bus: Option<straumr::Bus>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Changes {
+    /// The bus the changes go to, when it is connected.
+    pub(super) fn bus(&self) -> Option<&straumr::Bus> {
+        self.bus.as_ref()
+    }
+
+    pub(super) fn set(&mut self, bus: straumr::Bus) {
+        self.bus = Some(bus);
+    }
+}
+
 /// The store's version as C sees it.
 pub(super) fn version_of(c: &urdr::Connection) -> u64 {
     urdr::version::current(c, STORE).unwrap_or(0)

@@ -177,6 +177,12 @@ impl Session {
 
     /// Queues F for the runner; false once the link has ended.
     pub fn send(&self, f: Frame) -> bool {
+        self.send_now(f)
+    }
+
+    /// Queues F for the runner at once, whatever the job store's writer has acknowledged: what answers nothing the store
+    /// holds (and the tests' marker frames).
+    pub fn send_now(&self, f: Frame) -> bool {
         let ended = self.0.tasks().first().is_none_or(|t| t.is_finished());
         !ended && self.0.out.send(f).is_ok()
     }

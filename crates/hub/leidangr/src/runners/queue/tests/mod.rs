@@ -17,6 +17,7 @@ mod owner_tests;
 mod probe_hold;
 mod pure;
 mod sizing;
+mod writer;
 
 use super::super::transport::{Channel, Channels, LinkError, Login, Transport};
 

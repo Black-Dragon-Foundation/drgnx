@@ -1035,6 +1035,54 @@ impl Store {
     }
 }
 
+/// The hooks the tests of the writer read (stage 2 of the queue owner's design). Stubs until the writer is in.
+#[cfg(any(test, feature = "test-support"))]
+impl Store {
+    /// The store on the writer thread, as the queue opens it.
+    pub fn open_writer(path: &Path) -> villa::Result<Store> {
+        Store::open(path)
+    }
+
+    /// The writer takes no batch until the guard is dropped.
+    pub fn pause_writer(&self) -> super::writer::Pause {
+        super::writer::Pause::none()
+    }
+
+    /// The owner's start count.
+    pub fn epoch(&self) -> u64 {
+        0
+    }
+
+    /// The last batch sent.
+    pub fn seq(&self) -> u64 {
+        0
+    }
+
+    /// The last batch the writer acknowledged.
+    pub fn acked(&self) -> u64 {
+        0
+    }
+
+    /// Why the writer ended, when it did.
+    pub fn failure(&self) -> Option<String> {
+        None
+    }
+
+    /// The turn ends: its rows are numbered and sent to the writer.
+    pub fn seal(&mut self) {}
+
+    /// The turn ends and this waits until the writer has acknowledged every batch (or ended).
+    pub fn flush(&mut self) {}
+
+    /// The number of the batch that holds the outcome of command CMD.
+    pub(super) fn outcome_batch(&self, _cmd: &super::publish::Cmd) -> Option<u64> {
+        None
+    }
+
+    /// The next batch fails in the writer (a test of the commit's failure).
+    pub fn fail_next_batch(&mut self) {}
+}
+
 /// The attempt PHASE is about, if any.
 pub(super) fn attempt_of(p: &Phase) -> Option<u32> {
     match p {
