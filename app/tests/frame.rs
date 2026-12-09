@@ -254,7 +254,10 @@ mod window {
             0,
         ));
         let pool = saman::Executor::new(1).unwrap();
-        let stub = pool.block_on(async { erindi::stub::Stub::start_at(&socket, false) });
+        let stub = saman::entry(|b| {
+            pool.block_on(async { erindi::stub::Stub::start_at(b, &socket, false) })
+        })
+        .unwrap();
         let ed = editor(&rec, home.path(), &[], &[]);
         rec.wait_buffer_commits(1);
         rec.control(r#"{"cmd":"present","advance_ns":16666667}"#);
