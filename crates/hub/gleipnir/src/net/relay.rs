@@ -115,7 +115,7 @@ pub async fn run(pairs: Vec<RelayPair>, ready: Option<OwnedFd>) -> io::Result<()
         listeners.push((l, p.socket));
     }
     if let Some(fd) = ready {
-        saman::spawn_blocking("relay-ready", move || {
+        saman::spawn_blocking("relay-ready", move |_b| {
             let mut f = std::fs::File::from(fd);
             f.write_all(b"ready\n")
         })

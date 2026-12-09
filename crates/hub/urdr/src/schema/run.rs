@@ -53,7 +53,13 @@ fn make_file(s: &Schema, path: &Path, cfg: Cfg) -> Result<Connection> {
     Ok(conn)
 }
 
-pub(super) fn open_with(s: &Schema, path: &Path, install: &Install, cfg: Cfg) -> Result<Done> {
+pub(super) fn open_with(
+    b: &saman::Blocking,
+    s: &Schema,
+    path: &Path,
+    install: &Install,
+    cfg: Cfg,
+) -> Result<Done> {
     // a second pass when another opener made the file between the probe and the make
     for attempt in 0..2 {
         let probe = policy::probe(s, path)?;
@@ -79,13 +85,14 @@ pub(super) fn open_with(s: &Schema, path: &Path, install: &Install, cfg: Cfg) ->
                 (Some(conn), Opened::Current)
             }
             Decision::Refuse { found, why } => (None, Opened::Refused { found, why }),
-            Decision::Migrate { from } => migrate(&c, from)?,
+            Decision::Migrate { from } => migrate(b, &c, from)?,
             Decision::Rebuild {
                 from,
                 why,
                 backup,
                 aside,
             } => rebuild(
+                b,
                 &c,
                 Again {
                     from,
@@ -107,6 +114,7 @@ pub(super) fn open_with(s: &Schema, path: &Path, install: &Install, cfg: Cfg) ->
 
 /// `ratatoskr store reset`: back up (source and live), drop and make the store again, whatever it holds.
 pub(super) fn reset(
+    b: &saman::Blocking,
     s: &Schema,
     path: &Path,
     install: &Install,
@@ -123,6 +131,7 @@ pub(super) fn reset(
     };
     let backup = s.class != Class::Derived;
     let (conn, opened) = rebuild(
+        b,
         &Ctx {
             s,
             path,
@@ -197,9 +206,9 @@ fn refused(found: u32, e: &Error) -> Opened {
 }
 
 /// A snapshot of the file at PATH through a read-only connection (the file is not opened for writing before it exists).
-fn snapshot(s: &Schema, path: &Path, install: &Install) -> Result<Backup> {
+fn snapshot(b: &saman::Blocking, s: &Schema, path: &Path, install: &Install) -> Result<Backup> {
     let conn = open_readonly(path)?;
-    backup::backup(&conn, s, path, install)
+    backup::backup(b, &conn, s, path, install)
 }
 
 /// Why a migration did not commit.
@@ -208,7 +217,7 @@ enum Failed {
     Check(String),
 }
 
-fn migrate(c: &Ctx, from: u32) -> Result<Done> {
+fn migrate(b: &saman::Blocking, c: &Ctx, from: u32) -> Result<Done> {
     let Ctx {
         s,
         path,
@@ -218,7 +227,7 @@ fn migrate(c: &Ctx, from: u32) -> Result<Done> {
     let made = if s.class == Class::Derived {
         None
     } else {
-        match snapshot(s, path, install) {
+        match snapshot(b, s, path, install) {
             Ok(b) => Some(b),
             Err(e) => return Ok((None, refused(from, &e))),
         }
@@ -249,6 +258,7 @@ fn migrate(c: &Ctx, from: u32) -> Result<Done> {
                     backup,
                     aside,
                 } => rebuild(
+                    b,
                     c,
                     Again {
                         from,
@@ -361,7 +371,7 @@ struct Again {
 
 /// The file made again: backed up first when asked, then deleted with its `-wal` and `-shm`, then made whole, with the
 /// reason in `rebuilt`.
-fn rebuild(c: &Ctx, again: Again) -> Result<Done> {
+fn rebuild(b: &saman::Blocking, c: &Ctx, again: Again) -> Result<Done> {
     let Ctx {
         s,
         path,
@@ -378,9 +388,9 @@ fn rebuild(c: &Ctx, again: Again) -> Result<Done> {
     let mut kept = existing;
     if backup && kept.is_none() {
         let made = if aside {
-            backup::move_aside(path, install, from)
+            backup::move_aside(b, path, install, from)
         } else {
-            snapshot(s, path, install)
+            snapshot(b, s, path, install)
         };
         match made {
             Ok(b) => kept = Some(b),

@@ -18,7 +18,7 @@ const DATE: &str = "2026-01-01T00:00:00Z";
 
 /// Runs PROGRAM ARGS in DIR with git's author, committer and dates fixed and no git configuration of the user's or
 /// the system's; its stdout, trimmed, when it ends well.
-fn tool(dir: &Path, program: &str, args: &[&OsStr]) -> villa::Result<String> {
+fn tool(b: &saman::Blocking, dir: &Path, program: &str, args: &[&OsStr]) -> villa::Result<String> {
     let fixed = [
         ("GIT_AUTHOR_NAME", "t"),
         ("GIT_AUTHOR_EMAIL", "t@example.invalid"),
@@ -39,7 +39,7 @@ fn tool(dir: &Path, program: &str, args: &[&OsStr]) -> villa::Result<String> {
         pass_fds: vec![],
         new_session: false,
     };
-    let out = draugr::run(spec, LIMIT).map_err(|e| {
+    let out = draugr::run(b, spec, LIMIT).map_err(|e| {
         villa::Error::from(e).with_detail(format!("running {program} in {}", dir.display()))
     })?;
     if !out.status.success() {
@@ -52,25 +52,26 @@ fn tool(dir: &Path, program: &str, args: &[&OsStr]) -> villa::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
-fn git(dir: &Path, args: &[&str]) -> villa::Result<String> {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> villa::Result<String> {
     let mut all: Vec<&OsStr> = ["-c", "commit.gpgsign=false"]
         .iter()
         .map(OsStr::new)
         .collect();
     all.extend(args.iter().map(OsStr::new));
-    tool(dir, "git", &all)
+    tool(b, dir, "git", &all)
 }
 
 /// The stable repository of fixture NAME made from the files under FILES, at `<data>/fixtures/NAME`: made when it is
 /// not there, and brought to FILES in place (one more commit, when they differ) when it is. Its path is the same
 /// every call.
-pub fn stable(name: &str, files: &Path) -> villa::Result<PathBuf> {
+pub fn stable(b: &saman::Blocking, name: &str, files: &Path) -> villa::Result<PathBuf> {
     let dest = stig::data().join("fixtures").join(name);
     if !dest.join(".git").is_dir() {
         std::fs::create_dir_all(&dest)
             .map_err(|e| villa::Error::from(e).with_detail(format!("making {}", dest.display())))?;
-        git(&dest, &["init", "-q", "-b", "main"])?;
+        git(b, &dest, &["init", "-q", "-b", "main"])?;
         git(
+            b,
             &dest,
             &[
                 "commit",
@@ -82,27 +83,29 @@ pub fn stable(name: &str, files: &Path) -> villa::Result<PathBuf> {
         )?;
     }
     // the files of the stable repository are exactly FILES: what it tracked goes, what is left over goes, FILES come
-    git(&dest, &["rm", "-rq", "--ignore-unmatch", "."])?;
-    git(&dest, &["clean", "-fdxq"])?;
+    git(b, &dest, &["rm", "-rq", "--ignore-unmatch", "."])?;
+    git(b, &dest, &["clean", "-fdxq"])?;
     let from = OsString::from(format!("{}/.", files.display()));
     tool(
+        b,
         &dest,
         "cp",
         &[OsStr::new("-a"), from.as_os_str(), dest.as_os_str()],
     )?;
-    git(&dest, &["add", "-A"])?;
-    let changed = git(&dest, &["status", "--porcelain"])?;
+    git(b, &dest, &["add", "-A"])?;
+    let changed = git(b, &dest, &["status", "--porcelain"])?;
     if !changed.is_empty() {
-        git(&dest, &["commit", "-q", "-m", "fixture"])?;
+        git(b, &dest, &["commit", "-q", "-m", "fixture"])?;
     }
     Ok(dest)
 }
 
 /// A clone of the stable repository STABLE at DEST, without its `origin` (the clone is the same project, not a
 /// project that fetches from a path).
-pub fn clone_to(stable: &Path, dest: &Path) -> villa::Result<()> {
+pub fn clone_to(b: &saman::Blocking, stable: &Path, dest: &Path) -> villa::Result<()> {
     let parent = dest.parent().unwrap_or(Path::new("."));
     tool(
+        b,
         parent,
         "git",
         &[
@@ -113,18 +116,18 @@ pub fn clone_to(stable: &Path, dest: &Path) -> villa::Result<()> {
             dest.as_os_str(),
         ],
     )?;
-    git(dest, &["remote", "remove", "origin"])?;
+    git(b, dest, &["remote", "remove", "origin"])?;
     Ok(())
 }
 
 /// The root commit of the repository at REPO: the project's id.
-pub fn root_of(repo: &Path) -> villa::Result<String> {
-    git(repo, &["rev-list", "--max-parents=0", "HEAD"])
+pub fn root_of(b: &saman::Blocking, repo: &Path) -> villa::Result<String> {
+    git(b, repo, &["rev-list", "--max-parents=0", "HEAD"])
 }
 
 /// The head commit of the repository at REPO.
-pub fn head_of(repo: &Path) -> villa::Result<String> {
-    git(repo, &["rev-parse", "HEAD"])
+pub fn head_of(b: &saman::Blocking, repo: &Path) -> villa::Result<String> {
+    git(b, repo, &["rev-parse", "HEAD"])
 }
 
 #[cfg(test)]

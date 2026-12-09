@@ -409,7 +409,7 @@ impl Journal {
     /// Removes the whole segments the hub has taken (before `taken.segment`) and that the file no longer needs: those
     /// before the segment of the newest save point's `upto` event. With no save point nothing goes. The segment being
     /// written is never removed. Returns how many were removed. The editor is the journal's one remover.
-    pub fn retire(&self, taken: JournalPos) -> villa::Result<u32> {
+    pub fn retire(&self, b: &saman::Blocking, taken: JournalPos) -> villa::Result<u32> {
         // the records are read from the files: what is queued must be on disk first, or the newest save point is missed
         self.sync()?;
         let current = saman::lock(&self.cur).num;
@@ -445,11 +445,12 @@ impl Journal {
                 }
             }
         }
-        let dir = eitri::open_path(&self.dir, eitri::Kind::Dir)?;
+        let dir = eitri::open_path(b, &self.dir, eitri::Kind::Dir)?;
         let mut removed = 0;
         for num in nums {
             if num < taken.segment && num < floor && num < current {
                 eitri::remove_beneath(
+                    b,
                     std::os::fd::AsFd::as_fd(&dir.fd),
                     Path::new(&seg_name(num)),
                 )?;

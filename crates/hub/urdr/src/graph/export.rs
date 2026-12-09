@@ -796,7 +796,7 @@ pub async fn import(writer: &WriterHandle, dir: PathBuf, allow: Allow) -> Report
     let read = {
         let dir = dir.clone();
         let allow = Arc::clone(&allow);
-        saman::spawn_blocking("urdr-import-read", move || {
+        saman::spawn_blocking("urdr-import-read", move |_b| {
             let mut refused = Vec::new();
             let mut skipped = 0u64;
             let ents: Vec<(u64, EntLine)> =

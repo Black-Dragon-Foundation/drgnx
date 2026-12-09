@@ -86,6 +86,7 @@ fn apply(_inner: &mut InnerSpec, _hooks: Hooks) {}
 /// pipe's write end at 4, the browser's socketpair end at 5 (when the spec has a browser), the binds from 6; bwrap's
 /// argv; no environment (the program's travels in the inner spec).
 pub(super) fn prepare_full(
+    b: &saman::Blocking,
     sandbox: &Sandbox,
     spec: ValidSpec,
     command: Vec<String>,
@@ -96,7 +97,7 @@ pub(super) fn prepare_full(
         .program
         .as_ref()
         .ok_or_else(|| super::none::refusal("bwrap was not found"))?;
-    let opened = bwrap::open_sources(&spec, &sandbox.helper)?;
+    let opened = bwrap::open_sources(b, &spec, &sandbox.helper)?;
     let relay = inner::relay_plan(HELPER_INSIDE, &sandbox.helper.relay_args, &spec)?;
     let mut inner = InnerSpec::for_spec(&spec, Tier::Full, relay);
     inner.browser = inner::browser_plan_for(

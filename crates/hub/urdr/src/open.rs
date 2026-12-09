@@ -124,7 +124,11 @@ pub fn open_store(spec: &StoreSpec) -> Result<Connection> {
 
 /// [`open_store`] that waits BUSY for a file another connection holds (the bound of the schema's own work: its make and
 /// its steps). A wait that ran out is [`Error::Busy`], naming the store and the wait: nothing was written.
-pub fn open_store_within(spec: &StoreSpec, busy: Duration) -> Result<Connection> {
+pub fn open_store_within(
+    b: &saman::Blocking,
+    spec: &StoreSpec,
+    busy: Duration,
+) -> Result<Connection> {
     let (file_mode, synchronous_full) = match spec.mode {
         Mode::ReadOnly => return open_readonly(&spec.path),
         Mode::ReadWriteExisting {
@@ -151,7 +155,7 @@ pub fn open_store_within(spec: &StoreSpec, busy: Duration) -> Result<Connection>
     };
     let began = stund::now();
     let opened = loop {
-        match schema::open_with(chain, &spec.path, &install, cfg) {
+        match schema::open_with(b, chain, &spec.path, &install, cfg) {
             Err(e) if crate::is_busy(&e) => {
                 let waited = stund::now().saturating_sub(began);
                 // a file another connection holds past the wait is the typed `Busy`, naming the store and the wait

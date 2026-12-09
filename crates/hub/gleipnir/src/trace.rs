@@ -731,7 +731,7 @@ mod linux {
             tgids: HashMap::new(),
         };
         let thread =
-            saman::spawn_thread(WRAPPER_NAME, move || a.run()).map_err(io::Error::other)?;
+            saman::spawn_thread(WRAPPER_NAME, move |_b| a.run()).map_err(io::Error::other)?;
         Ok(Listener {
             stop: Some(stop_w),
             reading,

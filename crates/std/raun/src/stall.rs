@@ -57,7 +57,7 @@ impl StallCheck {
         let stopped = Arc::new(AtomicBool::new(false));
         let said = Arc::new(Mutex::new(None));
         let (stop, say) = (stopped.clone(), said.clone());
-        let thread = match saman::spawn_thread("raun-stall-check", move || {
+        let thread = match saman::spawn_thread("raun-stall-check", move |_b| {
             let mut judge = Judge::default();
             while !stop.load(Ordering::Relaxed) {
                 stund::real::sleep_blocking(LOOK);

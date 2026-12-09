@@ -302,7 +302,7 @@ fn spawn(
     let done = ended.clone();
     let beat = crate::thread::beat_of("urdr-writer");
     let mine = beat.clone();
-    let thread = saman::spawn_thread("urdr-writer", move || {
+    let thread = saman::spawn_thread("urdr-writer", move |_b| {
         // a panic reads as `Dead`
         let _alive = mine.guard();
         state.open();

@@ -61,7 +61,7 @@ impl ReadPool {
             .map_err(|_| Error::Closed)?;
         let path = Arc::clone(&self.path);
         let idle = Arc::clone(&self.idle);
-        saman::spawn_blocking("urdr-read-pool", move || {
+        saman::spawn_blocking("urdr-read-pool", move |_b| {
             let _permit = permit;
             let mut conn = match saman::lock(&idle).pop() {
                 Some(conn) => conn,

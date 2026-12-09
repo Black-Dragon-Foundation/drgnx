@@ -82,7 +82,7 @@ impl Store {
         let done = ended.clone();
         let beat = beat_of(spec.schema.map_or("urdr-store", |s| s.file));
         let mine = beat.clone();
-        let thread = saman::spawn_thread("urdr", move || {
+        let thread = saman::spawn_thread("urdr", move |_b| {
             // a panic of a request reads as `Dead`, a quiet end as `Idle`
             let _alive = mine.guard();
             while let Some(Job::Run(at, job)) = rx.blocking_recv() {

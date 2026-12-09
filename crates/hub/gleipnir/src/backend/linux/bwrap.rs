@@ -75,7 +75,7 @@ fn version_output(program: &Path, deadline: Duration) -> Result<String, Refusal>
         new_session: false,
     };
     // on a thread of its own with its own pool: the caller may be on a runtime's thread
-    let answer = saman::spawn_thread("bwrap-version", move || version_run(spec, deadline))
+    let answer = saman::spawn_thread("bwrap-version", move |_b| version_run(spec, deadline))
         .map_err(|e| failed(format!("cannot run it ({e})")))?
         .join()
         .map_err(|_| failed("cannot run it (its thread panicked)".into()))?
@@ -163,7 +163,11 @@ fn drain_now(out: &tokio::process::ChildStdout, buf: &mut Vec<u8>, max: usize) -
 /// Opens every source of `spec` (home, reads, writes, run, binds) and the helper with `eitri::open_path`, which
 /// follows no link, checks each one's kind, and lstats each `hide` entry the same way. Only a spec validated for
 /// `Target::LinuxBwrap` is accepted.
-pub fn open_sources(spec: &ValidSpec, helper: &InnerCommand) -> Result<Opened, Refusal> {
+pub fn open_sources(
+    b: &saman::Blocking,
+    spec: &ValidSpec,
+    helper: &InnerCommand,
+) -> Result<Opened, Refusal> {
     if spec.target() != Target::LinuxBwrap {
         return Err(malformed(format!(
             "a spec validated for {:?} cannot run under bwrap",
@@ -181,7 +185,7 @@ pub fn open_sources(spec: &ValidSpec, helper: &InnerCommand) -> Result<Opened, R
         .enumerate()
         .map(|(i, p)| {
             let pinned =
-                open_path(p, Kind::Any).map_err(|e| refused(&format!("hide[{i}]"), p, e))?;
+                open_path(b, p, Kind::Any).map_err(|e| refused(&format!("hide[{i}]"), p, e))?;
             Ok(Hidden {
                 path: p.clone(),
                 is_dir: pinned.is_dir,
@@ -189,6 +193,7 @@ pub fn open_sources(spec: &ValidSpec, helper: &InnerCommand) -> Result<Opened, R
         })
         .collect::<Result<Vec<_>, Refusal>>()?;
     let helper_mount = pin(
+        b,
         "helper",
         &helper.source,
         Kind::File,
@@ -290,8 +295,15 @@ fn root_entries(root: &Path, missing: &[&Path]) -> Result<Vec<RootEntry>, Refusa
 }
 
 /// Opens `source` following no link, as `kind`, to be bound at `dest` with `mode`.
-fn pin(key: &str, source: &Path, kind: Kind, mode: Mode, dest: &Path) -> Result<Mount, Refusal> {
-    let p = open_path(source, kind).map_err(|e| refused(key, source, e))?;
+fn pin(
+    b: &saman::Blocking,
+    key: &str,
+    source: &Path,
+    kind: Kind,
+    mode: Mode,
+    dest: &Path,
+) -> Result<Mount, Refusal> {
+    let p = open_path(b, source, kind).map_err(|e| refused(key, source, e))?;
     Ok(Mount {
         source: source.to_path_buf(),
         dest: dest.to_path_buf(),
