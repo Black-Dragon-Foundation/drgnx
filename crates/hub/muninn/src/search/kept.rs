@@ -372,6 +372,30 @@ mod tests {
         })
     }
 
+    /// A `search.db` that a newer hub made is refused and left as it is: a source store is never made again.
+    #[test]
+    fn a_search_db_of_a_newer_hub_is_refused_and_kept() {
+        run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (store, kept) = open_test(dir.path()).await;
+            put_pin(&kept, "desk", "ab12").await;
+            end_test(store).await;
+            let c = urdr::Connection::open(dir.path().join("search.db")).unwrap();
+            c.execute("update meta set value = '2' where key = 'schema'", [])
+                .unwrap();
+            drop(c);
+            assert!(
+                spawn(dir.path()).is_err(),
+                "a newer source store is refused"
+            );
+            let c = urdr::Connection::open(dir.path().join("search.db")).unwrap();
+            let rows: i64 = c
+                .query_row("select count(*) from kept", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(rows, 1, "and left as it was");
+        })
+    }
+
     /// The first start of a hub with this store: the rows an older hub kept in runtime.db's `kv` (the consents, the
     /// installs, the pins) move to it, in one transaction, and leave `kv`; the other keys stay. A second start changes
     /// nothing: the store has rows, so a row that appears in `kv` later is left where it is.
