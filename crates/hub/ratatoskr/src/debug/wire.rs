@@ -78,7 +78,7 @@ impl Hub {
 
     /// The front, once it is in its `Arc`: a bisect's jobs outlive the call that started it. The one place the debugger
     /// is made (a second bind keeps the first one's).
-    pub fn bind(&self, b: &saman::Blocking, front: &Arc<Front>) {
+    pub fn bind(&self, front: &Arc<Front>) {
         self.bisects.bind(front);
         let debug = self.debug.get_or_init(|| Hub::make(front));
         // a project that starts debugging: its agents get the debugger's tools in their running sessions
@@ -92,9 +92,12 @@ impl Hub {
         }));
         // the breakpoints sent to an editor carry the buffer positions of their lines (the edit history's mirror)
         let weak = Arc::downgrade(front);
-        debug.on_lines(Arc::new(move |path| {
-            weak.upgrade()
-                .and_then(|f| crate::editor::mirror_lines(b, &f, path))
+        debug.on_lines(Arc::new(move |path: String| {
+            let weak = weak.clone();
+            Box::pin(async move {
+                let f = weak.upgrade()?;
+                crate::editor::mirror_lines(&f, &path).await
+            })
         }));
         self.origins
             .set_replay(Arc::new(super::origin_wire::ForkReplay {
@@ -188,6 +191,57 @@ fn read_launch(b: &saman::Blocking, root: &str) -> (Option<LaunchFile>, Option<D
     }
 }
 
+/// ROOT's `.vscode/launch.json` ([`read_launch`]) and the text of its `.vscode/tasks.json` (none when it does not read),
+/// read on one blocking thread.
+pub(super) struct Disk {
+    pub launch: (Option<LaunchFile>, Option<DebugFileError>),
+    pub tasks: Option<String>,
+}
+
+pub(super) async fn read_disk(root: &str) -> Result<Disk, Error> {
+    let root = root.to_owned();
+    crate::clock::blocking(move |b| Disk {
+        launch: read_launch(b, &root),
+        tasks: eitri::fs::read_to_string(b, Path::new(&root).join(".vscode/tasks.json")).ok(),
+    })
+    .await
+    .map_err(err)
+}
+
+/// The steps CONFIG's `preLaunchTask` and `postDebugTask` run ([`super::tasks::before_launch`], `after_debug`), the
+/// strings through VARS and ANSWERS: tasks.json is read on a blocking thread. AFTER false: no `postDebugTask` steps.
+pub(super) async fn task_steps(
+    root: &str,
+    config: &Value,
+    vars: &launch::Vars,
+    answers: &HashMap<String, String>,
+    after: bool,
+) -> Result<(Vec<super::tasks::Step>, Vec<super::tasks::Step>), Error> {
+    let (root, config, vars, answers) = (
+        PathBuf::from(root),
+        config.clone(),
+        vars.clone(),
+        answers.clone(),
+    );
+    crate::clock::blocking(move |b| {
+        let subst =
+            |s: &str| match launch::substitute(&Value::String(s.to_owned()), &vars, &answers)? {
+                Value::String(s) => Ok(s),
+                _ => Ok(s.to_owned()),
+            };
+        let steps = super::tasks::before_launch(b, &root, &config, Os::this(), &subst)?;
+        let after = if after {
+            super::tasks::after_debug(b, &root, &config, Os::this(), &subst)?
+        } else {
+            Vec::new()
+        };
+        Ok::<_, villa::Error>((steps, after))
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)
+}
+
 /// The user's adapters (ADAPTERS, in the table's fields), then drgnx's.
 pub(super) fn table(user: &[JsonObject]) -> Result<Table, Error> {
     let mut all = Vec::with_capacity(user.len());
@@ -266,7 +320,7 @@ fn missing_of(table: &Table, env: &adapters::Env, config: &Value) -> Option<Debu
 
 async fn configs(front: &Front, p: DebugConfigs) -> Result<DebugConfigList, Error> {
     let needs_trust = !front.debug.is_trusted(&p.root);
-    let (file, error) = read_launch(&p.root);
+    let (file, error) = read_disk(&p.root).await?.launch;
     let mut out = vec![];
     // an adapter not found marks its rows (the picker offers its install); a table that does not read marks none
     let found = table(&p.adapters).ok().map(|t| (t, adapter_env(front)));
@@ -315,11 +369,11 @@ async fn configs(front: &Front, p: DebugConfigs) -> Result<DebugConfigList, Erro
     })
 }
 
-/// The configuration ID names, and the inputs it may use.
+/// The configuration ID names, and the inputs it may use; LAUNCH is ROOT's launch.json as [`read_disk`] read it.
 pub(super) fn config_of(
-    b: &saman::Blocking,
     p: &DebugStart,
     table: &Table,
+    launch: (Option<LaunchFile>, Option<DebugFileError>),
 ) -> Result<(Value, Vec<Value>), Error> {
     let (kind, n) = p
         .config
@@ -331,7 +385,7 @@ pub(super) fn config_of(
     let gone = || bad("config", format!("no configuration {}", p.config));
     match kind {
         "launch" => {
-            let (file, error) = read_launch(b, &p.root);
+            let (file, error) = launch;
             if let Some(e) = error {
                 return Err(err(format!(
                     "{}:{}:{}: {}",
@@ -377,7 +431,8 @@ pub(super) fn need_json(n: &Need) -> Value {
     }
 }
 
-pub(super) fn vars(b: &saman::Blocking, front: &Front, p: &DebugStart) -> Vars {
+/// The variables of P's start; TASKS is the text of ROOT's `.vscode/tasks.json` ([`read_disk`]).
+pub(super) fn vars(front: &Front, p: &DebugStart, tasks: Option<&str>) -> Vars {
     let root = PathBuf::from(&p.root);
     let name = root
         .file_name()
@@ -410,13 +465,9 @@ pub(super) fn vars(b: &saman::Blocking, front: &Front, p: &DebugStart) -> Vars {
         selection: p.selection.clone(),
         home,
         exec_path: std::env::current_exe().unwrap_or_default(),
-        default_build_task: eitri::fs::read_to_string(
-            b,
-            Path::new(&p.root).join(".vscode/tasks.json"),
-        )
-        .ok()
-        .and_then(|t| super::tasks::parse(&t).ok())
-        .and_then(|t| super::tasks::default_build_task(&t)),
+        default_build_task: tasks
+            .and_then(|t| super::tasks::parse(t).ok())
+            .and_then(|t| super::tasks::default_build_task(&t)),
         env,
         config,
     }
@@ -488,7 +539,8 @@ async fn start(front: &Front, caller: &Caller, p: DebugStart) -> Result<DebugSta
         return Box::pin(start_compound(front, caller, p, &n)).await;
     }
     let table = table(&p.adapters)?;
-    let (config, inputs) = config_of(&p, &table)?;
+    let disk = read_disk(&p.root).await?;
+    let (config, inputs) = config_of(&p, &table, disk.launch)?;
     let config = launch::for_platform(&config, Os::this());
     let answers: HashMap<String, String> = p
         .inputs
@@ -503,7 +555,7 @@ async fn start(front: &Front, caller: &Caller, p: DebugStart) -> Result<DebugSta
         });
     }
     launch::check_answers(&config, &inputs, &answers).map_err(|e| bad("inputs", e))?;
-    let vars = vars(front, &p);
+    let vars = vars(front, &p, disk.tasks.as_deref());
     let mut config = launch::substitute(&config, &vars, &answers).map_err(err)?;
     if p.no_debug {
         config["noDebug"] = Value::Bool(true);
@@ -511,15 +563,9 @@ async fn start(front: &Front, caller: &Caller, p: DebugStart) -> Result<DebugSta
     let config_hash = super::record::config_hash(&config);
     let ty = text(&config, "type");
     let adapter = table.for_type(&ty).map_err(err)?;
-    let subst = |s: &str| match launch::substitute(&Value::String(s.to_owned()), &vars, &answers)? {
-        Value::String(s) => Ok(s),
-        _ => Ok(s.to_owned()),
-    };
     // preLaunchTask: its steps run to the end (a background one to its end pattern) first; a failure is the start's
     // error. postDebugTask's are checked now, so a wrong name stops the start too
-    let root = Path::new(&p.root);
-    let steps = super::tasks::before_launch(root, &config, Os::this(), &subst).map_err(err)?;
-    let after = super::tasks::after_debug(root, &config, Os::this(), &subst).map_err(err)?;
+    let (steps, after) = task_steps(&p.root, &config, &vars, &answers, true).await?;
     let watches = run_tasks(front, caller.conn_id, p.terminal, &steps)
         .await
         .map_err(err)?;
@@ -586,7 +632,8 @@ async fn start_compound(
 ) -> Result<DebugStarted, Error> {
     let gone = || bad("config", format!("no configuration {}", p.config));
     let n: usize = n.parse().map_err(|_| gone())?;
-    let (file, error) = read_launch(&p.root);
+    let disk = read_disk(&p.root).await?;
+    let (file, error) = disk.launch;
     if let Some(e) = error {
         return Err(err(format!(
             "{}:{}:{}: {}",
@@ -617,13 +664,8 @@ async fn start_compound(
             ..DebugStarted::default()
         });
     }
-    let vars = vars(front, &p);
-    let subst = |s: &str| match launch::substitute(&Value::String(s.to_owned()), &vars, &answers)? {
-        Value::String(s) => Ok(s),
-        _ => Ok(s.to_owned()),
-    };
-    let steps = super::tasks::before_launch(Path::new(&p.root), &compound, Os::this(), &subst)
-        .map_err(err)?;
+    let vars = vars(front, &p, disk.tasks.as_deref());
+    let (steps, _) = task_steps(&p.root, &compound, &vars, &answers, false).await?;
     let watches = run_tasks(front, caller.conn_id, p.terminal, &steps)
         .await
         .map_err(err)?;

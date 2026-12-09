@@ -227,6 +227,7 @@ pub fn commits(
 /// The agent steps (the takes of a session) of the trunk of BRANCH in the streams SVC after the time SINCE (AFTER: after
 /// the take that starts at that list index), each as the base commit BASE with the files as they were after the take.
 fn records(
+    b2: &saman::Blocking,
     svc: &crate::streams::Service,
     branch: &str,
     base: Option<String>,
@@ -234,7 +235,7 @@ fn records(
     since: f64,
 ) -> villa::Result<Vec<Pending>> {
     let branch = branch.to_owned();
-    svc.call_sync(move |b, st| {
+    svc.call_sync(b2, move |b, st| {
         let s = st.trunk(&branch)?;
         let events = st.events(s, None, &skra::Version::default())?;
         let mut v = Vec::new();
@@ -549,18 +550,26 @@ async fn gather(
         .get()
         .ok_or_else(|| err(ErrorCode::Internal, "the store is not open yet"))?;
     let rootp = PathBuf::from(root);
-    let (git_dir, common) = stofn::gitdirs::git_dirs(&rootp)
-        .ok_or_else(|| invalid(format!("{root} is not a git worktree")))?;
+    // the folder's git directories, and the base the records are written over: the commit the folder's branch is on,
+    // and the branch's trunk (read from disk and git, on a blocking thread)
+    let at = rootp.clone();
+    let (git_dir, common, branch, base) = crate::clock::blocking(move |b| {
+        let (git_dir, common) = stofn::gitdirs::git_dirs(b, &at)?;
+        let branch = crate::streams::sessions::head_branch(b, &at);
+        let base = run_git(
+            b,
+            &git_dir,
+            None,
+            None,
+            &["rev-parse", "--verify", "HEAD^{commit}"],
+        )
+        .ok();
+        Some((git_dir, common, branch, base))
+    })
+    .await
+    .map_err(|e| err(ErrorCode::Internal, e.to_string()))?
+    .ok_or_else(|| invalid(format!("{root} is not a git worktree")))?;
     let svc = crate::streams::service_of(front);
-    // the base the records are written over: the commit the folder's branch is on, and the branch's trunk
-    let branch = crate::streams::sessions::head_branch(&rootp);
-    let base = run_git(
-        &git_dir,
-        None,
-        None,
-        &["rev-parse", "--verify", "HEAD^{commit}"],
-    )
-    .ok();
     let rec = front.debug.debug(front).ok().and_then(|d| d.records());
     if let Some(r) = &rec {
         r.written().await;
@@ -578,7 +587,7 @@ async fn gather(
                 return Ok(Vec::new());
             };
             let after = after.and_then(|a| usize::try_from(a).ok());
-            records(svc, branch, base.clone(), after, since)
+            records(b, svc, branch, base.clone(), after, since)
         };
         // the good state, and what comes after it
         let (first, since, good_commit, good_record) = match &good {

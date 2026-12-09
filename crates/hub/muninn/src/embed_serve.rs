@@ -435,6 +435,18 @@ impl Running {
         Ok(token)
     }
 
+    /// [`Running::new_token`] for a task: the token's file is written on a blocking thread.
+    pub async fn new_token_async(&self) -> std::io::Result<String> {
+        let (dir, token_sha) = (self.dir.clone(), self.token_sha.clone());
+        crate::clock::blocking(move |b| {
+            let (token, sha) = mint_token(b, &dir)?;
+            *saman::lock(&token_sha) = sha;
+            Ok(token)
+        })
+        .await
+        .map_err(|e| std::io::Error::other(e.to_string()))?
+    }
+
     /// Stops listening; requests in flight end with their connections.
     pub fn stop(self) {
         self.task.abort();

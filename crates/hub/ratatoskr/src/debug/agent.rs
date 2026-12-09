@@ -305,19 +305,21 @@ async fn probe(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
             let rec = d
                 .records()
                 .ok_or_else(|| villa::Error::invalid("runs are not recorded"))?;
-            let (path, line, expr) = (arg(args, "path")?.to_owned(), line()?, arg(args, "expr")?);
-            let (path, id) = rec.probes(root, |s| {
-                let (path, id) = s.apply(super::probes::Op::Add {
-                    path,
-                    line,
-                    expr: expr.to_owned(),
-                })?;
+            let (path, line, expr) = (
+                arg(args, "path")?.to_owned(),
+                line()?,
+                arg(args, "expr")?.to_owned(),
+            );
+            let who = sid.to_owned();
+            let (path, id) = on_probes(rec, root, move |s| {
+                let (path, id) = s.apply(super::probes::Op::Add { path, line, expr })?;
                 let id = id.ok_or_else(|| villa::Error::invalid("no probe was added"))?;
-                s.mark(&id, sid)?;
+                s.mark(&id, &who)?;
                 Ok::<_, villa::Error>((path, id))
-            })?;
+            })
+            .await??;
             d.probes_changed(root, &path).await;
-            probes_event(f, root);
+            probes_event(f, root).await;
             Ok(json!({"probe": id}))
         }
         "breakpoint" => {
@@ -358,20 +360,22 @@ async fn probe(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
             let rec = d
                 .records()
                 .ok_or_else(|| villa::Error::invalid("runs are not recorded"))?;
-            let path = rec.probes(root, |s| {
+            let (pid, who) = (id.to_owned(), sid.to_owned());
+            let path = on_probes(rec, root, move |s| {
                 may_remove(
-                    &format!("probe {id}"),
+                    &format!("probe {pid}"),
                     s.list()
                         .iter()
-                        .find(|p| p.id == id)
+                        .find(|p| p.id == pid)
                         .and_then(|p| p.agent.as_deref()),
-                    sid,
+                    &who,
                 )?;
-                s.apply(super::probes::Op::Remove { id: id.to_owned() })
+                s.apply(super::probes::Op::Remove { id: pid })
                     .map(|(p, _)| p)
-            })?;
+            })
+            .await??;
             d.probes_changed(root, &path).await;
-            probes_event(f, root);
+            probes_event(f, root).await;
             Ok(json!({"removed": id}))
         }
         o => Err(villa::Error::invalid(format!(
@@ -380,17 +384,31 @@ async fn probe(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
     }
 }
 
+/// F on ROOT's probes in REC, on a blocking thread (the probes' file is read there on first use).
+async fn on_probes<R: Send + 'static>(
+    rec: std::sync::Arc<super::record::Records>,
+    root: &str,
+    f: impl FnOnce(&mut super::probes::Probes) -> R + Send + 'static,
+) -> villa::Result<R> {
+    let root = root.to_owned();
+    crate::clock::blocking(move |b| rec.probes(b, &root, f)).await
+}
+
 /// ROOT's probes changed by an agent: the editors draw them again (`debug-probes`, `debug/probe/op`'s answer).
-fn probes_event(b: &saman::Blocking, f: &Front, root: &str) {
+async fn probes_event(f: &Front, root: &str) {
     let Some(rec) = f.debug.debug(f).ok().and_then(|d| d.records()) else {
         return;
     };
-    let probes: Vec<Value> = rec.probes(b, root, |s| {
+    let Ok(probes) = on_probes(rec, root, |s| {
         s.list()
             .iter()
             .map(|p| serde_json::to_value(p).unwrap_or(Value::Null))
-            .collect()
-    });
+            .collect::<Vec<Value>>()
+    })
+    .await
+    else {
+        return;
+    };
     f.editors
         .broadcast("debug-probes", json!({"root": root, "probes": probes}));
 }
@@ -558,9 +576,10 @@ async fn fix(f: &Front, sid: &str, args: &Value) -> villa::Result<Value> {
         return Err(villa::Error::invalid("a fix changes at least one file"));
     }
     let info = forks(f)?
-        .recorded(&run)
-        .ok_or_else(|| villa::Error::invalid(format!("no recorded run {run}")))?;
-    let resolved = super::fork_wire::resolved_for(f, &info)?;
+        .recorded_on(&run)
+        .await
+        .map_err(|_| villa::Error::invalid(format!("no recorded run {run}")))?;
+    let resolved = super::fork_wire::resolved_for(f, &info).await?;
     let end = forks(f)?
         .check_fix(&run, resolved, &files, p.watch.clone(), FIX_LIMIT)
         .await

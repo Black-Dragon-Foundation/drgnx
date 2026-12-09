@@ -192,7 +192,7 @@ impl Forks {
     }
 
     /// Recorded run ID for a task: read on a blocking thread; a run that is not there is an error.
-    async fn recorded_on(&self, id: &str) -> villa::Result<RunInfo> {
+    pub async fn recorded_on(&self, id: &str) -> villa::Result<RunInfo> {
         let (runs, at) = (self.inner.runs.clone(), id.to_owned());
         crate::clock::blocking(move |b| runs.run(b, &at))
             .await?

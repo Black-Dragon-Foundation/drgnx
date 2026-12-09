@@ -365,7 +365,7 @@ impl Service {
         let asked = p.paths.clone();
         let (taken, writer, next_seq, docs) = self
             .call(
-                move |st| -> villa::Result<(Vec<Taken>, skra::WriterId, u64, Vec<JournalDoc>)> {
+                move |b, st| -> villa::Result<(Vec<Taken>, skra::WriterId, u64, Vec<JournalDoc>)> {
                     let mut out = Vec::new();
                     for doc in docs_in(&at)? {
                         if let Some(pos) = st.journal_pos(&at, doc)? {
@@ -383,8 +383,8 @@ impl Service {
                     })?;
                     // a file the trunk has already is its document (a tool made it); any other is the editor's own id
                     let (stream, known) = match &branch {
-                        Some(b) => {
-                            let s = st.trunk(b)?;
+                        Some(br) => {
+                            let s = st.trunk(br)?;
                             (Some(s), st.paths(s)?)
                         }
                         None => (None, Default::default()),

@@ -135,8 +135,8 @@ async fn keep(f: &Front, plan: &Plan) -> Result<i64, Error> {
     let svc =
         crate::streams::service_of(f).ok_or_else(|| internal("the streams are not started"))?;
     let branch = svc
-        .opened_branch(&plan.cwd)
-        .or_else(|| crate::streams::sessions::head_branch(&plan.cwd))
+        .branch_at(&plan.cwd)
+        .await
         .ok_or_else(|| internal(format!("{} follows no branch", plan.cwd.display())))?;
     let json = serde_json::to_string(plan).map_err(|e| internal(e.to_string()))?;
     crate::streams::revert::plan(&svc, &branch, &plan.sid, plan.seq, &json)
@@ -737,12 +737,9 @@ async fn record_takes(f: &Front, s: &Saved) -> villa::Result<i64> {
         })
         .await
         .map_err(|e| villa::Error::internal(e.to_string()))??;
-    let branch = svc
-        .opened_branch(&s.plan.cwd)
-        .or_else(|| crate::streams::sessions::head_branch(&s.plan.cwd))
-        .ok_or_else(|| {
-            villa::Error::invalid(format!("{} follows no branch", s.plan.cwd.display()))
-        })?;
+    let branch = svc.branch_at(&s.plan.cwd).await.ok_or_else(|| {
+        villa::Error::invalid(format!("{} follows no branch", s.plan.cwd.display()))
+    })?;
     crate::streams::revert::record(&svc, &branch, s.id, &s.plan.sid, s.plan.anchor, finals).await
 }
 

@@ -405,9 +405,7 @@ impl History for Front {
     ) -> Boxed<'a, Option<i64>> {
         Box::pin(async move {
             let svc = crate::streams::service_of(self)?;
-            let branch = svc
-                .opened_branch(tree)
-                .or_else(|| crate::streams::sessions::head_branch(tree))?;
+            let branch = svc.branch_at(tree).await?;
             let (rel, sid) = (rel.to_owned(), sid.to_owned());
             svc.call(move |b, st| crate::streams::work::newest_write(b, st, &branch, &rel, &sid))
                 .await

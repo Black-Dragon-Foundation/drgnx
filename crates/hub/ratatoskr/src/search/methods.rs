@@ -547,7 +547,10 @@ impl Hub {
         let settings = super::engine_setup::EngineSettings::from_values(
             &front.settings.current().loaded.values,
         );
-        let on_battery = super::power::on_battery(&super::power::root());
+        let on_battery =
+            crate::clock::blocking(|b| super::power::on_battery(b, &super::power::root()))
+                .await
+                .unwrap_or(false);
         match self
             .search
             .get()?
@@ -620,7 +623,7 @@ impl Hub {
     }
 
     /// `status.watch`: the inotify budget and each open project's watches.
-    pub fn watch_status(&self, b: &saman::Blocking) -> runstav::methods::hub::WatchStatus {
+    pub fn watch_status(&self) -> runstav::methods::hub::WatchStatus {
         use runstav::methods::hub::{ProjectWatch, WatchStatus};
         let mut projects = Vec::new();
         {
@@ -637,9 +640,14 @@ impl Hub {
             }
         }
         WatchStatus {
-            max_user_watches: eitri::fs::read_to_string(b, MAX_USER_WATCHES)
-                .ok()
-                .and_then(|t| t.trim().parse().ok()),
+            // a `/proc` read never waits on a disk (the concurrency standard): no token
+            max_user_watches: eitri::read_under_string(
+                Path::new("/proc"),
+                Path::new(MAX_USER_WATCHES),
+                64,
+            )
+            .ok()
+            .and_then(|t| t.trim().parse().ok()),
             projects,
         }
     }
@@ -660,39 +668,43 @@ impl Hub {
         }
     }
 
-    fn saved(&self) -> Result<&Saved, Error> {
-        self.saved
-            .get()
-            .map(Arc::as_ref)
-            .ok_or_else(|| internal("search is not set up in this hub (no folders yet)"))
-    }
-
     /// `search/symbol-at`.
     pub(crate) async fn symbol_at(&self, a: w::SymbolAtParams) -> Result<w::SymbolAt, Error> {
         symbol_at(&self.parsers().current(), a).await
     }
 
-    /// `search/recent`: ROOT's recent searches, newest first.
-    pub(crate) fn recent(
+    /// F with the recent and saved searches, on a blocking thread (their files are read and written there).
+    async fn on_saved<R: Send + 'static>(
         &self,
-        b: &saman::Blocking,
-        r: &w::RootParams,
-    ) -> Result<w::RecentAnswer, Error> {
-        Ok(w::RecentAnswer {
-            recent: self
-                .saved()?
-                .recent(b, Path::new(r.root.as_str()), crate::clock::now()),
+        f: impl FnOnce(&saman::Blocking, &Saved) -> Result<R, Error> + Send + 'static,
+    ) -> Result<R, Error> {
+        let s = self
+            .saved
+            .get()
+            .cloned()
+            .ok_or_else(|| internal("search is not set up in this hub (no folders yet)"))?;
+        clock::blocking(move |b| f(b, &s)).await.map_err(internal)?
+    }
+
+    /// `search/recent`: ROOT's recent searches, newest first.
+    pub(crate) async fn recent(&self, r: &w::RootParams) -> Result<w::RecentAnswer, Error> {
+        let root = PathBuf::from(r.root.as_str());
+        self.on_saved(move |b, s| {
+            Ok(w::RecentAnswer {
+                recent: s.recent(b, &root, crate::clock::now()),
+            })
         })
+        .await
     }
 
     /// `search/saved/list`: ROOT's saved searches, then the project's.
-    pub(crate) fn saved_list(
-        &self,
-        b: &saman::Blocking,
-        r: &w::RootParams,
-    ) -> Result<w::SavedList, Error> {
-        let (saved, problems) = self.saved()?.list(b, Path::new(r.root.as_str()));
-        Ok(w::SavedList { saved, problems })
+    pub(crate) async fn saved_list(&self, r: &w::RootParams) -> Result<w::SavedList, Error> {
+        let root = PathBuf::from(r.root.as_str());
+        self.on_saved(move |b, s| {
+            let (saved, problems) = s.list(b, &root);
+            Ok(w::SavedList { saved, problems })
+        })
+        .await
     }
 
     /// `search/scope-bases`: the Branch scope's menu of ROOT.
@@ -1003,7 +1015,7 @@ impl Hub {
                 root: base_root,
                 gitdir,
             },
-            _ => hrafn::TreeSpec::main(&at),
+            _ => hrafn::TreeSpec::main(b, &at),
         })
         .await
         .map_err(internal)?;
@@ -2291,9 +2303,11 @@ impl Hub {
                 }
                 .map_err(project_error)?,
                 None => {
-                    let store = dirs
-                        .caches
-                        .open_store(&id, dirs.parsers.clone())
+                    let (caches, parsers, at) =
+                        (dirs.caches.clone(), dirs.parsers.clone(), id.clone());
+                    let store = crate::clock::blocking(move |b| caches.open_store(b, &at, parsers))
+                        .await
+                        .map_err(internal)?
                         .map_err(internal)?;
                     // the user's state written, `index now` kept
                     let was = store
@@ -2665,34 +2679,44 @@ pub async fn serve(
         Params::SearchUsages(a) => hub.usages(front, a).await.map(|u| json!(u)),
         Params::SearchCommits(a) => hub.commits(front, a).await.map(|c| json!(c)),
         Params::SearchCommit(a) => hub.commit(front, a).await.map(|c| json!(c)),
-        Params::SearchRecent(r) => hub.recent(&r).map(|a| json!(a)),
-        Params::SearchSavedList(r) => hub.saved_list(&r).map(|a| json!(a)),
-        Params::SearchSavedPut(p) => saved_name(&p.name).and_then(|()| {
-            hub.saved()?
-                .put(
-                    Path::new(p.root.as_str()),
-                    &p.name,
-                    p.search,
-                    p.pinned.unwrap_or(false),
-                )
-                .map(|()| json!(true))
-                .map_err(internal)
-        }),
-        Params::SearchSavedDelete(p) => hub.saved().and_then(|s| {
-            s.delete(Path::new(p.root.as_str()), &p.name)
-                .map(|gone| json!(gone))
-                .map_err(internal)
-        }),
-        Params::SearchSavedShare(p) => {
-            let s = hub.saved();
-            match s.map(|s| s.share(Path::new(p.root.as_str()), &p.name)) {
-                Ok(Ok(path)) => runstav::types::AbsPath::new(path.to_string_lossy().into_owned())
-                    .map(|path| json!(w::SavedShared { path }))
-                    .map_err(internal),
-                Ok(Err(e @ saved::ShareError::Io(_))) => Err(internal(e)),
-                Ok(Err(e)) => Err(error(ErrorCode::InvalidParams, e.to_string(), Some("name"))),
-                Err(e) => Err(e),
+        Params::SearchRecent(r) => hub.recent(&r).await.map(|a| json!(a)),
+        Params::SearchSavedList(r) => hub.saved_list(&r).await.map(|a| json!(a)),
+        Params::SearchSavedPut(p) => match saved_name(&p.name) {
+            Err(e) => Err(e),
+            Ok(()) => {
+                hub.on_saved(move |b, s| {
+                    s.put(
+                        b,
+                        Path::new(p.root.as_str()),
+                        &p.name,
+                        p.search,
+                        p.pinned.unwrap_or(false),
+                    )
+                    .map(|()| json!(true))
+                    .map_err(internal)
+                })
+                .await
             }
+        },
+        Params::SearchSavedDelete(p) => {
+            hub.on_saved(move |b, s| {
+                s.delete(b, Path::new(p.root.as_str()), &p.name)
+                    .map(|gone| json!(gone))
+                    .map_err(internal)
+            })
+            .await
+        }
+        Params::SearchSavedShare(p) => {
+            hub.on_saved(
+                move |b, s| match s.share(b, Path::new(p.root.as_str()), &p.name) {
+                    Ok(path) => runstav::types::AbsPath::new(path.to_string_lossy().into_owned())
+                        .map(|path| json!(w::SavedShared { path }))
+                        .map_err(internal),
+                    Err(e @ saved::ShareError::Io(_)) => Err(internal(e)),
+                    Err(e) => Err(error(ErrorCode::InvalidParams, e.to_string(), Some("name"))),
+                },
+            )
+            .await
         }
         Params::SearchScopeBases(r) => hub.scope_bases(&r).await.map(|b| json!(b)),
         Params::SearchFiles(p) => files(p).await.map(|a| json!(a)),

@@ -161,17 +161,26 @@ async fn probe_op(front: &Front, p: DebugProbeOp) -> Result<DebugProbes, Error> 
                 line: o.line,
             },
         };
-        let (path, id) = rec.probes(&p.root, |s| s.apply(op)).map_err(err)?;
+        let (r2, root) = (rec.clone(), p.root.clone());
+        let (path, id) = crate::clock::blocking(move |b| r2.probes(b, &root, |s| s.apply(op)))
+            .await
+            .map_err(err)?
+            .map_err(err)?;
         d.probes_changed(&p.root, &path).await;
         changed = Some(path);
         added = id;
     }
-    let probes = rec.probes(&p.root, |s| {
-        s.list()
-            .iter()
-            .map(|x| serde_json::to_value(x).unwrap_or(Value::Null))
-            .collect()
-    });
+    let root = p.root.clone();
+    let probes = crate::clock::blocking(move |b| {
+        rec.probes(b, &root, |s| {
+            s.list()
+                .iter()
+                .map(|x| serde_json::to_value(x).unwrap_or(Value::Null))
+                .collect::<Vec<Value>>()
+        })
+    })
+    .await
+    .map_err(err)?;
     Ok(DebugProbes {
         root: p.root,
         probes,
@@ -189,8 +198,23 @@ fn records(front: &Front) -> Result<Arc<super::record::Records>, Error> {
         .ok_or_else(|| err("runs are not recorded"))
 }
 
-fn list(b: &saman::Blocking, front: &Front, p: DebugRunsList) -> Result<DebugRuns, Error> {
-    let runs = records(front)?
+/// F with the recorded runs, on a blocking thread (their files are read there).
+async fn on_records<R: Send + 'static>(
+    front: &Front,
+    f: impl FnOnce(&saman::Blocking, &super::record::Records) -> Result<R, Error> + Send + 'static,
+) -> Result<R, Error> {
+    let r = records(front)?;
+    crate::clock::blocking(move |b| f(b, &r))
+        .await
+        .map_err(err)?
+}
+
+fn list(
+    b: &saman::Blocking,
+    rec: &super::record::Records,
+    p: DebugRunsList,
+) -> Result<DebugRuns, Error> {
+    let runs = rec
         .list(b, &p.root)
         .into_iter()
         .map(|mut m| {
@@ -202,23 +226,31 @@ fn list(b: &saman::Blocking, front: &Front, p: DebugRunsList) -> Result<DebugRun
     Ok(DebugRuns { runs })
 }
 
-fn get(b: &saman::Blocking, front: &Front, p: DebugRunGet) -> Result<DebugRunView, Error> {
-    let mut v = records(front)?
+fn get(
+    b: &saman::Blocking,
+    rec: &super::record::Records,
+    p: DebugRunGet,
+) -> Result<DebugRunView, Error> {
+    let mut v = rec
         .get(b, &p.run, p.from as usize, p.count as usize)
         .map_err(err)?;
     v["strip"] = json!(super::strip::rows(&v, p.from as usize, p.current));
     serde_json::from_value(v).map_err(|e| err(e.to_string()))
 }
 
-fn past(b: &saman::Blocking, front: &Front, p: DebugRunStop) -> Result<DebugPastStop, Error> {
-    let v = records(front)?
+fn past(
+    b: &saman::Blocking,
+    rec: &super::record::Records,
+    p: DebugRunStop,
+) -> Result<DebugPastStop, Error> {
+    let v = rec
         .past_stop(b, &p.run, p.stop, p.file.as_deref())
         .map_err(err)?;
     serde_json::from_value(v).map_err(|e| err(e.to_string()))
 }
 
-fn pin(b: &saman::Blocking, front: &Front, p: DebugRunPin) -> Result<bool, Error> {
-    records(front)?.pin(b, &p.run, p.pinned).map_err(err)?;
+fn pin(b: &saman::Blocking, rec: &super::record::Records, p: DebugRunPin) -> Result<bool, Error> {
+    rec.pin(b, &p.run, p.pinned).map_err(err)?;
     Ok(true)
 }
 
@@ -268,10 +300,10 @@ pub async fn serve(
     }
     Ok(match p {
         Params::DebugProbeOp(p) => answer(probe_op(front, p).await),
-        Params::DebugRunsList(p) => answer(list(front, p)),
-        Params::DebugRunGet(p) => answer(get(front, p)),
-        Params::DebugRunStop(p) => answer(past(front, p)),
-        Params::DebugRunPin(p) => answer(pin(front, p)),
+        Params::DebugRunsList(p) => answer(on_records(front, |b, r| list(b, r, p)).await),
+        Params::DebugRunGet(p) => answer(on_records(front, |b, r| get(b, r, p)).await),
+        Params::DebugRunStop(p) => answer(on_records(front, |b, r| past(b, r, p)).await),
+        Params::DebugRunPin(p) => answer(on_records(front, |b, r| pin(b, r, p)).await),
         Params::DebugRunExport(p) => answer(export(front, p).await),
         Params::DebugRunImport(p) => answer(import(front, p).await),
         other => return Err(Box::new(other)),

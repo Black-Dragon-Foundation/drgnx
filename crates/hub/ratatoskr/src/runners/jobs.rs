@@ -209,11 +209,7 @@ pub async fn peaks(f: &Front, c: &Caller, p: PeaksParams) -> Result<Peaks, Error
             .collect(),
     };
     Ok(Peaks {
-        lines: pick_peaks(
-            ids.iter().flat_map(|id| f.core.exec.peaks(id)).collect(),
-            p.top,
-            p.over_mib,
-        ),
+        lines: pick_peaks(f.core.exec.peaks_of(ids).await, p.top, p.over_mib),
     })
 }
 

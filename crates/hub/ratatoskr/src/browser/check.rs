@@ -111,9 +111,11 @@ pub async fn run(front: &Front) -> CheckResult {
             ),
         ),
     };
-    let env = Env::process();
-    if let Err(e) = write(&env, &result) {
-        tracing::warn!("the browser check's result was not kept: {e}");
+    let (env, kept) = (Env::process(), result.clone());
+    match clock::blocking(move |b| write(b, &env, &kept)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::warn!("the browser check's result was not kept: {e}"),
+        Err(e) => tracing::warn!("the browser check's result was not kept: {e}"),
     }
     result
 }

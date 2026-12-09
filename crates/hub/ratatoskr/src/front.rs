@@ -468,7 +468,7 @@ impl Front {
         }
     }
 
-    pub fn status(&self, b: &saman::Blocking) -> HubStatus {
+    pub fn status(&self) -> HubStatus {
         let schema = self.schema.load(Ordering::Relaxed);
         HubStatus {
             pid: u64::from(self.pid),
@@ -493,7 +493,7 @@ impl Front {
             settings: Some(self.settings.current().status()),
             busy: self.core.agents.busy_ids(),
             recording: crate::recording::status(),
-            watch: Some(self.search.watch_status(b)),
+            watch: Some(self.search.watch_status()),
         }
     }
 

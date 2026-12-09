@@ -226,15 +226,16 @@ pub fn report(
         "job_agents": JOB_AGENTS,
         "exe_mode": hlaup::mode().name(),
         "sandbox": sandbox_section(sandbox),
-        "engine": engine_section(env),
+        "engine": engine_section(b, env),
         "tei": crate::search::tei_support::section(
-            &crate::search::engine_pick::Machine::read(),
-            &crate::search::engine_pick::nvidia_compute_caps(),
+            &crate::search::engine_pick::Machine::read(b),
+            &crate::search::engine_pick::nvidia_compute_caps(b),
         ),
-        "packs": packs_section(env),
-        "debug_adapters": debug_adapters_section(env),
+        "packs": packs_section(b, env),
+        "debug_adapters": debug_adapters_section(b, env),
         // the agent kit in your user files and in the folder doctor runs in (`ratatoskr agents setup`)
         "agents": crate::agents_kit::setup::report(
+            b,
             Path::new(env.home().unwrap_or("/")),
             std::env::current_dir().ok().as_deref(),
             binary,

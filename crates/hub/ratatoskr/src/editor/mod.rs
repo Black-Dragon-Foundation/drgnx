@@ -36,7 +36,7 @@ use runstav::registry::Class;
 use runstav::wire::Error;
 use serde_json::json;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
@@ -321,7 +321,12 @@ impl Buffers {
         front: &Front,
         file: &str,
     ) -> Vec<runstav::methods::editor::Proposal> {
-        let Some(top) = presence::checkout_top(Path::new(file)) else {
+        let at = PathBuf::from(file);
+        let Some(top) = crate::clock::blocking(move |b| presence::checkout_top(b, &at))
+            .await
+            .ok()
+            .flatten()
+        else {
             return Vec::new();
         };
         let Ok(rel) = Path::new(file).strip_prefix(&top) else {
@@ -625,12 +630,15 @@ impl Buffers {
 }
 
 /// The streams and the trunk's branch FILE (an absolute path) is in, when its project is open there, and its path in it.
-fn stream_of(
-    b: &saman::Blocking,
+async fn stream_of(
     front: &Front,
     file: &str,
 ) -> Option<(Arc<crate::streams::Service>, String, String)> {
-    let top = presence::checkout_top(b, Path::new(file))?;
+    // the checkout is found on disk (its `.git`), on a blocking thread
+    let at = PathBuf::from(file);
+    let top = crate::clock::blocking(move |b| presence::checkout_top(b, &at))
+        .await
+        .ok()??;
     let rel = Path::new(file)
         .strip_prefix(&top)
         .ok()?
@@ -647,7 +655,7 @@ async fn history_of(
     front: &Front,
     file: &str,
 ) -> (Option<ranges::LinesBy>, Option<String>, Option<u64>) {
-    let Some((svc, branch, rel)) = stream_of(front, file) else {
+    let Some((svc, branch, rel)) = stream_of(front, file).await else {
         return (None, None, None);
     };
     match svc
@@ -661,19 +669,14 @@ async fn history_of(
 
 /// The lines of FILE (an absolute path) as the buffer positions of the editor's buffer of it (the trunk's text); none when
 /// the streams hold no such file or its text is over the marks' limit (`marks::Lines::of`).
-pub(crate) fn mirror_lines(
-    b2: &saman::Blocking,
-    front: &Front,
-    file: &str,
-) -> Option<marks::Lines> {
-    let (svc, branch, rel) = stream_of(b2, front, file)?;
-    let b = svc
-        .call_sync(b2, move |b, st| {
-            crate::streams::work::buffer_of(b, st, &branch, &rel)
-        })
+pub(crate) async fn mirror_lines(front: &Front, file: &str) -> Option<marks::Lines> {
+    let (svc, branch, rel) = stream_of(front, file).await?;
+    let buffer = svc
+        .call(move |b, st| crate::streams::work::buffer_of(b, st, &branch, &rel))
+        .await
         .ok()?
         .ok()??;
-    marks::Lines::of(&b.text)
+    marks::Lines::of(&buffer.text)
 }
 
 /// FILE's text, CRLF and all; none past [`crate::work::detail::EDIT_TEXT_MAX`] bytes, empty when it is not there.

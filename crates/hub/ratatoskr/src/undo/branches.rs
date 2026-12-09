@@ -134,8 +134,8 @@ async fn branch_fork(
 ) -> Result<String, Error> {
     let svc = streams(f)?;
     let source = svc
-        .opened_branch(src)
-        .or_else(|| crate::streams::sessions::head_branch(src))
+        .branch_at(src)
+        .await
         .ok_or_else(|| invalid("session", format!("{} follows no branch", src.display())))?;
     svc.open_project(dst, new_branch)
         .await
@@ -305,8 +305,8 @@ pub async fn take(f: &Front, c: &Caller, p: w::TakeParams) -> Result<w::Taken, E
     let svc = streams(f)?;
     let root = PathBuf::from(&p.worktree);
     let to = svc
-        .opened_branch(&root)
-        .or_else(|| crate::streams::sessions::head_branch(&root))
+        .branch_at(&root)
+        .await
         .ok_or_else(|| invalid("worktree", format!("{} follows no branch", p.worktree)))?;
     let Some(_held) = f.core.reverts.hold(&root) else {
         return Err(refused(
@@ -510,8 +510,8 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
     .await?;
     skipped.extend(left);
     let branch = svc
-        .opened_branch(&cwd)
-        .or_else(|| crate::streams::sessions::head_branch(&cwd))
+        .branch_at(&cwd)
+        .await
         .ok_or_else(|| internal(format!("{} follows no branch", cwd.display())))?;
     let redone =
         crate::streams::revert::put(&svc, &branch, &sid, &format!("redo:{row_id}"), finals)

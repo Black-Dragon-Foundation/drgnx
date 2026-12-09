@@ -606,6 +606,24 @@ fn related(cwd: &Path, root: &Path) -> bool {
     cwd.starts_with(root) || root.starts_with(cwd)
 }
 
+/// Whether a session in CWD gets the debugger's tools ([`Sessions::debug_wanted`]), FRONT's debug sessions asked.
+fn debug_wanted_at(b: &saman::Blocking, front: Option<&crate::front::Front>, cwd: &Path) -> bool {
+    if cwd
+        .ancestors()
+        .any(|d| d.join(".vscode").join("launch.json").is_file())
+    {
+        return true;
+    }
+    let Some(front) = front else {
+        return false;
+    };
+    front
+        .debug
+        .debugged_roots(b, front)
+        .iter()
+        .any(|r| related(cwd, Path::new(r)))
+}
+
 /// The tools a connection of a socket is served.
 type Tools<C> = Arc<[Box<dyn Tool<C>>]>;
 
@@ -958,7 +976,7 @@ impl Sessions {
             }
         };
         stages.mark("bind");
-        let debug = self.debug_wanted(row.cwd.as_deref());
+        let debug = self.debug_wanted(row.cwd.as_deref()).await;
         let list = self.list_for(&row, debug).await;
         stages.mark("tools");
         self.listen(row, dir, path.clone(), listener, list, debug);
@@ -971,24 +989,24 @@ impl Sessions {
 
     /// Whether a session in CWD gets the debugger's tools: its project has a launch configuration (`.vscode/launch.json`
     /// in CWD or a folder above), a live debug session or a recorded run.
-    fn debug_wanted(&self, b: &saman::Blocking, cwd: Option<&str>) -> bool {
+    async fn debug_wanted(&self, cwd: Option<&str>) -> bool {
+        let Some(cwd) = cwd.map(PathBuf::from) else {
+            return false;
+        };
+        let front = self.front.get().and_then(std::sync::Weak::upgrade);
+        // the launch files are looked for on disk: on a blocking thread
+        crate::clock::blocking(move |b| debug_wanted_at(b, front.as_deref(), &cwd))
+            .await
+            .unwrap_or(false)
+    }
+
+    /// [`Sessions::debug_wanted`] on a thread that may block.
+    fn debug_wanted_in(&self, b: &saman::Blocking, cwd: Option<&str>) -> bool {
         let Some(cwd) = cwd.map(Path::new) else {
             return false;
         };
-        if cwd
-            .ancestors()
-            .any(|d| d.join(".vscode").join("launch.json").is_file())
-        {
-            return true;
-        }
-        let Some(front) = self.front.get().and_then(std::sync::Weak::upgrade) else {
-            return false;
-        };
-        front
-            .debug
-            .debugged_roots(b, &front)
-            .iter()
-            .any(|r| related(cwd, Path::new(r)))
+        let front = self.front.get().and_then(std::sync::Weak::upgrade);
+        debug_wanted_at(b, front.as_deref(), cwd)
     }
 
     /// ROOTS debug now (a session started or ended there): the running sessions working on them that lack the
@@ -1450,7 +1468,7 @@ impl Sessions {
                 });
             match bound {
                 Ok((dir, path, listener)) => {
-                    let debug = self.debug_wanted(row.cwd.as_deref());
+                    let debug = self.debug_wanted(row.cwd.as_deref()).await;
                     let list = self.list_for(&row, debug).await;
                     self.listen(row, dir, path, listener, list, debug)
                 }
@@ -1499,7 +1517,7 @@ impl Sessions {
         let id = who.id().unwrap_or_default().to_owned();
         tracing::info!(identity = id, "an outside agent's bridge attached");
         // a live list: the debugger's tools come to a `full` bridge when its project begins to debug
-        let (_seat, tools) = self.outside_watch(&who, tier);
+        let (_seat, tools) = self.outside_watch(&who, tier).await;
         let ctx: Arc<Ctx> = Arc::new((self.tools.clone(), who));
         let serve = mimir::serve_live(ctx, tools, ServerInfo::default(), r, w, Limits::default());
         tokio::select! {
@@ -1526,13 +1544,21 @@ impl Sessions {
         who: &Identity,
         tier: ToolTier,
     ) -> ToolList {
+        let debug = tier == ToolTier::Full
+            && who.outside_role().is_some()
+            && self.debug_wanted_in(b, who.home().and_then(Path::to_str));
+        self.outside_list_with(who, tier, debug)
+    }
+
+    /// [`Sessions::outside_list_at`] with DEBUG: whether the bridge's folder has something to debug.
+    fn outside_list_with(&self, who: &Identity, tier: ToolTier, debug: bool) -> ToolList {
         if who.outside_role().is_none() {
             return self.list.clone();
         }
         let at = match tier {
             ToolTier::Core => 0,
             ToolTier::Process => 1,
-            ToolTier::Full if self.debug_wanted(b, who.home().and_then(Path::to_str)) => 3,
+            ToolTier::Full if debug => 3,
             ToolTier::Full => 2,
         };
         self.outside_lists[at].clone()
@@ -1540,13 +1566,15 @@ impl Sessions {
 
     /// A live outside bridge's seat: the list WHO is served at TIER now, as a channel the hub changes when its project
     /// begins to debug ([`Sessions::debug_seen`]); the seat holds its place among the live bridges until it is dropped.
-    pub(crate) fn outside_watch(
+    pub(crate) async fn outside_watch(
         &self,
-        b: &saman::Blocking,
         who: &Identity,
         tier: ToolTier,
     ) -> (OutsideSeat, tokio::sync::watch::Receiver<ToolList>) {
-        let now = self.outside_list_at(b, who, tier);
+        let debug = tier == ToolTier::Full
+            && who.outside_role().is_some()
+            && self.debug_wanted(who.home().and_then(Path::to_str)).await;
+        let now = self.outside_list_with(who, tier, debug);
         let awaits_debug = who.outside_role().is_some()
             && tier == ToolTier::Full
             && !Arc::ptr_eq(&now, &self.outside_lists[3]);

@@ -237,53 +237,63 @@ pub(crate) async fn green(
     .map_err(|e| error(ErrorCode::Internal, e.to_string()))?
     .map_err(villa_err)?;
     let texts = gate_texts(project_file, base, overlay_text, presets_base);
-    let found = jobpack::discover(role, &texts)
-        .map_err(villa_err)?
-        .ok_or_else(|| no_answer("no project file at the base: there is no gate".into()))?;
-    let gate =
-        crate::runners::green::gate_stages(&found.pack).map_err(|e| no_answer(e.to_string()))?;
-    let words: Vec<Word> = gate
-        .iter()
-        .map(|(s, _)| graph::parse_word(s.as_str()))
-        .collect();
     let env = format!(
         "{}\n{}",
         leidangr::exec::env_stamp_ready().await,
         local_platform()
     );
-    let check = "green".to_string();
-    let req = graph::Request {
-        check: &check,
-        role,
-        fresh: false,
-        words: &words,
-        image: None,
-    };
     let tree_key = format!("{}:{}", frozen.tree, frozen.input_key);
     let now = crate::clock::wall_secs() as u64;
     let fleet = q.fleet_arch().await.map_err(villa_err)?;
     let image_allow = q.allow_list(&who.0, "image").await.map_err(villa_err)?;
-    let planned = graph::graph(
-        &found,
-        &req,
-        &TreeFacts {
-            tree_key: &tree_key,
-            listing: files.listing(),
-            base_listing: base_listing.as_deref(),
-            now,
-            overlay: &frozen.pack_overlay,
-            env_stamp: &env,
-            project: project.as_str(),
-            arch: &|declared, host| {
-                leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
-            },
-            tree: &*files,
-        },
-        &NoRegistry,
-        &mut TagDigests::default(),
-        image_allow,
-    )
-    .map_err(villa_err)?;
+    // the pack and the graph read the frozen tree (git): one blocking hop, no await while they do
+    let (gate, planned) = {
+        let (files, frozen, project) = (files.clone(), frozen.clone(), project.clone());
+        crate::clock::blocking(move |b| -> Result<_, Error> {
+            let found = jobpack::discover(b, role, &texts)
+                .map_err(villa_err)?
+                .ok_or_else(|| no_answer("no project file at the base: there is no gate".into()))?;
+            let gate = crate::runners::green::gate_stages(&found.pack)
+                .map_err(|e| no_answer(e.to_string()))?;
+            let words: Vec<Word> = gate
+                .iter()
+                .map(|(s, _)| graph::parse_word(s.as_str()))
+                .collect();
+            let check = "green".to_string();
+            let req = graph::Request {
+                check: &check,
+                role,
+                fresh: false,
+                words: &words,
+                image: None,
+            };
+            let planned = graph::graph(
+                b,
+                &found,
+                &req,
+                &TreeFacts {
+                    tree_key: &tree_key,
+                    listing: files.listing(),
+                    base_listing: base_listing.as_deref(),
+                    now,
+                    overlay: &frozen.pack_overlay,
+                    env_stamp: &env,
+                    project: project.as_str(),
+                    arch: &|declared, host| {
+                        leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
+                    },
+                    tree: &*files,
+                },
+                &NoRegistry,
+                &mut TagDigests::default(),
+                image_allow,
+            )
+            .map_err(villa_err)?;
+            Ok((gate, planned))
+        })
+        .await
+        .map_err(|e| error(ErrorCode::Internal, e.to_string()))??
+    };
     let mut answers = vec![];
     for (stage, max_age) in &gate {
         let pl = planned
@@ -475,17 +485,6 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         presets_tree,
         presets_base,
     };
-    let found = jobpack::discover(role, &texts)
-        .map_err(villa_err)?
-        .ok_or_else(|| {
-            invalid(format!(
-                "worktree: {} has no {} (`ratatoskr jobs pack show` reads it)",
-                top.display(),
-                vordr::jobs::FILE
-            ))
-        })?;
-    // no word: the project file's default pipeline (the old `drgnx-check.sh` with no stage ran its quick one)
-    default_words(&mut words, found.pack.default_pipeline.as_deref()).map_err(invalid)?;
     let check = inner.new_id().replace('j', "c");
     let tree_key = frozen.input_key.clone();
     let env = format!(
@@ -493,39 +492,64 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
         leidangr::exec::env_stamp_ready().await,
         local_platform()
     );
-    let req = graph::Request {
-        check: &check,
-        role,
-        fresh: p.fresh,
-        words: &words,
-        image: p.image.as_ref().map(|i| i.as_str()),
-    };
     let allow = q.allow_list(&who.0, "image").await.map_err(villa_err)?;
     let fleet = q.fleet_arch().await.map_err(villa_err)?;
-    // the graph reads the frozen tree and nothing else; no await while it does
+    // the pack and the graph read the frozen tree (git) and nothing else: one blocking hop, no await while they do
     let planned = {
-        let facts = TreeFacts {
-            tree_key: &format!("{}:{}", frozen.tree, tree_key),
-            listing: files.listing(),
-            base_listing: base_listing.as_deref(),
-            now: crate::clock::wall_secs() as u64,
-            overlay: &frozen.pack_overlay,
-            env_stamp: &env,
-            project: project.as_str(),
-            arch: &|declared, host| {
-                leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
-            },
-            tree: &*files,
-        };
-        graph::graph(
-            &found,
-            &req,
-            &facts,
-            &NoRegistry,
-            &mut TagDigests::default(),
-            allow,
-        )
-        .map_err(villa_err)?
+        let (files, frozen, project, top, base_listing, check) = (
+            files.clone(),
+            frozen.clone(),
+            project.clone(),
+            top.clone(),
+            base_listing.clone(),
+            check.clone(),
+        );
+        let (fresh, image) = (p.fresh, p.image.as_ref().map(|i| i.as_str().to_owned()));
+        crate::clock::blocking(move |b| -> Result<_, Error> {
+            let found = jobpack::discover(b, role, &texts)
+                .map_err(villa_err)?
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "worktree: {} has no {} (`ratatoskr jobs pack show` reads it)",
+                        top.display(),
+                        vordr::jobs::FILE
+                    ))
+                })?;
+            // no word: the project file's default pipeline (the old `drgnx-check.sh` with no stage ran its quick one)
+            default_words(&mut words, found.pack.default_pipeline.as_deref()).map_err(invalid)?;
+            let req = graph::Request {
+                check: &check,
+                role,
+                fresh,
+                words: &words,
+                image: image.as_deref(),
+            };
+            let facts = TreeFacts {
+                tree_key: &format!("{}:{}", frozen.tree, tree_key),
+                listing: files.listing(),
+                base_listing: base_listing.as_deref(),
+                now: crate::clock::wall_secs() as u64,
+                overlay: &frozen.pack_overlay,
+                env_stamp: &env,
+                project: project.as_str(),
+                arch: &|declared, host| {
+                    leidangr::runners::queue::Queue::target_arch_with(declared, host, &fleet)
+                },
+                tree: &*files,
+            };
+            graph::graph(
+                b,
+                &found,
+                &req,
+                &facts,
+                &NoRegistry,
+                &mut TagDigests::default(),
+                allow,
+            )
+            .map_err(villa_err)
+        })
+        .await
+        .map_err(|e| error(ErrorCode::Internal, e.to_string()))??
     };
     // a fetch's build is given the files it names, never the whole tree (`Frozen::for_fetch`)
     // (it reads the base commit's `config` files from git: on a git thread)

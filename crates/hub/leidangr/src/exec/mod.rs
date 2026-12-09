@@ -1515,15 +1515,38 @@ impl Runner {
     /// The memory peaks a runner measured for job ID (biggest first); none for a job that ran here or was not
     /// sampled.
     pub fn peaks(&self, b: &saman::Blocking, id: &str) -> Vec<runstav::methods::runners::PeakLine> {
+        match self.inner.get() {
+            Some(i) => Self::peaks_in(b, i, id),
+            None => vec![],
+        }
+    }
+
+    /// [`Runner::peaks`] of every job of IDS, in order, for a task: the files are read on one blocking thread.
+    pub async fn peaks_of(&self, ids: Vec<String>) -> Vec<runstav::methods::runners::PeakLine> {
+        let Some(i) = self.inner.get().cloned() else {
+            return vec![];
+        };
+        crate::clock::blocking(move |b| {
+            ids.iter()
+                .flat_map(|id| Self::peaks_in(b, &i, id))
+                .collect()
+        })
+        .await
+        .unwrap_or_default()
+    }
+
+    /// The memory peaks of job ID in the runner I ([`Runner::peaks`]).
+    fn peaks_in(
+        b: &saman::Blocking,
+        i: &Inner,
+        id: &str,
+    ) -> Vec<runstav::methods::runners::PeakLine> {
         #[derive(serde::Deserialize)]
         struct One {
             comm: String,
             unit: String,
             peak_mib: u64,
         }
-        let Some(i) = self.inner.get() else {
-            return vec![];
-        };
         let Ok(text) = eitri::fs::read_to_string(b, i.dir(id).join(PEAKS)) else {
             return vec![];
         };
@@ -1575,6 +1598,22 @@ impl Runner {
                 ..logbytes::LogBytes::default()
             },
         }
+    }
+
+    /// [`Runner::log_bytes`] for a task: the log is read on a blocking thread.
+    pub async fn log_bytes_async(&self, id: &str, at: u64, max: u64) -> logbytes::LogBytes {
+        let empty = logbytes::LogBytes {
+            at,
+            next_at: at,
+            ..logbytes::LogBytes::default()
+        };
+        let Some(i) = self.inner.get() else {
+            return empty;
+        };
+        let log = i.dir(id).join("log");
+        crate::clock::blocking(move |b| logbytes::read(b, &log, at, max))
+            .await
+            .unwrap_or(empty)
     }
 
     /// Connection CONN follows job ID's log from byte AT: its bytes so far, then each chunk as it is written, then the

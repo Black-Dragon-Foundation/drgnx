@@ -519,17 +519,28 @@ impl Terms {
         let Some(dir) = self.dir().map(Path::to_path_buf) else {
             return;
         };
-        for rec in registry::read_all(&dir) {
-            if !adopt::alive(&rec) {
+        // the records read and each worker asked whether it runs (systemd, /proc): on a blocking thread; a gone one's
+        // record and socket go there too
+        let at = dir.clone();
+        let live = crate::clock::blocking(move |b| {
+            let mut live = Vec::new();
+            for rec in registry::read_all(&at) {
+                if adopt::alive(b, &rec) {
+                    live.push(rec);
+                    continue;
+                }
                 tracing::info!(id = %rec.id, "terminal gone while no hub ran: its record goes");
-                Record::remove(&dir, &rec.id);
-                let socket = rec.socket.clone();
+                Record::remove(&at, &rec.id);
                 annall::done(
-                    crate::clock::blocking(move |_b| std::fs::remove_file(socket)).await,
+                    std::fs::remove_file(&rec.socket),
                     "a gone terminal's socket removed",
                 );
-                continue;
             }
+            live
+        })
+        .await
+        .unwrap_or_default();
+        for rec in live {
             match adopt::connect(&rec.socket, Duration::from_secs(5)).await {
                 Ok((r, w, hello)) => {
                     let old = hello.old();

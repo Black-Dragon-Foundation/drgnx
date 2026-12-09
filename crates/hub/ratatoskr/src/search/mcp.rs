@@ -60,11 +60,11 @@ impl HubBackend {
             }
             "search/recent" => {
                 let p: w::RootParams = serde_json::from_value(params).map_err(|e| e.to_string())?;
-                s.recent(&p).map(|a| json!(a))
+                s.recent(&p).await.map(|a| json!(a))
             }
             "search/saved/list" => {
                 let p: w::RootParams = serde_json::from_value(params).map_err(|e| e.to_string())?;
-                s.saved_list(&p).map(|a| json!(a))
+                s.saved_list(&p).await.map(|a| json!(a))
             }
             "search/list" => s.list().await.map(|a| json!(a)),
             "search/status" => {

@@ -774,7 +774,9 @@ pub async fn log(f: &Front, c: &Caller, p: LogParams) -> Result<LogSlice, Error>
         times: vec![],
     };
     if let Some(at) = p.at {
-        let b = r.log_bytes(p.id.as_str(), at, p.max_bytes.unwrap_or(LOG_BYTES));
+        let b = r
+            .log_bytes_async(p.id.as_str(), at, p.max_bytes.unwrap_or(LOG_BYTES))
+            .await;
         return Ok(LogSlice {
             lines: b.text.lines().map(str::to_owned).collect(),
             at: Some(b.at),

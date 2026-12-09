@@ -198,14 +198,21 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     let stop = Arc::new(crate::control::Stop::new());
     let published = crate::control::Published::new(crate::version::COMMIT);
     let launchd = args.supervisor == Supervisor::Launchd;
-    let control =
-        match crate::control::start(&socket, &hub_dir, stop.clone(), published.clone(), launchd) {
+    let control = {
+        let (at, dir, st, p) = (
+            socket.clone(),
+            hub_dir.clone(),
+            stop.clone(),
+            published.clone(),
+        );
+        match step(move |b| crate::control::start(b, &at, &dir, st, p, launchd)).await {
             Ok(c) => c,
             Err(e) => {
                 tracing::error!("cannot start: the control socket: {e}");
                 return Exit::CannotStart;
             }
-        };
+        }
+    };
     #[cfg(feature = "test-hooks")]
     {
         if args.test_control_panic {
@@ -247,7 +254,11 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         Err(e) => tracing::warn!("`debug stacks` is off: {e}"),
     }
     let cap_path = paths::cap_path(&socket);
-    let (listener, cap) = match bind(&socket, &cap_path) {
+    let bound = {
+        let (at, cp) = (socket.clone(), cap_path.clone());
+        step(move |b| bind(b, &at, &cp)).await
+    };
+    let (listener, cap) = match bound {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: {e}");
@@ -281,7 +292,11 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         log: urdr::schema::Log::default(),
         by: urdr::schema::By::HubStart,
     });
-    let (store, runtime) = match runtime_db::open(&hub_dir) {
+    let opened = {
+        let dir = hub_dir.clone();
+        step(move |b| runtime_db::open(b, &dir)).await
+    };
+    let (store, runtime) = match opened {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: {e}");
@@ -293,7 +308,11 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     };
     // the runners' own file, made (or its tables moved in from runtime.db, whose step 12 ran just now) before the queue
     // opens, and closed again: the queue's job store is the one connection that writes it afterwards
-    if let Err(e) = vitni::jobs_db::make(&hub_dir) {
+    let made = {
+        let dir = hub_dir.clone();
+        step(move |b| vitni::jobs_db::make(b, &dir)).await
+    };
+    if let Err(e) = made {
         tracing::error!("cannot start: {e}");
         drop(listener);
         remove_all(&agent_paths);
@@ -302,7 +321,11 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     }
     // what the user decided in the hub (the settings overrides, the budgets, the plugin approvals): a source store beside
     // runtime.db, which an update that changes its schema makes again; each owner takes over the rows runtime.db held
-    let (decisions_store, decisions) = match vitni::decisions_db::open(&hub_dir) {
+    let opened = {
+        let dir = hub_dir.clone();
+        step(move |b| vitni::decisions_db::open(b, &dir)).await
+    };
+    let (decisions_store, decisions) = match opened {
         Ok(x) => x,
         Err(e) => {
             tracing::error!("cannot start: {e}");
@@ -487,13 +510,22 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     front.search.bind(&front);
     // before the debug sessions are made: they take the hub's parser set holder from here
     if let Some(d) = front.dirs.get() {
+        // the hub's one parser set: the lock's grammars and the fetched packs' workers, loaded now (from disk)
+        let parsers = {
+            let at = env.clone();
+            crate::clock::blocking(move |b| crate::parse_worker::load(b, &at))
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!("the parsers did not load, text only: {e}");
+                    hrafn::chunk::ParserSet::text_only()
+                })
+        };
         front.search.configure(
             &env,
             d.home.clone(),
             d.config.clone(),
             kept.clone(),
-            // the hub's one parser set: the lock's grammars and the fetched packs' workers, loaded now
-            Arc::new(hrafn::chunk::Parsers::new(crate::parse_worker::load(&env))),
+            Arc::new(hrafn::chunk::Parsers::new(parsers)),
         );
     }
     front.debug.bind(&front);
@@ -604,9 +636,13 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         });
     }
     // an earlier hub's what-if forks, traces and bisect slots (none outlives the hub that made it)
-    crate::debug::fork_seal::sweep(&crate::debug::fork_seal::forks_root(
-        &front.shell_env.paths_env(),
-    ));
+    {
+        let root = crate::debug::fork_seal::forks_root(&front.shell_env.paths_env());
+        annall::done(
+            crate::clock::blocking(move |b| crate::debug::fork_seal::sweep(b, &root)).await,
+            "the earlier hub's debug forks swept",
+        );
+    }
     // the editors' buffer views follow the presence model from now on
     front.core.buffers.bind(&front);
     // an edit step's file is checked against the other worktrees' from now on
@@ -679,11 +715,21 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // (in the background: a slow agent never delays serving)
     // The jobs a hub before this one left running are watched again first (a session resumed then knows it waits),
     // and a job end that reached no session is delivered once they are back.
-    crate::exec::ensure_open(&front);
-    // the records' backups and the recordings join the disk register
-    crate::records::disk::add_sources(&front, &paths::data_dir(&env));
-    // the streams: the editors' journals taken into the store, the edit tools, the worktrees, and their bytes in the register
-    crate::streams::start(&front, &tree);
+    // the runner opens on a blocking thread (its stores, its folders); the records' backups and the recordings join the
+    // disk register; the streams: the editors' journals taken into the store, the edit tools, the worktrees, and their
+    // bytes in the register
+    {
+        let (f, data, t) = (front.clone(), paths::data_dir(&env), tree.clone());
+        annall::done(
+            crate::clock::blocking(move |b| {
+                crate::exec::ensure_open(b, &f);
+                crate::records::disk::add_sources(b, &f, &data);
+                crate::streams::start(b, &f, &t);
+            })
+            .await,
+            "the jobs, the disk sources and the streams opened",
+        );
+    }
     // the terminals a hub before this one left running are connected to again (in the background)
     crate::term::start(&front);
     crate::work::machines::seed(&front).await;
@@ -1266,15 +1312,18 @@ async fn open_store(
     crate::backup_timer::seed(&data.join("backup"));
     let mut guard = urdr::graph::guard::Guard::default();
     norn::grants::register(&mut guard);
-    let (writer, handle) = urdr::graph::Writer::spawn(
-        &path,
-        urdr::graph::WriterOpts {
-            guard: Arc::new(guard),
-            bus: Some(bus),
-            ..urdr::graph::WriterOpts::default()
-        },
-        norn::schema::open_rule(&path),
-    )
+    let opts = urdr::graph::WriterOpts {
+        guard: Arc::new(guard),
+        bus: Some(bus),
+        ..urdr::graph::WriterOpts::default()
+    };
+    // the open rule reads the store's file: made on a blocking thread
+    let at = path.clone();
+    let (writer, handle) = crate::clock::blocking(move |b| {
+        urdr::graph::Writer::spawn(&at, opts, norn::schema::open_rule(b, &at))
+    })
+    .await
+    .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())?;
     // a batch of work.db that stands still stops the hub's work: the watchdog counts its stall
     writer.beat().set_critical(true);
@@ -1548,6 +1597,21 @@ fn remove_all(dirs: &[PathBuf]) {
             }
             _ => {}
         }
+    }
+}
+
+/// One blocking step of the start (a store opened, a file written, a socket bound) on a blocking thread; its error as
+/// text, for the "cannot start" line.
+async fn step<R, E>(
+    f: impl FnOnce(&saman::Blocking) -> Result<R, E> + Send + 'static,
+) -> Result<R, String>
+where
+    R: Send + 'static,
+    E: std::fmt::Display + Send + 'static,
+{
+    match crate::clock::blocking(f).await {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
     }
 }
 

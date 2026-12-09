@@ -350,8 +350,12 @@ pub struct Snap {
 pub type StateHook = Arc<dyn Fn(Vec<String>) + Send + Sync>;
 
 /// What [`Debug::on_lines`] calls: the lines of a file (an absolute path) as the editor's buffer positions, none when
-/// no buffer of it is tracked or it is over the marks' limit.
-pub type LinesHook = Arc<dyn Fn(&str) -> Option<crate::marks::Lines> + Send + Sync>;
+/// no buffer of it is tracked or it is over the marks' limit. Async: the hub reads the streams' store and the disk for it.
+pub type LinesHook = Arc<
+    dyn Fn(String) -> std::pin::Pin<Box<dyn Future<Output = Option<crate::marks::Lines>> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// The hub's debug sessions.
 #[derive(Clone)]
@@ -502,8 +506,11 @@ impl Debug {
     }
 
     /// Give each breakpoint of V (PATH's view) the buffer positions of its line when the editor holds PATH's text.
-    fn place_bps(&self, path: &str, v: &mut Value) {
-        if let Some(lines) = self.inner.lines.get().and_then(|hook| hook(path)) {
+    async fn place_bps(&self, path: &str, v: &mut Value) {
+        let Some(hook) = self.inner.lines.get().cloned() else {
+            return;
+        };
+        if let Some(lines) = hook(path.to_owned()).await {
             crate::marks::place_breakpoints(v, &lines);
         }
     }
@@ -667,7 +674,7 @@ impl Debug {
     async fn publish_bps(&self, root: &str, path: &str) {
         let mut v = self.store_on(root, |s| s.view(path)).await;
         v["root"] = json!(root);
-        self.place_bps(path, &mut v);
+        self.place_bps(path, &mut v).await;
         self.inner.sink.broadcast("debug-breakpoints", v, None);
         self.changed();
     }
@@ -1014,7 +1021,7 @@ impl Debug {
         }
         let mut v = self.store_on(root, |s| s.view(&shown)).await;
         v["root"] = json!(root);
-        self.place_bps(&shown, &mut v);
+        self.place_bps(&shown, &mut v).await;
         v["functions"] = json!(self.store_on(root, |s| s.functions()).await);
         if let Some(id) = change.and_then(|c| c.id) {
             v["added"] = json!(id);

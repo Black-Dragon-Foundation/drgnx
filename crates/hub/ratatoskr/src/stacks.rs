@@ -108,7 +108,8 @@ fn queue() -> Option<Arc<Queue>> {
 #[derive(Clone)]
 pub struct Part {
     pub title: &'static str,
-    pub text: Arc<dyn Fn() -> String + Send + Sync>,
+    /// The part's text, read on the part's own thread (with that thread's token).
+    pub text: Arc<dyn Fn(&saman::Blocking) -> String + Send + Sync>,
     /// Set while the part's thread runs: a dump that finds it set does not ask the part again.
     busy: Option<&'static AtomicBool>,
 }
@@ -118,7 +119,7 @@ impl Part {
     pub fn new(title: &'static str, text: impl Fn() -> String + Send + Sync + 'static) -> Part {
         Part {
             title,
-            text: Arc::new(text),
+            text: Arc::new(move |_b: &saman::Blocking| text()),
             busy: None,
         }
     }
@@ -127,7 +128,7 @@ impl Part {
     fn flagged(
         title: &'static str,
         busy: &'static AtomicBool,
-        text: impl Fn() -> String + Send + Sync + 'static,
+        text: impl Fn(&saman::Blocking) -> String + Send + Sync + 'static,
     ) -> Part {
         Part {
             title,
@@ -144,19 +145,21 @@ static BUSY: [AtomicBool; 6] = [const { AtomicBool::new(false) }; 6];
 pub fn parts() -> Vec<Part> {
     vec![
         Part::flagged("threads", &BUSY[0], threads_text),
-        Part::flagged("accept loop", &BUSY[1], accept_text),
-        Part::flagged("runners queue: owner thread", &BUSY[2], || match queue() {
-            None => "no runners queue yet".to_string(),
-            Some(q) => owner_text(&q.owner_report()),
+        Part::flagged("accept loop", &BUSY[1], |_b| accept_text()),
+        Part::flagged("runners queue: owner thread", &BUSY[2], |_b| {
+            match queue() {
+                None => "no runners queue yet".to_string(),
+                Some(q) => owner_text(&q.owner_report()),
+            }
         }),
-        Part::flagged("runners queue: last frames", &BUSY[3], || match queue() {
+        Part::flagged("runners queue: last frames", &BUSY[3], |_b| match queue() {
             None => "no runners queue yet".to_string(),
             Some(q) => q.recent_frames().join("\n"),
         }),
-        Part::flagged("runtime workers", &BUSY[4], || {
+        Part::flagged("runtime workers", &BUSY[4], |_b| {
             workers_lines(&saman::stall::holders(Duration::ZERO))
         }),
-        Part::flagged("runtime tasks", &BUSY[5], tasks_text),
+        Part::flagged("runtime tasks", &BUSY[5], |_b| tasks_text()),
     ]
 }
 
@@ -268,10 +271,10 @@ pub fn render(header: &str, parts: &[Part], wait: Duration) -> String {
             };
             let (tx, rx) = std::sync::mpsc::channel();
             let text = p.text.clone();
-            let spawned = saman::spawn_thread("hub-stacks-part", move |_b| {
+            let spawned = saman::spawn_thread("hub-stacks-part", move |b| {
                 let _running = running;
                 // a dump that gave up on this part no longer listens
-                saman::delivered(tx.send(text()), "a stacks part");
+                saman::delivered(tx.send(text(b)), "a stacks part");
             });
             (p.title, spawned.map(|_| rx).map_err(|e| e.to_string()))
         })

@@ -25,10 +25,7 @@ pub(crate) async fn record(f: &crate::front::Front, target: &std::path::Path, ol
     .ok()
     .flatten();
     let Some(paths) = paths else { return };
-    let Some(branch) = svc
-        .opened_branch(target)
-        .or_else(|| crate::streams::sessions::head_branch(target))
-    else {
+    let Some(branch) = svc.branch_at(target).await else {
         return;
     };
     let (root, paths): (PathBuf, Vec<PathBuf>) = (

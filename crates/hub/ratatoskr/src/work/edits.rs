@@ -145,9 +145,7 @@ async fn where_of(f: &Front, session: &str) -> Result<Where, Error> {
         .worktree(session)
         .ok_or_else(|| fail(format!("no session {session}")))?;
     let svc = crate::streams::service_of(f).ok_or_else(|| fail("the streams are not started"))?;
-    let branch = svc
-        .opened_branch(&root)
-        .or_else(|| crate::streams::sessions::head_branch(&root));
+    let branch = svc.branch_at(&root).await;
     let wt = root.to_string_lossy().into_owned();
     let row = f
         .writer

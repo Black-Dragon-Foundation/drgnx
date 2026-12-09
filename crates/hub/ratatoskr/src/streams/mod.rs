@@ -302,6 +302,19 @@ impl Service {
         saman::lock(&self.opened).get(root).cloned()
     }
 
+    /// The branch the checkout at `root` follows: the one the editor opened it on, else the one its `HEAD` names (read on
+    /// a blocking thread).
+    pub(crate) async fn branch_at(&self, root: &Path) -> Option<String> {
+        if let Some(branch) = self.opened_branch(root) {
+            return Some(branch);
+        }
+        let at = root.to_path_buf();
+        crate::clock::blocking(move |b| sessions::head_branch(b, &at))
+            .await
+            .ok()
+            .flatten()
+    }
+
     /// The next batch of the editor journal of the project at `root` carries `cause` (a session's write through an open
     /// buffer: the editor applies it and names only the session and step). Dropped when a batch of that journal is taken.
     pub(crate) fn note_cause(&self, root: &Path, cause: Cause) {

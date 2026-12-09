@@ -815,12 +815,12 @@ async fn held(
     branch: String,
     rel: PathBuf,
 ) -> Result<Option<(String, Vec<w::AgentLines>)>, Error> {
-    on(svc, move |st| {
+    on(svc, move |b, st| {
         let s = st.trunk(&branch)?;
-        let Some(text) = text_of(st, st, s, &rel)? else {
+        let Some(text) = text_of(b, st, s, &rel)? else {
             return Ok(None);
         };
-        let agents = agent_lines(st, st, s, &rel, &text)?;
+        let agents = agent_lines(b, st, s, &rel, &text)?;
         Ok(Some((text, agents)))
     })
     .await

@@ -122,9 +122,19 @@ pub(crate) async fn sandboxed_in(
     vars: Vec<(String, String)>,
 ) -> Result<Ran, String> {
     let scratch = launch::scratch_path(env, sid);
-    let mark = crate::sandbox::stubs_mark(&scratch);
+    let at = scratch.clone();
+    let mark = crate::clock::blocking(move |b| crate::sandbox::stubs_mark(b, &at))
+        .await
+        .map_err(|e| e.to_string())?;
     let r = sandboxed_run(sb, env, sid, cwd, argv, vars).await;
-    crate::sandbox::remove_stubs_since(&scratch, cwd, mark);
+    let top = cwd.to_path_buf();
+    annall::done(
+        crate::clock::blocking(move |b| {
+            crate::sandbox::remove_stubs_since(b, &scratch, &top, mark)
+        })
+        .await,
+        "the run's stubs removed",
+    );
     r
 }
 
@@ -156,8 +166,15 @@ async fn sandboxed_run(
         net: NetCell::ProviderOnly,
         role: Role::Worker,
     };
-    let (plan, shape) = launch::worktree_launch(&plan, &req);
-    let l = launch::launch_on(env, sb, &plan, &shape).map_err(|r| r.message)?;
+    // the launch reads the worktree's git folder and makes the session dir: on a blocking thread
+    let (sb2, env2) = (sb.clone(), env.clone());
+    let l = crate::clock::blocking(move |b| {
+        let (plan, shape) = launch::worktree_launch(b, &plan, &req);
+        launch::launch_on(b, &env2, &sb2, &plan, &shape)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|r| r.message)?;
     let mut child = draugr::spawn_pinned(l.spec)
         .await
         .map_err(|e| format!("the sandbox did not start: {e}"))?;
@@ -209,8 +226,15 @@ pub(crate) async fn commit_with(
     paths: &[PathBuf],
     subject: &str,
 ) -> Result<Option<String>, String> {
-    let before = snapshot::head_of(cwd);
-    let index = git_dir(cwd).join(COMMIT_INDEX);
+    let at = cwd.to_path_buf();
+    let (before, index) = crate::clock::blocking(move |b| {
+        (
+            snapshot::head_of(b, &at),
+            git_dir(b, &at).join(COMMIT_INDEX),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     let r = async {
         for (i, run) in commit_runs(paths, subject).into_iter().enumerate() {
             let vars = if run.own_index {
@@ -247,7 +271,10 @@ pub(crate) async fn commit_with(
                 }
             }
         }
-        let after = snapshot::head_of(cwd);
+        let at = cwd.to_path_buf();
+        let after = crate::clock::blocking(move |b| snapshot::head_of(b, &at))
+            .await
+            .map_err(|e| e.to_string())?;
         Ok(after.filter(|a| Some(a) != before.as_ref()))
     }
     .await;
@@ -361,7 +388,13 @@ pub(crate) async fn fork_tree(
             step.head.clone(),
             base_row.as_ref().and_then(|b| b.base_commit.clone()),
         )
-        && let Some(branch) = branch_of(&cwd)
+        && let Some(branch) = {
+            let at = cwd.clone();
+            crate::clock::blocking(move |b| branch_of(b, &at))
+                .await
+                .ok()
+                .flatten()
+        }
     {
         let (r, h2) = (repo.clone(), h);
         let known = crate::clock::blocking(move |b| verifies(b, &r, &h2))

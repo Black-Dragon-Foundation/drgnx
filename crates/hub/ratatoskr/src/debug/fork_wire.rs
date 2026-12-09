@@ -7,7 +7,7 @@ use super::fork_hub::{Ask, Forks, Made, TraceTree};
 use super::fork_seal::{DirTrees, Sealed, forks_root, slots_root};
 use super::launch::{self, Os};
 use super::record::RunInfo;
-use super::wire::{config_of, need_json, table, tools_dir, vars};
+use super::wire::{config_of, need_json, read_disk, table, tools_dir, vars};
 use crate::front::Front;
 use runstav::methods::Params;
 use runstav::methods::debug::{DebugAnswer, DebugStart};
@@ -98,8 +98,7 @@ fn until_of(p: &DebugFork) -> Until {
 }
 
 /// RUN's configuration resolved now, with ANSWERS; or what must be asked first.
-fn resolve(
-    b: &saman::Blocking,
+async fn resolve(
     front: &Front,
     run: &RunInfo,
     given: &[DebugAnswer],
@@ -117,7 +116,8 @@ fn resolve(
         }));
     }
     let table = table(&start.adapters)?;
-    let (config, inputs) = config_of(b, &start, &table)?;
+    let disk = read_disk(&start.root).await?;
+    let (config, inputs) = config_of(&start, &table, disk.launch)?;
     let config = launch::for_platform(&config, Os::this());
     let answers: HashMap<String, String> = start
         .inputs
@@ -133,17 +133,19 @@ fn resolve(
         }));
     }
     launch::check_answers(&config, &inputs, &answers).map_err(err)?;
-    launch::substitute(&config, &vars(b, front, &start), &answers)
-        .map(Ok)
-        .map_err(err)
+    launch::substitute(
+        &config,
+        &vars(front, &start, disk.tasks.as_deref()),
+        &answers,
+    )
+    .map(Ok)
+    .map_err(err)
 }
 
 async fn fork(front: &Front, p: DebugFork) -> Result<DebugForked, Error> {
     let f = forks(front).map_err(err)?;
-    let run = f
-        .recorded(&p.run)
-        .ok_or_else(|| err(format!("no recorded run {}", p.run)))?;
-    let resolved = match resolve(front, &run, &p.inputs)? {
+    let run = f.recorded_on(&p.run).await.map_err(err)?;
+    let resolved = match resolve(front, &run, &p.inputs).await? {
         Ok(v) => v,
         Err(first) => return Ok(first),
     };
@@ -173,12 +175,9 @@ async fn fork(front: &Front, p: DebugFork) -> Result<DebugForked, Error> {
 }
 
 /// RUN's configuration resolved now as `debug/fork` resolves it, for a use without the user (no inputs asked).
-pub(super) fn resolved_for(
-    b: &saman::Blocking,
-    front: &Front,
-    run: &RunInfo,
-) -> villa::Result<Value> {
-    match resolve(b, front, run, &[])
+pub(super) async fn resolved_for(front: &Front, run: &RunInfo) -> villa::Result<Value> {
+    match resolve(front, run, &[])
+        .await
         .map_err(|e| e.message)
         .map_err(|e| villa::Error::invalid(e.to_string()))?
     {
@@ -223,13 +222,12 @@ pub async fn trace<F>(
 where
     F: FnOnce(&Path) -> Vec<(String, String)> + Send + 'static,
 {
-    let f = forks(&front);
+    let f = forks(&front)?;
     let info = f
-        .recorded(&run)
-        .ok_or_else(|| villa::Error::invalid(format!("no recorded run {run}")))?;
-    let resolved = saman::blocking::FS
-        .run("resolved_for", move |b| resolved_for(b, &front, &info))
-        .await??;
+        .recorded_on(&run)
+        .await
+        .map_err(|_| villa::Error::invalid(format!("no recorded run {run}")))?;
+    let resolved = resolved_for(&front, &info).await?;
     f.trace(&run, stop, resolved, env, files, probes).await
 }
 
@@ -244,13 +242,12 @@ pub async fn run_in(
 ) -> villa::Result<RunEnd> {
     let tree = in_slots(&slots_root(&front.shell_env.paths_env()), &tree)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let f = forks(&front);
+    let f = forks(&front)?;
     let info = f
-        .recorded(&run)
-        .ok_or_else(|| villa::Error::invalid(format!("no recorded run {run}")))?;
-    let resolved = saman::blocking::FS
-        .run("resolved_for", move |b| resolved_for(b, &front, &info))
-        .await??;
+        .recorded_on(&run)
+        .await
+        .map_err(|_| villa::Error::invalid(format!("no recorded run {run}")))?;
+    let resolved = resolved_for(&front, &info).await?;
     f.run_in(&run, resolved, tree, watch, limit).await
 }
 

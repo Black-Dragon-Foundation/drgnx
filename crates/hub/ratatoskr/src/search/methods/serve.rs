@@ -82,7 +82,7 @@ impl Hub {
             )
         })?;
         Ok(w::ServeToken {
-            token: hulda::Secret::new(r.new_token().map_err(internal)?),
+            token: hulda::Secret::new(r.new_token_async().await.map_err(internal)?),
         })
     }
 }
