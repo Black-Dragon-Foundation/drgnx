@@ -91,9 +91,13 @@ pub fn compute(
         None => false,
     };
     let right_open = if right_folded { 0 } else { right.unwrap_or(0) };
+    // An open right already holds the center over its own floor, and that floor is under the left's: the left folds only
+    // once the right is folded (or hidden).
     let left_folded = match left {
         Some(l) => {
-            center_width(t, width, rail, l, right_open, right_folded) < i64::from(t.left_center_min)
+            right_open == 0
+                && center_width(t, width, rail, l, right_open, right_folded)
+                    < i64::from(t.left_center_min)
         }
         None => false,
     };

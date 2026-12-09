@@ -43,7 +43,7 @@ impl App {
                 zone: Zone::Outside,
             };
         };
-        let group = hit
+        let named = hit
             .blocks
             .iter()
             .filter_map(|b| docs.object(*b))
@@ -61,6 +61,22 @@ impl App {
                 control = true;
             }
         }
+        // A group's presentation is its tab strip: the body under it holds no block of the group, so the card the
+        // pointer is in names the group there.
+        let group = named.or_else(|| {
+            let (x, y) = (at.0.round() as i32, at.1.round() as i32);
+            self.card_rects(os).cards.iter().find_map(|c| match c.key {
+                CardId::Group(g)
+                    if x >= c.rect.x
+                        && x < c.rect.x + c.rect.w
+                        && y >= c.rect.y
+                        && y < c.rect.y + c.rect.h =>
+                {
+                    Some(g)
+                }
+                _ => None,
+            })
+        });
         let zone = if control {
             Zone::Control
         } else if group.is_some() {

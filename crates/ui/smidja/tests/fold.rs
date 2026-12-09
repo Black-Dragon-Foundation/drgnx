@@ -131,13 +131,13 @@ fn tty_rail_only_at_100_columns() {
 
 #[test]
 fn folds_recompute_on_side_resize() {
-    let (mut wb, w) = wb_at(1700, 1000);
+    let (mut wb, w) = wb_at(1600, 1000);
     assert_eq!(wb.fold(w).unwrap().right, Open);
     wb.resize(w, Region::Right, 560, U).unwrap();
     assert_eq!(
         wb.fold(w).unwrap().right,
         Folded,
-        "1700 - 44 - 272 - 560 - 24 < 900"
+        "1600 - 44 - 272 - 560 - 24 < 760"
     );
     wb.resize(w, Region::Right, 392, U).unwrap();
     assert_eq!(wb.fold(w).unwrap().right, Open);
@@ -160,14 +160,14 @@ fn every_breakpoint_plus_minus_one() {
     };
     // down and back up through both breakpoints, on one window
     for _ in 0..2 {
-        assert_eq!(px(&mut wb, 1633), (Open, Open));
-        assert_eq!(px(&mut wb, 1632), (Open, Open));
-        assert_eq!(px(&mut wb, 1631), (Open, Folded));
+        assert_eq!(px(&mut wb, 1493), (Open, Open));
+        assert_eq!(px(&mut wb, 1492), (Open, Open));
+        assert_eq!(px(&mut wb, 1491), (Open, Folded));
         assert_eq!(px(&mut wb, 1185), (Open, Folded));
         assert_eq!(px(&mut wb, 1184), (Open, Folded));
         assert_eq!(px(&mut wb, 1183), (Folded, Folded));
         assert_eq!(px(&mut wb, 1184), (Open, Folded));
-        assert_eq!(px(&mut wb, 1632), (Open, Open));
+        assert_eq!(px(&mut wb, 1492), (Open, Open));
     }
     // the same rule in columns, through the one function
     let c = |width, l: Option<u32>, r: Option<u32>| {
@@ -185,6 +185,6 @@ fn every_breakpoint_plus_minus_one() {
         "a hidden left never folds"
     );
     let p = |width| smidja::fold::compute(&FOLD_PX, width, false, Some(272), Some(392));
-    assert_eq!(p(1632), (Open, Open));
-    assert_eq!(p(1631), (Open, Folded));
+    assert_eq!(p(1492), (Open, Open));
+    assert_eq!(p(1491), (Open, Folded));
 }

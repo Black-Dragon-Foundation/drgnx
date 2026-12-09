@@ -162,6 +162,36 @@ fn the_rules_hold_over_random_intents_on_the_tafl_models() {
     walk.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
 }
 
+/// Which part of the data of two workbench states differs (a state's whole `Debug` is far too long to print).
+fn first_difference(models: &Draft, plain: &Draft) -> String {
+    let (m, p) = (models.clone().into_parts(), plain.clone().into_parts());
+    if m.rest != p.rest {
+        return format!(
+            "the shared parts: window order {:?} against {:?}, monitors {:?} against {:?}",
+            m.rest.window_order, p.rest.window_order, m.rest.monitors, p.rest.monitors
+        );
+    }
+    if m.tabs != p.tabs {
+        return "the tabs".into();
+    }
+    if m.groups != p.groups {
+        return "the groups".into();
+    }
+    for (a, b) in m.windows.iter().zip(&p.windows) {
+        if a != b {
+            return format!(
+                "window {} against {}: monitor {:?} against {:?}, parked {:?} against {:?}, size {:?} against {:?}",
+                a.id.0, b.id.0, a.monitor, b.monitor, a.parked, b.parked, a.size, b.size
+            );
+        }
+    }
+    format!(
+        "the window counts: {} against {}",
+        m.windows.len(),
+        p.windows.len()
+    )
+}
+
 /// The random walk of [`the_rules_hold_over_random_intents_on_the_tafl_models`]; PROGRESS says where it is (a hang
 /// names the seed, the step and the intents before it).
 fn walk(progress: &std::sync::Mutex<String>) {
@@ -197,10 +227,13 @@ fn walk(progress: &std::sync::Mutex<String>) {
                 "seed {seed} step {i} ({:?}), checking the rules, after {intents:?}",
                 step2.kind
             );
-            assert_eq!(
-                now, plain,
-                "seed {seed} step {i}: the models differ from a plain run"
-            );
+            if now != plain {
+                panic!(
+                    "seed {seed} step {i} ({:?}): the models differ from a plain run: {}",
+                    step2.kind,
+                    first_difference(&now, &plain)
+                );
+            }
             assert_eq!(step.ok, step2.ok);
             rules::check_step(&before, &now, &step2)
                 .unwrap_or_else(|b| panic!("seed {seed} step {i}: {b:?}"));
