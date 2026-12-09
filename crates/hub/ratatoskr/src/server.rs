@@ -380,21 +380,24 @@ pub async fn run(args: ServeArgs) -> Exit {
     front.mcp.bind_search(&front);
     front.mcp.restore().await;
     front.core.agents.open_store(runtime.clone());
-    crate::clock::spawn("sessions:watch", sessions::watch(front.clone()));
+    // the hub's long-lived tasks (the ones that write to a store): ended before the stores' threads stop, so none
+    // queues a write behind a stop
+    let mut long = LongLived::default();
+    long.spawn("sessions:watch", sessions::watch(front.clone()));
     // a job's end wakes the session that started it
-    crate::clock::spawn(
+    long.spawn(
         "wake:run",
         crate::agents::wake::run(front.clone(), front.core.exec.subscribe()),
     );
     // the job store's commits tell the cells of the sessions whose jobs they moved
-    crate::clock::spawn(
+    long.spawn(
         "wake:watch",
         crate::agents::wake::watch(front.clone(), front.core.exec.live().follow()),
     );
     // a task's session's job is that task's evidence once it ends; until the watcher has taken an end, the job is
     // still busy in its tree for the gates (exec's `settling`)
     front.core.exec.settling();
-    crate::clock::spawn(
+    long.spawn(
         "orch:evidence",
         crate::orch::evidence::run(front.clone(), front.core.exec.subscribe()),
     );
@@ -409,16 +412,16 @@ pub async fn run(args: ServeArgs) -> Exit {
         });
     }
     // a queued message reaches its session once that is free
-    crate::clock::spawn("deliver:run", crate::agents::deliver::run(front.clone()));
+    long.spawn("deliver:run", crate::agents::deliver::run(front.clone()));
     // reported machines expire; the local slots follow the job pool
-    crate::clock::spawn("machines:run", crate::work::machines::run(front.clone()));
+    long.spawn("machines:run", crate::work::machines::run(front.clone()));
     // the sessions' writes and starts link to the asks behind them; the shell's mark is taken before the hub serves, so
     // no conclusion an agent records is behind it (on a loaded machine its task once looked seconds late)
     if let Some(started) = crate::work::asks::start(&front).await {
-        crate::clock::spawn("asks:run", crate::work::asks::run(front.clone(), started));
+        long.spawn("asks:run", crate::work::asks::run(front.clone(), started));
     }
     // a planning session's turn ends, the user's revisions and ends, through each session's order
-    crate::clock::spawn("say:run", crate::say::run(front.clone()));
+    long.spawn("say:run", crate::say::run(front.clone()));
     // finished tasks, including part 1's history, become forecast samples
     {
         let f = front.clone();
@@ -484,7 +487,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     lifecycle_bounds(&front).await;
     {
         let weak = Arc::downgrade(&front);
-        crate::clock::spawn("lifecycle:bounds", async move {
+        long.spawn("lifecycle:bounds", async move {
             // a lease or a wait that ends by time raises no event: the bounds are a schedule by their nature
             let mut due = stund::Schedule::every(
                 "the lifecycles' time bounds (task leases and waits, grants)",
@@ -533,8 +536,8 @@ pub async fn run(args: ServeArgs) -> Exit {
     // the gateway: listening, then the registrations of live owners (and their sessions' sockets) kept
     front.core.budgets.open_store(runtime.clone()).await;
     if let Some(notes) = front.core.budgets.take_notes() {
-        crate::clock::spawn("budget:run", crate::budget::run(front.clone(), notes));
-        crate::clock::spawn(
+        long.spawn("budget:run", crate::budget::run(front.clone(), notes));
+        long.spawn(
             "budget:events",
             crate::budget::broadcast_changes(front.clone()),
         );
@@ -546,8 +549,8 @@ pub async fn run(args: ServeArgs) -> Exit {
                 front.browser_nevers.never.hold(port);
             }
             front.gate.restore(&front.mcp).await;
-            crate::clock::spawn("gateway:events", gateway::run_events(events, front.clone()));
-            crate::clock::spawn("gateway:watch", gateway::watch(front.clone()));
+            long.spawn("gateway:events", gateway::run_events(events, front.clone()));
+            long.spawn("gateway:watch", gateway::watch(front.clone()));
         }
         Err(e) => tracing::error!("the gateway does not listen: {e}"),
     }
@@ -558,17 +561,17 @@ pub async fn run(args: ServeArgs) -> Exit {
     for notice in crate::doctor::store_notices(&crate::doctor::store_outcomes()) {
         front.broadcast("notice", notice);
     }
-    crate::clock::spawn("server:watch-schema", watch_schema(front.clone()));
-    crate::clock::spawn(
+    long.spawn("server:watch-schema", watch_schema(front.clone()));
+    long.spawn(
         "coord:broadcast-events",
         coord::broadcast_events(front.clone()),
     );
     crate::records::install_tool(&front.host());
     // the mirrors' one task: their restart, the follower's passes and the OS watch on their folders, in order
-    crate::clock::spawn("records:mirrors", crate::records::watch::run(front.clone()));
-    crate::clock::spawn("past:follow", crate::agents::past::follow(front.clone()));
+    long.spawn("records:mirrors", crate::records::watch::run(front.clone()));
+    long.spawn("past:follow", crate::agents::past::follow(front.clone()));
     // a matrix change that makes a paired chat's chat.project-edit never closes its pair door at once
-    crate::clock::spawn(
+    long.spawn(
         "pair:follow-matrix",
         crate::pair::door::follow_matrix(front.clone()),
     );
@@ -597,9 +600,9 @@ pub async fn run(args: ServeArgs) -> Exit {
         .core
         .runs
         .set_hooks(Arc::new(crate::runner::review::PlanHooks::default()));
-    crate::clock::spawn("runner:tick", crate::runner::tick::run(front.clone()));
-    crate::clock::spawn("supervisor:run", crate::supervisor::run(front.clone()));
-    crate::clock::spawn("manager:run", crate::manager::run(front.clone()));
+    long.spawn("runner:tick", crate::runner::tick::run(front.clone()));
+    long.spawn("supervisor:run", crate::supervisor::run(front.clone()));
+    long.spawn("manager:run", crate::manager::run(front.clone()));
     #[cfg(feature = "test-hooks")]
     front.search.embed.idle_ms.store(
         args.embed_idle_ms.unwrap_or(0),
@@ -609,7 +612,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     let tick = args.idle_tick_ms.map_or(idle::TICK, Duration::from_millis);
     #[cfg(not(feature = "test-hooks"))]
     let tick = idle::TICK;
-    crate::clock::spawn("idle:run", idle::run(front.clone(), tick));
+    long.spawn("idle:run", idle::run(front.clone(), tick));
     for (l, s) in agents {
         crate::clock::spawn_untracked(module_path!(), accept(l, front.clone(), s));
     }
@@ -739,6 +742,13 @@ pub async fn run(args: ServeArgs) -> Exit {
     if args.test_hold_store {
         hold_store(&runtime).await;
     }
+    // nothing serves and nothing is asked: the tasks that write to a store end first (their futures are dropped, and each
+    // is gone when this returns), so no write is queued behind a thread's stop and lost with `Closed`; the open
+    // projects end with their code stores
+    long.stop().await;
+    stage("the long-lived tasks ended");
+    front.search.close_projects().await;
+    stage("the projects closed");
     // the store threads stop once what is queued to them is written: no write is dropped, however long it takes
     let (queue, now) = (runtime.clone(), runtime.clone());
     // jobs.db has no thread of its own: its one connection is the runners' queue owner's, which ends here
@@ -928,6 +938,31 @@ async fn lifecycle_bounds(front: &Front) {
 
 /// How often, in real time, the hub's end says which store thread is still stopping.
 const STOP_NOTE_EVERY: Duration = Duration::from_secs(5);
+
+/// The hub's long-lived tasks that write to a store, kept so the stop can end them before it stops the stores' threads.
+#[derive(Default)]
+struct LongLived(Vec<crate::clock::Spawned<()>>);
+
+impl LongLived {
+    /// F as a task named NAME, ended by [`LongLived::stop`].
+    fn spawn<F>(&mut self, name: &'static str, f: F)
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        self.0.push(crate::clock::spawn(name, async move {
+            drop(f.await);
+        }));
+    }
+
+    /// Every task ended and gone: what each still held (a permit, a queued request of its own) is dropped.
+    async fn stop(self) {
+        for t in &self.0 {
+            // a task that ended before is answered as cancelled: that is no error here
+            drop(t.stop().await);
+        }
+    }
+}
 
 /// What a store thread runs now: the place its request was asked from and for how long (none: nothing, or unknown).
 type RunningNow = Box<dyn Fn() -> Option<(String, Duration)> + Send>;
@@ -1563,6 +1598,26 @@ mod tests {
         // and this test binary is still dumpable
         // SAFETY: prctl(PR_GET_DUMPABLE) takes no pointer
         assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE) }, 1);
+    }
+
+    /// The long-lived tasks end before the stores' threads stop: what a task holds (here a clone of an `Arc`) is dropped
+    /// when `stop` returns, so a task that waits on a store never queues a write behind the stop.
+    #[test]
+    fn stopping_the_long_lived_tasks_drops_what_each_holds() {
+        saman::block_on_current(async move {
+            let held = Arc::new(());
+            let mut long = LongLived::default();
+            let mine = held.clone();
+            long.spawn("test:long", async move {
+                let _kept = mine;
+                std::future::pending::<()>().await
+            });
+            // a task that ended on its own before the stop is no error
+            long.spawn("test:short", async {});
+            assert_eq!(Arc::strong_count(&held), 2, "the task holds its clone");
+            long.stop().await;
+            assert_eq!(Arc::strong_count(&held), 1, "the task is gone");
+        })
     }
 
     #[test]
