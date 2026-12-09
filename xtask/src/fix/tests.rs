@@ -402,14 +402,14 @@ fn a_class_call_is_written_only_where_its_error_passes_on_and_nothing_borrowed_i
     };
     assert_eq!(report.left.len(), 3, "{report:?}");
     assert!(
-        why(47).contains("`StoreError`") && why(47).contains("villa::Error"),
+        why(51).contains("`StoreError`") && why(51).contains("villa::Error"),
         "{report:?}"
     );
     assert!(
-        why(57).contains("`ctx`") && why(57).contains("borrow"),
+        why(61).contains("`ctx`") && why(61).contains("borrow"),
         "{report:?}"
     );
-    assert!(why(64).contains("async block"), "{report:?}");
+    assert!(why(68).contains("async block"), "{report:?}");
     assert_eq!(report.errors.len(), 3, "{report:?}");
 }
 
