@@ -170,8 +170,8 @@ impl ProjectWatch {
 }
 
 impl Watch for ProjectWatch {
-    fn cookie(&self, _b: &saman::Blocking, key: &str) -> Option<u64> {
-        ProjectWatch::cookie(self, key)
+    fn cookie(&self, b: &saman::Blocking, key: &str) -> Option<u64> {
+        ProjectWatch::cookie(self, b, key)
     }
     fn events(&self) -> Receiver<WatchEvent> {
         match self.instance() {

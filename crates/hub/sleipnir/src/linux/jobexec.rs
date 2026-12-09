@@ -482,7 +482,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     result.cache = spec
         .cache_stats
         .as_ref()
-        .and_then(super::cachestats::of_file);
+        .and_then(|p| super::cachestats::of_file(b, p));
     if let Err(e) = result.write(dir) {
         annall::eline!("sleipnir job-exec: result.json: {e}");
     }
