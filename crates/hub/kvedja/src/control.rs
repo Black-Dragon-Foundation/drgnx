@@ -2,3 +2,4 @@
 //! tools. The hub's side of the socket stays in `ratatoskr::control`.
 
 pub mod client;
+pub mod mcp;

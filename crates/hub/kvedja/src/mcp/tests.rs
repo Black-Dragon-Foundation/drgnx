@@ -379,7 +379,7 @@ fn files_keeps_to_the_pinned_root_and_its_worktrees() {
 /// [Doc A §7] Every tool of the search server is named in the guide's search page.
 #[test]
 fn the_search_tools_are_the_guides_search_list() {
-    let guide = include_str!("../../../../../../docs/guide/search.md");
+    let guide = include_str!("../../../../../docs/guide/search.md");
     let all = tools();
     assert_eq!(all.len(), 14);
     for t in all.iter() {

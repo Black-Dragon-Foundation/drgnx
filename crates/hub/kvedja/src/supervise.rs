@@ -24,7 +24,7 @@
 
 use crate::client::{self, Client};
 use crate::lock::{self, Holder, Procs};
-use crate::peer;
+use eykt::clock;
 use runstav::paths::{self, Env};
 use serde_json::json;
 use std::ffi::OsString;
@@ -33,6 +33,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
+use stofn::peer;
 
 /// The names a supervisor passes on, each only when set (review I11): the directories (a long path would resolve
 /// differently under systemd or launchd than in the editor without `TMPDIR` and `HOME`), drgnx's own (`DRGNX_DIR`: the
@@ -210,7 +211,7 @@ pub struct RealLaunchctl(pub PathBuf);
 
 impl Launchctl for RealLaunchctl {
     fn ok(&self, args: &[&str]) -> bool {
-        crate::proc::Command::new(&self.0)
+        stofn::proc::Command::new(&self.0)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -282,7 +283,7 @@ pub struct RealSystemd {
 
 impl Systemd for RealSystemd {
     fn run(&self, args: &[OsString]) -> villa::Result<Result<(), String>> {
-        let out = crate::proc::Command::new(&self.run)
+        let out = stofn::proc::Command::new(&self.run)
             .args(args)
             .stdin(Stdio::null())
             .output()
@@ -298,7 +299,7 @@ impl Systemd for RealSystemd {
         let Some(ctl) = &self.ctl else {
             return String::new();
         };
-        crate::proc::Command::new(ctl)
+        stofn::proc::Command::new(ctl)
             .args(["--user", "show", "-p", "ActiveState", "--value", unit])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -336,7 +337,7 @@ pub fn systemd_start(
             return Ok(());
         }
         let state = sd.state(unit);
-        if crate::clock::real_now() >= deadline {
+        if clock::real_now() >= deadline {
             return Err(villa::Error::invalid(format!(
                 "the unit {unit} of the last hub is still there ({}) and no hub answers; systemd-run said: {}",
                 if state.is_empty() {
@@ -359,7 +360,7 @@ pub fn wait_exit(
     mut pause: impl FnMut(),
 ) -> bool {
     while procs.alive(pid) {
-        if crate::clock::real_now() >= deadline {
+        if clock::real_now() >= deadline {
             return false;
         }
         pause();
@@ -575,7 +576,7 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
         }
         return 0;
     }
-    let deadline = crate::clock::real_now() + timeout;
+    let deadline = clock::real_now() + timeout;
     // a hub that has stopped serving still writes its store's queue under the lock: no second hub starts on that store
     // until it has ended (a killed one releases the lock at once)
     if let Some(pid) = ending(&lock_path, deadline) {
@@ -615,7 +616,7 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
         {
             ended = Some(status);
         }
-        if crate::clock::real_now() >= deadline {
+        if clock::real_now() >= deadline {
             break;
         }
         stund::real::sleep_blocking(Duration::from_millis(50));
@@ -642,7 +643,7 @@ fn ensure_say(env: &Env, timeout: Duration, say: bool) -> i32 {
 /// Wait up to WITHIN for the hub holding the lock at PATH to have stopped: the lock released, or marked stopping (it
 /// serves no more and only finishes its store's queue, under the lock: [`lock::Lock::mark_stopping`]).
 fn wait_stopped(path: &Path, within: Duration) -> bool {
-    let deadline = crate::clock::real_now() + within;
+    let deadline = clock::real_now() + within;
     loop {
         match lock::holder(path, &lock::System) {
             Ok(Holder::Ratatoskr {
@@ -650,7 +651,7 @@ fn wait_stopped(path: &Path, within: Duration) -> bool {
             }) => {}
             _ => return true,
         }
-        if crate::clock::real_now() >= deadline {
+        if clock::real_now() >= deadline {
             return false;
         }
         stund::real::sleep_blocking(Duration::from_millis(50));
@@ -669,7 +670,7 @@ fn ending(path: &Path, deadline: stund::real::Instant) -> Option<Option<u32>> {
                 pid,
                 stopping: true,
                 ..
-            }) if crate::clock::real_now() >= deadline => return Some(pid),
+            }) if clock::real_now() >= deadline => return Some(pid),
             Ok(Holder::Ratatoskr {
                 pid,
                 stopping: true,
@@ -688,9 +689,9 @@ fn ending(path: &Path, deadline: stund::real::Instant) -> Option<Option<u32>> {
 
 /// Wait up to WITHIN for the Lisp lock directory at PATH to be gone.
 fn wait_gone(path: &Path, within: Duration) -> bool {
-    let deadline = crate::clock::real_now() + within;
+    let deadline = clock::real_now() + within;
     while std::fs::symlink_metadata(path).is_ok() {
-        if crate::clock::real_now() >= deadline {
+        if clock::real_now() >= deadline {
             return false;
         }
         stund::real::sleep_blocking(Duration::from_millis(50));

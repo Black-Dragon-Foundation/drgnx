@@ -172,7 +172,7 @@ pub mod stages;
 pub mod stall;
 pub use stjorn::store;
 pub mod streams;
-pub mod supervise;
+pub use kvedja::supervise;
 pub use stjorn::supervisor;
 pub mod term;
 pub mod timeline;

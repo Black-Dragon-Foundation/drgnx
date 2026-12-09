@@ -18,7 +18,7 @@
 pub use kvedja::control::client;
 pub mod forced;
 pub mod hangs;
-pub mod mcp;
+pub use kvedja::control::mcp;
 pub mod notify;
 pub mod serve;
 pub mod watch;

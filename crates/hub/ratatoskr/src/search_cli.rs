@@ -713,62 +713,7 @@ pub fn render_export(a: &w::ExportAnswer) -> String {
     )
 }
 
-/// Roots, one a line: the state (and why it waits), the counts, the root.
-pub fn render_roots(roots: &[w::RootInfo]) -> String {
-    if roots.is_empty() {
-        return "no index on this machine\n".into();
-    }
-    let mut out = String::new();
-    for r in roots {
-        let why = r
-            .state
-            .text()
-            .map_or_else(String::new, |t| format!(" ({t})"));
-        out.push_str(&format!(
-            "{:<8} {:>7} files {:>8} chunks {:>6} MiB  {}{why}\n",
-            r.state.name(),
-            r.files,
-            r.chunks,
-            r.bytes >> 20,
-            r.root
-        ));
-    }
-    out
-}
-
-/// `search/status`'s text answer: the state and why, the counts, tier 2, the lag, the sources.
-pub fn render_status(s: &w::StatusAnswer) -> String {
-    let why = s
-        .state
-        .text()
-        .map_or_else(String::new, |t| format!(": {t}"));
-    let mut out = format!(
-        "{}{why}\n{} files, {} chunks; tier 2 {}, {} vectors written since the hub opened it\n",
-        s.state.name(),
-        s.files,
-        s.chunks,
-        s.tier2,
-        s.embedded
-    );
-    for m in &s.models {
-        out.push_str(&format!(
-            "model {} ({}): {} vectors\n",
-            m.label.as_deref().unwrap_or("?"),
-            &m.model[..16.min(m.model.len())],
-            m.vectors
-        ));
-    }
-    for c in &s.sources {
-        for e in &c.entries {
-            let why = e
-                .why
-                .as_ref()
-                .map_or_else(String::new, |w| format!(": {w}"));
-            out.push_str(&format!("source {} ({}): {}{why}\n", e.id, e.kind, e.state));
-        }
-    }
-    out
-}
+pub use crate::search::mcp::{render_roots, render_status};
 
 /// `search/import`'s text answer: what was kept, and of which model.
 pub fn render_import(a: &w::ImportAnswer) -> String {
