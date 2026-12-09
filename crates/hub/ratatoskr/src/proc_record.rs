@@ -1,0 +1,239 @@
+//! The hub's record of its children's process groups, in `runtime.db`'s `proc` table (docs/develop/hub.md, "The orphan
+//! reaper"), and the reap at the next start.
+//!
+//! One owner, one writer. `draugr::groups` is the one place that knows which groups the hub's children lead; this module
+//! holds one task, [`run`], that makes the `proc` rows equal to it: it takes the table's change count, reads
+//! `groups::live()`, and writes the difference ([`diff`]) in one transaction. Nothing else writes `proc` rows while the
+//! hub runs; [`reap_recorded`] reads them and clears them once, at start, before the task exists.
+//!
+//! The change count is a counter, not a queue: a spawn never waits for the writer and never loses a change, and a held
+//! writer shows as its [`Beat`] (`Busy`, label `write`, a growing age) for the control thread, not as a full queue.
+//! A hub killed between a child's spawn and the row's commit leaves that one child unrecorded.
+
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use saman::beat::Beat;
+use stund::real::timeout;
+use tokio::sync::{oneshot, watch};
+
+/// How long a stop follows the children that are still ending, in real time (the hub's own stop is real time too).
+const STOP_DRAIN: Duration = Duration::from_secs(5);
+
+/// What the `proc` rows need to equal the live groups.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Delta {
+    /// Groups that are live and have no row.
+    pub add: Vec<draugr::Record>,
+    /// Rows (pid, start time) of groups that are gone.
+    pub remove: Vec<(i32, u64)>,
+}
+
+/// The key of a record: the pair that names one process, never the pid alone.
+fn key(r: &draugr::Record) -> Option<(i32, u64)> {
+    Some((r.pid?, r.start_time?))
+}
+
+/// What turns the rows WRITTEN into the rows LIVE says.
+pub fn diff(written: &BTreeSet<(i32, u64)>, live: &[draugr::Record]) -> Delta {
+    let live_keys: BTreeSet<(i32, u64)> = live.iter().filter_map(key).collect();
+    Delta {
+        add: live
+            .iter()
+            .filter(|r| key(r).is_some_and(|k| !written.contains(&k)))
+            .cloned()
+            .collect(),
+        remove: written
+            .iter()
+            .filter(|k| !live_keys.contains(k))
+            .copied()
+            .collect(),
+    }
+}
+
+/// The writer, owned by the hub: [`Recorder::stop`] ends it after its last diff; a dropped recorder ends it too.
+pub struct Recorder {
+    /// The writer's beat: `Busy` with label `write` while a commit is out.
+    pub beat: Arc<Beat>,
+    /// How many times the rows were made equal to the groups (a sync with nothing to write counts); a test waits on it.
+    pub synced: watch::Receiver<u64>,
+    stop: oneshot::Sender<()>,
+    done: oneshot::Receiver<()>,
+}
+
+impl Recorder {
+    /// The writer makes the rows equal to the groups one last time and ends; returns once it has.
+    pub async fn stop(self) {
+        // a writer that ended already has nobody to tell, and nothing left to wait for
+        saman::delivered(self.stop.send(()), "the process rows' writer");
+        if self.done.await.is_err() {
+            tracing::debug!("the process rows' writer ended before its stop");
+        }
+    }
+}
+
+/// The writer task, over WRITE (one transaction for a [`Delta`]): it ends after one last diff when STOP fires or is
+/// dropped.
+pub async fn run<W, F>(
+    mut changes: watch::Receiver<u64>,
+    beat: Arc<Beat>,
+    synced: watch::Sender<u64>,
+    mut stop: oneshot::Receiver<()>,
+    mut write: W,
+) where
+    W: FnMut(Delta) -> F,
+    F: Future<Output = villa::Result<()>>,
+{
+    let _guard = beat.guard();
+    let mut written = BTreeSet::new();
+    let mut round = 0u64;
+    loop {
+        sync(&mut written, &beat, &mut write).await;
+        round += 1;
+        synced.send_replace(round);
+        // `changed` marks the count seen before the next read of the groups, so a change in between wakes the next turn
+        tokio::select! {
+            c = changes.changed() => {
+                if c.is_err() {
+                    return;
+                }
+            }
+            // the owner's stop, or its end: the rows follow the children that are still ending (the local runner's
+            // process is waited for a moment after its queue's end) until none is live, within STOP_DRAIN; then one
+            // last diff, and the task ends
+            _ = &mut stop => {
+                let drained = timeout(STOP_DRAIN, async {
+                    loop {
+                        sync(&mut written, &beat, &mut write).await;
+                        if draugr::groups::live().is_empty() || changes.changed().await.is_err() {
+                            return;
+                        }
+                    }
+                })
+                .await;
+                if drained.is_err() {
+                    tracing::warn!("a child of the hub still ran at its stop: its row stays for the next start");
+                }
+                sync(&mut written, &beat, &mut write).await;
+                synced.send_replace(round + 1);
+                return;
+            }
+        }
+    }
+}
+
+/// One diff of the live groups against the rows written, and its write. A write that failed is logged and left for
+/// the next turn: WRITTEN holds only what was committed.
+async fn sync<W, F>(written: &mut BTreeSet<(i32, u64)>, beat: &Beat, write: &mut W)
+where
+    W: FnMut(Delta) -> F,
+    F: Future<Output = villa::Result<()>>,
+{
+    let delta = diff(written, &draugr::groups::live());
+    if delta.add.is_empty() && delta.remove.is_empty() {
+        return;
+    }
+    beat.busy(0);
+    match write(delta.clone()).await {
+        Ok(()) => {
+            written.extend(delta.add.iter().filter_map(key));
+            for k in &delta.remove {
+                written.remove(k);
+            }
+        }
+        Err(e) => tracing::warn!("the process rows were not written: {e}"),
+    }
+    beat.idle();
+}
+
+/// One transaction: the rows of DELTA.
+async fn write_rows(db: urdr::Handle, delta: Delta) -> villa::Result<()> {
+    let at = crate::clock::wall_secs();
+    db.write(move |c| {
+        for r in &delta.add {
+            c.execute(
+                "insert into proc (purpose, pid, start_time, pgid, boot_id, at) values ('child', ?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    r.pid,
+                    r.start_time.and_then(|t| i64::try_from(t).ok()),
+                    r.pgid,
+                    r.boot_id,
+                    at
+                ],
+            )?;
+        }
+        for (pid, start) in &delta.remove {
+            c.execute(
+                "delete from proc where pid = ?1 and start_time = ?2",
+                rusqlite::params![pid, i64::try_from(*start).ok()],
+            )?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| villa::Error::invalid(format!("cannot write runtime.db's processes: {e}")))
+}
+
+/// Start the writer on DB: it takes the change count first, then reads the table, so a child registered before this call
+/// has its row too. Call it after [`reap_recorded`] and before the first child of the hub's own is spawned.
+pub fn start(db: urdr::Handle) -> Recorder {
+    let changes = draugr::groups::subscribe();
+    let beat = Beat::new("proc-record", &["write"], Duration::from_secs(10), false);
+    let (tx, synced) = watch::channel(0);
+    let (stop, stop_rx) = oneshot::channel();
+    let (done_tx, done) = oneshot::channel();
+    let task_beat = beat.clone();
+    crate::clock::spawn("proc:record", async move {
+        run(changes, task_beat, tx, stop_rx, move |d| {
+            write_rows(db.clone(), d)
+        })
+        .await;
+        saman::delivered(done_tx.send(()), "the process rows' owner");
+    });
+    Recorder {
+        beat,
+        synced,
+        stop,
+        done,
+    }
+}
+
+/// Every process group `runtime.db` recorded (a crashed hub's, or an older hub's Lisp backend, purpose `backend`)
+/// reaped: a live one whose pid, start time and boot still match is killed, a reused pid is left alone.  The rows go.
+/// How many groups were killed (each is logged once).
+pub async fn reap_recorded(db: &urdr::Handle) -> villa::Result<usize> {
+    let rows: Vec<draugr::Record> = db
+        .read(|c| {
+            let mut st = c.prepare("select pid, start_time, pgid, boot_id from proc")?;
+            let rows = st
+                .query_map([], |r| {
+                    let int = |i: usize| r.get::<_, Option<i64>>(i).ok().flatten();
+                    Ok(draugr::Record {
+                        pid: int(0).and_then(|p| i32::try_from(p).ok()),
+                        start_time: int(1).and_then(|t| u64::try_from(t).ok()),
+                        pgid: int(2).and_then(|p| i32::try_from(p).ok()),
+                        boot_id: r.get::<_, Option<String>>(3).ok().flatten(),
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+        .map_err(|e| villa::Error::invalid(format!("cannot read runtime.db's processes: {e}")))?;
+    let outcomes = draugr::reap(&rows, &draugr::RealSignaller).await;
+    let mut killed = 0;
+    for (r, o) in rows.iter().zip(&outcomes) {
+        if *o == draugr::ReapOutcome::Killed {
+            killed += 1;
+            tracing::warn!(pid = ?r.pid, pgid = ?r.pgid, "killed an orphan a crashed or older hub left");
+        } else {
+            tracing::info!(pid = ?r.pid, outcome = ?o, "a recorded process");
+        }
+    }
+    db.write(|c| Ok(c.execute("delete from proc", [])?))
+        .await
+        .map_err(|e| villa::Error::invalid(format!("cannot clear runtime.db's processes: {e}")))?;
+    Ok(killed)
+}

@@ -11,9 +11,32 @@
 //! gone is taken over by the next [`register`]. A reused pid is never killed: [`live`] reads the start time again and
 //! lists a slot only when it still has the recorded one.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 
+use tokio::sync::watch;
+
 use crate::reap::Record;
+
+/// The table's change count: raised by every [`register`] and by every [`forget`] that removed a child. A reader (the
+/// hub's one writer of `runtime.db`'s `proc` rows) is told by it that the table moved, and reads [`live`] itself; the
+/// count never queues a change, so a slow reader loses none and a spawn never waits for it.
+static CHANGES: OnceLock<watch::Sender<u64>> = OnceLock::new();
+
+fn changes() -> &'static watch::Sender<u64> {
+    CHANGES.get_or_init(|| watch::channel(0).0)
+}
+
+fn bump() {
+    changes().send_modify(|n| *n = n.wrapping_add(1));
+}
+
+/// A receiver of the table's change count: `changed()` returns once a child was registered or forgotten since the
+/// receiver last looked, and [`live`] then says which groups are live. Take it before the first child is spawned, or read
+/// [`live`] once after taking it.
+pub fn subscribe() -> watch::Receiver<u64> {
+    changes().subscribe()
+}
 
 /// How many groups the table holds.
 const SLOTS: usize = 512;
@@ -48,6 +71,7 @@ pub fn register(pid: i32) {
                 .is_ok()
         {
             slot.start.store(start, Ordering::Release);
+            bump();
             return;
         }
     }
@@ -62,6 +86,7 @@ pub fn forget(pid: i32) {
             .is_ok()
         {
             slot.start.store(0, Ordering::Release);
+            bump();
         }
     }
 }
@@ -108,5 +133,26 @@ mod tests {
         assert_eq!(live().iter().filter(|r| r.pid == Some(me)).count(), 1);
         forget(me);
         assert!(live().iter().all(|r| r.pid != Some(me)));
+    }
+
+    // a register and a forget that removed something move the change count; a forget of a group that is not there does
+    // not (one test per process under nextest, so no other test moves the table between the looks)
+    #[test]
+    fn a_change_of_the_table_wakes_a_subscriber_once_each() {
+        // SAFETY: getppid(2) has no memory effects.
+        let parent = unsafe { libc::getppid() };
+        let mut rx = subscribe();
+        assert!(!rx.has_changed().unwrap(), "nothing moved yet");
+        register(parent);
+        assert!(rx.has_changed().unwrap(), "a register moves the count");
+        rx.borrow_and_update();
+        forget(parent);
+        assert!(
+            rx.has_changed().unwrap(),
+            "a forget that removed a group moves it"
+        );
+        rx.borrow_and_update();
+        forget(parent);
+        assert!(!rx.has_changed().unwrap(), "a forget of nothing does not");
     }
 }

@@ -31,8 +31,6 @@ pub const MAX_TEXT: usize = 4 << 20;
 pub const REQUEST_DEADLINE: Duration = Duration::from_secs(20);
 /// How long the worker may take to start: load the library, build the queries.
 pub const START_DEADLINE: Duration = Duration::from_secs(20);
-/// Failures in a row (no answer between) after which the pack reads as text.
-pub const MAX_FAILURES: usize = 3;
 
 /// Why a frame could not be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -722,10 +720,8 @@ pub enum IdleWhy {
 pub enum DeadWhy {
     /// The launcher cannot start a worker (the reduced tier, no sandbox): nothing here runs unconfined.
     Launcher(String),
-    /// [`MAX_FAILURES`] runs failed with no answer between; the last one.
-    CrashLoop { last: Failure },
     /// The supervisor ([`saman::supervise`]) put the worker down: it crashed again after its restarts in the window,
-    /// answers between them or not. The text is the supervisor's.
+    /// answers between them or not. The window is the one count of crashes; the text is the supervisor's.
     Down(String),
 }
 
@@ -733,12 +729,6 @@ impl std::fmt::Display for DeadWhy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             DeadWhy::Launcher(e) | DeadWhy::Down(e) => write!(f, "{e}"),
-            DeadWhy::CrashLoop { last } => {
-                write!(
-                    f,
-                    "the worker failed {MAX_FAILURES} times in a row (last: {last})"
-                )
-            }
         }
     }
 }
@@ -755,8 +745,8 @@ pub enum StopWhy {
 /// The one state of a pack's worker. Nothing is persisted: a hub restart makes every worker `Idle { NotStarted }`, and
 /// `Dead` and `Stopped` end with their set.
 enum WorkerState {
-    Idle { strikes: usize, why: IdleWhy },
-    Live { live: Live, strikes: usize },
+    Idle { why: IdleWhy },
+    Live { live: Live },
     Dead { why: DeadWhy },
     Stopped { why: StopWhy },
 }
@@ -769,8 +759,6 @@ enum Event {
     Refused(String),
     /// A run failed.
     Failed(Failure),
-    /// The worker answered (a file that chunked, or one it refused alone): the run of failures ends.
-    Answered,
     /// Ends the process, for good.
     Stop(StopWhy),
     /// A process is about to be started (the supervisor's child starts).
@@ -794,7 +782,7 @@ pub struct Worker {
     launch: Arc<dyn Launch>,
     state: WorkerState,
     /// The process under the supervisor (transient). Written by [`Worker::transition`] alone, in the same step that moves
-    /// `state`: the strikes in a row stay the worker's own, and the supervisor adds the restarts inside its window.
+    /// `state`; its window of restarts is the one count of this worker's crashes.
     sup: saman::supervise::Supervised,
     next_id: u64,
     pub request_deadline: Duration,
@@ -812,7 +800,6 @@ impl Worker {
                 saman::supervise::Policy::Transient,
             ),
             state: WorkerState::Idle {
-                strikes: 0,
                 why: IdleWhy::NotStarted,
             },
             next_id: 1,
@@ -866,9 +853,9 @@ impl Worker {
     /// The one writer of the state: EV moves it, and what it means for the call that raised it comes back.
     ///
     /// - `Ready` makes a process live (from `Idle` only); `Refused` is final (`Dead`).
-    /// - `Failed` ends the process when there is one, counts a strike, and is `Dead { CrashLoop }` at [`MAX_FAILURES`]
-    ///   strikes in a row, else `Idle { Failed }`. The error is this file's, or the pack's once dead.
-    /// - `Answered` ends the run of strikes. A worker answers only while live.
+    /// - `Failed` ends the process when there is one and is a crash for the supervisor, whose window is the one count: it
+    ///   is `Idle { Failed }`, or `Dead { Down }` once the supervisor put the worker down. The error is this file's, or
+    ///   the pack's once dead.
     /// - `Stop` ends the process and is final, except that `Dead` keeps its reason (what the doctor prints).
     ///
     /// Plain: nothing here waits, reads or writes a pipe.
@@ -894,13 +881,12 @@ impl Worker {
         let was = std::mem::replace(
             &mut self.state,
             WorkerState::Idle {
-                strikes: 0,
                 why: IdleWhy::NotStarted,
             },
         );
         let (next, step) = match (was, ev) {
-            (WorkerState::Idle { strikes, .. }, Event::Ready(live)) => {
-                (WorkerState::Live { live, strikes }, Step::Moved)
+            (WorkerState::Idle { .. }, Event::Ready(live)) => {
+                (WorkerState::Live { live }, Step::Moved)
             }
             (WorkerState::Idle { .. }, Event::Refused(e)) => (
                 WorkerState::Dead {
@@ -908,17 +894,14 @@ impl Worker {
                 },
                 Step::Error(WorkerError::Dead(e)),
             ),
-            (WorkerState::Live { mut live, strikes }, Event::Failed(mut f)) => {
+            (WorkerState::Live { mut live }, Event::Failed(mut f)) => {
                 if f.said.is_empty() {
                     f.said = live.said();
                 }
                 live.end();
-                Self::strike(strikes, f)
+                Self::failed(f)
             }
-            (WorkerState::Idle { strikes, .. }, Event::Failed(f)) => Self::strike(strikes, f),
-            (WorkerState::Live { live, .. }, Event::Answered) => {
-                (WorkerState::Live { live, strikes: 0 }, Step::Moved)
-            }
+            (WorkerState::Idle { .. }, Event::Failed(f)) => Self::failed(f),
             (WorkerState::Live { mut live, .. }, Event::Stop(why)) => {
                 live.end();
                 (WorkerState::Stopped { why }, Step::Moved)
@@ -933,8 +916,8 @@ impl Worker {
             // an event the state cannot take (a `Ready` while live, an answer while idle) changes nothing
             (other, _) => (other, Step::Moved),
         };
-        // a worker the supervisor put down (a crash past its restarts in the window) is dead for its set, whatever its
-        // strikes in a row say: the pack reads as text
+        // a worker the supervisor put down (a crash past its restarts in the window) is dead for its set: the pack reads
+        // as text
         let (next, step) = match self.sup.refusal() {
             Some(why) if matches!(next, WorkerState::Idle { .. }) => (
                 WorkerState::Dead {
@@ -948,18 +931,11 @@ impl Worker {
         step
     }
 
-    /// A failed run F after STRIKES before it: the next state and the error of the call.
-    fn strike(strikes: usize, f: Failure) -> (WorkerState, Step) {
-        let strikes = strikes + 1;
-        if strikes >= MAX_FAILURES {
-            let why = DeadWhy::CrashLoop { last: f };
-            let e = WorkerError::Dead(why.to_string());
-            return (WorkerState::Dead { why }, Step::Error(e));
-        }
+    /// A failed run F: the worker waits for its next request to start another, and this file reads as text.
+    fn failed(f: Failure) -> (WorkerState, Step) {
         let e = WorkerError::File(f.to_string());
         (
             WorkerState::Idle {
-                strikes,
                 why: IdleWhy::Failed(f),
             },
             Step::Error(e),
@@ -1114,16 +1090,9 @@ impl Worker {
         };
         match got {
             // this file failed, the worker is fine
-            Reply::Failed { id: g, error } if g == id => {
-                self.transition(Event::Answered);
-                Err(WorkerError::File(error))
-            }
-            Reply::BadPattern { id: g, error } if g == id => {
-                self.transition(Event::Answered);
-                Err(WorkerError::Pattern(error))
-            }
+            Reply::Failed { id: g, error } if g == id => Err(WorkerError::File(error)),
+            Reply::BadPattern { id: g, error } if g == id => Err(WorkerError::Pattern(error)),
             r if r.id() == Some(id) => {
-                self.transition(Event::Answered);
                 // one answer for one request: more is a worker that is not doing what it was asked
                 if self.live().unsolicited() {
                     // recorded as a failure (the worker is ended); this answer is still the one asked for
@@ -1811,10 +1780,11 @@ mod tests {
         assert_eq!(kills.load(Ordering::SeqCst), 1);
     }
 
-    /// D3 of the Hrafn state design: consecutive failures, no clock. An answer between two failures ends the run, and
-    /// any number of runs of fewer than [`MAX_FAILURES`] never makes the pack text.
+    /// The one count of crashes is the supervisor's window (3 restarts in 60 s): a worker the supervisor still allows is
+    /// never the pack's, so that many failures in a row leave the pack parsed, and the next one is the pack's.
     #[test]
-    fn strikes_count_failures_in_a_row_and_an_answer_ends_the_run() {
+    fn the_supervisors_window_is_the_one_count_of_crashes() {
+        use saman::supervise::INTENSITY;
         let (mut w, _, _) = worker_with(|r, wr| {
             if ready(r, wr) {
                 while read_frame(r, MAX_FRAME).ok().flatten().is_some() {}
@@ -1824,26 +1794,29 @@ mod tests {
             w.ensure().expect("a worker that says ready starts");
             w.fail_with(FailWhy::Unasked)
         };
-        // each failure is a crash for the supervisor, which allows 3 restarts in 60 s: one run of failures, an answer, and
-        // one more failure stay inside it (a third in a row would be the pack's, `three_failures_make_the_pack_text…`)
-        for _ in 0..MAX_FAILURES - 1 {
-            assert!(matches!(strike(&mut w), WorkerError::File(_)));
+        for n in 1..=INTENSITY {
+            assert!(
+                matches!(strike(&mut w), WorkerError::File(_)),
+                "crash {n} is inside the window: the file's error, the pack still parsed"
+            );
         }
-        w.ensure().expect("starts");
-        w.transition(Event::Answered);
         assert!(
-            matches!(strike(&mut w), WorkerError::File(_)),
-            "an answer ended the run: this is the first failure of a new one"
+            matches!(strike(&mut w), WorkerError::Dead(_)),
+            "the crash past the window puts the pack down"
+        );
+        assert!(
+            w.dead().is_some_and(|why| why.contains("60 s")),
+            "the supervisor's text says why"
         );
     }
 
     #[test]
-    fn three_failures_make_the_pack_text_and_it_is_not_started_again() {
+    fn four_crashes_in_the_window_make_the_pack_text_and_it_is_not_started_again() {
         let (mut w, starts, _) = worker_with(|r, _| {
             // exits at once: the hub's init write or its wait fails
             drop(read_frame(r, MAX_FRAME));
         });
-        for _ in 0..2 {
+        for _ in 0..3 {
             assert!(matches!(
                 w.chunk("a.x", false, "text", 100),
                 Err(WorkerError::File(_))
@@ -1889,8 +1862,8 @@ mod tests {
         assert!(w.dead().is_some());
     }
 
-    // under the supervisor: a worker that answers once and then crashes is a restart each time (the strikes in a row
-    // never reach three, an answer ends them); the fourth crash inside 60 s puts the pack down
+    // under the supervisor: a worker that answers once and then crashes is a restart each time (an answer between
+    // crashes does not end the count); the fourth crash inside 60 s puts the pack down
     #[test]
     fn the_parse_worker_runs_under_the_supervisor() {
         use saman::supervise::{ChildState, DownReason, INTENSITY, WINDOW};
@@ -2393,7 +2366,7 @@ mod tests {
     /// The state as the property reads it: the model's own alphabet.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum Seen {
-        Idle(usize),
+        Idle,
         Live,
         Dead,
         Stopped,
@@ -2401,11 +2374,13 @@ mod tests {
 
     fn seen(w: &Worker) -> Seen {
         match &w.state {
-            WorkerState::Idle { strikes, why } => {
+            WorkerState::Idle { why } => {
                 // an idle worker has a reason: not started yet, or the failure that ended its last run
-                assert_eq!(*strikes == 0, matches!(why, IdleWhy::NotStarted), "{why:?}");
-                assert_eq!(w.last_failure().is_some(), *strikes > 0);
-                Seen::Idle(*strikes)
+                assert_eq!(
+                    w.last_failure().is_some(),
+                    matches!(why, IdleWhy::Failed(_))
+                );
+                Seen::Idle
             }
             WorkerState::Live { .. } => Seen::Live,
             WorkerState::Dead { why } => {
@@ -2446,8 +2421,9 @@ mod tests {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
 
         /// Random starts (good, silent, garbled, ended, refused) and random requests, stops and restarts against a model of
-        /// the one state: failures in a row reach `Dead`, an answer ends the run, a stop is final, a restart is a fresh
-        /// `Idle`, every process started is ended, and a call on a final worker starts nothing.
+        /// the one state: the supervisor's window is the one count of crashes (an answer between them does not end it, the
+        /// crash past `INTENSITY` is `Dead`), a stop is final, a restart is a fresh `Idle`, every process started is
+        /// ended, and a call on a final worker starts nothing.
         #[test]
         fn worker_state_property(
             starts_as in proptest::collection::vec(modes(), 0..14),
@@ -2471,7 +2447,9 @@ mod tests {
                 Worker::new(spec, Init::default(), launch)
             };
             let mut w = make();
-            let mut model = Seen::Idle(0);
+            let mut model = Seen::Idle;
+            // the crashes of this worker's life: the supervisor's window holds them all (the test's clock stands still)
+            let mut crashes = 0u32;
             proptest::prop_assert_eq!(seen(&w), model);
             for op in ops {
                 let before = starts.load(Ordering::SeqCst);
@@ -2487,7 +2465,8 @@ mod tests {
                             starts.load(Ordering::SeqCst),
                             "a worker that is dropped has ended its process"
                         );
-                        model = Seen::Idle(0);
+                        model = Seen::Idle;
+                        crashes = 0;
                     }
                     request => {
                         let got = match request {
@@ -2502,7 +2481,7 @@ mod tests {
                                 proptest::prop_assert_eq!(starts.load(Ordering::SeqCst), before, "a final worker starts nothing");
                             }
                             Seen::Live => proptest::prop_assert_eq!(got, Ok(())),
-                            Seen::Idle(strikes) => match model_queue.pop_front().unwrap_or(Mode::Good) {
+                            Seen::Idle => match model_queue.pop_front().unwrap_or(Mode::Good) {
                                 Mode::Good => {
                                     proptest::prop_assert_eq!(got, Ok(()));
                                     model = Seen::Live;
@@ -2511,13 +2490,14 @@ mod tests {
                                     proptest::prop_assert!(matches!(got, Err(WorkerError::Dead(_))), "{got:?}");
                                     model = Seen::Dead;
                                 }
-                                _ if strikes + 1 >= MAX_FAILURES => {
+                                _ if crashes >= saman::supervise::INTENSITY => {
                                     proptest::prop_assert!(matches!(got, Err(WorkerError::Dead(_))), "{got:?}");
                                     model = Seen::Dead;
                                 }
                                 _ => {
                                     proptest::prop_assert!(matches!(got, Err(WorkerError::File(_))), "{got:?}");
-                                    model = Seen::Idle(strikes + 1);
+                                    crashes += 1;
+                                    model = Seen::Idle;
                                 }
                             },
                         }

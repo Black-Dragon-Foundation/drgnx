@@ -18,6 +18,7 @@ mod memory_cli;
 mod memory_hook;
 mod no_old_history;
 mod packs_sync;
+mod proc_record;
 mod runners_orders;
 mod sandbox_check;
 mod search_cache;

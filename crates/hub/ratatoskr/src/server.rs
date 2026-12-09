@@ -299,9 +299,30 @@ pub async fn run(args: ServeArgs) -> Exit {
         }
     };
     // what a crashed run left, or an older hub's Lisp backend: killed before anything is served
-    if let Err(e) = reap_recorded(&runtime).await {
+    if let Err(e) = crate::proc_record::reap_recorded(&runtime).await {
         tracing::warn!("{e}");
     }
+    // from here on `runtime.db`'s `proc` rows follow the hub's children (the next start reaps what a killed hub left); the
+    // writer is taken before the first child of this hub is spawned, and reads the groups once at its start. The stop
+    // path ends it (its last diff) before runtime.db's thread closes; a start that ends early drops it, which ends it
+    let proc_rows = crate::proc_record::start(runtime.clone());
+    // the test's child, spawned after the writer is taken (as every child of the hub is)
+    #[cfg(feature = "test-hooks")]
+    let mut owned_child = if args.test_owned_child {
+        draugr::spawn(draugr::Spec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "exec sleep 300".into()],
+            env: draugr::env::build(&["PATH"], &[], &[]),
+            cwd: None,
+            stdin_null: true,
+            pass_fds: vec![],
+            new_session: false,
+        })
+        .await
+        .ok()
+    } else {
+        None
+    };
     // the forced end drains these three threads (the stores opened after the lock, so they are added now); jobs.db has no
     // thread of its own: the runners' queue owner holds its one connection and ends with the queue
     control.add_drain(control::Drain::new("runtime.db's thread", store.stopper()));
@@ -761,10 +782,33 @@ pub async fn run(args: ServeArgs) -> Exit {
     if args.test_hold_store {
         hold_store(&runtime).await;
     }
+    // jobs.db has no thread of its own: its one connection is the runners' queue owner's, which ends first, with the
+    // local runner (a child process) under it
+    let runners = front.clone();
+    stop_threads(
+        vec![Stopping::start(
+            "the runners' queue owner (jobs.db's connection)",
+            || 0,
+            move || runners.core.exec.shutdown_queue(),
+        )],
+        &mut term,
+        &mut int,
+    )
+    .await;
+    stage("the runners' queue ended");
+    // the hub's children have ended or are ending: the process rows follow them to their end (at most a bound) and are
+    // made equal to the live groups one last time, while runtime.db's thread is still open (a forced end leaves them,
+    // the next start reaps them)
+    #[cfg(feature = "test-hooks")]
+    if let Some(mut c) = owned_child.take() {
+        // SAFETY: SIGKILL to the group of a child this hub started.
+        unsafe { libc::kill(-c.id(), libc::SIGKILL) };
+        annall::done(c.wait().await, "the test's owned child");
+    }
+    proc_rows.stop().await;
+    stage("the process rows written");
     // the store threads stop once what is queued to them is written: no write is dropped, however long it takes
     let (queue, now) = (runtime.clone(), runtime.clone());
-    // jobs.db has no thread of its own: its one connection is the runners' queue owner's, which ends here
-    let runners = front.clone();
     let (kept_queue, kept_now) = (kept.clone(), kept.clone());
     let (decisions_queue, decisions_now) = (decisions.clone(), decisions.clone());
     stop_threads(
@@ -775,11 +819,6 @@ pub async fn run(args: ServeArgs) -> Exit {
                 move || store.shutdown(),
             )
             .running(move || now.running()),
-            Stopping::start(
-                "the runners' queue owner (jobs.db's connection)",
-                || 0,
-                move || runners.core.exec.shutdown_queue(),
-            ),
             Stopping::start(
                 "search.db's thread",
                 move || kept_queue.queued(),
@@ -875,41 +914,6 @@ pub(crate) fn install_child_notice_sink(front: &Arc<Front>) {
             );
         }
     }));
-}
-
-/// Every process group `runtime.db` recorded (a crashed hub's, or an older hub's Lisp backend, purpose `backend`)
-/// reaped: a live one whose pid, start time and boot still match is killed, a reused pid is left alone.  The rows go.
-async fn reap_recorded(db: &urdr::Handle) -> villa::Result<()> {
-    let rows: Vec<draugr::Record> = db
-        .read(|c| {
-            let mut st = c.prepare("select pid, start_time, pgid, boot_id from proc")?;
-            let rows = st
-                .query_map([], |r| {
-                    let int = |i: usize| r.get::<_, Option<i64>>(i).ok().flatten();
-                    Ok(draugr::Record {
-                        pid: int(0).and_then(|p| i32::try_from(p).ok()),
-                        start_time: int(1).and_then(|t| u64::try_from(t).ok()),
-                        pgid: int(2).and_then(|p| i32::try_from(p).ok()),
-                        boot_id: r.get::<_, Option<String>>(3).ok().flatten(),
-                    })
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
-        .await
-        .map_err(|e| villa::Error::invalid(format!("cannot read runtime.db's processes: {e}")))?;
-    let outcomes = draugr::reap(&rows, &draugr::RealSignaller).await;
-    for (r, o) in rows.iter().zip(&outcomes) {
-        if *o == draugr::ReapOutcome::Killed {
-            tracing::warn!(pid = ?r.pid, pgid = ?r.pgid, "killed an orphan a crashed or older hub left");
-        } else {
-            tracing::info!(pid = ?r.pid, outcome = ?o, "a recorded process");
-        }
-    }
-    db.write(|c| Ok(c.execute("delete from proc", [])?))
-        .await
-        .map_err(|e| villa::Error::invalid(format!("cannot clear runtime.db's processes: {e}")))?;
-    Ok(())
 }
 
 /// One beat of the hub's timer: the lifecycles' bounds, then the weekly memory check (it runs only when a week has

@@ -14,5 +14,5 @@
 {"do": "connect", "conn": "d", "hub": "h2"}
 {"do": "send", "conn": "d", "json": {"id": 1, "method": "ping"}}
 {"do": "expect", "conn": "d", "json": {"id": 1, "result": {"pid": "$PID(h2)"}}}
-{"do": "sqlite", "path": "$STATE/hub/runtime.db", "query": "select count(*) from proc", "expect": [[0]]}
+{"do": "sqlite", "path": "$STATE/hub/runtime.db", "query": "select count(*) from proc where purpose = 'backend'", "expect": [[0]]}
 {"do": "file", "path": "$STATE/hub/log/hub-*.jsonl", "contains": "killed an orphan a crashed or older hub left", "within_ms": 5000}
