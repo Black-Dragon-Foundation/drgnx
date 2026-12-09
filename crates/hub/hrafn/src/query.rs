@@ -141,14 +141,11 @@ pub struct Answer {
 }
 
 impl Answer {
-    /// The line that ends a text answer: which view answered (a worktree's says how many files differ), what lags,
-    /// and which model answered.
+    /// The line that ends a text answer, about the vectors: which model answered, and what it still has to embed. What
+    /// the view lags in is the gate's to say (`Freshness`, printed by `QueryView::line`): nothing here says "current"
+    /// about rows, because this answer did not look.
     pub fn lag_line(&self) -> String {
-        let view = match self.lag.differing_files {
-            Some(n) => format!("worktree: {n} files differ from the base; "),
-            None => String::new(),
-        };
-        format!("{view}{}", self.vectors_line())
+        self.vectors_line()
     }
 
     fn vectors_line(&self) -> String {
@@ -160,7 +157,7 @@ impl Answer {
         };
         match &self.model {
             None => format!(
-                "vectors: not used ({}); keyword and symbol results are current{stale}",
+                "vectors: not used ({}){stale}",
                 self.notice
                     .as_deref()
                     .unwrap_or("no embedding model answered")
@@ -168,7 +165,7 @@ impl Answer {
             Some(m) if l.files_behind == 0 => format!("vectors: current ({m}){stale}"),
             // the chunks not yet embedded are still found by exact and keyword search, never silently missing
             Some(m) => format!(
-                "vectors: pending: {} chunks in {} files ({m}); exact, keyword and symbol results are current{stale}",
+                "vectors: pending: {} chunks in {} files ({m}); their text is still found by exact, keyword and symbol search{stale}",
                 l.chunks_behind.max(1),
                 l.files_behind
             ),

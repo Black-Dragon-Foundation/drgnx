@@ -22,6 +22,20 @@ pub enum LagWhy {
     Budget,
 }
 
+impl LagWhy {
+    /// The wire's name of the reason.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LagWhy::Seeding => "seeding",
+            LagWhy::Checking => "checking",
+            LagWhy::GitLocked => "git-locked",
+            LagWhy::BasePass => "base-pass",
+            LagWhy::Owed => "owed",
+            LagWhy::Budget => "budget",
+        }
+    }
+}
+
 /// One thing that lags: why, and the paths it knows of (the first of them), with how many more.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lagging {

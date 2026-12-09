@@ -798,7 +798,7 @@ fn the_session_socket_serves_symbols_and_outline() {
         text.starts_with("src/widget.rs:2-4  function  make_widget  — Makes a widget.\n    pub fn make_widget() -> Widget\n"),
         "{text}"
     );
-    assert!(text.trim_end().ends_with("index: current"), "{text}");
+    assert!(text.trim_end().ends_with("; exact"), "{text}");
     let r = client
         .call_tool(
             CallToolRequestParams::new("outline")

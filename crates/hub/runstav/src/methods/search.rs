@@ -142,13 +142,13 @@ pub struct QueryView {
     /// What lags in this answer, with the paths where they are known. Empty: the answer is exact, read from a view that
     /// was brought up to the checkout's git state when it was asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub lags: Vec<ViewLag>,
+    pub lags: Vec<QueryViewLag>,
 }
 
 /// One thing that lags in an answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ViewLag {
+pub struct QueryViewLag {
     /// Why: `seeding`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.
     pub why: String,
     /// The first paths it concerns (none where they are not known).
@@ -162,7 +162,53 @@ impl QueryView {
     /// BASE` (or `base at BASE`), then `exact`, or each lag as `lags: why: paths`. Every tool prints this, so none says
     /// "current" without the view having said so.
     pub fn line(&self) -> String {
-        String::new()
+        let short = |c: &str| c.chars().take(7).collect::<String>();
+        let base = self.base.as_deref().map(short);
+        let mut out = match (&self.worktree, &self.at) {
+            (Some(key), at) => {
+                let at = at
+                    .as_deref()
+                    .map_or(String::new(), |a| format!(" at {}", short(a)));
+                let of = base.map_or(String::new(), |b| format!(" from the base at {b}"));
+                format!(
+                    "worktree {key}{at}: {} files differ{of}",
+                    self.differing_files
+                )
+            }
+            (None, _) => base.map_or("base".to_string(), |b| format!("base at {b}")),
+        };
+        if self.lags.is_empty() {
+            out.push_str("; exact");
+        } else {
+            let lags: Vec<String> = self.lags.iter().map(QueryViewLag::text).collect();
+            out.push_str("; lags: ");
+            out.push_str(&lags.join("; "));
+        }
+        out
+    }
+}
+
+impl QueryViewLag {
+    /// The lag in words: why, then the paths it names and how many more.
+    pub fn text(&self) -> String {
+        let why = match self.why.as_str() {
+            "seeding" => "the worktree's first rows are being made, the base answers",
+            "checking" => "the worktree's check has not ended, its stored rows answer",
+            "git-locked" => "git is writing the index, the last pass answered",
+            "base-pass" => "the base's pass has not ended, the last pass answered",
+            "owed" => "saved files not parsed yet",
+            "budget" => "files changed since the last pass and not read in time",
+            other => other,
+        };
+        if self.files.is_empty() && self.more == 0 {
+            return why.to_string();
+        }
+        let more = if self.more > 0 {
+            format!(" (+{} more)", self.more)
+        } else {
+            String::new()
+        };
+        format!("{why}: {}{more}", self.files.join(", "))
     }
 }
 
@@ -211,18 +257,19 @@ pub struct QueryAnswer {
     /// Why there are no vectors, or what else the reader should know.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
-    /// The line that ends a text answer, e.g. "vectors: 12 files behind (…); keyword and symbol results are current".
+    /// The line that ends a text answer, about the vectors, e.g. "vectors: pending: 12 chunks in 3 files (…); their text is still found by exact, keyword and symbol search".
     pub lag_line: String,
     pub view: QueryView,
     /// The snapshot every part of the answer was read from (the store's epoch; it only moves up).
     pub epoch: u64,
     /// The exact group is the view's whole answer: every visible text file searched to its end, nothing cut by the
-    /// limit, no file moved since the snapshot, and the view's own rows applied (a seeding worktree is not).
+    /// limit, no file past the read budget left unsearched, and the view's own rows applied (a seeding worktree is not).
     pub complete: bool,
     /// The exact hits (`text`, `regex`, `name`, `pattern`, and first in `auto`), by path then line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exact: Vec<ExactHit>,
-    /// The files whose bytes changed after the snapshot: not searched.
+    /// The files whose bytes changed after the snapshot, past the query's read budget: not searched. A changed file
+    /// within the budget is searched in its newer bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moved: Vec<String>,
 }
@@ -2383,7 +2430,7 @@ mod tests {
         assert!(of(serde_json::json!({"root": "/r", "history": true})));
     }
 
-    fn view_of(worktree: Option<&str>, lags: Vec<ViewLag>) -> QueryView {
+    fn view_of(worktree: Option<&str>, lags: Vec<QueryViewLag>) -> QueryView {
         QueryView {
             worktree: worktree.map(str::to_string),
             differing_files: 298,
@@ -2403,7 +2450,7 @@ mod tests {
             view_of(Some("standards"), vec![]).line(),
             "worktree standards at 9f863b6: 298 files differ from the base at a96363f; exact"
         );
-        let lag = ViewLag {
+        let lag = QueryViewLag {
             why: "owed".into(),
             files: vec!["a.rs".into(), "b.rs".into()],
             more: 3,
@@ -2415,7 +2462,7 @@ mod tests {
             line.ends_with("; lags: saved files not parsed yet: a.rs, b.rs (+3 more)"),
             "{line}"
         );
-        let git = ViewLag {
+        let git = QueryViewLag {
             why: "git-locked".into(),
             files: vec![],
             more: 0,
