@@ -1244,7 +1244,16 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
         let (log, crash_once, order) = (log.clone(), crash_once.clone(), order.clone());
         // each connection's thread has its own token: the caller's cannot leave its thread
         saman::spawn_thread("ratatoskr-mock", move |b| {
-            llama_serve(b, sock, dims, ctx, perturb, &crash_once, &log, &order);
+            let l = Llama {
+                b,
+                dims,
+                ctx,
+                perturb,
+                crash_once: &crash_once,
+                log: &log,
+                order: &order,
+            };
+            llama_serve(sock, &l);
         })
         .unwrap_or_else(|e| die(&format!("cannot start a thread: {e}")));
     }
@@ -1296,17 +1305,30 @@ impl Order {
     }
 }
 
-/// One request to the llama-server stand-in.
-fn llama_serve(
-    b2: &saman::Blocking,
-    mut sock: TcpStream,
+/// The llama-server stand-in as one connection's thread serves it: the thread's blocking token B, the vectors' DIMS,
+/// the context CTX, PERTURB, the CRASH_ONCE file, the LOG and the ORDER of answers. A function at the argument limit
+/// carries the token in its context.
+struct Llama<'a> {
+    b: &'a saman::Blocking,
     dims: usize,
     ctx: u64,
     perturb: bool,
-    crash_once: &Option<String>,
-    log: &Option<Mutex<File>>,
-    order: &Order,
-) {
+    crash_once: &'a Option<String>,
+    log: &'a Option<Mutex<File>>,
+    order: &'a Order,
+}
+
+/// One request on SOCK to the llama-server stand-in L.
+fn llama_serve(mut sock: TcpStream, l: &Llama<'_>) {
+    let Llama {
+        b: b2,
+        dims,
+        ctx,
+        perturb,
+        crash_once,
+        log,
+        order,
+    } = *l;
     let Some(req) = read_request(&mut sock) else {
         return;
     };
