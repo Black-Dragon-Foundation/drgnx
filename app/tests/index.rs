@@ -148,7 +148,7 @@ fn opened(
     let root = folder(dir, "proj");
     stub.answer("search/status", status(state, 3));
     let mut app = app_at(b, rt, dir, stub.socket());
-    assert_eq!(app.open_path(b, &root).unwrap(), Changed::Redraw);
+    assert_eq!(app.open_path(&root).unwrap(), Changed::Redraw);
     // the first read answered: the state shows, and the store is followed after the list
     rt.block_on(told(&mut app, is_read));
     assert!(app.index_state().is_ok());
@@ -193,7 +193,7 @@ fn the_project_id_comes_from_the_hub(b) {
     answer["id"] = json!("main7");
     stub.answer("search/status", answer);
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
-    assert_eq!(app.open_path(b, &root).unwrap(), Changed::Redraw);
+    assert_eq!(app.open_path(&root).unwrap(), Changed::Redraw);
     let methods = rt.block_on(async {
         let mut methods = Vec::new();
         loop {
@@ -286,14 +286,14 @@ fn no_hub_says_why(b) {
     let mut app = app_at(b, &rt, dir.path(), dir.path().join("none.sock"));
     assert_eq!(app.index_state().unwrap_err(), Missing::NoProject);
     let root = folder(dir.path(), "proj");
-    app.open_path(b, &root).unwrap();
+    app.open_path(&root).unwrap();
     match app.index_state() {
         Err(Missing::Hub(s)) => assert!(!s.is_ready(), "{s:?}"),
         other => panic!("the hub's own state says why: {other:?}"),
     }
     // an app with no hub link at all cannot change an index, and says so
     let mut alone = App::new().unwrap();
-    alone.open_path(b, &root).unwrap();
+    alone.open_path(&root).unwrap();
     assert!(alone.index_command("index.pause").is_err());
     let mut none = App::new().unwrap();
     assert!(none.index_command("index.pause").is_err(), "no project is open");

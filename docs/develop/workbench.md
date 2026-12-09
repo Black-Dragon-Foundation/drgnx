@@ -68,8 +68,11 @@ one command at the end (`DropCommand`); a divider resize applies live, once per 
 
 The UI thread never waits for the disk. The recent list, the render plan's cost model and the update notice are read or
 written by jobs on the engine's work pool (`app::background::Background`). A job's result reaches the UI thread as a
-message (`Msg`) or a notice. The pool has one worker, so jobs run in the order they were sent. Tests hold the worker with
-a latch and check that the call returns (`app/tests/pool_io.rs`).
+message (`Msg`) or a notice. The jobs go into one queue. One consumer task on the pool takes them in the order they were
+sent and awaits each on the files' blocking class (`saman::blocking::FS`) before it takes the next. So the jobs run in
+order, each job gets the class's `&Blocking` token, and the pool's worker never blocks on the disk. `flush` waits for
+the consumer task, which ends only when the queue is empty. Tests hold the worker with a latch and check that the call returns
+(`app/tests/pool_io.rs`).
 
 ## Proxies in Luau
 

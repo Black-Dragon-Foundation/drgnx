@@ -117,30 +117,27 @@ fn a_theme_change_redraws_the_live_window_at_once() {
 
 #[test]
 fn an_unchanged_window_commits_no_frame() {
-    saman::entry(|b| {
-        let mut app = shown((1440, 900));
-        assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
-        assert!(app.commit().is_none());
-        // the next real change (the title: a project opens) damages its own bounds, not the whole window
-        let dir = tempfile::tempdir().unwrap();
-        let project = dir.path().join("orchard");
-        std::fs::create_dir(&project).unwrap();
-        assert_eq!(app.open_path(b, &project).unwrap(), Changed::Redraw);
-        let f = app.commit().expect("a frame for the new title");
-        let damage = &damage(&f);
-        assert!(!damage.is_empty(), "the title changed: no damage");
-        let title_h = theme("dark")
-            .metric(Token::TitleH)
-            .to_px(&Scale::default())
-            .0;
-        for r in damage {
-            assert!(
-                r.y >= 0 && r.y + r.h <= title_h && r.area() < 1440 * title_h as u64,
-                "damage {r:?} is outside the title row"
-            );
-        }
-    })
-    .unwrap();
+    let mut app = shown((1440, 900));
+    assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
+    assert!(app.commit().is_none());
+    // the next real change (the title: a project opens) damages its own bounds, not the whole window
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("orchard");
+    std::fs::create_dir(&project).unwrap();
+    assert_eq!(app.open_path(&project).unwrap(), Changed::Redraw);
+    let f = app.commit().expect("a frame for the new title");
+    let damage = &damage(&f);
+    assert!(!damage.is_empty(), "the title changed: no damage");
+    let title_h = theme("dark")
+        .metric(Token::TitleH)
+        .to_px(&Scale::default())
+        .0;
+    for r in damage {
+        assert!(
+            r.y >= 0 && r.y + r.h <= title_h && r.area() < 1440 * title_h as u64,
+            "damage {r:?} is outside the title row"
+        );
+    }
 }
 
 /// The scene `drgnx scene window-dark` draws at scale M: its pixels.

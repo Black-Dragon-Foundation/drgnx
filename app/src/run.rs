@@ -65,7 +65,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     app.set_ask(spurn::Ask::headless(pool.clone()));
     if let Some(path) = &args.path {
         // opening is local: it waits for nothing of the hub
-        app.open_path(b, path)?;
+        app.open_path(path)?;
     }
     let id = shell.window(&WindowDesc {
         w: DEFAULT_SIZE.0,

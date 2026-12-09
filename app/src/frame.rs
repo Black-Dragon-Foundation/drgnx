@@ -356,11 +356,12 @@ impl App {
 
     /// Open PATH, a folder or a file (a file opens its project). It reads the file system only: it never waits for the
     /// hub. The root is the newest recent project, and every window shows the new project.
-    pub fn open_path(&mut self, b: &saman::Blocking, path: &Path) -> villa::Result<Changed> {
+    pub fn open_path(&mut self, path: &Path) -> villa::Result<Changed> {
         let project = Project::open(path)?;
         // the list's file is read and written on the work pool: a failure is one notice
         let (recent, root) = (self.recent.clone(), project.root().to_path_buf());
-        self.io.run("app:recent", move || recent.remember(&root));
+        self.io
+            .run("app:recent", move |b| recent.remember(b, &root));
         // the index of the project before it ends with it; the new one reads once and then follows the bus
         self.held.clear(&mut self.engine);
         self._index = match &self.link {
@@ -381,13 +382,13 @@ impl App {
     ) -> villa::Result<Changed> {
         let v = self.registry.run(id, args, &mut bod::Cx::user())?;
         match Open::parse(&v)? {
-            Open::Path(p) => self.open_path(b, &p),
+            Open::Path(p) => self.open_path(&p),
             Open::Recent(i) => {
                 let list = self.recent.list(b)?;
                 let root = list.get(i).ok_or_else(|| {
                     villa::Error::not_found(format!("There is no recent project at {i}."))
                 })?;
-                self.open_path(b, root)
+                self.open_path(root)
             }
         }
     }
@@ -416,8 +417,8 @@ impl App {
     /// Say the rolled-back update of the install under DATA, when there is one: the file is read on the work pool.
     pub fn say_last_update(&self, data: std::path::PathBuf) {
         let notices = self.notices.clone();
-        self.io.run("app:last-update", move || {
-            crate::install::say_last_update(&data, &notices);
+        self.io.run("app:last-update", move |b| {
+            crate::install::say_last_update(b, &data, &notices);
             Ok(())
         });
     }
