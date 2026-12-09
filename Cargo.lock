@@ -6651,6 +6651,7 @@ name = "saman"
 version = "0.1.0"
 dependencies = [
  "annall",
+ "pollster",
  "rustix",
  "stund",
  "tokio",
