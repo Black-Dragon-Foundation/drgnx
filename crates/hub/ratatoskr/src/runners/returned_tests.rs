@@ -66,8 +66,9 @@ fn an_applied_patch_is_one_history_version() {
                 .current_dir(&tree)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .env("GIT_CONFIG_NOSYSTEM", "1")
-                .status(b)
+                .output(b)
                 .unwrap()
+                .status
                 .success();
             assert!(ok, "git {args:?}");
         };

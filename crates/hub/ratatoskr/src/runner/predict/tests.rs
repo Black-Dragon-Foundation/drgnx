@@ -259,14 +259,20 @@ fn uncommitted_work_counts() {
 #[test]
 fn a_tree_whose_base_row_is_not_written_yet_has_a_base() {
     saman::Executor::new(2).unwrap().block_on(async move {
-    let fx = crate::agents::session::attach_tests::Fx::new();
+    let fx = crate::agents::session::attach_tests::Fx::open().await;
     let (main, wt) = (fx.work(), fx.dir.path().join("wt-b"));
-    sh(
-        &main,
-        "git init -q -b main && echo one > x.rs && git add x.rs && \
-         git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b b ../wt-b",
-    );
-    let head = crate::timeline::snapshot::head_of(&main).unwrap();
+    let at = main.clone();
+    let head = crate::clock::blocking(move |b| {
+        sh(
+            b,
+            &at,
+            "git init -q -b main && echo one > x.rs && git add x.rs && \
+             git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b b ../wt-b",
+        );
+        crate::timeline::snapshot::head_of(b, &at).unwrap()
+    })
+    .await
+    .unwrap();
     let got = bases(&fx.front, vec![main.clone(), wt.clone()]).await;
     let want: BTreeMap<String, String> = [&main, &wt]
         .iter()

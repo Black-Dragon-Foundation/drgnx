@@ -21,7 +21,7 @@ async fn fix() -> Fix {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("s.md");
     eitri::fs::write_async(&file, SPEC).await.unwrap();
-    let db = CoordDb::spawn(dir.path().join("work.db"));
+    let db = crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await;
     let f = file.to_string_lossy().into_owned();
     db.write(hub_meta("test"), move |tx| {
         entity::create(

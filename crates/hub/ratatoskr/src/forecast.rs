@@ -166,13 +166,8 @@ mod tests {
         );
     }
 
-    fn front(b: &saman::Blocking, dir: &std::path::Path) -> Front {
-        Front::new(
-            runstav::proof::Cap::generate().unwrap(),
-            dir.join("hub-x.sock"),
-            crate::store::WorkDb::spawn(dir.join("work.db")).unwrap(),
-            norn::store::CoordDb::spawn(b, dir.join("work.db")),
-        )
+    async fn front(dir: &std::path::Path) -> Front {
+        crate::runner::graph_plan_tests::front(dir).await
     }
 
     async fn session_entity(front: &Front, sid: &str, data: serde_json::Value) {
@@ -210,7 +205,7 @@ mod tests {
     fn a_sessions_forecast_is_one_task_of_its_role_and_profile() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             session_entity(
                 &f,
                 "s1",
@@ -257,7 +252,7 @@ mod tests {
     fn a_priced_session_forecast_has_its_unit() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             session_entity(
                 &f,
                 "s2",
@@ -312,7 +307,7 @@ mod tests {
         saman::Executor::new(2).unwrap().block_on(async move {
             use norn::write::steps::{StepClass, StepEnd, StepNew, close, open};
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             session_entity(
                 &f,
                 "s1",
@@ -535,7 +530,7 @@ mod tests {
     fn the_plan_total_is_calibrated_by_past_plans() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             f.writer
                 .write(&crate::runner::service(), "test/history", |tx| {
                     for k in 1..=9 {
@@ -604,7 +599,7 @@ mod tests {
     fn a_spec_total_is_a_joint_draw_not_a_sum_of_p90s() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let plans = [
                 plan_in("plan:j-a", "1", 4),
                 plan_in("plan:j-b", "1", 4),
@@ -640,7 +635,7 @@ mod tests {
     fn a_spec_with_a_running_plan_is_not_summed() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let alone = plan_forecast(&f, vec![plan_in("plan:r-a", "1", 3)])
                 .await
                 .unwrap();
@@ -674,7 +669,7 @@ mod tests {
     fn forecast_plan_perf() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let plans: Vec<PlanIn> = (0..12)
                 .map(|i| plan_in(&format!("plan:perf-{i}"), "1", 20))
                 .collect();
@@ -781,7 +776,7 @@ mod tests {
     fn a_half_done_plans_remaining_is_under_its_whole_forecast() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let now = 1_000_000.0;
             half_done_job(&f, 4, &[1, 2], now).await;
             let whole = job_forecast(&f, "J").await.unwrap();
@@ -820,7 +815,7 @@ mod tests {
     fn forecast_remaining_perf() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let now = 1_000_000.0;
             half_done_job(&f, 40, &(1..=20).collect::<Vec<_>>(), now).await;
             let t = crate::clock::real_now();

@@ -3,7 +3,13 @@
 
 use super::*;
 use std::sync::Mutex;
-use stjorn::records::fixture::fix;
+
+/// [`stjorn::records::fixture::fix`] from async code: one blocking hop.
+async fn fix() -> stjorn::records::fixture::Fix {
+    crate::clock::blocking(stjorn::records::fixture::fix)
+        .await
+        .unwrap()
+}
 
 const PLAN: &str = "# W\n\n### Task 1: a\n\n- [ ] x\n";
 
@@ -23,7 +29,7 @@ async fn title(db: &norn::store::CoordDb) -> String {
 #[test]
 fn a_mirror_edit_is_seen_without_a_poll() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fix().await;
         let p = f.root.join("docs/plans/x/w.md");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::fs::write_async(&p, PLAN).await.unwrap();
@@ -70,7 +76,7 @@ fn a_mirror_edit_is_seen_without_a_poll() {
 #[test]
 fn the_hooks_list_follows_the_mirror_rows() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fix().await;
         let p = f.root.join("docs/plans/x/w.md");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::fs::write_async(&p, PLAN).await.unwrap();
@@ -80,8 +86,9 @@ fn the_hooks_list_follows_the_mirror_rows() {
             f.hub.clone(),
             Arc::new(|_: &str, _| {}),
         );
-        let list = || -> Vec<String> {
-            let text = eitri::fs::read_to_string(stjorn::records::worker::list_file(&f.hub))
+        let list = async || -> Vec<String> {
+            let text = eitri::fs::read_to_string_async(stjorn::records::worker::list_file(&f.hub))
+                .await
                 .unwrap_or_default();
             let v: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
             v["mirrors"]
@@ -93,7 +100,8 @@ fn the_hooks_list_follows_the_mirror_rows() {
         };
         let mut watch = Watch::start().unwrap();
         watch.follow(&worker).await;
-        assert!(list().is_empty(), "no mirror yet: {:?}", list());
+        let listed = list().await;
+        assert!(listed.is_empty(), "no mirror yet: {listed:?}");
         stjorn::records::adopt::adopt(
             f.mirrors.lane(),
             &f.db,
@@ -105,12 +113,13 @@ fn the_hooks_list_follows_the_mirror_rows() {
         .await
         .unwrap();
         watch.follow(&worker).await;
-        assert_eq!(list(), [p.to_string_lossy()]);
+        assert_eq!(list().await, [p.to_string_lossy()]);
         mirror::forget(f.mirrors.lane(), &f.db, &p, mirror::DetachWhy::Forgot)
             .await
             .unwrap();
         watch.follow(&worker).await;
-        assert!(list().is_empty(), "forgotten: {:?}", list());
+        let listed = list().await;
+        assert!(listed.is_empty(), "forgotten: {listed:?}");
     })
 }
 

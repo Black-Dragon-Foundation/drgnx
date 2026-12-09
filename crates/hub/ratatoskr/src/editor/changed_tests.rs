@@ -42,7 +42,7 @@ fn buffers_changed_never_joins_a_thread_on_a_worker() {
         let file = repo.join("src/a.rs").to_string_lossy().into_owned();
 
         let rt = saman::Executor::new(1).unwrap();
-        let f = Arc::new(rt.block_on(async { front_in(&root) }));
+        let f = Arc::new(rt.block_on(async { front_in(b2, &root) }));
         f.core
             .presence
             .bind_projects(norn::project::Door::in_dir(b2, &root));

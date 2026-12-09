@@ -14,7 +14,14 @@ mod tests {
     use runstav::registry::Class;
     use serde_json::{Value, json};
     use std::path::PathBuf;
-    use stjorn::records::fixture::{Fix, fix};
+    use stjorn::records::fixture::Fix;
+
+    /// [`stjorn::records::fixture::fix`] from async code: one blocking hop.
+    async fn fix() -> Fix {
+        crate::clock::blocking(stjorn::records::fixture::fix)
+            .await
+            .unwrap()
+    }
 
     fn user(f: &Fix) -> Actor {
         Actor {
@@ -93,7 +100,7 @@ mod tests {
     #[test]
     fn a_new_spec_creates_its_file_adopted_and_in_the_graph() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let text = eitri::fs::read_to_string_async(file_of(&f)).await.unwrap();
             let want = saga::spec::new_text(
@@ -128,7 +135,7 @@ mod tests {
     #[test]
     fn a_write_behind_base_version_is_refused_and_writes_nothing() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let before = f.count(TX).await;
             let stale = w(json!({"record": r.record, "kind": "spec",
@@ -149,7 +156,7 @@ mod tests {
     #[test]
     fn a_section_edit_reaches_the_file_and_keeps_other_ids() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let edit = w(json!({"record": r.record, "kind": "spec",
             "sections": [{"key": "section data", "heading": "Data", "body": "New rows.\n"}],
@@ -170,7 +177,7 @@ mod tests {
     #[test]
     fn a_written_file_that_became_git_ignored_is_not_rewritten() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let before = eitri::fs::read_to_string_async(file_of(&f)).await.unwrap();
             eitri::fs::write_async(f.root.join(".gitignore"), format!("{SPEC_PATH}\n"))
@@ -193,7 +200,7 @@ mod tests {
     #[test]
     fn a_hand_edit_of_another_section_is_merged() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let p = file_of(&f);
             let hand = eitri::fs::read_to_string_async(&p)
@@ -216,7 +223,7 @@ mod tests {
     #[test]
     fn a_hand_edit_of_the_same_section_is_a_conflict() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let p = file_of(&f);
             let hand = eitri::fs::read_to_string_async(&p)
@@ -244,7 +251,7 @@ mod tests {
     #[test]
     fn remove_retires_the_section() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let edit = w(
                 json!({"record": r.record, "kind": "spec", "remove": ["section data"],
@@ -273,7 +280,7 @@ mod tests {
     #[test]
     fn an_agent_cannot_approve_by_status_or_by_text() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let me = agent(&f, "s-7", false);
             for status in ["done", "approved", "accepted"] {
@@ -304,7 +311,7 @@ mod tests {
     #[test]
     fn an_agent_write_touching_matrix_lines_is_refused() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let me = agent(&f, "s-7", false);
             let edit = w(json!({"record": r.record, "kind": "spec",
@@ -320,7 +327,7 @@ mod tests {
     #[test]
     fn a_new_agent_record_starts_proposed() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let me = agent(&f, "s-7", false);
             write_core(&f.db, &f.mirrors, &me, new_spec(SPEC_PATH))
                 .await
@@ -410,7 +417,7 @@ mod tests {
     #[test]
     fn proposed_needs_every_required_section() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = design_draft(&f, &ALL_DESIGN[..3]).await;
             reviewed(&f, &r.record).await;
             let before = f.count(TX).await;
@@ -440,7 +447,7 @@ mod tests {
     #[test]
     fn proposed_needs_a_linked_review() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = design_draft(&f, &ALL_DESIGN).await;
             let e = write_core(&f.db, &f.mirrors, &user(&f), propose(&r, json!([])))
                 .await
@@ -467,7 +474,7 @@ mod tests {
     #[test]
     fn proposed_needs_a_state_ownership_section() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let without: Vec<&str> = ALL_DESIGN
                 .iter()
                 .copied()
@@ -499,7 +506,7 @@ mod tests {
     #[test]
     fn an_agent_cannot_approve() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = design_draft(&f, &ALL_DESIGN).await;
             reviewed(&f, &r.record).await;
             let me = agent(&f, "s-7", false);
@@ -518,7 +525,7 @@ mod tests {
     #[test]
     fn the_write_is_one_tx_with_the_callers_actor() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let me = agent(&f, "s-7", false);
             // the hub's own bookkeeping of a sync is its own tx: the write is the rows of the caller
             const MINE: &str = "select count(*) from tx where actor = 'agent:s-7' and tool = 'proto:records/write'";
@@ -541,7 +548,7 @@ mod tests {
     #[test]
     fn records_read_lists_pieces_keys_links_and_version() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let v = super::super::read::read_core(
                 &f.db,
@@ -568,7 +575,7 @@ mod tests {
     #[test]
     fn another_projects_record_is_refused() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let r = created(&f).await;
             let mut other = agent(&f, "s-9", true);
             other.scope = Scope::Project {
@@ -611,7 +618,7 @@ mod tests {
     #[test]
     fn a_plans_new_tasks_are_born() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let u = user(&f);
             let got = crate::runner::effects::write_plan_as(
                 &f.db,
@@ -653,7 +660,7 @@ mod tests {
     #[test]
     fn a_new_plan_with_a_path_has_its_view_file() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let got = create_plan_core(
                 &f.db,
                 &f.mirrors,
@@ -690,7 +697,7 @@ mod tests {
     #[test]
     fn plan_from_a_draft_spec_is_refused_naming_the_gate() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let made = created(&f).await;
             let spec = made.record.clone();
             let before = f.count(TX).await;
@@ -728,7 +735,7 @@ mod tests {
     #[test]
     fn a_plan_path_under_specs_is_refused() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let e = create_plan_core(
                 &f.db,
                 &f.mirrors,
@@ -759,8 +766,8 @@ mod tests {
     #[test]
     fn an_agents_new_plan_needs_a_path() {
         saman::block_on_current(async move {
-            let f = fix();
-            let front = crate::runner::effects::tests::front_in(f._dir.path());
+            let f = fix().await;
+            let front = crate::runner::effects::tests::front(f._dir.path()).await;
             let c = Caller {
                 class: Class::Agent,
                 sid: Some("s-7".into()),
@@ -778,7 +785,7 @@ mod tests {
     #[test]
     fn a_plan_write_reaches_the_file_at_the_next_sync() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let user = user(&f);
             let got = create_plan_core(
                 &f.db,
@@ -823,7 +830,7 @@ mod tests {
     #[test]
     fn an_imported_plans_task_is_read_only_until_adopted() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let user = user(&f);
             let rel = "docs/plans/drgnx/doors.md";
             let p = f.root.join(rel);
@@ -879,7 +886,7 @@ mod tests {
     #[test]
     fn an_agents_plan_write_on_an_unadopted_plan_creates_no_task() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             let a = Actor {
                 scope: Scope::Anyone,
                 ..agent(&f, "s-plan", false)
@@ -919,7 +926,7 @@ mod tests {
     #[test]
     fn a_spec_from_records_write_is_a_mirror() {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fix().await;
             created(&f).await;
             let s = stjorn::records::mirror::state(&f.db, &file_of(&f))
                 .await

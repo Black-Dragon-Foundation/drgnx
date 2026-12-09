@@ -142,13 +142,19 @@ fn a_job_without_a_session_asks_nothing() {
 /// A front whose work.db writer publishes on the front's bus, as the hub's does, and is open (its store registered).
 async fn front(dir: &Path) -> Front {
     let bus = straumr::Bus::new(straumr::Limits::default());
-    let coord = CoordDb::spawn_with(
-        dir.join("work.db"),
-        urdr::graph::WriterOpts {
-            bus: Some(bus.clone()),
-            ..urdr::graph::WriterOpts::default()
-        },
-    );
+    let (path, b2) = (dir.join("work.db"), bus.clone());
+    let coord = crate::clock::blocking(move |b| {
+        CoordDb::spawn_with(
+            b,
+            path,
+            urdr::graph::WriterOpts {
+                bus: Some(b2),
+                ..urdr::graph::WriterOpts::default()
+            },
+        )
+    })
+    .await
+    .unwrap();
     let f = Front::with_graph(
         runstav::proof::Cap::generate().unwrap(),
         dir.join("hub-x.sock"),

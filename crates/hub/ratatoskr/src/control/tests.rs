@@ -250,7 +250,11 @@ fn macos_hang_ends_with_75_at_the_hang_limit() {
 fn a_store_thread_past_its_budget_makes_one_dump() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let (store, h) = vitni::runtime_db::open(dir.path()).unwrap();
+        let at = dir.path().to_owned();
+        let (store, h) = crate::clock::blocking(move |b| vitni::runtime_db::open(b, &at))
+            .await
+            .unwrap()
+            .unwrap();
         let beat = store.beat();
         assert_eq!(beat.now().state, State::Idle, "idle until a request runs");
         let (held, holding) = std::sync::mpsc::channel::<()>();

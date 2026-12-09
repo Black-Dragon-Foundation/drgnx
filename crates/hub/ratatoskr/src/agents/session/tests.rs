@@ -7,16 +7,32 @@ use runstav::methods::timeline::StepClass;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
+/// git ARGS in DIR (no user config), asserted to succeed: one blocking hop.
+async fn git_at(dir: &std::path::Path, args: &[&str]) {
+    let dir = dir.to_owned();
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    let ok = crate::clock::blocking(move |b| {
+        crate::proc::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(&args)
+            .current_dir(&dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status(b)
+            .unwrap()
+            .success()
+    })
+    .await
+    .unwrap();
+    assert!(ok, "git failed");
+}
+
 #[test]
 fn editor_endpoint_is_dropped() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = Front::new(
-            runstav::proof::Cap::generate().unwrap(),
-            dir.path().join("hub-x.sock"),
-            crate::store::WorkDb::spawn(dir.path().join("work.db")).unwrap(),
-            norn::store::CoordDb::spawn(dir.path().join("work.db")),
-        );
+        let f: Front = crate::runner::graph_plan_tests::front(dir.path()).await;
         let fr = &f;
         let names = move |list: Value| async move {
             fr.settings
@@ -86,26 +102,12 @@ fn an_edit_step_anchors_the_history_record_of_its_write() {
         let work = dir.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
         std::fs::create_dir_all(dir.path().join("state")).unwrap();
-        let git = |args: &[&str]| {
-            assert!(
-                crate::proc::Command::new("git")
-                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                    .args(["-c", "commit.gpgsign=false"])
-                    .args(args)
-                    .current_dir(&work)
-                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .status()
-                    .unwrap()
-                    .success()
-            )
-        };
-        git(&["init", "-q", "-b", "main"]);
+        git_at(&work, &["init", "-q", "-b", "main"]).await;
         eitri::fs::write_async(work.join("a.txt"), "one\n")
             .await
             .unwrap();
-        git(&["add", "."]);
-        git(&["commit", "-q", "-m", "base"]);
+        git_at(&work, &["add", "."]).await;
+        git_at(&work, &["commit", "-q", "-m", "base"]).await;
         let (_svc, sessions) = streams_in(dir.path(), &work).await;
         let cause = spor::Cause {
             session: Some("a1".into()),
@@ -201,37 +203,27 @@ fn an_edit_step_rescans_the_files_it_named() {
         let work = dir.path().join("work");
         std::fs::create_dir_all(&work).unwrap();
         std::fs::create_dir_all(dir.path().join("state")).unwrap();
-        let git = |args: &[&str]| {
-            assert!(
-                crate::proc::Command::new("git")
-                    .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-                    .args(["-c", "commit.gpgsign=false"])
-                    .args(args)
-                    .current_dir(&work)
-                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                    .env("GIT_CONFIG_NOSYSTEM", "1")
-                    .status()
-                    .unwrap()
-                    .success()
-            )
-        };
-        git(&["init", "-q", "-b", "main"]);
+        git_at(&work, &["init", "-q", "-b", "main"]).await;
         eitri::fs::write_async(work.join("a.txt"), "one\n")
             .await
             .unwrap();
-        git(&["add", "."]);
-        git(&["commit", "-q", "-m", "base"]);
+        git_at(&work, &["add", "."]).await;
+        git_at(&work, &["commit", "-q", "-m", "base"]).await;
         let (svc, sessions) = streams_in(dir.path(), &work).await;
         // the hub's own write of a.txt, then the file on disk
         let cause = spor::Cause {
             session: Some("a1".into()),
             ..Default::default()
         };
-        sessions
-            .of_tree(&work)
-            .expect("a checkout the editor opened")
-            .on_agent_write("a.txt", b"one\ntwo\n", "a1", cause, 10.5)
-            .unwrap();
+        let (s, at) = (sessions.clone(), work.clone());
+        crate::clock::blocking(move |b| {
+            s.of_tree(b, &at)
+                .expect("a checkout the editor opened")
+                .on_agent_write(b, "a.txt", b"one\ntwo\n", "a1", cause, 10.5)
+                .unwrap();
+        })
+        .await
+        .unwrap();
         eitri::fs::write_async(work.join("a.txt"), "one\ntwo\n")
             .await
             .unwrap();
@@ -247,7 +239,7 @@ fn an_edit_step_rescans_the_files_it_named() {
             .set_modified(later)
             .unwrap();
         let writer = crate::coord::Writer {
-            db: norn::store::CoordDb::spawn(dir.path().join("work.db")),
+            db: crate::runner::graph_plan_tests::coord(dir.path().join("work.db")).await,
             signals: Arc::new(crate::coord::Signals::default()),
         };
         let (bus, mut seen) = tokio::sync::broadcast::channel(16);

@@ -747,13 +747,8 @@ fn history_is_on_the_wire_only_when_asked() {
 
 // -- budget/raise -----------------------------------------------------------------------------------------------------
 
-fn raise_front(b: &saman::Blocking, dir: &std::path::Path) -> Front {
-    Front::new(
-        runstav::proof::Cap::generate().unwrap(),
-        dir.join("hub-x.sock"),
-        crate::store::WorkDb::spawn(dir.join("work.db")).unwrap(),
-        norn::store::CoordDb::spawn(b, dir.join("work.db")),
-    )
+async fn raise_front(dir: &std::path::Path) -> Front {
+    crate::runner::graph_plan_tests::front(dir).await
 }
 
 /// An open card of KIND (no job) about SCOPE's UNIT, pausing SESSIONS, as `reached_limit` makes it.
@@ -795,7 +790,7 @@ fn raise_params(card: u64, limits: Vec<Limit>, resume: bool) -> BudgetRaiseParam
 fn raise_sets_the_scope_that_hit_not_the_run() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = raise_front(dir.path());
+        let f = raise_front(dir.path()).await;
         let b = &f.core.budgets;
         let (w, run) = (sc(json!({"worker": "w1"})), sc(json!({"run": "job-1"})));
         b.link_up(&[w.clone(), run.clone()]);
@@ -847,7 +842,7 @@ fn an_ended_sessions_scope_leaves_and_its_spend_stays() {
 fn raise_keeps_the_scopes_other_units() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = raise_front(dir.path());
+        let f = raise_front(dir.path()).await;
         let b = &f.core.budgets;
         let w = sc(json!({"worker": "w1"}));
         b.enroll(&w);
@@ -875,7 +870,7 @@ fn raise_keeps_the_scopes_other_units() {
 fn raise_without_resume_leaves_sessions_paused() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = raise_front(dir.path());
+        let f = raise_front(dir.path()).await;
         let w = sc(json!({"worker": "w1"}));
         f.core.budgets.enroll(&w);
         f.core.budgets.set(&w, vec![lim(1.0, Unit::Usd)]);
@@ -913,7 +908,7 @@ fn raise_without_resume_leaves_sessions_paused() {
 fn a_settled_card_is_refused() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = raise_front(dir.path());
+        let f = raise_front(dir.path()).await;
         let w = sc(json!({"worker": "w1"}));
         f.core.budgets.enroll(&w);
         let card = open_card(&f, "budget", &w, Unit::Usd, &["w1"]).await;
@@ -943,7 +938,7 @@ fn a_settled_card_is_refused() {
 fn a_non_budget_card_is_refused() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = raise_front(dir.path());
+        let f = raise_front(dir.path()).await;
         let w = sc(json!({"worker": "w1"}));
         f.core.budgets.enroll(&w);
         let card = open_card(&f, "ask", &w, Unit::Usd, &["w1"]).await;
@@ -965,7 +960,7 @@ fn a_non_budget_card_is_refused() {
 fn a_session_an_ancestor_still_holds_is_named() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let dir = tempfile::tempdir().unwrap();
-        let f = raise_front(dir.path());
+        let f = raise_front(dir.path()).await;
         let b = &f.core.budgets;
         let (w, run) = (sc(json!({"worker": "w1"})), sc(json!({"run": "job-1"})));
         b.link_up(&[w.clone(), run.clone()]);
