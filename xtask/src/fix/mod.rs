@@ -183,14 +183,25 @@ fn not_checked(pkgs: &[Package], only: &[String], units: &diag::Units) -> Vec<(S
     pkgs.iter()
         .filter(|p| only.is_empty() || only.contains(&p.name))
         .filter_map(|p| {
-            let why = if units.failed.contains(&p.id) {
-                FAILED
-            } else if !units.built.contains(&p.id) {
-                SKIPPED
+            if units.failed.contains(&p.id) {
+                return Some((p.name.clone(), FAILED.to_string()));
+            }
+            let missing: Vec<&str> = p
+                .targets
+                .iter()
+                .filter(|t| !units.built.contains(&(p.id.clone(), (*t).clone())))
+                .map(String::as_str)
+                .collect();
+            if missing.is_empty() {
+                None
+            } else if missing.len() == p.targets.len() {
+                Some((p.name.clone(), SKIPPED.to_string()))
             } else {
-                return None;
-            };
-            Some((p.name.clone(), why.to_string()))
+                Some((
+                    p.name.clone(),
+                    format!("{SKIPPED} (its targets {})", missing.join(", ")),
+                ))
+            }
         })
         .collect()
 }
@@ -249,6 +260,8 @@ struct Package {
     name: String,
     /// Cargo's package id, as its messages name the package.
     id: String,
+    /// The names of its targets that a check compiles (not its build script).
+    targets: Vec<String>,
     dir: PathBuf,
     /// Its Rust edition, as rustfmt reads its files.
     edition: String,
@@ -270,6 +283,13 @@ fn workspace_packages(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<Pac
         id: String,
         manifest_path: PathBuf,
         edition: String,
+        #[serde(default)]
+        targets: Vec<T>,
+    }
+    #[derive(Deserialize)]
+    struct T {
+        name: String,
+        kind: Vec<String>,
     }
     let out = cargo()
         .args(["metadata", "--no-deps", "--format-version", "1"])
@@ -290,6 +310,12 @@ fn workspace_packages(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<Pac
                 dir: p.manifest_path.parent()?.to_path_buf(),
                 name: p.name,
                 id: p.id,
+                targets: p
+                    .targets
+                    .into_iter()
+                    .filter(|t| !t.kind.iter().any(|k| k == "custom-build"))
+                    .map(|t| t.name)
+                    .collect(),
                 edition: p.edition,
             })
         })

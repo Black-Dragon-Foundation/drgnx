@@ -79,14 +79,19 @@ async fn store() -> (tempfile::TempDir, CodeStore, TreeId, TreeId) {
 /// TREE's version of PATH with TEXT, written the way the overlay writes it (tier 1's own chunker).
 async fn put(s: &CodeStore, tree: TreeId, path: &str, text: &str) {
     let l = listed(path, text);
-    let (chunks, symbols) = hrafn::chunk::chunk_file(
-        crate::set(),
-        path,
-        Lang::Rust,
-        false,
-        text,
-        hrafn::chunk::BUDGET,
-    );
+    let (p, t) = (path.to_string(), text.to_string());
+    let (chunks, symbols) = crate::on_class(move |b| {
+        hrafn::chunk::chunk_file(
+            b,
+            crate::set(),
+            &p,
+            Lang::Rust,
+            false,
+            &t,
+            hrafn::chunk::BUDGET,
+        )
+    })
+    .await;
     let chunks: Vec<hrafn::ChunkIn> = chunks
         .into_iter()
         .map(|c| {

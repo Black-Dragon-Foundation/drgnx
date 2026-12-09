@@ -96,7 +96,9 @@ async fn store() -> (tempfile::TempDir, CodeStore, TreeId) {
 /// TREE's version of PATH with TEXT, chunked as tier 1 chunks it.
 async fn put(s: &CodeStore, tree: TreeId, path: &str, text: &str) {
     let l = listed(path, text);
-    let (chunks, symbols) = hrafn::index::built(crate::set(), &l, text.as_bytes());
+    let (l2, bytes) = (l.clone(), text.as_bytes().to_vec());
+    let (chunks, symbols) =
+        crate::on_class(move |b| hrafn::index::built(b, crate::set(), &l2, &bytes)).await;
     let row = FileRow {
         path: path.into(),
         blob: Some(l.blob),
@@ -353,14 +355,22 @@ fn a_text_outlines_as_the_indexed_file() {
     saman::block_on_current(async {
         let (_d, s, _t) = store().await;
         let indexed = outline(&s, View::Base, "src/a.rs").await.unwrap();
-        let (lang, entries) =
-            outline_text(crate::set(), "src/a.rs", RS).expect("rust has definitions");
+        let (lang, entries) = crate::on_class(|b| outline_text(b, crate::set(), "src/a.rs", RS))
+            .await
+            .expect("rust has definitions");
         assert_eq!((lang.as_str(), &entries), ("rust", &indexed.entries));
         let edited = format!("{RS}\nfn later() {{}}\n");
-        let (_, more) = outline_text(crate::set(), "src/a.rs", &edited).unwrap();
+        let (_, more) =
+            crate::on_class(move |b| outline_text(b, crate::set(), "src/a.rs", &edited))
+                .await
+                .unwrap();
         assert_eq!(more.len(), entries.len() + 1);
         assert_eq!((more[5].name.as_str(), more[5].depth), ("later", 0));
-        assert!(outline_text(crate::set(), "notes.txt", "just words\n").is_none());
+        assert!(
+            crate::on_class(|b| outline_text(b, crate::set(), "notes.txt", "just words\n"))
+                .await
+                .is_none()
+        );
     })
 }
 
@@ -468,8 +478,9 @@ fn a_markdown_files_outline_is_its_headings() {
         );
         assert_eq!(o.entries[1].sig, "## Task 1: one");
         // an editor's buffer outlines the same
-        let (_, text) =
-            outline_text(crate::set(), "docs/plan.md", MD).expect("markdown has headings");
+        let (_, text) = crate::on_class(|b| outline_text(b, crate::set(), "docs/plan.md", MD))
+            .await
+            .expect("markdown has headings");
         assert_eq!(text, o.entries);
     })
 }

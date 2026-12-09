@@ -1992,11 +1992,15 @@ mod tests {
 
     // ---- the review's findings: flooding, writes that block, offsets the hub must not trust ----
 
-    /// Runs F on a thread and fails the test, instead of hanging it, when F has not returned within SECS.
-    fn within<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
+    /// Runs F on a thread, with that thread's own token, and fails the test, instead of hanging it, when F has not
+    /// returned within SECS.
+    fn within<T: Send + 'static>(
+        secs: u64,
+        f: impl FnOnce(&saman::Blocking) -> T + Send + 'static,
+    ) -> T {
         let (tx, rx) = mpsc::channel();
-        saman::spawn_thread("hrafn-within", move |_b| {
-            saman::delivered(tx.send(f()), "within");
+        saman::spawn_thread("hrafn-within", move |b| {
+            saman::delivered(tx.send(f(b)), "within");
         })
         .expect("a thread for the call");
         rx.recv_timeout(Duration::from_secs(secs))
@@ -2094,9 +2098,9 @@ mod tests {
 
     #[test]
     fn an_init_written_to_a_worker_that_never_reads_is_cut_at_the_start_deadline() {
-        saman::entry(|b| {
+        saman::entry(|_| {
             let (mut w, kills, done) = deaf(true);
-            let e = within(10, move || w.chunk(b, "a.x", false, "text", 100)).unwrap_err();
+            let e = within(10, move |b| w.chunk(b, "a.x", false, "text", 100)).unwrap_err();
             assert!(matches!(e, WorkerError::File(_)), "{e:?}");
             assert_eq!(kills.load(Ordering::SeqCst), 1);
             drop(done);
@@ -2106,10 +2110,10 @@ mod tests {
 
     #[test]
     fn a_request_written_to_a_worker_that_stops_reading_is_cut_at_the_request_deadline() {
-        saman::entry(|b| {
+        saman::entry(|_| {
             let (mut w, kills, done) = deaf(false);
             let text = "y".repeat(1 << 20);
-            let e = within(10, move || w.chunk(b, "a.x", false, &text, 100)).unwrap_err();
+            let e = within(10, move |b| w.chunk(b, "a.x", false, &text, 100)).unwrap_err();
             assert!(matches!(e, WorkerError::File(_)), "{e:?}");
             assert_eq!(kills.load(Ordering::SeqCst), 1);
             drop(done);
@@ -2496,6 +2500,7 @@ mod tests {
             starts_as in proptest::collection::vec(modes(), 0..14),
             ops in proptest::collection::vec(ops(), 1..30),
         ) {
+            saman::entry(|b| -> Result<(), proptest::test_runner::TestCaseError> {
             let (starts, kills) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
             let queue = Arc::new(Mutex::new(starts_as.iter().copied().collect::<std::collections::VecDeque<_>>()));
             let mut model_queue: std::collections::VecDeque<Mode> = starts_as.into_iter().collect();
@@ -2537,10 +2542,10 @@ mod tests {
                     }
                     request => {
                         let got = match request {
-                            Op::Chunk => w.chunk("a.x", false, "t", 100).map(drop),
-                            Op::Find => w.find("p", "t").map(drop),
-                            Op::Folds => w.folds("t").map(drop),
-                            _ => w.scan("t", 0).map(drop),
+                            Op::Chunk => w.chunk(b, "a.x", false, "t", 100).map(drop),
+                            Op::Find => w.find(b, "p", "t").map(drop),
+                            Op::Folds => w.folds(b, "t").map(drop),
+                            _ => w.scan(b, "t", 0).map(drop),
                         };
                         match model {
                             Seen::Dead | Seen::Stopped => {
@@ -2578,6 +2583,9 @@ mod tests {
                 starts.load(Ordering::SeqCst),
                 "every process started is ended"
             );
+            Ok(())
+            })
+            .expect("the test thread takes the token")?;
         }
     }
 }

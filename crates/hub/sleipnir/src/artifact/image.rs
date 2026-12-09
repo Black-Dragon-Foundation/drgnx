@@ -139,8 +139,12 @@ fn join(dir: &str, rel: &str) -> String {
 
 /// CI's tag of the image built from CONTAINERFILE in TREE: `image-tag.sh`'s rule, byte for byte. Err names the source a
 /// `COPY` takes that the tree lacks (never a tag of part of the inputs).
-pub fn image_tag(tree: &dyn TreeFiles, containerfile: &str) -> villa::Result<String> {
-    tag_at(tree, containerfile, 0).map_err(villa::Error::invalid)
+pub fn image_tag(
+    b: &saman::Blocking,
+    tree: &dyn TreeFiles,
+    containerfile: &str,
+) -> villa::Result<String> {
+    tag_at(b, tree, containerfile, 0).map_err(villa::Error::invalid)
 }
 
 fn tag_at(

@@ -594,8 +594,8 @@ impl Rule for RenameLeaveTypes {
     }
 }
 
-/// B needs A and A fails: rustc never compiles B, so B's site is never seen. The run is incomplete, not "no site left":
-/// the report names both packages, and the command fails.
+/// B needs A and A fails: rustc never compiles B, so B's site is never seen (B's build script compiles, but it is not
+/// B's code). The run is incomplete, not "no site left": the report names both packages, and the command fails.
 #[test]
 fn a_package_that_rustc_never_checked_makes_the_run_incomplete() {
     let dir = copy_case("dep_failed");

@@ -104,7 +104,9 @@ async fn store() -> (tempfile::TempDir, CodeStore, TreeId) {
 /// TREE's version of PATH with TEXT, as the overlay writes it.
 async fn put(s: &CodeStore, t: TreeId, path: &str, text: &str) {
     let l = listed(path, text);
-    let (chunks, symbols, refs) = hrafn::index::built_refs(crate::set(), &l, text.as_bytes());
+    let (l2, bytes) = (l.clone(), text.as_bytes().to_vec());
+    let (chunks, symbols, refs) =
+        crate::on_class(move |b| hrafn::index::built_refs(b, crate::set(), &l2, &bytes)).await;
     let row = FileRow {
         path: path.into(),
         blob: Some(l.blob.clone()),

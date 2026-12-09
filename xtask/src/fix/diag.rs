@@ -45,13 +45,26 @@ struct Line {
     /// The package the message is of (cargo's package id).
     #[serde(default)]
     package_id: Option<String>,
+    /// The target an artifact is of.
+    #[serde(default)]
+    target: Option<Target>,
 }
 
-/// What one check compiled, by cargo's package id: the packages that rustc checked a target of (a
-/// `compiler-artifact`, fresh or not), and those with an error.
+#[derive(Deserialize)]
+struct Target {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    kind: Vec<String>,
+}
+
+/// What one check compiled, by cargo's package id: each target that rustc checked, with its package (a
+/// `compiler-artifact`, fresh or not; a build script is not the package's code, and runs before its dependencies are
+/// checked), and the packages with an error.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Units {
-    pub built: BTreeSet<String>,
+    /// (package id, target name).
+    pub built: BTreeSet<(String, String)>,
     pub failed: BTreeSet<String>,
 }
 
@@ -67,7 +80,11 @@ pub fn units(out: &str) -> Units {
         };
         match l.reason.as_str() {
             "compiler-artifact" => {
-                u.built.insert(id);
+                if let Some(t) = l.target
+                    && !t.kind.iter().any(|k| k == "custom-build")
+                {
+                    u.built.insert((id, t.name));
+                }
             }
             "compiler-message" if l.message.as_ref().is_some_and(|m| m.level == "error") => {
                 u.failed.insert(id);
