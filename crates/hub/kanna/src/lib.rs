@@ -442,16 +442,29 @@ mod tests {
             let file = dir.path().join("memory.events");
             // the whole file, as the kernel gives it: made again by a rename
             let count = Arc::new(AtomicU64::new(0));
+            // the file is written on the blocking class, never on the test's runtime thread
             let set = {
                 let (dir, count) = (dir.path().to_path_buf(), count.clone());
                 move |high: u64| {
                     count.store(high, Ordering::SeqCst);
-                    let tmp = dir.join("memory.tmp");
-                    eitri::fs::write(&tmp, format!("low 0\nhigh {high}\nmax 0\noom 0\n")).unwrap();
-                    eitri::fs::rename(&tmp, dir.join("memory.events")).unwrap();
+                    let dir = dir.clone();
+                    async move {
+                        crate::clock::blocking(move |b| {
+                            let tmp = dir.join("memory.tmp");
+                            eitri::fs::write(
+                                b,
+                                &tmp,
+                                format!("low 0\nhigh {high}\nmax 0\noom 0\n"),
+                            )
+                            .unwrap();
+                            eitri::fs::rename(b, &tmp, dir.join("memory.events")).unwrap();
+                        })
+                        .await
+                        .unwrap();
+                    }
                 }
             };
-            set(0);
+            set(0).await;
             let stops = Arc::new(AtomicUsize::new(0));
             let seen = stops.clone();
             let watch = crate::clock::spawn_untracked(module_path!(), {
@@ -475,7 +488,7 @@ mod tests {
                             if stops.load(Ordering::SeqCst) >= n {
                                 return Some(());
                             }
-                            set(count.load(Ordering::SeqCst) + 1);
+                            set(count.load(Ordering::SeqCst) + 1).await;
                             None
                         }
                     })

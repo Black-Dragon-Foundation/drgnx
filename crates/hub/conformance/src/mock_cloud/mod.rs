@@ -881,17 +881,21 @@ pub fn run(b: &saman::Blocking, args: &[String]) {
     )));
     if let Some(pid) = one("--parent").and_then(|p| p.parse::<i32>().ok()) {
         let st = st.clone();
-        crate::go(move || {
+        // the watch thread's own token: the caller's cannot leave its thread
+        saman::spawn_thread("ratatoskr-mock", move |b| {
             while !crate::parent_gone(b, pid) {
                 stund::sleep_blocking(std::time::Duration::from_secs(1));
             }
             saman::lock(&st).reset_data(b);
             std::process::exit(0);
-        });
+        })
+        .unwrap_or_else(|e| crate::die(&format!("cannot start a thread: {e}")));
     }
     crate::announce("MOCK-CLOUD-PORT", &listener);
     for c in listener.incoming().flatten() {
         let st = st.clone();
-        crate::go(move || serve(c, st));
+        // each connection's thread has its own token
+        saman::spawn_thread("ratatoskr-mock", move |b| serve(b, c, st))
+            .unwrap_or_else(|e| crate::die(&format!("cannot start a thread: {e}")));
     }
 }

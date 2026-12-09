@@ -109,10 +109,40 @@ impl Root {
         self.base_env_from(b, extra, |k| std::env::var(k).ok())
     }
 
-    /// [`Root::base_env`] with the caller's environment read through GET.
+    /// [`Root::base_env`] with the caller's environment read through GET: the stand-in machine's files written, then
+    /// [`Root::env_vars`].
     fn base_env_from(
         &self,
         b: &saman::Blocking,
+        extra: Vec<(String, String)>,
+        get: impl Fn(&str) -> Option<String>,
+    ) -> BTreeMap<String, String> {
+        // the stand-in machine the hub reads for the battery, the load and the disk floor: on AC, quiet, with room,
+        // whatever the build machine's state (a full desktop disk paused tier 2 in the hub tests, 2026-11-24)
+        let q = self.path().join("q");
+        // a stand-in that is missing reads as the machine's own state: not fatal to the scenario
+        annall::done(
+            std::fs::create_dir_all(q.join("devices/system/cpu")),
+            "make the stand-in machine's folder",
+        );
+        for (f, text) in [
+            ("devices/system/cpu/online", "0-3\n"),
+            ("loadavg", "0.00 0.00 0.00 1/100 1\n"),
+            ("statvfs", "1099511627776 2199023255552\n"),
+        ] {
+            annall::done(
+                eitri::fs::write(b, q.join(f), text),
+                "write a stand-in machine file",
+            );
+        }
+        self.quiet_machine(b);
+        self.env_vars(extra, get)
+    }
+
+    /// The environment of [`Root::base_env`] alone, with the caller's environment read through GET: no file is
+    /// written, so a step's variables ([`root_vars`]) are read with no blocking work.
+    fn env_vars(
+        &self,
         extra: Vec<(String, String)>,
         get: impl Fn(&str) -> Option<String>,
     ) -> BTreeMap<String, String> {
@@ -154,25 +184,6 @@ impl Root {
         ] {
             vars.insert(k.into(), v);
         }
-        // the stand-in machine the hub reads for the battery, the load and the disk floor: on AC, quiet, with room,
-        // whatever the build machine's state (a full desktop disk paused tier 2 in the hub tests, 2026-11-24)
-        let q = self.path().join("q");
-        // a stand-in that is missing reads as the machine's own state: not fatal to the scenario
-        annall::done(
-            std::fs::create_dir_all(q.join("devices/system/cpu")),
-            "make the stand-in machine's folder",
-        );
-        for (f, text) in [
-            ("devices/system/cpu/online", "0-3\n"),
-            ("loadavg", "0.00 0.00 0.00 1/100 1\n"),
-            ("statvfs", "1099511627776 2199023255552\n"),
-        ] {
-            annall::done(
-                eitri::fs::write(b, q.join(f), text),
-                "write a stand-in machine file",
-            );
-        }
-        self.quiet_machine(b);
         vars.extend(extra);
         vars
     }
@@ -210,11 +221,11 @@ pub fn stalls(b: &saman::Blocking, root: &Root) -> Option<String> {
 
 /// The variables of ROOT's paths (`$ROOT $SOCKET $CAP $LOCK …`): what a hub started there would use, whether or not
 /// one runs (a `root` step, or a detached hub that `ensure` started).
-pub fn root_vars(b: &saman::Blocking, root: &Root) -> BTreeMap<&'static str, String> {
+pub fn root_vars(root: &Root) -> BTreeMap<&'static str, String> {
     layout_vars(
         root,
         &Env {
-            vars: root.base_env(b, vec![]),
+            vars: root.env_vars(vec![], |k| std::env::var(k).ok()),
             uid: unsafe { libc::geteuid() },
         },
     )
@@ -456,7 +467,7 @@ impl Hub {
             if ping(&self.socket) {
                 return Ok(());
             }
-            if deadline.left().is_zero() {
+            if deadline.left(b).is_zero() {
                 return Err(format!(
                     "no ping answer on {} within {} ms; the hub's log:\n{}",
                     self.socket.display(),
@@ -542,8 +553,8 @@ impl Deadline {
     }
 
     /// The time left now (zero: the wait is over), looking at the hub.
-    pub fn left(&mut self) -> Duration {
-        let blocked = self.pid.is_some_and(blocked_on_disk);
+    pub fn left(&mut self, b: &saman::Blocking) -> Duration {
+        let blocked = self.pid.is_some_and(|pid| blocked_on_disk(b, pid));
         self.left_at(Instant::now(), blocked)
     }
 }
@@ -850,6 +861,7 @@ impl Conn {
     /// The first buffered or arriving line that matches; earlier non-matching lines stay buffered.
     pub(crate) fn expect(
         &mut self,
+        b: &saman::Blocking,
         pattern: &Value,
         within: Duration,
         caps: &mut Captures,
@@ -872,7 +884,7 @@ impl Conn {
         let mut deadline = Deadline::new(within, self.hub_pid);
         let mut seen: Vec<String> = Vec::new();
         loop {
-            let left = deadline.left();
+            let left = deadline.left(b);
             // in slices, so the hub is looked at while the line is awaited
             match self.fetch(left.min(SLICE)) {
                 Err(RecvTimeoutError::Timeout) if !left.is_zero() => continue,
@@ -913,12 +925,13 @@ impl Conn {
     /// buffered for the next `expect`.
     pub(crate) fn settle_pending(
         &mut self,
+        b: &saman::Blocking,
         id: i64,
         requested: i64,
         within: Duration,
     ) -> Result<(), String> {
         let mut held = Vec::new();
-        let mut reply = self.answer(id, within, &mut held)?;
+        let mut reply = self.answer(b, id, within, &mut held)?;
         let pending = reply
             .pointer("/result/pending")
             .and_then(Value::as_array)
@@ -930,7 +943,7 @@ impl Conn {
             let request = serde_json::json!({"id": confirm, "method": "config/settings-confirm",
                 "params": {"id": p["id"], "allow": true}});
             self.send_line(&request.to_string(), true)?;
-            let answer = self.answer(confirm, within, &mut held)?;
+            let answer = self.answer(b, confirm, within, &mut held)?;
             if answer.pointer("/result/applied") != Some(&Value::Bool(true)) {
                 return Err(format!("the confirm of {p} was not applied: {answer}"));
             }
@@ -950,13 +963,14 @@ impl Conn {
     /// The reply (a result or an error) to the request ID; the lines before it go to HELD.
     fn answer(
         &mut self,
+        b: &saman::Blocking,
         id: i64,
         within: Duration,
         held: &mut Vec<String>,
     ) -> Result<Value, String> {
         let mut deadline = Deadline::new(within, self.hub_pid);
         loop {
-            let left = deadline.left();
+            let left = deadline.left(b);
             match self.fetch(left.min(SLICE)) {
                 Err(RecvTimeoutError::Timeout) if !left.is_zero() => continue,
                 Ok(Some(line)) => {

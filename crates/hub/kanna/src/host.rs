@@ -169,7 +169,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<HostArgs
 }
 
 /// `ratatoskr browser-host …`: parse, check the layer, take the two fds, [`serve`]. Its exit code.
-pub fn main(args: Vec<OsString>) -> i32 {
+pub fn main(b: &saman::Blocking, args: Vec<OsString>) -> i32 {
     let a = match parse(args) {
         Ok(a) => a,
         Err(e) => {
@@ -179,7 +179,7 @@ pub fn main(args: Vec<OsString>) -> i32 {
     };
     // before anything else: an unlayered host touches no fd and makes no dir
     if !a.unconfined
-        && let Err(why) = check_layered()
+        && let Err(why) = check_layered(b)
     {
         annall::err_line(&format!(
             "ratatoskr browser-host: refusing to run outside the browser layer: {why}"

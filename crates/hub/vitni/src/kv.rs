@@ -66,46 +66,50 @@ mod tests {
     /// second delete says it was not there; the other keys stay.
     #[test]
     fn kv_del_removes_the_key() {
-        saman::block_on_current(async move {
+        saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
-            let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
-            kv_set(&db, "vectors.pin.desk", "ab12").await;
-            kv_set(&db, "vectors.pin.team", "cd34").await;
-            assert!(kv_del(&db, "vectors.pin.desk").await);
-            assert_eq!(kv_get(&db, "vectors.pin.desk").await, None);
-            let rows: i64 = db
-                .read(|c| {
-                    Ok(c.query_row(
-                        "select count(*) from kv where key = 'vectors.pin.desk'",
-                        [],
-                        |r| r.get(0),
-                    )?)
-                })
-                .await
-                .unwrap();
-            assert_eq!(rows, 0, "no row left behind");
-            assert!(!kv_del(&db, "vectors.pin.desk").await);
-            assert_eq!(
-                kv_get(&db, "vectors.pin.team").await.as_deref(),
-                Some("cd34")
-            );
-            (dir, store)
+            let (store, db) = crate::runtime_db::open(b, dir.path()).unwrap();
+            saman::block_on_current(async move {
+                kv_set(&db, "vectors.pin.desk", "ab12").await;
+                kv_set(&db, "vectors.pin.team", "cd34").await;
+                assert!(kv_del(&db, "vectors.pin.desk").await);
+                assert_eq!(kv_get(&db, "vectors.pin.desk").await, None);
+                let rows: i64 = db
+                    .read(|c| {
+                        Ok(c.query_row(
+                            "select count(*) from kv where key = 'vectors.pin.desk'",
+                            [],
+                            |r| r.get(0),
+                        )?)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(rows, 0, "no row left behind");
+                assert!(!kv_del(&db, "vectors.pin.desk").await);
+                assert_eq!(
+                    kv_get(&db, "vectors.pin.team").await.as_deref(),
+                    Some("cd34")
+                );
+            });
+            store.shutdown();
+            drop(dir);
         })
-        .1
-        .shutdown();
+        .unwrap();
     }
 
     #[test]
     fn a_set_key_is_replaced() {
-        saman::block_on_current(async move {
+        saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
-            let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
-            kv_set(&db, "gateway_port", "1").await;
-            kv_set(&db, "gateway_port", "2").await;
-            assert_eq!(kv_get(&db, "gateway_port").await.as_deref(), Some("2"));
-            (dir, store)
+            let (store, db) = crate::runtime_db::open(b, dir.path()).unwrap();
+            saman::block_on_current(async move {
+                kv_set(&db, "gateway_port", "1").await;
+                kv_set(&db, "gateway_port", "2").await;
+                assert_eq!(kv_get(&db, "gateway_port").await.as_deref(), Some("2"));
+            });
+            store.shutdown();
+            drop(dir);
         })
-        .1
-        .shutdown();
+        .unwrap();
     }
 }

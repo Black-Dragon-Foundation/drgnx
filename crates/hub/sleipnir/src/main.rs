@@ -32,6 +32,17 @@ const USAGE: &str = "usage: sleipnir serve --root DIR --prefix P --hub-id H --pr
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    match saman::entry(|b| run(b, args)) {
+        Ok(code) => code,
+        Err(e) => {
+            annall::eline!("sleipnir: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// One mode of the binary, on the main thread's token.
+fn run(b: &saman::Blocking, args: Vec<String>) -> ExitCode {
     // started as `brew`: a Mac job's brew shim (darwin::brew)
     #[cfg(all(feature = "runner", target_os = "macos"))]
     if std::env::args_os()
@@ -55,17 +66,17 @@ fn main() -> ExitCode {
                 Ok(held) => held,
                 Err(why) => return job_setup_failed(dir, &why.to_string()),
             };
-            job_exec(dir)
+            job_exec(b, dir)
         }
         ["job-helper", ref rest @ ..] => job_helper(rest),
-        ["files-fetch", ref rest @ ..] => files_fetch(rest),
-        ["serve", ref rest @ ..] => serve(rest),
-        ["watchdog", ref rest @ ..] => watchdog(rest),
-        ["bench", "--root", root, "--image", image] => bench(root, image),
-        ["tools", "--root", root, ref pins @ ..] => tools(root, pins),
+        ["files-fetch", ref rest @ ..] => files_fetch(b, rest),
+        ["serve", ref rest @ ..] => serve(b, rest),
+        ["watchdog", ref rest @ ..] => watchdog(b, rest),
+        ["bench", "--root", root, "--image", image] => bench(b, root, image),
+        ["tools", "--root", root, ref pins @ ..] => tools(b, root, pins),
         ["setup", "io", "--root", root] => setup_io(root),
         #[cfg(feature = "sync")]
-        ["git-receive", "--root", root, repo] => sync::git_receive(root, repo),
+        ["git-receive", "--root", root, repo] => sync::git_receive(b, root, repo),
         #[cfg(feature = "sync")]
         ["credential-helper", sock, op] => sync::credential_helper(sock, op),
         #[cfg(all(feature = "sync", feature = "test-hooks"))]
@@ -79,10 +90,10 @@ fn main() -> ExitCode {
             sha,
             "--size",
             size,
-        ] => sync::bundle(root, repo, sha, size),
+        ] => sync::bundle(b, root, repo, sha, size),
         #[cfg(all(feature = "sync", feature = "test-hooks"))]
         ["sync-fetch", "--root", root, "--repo", repo, "--url", url] => {
-            sync::fetch(root, repo, url)
+            sync::fetch(b, root, repo, url)
         }
         _ => {
             annall::eline!("{USAGE}");
@@ -144,7 +155,7 @@ fn files_fetch(b: &saman::Blocking, args: &[&str]) -> ExitCode {
 }
 
 #[cfg(not(feature = "runner"))]
-fn files_fetch(_args: &[&str]) -> ExitCode {
+fn files_fetch(_b: &saman::Blocking, _args: &[&str]) -> ExitCode {
     annall::eline!("sleipnir files-fetch: built without the runner feature");
     ExitCode::from(2)
 }
@@ -197,7 +208,7 @@ fn serve(b: &saman::Blocking, args: &[&str]) -> ExitCode {
 /// A runner serves only where it can run jobs: Linux with a systemd user manager, or a Mac, built with the `runner`
 /// feature.
 #[cfg(not(all(feature = "runner", any(target_os = "linux", target_os = "macos"))))]
-fn serve(_args: &[&str]) -> ExitCode {
+fn serve(_b: &saman::Blocking, _args: &[&str]) -> ExitCode {
     annall::eline!(
         "sleipnir serve: runners serve only on Linux with a systemd user manager, or on a Mac"
     );
@@ -217,7 +228,7 @@ fn watchdog(b: &saman::Blocking, args: &[&str]) -> ExitCode {
 
 /// A watchdog runs only in drgnx's Linux images, built with the `runner` feature; anywhere else it refuses.
 #[cfg(not(all(feature = "runner", target_os = "linux")))]
-fn watchdog(_args: &[&str]) -> ExitCode {
+fn watchdog(_b: &saman::Blocking, _args: &[&str]) -> ExitCode {
     annall::eline!("sleipnir watchdog: only in drgnx's Linux cloud images");
     ExitCode::from(2)
 }
@@ -258,7 +269,7 @@ fn bench(b: &saman::Blocking, root: &str, image: &str) -> ExitCode {
 }
 
 #[cfg(not(all(feature = "runner", target_os = "linux")))]
-fn bench(_root: &str, _image: &str) -> ExitCode {
+fn bench(_b: &saman::Blocking, _root: &str, _image: &str) -> ExitCode {
     annall::eline!("sleipnir bench: runners run only on Linux with a systemd user manager");
     ExitCode::from(2)
 }
@@ -266,7 +277,7 @@ fn bench(_root: &str, _image: &str) -> ExitCode {
 /// A Mac's toolchains: each pin installed into ROOT by the user's `mise` and recorded; the outcomes and the features the
 /// root now offers, as JSON on stdout. Run by the hub at `runner add` and `runner check`, outside any job sandbox.
 #[cfg(all(feature = "runner", target_os = "macos"))]
-fn tools(root: &str, pins: &[&str]) -> ExitCode {
+fn tools(b: &saman::Blocking, root: &str, pins: &[&str]) -> ExitCode {
     use sleipnir::darwin::tools;
     let root = std::path::Path::new(root);
     if !root.is_absolute() {
@@ -279,9 +290,7 @@ fn tools(root: &str, pins: &[&str]) -> ExitCode {
     };
     let pins: Vec<String> = pins.iter().map(|p| p.to_string()).collect();
     // a step of its own process: no runtime owns this thread
-    let outcomes = match saman::entry(|b| {
-        tools::install(b, &mise, root, sleipnir::darwin::sandbox::PATH, &pins)
-    }) {
+    let outcomes = match tools::install(b, &mise, root, sleipnir::darwin::sandbox::PATH, &pins) {
         Ok(o) => o,
         Err(e) => {
             annall::eline!("sleipnir tools: {e}");
@@ -297,7 +306,7 @@ fn tools(root: &str, pins: &[&str]) -> ExitCode {
 }
 
 #[cfg(not(all(feature = "runner", target_os = "macos")))]
-fn tools(_root: &str, _pins: &[&str]) -> ExitCode {
+fn tools(_b: &saman::Blocking, _root: &str, _pins: &[&str]) -> ExitCode {
     annall::eline!("sleipnir tools: a Mac runner's step");
     ExitCode::from(2)
 }
@@ -367,7 +376,7 @@ fn job_exec(b: &saman::Blocking, dir: &std::path::Path) -> ExitCode {
 /// A Mac's job-exec: the command under `sandbox-exec` (`darwin::jobexec`; anything else is refused), and a networked
 /// job's proxy (`darwin::proxy`) for its life; a proxy that can't start fails the job's setup.
 #[cfg(target_os = "macos")]
-fn job_exec(dir: &std::path::Path) -> ExitCode {
+fn job_exec(b: &saman::Blocking, dir: &std::path::Path) -> ExitCode {
     match sleipnir::linux::jobexec::JobExec::read(dir) {
         Ok(spec) => {
             let wants = spec
@@ -388,16 +397,10 @@ fn job_exec(dir: &std::path::Path) -> ExitCode {
                 .as_ref()
                 .err()
                 .map(|e| format!("the job's proxy: {e}"));
-            // job-exec's own process: no runtime owns this thread, so it shows the token
-            let ran = saman::entry(|b| sleipnir::darwin::jobexec::run_with(b, dir, &spec, setup));
+            // job-exec's own process: no runtime owns this thread, so it has the main thread's token
+            sleipnir::darwin::jobexec::run_with(b, dir, &spec, setup);
             drop(proxy);
-            match ran {
-                Ok(_) => ExitCode::SUCCESS,
-                Err(e) => {
-                    annall::eline!("sleipnir job-exec: {}: {e}", dir.display());
-                    ExitCode::from(2)
-                }
-            }
+            ExitCode::SUCCESS
         }
         Err(e) => {
             annall::eline!("sleipnir job-exec: {}: {e}", dir.display());
@@ -409,7 +412,7 @@ fn job_exec(dir: &std::path::Path) -> ExitCode {
 /// Jobs run under a systemd user manager and cgroup v2, or on a Mac under Seatbelt: anywhere else every job is
 /// refused, never run unconfined.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn job_exec(_dir: &std::path::Path) -> ExitCode {
+fn job_exec(_b: &saman::Blocking, _dir: &std::path::Path) -> ExitCode {
     annall::eline!(
         "sleipnir job-exec: jobs run only on Linux with a systemd user manager, or on a Mac"
     );

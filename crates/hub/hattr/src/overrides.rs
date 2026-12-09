@@ -716,6 +716,30 @@ mod tests {
         }
     }
 
+    /// `runtime.db` and `decisions.db` in DIR, opened on the blocking `FS` class: each store and its handle.
+    async fn open_both(
+        dir: &std::path::Path,
+    ) -> (urdr::Store, urdr::Handle, urdr::Store, urdr::Handle) {
+        let dir = dir.to_path_buf();
+        saman::blocking::FS
+            .run("hattr-test-open", move |b| {
+                let (runtime_store, db) = vitni::runtime_db::open(b, &dir).unwrap();
+                let (kept_store, kept) = vitni::decisions_db::open(b, &dir).unwrap();
+                (runtime_store, db, kept_store, kept)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// [`rig`] for an async test: made on the blocking `FS` class, never on the test's runtime thread.
+    async fn rig_on_fs(text: &str) -> Rig {
+        let text = text.to_owned();
+        saman::blocking::FS
+            .run("hattr-test-rig", move |b| rig(b, &text))
+            .await
+            .unwrap()
+    }
+
     async fn settings(r: &Rig) -> Settings {
         let s = Settings::new();
         s.open(r.dir.path().to_path_buf(), r.db.clone());
@@ -748,9 +772,9 @@ mod tests {
     #[test]
     fn project_beats_global_beats_file_beats_default() {
         saman::block_on_current(async move {
-            let bare = rig("");
+            let bare = rig_on_fs("").await;
             assert_eq!(default(&settings(&bare).await, None).0, Value::Null);
-            let r = rig("agents.default = \"file\"\n");
+            let r = rig_on_fs("agents.default = \"file\"\n").await;
             let s = settings(&r).await;
             assert_eq!(default(&s, None), (json!("file"), true));
             assert_eq!(default(&s, Some("p")), (json!("file"), false));
@@ -783,7 +807,7 @@ mod tests {
     #[test]
     fn empty_clears() {
         saman::block_on_current(async move {
-            let r = rig("agents.default = \"file\"\n");
+            let r = rig_on_fs("agents.default = \"file\"\n").await;
             let s = settings(&r).await;
             s.set_overrides(None, vec![o("agents.default", json!("g"))])
                 .await
@@ -805,7 +829,7 @@ mod tests {
     #[test]
     fn persists_across_restart() {
         saman::block_on_current(async move {
-            let r = rig("");
+            let r = rig_on_fs("").await;
             let s = settings(&r).await;
             let providers = json!({"mine": {"kind": "openai", "url": "https://llm.example/v1",
                                          "key_env": "MINE_KEY", "caps": ["chat"]}});
@@ -841,14 +865,16 @@ mod tests {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let start = |dir: &std::path::Path| {
-                let (runtime_store, db) = vitni::runtime_db::open(dir).unwrap();
-                let (kept_store, kept) = vitni::decisions_db::open(dir).unwrap();
-                let s = Settings::new();
-                s.open(dir.to_path_buf(), db);
-                s.keep_overrides(kept);
-                (runtime_store, kept_store, s)
+                let dir = dir.to_path_buf();
+                async move {
+                    let (runtime_store, db, kept_store, kept) = open_both(&dir).await;
+                    let s = Settings::new();
+                    s.open(dir, db);
+                    s.keep_overrides(kept);
+                    (runtime_store, kept_store, s)
+                }
             };
-            let (runtime_store, kept_store, s) = start(dir.path());
+            let (runtime_store, kept_store, s) = start(dir.path()).await;
             s.refresh().await;
             s.set_overrides(None, vec![o("agents.default", json!("g"))])
                 .await
@@ -864,7 +890,7 @@ mod tests {
             c.execute("update meta set value = '6' where key = 'schema'", [])
                 .unwrap();
             drop(c);
-            let (_runtime_store, _kept_store, again) = start(dir.path());
+            let (_runtime_store, _kept_store, again) = start(dir.path()).await;
             again.refresh().await;
             assert_eq!(default(&again, None), (json!("g"), true));
             assert_eq!(roles(&again, Some("p")), (chain("proj"), true));
@@ -877,8 +903,7 @@ mod tests {
     fn the_carry_over_moves_the_old_kv_sets_once() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let (runtime_store, db) = vitni::runtime_db::open(dir.path()).unwrap();
-            let (kept_store, kept) = vitni::decisions_db::open(dir.path()).unwrap();
+            let (runtime_store, db, kept_store, kept) = open_both(dir.path()).await;
             let global = to_text(&[o("agents.default", json!("old"))]);
             let project = to_text(&[o("ai.roles", chain("proj"))]);
             vitni::kv::kv_set(&db, "settings-override:global", &global).await;
@@ -928,7 +953,7 @@ mod tests {
     #[test]
     fn a_project_never_overrides_a_global_setting() {
         saman::block_on_current(async move {
-            let r = rig("");
+            let r = rig_on_fs("").await;
             let s = settings(&r).await;
             let profiles = json!({"evil": {"command": ["sh", "-c", "x"]}});
             for (name, value) in [
@@ -986,7 +1011,7 @@ mod tests {
     #[test]
     fn a_bad_value_has_a_path() {
         saman::block_on_current(async move {
-            let r = rig("");
+            let r = rig_on_fs("").await;
             let s = settings(&r).await;
             let path = |e: runstav::wire::Error| e.path.unwrap();
             let bad = |list| async { s.set_overrides(None, list).await.err().unwrap() };
@@ -1013,7 +1038,7 @@ mod tests {
     #[test]
     fn unknown_name_refused() {
         saman::block_on_current(async move {
-            let r = rig("");
+            let r = rig_on_fs("").await;
             let s = settings(&r).await;
             let e = s
                 .set_overrides(None, vec![o("drgnx-no-such", json!(1))])
@@ -1032,7 +1057,7 @@ mod tests {
     #[test]
     fn racing_sets_and_refreshes_agree() {
         saman::Executor::new(4).unwrap().block_on(async move {
-            let r = rig("agents.mcp = [\"f0\"]\n");
+            let r = rig_on_fs("agents.mcp = [\"f0\"]\n").await;
             let s = std::sync::Arc::new(settings(&r).await);
             let file = r.dir.path().join("settings.toml");
             let mut tasks = Vec::new();
@@ -1066,11 +1091,17 @@ mod tests {
                 mem[0].value.as_str(),
                 "published"
             );
+            let dir = r.dir.path().to_path_buf();
+            let read = saman::blocking::FS
+                .run("hattr-test-load", move |b| {
+                    crate::Settings::load(b, &dir, &crate::Kv::default())
+                        .values
+                        .agents_mcp
+                })
+                .await
+                .unwrap();
             assert_eq!(
-                cur.loaded.values.agents_mcp,
-                crate::Settings::load(r.dir.path(), &crate::Kv::default())
-                    .values
-                    .agents_mcp,
+                cur.loaded.values.agents_mcp, read,
                 "over the file's last read"
             );
         })

@@ -30,8 +30,21 @@ fn v(x: [f32; 4]) -> Vec<f32> {
     x.to_vec()
 }
 
-fn writer(b: &saman::Blocking, dir: &Path) -> VectorCache {
-    VectorCache::open_writer(b, dir, &fp('a'), REC).unwrap()
+/// The writer of fingerprint `a` in DIR, opened on the blocking class.
+async fn writer_on(dir: &Path) -> VectorCache {
+    open_writer_on(dir, &fp('a'), REC).await.unwrap()
+}
+
+/// [`VectorCache::open_writer`] for an async test, on the blocking class.
+async fn open_writer_on(dir: &Path, fp: &str, rec: &str) -> Result<VectorCache, StoreError> {
+    let (dir, fp, rec) = (dir.to_path_buf(), fp.to_owned(), rec.to_owned());
+    crate::on_class(move |b| VectorCache::open_writer(b, &dir, &fp, &rec)).await
+}
+
+/// [`VectorCache::open`] (a reader) for an async test, on the blocking class.
+async fn open_on(dir: &Path, fp: &str, rec: &str) -> Result<VectorCache, StoreError> {
+    let (dir, fp, rec) = (dir.to_path_buf(), fp.to_owned(), rec.to_owned());
+    crate::on_class(move |b| VectorCache::open(b, &dir, &fp, &rec)).await
 }
 
 /// What `put` stores for V.
@@ -53,10 +66,12 @@ fn stored(k: [u8; 32], x: [f32; 4]) -> QuantRow {
 fn a_cache_names_its_model_from_its_record() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let c = writer(dir.path());
+        let c = writer_on(dir.path()).await;
         assert_eq!(c.model_id().await.as_deref(), Some("test-model"));
         let other = tempfile::tempdir().unwrap();
-        let bare = VectorCache::open_writer(other.path(), &fp('b'), r#"{"dims":4}"#).unwrap();
+        let bare = open_writer_on(other.path(), &fp('b'), r#"{"dims":4}"#)
+            .await
+            .unwrap();
         assert_eq!(bare.model_id().await, None);
     })
 }
@@ -67,7 +82,7 @@ fn a_cache_names_its_model_from_its_record() {
 fn put_get_round_trip() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let c = writer(dir.path());
+        let c = writer_on(dir.path()).await;
         assert_eq!(c.path(), dir.path().join("aaaaaaaaaaaaaaaa.db"));
         assert_eq!(c.fp_hex(), fp('a'));
         c.put(
@@ -131,7 +146,7 @@ fn put_get_round_trip() {
 fn dims_checked() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let c = writer(dir.path());
+        let c = writer_on(dir.path()).await;
         let err = c
             .put(
                 KeyKind::Chunk,
@@ -159,7 +174,7 @@ fn dims_checked() {
 fn wrong_fingerprint_file_is_refused() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let c = writer(dir.path());
+        let c = writer_on(dir.path()).await;
         c.put(KeyKind::Chunk, DIMS, &[(key(1), v([1.0, 0.0, 0.0, 0.0]))])
             .await
             .unwrap();
@@ -181,7 +196,7 @@ fn wrong_fingerprint_file_is_refused() {
         }
         assert_eq!(std::fs::read(&b).unwrap(), before, "nothing written");
         // a's own fingerprint still opens it
-        let again = writer(dir.path());
+        let again = writer_on(dir.path()).await;
         assert_eq!(again.has(KeyKind::Chunk, &[key(1)]).await.unwrap(), [true]);
     })
 }
@@ -222,7 +237,7 @@ fn hex16_collision_is_refused_by_meta() {
 fn second_writer_is_refused_readers_continue() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let w = writer(dir.path());
+        let w = writer_on(dir.path()).await;
         w.put(KeyKind::Chunk, DIMS, &[(key(1), v([1.0, 0.0, 0.0, 0.0]))])
             .await
             .unwrap();
@@ -245,7 +260,7 @@ fn second_writer_is_refused_readers_continue() {
             "the reader sees the next commit"
         );
         w.shutdown();
-        let next = writer(dir.path());
+        let next = writer_on(dir.path()).await;
         next.put(KeyKind::Chunk, DIMS, &[(key(3), v([0.0, 0.0, 1.0, 0.0]))])
             .await
             .unwrap();
@@ -277,7 +292,7 @@ async fn kept(c: &VectorCache) -> Vec<bool> {
 fn held_keys_survive_collect() {
     saman::block_on_current(async {
         let (dir, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let c = writer(dir.path());
+        let c = writer_on(dir.path()).await;
         four(&c).await;
         c.hold(
             "s1",
@@ -323,7 +338,7 @@ fn held_keys_survive_collect() {
 fn unheld_keys_go_lru_beyond_the_cap() {
     saman::block_on_current(async {
         let (dir, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let c = writer(dir.path());
+        let c = writer_on(dir.path()).await;
         four(&c).await;
         c.hold("s1", root.path(), KeyKind::Chunk, &[key(1)], &[], 1000)
             .await
@@ -355,7 +370,7 @@ fn unheld_keys_go_lru_beyond_the_cap() {
 fn closed_repo_still_protects_until_gone() {
     saman::block_on_current(async {
         let (dir, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let c = writer(dir.path());
+        let c = writer_on(dir.path()).await;
         four(&c).await;
         c.hold("s1", root.path(), KeyKind::Chunk, &[key(1)], &[], 1000)
             .await
@@ -387,7 +402,7 @@ fn closed_repo_still_protects_until_gone() {
 fn gone_checkout_stops_protecting_after_tree_idle() {
     saman::block_on_current(async {
         let (dir, root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let c = writer(dir.path());
+        let c = writer_on(dir.path()).await;
         four(&c).await;
         let at = 5_000;
         c.hold("s1", root.path(), KeyKind::Chunk, &[key(1)], &[], at)
@@ -451,7 +466,7 @@ fn bits_of(c: &QuantRow) -> u8 {
 fn the_centre_is_the_mean_of_the_first_sample_and_every_sign_bit_follows_it() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let c = writer(dir.path());
+        let c = writer_on(dir.path()).await;
         let before: Vec<_> = (0..255u16).map(|n| (key16(n), v(positive(n)))).collect();
         c.put(KeyKind::Chunk, DIMS, &before).await.unwrap();
         assert_eq!(
@@ -510,7 +525,7 @@ fn the_centre_is_the_mean_of_the_first_sample_and_every_sign_bit_follows_it() {
 fn centring_can_be_turned_off_for_a_cache_and_on_again() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let c = writer(dir.path());
+        let c = writer_on(dir.path()).await;
         c.set_centring(false).await.unwrap();
         let rows: Vec<_> = (0..300u16).map(|n| (key16(n), v(positive(n)))).collect();
         c.put(KeyKind::Chunk, DIMS, &rows).await.unwrap();

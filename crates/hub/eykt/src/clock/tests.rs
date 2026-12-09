@@ -489,17 +489,23 @@ static TABLE_T: urdr::Schema = urdr::Schema::once("a.db", || "create table t(x);
 fn a_store_threads_answer_is_a_real_wait() {
     // Pattern C: a task waits on the store thread, which the test holds: the task is inside a real wait (named after
     // the settle's limit); once the thread answers, the settle returns after what the task did with it
-    on_virtual(async {
-        let dir = tempfile::tempdir().unwrap();
-        let (_store, db) = urdr::Store::spawn(urdr::StoreSpec {
-            path: dir.path().join("a.db"),
-            mode: urdr::Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: false,
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, db) = saman::entry(|b| {
+        urdr::Store::spawn(
+            b,
+            urdr::StoreSpec {
+                path: dir.path().join("a.db"),
+                mode: urdr::Mode::ReadWrite {
+                    file_mode: 0o600,
+                    synchronous_full: false,
+                },
+                schema: Some(&TABLE_T),
             },
-            schema: Some(&TABLE_T),
-        })
-        .unwrap();
+        )
+    })
+    .unwrap()
+    .unwrap();
+    on_virtual(async move {
         let (hold, held) = std::sync::mpsc::channel::<()>();
         let l = log();
         let mine = l.clone();
@@ -562,17 +568,23 @@ fn a_barrier_waits_for_a_store_answer_that_takes_longer_than_busy_after() {
     // Pattern C: the store thread answers after more than BUSY_AFTER of real time (a commit on a loaded disk; batch
     // 34's red: a graph write at the barrier "for 5010 ms"); a store wait ends by itself, so the barrier waits for
     // it, and for what the task does with the answer, and names nothing
-    on_virtual(async {
-        let dir = tempfile::tempdir().unwrap();
-        let (_store, db) = urdr::Store::spawn(urdr::StoreSpec {
-            path: dir.path().join("a.db"),
-            mode: urdr::Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: false,
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, db) = saman::entry(|b| {
+        urdr::Store::spawn(
+            b,
+            urdr::StoreSpec {
+                path: dir.path().join("a.db"),
+                mode: urdr::Mode::ReadWrite {
+                    file_mode: 0o600,
+                    synchronous_full: false,
+                },
+                schema: Some(&TABLE_T),
             },
-            schema: Some(&TABLE_T),
-        })
-        .unwrap();
+        )
+    })
+    .unwrap()
+    .unwrap();
+    on_virtual(async move {
         let l = log();
         let mine = l.clone();
         spawn("session:steps", async move {

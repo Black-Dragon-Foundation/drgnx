@@ -510,7 +510,7 @@ impl Agent {
     /// The standing instruction the session got, in whatever way its CLI takes one: the ACP `systemPrompt`, the Claude
     /// adapter's `_meta.systemPrompt`, its subagents' flag, Kimi's `AGENTS.md`, DeepSeek Harness's persona suffix,
     /// Antigravity's rule file.  Null when it got none.
-    fn style_seen(&self, params: &Value) -> Value {
+    fn style_seen(&self, b: &saman::Blocking, params: &Value) -> Value {
         let text = |v: Option<&Value>| v.and_then(Value::as_str).map(str::to_owned);
         let blocks = params
             .pointer("/systemPrompt/content")
@@ -527,7 +527,7 @@ impl Agent {
             "meta": text(params.pointer("/_meta/systemPrompt/append")),
             "subagents": text(params.pointer(
                 "/_meta/claudeCode/options/extraArgs/append-subagent-system-prompt")),
-            "file": style::file_text(&self.kind, &self.argv),
+            "file": style::file_text(b, &self.kind, &self.argv),
         });
         if seen
             .as_object()
@@ -540,7 +540,7 @@ impl Agent {
     }
 
     fn personality_log(&mut self, b: &saman::Blocking, params: &Value) {
-        let seen = self.style_seen(params);
+        let seen = self.style_seen(b, params);
         if !seen.is_null() {
             self.log("style", seen);
         }

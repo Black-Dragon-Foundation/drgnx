@@ -132,7 +132,12 @@ pub async fn install(
         });
     #[cfg(not(feature = "test-hooks"))]
     let base = Base::Pinned;
-    install_with(data_dir, &pins(), version, &base, Limits::default(), log).await
+    // the pins may come from a file (test builds): read on the blocking `FS` class
+    let pins = saman::blocking::FS
+        .run("kanna-pins", |b| pins(b))
+        .await
+        .map_err(|e| InstallError::Io(e.to_string()))?;
+    install_with(data_dir, &pins, version, &base, Limits::default(), log).await
 }
 
 pub(crate) async fn install_with(
@@ -629,6 +634,28 @@ mod tests {
         (Base::Dir(root.join("cft")), vec![pin])
     }
 
+    /// [`fixture`] for an async test: written on the blocking `FS` class, never on the test's runtime thread.
+    async fn fixture_on_fs(root: &Path, zip: &[u8], digest: &str) -> (Base, Vec<Pin>) {
+        let (root, zip, digest) = (root.to_path_buf(), zip.to_vec(), digest.to_string());
+        saman::blocking::FS
+            .run("kanna-test-fixture", move |b| {
+                fixture(b, &root, &zip, &digest)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The installs under DATA ([`super::super::resolve::installed`]), read on the blocking `FS` class.
+    async fn installed_on_fs(data: &Path) -> usize {
+        let data = data.to_path_buf();
+        saman::blocking::FS
+            .run("kanna-test-installed", move |b| {
+                super::super::resolve::installed(b, &data).len()
+            })
+            .await
+            .unwrap()
+    }
+
     fn good_zip() -> Vec<u8> {
         zip_of(&[
             (
@@ -704,7 +731,7 @@ mod tests {
         saman::block_on_current(async move {
             let tmp = tempfile::tempdir().unwrap();
             let zip = good_zip();
-            let (base, pins) = fixture(tmp.path(), &zip, &sha(&zip));
+            let (base, pins) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
             let done = run(tmp.path(), &pins, &base, None).await.unwrap();
             assert!(!done.already);
             assert_eq!(done.version, V);
@@ -746,7 +773,7 @@ mod tests {
     fn digest_mismatch_leaves_nothing() {
         saman::block_on_current(async move {
             let tmp = tempfile::tempdir().unwrap();
-            let (base, pins) = fixture(tmp.path(), &good_zip(), &"ab".repeat(32));
+            let (base, pins) = fixture_on_fs(tmp.path(), &good_zip(), &"ab".repeat(32)).await;
             let err = run(tmp.path(), &pins, &base, None).await.unwrap_err();
             assert!(matches!(err, InstallError::DigestMismatch { .. }), "{err}");
             assert_eq!(leftovers(tmp.path()), Vec::<String>::new());
@@ -806,7 +833,7 @@ mod tests {
             ];
             for (what, zip) in cases {
                 let tmp = tempfile::tempdir().unwrap();
-                let (base, pins) = fixture(tmp.path(), &zip, &sha(&zip));
+                let (base, pins) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
                 let err = run(tmp.path(), &pins, &base, None).await.unwrap_err();
                 assert!(
                     matches!(
@@ -829,13 +856,13 @@ mod tests {
         saman::block_on_current(async move {
             let tmp = tempfile::tempdir().unwrap();
             let zip = zip_of(&[("chrome-headless-shell-x/other", b"x", 0o755)]);
-            let (base, pins) = fixture(tmp.path(), &zip, &sha(&zip));
+            let (base, pins) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
             let err = run(tmp.path(), &pins, &base, None).await.unwrap_err();
             assert!(matches!(err, InstallError::Archive(_)), "{err}");
             assert_eq!(leftovers(tmp.path()), Vec::<String>::new());
             // an entry larger than the limit, however it is declared
             let zip = good_zip();
-            let (base, pins) = fixture(tmp.path(), &zip, &sha(&zip));
+            let (base, pins) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
             let small = Limits {
                 entry: 8,
                 ..Limits::default()
@@ -885,17 +912,17 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(
-                super::super::resolve::installed(&data).len(),
+                installed_on_fs(&data).await,
                 0,
                 "a partial folder is not an install"
             );
             let zip = good_zip();
-            let (base, pins) = fixture(tmp.path(), &zip, &sha(&zip));
+            let (base, pins) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
             let done = run(tmp.path(), &pins, &base, None).await.unwrap();
             assert_eq!(fs::read(&done.binary).unwrap(), b"#!/bin/sh\necho hi\n");
             assert!(!done.dir.join("junk").exists());
             assert_eq!(leftovers(tmp.path()), [V]);
-            assert_eq!(super::super::resolve::installed(&data).len(), 1);
+            assert_eq!(installed_on_fs(&data).await, 1);
             // and a version folder with no marker (a crash between the steps) is replaced too
             fs::remove_file(done.dir.join("installed.json")).unwrap();
             eitri::fs::write_async(done.dir.join("junk"), "x")
@@ -911,7 +938,7 @@ mod tests {
         saman::block_on_current(async move {
             let tmp = tempfile::tempdir().unwrap();
             let zip = good_zip();
-            let (base, mut pins) = fixture(tmp.path(), &zip, &sha(&zip));
+            let (base, mut pins) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
             let err = run(tmp.path(), &pins, &base, Some("1.2.3.4"))
                 .await
                 .unwrap_err();
@@ -928,7 +955,7 @@ mod tests {
             let err = run(tmp.path(), &pins, &base, None).await.unwrap_err();
             assert!(matches!(err, InstallError::PlatformNotPinned(_)), "{err}");
             // a pin whose URL is not https is refused before any request
-            let (_, mut pins) = fixture(tmp.path(), &zip, &sha(&zip));
+            let (_, mut pins) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
             pins[0]
                 .platforms
                 .values_mut()
@@ -939,7 +966,7 @@ mod tests {
             assert!(matches!(err, InstallError::NotHttps(_)), "{err}");
             assert_eq!(leftovers(tmp.path()), Vec::<String>::new());
             // the newest of several wins
-            let (base, mut two) = fixture(tmp.path(), &zip, &sha(&zip));
+            let (base, mut two) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
             let mut older = two[0].clone();
             older.version = "99.0.0.1".into();
             two.insert(0, older);
@@ -1057,7 +1084,7 @@ mod tests {
             });
             for (digest, ok) in [(sha(&zip), true), ("cd".repeat(32), false)] {
                 let tmp = tempfile::tempdir().unwrap();
-                let (_, mut pins) = fixture(tmp.path(), &zip, &digest);
+                let (_, mut pins) = fixture_on_fs(tmp.path(), &zip, &digest).await;
                 pins[0].platforms.values_mut().for_each(|p| {
                     p.url = format!("http://127.0.0.1:{port}/chrome-headless-shell-x.zip")
                 });

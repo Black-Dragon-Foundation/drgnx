@@ -81,6 +81,25 @@ pub(crate) fn open_store(
     )
 }
 
+/// F, a blocking step of an async test (a store's open, a scan), on the blocking `SQLITE` class: never on the test's
+/// runtime thread.
+pub(crate) async fn on_class<T: Send + 'static>(
+    f: impl FnOnce(&saman::Blocking) -> T + Send + 'static,
+) -> T {
+    saman::blocking::SQLITE
+        .run("hrafn-test", f)
+        .await
+        .expect("the SQLITE class runs the step")
+}
+
+/// [`open_store`] for an async test, on [`on_class`].
+pub(crate) async fn open_store_on(
+    path: impl Into<std::path::PathBuf>,
+) -> Result<hrafn::CodeStore, hrafn::StoreError> {
+    let path = path.into();
+    on_class(move |b| open_store(b, &path)).await
+}
+
 /// The test files that are binaries of their own (Cargo.toml says why).
 const APART: &[&str] = &["chunk_missing", "door_no_git", "fetched_pack", "lang_stamp"];
 

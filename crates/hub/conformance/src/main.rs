@@ -225,6 +225,17 @@ fn empty_selection(only: &[String], only_tag: Option<&str>, selected: usize) -> 
 }
 
 fn main() -> ExitCode {
+    match saman::entry(run) {
+        Ok(code) => code,
+        Err(e) => {
+            err_line(&format!("domr: {e}"));
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// The run, on the main thread's token.
+fn run(b: &saman::Blocking) -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().is_some_and(|a| a == "connect-as") {
         return match connect_as(&argv[1..]) {
@@ -240,7 +251,7 @@ fn main() -> ExitCode {
     // parent is PID 1 and `mcp/an-outside-bridge-is-ext-and-unverified` is refused there only. Then it runs as its own
     // child, whose parent is this one, as under a desktop's or CI's shell.
     if std::os::unix::process::parent_id() == 1 {
-        let status = std::env::current_exe().and_then(|me| Command::new(me).args(&argv).status());
+        let status = std::env::current_exe().and_then(|me| Command::new(me).args(&argv).status(b));
         return match status {
             Ok(s) => ExitCode::from(s.code().map_or(1, |c| u8::try_from(c).unwrap_or(1))),
             Err(e) => {
@@ -256,7 +267,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let scenarios = match scenario::load_dir(&args.scenarios) {
+    let scenarios = match scenario::load_dir(b, &args.scenarios) {
         Ok(s) => s,
         Err(e) => {
             err_line(&format!("domr: {e}"));
@@ -278,22 +289,22 @@ fn main() -> ExitCode {
         sudo: scenarios
             .iter()
             .any(|s| s.requires.iter().any(|t| t == "sudo"))
-            && scenario::sudo_available(),
+            && scenario::sudo_available(b),
         linux: cfg!(target_os = "linux"),
         macos: cfg!(target_os = "macos"),
-        test_hooks: hooks_needed && test_hooks(&args.hub_bin),
+        test_hooks: hooks_needed && test_hooks(b, &args.hub_bin),
         perf: args.perf.is_some(),
         podman: scenario::podman_available(),
         no_rootless: selected_need("rootless")
-            .then(scenario::no_rootless)
+            .then(|| scenario::no_rootless(b))
             .flatten(),
-        user_t: scenario::selinux_user_t(),
-        ptrace_stays: scenario::ptrace_effective() && !scenario::setpriv_available(),
+        user_t: scenario::selinux_user_t(b),
+        ptrace_stays: scenario::ptrace_effective(b) && !scenario::setpriv_available(b),
         no_real_sandbox: selected_need("real-sandbox")
-            .then(|| no_real_sandbox(&args.hub_bin))
+            .then(|| no_real_sandbox(b, &args.hub_bin))
             .flatten(),
         no_browser: selected_need("chromium")
-            .then(|| no_browser(&args.hub_bin))
+            .then(|| no_browser(b, &args.hub_bin))
             .flatten(),
         no_playwright: selected_need("playwright-mcp")
             .then(no_playwright)
@@ -326,7 +337,7 @@ fn main() -> ExitCode {
         let outcome = match scenario::gate(s, &host) {
             Gate::Skip { reason, excused } => Outcome::Skip { reason, excused },
             Gate::Run => {
-                let ran = exec::run_scenario(&cfg, s, &mut report.perf);
+                let ran = exec::run_scenario(b, &cfg, s, &mut report.perf);
                 report::judge(ran, s.pending.as_deref())
             }
         };
@@ -339,7 +350,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     if let Some(path) = &args.perf
-        && let Err(e) = report.write_perf(path)
+        && let Err(e) = report.write_perf(b, path)
     {
         err_line(&format!("domr: {e}"));
         return ExitCode::from(2);

@@ -503,17 +503,19 @@ fn tls_config(b: &saman::Blocking, ca_file: &str) -> Arc<rustls::ServerConfig> {
 }
 
 /// `--parent PID`: end when that process is gone.
-fn watch_parent(b: &saman::Blocking, args: &[String]) {
+fn watch_parent(args: &[String]) {
     if let Some(p) = flag(args, "--parent", 1) {
         let pid: i32 = p[0].parse().unwrap_or_else(|_| die("--parent is a pid"));
-        go(move || {
+        // the watch thread's own token: the caller's cannot leave its thread
+        saman::spawn_thread("ratatoskr-mock", move |b| {
             loop {
                 stund::sleep_blocking(Duration::from_secs(1));
                 if parent_gone(b, pid) {
                     std::process::exit(0);
                 }
             }
-        });
+        })
+        .unwrap_or_else(|e| die(&format!("cannot start a thread: {e}")));
     }
 }
 
@@ -607,7 +609,7 @@ fn llm_replay(b: &saman::Blocking, args: &[String], dir: &str) {
             .filter(|v: &f64| *v >= 0.0)
             .unwrap_or_else(|| die("--speed is 0 or more"))
     });
-    watch_parent(b, args);
+    watch_parent(args);
     let replay = Arc::new(Replay {
         run: dir.file_name().map_or_else(
             || dir.display().to_string(),
@@ -807,7 +809,7 @@ fn llm(b: &saman::Blocking, args: &[String]) {
         .and_then(|a| a.iter().map(parse_entry).collect())
         .unwrap_or_else(|e| die(&format!("script {script_path}: {e}")));
     let tls = flag(args, "--tls", 1).map(|t| tls_config(b, &t[0]));
-    watch_parent(b, args);
+    watch_parent(args);
     let shared = Arc::new(Shared {
         script: Mutex::new(script),
         log: open_log(args),
@@ -1177,7 +1179,7 @@ fn embed(b: &saman::Blocking, args: &[String]) {
         d[0].parse()
             .unwrap_or_else(|_| die("--dims is a number of dimensions"))
     });
-    watch_parent(b, args);
+    watch_parent(args);
     let model_file = Arc::new(flag(args, "--model-file", 1).map(|f| f[0].clone()));
     let log = Arc::new(open_log(args));
     let listener =
@@ -1239,9 +1241,11 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
     ));
     for sock in listener.incoming().flatten() {
         let (log, crash_once, order) = (log.clone(), crash_once.clone(), order.clone());
-        go(move || {
+        // each connection's thread has its own token: the caller's cannot leave its thread
+        saman::spawn_thread("ratatoskr-mock", move |b| {
             llama_serve(b, sock, dims, ctx, perturb, &crash_once, &log, &order);
-        });
+        })
+        .unwrap_or_else(|e| die(&format!("cannot start a thread: {e}")));
     }
 }
 

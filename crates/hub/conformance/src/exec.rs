@@ -38,6 +38,8 @@ pub struct Runner<'a> {
     /// stops at its own `within_ms`).
     deadline: Instant,
     bound_s: u64,
+    /// [`Runner::end`] ran: its hubs, helpers and containers are gone.
+    ended: bool,
 }
 
 type R<T = ()> = Result<T, String>;
@@ -126,36 +128,47 @@ pub(crate) fn run_scenario(
         editor: Editor::default(),
         deadline: Instant::now() + Duration::from_secs(s.bound_s),
         bound_s: s.bound_s,
+        ended: false,
     };
-    let start = Instant::now();
-    let mut timing = Vec::new();
-    for (i, step) in s.steps.iter().enumerate() {
-        let at = start.elapsed();
-        let ran = r.within_bound("").and_then(|()| r.step(b, step));
-        timing.push(format!(
-            "  {:>3} {:<16} at {:>7} ms, took {:>6} ms",
-            i + 1,
-            step.verb,
-            at.as_millis(),
-            (start.elapsed() - at).as_millis()
-        ));
-        if let Err(e) = ran {
-            let mut why = format!("step {} ({}): {e}", i + 1, step.verb);
-            if s.pending.is_none() {
-                why.push_str(&r.failure_notes(b, &timing));
-                why.push_str(&r.failure_answers(&s.on_failure));
+    let ran = r.scenario(b, s);
+    r.end(b);
+    ran
+}
+
+impl Runner<'_> {
+    /// The scenario's steps, then its hubs' stall check: [`run_scenario`]'s result, before [`Runner::end`].
+    fn scenario(&mut self, b: &saman::Blocking, s: &Scenario) -> R {
+        let r = self;
+        let start = Instant::now();
+        let mut timing = Vec::new();
+        for (i, step) in s.steps.iter().enumerate() {
+            let at = start.elapsed();
+            let ran = r.within_bound("").and_then(|()| r.step(b, step));
+            timing.push(format!(
+                "  {:>3} {:<16} at {:>7} ms, took {:>6} ms",
+                i + 1,
+                step.verb,
+                at.as_millis(),
+                (start.elapsed() - at).as_millis()
+            ));
+            if let Err(e) = ran {
+                let mut why = format!("step {} ({}): {e}", i + 1, step.verb);
+                if s.pending.is_none() {
+                    why.push_str(&r.failure_notes(b, &timing));
+                    why.push_str(&r.failure_answers(b, &s.on_failure));
+                }
+                return Err(why);
             }
-            return Err(why);
         }
-    }
-    // a hub that held a runtime thread with a task fails the scenario, even when every step passed
-    let roots = r.hubs.iter().map(|h| &h.root).chain(r.active_root.as_ref());
-    for root in roots {
-        if let Some(said) = hub::stalls(b, root) {
-            return Err(format!("a hub stalled: {said}"));
+        // a hub that held a runtime thread with a task fails the scenario, even when every step passed
+        let roots = r.hubs.iter().map(|h| &h.root).chain(r.active_root.as_ref());
+        for root in roots {
+            if let Some(said) = hub::stalls(b, root) {
+                return Err(format!("a hub stalled: {said}"));
+            }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 /// How many lines of each hub's logs a failure keeps.
@@ -253,7 +266,7 @@ impl Runner<'_> {
 
     /// The hub's answers to the row's `on_failure` ASKS, each sent on its connection (default `c`) and waited for
     /// [`FAILURE_ASK_MS`] by its id; an ask that cannot be sent or is not answered says so.
-    fn failure_answers(&mut self, asks: &[Map<String, Value>]) -> String {
+    fn failure_answers(&mut self, b: &saman::Blocking, asks: &[Map<String, Value>]) -> String {
         let mut out = String::new();
         for a in asks {
             let idx = self.hub_index(None).ok();
@@ -271,6 +284,7 @@ impl Runner<'_> {
                     Ok(()) => {
                         let mut caps = Captures::default();
                         match conn.expect(
+                            b,
                             &json!({"id": json["id"]}),
                             Duration::from_millis(FAILURE_ASK_MS),
                             &mut caps,
@@ -293,18 +307,21 @@ const FAILURE_ASK_MS: u64 = 3000;
 /// How much of each `on_failure` answer a failure keeps.
 const FAILURE_ANSWER_CHARS: usize = 6000;
 
-impl Drop for Runner<'_> {
-    fn drop(&mut self) {
+impl Runner<'_> {
+    /// The scenario's end: its connections closed, its hubs (and those `ensure` started detached in its roots) stopped,
+    /// its helpers killed and reaped, and the containers its runs and hubs left in its roots' podman stores removed.
+    /// [`run_scenario`] calls it on every path; the drop only reports a runner that was not ended.
+    fn end(&mut self, b: &saman::Blocking) {
         self.conns.clear();
         for h in &mut self.hubs {
             h.terminate();
         }
         // hubs `ensure` started detached, in the roots of this scenario
         for h in &self.hubs {
-            hub::stop_detached(&h.root);
+            hub::stop_detached(b, &h.root);
         }
         if let Some(r) = &self.active_root {
-            hub::stop_detached(r);
+            hub::stop_detached(b, r);
         }
         for c in self.spawned.values_mut() {
             // a helper that already exited is the usual case at the end of a scenario
@@ -316,8 +333,26 @@ impl Drop for Runner<'_> {
         roots.extend(&self.active_root);
         for (i, r) in roots.iter().enumerate() {
             if !roots[..i].iter().any(|o| Arc::ptr_eq(o, r)) {
-                hub::remove_containers(r);
+                hub::remove_containers(b, r);
             }
+        }
+        self.ended = true;
+    }
+}
+
+impl Drop for Runner<'_> {
+    /// No blocking work here: [`Runner::end`] does it. A runner dropped without its end left its hubs, helpers and
+    /// containers behind: that is reported, and in a debug build (the harness's own tests) it panics, unless the
+    /// thread already unwinds.
+    fn drop(&mut self) {
+        if self.ended {
+            return;
+        }
+        annall::err_line(
+            "domr: a scenario's runner was dropped without its end: its hubs, helpers and containers stay",
+        );
+        if cfg!(debug_assertions) && !std::thread::panicking() {
+            panic!("a scenario's runner was dropped without Runner::end");
         }
     }
 }
@@ -904,13 +939,13 @@ impl Runner<'_> {
             "connect" => self.connect(b, step),
             "hello" => self.hello(b, step),
             "chmod" => self.chmod(b, step),
-            "send" => self.send(step),
+            "send" => self.send(b, step),
             "pause" => {
                 self.conn(step)?.pause();
                 Ok(())
             }
-            "expect" | "expect_next" => self.expect(step),
-            "poll" => self.poll(step),
+            "expect" | "expect_next" => self.expect(b, step),
+            "poll" => self.poll(b, step),
             "expect_closed" => {
                 let silent = step
                     .obj
@@ -922,7 +957,7 @@ impl Runner<'_> {
             }
             "expect_silent" => self.conn(step)?.expect_silent(ms(&step.obj, "for_ms", 300)),
             "count_events" => self.count_events(step),
-            "kill" => self.kill(step),
+            "kill" => self.kill(b, step),
             "expect_exit" => self.expect_exit(b, step),
             "file" => self.file(b, step),
             "proc" => self.proc(b, step),
@@ -1388,6 +1423,7 @@ impl Runner<'_> {
             .ok()
             .map_or(json!(id), |v| v["id"].clone());
         let reply = conn.expect(
+            b,
             &json!({"id": reply_id}),
             Duration::from_secs(5),
             &mut Captures::default(),
@@ -1461,7 +1497,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn send(&mut self, step: &Step) -> R {
+    fn send(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let (data, newline): (Vec<u8>, bool) = if let Some(j) = step.obj.get("json") {
             (
@@ -1475,15 +1511,18 @@ impl Runner<'_> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             (self.text(idx, step, "raw")?.into_bytes(), nl)
-        } else if let Some(b) = step.obj.get("bytes").and_then(Value::as_object) {
-            let fill = str_of(b, "fill").unwrap_or("a");
-            let n = b
+        } else if let Some(bytes) = step.obj.get("bytes").and_then(Value::as_object) {
+            let fill = str_of(bytes, "fill").unwrap_or("a");
+            let n = bytes
                 .get("n")
                 .and_then(Value::as_u64)
                 .ok_or("bytes needs \"n\"")? as usize;
             (
                 fill.repeat(n).into_bytes(),
-                b.get("newline").and_then(Value::as_bool).unwrap_or(true),
+                bytes
+                    .get("newline")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
             )
         } else {
             return Err("send needs one of json, raw, bytes".into());
@@ -1514,7 +1553,7 @@ impl Runner<'_> {
         let conn = self.conn(step)?;
         conn.send_bytes(&data)?;
         if let Some((id, requested)) = confirm {
-            conn.settle_pending(id, requested, within)?;
+            conn.settle_pending(b, id, requested, within)?;
         }
         if eof {
             conn.close_write()?;
@@ -1522,7 +1561,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn expect(&mut self, step: &Step) -> R {
+    fn expect(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let pattern = self.subst(
             idx,
@@ -1536,7 +1575,7 @@ impl Runner<'_> {
             .get_mut(&name)
             .ok_or_else(|| format!("no connection named {name:?}"))?;
         if step.verb == "expect" {
-            conn.expect(&pattern, within, &mut self.caps)
+            conn.expect(b, &pattern, within, &mut self.caps)
         } else {
             conn.expect_next(&pattern, within, &mut self.caps)
         }
@@ -1546,7 +1585,7 @@ impl Runner<'_> {
     /// `poll`: send the request `json` on `conn` and take its reply (by id) until one matches `expect`, every
     /// `every_ms` within `within_ms`: state the hub reaches in the background (sessions resumed after a restart),
     /// read back rather than waited for as an event that may have gone before the row subscribed.
-    fn poll(&mut self, step: &Step) -> R {
+    fn poll(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let request = self.subst(
             idx,
@@ -1577,7 +1616,7 @@ impl Runner<'_> {
             conn.send_bytes(line.as_bytes())?;
             let left = deadline.saturating_duration_since(Instant::now());
             // the reply is taken off the connection whether it matches or not, so none piles up for later steps
-            let reply = conn.expect(&json!({ "id": id }), left, &mut Captures::default())?;
+            let reply = conn.expect(b, &json!({ "id": id }), left, &mut Captures::default())?;
             let mut trial = self.caps.clone();
             match matcher::matches(&pattern, &reply, &mut trial) {
                 Ok(()) => {
@@ -1646,14 +1685,14 @@ impl Runner<'_> {
                 let answer = if name == "hello" || !user {
                     let mut fresh = Conn::open(&socket, Duration::from_secs(2))?;
                     fresh.send_line(&line, true)?;
-                    fresh.expect(&pattern, within, &mut self.caps)
+                    fresh.expect(b, &pattern, within, &mut self.caps)
                 } else {
                     let conn = self
                         .conns
                         .get_mut(&conn_name)
                         .ok_or_else(|| format!("no connection named {conn_name:?}"))?;
                     conn.send_line(&line, true)?;
-                    conn.expect(&pattern, within, &mut self.caps)
+                    conn.expect(b, &pattern, within, &mut self.caps)
                 };
                 match answer {
                     Err(e) => failed.push(format!("{name} {p}: {e}")),
@@ -1718,7 +1757,7 @@ impl Runner<'_> {
                 let line = json!({"id": id, "method": method, "params": {}}).to_string();
                 let answer = conn
                     .send_line(&line, true)
-                    .and_then(|()| conn.expect(&json!({ "id": id }), within, &mut r.caps));
+                    .and_then(|()| conn.expect(b, &json!({ "id": id }), within, &mut r.caps));
                 let refused = |a: &Value| a["error"]["code"] == "not-allowed";
                 match answer {
                     Err(e) => failed.push(format!("{method} as {class}: {e}")),
@@ -1809,7 +1848,7 @@ impl Runner<'_> {
         Ok(conns)
     }
 
-    fn kill(&mut self, step: &Step) -> R {
+    fn kill(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let pid = self.pid_arg(step)?;
         let sig = signal_number(str_of(&step.obj, "signal").unwrap_or("TERM"))?;
         if unsafe { libc::kill(pid as i32, sig) } != 0 {
@@ -1827,7 +1866,7 @@ impl Runner<'_> {
             let within = Duration::from_secs(10);
             let mut deadline = hub::Deadline::new(within, Some(pid));
             while self.hubs[i].exited().is_none() {
-                if deadline.left().is_zero() {
+                if deadline.left(b).is_zero() {
                     return Err(format!(
                         "the hub {pid} is still running {} ms after a KILL",
                         within.as_millis()
@@ -1856,7 +1895,7 @@ impl Runner<'_> {
                 if let Some(s) = self.hubs[i].exited() {
                     break s;
                 }
-                if hub_deadline.left().is_zero() {
+                if hub_deadline.left(b).is_zero() {
                     return Err(format!(
                         "the hub is still running after {} ms; its log:\n{}",
                         within.as_millis(),

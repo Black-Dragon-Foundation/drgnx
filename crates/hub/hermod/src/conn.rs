@@ -177,7 +177,7 @@ impl Conn {
         saman::spawn("hermod-writer", async move {
             while let Some(mut line) = wrx.recv().await {
                 if let Some(t) = &wtap {
-                    t.line(Dir::In, &line, stund::real::instant());
+                    tap_line(t, Dir::In, &line, stund::real::instant()).await;
                 }
                 line.push('\n');
                 if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
@@ -1049,16 +1049,16 @@ async fn read_loop(
 ) {
     let mut codec = runstav::line::codec();
     let mut buf = BytesMut::with_capacity(8192);
-    let seen = |line: &str| {
+    let seen = async |line: &str| {
         if let Some(t) = &tap {
-            t.line(Dir::Out, line, stund::real::instant());
+            tap_line(t, Dir::Out, line, stund::real::instant()).await;
         }
     };
     loop {
         loop {
             match codec.decode(&mut buf) {
                 Ok(Some(line)) => {
-                    seen(&line);
+                    seen(&line).await;
                     handle(&line, &shared, &wtx, &etx).await;
                 }
                 Ok(None) => break,
@@ -1071,8 +1071,20 @@ async fn read_loop(
         }
     }
     if let Ok(Some(line)) = codec.decode_eof(&mut buf) {
-        seen(&line);
+        seen(&line).await;
         handle(&line, &shared, &wtx, &etx).await;
+    }
+}
+
+/// LINE to the recording TAP, on the blocking `FS` class (a tap writes the recording and may read the worktree), awaited
+/// before the line goes on: the order of one direction stays the wire's, and the connection's task never blocks.
+async fn tap_line(tap: &Arc<dyn LineTap>, dir: Dir, line: &str, at: stund::real::Instant) {
+    let (tap, line) = (tap.clone(), line.to_owned());
+    if let Err(e) = saman::blocking::FS
+        .run("hermod-tap", move |b| tap.line(b, dir, &line, at))
+        .await
+    {
+        tracing::warn!("hermod: the recording tap did not run: {e}");
     }
 }
 
