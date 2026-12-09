@@ -37,7 +37,7 @@ async fn panic_in_owner(q: &Queue) -> villa::Result<()> {
 fn busy_queue(
     rt: &saman::Executor,
     dir: &std::path::Path,
-) -> (Arc<Queue>, Option<mpsc::UnboundedReceiver<Out>>) {
+) -> (TestQueue, Option<mpsc::UnboundedReceiver<Out>>) {
     let (q, _rx) = rt.block_on(async { test_queue_unrestored(dir, None, true) });
     let out = q.take_out();
     let alive: std::collections::HashSet<String> = ["xbusy".to_string()].into();
@@ -198,7 +198,7 @@ fn cancel_answers_waiting_asks() {
         vec!["answered", "cancelled", "cancelled", "cancelled"],
         "each waiting ask is cancelled; the submit, which the store holds, is answered"
     );
-    q.shutdown();
+    assert!(q.end().is_some(), "the owner ended and its writer ended");
     assert!(
         q.read_jobs()
             .iter()
@@ -219,9 +219,9 @@ fn owner_threads() -> usize {
     super::super::OWNER_THREADS.load(Ordering::SeqCst)
 }
 
-// a queue's owner thread is joined when the queue goes: after the last handle drops no thread named `runners-queue`
-// stays, for a restored queue and for one that never was. Each queue is idle when it drops (its owner holds no handle
-// then), so the drop is the last. Green with the join (B5a).
+// a queue's owner thread is joined by its stop: after `stop` no thread named `runners-queue` stays, for a restored queue
+// and for one that never was. The owner holds the queue itself, so the stop is the only end (never a last handle that
+// drops on the owner thread). Green with the stop (stop tree T3).
 #[test]
 fn no_owner_thread_leaks() {
     let rt = saman::Executor::new(2).unwrap();
@@ -243,20 +243,127 @@ fn no_owner_thread_leaks() {
             }),
             "the owner waits for a message"
         );
-        // the owner holds a handle for each batch: only when it let go is the test's the last, and its drop joins
-        assert!(
-            reached("the test holds the only handle", || Arc::strong_count(q)
-                == 1),
-            "the owner let go of its handle"
-        );
     }
-    drop(restored);
+    assert!(
+        restored.end().is_some(),
+        "the restored queue ended and gave its file's end"
+    );
+    assert!(restored.is_stopped());
     assert_eq!(owner_threads(), 1, "the restored queue's thread was joined");
-    drop(never);
+    assert!(
+        never.end().is_some(),
+        "the queue that never restored ended too"
+    );
     assert_eq!(
         owner_threads(),
         0,
         "the thread of a queue that never restored was joined"
+    );
+    assert!(
+        saman::live_threads()
+            .iter()
+            .all(|t| t != "runners-queue" && t != "queue-files" && t != "jobs-writer"),
+        "no thread of a stopped queue stays: {:?}",
+        saman::live_threads()
+    );
+}
+
+// the owner holds the queue: a handle dropped while the owner works (even the last of the callers) frees nothing, and a
+// second queue on the file is refused by the lease, the same way every time. The stop ends the owner and its writer, and
+// the file's end opens the next queue. Red before T3: the last handle dropped on the owner thread, and the next open
+// raced the old writer.
+#[test]
+fn a_queue_whose_last_handle_drops_on_its_owner_thread_frees_the_lease_before_the_next_open() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _out) = owned(&rt, dir.path(), false);
+    let gate = q.tick_gate();
+    let base = gate.ticks();
+    gate.hold();
+    q.tick_soon();
+    assert!(
+        reached("the owner's tick holds", || gate.ticks() == base + 1),
+        "the owner took the tick"
+    );
+    let cfg = || QueueCfg {
+        hub_id: "h".into(),
+        exec_root: dir.path().to_path_buf(),
+        local: LocalRunner::new(super::super::super::local::Admission::Fixed(1), dir.path()),
+        store: dir.path().join("jobs.db"),
+    };
+    // every shared handle dropped while the owner is in its batch: the owner thread holds the queue
+    let weak = Arc::downgrade(&q);
+    let refused = Queue::open(cfg());
+    assert!(weak.upgrade().is_some(), "the owner holds the queue");
+    assert_eq!(
+        refused.err().map(|e| e.kind()),
+        Some(villa::Kind::Unavailable),
+        "a second queue on a file whose writer lives is refused (the lease), every time"
+    );
+    gate.release();
+    let ended = q.end().expect("the stop gave the file's end");
+    let (next, _rx) = Queue::open_after(cfg(), &ended).expect("the next queue opens with the end");
+    assert!(next.end().is_some());
+}
+
+// a handle dropped without `end` is a leak: it panics in tests with the queue's name, and never blocks (the owner is
+// asked to stop). Red before the handle type: the queue was an `Arc` that nobody had to end.
+#[test]
+#[should_panic(expected = "was dropped without `end()`")]
+fn a_queue_owner_dropped_without_end_panics() {
+    let dir = tempfile::tempdir().unwrap();
+    let (owner, _rx) = Queue::open(QueueCfg {
+        hub_id: "dropped".into(),
+        exec_root: dir.path().to_path_buf(),
+        local: LocalRunner::new(super::super::super::local::Admission::Fixed(1), dir.path()),
+        store: dir.path().join("jobs.db"),
+    })
+    .unwrap();
+    drop(owner);
+}
+
+// a store's end is for its own file: `open_after` with the end of another file is refused
+#[test]
+fn an_end_of_another_file_does_not_open_this_one() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut first = jb::Store::open_writer(&a.path().join("jobs.db")).unwrap();
+    assert!(first.ended().is_none(), "a writer that runs has no end");
+    first.close(jb::CLOSE_BOUND);
+    let ended = first.ended().expect("a joined writer has its end");
+    let refused = jb::Store::open_writer_after(&b.path().join("jobs.db"), &ended);
+    assert_eq!(refused.err().map(|e| e.kind()), Some(villa::Kind::Conflict));
+    assert!(jb::Store::open_writer_after(&a.path().join("jobs.db"), &ended).is_ok());
+}
+
+// the stop joins the file thread too: the queue's `queue-files` thread is not left to end by itself
+#[test]
+fn the_queue_stop_joins_its_file_thread() {
+    let rt = saman::Executor::new(2).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _out) = owned(&rt, dir.path(), false);
+    let before = saman::live_threads()
+        .iter()
+        .filter(|t| *t == "queue-files")
+        .count();
+    assert!(before >= 1, "the queue's file thread runs");
+    let done = Arc::new(AtomicUsize::new(0));
+    let d = done.clone();
+    q.files.run(Box::new(move || {
+        d.fetch_add(1, Ordering::SeqCst);
+    }));
+    assert!(q.end().is_some());
+    assert_eq!(
+        done.load(Ordering::SeqCst),
+        1,
+        "the work sent before the stop was carried out"
+    );
+    assert_eq!(
+        saman::live_threads()
+            .iter()
+            .filter(|t| *t == "queue-files")
+            .count(),
+        before - 1,
+        "the stop joined this queue's file thread"
     );
 }
 
@@ -875,7 +982,7 @@ fn bounded<T>(what: &str, fut: impl std::future::Future<Output = T>) -> T {
 }
 
 struct Run {
-    q: Arc<Queue>,
+    q: TestQueue,
     _dir: tempfile::TempDir,
     _rx: mpsc::UnboundedReceiver<LinkEvent>,
     now: u64,

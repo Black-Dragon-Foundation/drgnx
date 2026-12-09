@@ -36,6 +36,7 @@ use crate::store::WorkDb;
 use crate::{Exit, log, runtime_db};
 use runstav::paths::{self, Env};
 use runstav::proof::Cap;
+use saman::tree::{End, Kind, Mode, Spec, Tree};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -54,7 +55,17 @@ const RUNTIME_WORKERS: usize = 2;
 // (`muninn`) step at the same pace
 pub use vitni::coord::SCHEMA_TICK;
 
+/// The hub's run. Its stop tree (docs/develop/hub.md, "The stop") is made here, and ended here whatever way `serve`
+/// returns: a start that fails halfway ends the owners it began, the same way a stop does.
 pub async fn run(args: ServeArgs) -> Exit {
+    let tree = Tree::strict("hub", Mode::InOrder);
+    let exit = serve(args, tree.clone()).await;
+    // the tree's stop is idempotent: after the stop `serve` made, this answers the same list
+    tree.stop(&saman::Cancel::new()).await;
+    exit
+}
+
+async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // `--test-clock`: every timer of the hub's reads the virtual clock, so it is in place before any task starts
     #[cfg(feature = "test-hooks")]
     if args.test_clock {
@@ -125,8 +136,17 @@ pub async fn run(args: ServeArgs) -> Exit {
             return Exit::CannotStart;
         }
     };
-    // held until the run returns: dropped then, before `main` shuts the runtime down (`stall::Watchdog`)
-    let _watchdog = stall.map(|t| crate::stall::start(t, RUNTIME_WORKERS));
+    // every long-lived owner the hub starts below is started through the tree, and the stop ends them all in the reverse of
+    // their start order. An owner that has no place in it is named as kept, with its reason. The stores' threads are one
+    // sub-tree, started first and so ended last, all at once.
+    // the watchdog is the first owner, so it ends last: it watches the stop itself (`stall::Watchdog`: its thread and its
+    // canary tasks end when it drops, in the stop's thread)
+    if let Some(t) = stall {
+        let watchdog = crate::stall::start(t, RUNTIME_WORKERS);
+        tree.blocking(Spec::new("stall-watchdog", Kind::Thread), move || {
+            drop(watchdog)
+        });
+    }
     let lock_path = paths::lock_path(&socket);
     // a hub a restart re-executed waits up to a second for the lock its predecessor's exec let go of
     let tries = if std::env::var_os(lock::RESTARTED).is_some() {
@@ -151,6 +171,27 @@ pub async fn run(args: ServeArgs) -> Exit {
             return Exit::CannotStart;
         }
     };
+    let stores = tree.sub("stores", Mode::Together);
+    tree.kept(
+        "hub-control",
+        "the control thread runs the forced end and ends the process: it ends last, with the process",
+    );
+    tree.kept(
+        "hub-control-log",
+        "the control thread's log and record threads end with the control thread, with the process",
+    );
+    tree.kept(
+        "hub-stacks",
+        "a thread of the SIGUSR2 handler that holds no state: it ends with the process, and a dump while the hub ends is wanted",
+    );
+    tree.kept(
+        "terminals",
+        "terminal workers outlive the hub on purpose: the next hub connects to them again (`term::start`)",
+    );
+    tree.kept(
+        "read-connections",
+        "work.db's reader and the graph's read pool hold no write and no lease: they end with the process",
+    );
     // the control plane: its own thread and socket, started right after the lock so a hub that stalls while it starts is
     // watched too (docs/develop/hub.md, "The control plane")
     let stop = Arc::new(crate::control::Stop::new());
@@ -178,6 +219,11 @@ pub async fn run(args: ServeArgs) -> Exit {
         tracing::error!("cannot start: {e}");
         return Exit::CannotStart;
     }
+    // registered early, so it ends late: the lines the other owners send in their stop are written first
+    tree.blocking(
+        saman::tree::Spec::new("recording", saman::tree::Kind::Thread),
+        crate::recording::stop,
+    );
     let (mut term, mut int) = match (
         signal(SignalKind::terminate()),
         signal(SignalKind::interrupt()),
@@ -306,10 +352,19 @@ pub async fn run(args: ServeArgs) -> Exit {
     // writer is taken before the first child of this hub is spawned, and reads the groups once at its start. The stop
     // path ends it (its last diff) before runtime.db's thread closes; a start that ends early drops it, which ends it
     let proc_rows = crate::proc_record::start(runtime.clone());
+    tree.add(
+        Spec::new("proc-rows", Kind::Task).within(Duration::from_secs(30)),
+        move || {
+            Box::pin(async move {
+                proc_rows.stop().await;
+                End::Stopped
+            })
+        },
+    );
     // the test's child, spawned after the writer is taken (as every child of the hub is)
     #[cfg(feature = "test-hooks")]
-    let mut owned_child = if args.test_owned_child {
-        draugr::spawn(draugr::Spec {
+    if args.test_owned_child
+        && let Some(mut c) = draugr::spawn(draugr::Spec {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), "exec sleep 300".into()],
             env: draugr::env::build(&["PATH"], &[], &[]),
@@ -320,35 +375,77 @@ pub async fn run(args: ServeArgs) -> Exit {
         })
         .await
         .ok()
-    } else {
-        None
-    };
-    // the forced end drains these three threads (the stores opened after the lock, so they are added now); jobs.db has no
-    // thread of its own: the runners' queue owner holds its one connection and ends with the queue
-    control.add_drain(control::Drain::new("runtime.db's thread", store.stopper()));
-    control.add_drain(control::Drain::new(
-        "decisions.db's thread",
-        decisions_store.stopper(),
-    ));
-    control.add_drain(control::Drain::new(
+    {
+        // ended with the tree, before the process rows: they follow it to its end
+        tree.add(Spec::new("test-owned-child", Kind::Child), move || {
+            Box::pin(async move {
+                // SAFETY: SIGKILL to the group of a child this hub started.
+                unsafe { libc::kill(-c.id(), libc::SIGKILL) };
+                annall::done(c.wait().await, "the test's owned child");
+                End::Stopped
+            })
+        });
+    }
+    // the four stores' threads: owners of the stores sub-tree, which writes what each has queued before it ends, with no
+    // bound (a note says every 5 s which still ends; a second SIGTERM or SIGINT abandons the wait). jobs.db has no thread
+    // of its own: the runners' queue owner holds its one connection, and is an owner of the tree below.
+    let (queue, now) = (runtime.clone(), runtime.clone());
+    store_owner(
+        &stores,
+        "runtime.db's thread",
+        store.stopper(),
+        Some(Box::new(move || now.running())),
+        move || queue.queued(),
+        move || store.shutdown(),
+    );
+    let (kept_queue, kept_now) = (kept.clone(), kept.clone());
+    store_owner(
+        &stores,
         "search.db's thread",
         kept_store.stopper(),
-    ));
-    control.add_drain(control::Drain::new(
+        Some(Box::new(move || kept_now.running())),
+        move || kept_queue.queued(),
+        move || kept_store.shutdown(),
+    );
+    let (decisions_queue, decisions_now) = (decisions.clone(), decisions.clone());
+    store_owner(
+        &stores,
+        "decisions.db's thread",
+        decisions_store.stopper(),
+        Some(Box::new(move || decisions_now.running())),
+        move || decisions_queue.queued(),
+        move || decisions_store.shutdown(),
+    );
+    let graph_queue = graph.writer.clone();
+    store_owner(
+        &stores,
         "work.db's writer thread",
         graph_writer.stopper(),
-    ));
-    // what the hub's end reads of work.db's writer while it stops (its queue)
-    let graph_queue = graph.writer.clone();
+        None,
+        move || graph_queue.queued(),
+        move || graph_writer.shutdown(),
+    );
+    // the forced end drains the same threads: its one list is the tree's
+    for (name, stopper) in tree.take_forced() {
+        control.add_drain(control::Drain { name, stopper });
+    }
     let front = Arc::new(
-        Front::with_graph(cap, socket.clone(), work_db, coord_db, Some(graph), bus)
-            .with_stop(stop.clone()),
+        Front::with_graph(
+            cap,
+            socket.clone(),
+            work_db,
+            coord_db,
+            Some(graph),
+            bus,
+            tree.clone(),
+        )
+        .with_stop(stop.clone()),
     );
     // the watchdog's notices reach the clients as `notice` events; the queue's depth and the session count are
     // published for `status` once a second (real time: `status` is about the real hub)
     if let Some(mut notices) = control.take_notices() {
         let f = front.clone();
-        crate::clock::spawn("control:notices", async move {
+        crate::clock::spawn_in(&tree, "control:notices", async move {
             while let Some(n) = notices.recv().await {
                 f.broadcast("notice", n);
             }
@@ -357,7 +454,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     install_child_notice_sink(&front);
     {
         let (f, p) = (front.clone(), published.clone());
-        crate::clock::spawn("control:publish", async move {
+        crate::clock::spawn_in(&tree, "control:publish", async move {
             let mut every = crate::clock::real_interval(Duration::from_secs(1));
             let mut sessions = 0;
             loop {
@@ -376,7 +473,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     }
     // what the browser sessions' web proxies never reach: the host's addresses and the hub's loopback ports, kept
     // live from now on (the gateway's port is added once it listens)
-    front.browser_nevers.start();
+    front.browser_nevers.start(&tree);
     annall::done(
         front.dirs.set(crate::graph::StoreDirs {
             home,
@@ -417,9 +514,48 @@ pub async fn run(args: ServeArgs) -> Exit {
     front.mcp.bind_search(&front);
     front.mcp.restore().await;
     front.core.agents.open_store(runtime.clone());
+    // the owners that end after every task below (the tree ends the last started first): the search's open projects,
+    // then the runners' queue, with the local runner (a child process) under it, then the process rows below
+    {
+        let weak = Arc::downgrade(&front);
+        tree.add(
+            Spec::new("runners-queue", Kind::Store).state(|| {
+                "the runners' tasks, links and local runner end; then the owner thread ends jobs.db's writer, then its file thread".to_string()
+            }),
+            move || {
+                Box::pin(async move {
+                    let Some(f) = weak.upgrade() else {
+                        return End::Finished;
+                    };
+                    // the runners' tasks, their links and the local runner's process end first; then the queue's threads
+                    f.core.exec.stop_tasks().await;
+                    match saman::spawn_blocking("tree:queue", move || f.core.exec.shutdown_queue())
+                        .await
+                    {
+                        Ok(_) => End::Stopped,
+                        Err(e) => End::of_error(&e),
+                    }
+                })
+            },
+        );
+        let weak = Arc::downgrade(&front);
+        tree.add(
+            Spec::new("search-projects", Kind::Store).state(|| {
+                "the open projects' code stores close, then the vector caches".to_string()
+            }),
+            move || {
+                Box::pin(async move {
+                    if let Some(f) = weak.upgrade() {
+                        f.search.close_projects().await;
+                    }
+                    End::Stopped
+                })
+            },
+        );
+    }
     // the hub's long-lived tasks (the ones that write to a store): ended before the stores' threads stop, so none
     // queues a write behind a stop
-    let mut long = LongLived::default();
+    let long = Long(tree.clone());
     long.spawn("sessions:watch", sessions::watch(front.clone()));
     // a job's end wakes the session that started it
     long.spawn(
@@ -442,7 +578,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     #[cfg(feature = "test-hooks")]
     if std::env::var_os("RATATOSKR_SEED_SCENE").is_some_and(|v| v == "1") {
         let f = front.clone();
-        crate::clock::spawn("orch:scene", async move {
+        crate::clock::spawn_in(&tree, "orch:scene", async move {
             if let Err(e) = crate::orch::scene::seed(&f).await {
                 tracing::warn!("the scene's plan run was not seeded: {e}");
             }
@@ -462,7 +598,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     // finished tasks, including part 1's history, become forecast samples
     {
         let f = front.clone();
-        crate::clock::spawn("forecast:backfill", async move {
+        crate::clock::spawn_in(&tree, "forecast:backfill", async move {
             crate::forecast::sweep(&f).await;
         });
     }
@@ -479,7 +615,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     front.settings.open(config_dir, runtime.clone());
     front.settings.keep_overrides(decisions.clone());
     front.refresh_settings().await;
-    crate::settings::watch(&front);
+    crate::settings::watch(&front, &tree);
     // the matrix cards an earlier hub's sessions waited on: nobody waits any more (before any session resumes, so a
     // card a resumed session raises is never taken for one of them)
     {
@@ -546,7 +682,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     // the records' backups and the recordings join the disk register
     crate::records::disk::add_sources(&front, &paths::data_dir(&env));
     // the streams: the editors' journals taken into the store, the edit tools, the worktrees, and their bytes in the register
-    crate::streams::start(&front);
+    crate::streams::start(&front, &tree);
     // the terminals a hub before this one left running are connected to again (in the background)
     crate::term::start(&front);
     crate::work::machines::seed(&front).await;
@@ -563,7 +699,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     front.core.runs.set_recovering(true);
     {
         let f = front.clone();
-        crate::clock::spawn("server:recover", async move {
+        crate::clock::spawn_in(&tree, "server:recover", async move {
             // who was in which file, from the recorded sessions' steps, before they run again
             f.core.presence.rebuild_from_store(&f).await;
             f.core.agents.resume_all(&f).await;
@@ -576,7 +712,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     front
         .core
         .budgets
-        .open_store(runtime.clone(), decisions.clone())
+        .open_store(runtime.clone(), decisions.clone(), &tree)
         .await;
     if let Some(notes) = front.core.budgets.take_notes() {
         long.spawn("budget:run", crate::budget::run(front.clone(), notes));
@@ -586,7 +722,7 @@ pub async fn run(args: ServeArgs) -> Exit {
         );
     }
     front.gate.open_store(runtime.clone());
-    match front.gate.listen(gateway_port).await {
+    match front.gate.listen(gateway_port, &tree).await {
         Ok(events) => {
             if let Some(port) = front.gate.port() {
                 front.browser_nevers.never.hold(port);
@@ -604,7 +740,13 @@ pub async fn run(args: ServeArgs) -> Exit {
     for notice in crate::doctor::store_notices(&crate::doctor::store_outcomes()) {
         front.broadcast("notice", notice);
     }
-    long.spawn("server:watch-schema", watch_schema(front.clone()));
+    long.spawn(
+        "server:watch-schema",
+        watch_schema(
+            front.clone(),
+            crate::clock::Shots::new(&tree, "server:embed-backup"),
+        ),
+    );
     long.spawn(
         "coord:broadcast-events",
         coord::broadcast_events(front.clone()),
@@ -628,11 +770,13 @@ pub async fn run(args: ServeArgs) -> Exit {
     // each tree the hub makes records where it branched from (work.db's worktree_base)
     if let Some(dirs) = front.dirs.get() {
         let writer = front.writer.clone();
+        // one owner for every base written, so none is queued behind the store's stop
+        let shots = crate::clock::Shots::new(&tree, "bases:put");
         git = git.with_bases(
             dirs.hub.join("checkpoints"),
             Arc::new(move |row| {
                 let w = writer.clone();
-                crate::clock::spawn("bases:put", async move {
+                shots.spawn("bases:put", async move {
                     crate::work::bases::put(&w, row).await;
                 });
             }),
@@ -657,7 +801,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     let tick = idle::TICK;
     long.spawn("idle:run", idle::run(front.clone(), tick));
     for (l, s) in agents {
-        crate::clock::spawn_untracked(module_path!(), accept(l, front.clone(), s));
+        tree.task("agent-accept", accept(l, front.clone(), s));
     }
     tracing::info!(
         pid = front.pid,
@@ -785,73 +929,24 @@ pub async fn run(args: ServeArgs) -> Exit {
     if args.test_hold_store {
         hold_store(&runtime).await;
     }
-    // nothing serves and nothing is asked: the tasks that write to a store end first (their futures are dropped, and each
-    // is gone when this returns), so no write is queued behind a thread's stop and lost with `Closed`; the open
-    // projects end with their code stores
-    long.stop().await;
-    stage("the long-lived tasks ended");
-    front.search.close_projects().await;
-    stage("the projects closed");
-    // jobs.db has no thread of its own: its one connection is the runners' queue owner's, which ends first, with the
-    // local runner (a child process) under it
-    let runners = front.clone();
-    stop_threads(
-        vec![Stopping::start(
-            "the runners' queue owner (jobs.db's connection)",
-            || 0,
-            move || runners.core.exec.shutdown_queue(),
-        )],
-        &mut term,
-        &mut int,
-    )
-    .await;
-    stage("the runners' queue ended");
-    // the hub's children have ended or are ending: the process rows follow them to their end (at most a bound) and are
-    // made equal to the live groups one last time, while runtime.db's thread is still open (a forced end leaves them,
-    // the next start reaps them)
-    #[cfg(feature = "test-hooks")]
-    if let Some(mut c) = owned_child.take() {
-        // SAFETY: SIGKILL to the group of a child this hub started.
-        unsafe { libc::kill(-c.id(), libc::SIGKILL) };
-        annall::done(c.wait().await, "the test's owned child");
-    }
-    proc_rows.stop().await;
-    stage("the process rows written");
-    // the store threads stop once what is queued to them is written: no write is dropped, however long it takes
-    let (queue, now) = (runtime.clone(), runtime.clone());
-    let (kept_queue, kept_now) = (kept.clone(), kept.clone());
-    let (decisions_queue, decisions_now) = (decisions.clone(), decisions.clone());
-    stop_threads(
-        vec![
-            Stopping::start(
-                "runtime.db's thread",
-                move || queue.queued(),
-                move || store.shutdown(),
-            )
-            .running(move || now.running()),
-            Stopping::start(
-                "search.db's thread",
-                move || kept_queue.queued(),
-                move || kept_store.shutdown(),
-            )
-            .running(move || kept_now.running()),
-            Stopping::start(
-                "decisions.db's thread",
-                move || decisions_queue.queued(),
-                move || decisions_store.shutdown(),
-            )
-            .running(move || decisions_now.running()),
-            Stopping::start(
-                "work.db's writer thread",
-                move || graph_queue.queued(),
-                move || graph_writer.shutdown(),
-            ),
-        ],
-        &mut term,
-        &mut int,
-    )
-    .await;
-    stage("the store's threads ended");
+    // nothing serves and nothing is asked: the tree ends every owner, last started first: the tasks that write to a store
+    // (their futures are dropped, and each is gone when it ends), so no write is queued behind a thread's stop and lost
+    // with `Closed`; then the open projects with their code stores; the runners' queue with the local runner (a child
+    // process) under it and its jobs.db connection; the process rows (they follow the children to their end and are made
+    // equal to the live groups one last time, while runtime.db's thread is still open: a forced end leaves them, the next
+    // start reaps them); last the four store threads, each after the write queued to it. The wait for a store has no
+    // limit; a SIGTERM or SIGINT during it abandons it. One that came before the wait began (tokio holds it for the next
+    // look) does not.
+    let abandon = saman::Cancel::new();
+    let ends = stop_tree(front.end(&abandon), &abandon, &mut term, &mut int).await;
+    stage("the tree stopped");
+    // each owner's end is in the log (one line each); a thread of the saman standard that still runs is named, so a leak
+    // shows in the hub's own end
+    tracing::info!(
+        owners = ends.len(),
+        threads = saman::live_threads().join(", "),
+        "stop: the tree ended; the threads still running are named"
+    );
     control.remove_socket();
     if exit == Exit::Restart && args.supervisor == Supervisor::SelfDetached {
         // nothing supervises this hub, so `main` executes the binary again: the lock stays held until the exec
@@ -974,77 +1069,16 @@ async fn lifecycle_bounds(front: &Front) {
     }
 }
 
-/// How often, in real time, the hub's end says which store thread is still stopping.
-const STOP_NOTE_EVERY: Duration = Duration::from_secs(5);
-
-/// The hub's long-lived tasks that write to a store, kept so the stop can end them before it stops the stores' threads.
-#[derive(Default)]
-struct LongLived(Vec<crate::clock::Spawned<()>>);
-
-impl LongLived {
-    /// F as a task named NAME, ended by [`LongLived::stop`].
-    fn spawn<F>(&mut self, name: &'static str, f: F)
-    where
-        F: std::future::Future + Send + 'static,
-        F::Output: Send + 'static,
-    {
-        self.0.push(crate::clock::spawn(name, async move {
-            drop(f.await);
-        }));
-    }
-
-    /// Every task ended and gone: what each still held (a permit, a queued request of its own) is dropped.
-    async fn stop(self) {
-        for t in &self.0 {
-            // a task that ended before is answered as cancelled: that is no error here
-            drop(t.stop().await);
-        }
-    }
-}
-
-/// What a store thread runs now: the place its request was asked from and for how long (none: nothing, or unknown).
-type RunningNow = Box<dyn Fn() -> Option<(String, Duration)> + Send>;
-
-/// A store thread being stopped: its name, how much it still has queued, what it runs now, and the blocking join, run
-/// off the runtime.
-struct Stopping {
-    what: &'static str,
-    queued: Box<dyn Fn() -> usize + Send>,
-    running: Option<RunningNow>,
-    join: saman::Task<()>,
-}
-
-impl Stopping {
-    /// STOP (the thread WHAT names stops after its queue, which QUEUED reads) started off the runtime.
-    fn start(
-        what: &'static str,
-        queued: impl Fn() -> usize + Send + 'static,
-        stop: impl FnOnce() + Send + 'static,
-    ) -> Stopping {
-        Stopping {
-            what,
-            queued: Box::new(queued),
-            running: None,
-            join: saman::spawn_blocking("server:stop-store", stop),
-        }
-    }
-
-    /// RUNNING says what the thread runs now, so a note of a slow stop names the request that holds it.
-    fn running(
-        mut self,
-        running: impl Fn() -> Option<(String, Duration)> + Send + 'static,
-    ) -> Stopping {
-        self.running = Some(Box::new(running));
-        self
-    }
-}
-
-/// Wait until every one of THREADS has stopped.  Each writes what is queued to it first, so no queued write is
-/// dropped, and the wait has no limit.  Every [`STOP_NOTE_EVERY`] a thread still stopping is logged as an error,
-/// with its queue.  A SIGTERM or SIGINT (TERM, INT) meanwhile ends the wait: what the threads still stopping hold is
-/// logged as abandoned at the user's request, and the process ends without them.  One that came before the wait began
-/// (tokio holds it for the next look) does not.
-async fn stop_threads(mut threads: Vec<Stopping>, term: &mut Signal, int: &mut Signal) {
+/// The hub's stop STOPPING (the front's end, or a tree's stop, both given ABANDON): every owner ended, last started first.
+/// A SIGTERM or SIGINT (TERM, INT) during the stop cuts ABANDON: what it still waits for (a store's queue, which has no
+/// limit) ends `Abandoned`, logged at the user's request, and the process ends without it. One that came before the stop
+/// began (tokio holds it for the next look) does not.
+async fn stop_tree(
+    stopping: impl std::future::Future<Output = std::sync::Arc<saman::tree::Ends>>,
+    abandon: &saman::Cancel,
+    term: &mut Signal,
+    int: &mut Signal,
+) -> std::sync::Arc<saman::tree::Ends> {
     for s in [&mut *term, &mut *int] {
         std::future::poll_fn(|cx| {
             while let std::task::Poll::Ready(Some(())) = s.poll_recv(cx) {}
@@ -1052,53 +1086,64 @@ async fn stop_threads(mut threads: Vec<Stopping>, term: &mut Signal, int: &mut S
         })
         .await;
     }
-    loop {
-        threads.retain(|t| !t.join.is_finished());
-        if threads.is_empty() {
-            return;
+    let mut stopping = std::pin::pin!(stopping);
+    tokio::select! {
+        ends = &mut stopping => ends,
+        _ = term.recv() => {
+            tracing::error!("SIGTERM: what the stop still waits for is abandoned at the user's request");
+            abandon.cancel();
+            stopping.await
         }
-        let all = async {
-            for t in threads.iter_mut() {
-                annall::done((&mut t.join).await, "server");
-            }
-        };
-        let signal = tokio::select! {
-            r = crate::clock::real_timeout(STOP_NOTE_EVERY, all) => match r {
-                Ok(()) => return,
-                Err(_) => None,
-            },
-            _ = term.recv() => Some("SIGTERM"),
-            _ = int.recv() => Some("SIGINT"),
-        };
-        for t in threads.iter().filter(|t| !t.join.is_finished()) {
-            let queued = (t.queued)();
-            let now = t
-                .running
+        _ = int.recv() => {
+            tracing::error!("SIGINT: what the stop still waits for is abandoned at the user's request");
+            abandon.cancel();
+            stopping.await
+        }
+    }
+}
+
+/// The hub's long-lived tasks: each is an owner of the hub's tree (it has no stop of its own, and none that a drop could
+/// run), ended with the hub's stop before the stores' threads, so none queues a write behind a stop.
+struct Long(Tree);
+
+impl Long {
+    /// F as a task named NAME.
+    fn spawn<F>(&self, name: &'static str, f: F)
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        crate::clock::spawn_in(&self.0, name, f);
+    }
+}
+
+/// What a store thread runs now: the place its request was asked from and for how long (none: nothing, or unknown).
+type RunningNow = Box<dyn Fn() -> Option<(String, Duration)> + Send + Sync>;
+
+/// The store thread NAME as an owner of STORES (`Kind::Store`: it writes what is queued to it first, so no write is
+/// dropped, and the wait has no limit but a note every 5 s). QUEUED reads how much it still has queued and RUNNING what
+/// it runs now: the note and a stuck end name them. STOPPER is what the forced end of the control thread runs, and STOP
+/// asks the thread to end and joins it (it blocks: the tree runs it off the runtime).
+fn store_owner(
+    stores: &Tree,
+    name: &'static str,
+    stopper: urdr::Stopper,
+    running: Option<RunningNow>,
+    queued: impl Fn() -> usize + Send + Sync + 'static,
+    stop: impl FnOnce() + Send + 'static,
+) {
+    let spec = Spec::new(name, Kind::Store)
+        .forced(control::Drain::new(name, stopper).stopper)
+        .state(move || {
+            let now = running
                 .as_ref()
                 .and_then(|r| r())
                 .map_or_else(String::new, |(at, age)| {
                     format!(", running the request from {at} for {} ms", age.as_millis())
                 });
-            match signal {
-                None => tracing::error!(
-                    thread = t.what,
-                    queued,
-                    "{} is still stopping, {queued} more queued{now}: the hub ends once its queue is written \
-                     (SIGTERM or SIGINT abandons it)",
-                    t.what
-                ),
-                Some(sig) => tracing::error!(
-                    thread = t.what,
-                    queued,
-                    "{sig}: {}'s queued writes were abandoned at the user's request ({queued} more queued)",
-                    t.what
-                ),
-            }
-        }
-        if signal.is_some() {
-            return;
-        }
-    }
+            format!("{} more queued{now}", queued())
+        });
+    stores.blocking(spec, stop);
 }
 
 /// `--test-hold-store` (test-hooks): runtime.db's thread runs a job that holds it until the hub gets SIGUSR1, and one
@@ -1268,7 +1313,7 @@ async fn note_store_marks(front: &Front) {
 /// work.db's schema every 2 s: read-only while it is newer than this hub's.  A read that fails keeps the last state.
 /// The writer looks at the file too (opened when it is there, again when it was replaced), and the `events`
 /// broadcaster sends what another process wrote meanwhile (its 2 s tick).
-async fn watch_schema(front: Arc<Front>) {
+async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
     let mut every = crate::clock::interval(SCHEMA_TICK);
     every.tick().await;
     let mut privacy = norn::privacy::Watch::default();
@@ -1309,8 +1354,8 @@ async fn watch_schema(front: Arc<Front>) {
             }
             front.writer.signals.notify_soon();
         }
-        nightly_backup(&front);
-        embed_idle(&front);
+        nightly_backup(&front, &shots);
+        embed_idle(&front, &shots);
         front.writer.signals.events_soon();
     }
 }
@@ -1323,7 +1368,7 @@ const EMBED_NOTICE: &str = "embed-chain";
 /// probes the down embedders whose backoff is over and runs a round after a quiet minute while one answers.  Each
 /// change of state is one log line, and the Notices row follows the chain.  It never starts a provider; the local engine
 /// (MP-17), a process of the hub's own, starts when the chain asks it for vectors, once its download was consented.
-fn embed_idle(front: &Arc<Front>) {
+fn embed_idle(front: &Arc<Front>, shots: &crate::clock::Shots) {
     let Some(g) = front.tools.graph() else { return };
     let st = g.writer.status();
     if !matches!(st.last_open, Some(urdr::graph::OpenOutcome::Ready { .. })) {
@@ -1357,7 +1402,7 @@ fn embed_idle(front: &Arc<Front>) {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone(),
     );
-    crate::clock::spawn("server:embed", async move {
+    shots.spawn("server:embed", async move {
         let builtin = front
             .search
             .builtin()
@@ -1436,7 +1481,7 @@ fn embed_idle(front: &Arc<Front>) {
 
 /// The nightly backup (`backup_timer`): at 03:00 local time, or at the first tick after a missed one, once the store
 /// is open and ready and no excise runs.  The copy runs on its own task, so the tick goes on.
-fn nightly_backup(front: &Front) {
+fn nightly_backup(front: &Front, shots: &crate::clock::Shots) {
     let Some(g) = front.tools.graph() else { return };
     let ready = matches!(
         g.writer.status().last_open,
@@ -1450,7 +1495,7 @@ fn nightly_backup(front: &Front) {
     }
     let g = g.clone();
     let db = front.writer.db.clone();
-    crate::clock::spawn(
+    shots.spawn(
         "server:backup",
         crate::backup_timer::guarded(async move {
             crate::graph::run_backup(&g).await;
@@ -1644,7 +1689,8 @@ mod tests {
     fn stopping_the_long_lived_tasks_drops_what_each_holds() {
         saman::block_on_current(async move {
             let held = Arc::new(());
-            let mut long = LongLived::default();
+            let tree = Tree::strict("test", Mode::InOrder);
+            let long = Long(tree.clone());
             let mine = held.clone();
             long.spawn("test:long", async move {
                 let _kept = mine;
@@ -1653,7 +1699,8 @@ mod tests {
             // a task that ended on its own before the stop is no error
             long.spawn("test:short", async {});
             assert_eq!(Arc::strong_count(&held), 2, "the task holds its clone");
-            long.stop().await;
+            let ends = tree.stop(&saman::Cancel::new()).await;
+            assert!(ends.iter().all(|(_, e)| e.is_clean()), "{ends:?}");
             assert_eq!(Arc::strong_count(&held), 1, "the task is gone");
         })
     }
@@ -1705,15 +1752,18 @@ mod tests {
             let (release, released) = std::sync::mpsc::channel::<()>();
             let done = Arc::new(AtomicBool::new(false));
             let d = done.clone();
-            let threads = vec![Stopping::start(
-                "a test thread",
-                || 1,
-                move || {
-                    annall::done(released.recv(), "server");
-                    d.store(true, Ordering::SeqCst);
-                },
-            )];
-            let mut wait = Box::pin(stop_threads(threads, &mut term, &mut int));
+            let tree = Tree::strict("test", Mode::InOrder);
+            tree.blocking(Spec::new("a test thread", Kind::Store), move || {
+                annall::done(released.recv(), "server");
+                d.store(true, Ordering::SeqCst);
+            });
+            let abandon = saman::Cancel::new();
+            let mut wait = Box::pin(stop_tree(
+                tree.stop(&abandon),
+                &abandon,
+                &mut term,
+                &mut int,
+            ));
             let ended = std::future::poll_fn(|cx| {
                 std::task::Poll::Ready(wait.as_mut().poll(cx).is_ready())
             })
@@ -1721,10 +1771,14 @@ mod tests {
             assert!(!ended, "a signal from before the wait abandoned the queue");
             raise();
             seen.recv().await;
-            wait.await;
+            let ends = wait.await;
             assert!(
                 !done.load(Ordering::SeqCst),
                 "the signal during the wait abandoned it"
+            );
+            assert_eq!(
+                ends.as_slice(),
+                [("test/a test thread".to_string(), End::Abandoned)]
             );
             release.send(()).unwrap();
         })

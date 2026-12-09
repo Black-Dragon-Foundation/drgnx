@@ -52,8 +52,8 @@ type Job = Box<dyn FnOnce(&mut Store) + Send>;
 
 /// The store's one thread and its mailbox.
 struct Owner {
-    mailbox: Option<Mailbox<Job>>,
-    thread: Option<JoinHandle<()>>,
+    mailbox: Mutex<Option<Mailbox<Job>>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Owner {
@@ -79,21 +79,31 @@ impl Owner {
             }
         })?;
         Ok(Owner {
-            mailbox: Some(mailbox),
-            thread: Some(thread),
+            mailbox: Mutex::new(Some(mailbox)),
+            thread: Mutex::new(Some(thread)),
         })
+    }
+
+    /// The mailbox, for a call; none once the owner has ended.
+    fn mailbox(&self) -> Option<Mailbox<Job>> {
+        saman::lock(&self.mailbox).clone()
+    }
+
+    /// The owner ends: its mailbox goes first, the thread ends when its inbox is empty (every job already sent runs), and
+    /// its store closes. Returns once the thread has ended; a second call finds it gone.
+    fn end(&self) {
+        drop(saman::lock(&self.mailbox).take());
+        if let Some(t) = saman::lock(&self.thread).take()
+            && t.join().is_err()
+        {
+            tracing::warn!("the streams owner thread ended with a panic");
+        }
     }
 }
 
 impl Drop for Owner {
     fn drop(&mut self) {
-        // the mailbox goes first: the thread ends when its inbox is empty, and its store closes
-        self.mailbox.take();
-        if let Some(t) = self.thread.take()
-            && t.join().is_err()
-        {
-            tracing::warn!("the streams owner thread ended with a panic");
-        }
+        self.end();
     }
 }
 
@@ -141,6 +151,8 @@ pub struct Service {
     hooks: Mutex<Hooks>,
     /// The OS watch on the journal folders and the agents' worktrees; made by [`Service::follow`].
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    /// The thread that takes the watch's words (made with the watcher), joined by [`Service::stop`].
+    watch_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Service {
@@ -156,7 +168,26 @@ impl Service {
             waits: Arc::default(),
             hooks: Mutex::new(Hooks::default()),
             watcher: Mutex::new(None),
+            watch_thread: Mutex::new(None),
         })
+    }
+
+    /// The service ends: the OS watch goes (its thread ends with the channel and is joined, after the pass it was in),
+    /// then the store's owner thread (after every job sent to it). Blocks until both have ended; calls after it are
+    /// answered as cancelled, and a second stop finds nothing to do.
+    pub fn stop(&self) {
+        drop(saman::lock(&self.watcher).take());
+        if let Some(t) = saman::lock(&self.watch_thread).take()
+            && t.join().is_err()
+        {
+            tracing::warn!("the streams watch thread ended with a panic");
+        }
+        self.owner.end();
+    }
+
+    /// Whether the service has ended ([`Service::stop`]).
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.owner.mailbox().is_none()
     }
 
     /// The service's folder.
@@ -183,7 +214,7 @@ impl Service {
         &self,
         f: impl FnOnce(&mut Store) -> R + Send + 'static,
     ) -> villa::Result<R> {
-        let Some(mailbox) = &self.owner.mailbox else {
+        let Some(mailbox) = self.owner.mailbox() else {
             return Err(villa::Error::cancelled("the streams service has ended"));
         };
         mailbox
@@ -205,7 +236,7 @@ impl Service {
         _b: &saman::Blocking,
         f: impl FnOnce(&mut Store) -> R + Send + 'static,
     ) -> villa::Result<R> {
-        let Some(mailbox) = &self.owner.mailbox else {
+        let Some(mailbox) = self.owner.mailbox() else {
             return Err(villa::Error::cancelled("the streams service has ended"));
         };
         let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -342,14 +373,14 @@ async fn note_violation(writer: vitni::coord::Writer, v: Violation) {
 }
 
 /// The hub's start: the service over `<state>/hub/streams`, its hooks on the graph, and its bytes in the disk register.
-pub fn start(front: &Arc<crate::front::Front>) {
+pub fn start(front: &Arc<crate::front::Front>, tree: &saman::tree::Tree) {
     use stjorn::host::Host;
     let Some(dirs) = front.dirs().get() else {
         return;
     };
     let svc = match front
         .streams
-        .start(&dirs.hub.join("streams"), front.bus.bus().clone())
+        .start(&dirs.hub.join("streams"), front.bus.bus().clone(), tree)
     {
         Ok(s) => s,
         Err(e) => {
@@ -362,11 +393,13 @@ pub fn start(front: &Arc<crate::front::Front>) {
         front.writer.db.clone(),
         front.writer.clone(),
     );
+    // one owner for every note written, so none is queued behind the work.db writer's stop
+    let notes = crate::clock::Shots::new(tree, "streams:note");
     svc.set_hooks(Hooks {
         // read on the store's own thread, never on the runtime's
         declared: Arc::new(move |t| rt.block_on(declared_files(&db, t))),
         note: Arc::new(move |v| {
-            crate::clock::spawn("streams:note", note_violation(writer.clone(), v.clone()));
+            notes.spawn("streams:note", note_violation(writer.clone(), v.clone()));
         }),
         quarantined: Arc::new(|q| {
             tracing::warn!(

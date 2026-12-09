@@ -81,6 +81,12 @@ impl RerankEngine {
         Ok(port)
     }
 
+    /// The lane ends for good (the hub's stop): its server ends, and no request starts one again.
+    pub async fn stop(&self) {
+        *saman::lock(&self.refused) = Some("the reranker has ended with the hub".into());
+        self.close().await;
+    }
+
     /// Ends the server (a test's, or the hub's stop).
     pub async fn close(&self) {
         if let Some(r) = self.live.lock().await.take() {

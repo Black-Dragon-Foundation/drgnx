@@ -271,7 +271,7 @@ mod macos {
             Some("runs here: needs key `TOKEN`, which no runner may get")
         );
         let dir = tempfile::tempdir().unwrap();
-        let (q, _events) = Queue::new(QueueCfg {
+        let (q, _events) = Queue::for_test(QueueCfg {
             hub_id: "hub".into(),
             exec_root: dir.path().join("exec"),
             local: LocalRunner::new(Admission::Fixed(1), dir.path()),
@@ -443,7 +443,7 @@ mod macos {
             std::fs::create_dir_all(&bundle).unwrap();
             let fake = b"#!/bin/sh\nexit 3\n";
             eitri::fs::write(bundle.join("sleipnir"), fake).unwrap();
-            let (queue, _events) = Queue::new(QueueCfg {
+            let (queue, _events) = Queue::for_test(QueueCfg {
                 hub_id: "hub".into(),
                 exec_root: dir.path().join("exec"),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
@@ -456,7 +456,7 @@ mod macos {
                     home: home.clone(),
                 }),
                 store: store.clone(),
-                queue,
+                queue: queue.clone(),
                 hub_id: "hub".into(),
                 hub_boot_id: "boot".into(),
                 runtime_dir: dir.path().to_path_buf(),
@@ -512,7 +512,7 @@ mod macos {
             ),
         )
         .unwrap();
-            let (queue, _events) = Queue::new(QueueCfg {
+            let (queue, _events) = Queue::for_test(QueueCfg {
                 hub_id: "hub".into(),
                 exec_root: dir.path().join("exec"),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
@@ -524,7 +524,7 @@ mod macos {
                     home: home.clone(),
                 }),
                 store: Arc::new(MemStore::default()),
-                queue,
+                queue: queue.clone(),
                 hub_id: "hub".into(),
                 hub_boot_id: "boot".into(),
                 runtime_dir: dir.path().to_path_buf(),
@@ -563,7 +563,7 @@ mod macos {
                     "#!/bin/sh\ncase \"$1\" in -m) echo x86_64 ;; -s) echo Darwin ;; esac\n",
                 )
                 .unwrap();
-                let (queue, _events) = Queue::new(QueueCfg {
+                let (queue, _events) = Queue::for_test(QueueCfg {
                     hub_id: "hub".into(),
                     exec_root: dir.path().join("exec"),
                     local: LocalRunner::new(Admission::Fixed(1), dir.path()),
@@ -572,7 +572,7 @@ mod macos {
                 let reg = Registry::new(Cfg {
                     transport: Arc::new(MacHost { bin, home }),
                     store: Arc::new(MemStore::default()),
-                    queue,
+                    queue: Arc::clone(&queue),
                     hub_id: "hub".into(),
                     hub_boot_id: "boot".into(),
                     runtime_dir: dir.path().to_path_buf(),
@@ -611,7 +611,7 @@ mod macos {
                 "#!/bin/sh\ncase \"$1\" in -m) echo amd64 ;; -s) echo FreeBSD ;; esac\n",
             )
             .unwrap();
-            let (queue, _events) = Queue::new(QueueCfg {
+            let (queue, _events) = Queue::for_test(QueueCfg {
                 hub_id: "hub".into(),
                 exec_root: dir.path().join("exec"),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
@@ -624,7 +624,7 @@ mod macos {
                     home: dir.path().join("home"),
                 }),
                 store: store.clone(),
-                queue,
+                queue: queue.clone(),
                 hub_id: "hub".into(),
                 hub_boot_id: "boot".into(),
                 runtime_dir: dir.path().to_path_buf(),

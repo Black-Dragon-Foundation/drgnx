@@ -14,8 +14,9 @@ pub use kall::editors as agents;
 /// changed stamp reads the files again ([`crate::front::Front::refresh_settings`]: a file that does not parse keeps
 /// the last good values and tells the problem, as at start). The folders are those of [`Settings::watched_files`],
 /// followed again at each event and each time a project is served. No timer and no poll: the task waits on a channel.
-/// The task ends with the front.
-pub fn watch(front: &Arc<crate::front::Front>) {
+/// The task is an owner of TREE: its stop ends it, and with it the OS watcher it holds (the watcher's thread joins as it
+/// drops).
+pub fn watch(front: &Arc<crate::front::Front>, tree: &saman::tree::Tree) {
     let weak = Arc::downgrade(front);
     let settings = front.settings.clone();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
@@ -35,7 +36,7 @@ pub fn watch(front: &Arc<crate::front::Front>) {
         }
     };
     // its notices go to the editors, so it is a tracked task like any that writes to a client
-    crate::clock::spawn("settings:watch", async move {
+    crate::clock::spawn_in(tree, "settings:watch", async move {
         let mut dirs: HashSet<PathBuf> = HashSet::new();
         loop {
             follow(&settings, &mut os, &mut dirs);

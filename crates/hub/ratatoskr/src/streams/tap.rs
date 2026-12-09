@@ -123,9 +123,12 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
     }
     // the files that change reach the project's overlays (once per project): one thread owns the blocking read of the tap
     let (tx, rx) = tokio::sync::broadcast::channel(1024);
-    project.feed(rx);
+    // the feed's task and the tap's thread are the project's own: its close ends them (the tap's channel closes then)
+    if let Some(feed) = project.feed(rx) {
+        project.own_task(feed);
+    }
     let tap = project.tap();
-    if let Err(e) = saman::spawn_thread("search:tap", move || {
+    match saman::spawn_thread("search:tap", move || {
         while let Ok(ev) = tap.recv() {
             if let Some(t) = touched(&ev)
                 && tx.send(t).is_err()
@@ -134,8 +137,11 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
             }
         }
     }) {
-        tracing::warn!("search: {} runs unwatched: {e}", root.display());
-        saman::lock(&f.core.taps.projects).remove(project.base_root());
+        Ok(thread) => project.own_thread(thread),
+        Err(e) => {
+            tracing::warn!("search: {} runs unwatched: {e}", root.display());
+            saman::lock(&f.core.taps.projects).remove(project.base_root());
+        }
     }
 }
 

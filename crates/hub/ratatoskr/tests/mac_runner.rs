@@ -118,7 +118,7 @@ fn now() -> u64 {
 /// The hub of a row: a registry and its queue on DIR, the bundle from the lane, and the queue's link events.
 struct Hub {
     reg: Registry,
-    q: Arc<Queue>,
+    q: ratatoskr::runners::queue::TestQueue,
     events: UnboundedReceiver<LinkEvent>,
     outcomes: Vec<Outcome>,
     dir: PathBuf,
@@ -136,7 +136,7 @@ impl Hub {
         std::fs::copy(&bundle, bundles.join(MAC_BUNDLE).join("sleipnir")).unwrap();
         let run = dir.join("run");
         std::fs::create_dir_all(&run).unwrap();
-        let (q, events) = Queue::new(QueueCfg {
+        let (q, events) = Queue::for_test(QueueCfg {
             hub_id: "hub-mac-ci".into(),
             exec_root: dir.join("exec"),
             local: LocalRunner::new(Admission::Fixed(1), dir),

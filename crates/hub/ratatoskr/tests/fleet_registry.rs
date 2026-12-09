@@ -67,7 +67,7 @@ fn image(runner: &str) -> String {
 
 struct Hub {
     reg: Registry,
-    queue: Arc<Queue>,
+    queue: ratatoskr::runners::queue::TestQueue,
     events: UnboundedReceiver<LinkEvent>,
     store: Arc<MemStore>,
     _dir: tempfile::TempDir,
@@ -83,7 +83,7 @@ fn hub(hub_boot: &str, images: Vec<String>) -> Hub {
     std::fs::create_dir_all(&bundles).unwrap();
     std::fs::copy(Path::new(&share).join("sleipnir"), bundles.join("sleipnir"))
         .expect("fleet.sh test puts sleipnir in the share");
-    let (queue, events) = Queue::new(QueueCfg {
+    let (queue, events) = Queue::for_test(QueueCfg {
         hub_id: "hub".into(),
         exec_root: dir.path().to_path_buf(),
         local: LocalRunner::new(Admission::Fixed(1), dir.path()),

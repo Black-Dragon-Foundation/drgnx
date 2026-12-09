@@ -269,10 +269,12 @@ impl Gate {
 
     /// Listen on 127.0.0.1: PORT when given (`--gateway-port`, test hooks), else `kv.gateway_port`, else a free one;
     /// the port is stored.  A kept port that is taken is remembered, so [`Gate::restore`] drops the tokens issued for
-    /// it.  The engine's events come out of the receiver ([`run_events`]).
+    /// it.  The engine's events come out of the receiver ([`run_events`]).  The listener's task is an owner of TREE: its
+    /// stop closes the port.
     pub async fn listen(
         &self,
         port: Option<u16>,
+        tree: &saman::tree::Tree,
     ) -> villa::Result<mpsc::UnboundedReceiver<GatewayEvent>> {
         let kept = match self.db.get() {
             Some(db) => kv_get(db, KV_PORT).await.and_then(|p| p.parse().ok()),
@@ -327,9 +329,14 @@ impl Gate {
             let in_flight = gw.in_flight();
             crate::clock::outside("gateway:requests", move || in_flight.get());
         }
-        crate::clock::spawn_untracked(
+        // not on the virtual clock's tracking (an advance does not wait for a listener): a plain task, owned by the tree
+        let serving = crate::clock::spawn_untracked(
             module_path!(),
             bifrost::listen::serve_tcp(gw, listener, port),
+        );
+        tree.add(
+            saman::tree::Spec::new("gateway-tcp", saman::tree::Kind::Task),
+            move || Box::pin(async move { saman::tree::End::of_task(serving.stop().await) }),
         );
         tracing::info!(port, "the gateway on 127.0.0.1:{port}");
         Ok(rx)
@@ -654,7 +661,7 @@ impl Gate {
         let gw = self.engine()?.0.clone();
         let id = ListenerId::Session(sid.to_owned());
         sessions.gateway_socket(sid, move |l: UnixListener, cancel: CancellationToken| {
-            crate::clock::spawn_untracked(module_path!(), async move {
+            sessions.serve(module_path!(), async move {
                 tokio::select! {
                     () = cancel.cancelled() => {}
                     () = bifrost::listen::serve_unix(gw, l, id) => {}
@@ -1399,7 +1406,7 @@ mod tests {
     /// A front with runtime.db and work.db (schema 7, made by the writer's opening rule), its gateway listening.
     async fn hub() -> Hub {
         let h = unopened().await;
-        h.front.gate.listen(None).await.unwrap();
+        h.front.gate.listen(None, &h.front.tree).await.unwrap();
         h.front.gate.set_hardened(Ok(())); // as `serve` does once `harden` succeeded
         h
     }
@@ -1680,7 +1687,12 @@ mod tests {
         })
         .await
         .unwrap();
-            g.listen(None).await.unwrap();
+            g.listen(
+                None,
+                &saman::tree::Tree::new("test", saman::tree::Mode::InOrder),
+            )
+            .await
+            .unwrap();
             let now = g.status().port.unwrap();
             assert_ne!(now, u64::from(old));
             assert_eq!(kv_get(&db, KV_PORT).await, Some(now.to_string()));

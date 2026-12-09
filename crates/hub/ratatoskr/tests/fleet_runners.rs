@@ -301,11 +301,11 @@ fn queue_with_r1(
     hub: &str,
     img: &str,
 ) -> (
-    Arc<Queue>,
+    ratatoskr::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
     ratatoskr::proc::Piped,
 ) {
-    let (q, events) = Queue::new(QueueCfg {
+    let (q, events) = Queue::for_test(QueueCfg {
         hub_id: hub.into(),
         exec_root: dir.to_path_buf(),
         local: LocalRunner::new(Admission::Fixed(1), dir),
@@ -502,7 +502,7 @@ mod queue {
             let root = root(r1, "fl-heavy");
             let img = image(r1);
             let dir = tempfile::tempdir().unwrap();
-            let (q, mut events) = Queue::new(QueueCfg {
+            let (q, mut events) = Queue::for_test(QueueCfg {
                 hub_id: hub.into(),
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
@@ -632,7 +632,7 @@ mod drill {
             let img = image("r1");
             assert_eq!(image("r2"), img, "both runners hold the same base image");
             let dir = tempfile::tempdir().unwrap();
-            let (q, mut events) = Queue::new(QueueCfg {
+            let (q, mut events) = Queue::for_test(QueueCfg {
                 hub_id: hub.into(),
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),
@@ -933,7 +933,7 @@ mod watchdog {
                 ),
             );
             let dir = tempfile::tempdir().unwrap();
-            let (q, mut events) = Queue::new(QueueCfg {
+            let (q, mut events) = Queue::for_test(QueueCfg {
                 hub_id: hub.into(),
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(Admission::Fixed(1), dir.path()),

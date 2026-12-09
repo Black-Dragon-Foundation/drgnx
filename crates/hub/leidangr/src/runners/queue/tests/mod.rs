@@ -43,7 +43,7 @@ fn test_queue(
     dir: &std::path::Path,
     _db: Option<urdr::Handle>,
     busy: bool,
-) -> (Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>) {
+) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
     let fresh = !dir.join("jobs.db").exists();
     let (q, rx) = test_queue_unrestored(dir, None, busy);
     if fresh {
@@ -61,8 +61,8 @@ fn test_queue_unrestored(
     dir: &std::path::Path,
     _db: Option<urdr::Handle>,
     busy: bool,
-) -> (Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>) {
-    let (q, rx) = Queue::new(QueueCfg {
+) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
+    let (q, rx) = Queue::for_test(QueueCfg {
         hub_id: "h".into(),
         exec_root: dir.to_path_buf(),
         local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir),
@@ -387,7 +387,7 @@ fn an_unproven_runner_that_fails_its_check_stays_out_across_a_restart() {
             );
             // the hub's end: the old queue's owner and its writer end before a new queue opens the file (one writer per
             // file)
-            q.shutdown();
+            assert!(q.end().is_some(), "the old queue ended");
         }
         let (q, _rx) = test_queue(dir.path(), None, true);
         add_unproven(&q, "r1", 600);
@@ -630,7 +630,7 @@ fn a_hello_without_linger_ends_its_attempts_with_the_link() {
 }
 
 /// A Mac runner `m1` running a job, whose last `ready` said ON_BATTERY; then its link is lost.
-fn mac_goes_quiet(on_battery: bool) -> (tempfile::TempDir, Arc<Queue>) {
+fn mac_goes_quiet(on_battery: bool) -> (tempfile::TempDir, TestQueue) {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, true);
     prove(&q, "m1");
@@ -706,7 +706,7 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
 }
 
 /// A container job `x1` (any job may leave this machine) on a queue whose machine is free and has no podman.
-fn container_job_without_local_podman(dir: &std::path::Path) -> Arc<Queue> {
+fn container_job_without_local_podman(dir: &std::path::Path) -> TestQueue {
     let (q, _rx) = test_queue(dir, None, false);
     let mut s = job("x1", Priority::P3, 64);
     s.spec.derived.container = true;
@@ -809,7 +809,7 @@ fn feature_queue(
     probed: &[&str],
     features: &[&str],
     project: &str,
-) -> (tempfile::TempDir, Arc<Queue>) {
+) -> (tempfile::TempDir, TestQueue) {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, true);
     add(&q, "r1", 600);
@@ -2356,7 +2356,7 @@ fn a_sessions_machine_comes_back_after_a_restart() {
         }
         q.flush().await;
         // one writer per file: the last hub's queue ends before the next one opens, as a hub's stop does
-        q.shutdown();
+        assert!(q.end().is_some(), "the last queue ended");
         let (again, _rx2) = test_queue(dir.path(), None, true);
         again.restore_kept_on_owner(kept(&again, Some(&db)).await);
         two_runners(&again, 200);
@@ -2434,7 +2434,7 @@ fn present(key: &str, kind: &str, runner: &str, size: u64) -> (astore::ArtifactR
 }
 
 /// A queue whose artifact store holds ROWS, each with a present copy on its runner (the runner's committed word).
-fn with_artifacts(rows: Vec<(astore::ArtifactRow, String)>) -> (tempfile::TempDir, Arc<Queue>) {
+fn with_artifacts(rows: Vec<(astore::ArtifactRow, String)>) -> (tempfile::TempDir, TestQueue) {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, false);
     q.core(move |st| {

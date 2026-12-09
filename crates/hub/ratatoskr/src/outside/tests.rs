@@ -2078,7 +2078,11 @@ fn a_bound_outside_agent_lists_and_reaches_the_stream_tools() {
         assert_eq!(streams, ["stream_read", "stream_edit", "stream_write"]);
         let svc =
             w.f.streams
-                .start(&w.dir.path().join("streams"), w.f.bus.bus().clone())
+                .start(
+                    &w.dir.path().join("streams"),
+                    w.f.bus.bus().clone(),
+                    &w.f.tree,
+                )
                 .unwrap();
         let (trunk, _) = svc.open_project(&w.root, "main").await.unwrap();
         let id = a.who.id().unwrap().to_owned();

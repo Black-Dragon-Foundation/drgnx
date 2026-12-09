@@ -34,12 +34,23 @@ pub struct Hub {
 }
 
 impl Hub {
-    /// The service over the store in `dir`; starts it once.
-    pub fn start(&self, dir: &Path, bus: straumr::Bus) -> villa::Result<Arc<Service>> {
+    /// The service over the store in `dir`; starts it once, as an owner of TREE: its stop ends the watch's thread, then
+    /// the store's thread (after the jobs it has queued).
+    pub fn start(
+        &self,
+        dir: &Path,
+        bus: straumr::Bus,
+        tree: &saman::tree::Tree,
+    ) -> villa::Result<Arc<Service>> {
         if let Some(s) = self.service.get() {
             return Ok(s.clone());
         }
         let s = Arc::new(Service::open(dir, bus)?);
+        let held = s.clone();
+        tree.blocking(
+            saman::tree::Spec::new("streams", saman::tree::Kind::Store),
+            move || held.stop(),
+        );
         Ok(self.service.get_or_init(|| s).clone())
     }
 

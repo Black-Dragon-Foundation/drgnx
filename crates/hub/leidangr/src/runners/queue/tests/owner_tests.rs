@@ -119,7 +119,7 @@ pub(super) fn owned(
     rt: &saman::Executor,
     dir: &std::path::Path,
     busy: bool,
-) -> (Arc<Queue>, Option<mpsc::UnboundedReceiver<Out>>) {
+) -> (TestQueue, Option<mpsc::UnboundedReceiver<Out>>) {
     let (q, _rx) = rt.block_on(async { test_queue_unrestored(dir, None, busy) });
     let out = q.take_out();
     let restored = rt.block_on(q.restore_owned(Kept::default(), Default::default()));

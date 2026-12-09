@@ -584,7 +584,7 @@ impl Inner {
             }
             None => false,
         };
-        crate::clock::spawn("exec:watch", async move {
+        self.tasks.spawn("exec:watch", async move {
             // a real wait (the child's end): a test's barrier waits for a job that ends, and names one that does not;
             // an advance does not wait for it (the job's time box may be what ends it)
             crate::clock::real_long(me.clone().watch(&id, Some(child), relay, keyed, guard)).await;
@@ -608,7 +608,7 @@ impl Inner {
         saman::lock(&self.progress).insert(id.to_owned(), (file, progress::Watch::default()));
         let me = self.clone();
         let id = id.to_owned();
-        crate::clock::spawn("exec:progress", async move {
+        self.tasks.spawn("exec:progress", async move {
             // a job's progress file is another program's: nothing announces a write to it
             let mut due = stund::Schedule::every("a job's progress file", progress::EVERY);
             while me.end(&id).await.is_none() && me.look_progress(&id, false) {

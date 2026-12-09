@@ -142,6 +142,8 @@ pub struct Watchdog {
     beats: Vec<Arc<saman::beat::Beat>>,
     stopped: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// The canary tasks: ended with the watchdog, never left to the runtime's shutdown.
+    canaries: Vec<crate::clock::Spawned<()>>,
 }
 
 impl Watchdog {
@@ -157,6 +159,9 @@ impl Watchdog {
 impl Drop for Watchdog {
     fn drop(&mut self) {
         self.stopped.store(true, Ordering::Relaxed);
+        for c in &self.canaries {
+            c.abort();
+        }
         if let Some(t) = self.thread.take() {
             annall::done(t.join(), "stall");
         }
@@ -193,20 +198,21 @@ fn start_to(
         .take(workers.clamp(1, CANARY_NAMES.len()))
         .map(|name| saman::beat::Beat::new(name, &["tick"], threshold, true))
         .collect();
+    let mut canaries = Vec::new();
     for beat in &beats {
         let beat = beat.clone();
         // a canary is always at work: a beat that stands still is a stall, never an owner waiting for a message
         beat.busy(0);
-        // a plain tokio task (not named, not on the virtual clock): its lateness is the stall; a task that ends (the
-        // runtime's shutdown) leaves its beat standing, which the hub's end no longer reads
-        crate::clock::spawn_untracked(module_path!(), async move {
+        // a plain tokio task (not named, not on the virtual clock): its lateness is the stall; the watchdog ends it
+        // (its drop aborts the task), and a task that ends leaves its beat standing, which the hub's end no longer reads
+        canaries.push(crate::clock::spawn_untracked(module_path!(), async move {
             // real time (the watchdog never runs on the virtual clock); a late tick is followed by one a period after it
             let mut tick = crate::clock::real_interval(CANARY);
             loop {
                 tick.tick().await;
                 beat.tick();
             }
-        });
+        }));
     }
     let watched = beats.clone();
     let spawned = saman::spawn_thread("ratatoskr-stall", move |b| {
@@ -264,6 +270,7 @@ fn start_to(
         beats,
         stopped,
         thread,
+        canaries,
     }
 }
 

@@ -240,7 +240,7 @@ struct Drill {
     img: String,
     dir: tempfile::TempDir,
     t: Arc<OpensshTransport>,
-    q: Arc<Queue>,
+    q: ratatoskr::runners::queue::TestQueue,
     events: UnboundedReceiver<LinkEvent>,
     outcomes: Vec<Outcome>,
     lost: Vec<String>,
@@ -300,8 +300,14 @@ impl Drill {
         }
     }
 
-    fn queue(dir: &Path, hub: &str) -> (Arc<Queue>, UnboundedReceiver<LinkEvent>) {
-        let (q, events) = Queue::new(QueueCfg {
+    fn queue(
+        dir: &Path,
+        hub: &str,
+    ) -> (
+        ratatoskr::runners::queue::TestQueue,
+        UnboundedReceiver<LinkEvent>,
+    ) {
+        let (q, events) = Queue::for_test(QueueCfg {
             hub_id: hub.into(),
             exec_root: dir.join("exec"),
             local: LocalRunner::new(Admission::Fixed(1), dir),
@@ -759,10 +765,7 @@ impl Drill {
     async fn end(mut self) {
         self.unlink().await;
         self.t.stop(&self.runner).await;
-        let q = self.q.clone();
-        saman::spawn_blocking("shut-queue", move || q.shutdown())
-            .await
-            .unwrap();
+        self.q.end_off_runtime().await;
     }
 }
 
@@ -1016,10 +1019,7 @@ mod drill {
         // the hub stops: its link ends, its queue goes, its store shuts; the transport leaves the master for the next
         d.unlink().await;
         d.q.flush().await;
-        let old = d.q.clone();
-        saman::spawn_blocking("shut-queue", move || old.shutdown())
-            .await
-            .unwrap();
+        d.q.end_off_runtime().await;
         let masters = d.masters();
         d.t = Arc::new(OpensshTransport::new(d.dir.path().join("run")));
         // the hub starts again on the same folders

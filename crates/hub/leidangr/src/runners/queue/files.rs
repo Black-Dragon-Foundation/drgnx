@@ -21,7 +21,10 @@ pub(crate) type Done = Box<dyn FnOnce(&Queue, &mut Core) -> Vec<Outcome> + Send>
 
 /// The thread that does the queue's file work, in order.
 pub(crate) struct Files {
-    tx: Mutex<std::sync::mpsc::Sender<Work>>,
+    /// None once the queue's stop closed it.
+    tx: Mutex<Option<std::sync::mpsc::Sender<Work>>>,
+    /// The thread, until the queue's stop joins it ([`Files::stop`]).
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl Files {
@@ -29,21 +32,34 @@ impl Files {
     pub(crate) fn start() -> villa::Result<Files> {
         let (tx, rx) = std::sync::mpsc::channel::<Work>();
         let clock = saman::owner::inherit_clock();
-        // the thread ends when the queue (the sender) goes: nobody joins it
-        saman::spawn_thread("queue-files", move |_b| {
+        let thread = saman::spawn_thread("queue-files", move || {
             clock();
             while let Ok(w) = rx.recv() {
                 w();
             }
         })?;
-        Ok(Files { tx: Mutex::new(tx) })
+        Ok(Files {
+            tx: Mutex::new(Some(tx)),
+            thread: Mutex::new(Some(thread)),
+        })
     }
 
     /// W runs after every piece of work sent before it.
     pub(crate) fn run(&self, w: Work) {
-        if saman::lock(&self.tx).send(w).is_err() {
+        let sent = saman::lock(&self.tx).as_ref().map(|tx| tx.send(w));
+        if !matches!(sent, Some(Ok(()))) {
             tracing::warn!("runners: the queue's file thread has ended: a file effect is dropped");
         }
+    }
+
+    /// The thread ends after the work sent before this call, and is joined: no file work is lost, and no thread stays.
+    /// False when it ended in a panic.
+    pub(crate) fn stop(&self) -> bool {
+        saman::lock(&self.tx).take();
+        let Some(thread) = saman::lock(&self.thread).take() else {
+            return true;
+        };
+        thread.join().is_ok()
     }
 }
 

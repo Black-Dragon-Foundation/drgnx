@@ -102,7 +102,7 @@ async fn a_rows_job_on_r1(
     dir: &std::path::Path,
     restore: bool,
 ) -> (
-    Arc<Queue>,
+    TestQueue,
     mpsc::UnboundedReceiver<LinkEvent>,
     stund::ThreadClock,
 ) {
@@ -110,7 +110,7 @@ async fn a_rows_job_on_r1(
     let clock =
         stund::Manual::with_wall(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
             .on_this_thread();
-    let (q, rx) = Queue::new(QueueCfg {
+    let (q, rx) = Queue::for_test(QueueCfg {
         hub_id: "h".into(),
         exec_root: dir.to_path_buf(),
         local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir),
@@ -277,7 +277,7 @@ fn learned_placement_comes_back_after_a_restart() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let queue = || {
-            Queue::new(QueueCfg {
+            Queue::for_test(QueueCfg {
                 hub_id: "h".into(),
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir.path()),
@@ -290,7 +290,7 @@ fn learned_placement_comes_back_after_a_restart() {
         assert_eq!(fresh.core(|st| st.learned.clone()), Learned::default());
         assert!(fresh.core(|st| st.history.is_empty()));
         // one writer per file: each hub's queue ends before the next one opens, as a hub's stop does
-        fresh.shutdown();
+        assert!(fresh.end().is_some(), "the queue ended");
         let mut spec = blank_spec("x1");
         spec.command = vec!["make".into(), "check".into()];
         let ran = |verdict: &str, wall: f64, disturbed: bool| json!({"verdict": verdict, "wall_s": wall, "cpu_s": wall, "mem_peak_mib": 100, "io_mib": 1200, "disturbed": disturbed});
@@ -311,7 +311,7 @@ fn learned_placement_comes_back_after_a_restart() {
         q.flush().await;
         let live = q.core(|st| st.learned.clone());
         assert_eq!(live.ratio("laptop", "desktop"), Some(1.5));
-        q.shutdown();
+        assert!(q.end().is_some(), "the queue ended");
         let again = queue();
         again.restore_kept_on_owner(kept(&again, None).await);
         let key = forseti::history_key(&spec);
@@ -468,7 +468,10 @@ fn a_restart_rebuilds_the_room_from_the_store_alone() {
         let (q, _rx) = test_queue(dir.path(), None, false);
         q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
-        here(&q, "x1")
+        let granted = here(&q, "x1");
+        // the hub's end: the queue and its writer end before the next one opens the file
+        assert!(q.end().is_some(), "the queue ended");
+        granted
     };
     let (q, _rx) = test_queue(dir.path(), None, false);
     q.restart_on_owner(["x1".to_string()].into(), 200);
@@ -491,7 +494,9 @@ fn an_adopted_job_counts_once_with_its_placings_room() {
         let (q, _rx) = test_queue(dir.path(), None, false);
         q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
-        here(&q, "x1")
+        let granted = here(&q, "x1");
+        assert!(q.end().is_some(), "the queue ended");
+        granted
     };
     let (q, _rx) = test_queue(dir.path(), None, false);
     q.restart_on_owner(["x1".to_string()].into(), 200);
@@ -532,7 +537,7 @@ fn needing(id: &str, own: Priority, needs: &[&str]) -> Submit {
 #[test]
 fn whole_machine_drains_and_waits_for_p1_p2() {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = Queue::new(QueueCfg {
+    let (q, _rx) = Queue::for_test(QueueCfg {
         hub_id: "h".into(),
         exec_root: dir.path().to_path_buf(),
         local: LocalRunner::new(super::super::local::Admission::Fixed(4), dir.path()),
@@ -583,8 +588,8 @@ fn whole_machine_drains_and_waits_for_p1_p2() {
 }
 
 /// A queue whose machine admits four jobs at once, and a whole-machine timing run T pinned to MACHINE.
-fn drain_queue(dir: &std::path::Path) -> Arc<Queue> {
-    Queue::new(QueueCfg {
+fn drain_queue(dir: &std::path::Path) -> TestQueue {
+    Queue::for_test(QueueCfg {
         hub_id: "h".into(),
         exec_root: dir.to_path_buf(),
         local: LocalRunner::new(super::super::local::Admission::Fixed(4), dir),
@@ -891,7 +896,7 @@ fn image_build_entered(q: &Queue, c: char, machine: &str) -> bool {
 
 /// A queue whose machine here is busy, with runner `r9` added but never heard (a refusal that passes: the consumers
 /// wait, never end) and the runners NAMES linked and ready, their probes finding podman.
-fn build_net_queue(dir: &std::path::Path, names: &[&str]) -> Arc<Queue> {
+fn build_net_queue(dir: &std::path::Path, names: &[&str]) -> TestQueue {
     let (q, _rx) = test_queue(dir, None, true);
     add(&q, "r9", 600);
     for n in names {

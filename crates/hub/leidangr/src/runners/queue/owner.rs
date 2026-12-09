@@ -7,7 +7,8 @@
 //! spawns a task and never asks its own mailbox.
 //!
 //! The state ([`Core`]) is the thread's alone: it is a local of [`serve`], and every message that needs it gets it as an
-//! argument. There is no lock on it. The thread holds a [`Weak`] queue, upgraded for each batch.
+//! argument. There is no lock on it. The thread holds the queue itself, so no last handle ever drops on this thread: the
+//! queue ends only through [`Queue::stop`], which joins the thread and with it the job store's writer.
 
 use super::*;
 use saman::owner::{Batch, Hold, Inbox, Phase};
@@ -92,12 +93,27 @@ impl RebuildLimit {
     }
 }
 
-/// The thread's loop: batches until the queue is gone or a `Stop` comes.
+/// The thread's loop and its end: the batches until a `Stop` comes (or the store cannot go on), then the job store's
+/// writer ended and joined. What it gives is the writer's end, the proof the file is free ([`jb::Ended`]); none when the
+/// writer is stuck past its bound (the forced end took the process) or the store has no file.
 pub(super) fn serve(
-    weak: Weak<Queue>,
-    mut inbox: Inbox<Msg>,
+    q: Arc<Queue>,
+    inbox: Inbox<Msg>,
     out: mpsc::UnboundedSender<Out>,
     mut core: Core,
+) -> Option<jb::Ended> {
+    batches(&q, inbox, out, &mut core);
+    // a no-op for a writer that ended in the stop's batch
+    core.store.close(jb::CLOSE_BOUND);
+    core.store.ended()
+}
+
+/// The thread's loop: batches until a `Stop` comes.
+fn batches(
+    q: &Arc<Queue>,
+    mut inbox: Inbox<Msg>,
+    out: mpsc::UnboundedSender<Out>,
+    core: &mut Core,
 ) {
     // held until the restore has run (`Core::restored`)
     let mut held: Vec<Msg> = vec![];
@@ -110,7 +126,6 @@ pub(super) fn serve(
         mut holds,
     }) = inbox.batch(BATCH)
     {
-        let Some(q) = weak.upgrade() else { return };
         if !core.restored {
             // a stop needs no restore: what is held is dropped, and each ask in it gets `Cancelled`
             if msgs.iter().any(|m| matches!(m, Msg::Stop)) {
@@ -129,7 +144,7 @@ pub(super) fn serve(
                     continue;
                 }
                 let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(&q, &mut core, setups, vec![], &out, &mut sent)
+                    run(q, &mut *core, setups, vec![], &out, &mut sent)
                 }));
                 match went {
                     Err(p) => {
@@ -158,7 +173,7 @@ pub(super) fn serve(
         // from the job store, and the owner holds every message until the restart story has run again. No running job
         // ends: the job layer says which units live.
         let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run(&q, &mut core, msgs, holds, &out, &mut sent)
+            run(q, &mut *core, msgs, holds, &out, &mut sent)
         }));
         match went {
             Ok(true) => {}
@@ -177,8 +192,9 @@ pub(super) fn serve(
                 }
                 q.tick_pending.store(false, Ordering::SeqCst);
                 // a panic in the rebuild itself leaves the old state: the owner stays up
-                let built =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| q.rebuild(&mut core)));
+                let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    q.rebuild(&mut *core)
+                }));
                 if built.is_err() {
                     tracing::error!(
                         "runners: the queue's rebuild panicked; the queue keeps its state"
@@ -672,7 +688,12 @@ impl Queue {
             self.writer_stuck(st, &state);
             return false;
         }
-        let mut store = match jb::Store::open_writer(b, &self.store_file) {
+        // the next writer opens with the end of the old one: no path opens beside a writer that has not ended
+        let Some(ended) = st.store.ended() else {
+            tracing::error!("runners: the old job store's writer has no end: no rebuild");
+            return false;
+        };
+        let mut store = match jb::Store::open_writer_after(&self.store_file, &ended) {
             Ok(s) => s,
             Err(e) => {
                 tracing::error!(
@@ -768,19 +789,66 @@ impl Queue {
         self.mail.tell(Msg::Stop);
     }
 
-    /// The owner thread ended and joined: no thread stays. It ends after the message it takes now, so a caller that
-    /// holds the queue's last handle in a worker finds it idle (the thread holds a handle for each batch). Called on the
-    /// owner thread itself (its batch held the last handle) it only asks.
-    pub fn shutdown(&self) {
-        self.stop_soon();
-        let Some(thread) = saman::lock(&self.owner).take() else {
-            return;
-        };
-        if saman::owner::on_owner_thread() {
-            return;
+    /// The queue's stop, the one way it ends (it blocks: off the runtime). The owner thread ends after the message it takes
+    /// now and is joined, which ends the job store's writer and frees `jobs.db`'s lease; the file thread is joined after
+    /// it (it carries out what the owner decided last); the task of this machine's runner process ends, and its
+    /// session with the queue's state. Then [`Queue::is_stopped`] is true. What the writer's join gave is the file's end
+    /// ([`jb::Ended`], what [`Queue::open_after`] takes); none when the writer did not end (stuck: the forced end took
+    /// the process), or the owner ended in a panic, or the queue was stopped before.
+    pub(super) fn end_inner(&self) -> Option<jb::Ended> {
+        self.stopped.store(true, Ordering::SeqCst);
+        // the runner process's task first: it holds a handle of the queue and ends its supervisor's loop
+        if let Some(task) = saman::lock(&self.runner).take() {
+            task.abort();
         }
-        if thread.join().is_err() {
-            tracing::error!("runners: the queue's owner thread ended in a panic");
+        self.stop_soon();
+        let thread = saman::lock(&self.owner).take()?;
+        let ended = match thread.join() {
+            Ok(ended) => ended,
+            Err(_) => {
+                tracing::error!("runners: the queue's owner thread ended in a panic");
+                None
+            }
+        };
+        if !self.files.stop() {
+            tracing::error!("runners: the queue's file thread ended in a panic");
+        }
+        ended
+    }
+
+    /// The owner handle dropped without [`QueueOwner::end`]: the stop is asked for and nothing is waited for (a `Drop`
+    /// never blocks): the runner process's task is aborted and the owner told to stop.
+    pub(super) fn abandon(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        if let Some(task) = saman::lock(&self.runner).take() {
+            task.abort();
+        }
+        self.stop_soon();
+    }
+
+    /// Whether [`Queue::stop`] has run: what holds the queue weakly (the runner process's supervisor) ends then.
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
+
+    /// TASK keeps this machine's runner process; the queue's stop ends it ([`Queue::end`]).
+    pub(crate) fn keep_runner(&self, task: eykt::clock::Spawned<()>) {
+        *saman::lock(&self.runner) = Some(task);
+    }
+
+    /// The task of this machine's runner process ended and awaited: its future is dropped, and with it the process's
+    /// pipes and the process (a drop of the child kills its group). The hub's stop does this before [`Queue::end`], which
+    /// only asks for it when it finds the task still there (the queue's tests). A task ended before: nothing to do.
+    pub async fn stop_runner(&self) {
+        let task = saman::lock(&self.runner).take();
+        if let Some(task) = task {
+            // the abort is the end asked for
+            let r = task.stop().await;
+            if r.as_ref()
+                .is_err_and(|e| e.kind() != villa::Kind::Cancelled)
+            {
+                annall::done(r, "the local runner");
+            }
         }
     }
 

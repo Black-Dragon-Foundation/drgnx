@@ -99,7 +99,15 @@ async fn close_all(projects: &Projects) -> Vec<PathBuf> {
         .map(|o| o.project.root().to_path_buf())
         .collect();
     for o in ended {
-        o.project.close().await;
+        let Open {
+            project, _watch, ..
+        } = o;
+        project.close().await;
+        // the watcher's last handle: its thread is joined on the blocking pool, never on a worker
+        annall::done(
+            crate::clock::blocking(move || drop(_watch)).await,
+            "search: a project's watcher",
+        );
     }
     roots
 }
@@ -132,7 +140,6 @@ async fn reopen(projects: &Projects, front: Option<Weak<Front>>) {
 }
 
 /// Hrafn's state in the hub: the built-in model's worker, the open projects, the model download.
-#[derive(Default)]
 pub struct Hub {
     front: OnceLock<Weak<Front>>,
     dirs: OnceLock<Dirs>,
@@ -152,6 +159,9 @@ pub struct Hub {
     /// Why the local engine is no source now, while the `embed` chain names it ([`Hub::engine`] sets it): a project's
     /// pause and a query's notice say it.
     engine_wait: Mutex<Option<String>>,
+    /// The owner of the one-shot tasks of search in the hub's stop tree (a recent search's file, the install rows): given
+    /// at construction, so a search without a tree cannot be built.
+    shots: clock::Shots,
 }
 
 /// The end of MODEL's install: done at SHA with ASSETS, or failed with FAILED's words.
@@ -414,6 +424,24 @@ pub fn config_file(root: &Path) -> villa::Result<hrafn::rules::RuleSet> {
 }
 
 impl Hub {
+    /// Hrafn's state in the hub whose one-shot tasks are owned by TREE (the hub's stop tree).
+    pub fn new(tree: &saman::tree::Tree) -> Hub {
+        Hub {
+            front: OnceLock::new(),
+            dirs: OnceLock::new(),
+            search: OnceLock::new(),
+            saved: OnceLock::new(),
+            projects: Projects::default(),
+            watches: Mutex::default(),
+            download: Downloads::default(),
+            embed: Arc::default(),
+            probes: Probes::default(),
+            serve: tokio::sync::Mutex::new(None),
+            engine_wait: Mutex::new(None),
+            shots: clock::Shots::new(tree, "search:shots"),
+        }
+    }
+
     /// The front, once it is in its `Arc` (the MCP tool reaches the hub through it).
     pub fn bind(&self, front: &Arc<Front>) {
         annall::done(self.front.set(Arc::downgrade(front)), "methods");
@@ -423,6 +451,10 @@ impl Hub {
     /// dropped at the exit.
     pub async fn close_projects(&self) {
         end_search(&self.projects, self.dirs.get().map(|d| &*d.caches)).await;
+        // the projects were the engines' users: now the engine's processes, the reranker and the embed worker end
+        if let Some(search) = self.search.get() {
+            search.stop().await;
+        }
     }
 
     /// The front the hub was bound to, while it lives.
@@ -449,7 +481,7 @@ impl Hub {
         // one this run began meanwhile goes on, so its order with an early download does not matter
         if let Some(search) = self.search.get() {
             let installs = search.installs().clone();
-            clock::spawn("search:install-rows", async move {
+            self.shots.spawn("search:install-rows", async move {
                 installs
                     .at_start(&[default_model().id, hrafn_embed::default_gguf().id])
                     .await;
@@ -611,12 +643,12 @@ impl Hub {
         let Some(s) = self.saved.get() else { return };
         if s.offer(root, view, spec, crate::clock::now()) {
             let (s, root) = (Arc::clone(s), root.to_path_buf());
-            annall::done(
-                saman::spawn_thread("search-recent", move || {
-                    annall::done(s.flush(&root), "methods");
-                }),
-                "search-recent",
-            );
+            self.shots.spawn("search-recent", async move {
+                annall::done(
+                    clock::blocking(move || annall::done(s.flush(&root), "methods")).await,
+                    "search-recent",
+                );
+            });
         }
     }
 
@@ -987,7 +1019,8 @@ impl Hub {
         project.start_tier2();
         let weak = Arc::downgrade(&project);
         let mut arrivals = project.arrivals();
-        clock::spawn("search:driver", async move {
+        // the project's own task: its close ends it
+        project.own_task(clock::spawn("search:driver", async move {
             // tier 1 takes what the file watch noted when the watcher says so (an event), and when the quiet period
             // of a save or a git change that was taken is over (a deadline each new event moves), never by looking again
             loop {
@@ -1012,7 +1045,7 @@ impl Hub {
                     } => {}
                 }
             }
-        });
+        }));
         *open = Some(Open {
             project: project.clone(),
             sig,

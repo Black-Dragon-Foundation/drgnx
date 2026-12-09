@@ -26,7 +26,6 @@ use runstav::methods::runners::AuditKind;
 use secrecy::SecretString;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// How long a row waits on any one announced state before it fails (a key that never comes takes 60 s to say so).
@@ -228,7 +227,7 @@ fn queue_r1(
     img: &str,
     trust: RunnerTrust,
 ) -> (
-    Arc<Queue>,
+    ratatoskr::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
     ratatoskr::proc::Piped,
 ) {
@@ -245,11 +244,11 @@ fn queue_r1_with(
     trust: RunnerTrust,
     drop_keys: bool,
 ) -> (
-    Arc<Queue>,
+    ratatoskr::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
     ratatoskr::proc::Piped,
 ) {
-    let (q, events) = Queue::new(QueueCfg {
+    let (q, events) = Queue::for_test(QueueCfg {
         hub_id: hub.into(),
         exec_root: dir.join("exec"),
         local: LocalRunner::new(Admission::Fixed(1), dir),

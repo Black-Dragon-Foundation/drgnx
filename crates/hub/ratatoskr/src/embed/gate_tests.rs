@@ -80,14 +80,15 @@ impl Mock {
 }
 
 /// A gateway listening, with the `tei` provider at PORT; and its embedder.
-async fn tei(dir: &Path, port: u16) -> (Gate, ProviderEmbedder) {
+async fn tei(dir: &Path, port: u16) -> (Gate, ProviderEmbedder, saman::tree::Tree) {
     let gate = Gate::new(CoordDb::spawn(dir.join("gw.db")));
     let table: Vec<ProviderConfig> = serde_json::from_value(json!([
         {"id": "tei", "kind": "tei", "base": format!("http://127.0.0.1:{port}"), "auth": "none",
          "messages": false, "caps": ["embed"]}]))
     .unwrap();
     gate.apply(&table).unwrap();
-    gate.listen(None).await.unwrap();
+    let tree = saman::tree::Tree::strict("test", saman::tree::Mode::InOrder);
+    gate.listen(None, &tree).await.unwrap();
     let chain = [crate::settings::ChainStep {
         provider: "tei".into(),
         model: None,
@@ -109,7 +110,7 @@ async fn tei(dir: &Path, port: u16) -> (Gate, ProviderEmbedder) {
         },
         "scripted",
     ));
-    (gate, e)
+    (gate, e, tree)
 }
 
 async fn put(db: &CoordDb, id: &str, source: Option<&str>, title: &str, data: Value) {
@@ -160,7 +161,7 @@ fn never_starts_the_provider() {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
         };
-        let (gate, e) = tei(dir.path(), port).await;
+        let (gate, e, tree) = tei(dir.path(), port).await;
         let db = CoordDb::spawn(dir.path().join("work.db"));
         put(&db, "task:a", None, "alpha", json!({})).await;
         let out = fill(&db, &e, &allow_all(dir.path())).await;
@@ -171,6 +172,7 @@ fn never_starts_the_provider() {
         assert_eq!(vectors(&db).await, 0);
         // nothing was started in its place
         assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        tree.stop(&saman::Cancel::new()).await;
         drop(gate);
     })
 }
@@ -185,7 +187,7 @@ fn a_denied_source_is_never_sent() {
         let canary = runstav::proof::nonce().unwrap();
         let notes = home.join("org/notes.org");
         let mock = Mock::start(dir.path(), &json!([{"path": "/embed", "body": vecs(2)}]));
-        let (_gate, e) = tei(dir.path(), mock.port).await;
+        let (_gate, e, tree) = tei(dir.path(), mock.port).await;
         let db = CoordDb::spawn(dir.path().join("work.db"));
         put(&db, "task:ok1", None, "fine one", json!({})).await;
         put(
@@ -236,6 +238,7 @@ fn a_denied_source_is_never_sent() {
         let log = eitri::fs::read_to_string(&mock.log).unwrap();
         assert!(!log.contains(&canary), "a denied text reached the provider");
         assert_eq!(vectors(&db).await, 2);
+        tree.stop(&saman::Cancel::new()).await;
     })
 }
 
@@ -250,7 +253,7 @@ fn fills_stale_vectors_in_batches() {
             {"path": "/embed", "match": "text 128", "body": vecs(2)},
         ]);
         let mock = Mock::start(dir.path(), &script);
-        let (_gate, e) = tei(dir.path(), mock.port).await;
+        let (_gate, e, tree) = tei(dir.path(), mock.port).await;
         let db = CoordDb::spawn(dir.path().join("work.db"));
         for i in 0..130 {
             put(
@@ -286,6 +289,7 @@ fn fills_stale_vectors_in_batches() {
             Outcome::Nothing
         );
         assert_eq!(mock.requests().len(), 3);
+        tree.stop(&saman::Cancel::new()).await;
     })
 }
 
@@ -305,7 +309,7 @@ fn embed_idle_dead_provider() {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
         };
-        let (_gate, e) = tei(dir.path(), port).await;
+        let (_gate, e, tree) = tei(dir.path(), port).await;
         let db = CoordDb::spawn(dir.path().join("work.db"));
         for i in 0..300 {
             put(
@@ -345,5 +349,6 @@ fn embed_idle_dead_provider() {
             share < pct,
             "embed-idle-dead-provider: {share:.3} % of one core over 10 virtual minutes (budget {pct} %)"
         );
+        tree.stop(&saman::Cancel::new()).await;
     })
 }

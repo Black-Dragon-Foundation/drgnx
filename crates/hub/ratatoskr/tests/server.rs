@@ -548,12 +548,16 @@ fn a_hub_whose_store_is_slow_at_its_end_closes_its_connections_then_writes_its_q
     // only bounds a failure); a line counts once it is whole (a JSON object ends with its brace), because the log is
     // read while the hub writes it
     skuld::wait_until(
-        "the hub says runtime.db's thread is still stopping",
+        "the hub says runtime.db's thread still ends",
         FAILED_AFTER.as_secs(),
         || {
             logs(&root)
                 .lines()
-                .any(|l| l.contains("runtime.db's thread is still stopping") && l.ends_with('}'))
+                .any(|l| {
+                    l.contains("stop: owner still ends")
+                        && l.contains("hub/stores/runtime.db's thread")
+                        && l.ends_with('}')
+                })
                 .then_some(())
         },
     );
@@ -566,7 +570,7 @@ fn a_hub_whose_store_is_slow_at_its_end_closes_its_connections_then_writes_its_q
     let closed = log
         .find("closed a connection: the hub ends")
         .expect("the connections' close is logged");
-    let stopping = log.find("runtime.db's thread is still stopping").unwrap();
+    let stopping = log.find("stop: owner still ends").unwrap();
     assert!(closed < stopping, "the connections close first: {log}");
     // and it names the request that holds the thread (here the hold's own `read`)
     assert!(
@@ -601,12 +605,13 @@ fn a_second_sigterm_during_the_store_wait_abandons_it() {
     unsafe { libc::kill(hub.pid() as i32, libc::SIGTERM) };
     // the log is looked at again until it names the thread (`FAILED_AFTER` only bounds a failure)
     skuld::wait_until(
-        "the hub says runtime.db's thread is still stopping",
+        "the hub says runtime.db's thread still ends",
         FAILED_AFTER.as_secs(),
         || {
             logs(&root)
-                .contains("runtime.db's thread is still stopping")
+                .contains("hub/stores/runtime.db's thread")
                 .then_some(())
+                .filter(|()| logs(&root).contains("stop: owner still ends"))
         },
     );
     assert!(
@@ -619,9 +624,15 @@ fn a_second_sigterm_during_the_store_wait_abandons_it() {
     assert_eq!(status.code(), Some(0), "{}", hub.stderr_text());
     let log = logs(&root);
     assert!(
-        log.contains(
-            "SIGTERM: runtime.db's thread's queued writes were abandoned at the user's request"
-        ),
+        log.contains("SIGTERM: what the stop still waits for is abandoned at the user's request"),
+        "{log}"
+    );
+    // the tree's own line for the owner: it ended abandoned, not cleanly
+    assert!(
+        log.lines()
+            .any(|l| l.contains("stop: owner did not end cleanly")
+                && l.contains("hub/stores/runtime.db's thread")
+                && l.contains("abandoned")),
         "{log}"
     );
     let db = urdr::open_readonly(&root.dir.path().join("s/drgnx/hub/runtime.db")).unwrap();
@@ -630,6 +641,84 @@ fn a_second_sigterm_during_the_store_wait_abandons_it() {
         None,
         "the write queued behind the held job was abandoned: {log}"
     );
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn every_owner_the_hub_starts_ends_with_the_hub() {
+    // the hub's stop tree lists each owner it ended, one log line each (`stop: owner ended`, or `stop: owner kept` with the
+    // reason for one that stays on purpose): a fixed list of the owners every hub starts is looked for by name, none ended
+    // uncleanly, and the named threads of the standard (`saman::live_threads`) that still run after the tree are logged:
+    // none of the queue's, none of a store's
+    let logs = |root: &Root| log_text(root.log_dir());
+    let root = Root::new();
+    let socket = root.socket();
+    let mut hub = Hub::start_with(&root, 1, &[]);
+    hub.wait_ready(&socket);
+    unsafe { libc::kill(hub.pid() as i32, libc::SIGTERM) };
+    let status = hub.wait_exit();
+    assert_eq!(status.code(), Some(0), "{}", hub.stderr_text());
+    let log = logs(&root);
+    let ended = |name: &str| {
+        log.lines().any(|l| {
+            (l.contains("stop: owner ended") || l.contains("stop: owner kept"))
+                && l.contains(&format!("hub/{name}\""))
+        })
+    };
+    for name in [
+        "stores/runtime.db's thread",
+        "stores/search.db's thread",
+        "stores/decisions.db's thread",
+        "stores/work.db's writer thread",
+        "proc-rows",
+        "runners-queue",
+        "search-projects",
+        "sessions:watch",
+        "wake:run",
+        "wake:watch",
+        "orch:evidence",
+        "deliver:run",
+        "machines:run",
+        "say:run",
+        "lifecycle:bounds",
+        "server:watch-schema",
+        "coord:broadcast-events",
+        "records:mirrors",
+        "past:follow",
+        "pair:follow-matrix",
+        "runner:tick",
+        "supervisor:run",
+        "manager:run",
+        "idle:run",
+        "control:publish",
+        "server:embed-backup",
+        "hub-control",
+        "terminals",
+        "stall-watchdog",
+        "gateway-tcp",
+        "session-sockets",
+        "settings:watch",
+        "streams:note",
+        "search:shots",
+        "browser:nevers",
+        "browser:host-addrs-thread",
+    ] {
+        assert!(ended(name), "{name} has no end line in the stop: {log}");
+    }
+    assert!(
+        !log.contains("stop: owner did not end cleanly"),
+        "an owner did not end cleanly: {log}"
+    );
+    let line = log
+        .lines()
+        .find(|l| l.contains("stop: the tree ended"))
+        .unwrap_or_else(|| panic!("the stop says what ran after the tree: {log}"));
+    for thread in ["runners-queue", "queue-files", "jobs-writer", "urdr-writer"] {
+        assert!(
+            !line.contains(thread),
+            "the thread {thread} still runs after the tree: {line}"
+        );
+    }
 }
 
 /// `ratatoskr stop`/`ensure` in ROOT's environment, with ARGS.
@@ -683,12 +772,13 @@ fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lo
             .collect()
     };
     skuld::wait_until(
-        "the hub says runtime.db's thread is still stopping",
+        "the hub says runtime.db's thread still ends",
         FAILED_AFTER.as_secs(),
         || {
             logs(&root)
-                .contains("runtime.db's thread is still stopping")
+                .contains("hub/stores/runtime.db's thread")
                 .then_some(())
+                .filter(|()| logs(&root).contains("stop: owner still ends"))
         },
     );
     let text = eitri::fs::read_to_string(&lock).unwrap();
@@ -716,7 +806,7 @@ fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lo
         .find("stopping: the connections closed")
         .expect("the stages are logged");
     let ended = logs
-        .find("stopping: the store's threads ended")
+        .find("stopping: the tree stopped")
         .expect("the stages are logged");
     assert!(closed < ended, "{logs}");
     assert!(!logs.contains("abandoned"), "nothing was abandoned: {logs}");

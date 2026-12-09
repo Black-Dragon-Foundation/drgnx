@@ -100,6 +100,116 @@ impl<T> Future for Spawned<T> {
     }
 }
 
+/// FUT as a task NAME on the hub's clock, owned by TREE: the tree's stop ends it (its future dropped, and with it all it
+/// holds) and waits for that, in the tree's order. A task that ended before is `Finished`.
+pub fn spawn_in<F>(tree: &saman::tree::Tree, name: &'static str, fut: F)
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let task = spawn(name, async move {
+        drop(fut.await);
+    });
+    tree.add(
+        saman::tree::Spec::new(name, saman::tree::Kind::Task),
+        move || Box::pin(async move { saman::tree::End::of_task(task.stop().await) }),
+    );
+}
+
+/// The one-shot tasks of a kind (a write queued off the caller's thread, a backup copy): one owner of a tree for all of
+/// them, so the tree holds no entry for each. The stop ends every one still running; a task asked for after the stop is
+/// refused (its future is dropped), so nothing queues a write behind a store's stop.
+#[derive(Clone)]
+pub struct Shots {
+    open: std::sync::Arc<Set>,
+}
+
+/// The tasks a [`Shots`] holds, none once it has been stopped. The last handle's drop ends what is left (the set owns
+/// its tasks: they never run on, detached, after it).
+struct Set(std::sync::Mutex<Option<Vec<Spawned<()>>>>);
+
+impl Drop for Set {
+    fn drop(&mut self) {
+        for t in self
+            .0
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .flatten()
+        {
+            t.abort();
+        }
+    }
+}
+
+impl Shots {
+    /// The owner NAME of TREE for the one-shot tasks started through the returned handle.
+    pub fn new(tree: &saman::tree::Tree, name: &'static str) -> Shots {
+        let shots = Shots::unowned();
+        let held = shots.clone();
+        tree.add(
+            saman::tree::Spec::new(name, saman::tree::Kind::Task),
+            move || {
+                // refused from the moment the tree asks, not when its future is first polled
+                let tasks = held.take();
+                Box::pin(Shots::end_all(tasks))
+            },
+        );
+        shots
+    }
+
+    fn take(&self) -> Vec<Spawned<()>> {
+        saman::lock(&self.open.0).take().unwrap_or_default()
+    }
+
+    async fn end_all(tasks: Vec<Spawned<()>>) -> saman::tree::End {
+        let mut end = saman::tree::End::Stopped;
+        for t in &tasks {
+            match t.stop().await {
+                Ok(()) => {}
+                Err(e) if e.kind() == villa::Kind::Cancelled => {}
+                Err(e) => end = saman::tree::End::of_error(&e),
+            }
+        }
+        end
+    }
+
+    /// A set of tasks with no tree of its own: its holder (an owner that is itself an owner of a tree) calls
+    /// [`Shots::stop`] as part of its own stop.
+    pub fn unowned() -> Shots {
+        Shots {
+            open: std::sync::Arc::new(Set(std::sync::Mutex::new(Some(Vec::<Spawned<()>>::new())))),
+        }
+    }
+
+    /// Every task still running ended (its future dropped, and with it all it holds), and none starts after it: a task
+    /// asked for later is refused. A second stop finds nothing to do.
+    pub async fn stop(&self) -> saman::tree::End {
+        Shots::end_all(self.take()).await
+    }
+
+    /// FUT as a task NAME; false (the future dropped) when the tree's stop has begun.
+    pub fn spawn<F>(&self, name: &'static str, fut: F) -> bool
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let mut open = saman::lock(&self.open.0);
+        let Some(tasks) = open.as_mut() else {
+            tracing::warn!(
+                task = name,
+                "a one-shot task after its tree's stop: not started"
+            );
+            return false;
+        };
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(spawn(name, async move {
+            drop(fut.await);
+        }));
+        true
+    }
+}
+
 /// A [`timeout`] that ran out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Elapsed;

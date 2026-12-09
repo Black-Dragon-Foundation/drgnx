@@ -117,6 +117,11 @@ pub struct Front {
     /// What every browser session's web proxy treats as the host itself: the host's addresses and the hub's own
     /// loopback ports ([`crate::browser::nevers`]), kept live once the hub starts its watches.
     pub browser_nevers: crate::browser::nevers::Nevers,
+    /// The hub's stop tree: every long-lived owner the hub starts is started through it and ends with the hub's stop, last
+    /// started first (`docs/develop/hub.md`, "The stop"). It ends only through [`Front::end`].
+    pub tree: saman::tree::Tree,
+    /// Whether [`Front::end`] ran: a front dropped before it is a leak ([`Drop for Front`](Front)).
+    ended: AtomicBool,
     refusals: Mutex<Refusals>,
     /// work.db's `meta.schema` at the last look (0: none).
     schema: AtomicU32,
@@ -127,6 +132,22 @@ pub struct Front {
     next_conn: AtomicU64,
     /// Every connection served now, on any socket: what [`Front::end_connections`] closes.
     conns: Mutex<HashMap<u64, Arc<Outbox>>>,
+}
+
+/// A front dropped without [`Front::end`] is a leak: its owners were never asked to end. The drop never blocks: it logs an
+/// error and asks the hub to stop, and in tests (`cfg(test)`) it panics, unless the thread is already panicking.
+impl Drop for Front {
+    fn drop(&mut self) {
+        if self.ended.load(Ordering::SeqCst) {
+            return;
+        }
+        tracing::error!("the front was dropped without `end()`: its owners were not ended");
+        self.stop.ask(false);
+        #[cfg(test)]
+        if !std::thread::panicking() {
+            panic!("the front was dropped without `end()`");
+        }
+    }
 }
 
 /// The records views' port: a synced file's paragraph comments find their paragraphs again.
@@ -149,12 +170,15 @@ impl Front {
         coord_db: norn::store::CoordDb,
     ) -> Front {
         let bus = straumr::Bus::new(straumr::Limits::default());
-        Front::with_graph(cap, socket, work_db, coord_db, None, bus)
+        // strict: a live owner of this tree at its end fails the test (a test that needs one past its end ends it)
+        let tree = saman::tree::Tree::strict("test-front", saman::tree::Mode::InOrder);
+        Front::with_graph(cap, socket, work_db, coord_db, None, bus, tree)
     }
 
     /// [`Front::new`] with the graph store GRAPH the coordination tools read and write through (the hub's, on the
     /// graph writer that made or migrated work.db), and the hub's change BUS (the store owners publish on it; work.db's
-    /// writer was given it before the front exists).
+    /// writer was given it before the front exists), and the hub's stop TREE (made at the server's start, so the owners
+    /// that start before the front, the stores, are in it too): the parts that own tasks (search) take it here.
     pub fn with_graph(
         cap: Cap,
         socket: PathBuf,
@@ -162,6 +186,7 @@ impl Front {
         coord_db: norn::store::CoordDb,
         graph: Option<norn::tools::GraphStore>,
         bus: straumr::Bus,
+        tree: saman::tree::Tree,
     ) -> Front {
         let signals = Arc::new(Signals::default());
         let settings = Arc::new(crate::settings::Settings::new());
@@ -235,13 +260,13 @@ impl Front {
                 db: coord_db,
                 signals,
             },
-            mcp: Sessions::new(uid, tools.clone(), tool_list.clone(), outside_lists),
+            mcp: Sessions::new(uid, tools.clone(), tool_list.clone(), outside_lists, &tree),
             gate,
             settings,
             editors,
             pair,
             follows,
-            search: crate::search::Hub::default(),
+            search: crate::search::Hub::new(&tree),
             extensions: crate::extensions::Hub::default(),
             orch: crate::orch::gates::Runs::default(),
             queue: crate::orch::queue::Queue::default(),
@@ -277,6 +302,8 @@ impl Front {
             tool_hub,
             tool_list,
             ref_watches: stjorn::refs::RefWatches::default(),
+            tree,
+            ended: AtomicBool::new(false),
             refusals: Mutex::new(Refusals::default()),
             schema: AtomicU32::new(0),
             store_marks: Mutex::new((None, None)),
@@ -364,6 +391,29 @@ impl Front {
     /// The hub's one stop request (what asks for the forced end holds it).
     pub fn stop_request(&self) -> Arc<crate::control::Stop> {
         self.stop.clone()
+    }
+
+    /// The front's end, the one way it ends: every owner of its tree (the search and session-socket one-shot tasks among
+    /// them) ends, last started first. ABANDON cuts every unbounded wait (the user's second signal). A second call
+    /// answers the same list. In tests (`cfg(test)`) an owner that did not end cleanly fails the test, unless the thread is
+    /// already panicking.
+    pub async fn end(&self, abandon: &saman::Cancel) -> Arc<saman::tree::Ends> {
+        self.ended.store(true, Ordering::SeqCst);
+        let ends = self.tree.stop(abandon).await;
+        #[cfg(test)]
+        if !std::thread::panicking() {
+            let unclean: Vec<String> = ends
+                .iter()
+                .filter(|(_, e)| !e.is_clean())
+                .map(|(name, e)| format!("{name}: {e}"))
+                .collect();
+            assert!(
+                unclean.is_empty(),
+                "the front's owners did not end cleanly: {}",
+                unclean.join("; ")
+            );
+        }
+        ends
     }
 
     /// The front's stop request is STOP, the one the control thread watches (the server's start, before any connection).
@@ -1519,6 +1569,35 @@ mod tests {
             WorkDb::spawn(dir.join("work.db")).unwrap(),
             norn::store::CoordDb::spawn(dir.join("work.db")),
         )
+    }
+
+    // a front dropped without `end` is a leak: it panics in tests (its drop never blocks: it logs and asks the hub to stop)
+    #[test]
+    #[should_panic(expected = "the front was dropped without `end()`")]
+    fn a_front_dropped_without_end_panics() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(front(dir.path()));
+    }
+
+    // an owner of the front's tree that does not end cleanly fails the front's end
+    #[test]
+    #[should_panic(
+        expected = "the front's owners did not end cleanly: test-front/test:bad: failed"
+    )]
+    fn a_front_whose_owner_does_not_end_cleanly_fails_its_end() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let f = front(dir.path());
+            f.tree.add(
+                saman::tree::Spec::new("test:bad", saman::tree::Kind::Task),
+                || {
+                    Box::pin(async {
+                        saman::tree::End::Failed(villa::Kind::Internal, "it would not end".into())
+                    })
+                },
+            );
+            f.end(&saman::Cancel::new()).await;
+        })
     }
 
     fn answers(out: &Outbox) -> Vec<Value> {
