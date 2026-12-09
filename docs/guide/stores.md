@@ -32,5 +32,5 @@ Your records (`work.db`) and your edit histories are never made again by the hub
 - `ratatoskr store restore work.db FILE` backs the file up, then puts the copy FILE in its place (a backup from the folder
   above, or a copy you made).
 
-Both commands stop the hub's work: they refuse while a hub runs (`ratatoskr stop` first). They ask once, on a terminal;
-off a terminal they need `--yes`.
+Both commands, and `ratatoskr store apply`, hold the hub's lock for the whole change: they refuse while a hub runs
+(`ratatoskr stop` first), and no hub starts until they end. They ask once, on a terminal; off a terminal they need `--yes`.
