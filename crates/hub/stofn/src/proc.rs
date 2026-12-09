@@ -58,6 +58,7 @@ pub struct Command {
     cwd: Option<PathBuf>,
     deadline: Duration,
     new_session: bool,
+    pass_fds: Vec<draugr::PassFd>,
 }
 
 impl Command {
@@ -70,7 +71,20 @@ impl Command {
             cwd: None,
             deadline: DEADLINE,
             new_session: false,
+            pass_fds: Vec::new(),
         }
+    }
+
+    /// The child gets the open file behind FD as its descriptor TARGET (3 or more; each target once), and nothing else
+    /// above 2 ([`Command::output`] and [`Command::status`]). The file stays open in this process: a `flock` on it is
+    /// the same lock in the child.
+    pub fn pass_fd(
+        &mut self,
+        fd: std::sync::Arc<std::os::fd::OwnedFd>,
+        target: i32,
+    ) -> &mut Command {
+        self.pass_fds.push(draugr::PassFd { fd, target });
+        self
     }
 
     /// The program this command starts.
@@ -184,7 +198,7 @@ impl Command {
             env: self.environment(),
             cwd: self.cwd.clone(),
             stdin_null: true,
-            pass_fds: Vec::new(),
+            pass_fds: self.pass_fds.clone(),
             new_session: self.new_session,
         };
         // on a thread of its own: `draugr::run` starts a runtime, which a caller already inside one cannot
@@ -204,7 +218,7 @@ impl Command {
             env: self.environment(),
             cwd: self.cwd.clone(),
             stdin_null: true,
-            pass_fds: Vec::new(),
+            pass_fds: self.pass_fds.clone(),
             new_session: self.new_session,
         };
         let deadline = self.deadline;

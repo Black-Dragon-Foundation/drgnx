@@ -208,6 +208,10 @@ pub trait Host {
     fn hub(&self) -> Option<HubNow>;
     /// Whether the hub's lock stands free (no hub process holds it).
     fn lock_free(&self) -> bool;
+    /// Take the hub's lock, once [`Host::lock_free`] saw it free, and keep it until the next [`Host::start`]: the update is
+    /// the store files' one writer meanwhile, so no `ensure` starts a hub between the backup, the apply, the swap and a
+    /// restore. [`Host::apply`] passes the held lock to the build's `store apply`.
+    fn hold_lock(&self) -> villa::Result<()>;
     /// Ask the hub to stop and wait until it serves no more.
     fn stop(&self) -> villa::Result<()>;
     /// `ratatoskr ensure` through the stable path.
@@ -706,8 +710,9 @@ fn wait_idle(host: &dyn Host, wait: Duration) -> Option<UpdateEnd> {
     }
 }
 
-/// Wait until the hub's lock is free: `stop` returns when the hub serves no more, but the hub holds the lock while its
-/// store threads write what is queued, and a backup of a file that is still written is no backup.
+/// Wait until the hub's lock is free, then take it ([`Host::hold_lock`]; it stays held until the next `start`): `stop`
+/// returns when the hub serves no more, but the hub holds the lock while its store threads write what is queued, and a
+/// backup of a file that is still written is no backup. False when the lock does not come free, or cannot be taken.
 fn wait_lock_free(host: &dyn Host) -> bool {
     let mut waited = Duration::ZERO;
     while !host.lock_free() {
@@ -717,7 +722,13 @@ fn wait_lock_free(host: &dyn Host) -> bool {
         host.pause(LOCK_LOOK);
         waited += LOCK_LOOK;
     }
-    true
+    match host.hold_lock() {
+        Ok(()) => true,
+        Err(e) => {
+            host.say(&format!("update: {e}"));
+            false
+        }
+    }
 }
 
 /// What a failure after the stop needs to put things back.

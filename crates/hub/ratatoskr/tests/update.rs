@@ -166,6 +166,8 @@ struct Fake {
     lock_held: Cell<u32>,
     /// How long the lock stays held after `stop`.
     lock_after_stop: Cell<u32>,
+    /// The update holds the hub's lock (`hold_lock` until the next `start`).
+    holding: Cell<bool>,
     paused: Cell<Duration>,
     said: RefCell<Vec<String>>,
     calls: RefCell<Vec<String>>,
@@ -194,6 +196,7 @@ impl Fake {
             busy_looks: Cell::new(0),
             lock_held: Cell::new(0),
             lock_after_stop: Cell::new(0),
+            holding: Cell::new(false),
             paused: Cell::new(Duration::ZERO),
             said: RefCell::new(vec![]),
             calls: RefCell::new(vec![]),
@@ -274,6 +277,7 @@ impl Host for Fake {
     fn apply(&self, _: &Path, accept_loss: bool) -> villa::Result<Vec<Applied>> {
         // which install is current while the new build migrates the stores
         self.note(format!("apply current={:?}", self.layout.current_id()));
+        self.note(format!("apply-holding={}", self.holding.get()));
         let commit = leak(self.staged.borrow().clone());
         plan::apply_with(&self.env, &self.schemas.borrow(), commit, accept_loss)
     }
@@ -309,6 +313,12 @@ impl Host for Fake {
         true
     }
 
+    fn hold_lock(&self) -> villa::Result<()> {
+        self.note("hold-lock");
+        self.holding.set(true);
+        Ok(())
+    }
+
     fn stop(&self) -> villa::Result<()> {
         self.note("stop");
         self.running.set(false);
@@ -318,6 +328,8 @@ impl Host for Fake {
 
     fn start(&self, layout: &Layout) -> villa::Result<()> {
         self.note(format!("start {}", layout.current_id().unwrap_or_default()));
+        self.note(format!("start-holding={}", self.holding.get()));
+        self.holding.set(false);
         self.running.set(true);
         Ok(())
     }
@@ -887,6 +899,49 @@ fn store_apply_runs_before_the_swap() {
         applies.last().map(String::as_str),
         Some(format!("apply current=Some({:?})", version_id("c1", "b-c1")).as_str()),
         "{applies:?}"
+    );
+}
+
+#[test]
+fn the_update_holds_the_hub_lock_from_the_stop_to_the_start() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    *fake.schemas.borrow_mut() = vec![&AT_2];
+    old_file(&fake.env);
+    let end = fake.update(&fake.from(&build(d.path(), "c1")));
+    assert_eq!(end, UpdateEnd::Done { warnings: 0 }, "{}", fake.said());
+    let calls = fake.called();
+    let at = |s: &str| calls.iter().position(|c| c == s).unwrap_or(usize::MAX);
+    // stop, then the lock, then the apply under it, then the start still under it
+    assert!(
+        at("stop") < at("hold-lock")
+            && at("hold-lock") < at("apply-holding=true")
+            && at("apply-holding=true") < at("start-holding=true"),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn a_failed_apply_puts_the_files_back_under_the_hub_lock() {
+    let d = tempfile::tempdir().unwrap();
+    let fake = Fake::new(d.path());
+    assert!(matches!(
+        fake.update(&fake.from(&build(d.path(), "c1"))),
+        UpdateEnd::Done { .. }
+    ));
+    *fake.schemas.borrow_mut() = vec![&FAILS];
+    old_file(&fake.env);
+    fake.calls.borrow_mut().clear();
+    assert!(matches!(
+        fake.update(&fake.from(&build(d.path(), "c2"))),
+        UpdateEnd::Refused { .. }
+    ));
+    let calls = fake.called();
+    let at = |s: &str| calls.iter().position(|c| c == s).unwrap_or(usize::MAX);
+    assert!(
+        at("hold-lock") < at("apply-holding=true")
+            && at("apply-holding=true") < at("start-holding=true"),
+        "the old hub starts only after the files are back, with the lock still held: {calls:?}"
     );
 }
 

@@ -43,6 +43,64 @@ impl Lock {
         );
         self._file.write_all_at(line.as_bytes(), 0)
     }
+
+    /// The open lock file once more, for a child that goes on holding the lock ([`inherited`]): a copy of the descriptor
+    /// shares the open file, so the `flock` is one lock, held until this [`Lock`] drops.
+    pub fn share(&self) -> io::Result<std::os::fd::OwnedFd> {
+        Ok(self._file.try_clone()?.into())
+    }
+}
+
+/// The lock the parent of this process holds for it, as descriptor FD (a [`Lock::share`] given to the child): FD must be
+/// the open file at PATH, and a process must hold its `flock`. Else the reason. The descriptor is only closed when it is
+/// dropped, never unlocked: the lock stays the parent's.
+pub fn inherited(path: &Path, fd: i32) -> villa::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: FD is a number the parent said it passed; it is checked to be open before it is owned, and nothing else in
+    // this process owns it (the caller reads the number once, from its arguments).
+    let owned = unsafe {
+        if rustix::io::fcntl_getfd(std::os::fd::BorrowedFd::borrow_raw(fd)).is_err() {
+            return Err(villa::Error::invalid(format!(
+                "descriptor {fd} is not open"
+            )));
+        }
+        OwnedFd::from_raw_fd(fd)
+    };
+    let held = File::from(owned);
+    let (here, there) = match (held.metadata(), std::fs::metadata(path)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => {
+            return Err(villa::Error::io(format!(
+                "the lock file cannot be read: {e}"
+            )));
+        }
+    };
+    if (here.dev(), here.ino()) != (there.dev(), there.ino()) {
+        return Err(villa::Error::invalid(format!(
+            "descriptor {fd} is not the hub's lock file"
+        )));
+    }
+    match holder(path, &System) {
+        Ok(Holder::Ratatoskr { .. }) => {}
+        Ok(_) => return Err(villa::Error::invalid("nothing holds the hub's lock")),
+        Err(e) => {
+            return Err(villa::Error::io(format!(
+                "cannot tell who holds the hub's lock: {e}"
+            )));
+        }
+    }
+    // the lock is held, and by this open file: asking for it again on the same open file changes nothing, and another
+    // open file's hold refuses
+    match rustix::fs::flock(&held, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(held.into()),
+        Err(rustix::io::Errno::WOULDBLOCK) => Err(villa::Error::invalid(format!(
+            "descriptor {fd} does not hold the hub's lock"
+        ))),
+        Err(e) => Err(villa::Error::io(format!(
+            "cannot ask the lock of descriptor {fd}: {e}"
+        ))),
+    }
 }
 
 /// Dropping unlocks before the descriptor closes: a child another thread forked shares the open file until its exec,
