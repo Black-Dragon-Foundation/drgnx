@@ -387,7 +387,7 @@ fn an_unproven_runner_that_fails_its_check_stays_out_across_a_restart() {
             );
             // the hub's end: the old queue's owner and its writer end before a new queue opens the file (one writer per
             // file)
-            q.shutdown();
+            assert!(q.end().is_some(), "the old queue ended");
         }
         let (q, _rx) = test_queue(dir.path(), None, true);
         add_unproven(&q, "r1", 600);
@@ -2355,7 +2355,7 @@ fn a_sessions_machine_comes_back_after_a_restart() {
         }
         q.flush().await;
         // one writer per file: the last hub's queue ends before the next one opens, as a hub's stop does
-        q.shutdown();
+        assert!(q.end().is_some(), "the last queue ended");
         let (again, _rx2) = test_queue(dir.path(), None, true);
         again.restore_kept_on_owner(kept(&again, Some(&db)).await);
         two_runners(&again, 200);

@@ -316,7 +316,7 @@ fn a_hub_restart_keeps_held_consumers_and_their_builds() {
         let rb = current(&q, &b);
         admitted(&q, "r1", &rb, 64, 101);
         started(&q, "r1", &rb, 102);
-        drop(q);
+        assert!(q.end().is_some(), "the queue ended and gave its file's end");
         // the hub restarts
         let (q, _rx) = test_queue_unrestored(dir.path(), None, true);
         let alive = ["xbusy".to_string()].into_iter().collect();
@@ -685,7 +685,7 @@ fn a_digest_mismatch_rebuilds_and_never_copies_from_that_source_again() {
             copies(&q, 'c', v)
         );
         // the hub restarts: the mark is the store's, so it stays
-        drop(q);
+        assert!(q.end().is_some(), "the queue ended and gave its file's end");
         let (q, _rx) = test_queue_unrestored(dir.path(), None, true);
         assert!(
             super::super::hand::block(q.restore_owned(Kept::default(), Default::default())).is_ok()

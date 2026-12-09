@@ -38,6 +38,13 @@ pub const WRITER_AGE_MAX: std::time::Duration = std::time::Duration::from_secs(3
 /// batch; the same `(actor, req)` asked again finds the first outcome).
 pub const ASK_ACK_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// The end of the one writer of a `jobs.db`: its thread joined, its connection closed, its lease free. Made only by
+/// [`Store::ended`]; the next writer of the file opens with it ([`Store::open_writer_after`], `Queue::open_after`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ended {
+    path: PathBuf,
+}
+
 /// How far the writer is behind the owner: batches sent and not acknowledged, and the age of the oldest of them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Behind {
@@ -314,6 +321,37 @@ impl Store {
         let mut s = Store::from_parts(Sink::Thread(writer), mem, epoch, found, false);
         s.path = Some(path.to_path_buf());
         Ok(s)
+    }
+
+    /// The store at PATH, opened after the writer that ENDED held its file: the lease rule in the types. A file's next
+    /// writer opens only with the end of the one before (`Ended`, given by [`Store::ended`] after the writer's join), so
+    /// no code path can open one beside a writer that has not ended; the lease ([`super::writer::Lease`]) stays as the
+    /// last guard. Refused (`Conflict`) when ENDED is of another file.
+    pub fn open_writer_after(path: &Path, ended: &Ended) -> villa::Result<Store> {
+        let (a, b) = (
+            std::path::absolute(path).map_err(villa::Error::from)?,
+            std::path::absolute(&ended.path).map_err(villa::Error::from)?,
+        );
+        if a != b {
+            return Err(villa::Error::new(
+                villa::Kind::Conflict,
+                format!(
+                    "the end of the writer of {} is not the end of the writer of {}",
+                    b.display(),
+                    a.display()
+                ),
+            ));
+        }
+        Store::open_writer(path)
+    }
+
+    /// The end of this store's writer: only once its thread has ended and is joined (`Ended` after [`Store::close`] or
+    /// [`Store::join_writer`]); none while it runs, is closing or is stuck, and none for a store with no file.
+    pub fn ended(&self) -> Option<Ended> {
+        match (self.sink.state(), &self.path) {
+            (WriterState::Ended { .. }, Some(path)) => Some(Ended { path: path.clone() }),
+            _ => None,
+        }
     }
 
     /// The store opened again on its file, with a new writer: what a restart reads. Refused while this store's writer

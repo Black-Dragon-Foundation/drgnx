@@ -290,7 +290,7 @@ fn learned_placement_comes_back_after_a_restart() {
         assert_eq!(fresh.core(|st| st.learned.clone()), Learned::default());
         assert!(fresh.core(|st| st.history.is_empty()));
         // one writer per file: each hub's queue ends before the next one opens, as a hub's stop does
-        fresh.shutdown();
+        assert!(fresh.end().is_some(), "the queue ended");
         let mut spec = blank_spec("x1");
         spec.command = vec!["make".into(), "check".into()];
         let ran = |verdict: &str, wall: f64, disturbed: bool| json!({"verdict": verdict, "wall_s": wall, "cpu_s": wall, "mem_peak_mib": 100, "io_mib": 1200, "disturbed": disturbed});
@@ -311,7 +311,7 @@ fn learned_placement_comes_back_after_a_restart() {
         q.flush().await;
         let live = q.core(|st| st.learned.clone());
         assert_eq!(live.ratio("laptop", "desktop"), Some(1.5));
-        q.shutdown();
+        assert!(q.end().is_some(), "the queue ended");
         let again = queue();
         again.restore_kept_on_owner(kept(&again, None).await);
         let key = forseti::history_key(&spec);
@@ -468,7 +468,10 @@ fn a_restart_rebuilds_the_room_from_the_store_alone() {
         let (q, _rx) = test_queue(dir.path(), None, false);
         q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
-        here(&q, "x1")
+        let granted = here(&q, "x1");
+        // the hub's end: the queue and its writer end before the next one opens the file
+        assert!(q.end().is_some(), "the queue ended");
+        granted
     };
     let (q, _rx) = test_queue(dir.path(), None, false);
     q.restart_on_owner(["x1".to_string()].into(), 200);
@@ -491,7 +494,9 @@ fn an_adopted_job_counts_once_with_its_placings_room() {
         let (q, _rx) = test_queue(dir.path(), None, false);
         q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
         assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
-        here(&q, "x1")
+        let granted = here(&q, "x1");
+        assert!(q.end().is_some(), "the queue ended");
+        granted
     };
     let (q, _rx) = test_queue(dir.path(), None, false);
     q.restart_on_owner(["x1".to_string()].into(), 200);

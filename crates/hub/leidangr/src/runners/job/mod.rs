@@ -23,7 +23,7 @@ pub use phase::{
 pub use publish::{Cmd, Outcome, STORE};
 pub use reason::end_reason;
 pub use store::{
-    ASK_ACK_BOUND, Behind, CLOSE_BOUND, Later, Store, ViewSlot, Views, WRITER_ACK_BOUND,
+    ASK_ACK_BOUND, Behind, CLOSE_BOUND, Ended, Later, Store, ViewSlot, Views, WRITER_ACK_BOUND,
     WRITER_AGE_MAX, WRITER_DEPTH_MAX, answered,
 };
 pub use transition::{Ctx, Effect, Event, OomRun, STOP_WAIT_S, WAIT_LIMIT_S, passed, transition};

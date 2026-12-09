@@ -1163,8 +1163,8 @@ pub struct Queue {
     store_file: PathBuf,
     /// Where the job store publishes its commits, kept for a store that is opened again ([`Queue::on_job_change`]).
     bus: Mutex<Option<straumr::Bus>>,
-    /// The owner thread, until it is joined ([`Queue::shutdown`]).
-    owner: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The owner thread, until it is joined ([`Queue::stop`]); it gives the end of the job store's writer.
+    owner: Mutex<Option<std::thread::JoinHandle<Option<jb::Ended>>>>,
     /// The slot where the owner publishes the jobs for the readers that cannot wait for it ([`Queue::read_jobs`]): the
     /// jobs as it decided them and as the writer last acknowledged them. A rebuild puts the fresh store's slot here.
     views: Mutex<jb::ViewSlot>,
@@ -1179,6 +1179,10 @@ pub struct Queue {
     launch_ended: tokio::sync::Notify,
     /// What ends the process when the job store's writer is stuck past its close's bound ([`Queue::set_forced_end`]).
     forced_end: std::sync::OnceLock<ForcedEnd>,
+    /// [`Queue::stop`] has run: what holds the queue weakly ends with it ([`Queue::is_stopped`]).
+    stopped: std::sync::atomic::AtomicBool,
+    /// The task that keeps this machine's runner process, until the queue's stop ends it ([`Queue::keep_runner`]).
+    runner: Mutex<Option<eykt::clock::Spawned<()>>>,
     /// A test makes the next rebuild panic ([`Queue::rebuild`]).
     #[cfg(test)]
     fail_rebuild: std::sync::atomic::AtomicBool,
@@ -1549,17 +1553,39 @@ impl Queue {
     /// store or an owner thread that does not open is an error, never a panic: the hub's start goes on with its runners
     /// down and says why ([`crate::exec::Runner::open`]).
     pub fn open(cfg: QueueCfg) -> villa::Result<(Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>)> {
-        let (links, rx) = mpsc::unbounded_channel();
         // the hub opened (and migrated) this file before the queue: a store that can't open is no queue at all
+        let store =
+            jb::Store::open_writer(&cfg.store).map_err(|e| Self::store_refused(&cfg, &e))?;
+        Self::over(cfg, store)
+    }
+
+    /// [`Queue::open`] on the file of a queue that ENDED ([`Queue::stop`]): the next queue of a file opens with the end of
+    /// the one before it (the lease rule in the types, [`jb::Store::open_writer_after`]).
+    pub fn open_after(
+        cfg: QueueCfg,
+        ended: &jb::Ended,
+    ) -> villa::Result<(Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>)> {
+        let store = jb::Store::open_writer_after(&cfg.store, ended)
+            .map_err(|e| Self::store_refused(&cfg, &e))?;
+        Self::over(cfg, store)
+    }
+
+    fn store_refused(cfg: &QueueCfg, e: &villa::Error) -> villa::Error {
+        villa::Error::unavailable(format!(
+            "the job store at {}: {}",
+            cfg.store.display(),
+            e.message()
+        ))
+    }
+
+    /// The queue over STORE (the writer of the file CFG names), its owner thread started.
+    fn over(
+        cfg: QueueCfg,
+        store: jb::Store,
+    ) -> villa::Result<(Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>)> {
+        let (links, rx) = mpsc::unbounded_channel();
         let (mail, inbox) = saman::owner::Mailbox::new("runners-queue", MAILBOX);
         let ack_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let store = jb::Store::open_writer(&cfg.store).map_err(|e| {
-            villa::Error::unavailable(format!(
-                "the job store at {}: {}",
-                cfg.store.display(),
-                e.message()
-            ))
-        })?;
         store.on_ack(Self::ack_wake(&mail, &ack_pending));
         let views = store.views();
         let (out_tx, out_rx) = mpsc::unbounded_channel();
@@ -1599,6 +1625,8 @@ impl Queue {
             launching: Default::default(),
             launch_ended: tokio::sync::Notify::new(),
             forced_end: std::sync::OnceLock::new(),
+            stopped: Default::default(),
+            runner: Mutex::default(),
             #[cfg(test)]
             fail_rebuild: Default::default(),
             #[cfg(test)]
@@ -1607,9 +1635,10 @@ impl Queue {
             rebuild_cap: std::sync::atomic::AtomicUsize::new(owner::REBUILDS_PER_MINUTE),
         };
         let q = Arc::new(q);
-        let weak = Arc::downgrade(&q);
-        // the owner holds a weak handle: it upgrades one for each batch, so the queue ends when its last user lets go;
-        // it reads the clock its maker reads (a test's virtual one)
+        let held = q.clone();
+        // the owner holds the queue itself (one strong handle, dropped when its thread ends): the queue ends only through
+        // [`Queue::stop`], which joins the thread and so the job store's writer; no last handle drops on the owner thread
+        // and leaves the writer's file leased. It reads the clock its maker reads (a test's virtual one).
         let clock = saman::owner::inherit_clock();
         #[cfg(test)]
         let counted = OwnerCount::new();
@@ -1617,7 +1646,7 @@ impl Queue {
             #[cfg(test)]
             let _counted = counted;
             clock();
-            owner::serve(weak, inbox, out_tx, core)
+            owner::serve(held, inbox, out_tx, core)
         })
         .map_err(|e| {
             villa::Error::unavailable(format!("the queue's owner thread: {}", e.message()))
@@ -2838,12 +2867,6 @@ impl Drop for Slot {
             }
         }
         self.end_launch();
-    }
-}
-
-impl Drop for Queue {
-    fn drop(&mut self) {
-        self.shutdown();
     }
 }
 

@@ -1089,12 +1089,11 @@ impl Runner {
         Inner::run_queue(Arc::downgrade(&inner), links);
     }
 
-    /// The queue's owner thread ended and joined, which closes `jobs.db`'s one connection: the hub's stop calls it, off the
-    /// runtime (it blocks). Nothing happens when the runners never opened.
-    pub fn shutdown_queue(&self) {
-        if let Some(inner) = self.inner.get() {
-            inner.queue.shutdown();
-        }
+    /// The queue stopped ([`Queue::stop`]): its owner thread, the job store's writer and the file thread ended and joined,
+    /// which closes `jobs.db`'s one connection and frees its lease. The hub's stop tree calls it, off the runtime (it
+    /// blocks). Nothing happens, and none is given, when the runners never opened; else the file's end.
+    pub fn shutdown_queue(&self) -> Option<crate::runners::job::Ended> {
+        self.inner.get()?.queue.end()
     }
 
     /// Why the runners are down: their queue did not open ([`Runner::open`]). None while they are open or not yet opened.

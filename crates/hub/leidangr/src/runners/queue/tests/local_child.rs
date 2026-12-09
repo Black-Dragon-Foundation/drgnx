@@ -152,6 +152,44 @@ fn a_killed_local_runner_comes_back() {
     })
 }
 
+/// Whether process PID runs (a zombie does not: it is dead and waits for its parent's wait).
+fn runs(pid: i32) -> bool {
+    eitri::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+        s.rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().next().map(|st| st != "Z"))
+            .unwrap_or(false)
+    })
+}
+
+// the queue's stop ends this machine's runner: its supervisor's task ends, no new process starts, and the process the
+// hub started ends (its control channel closes with the queue's state). Red before the stop owned the task.
+#[test]
+fn the_queue_stop_ends_the_local_runner() {
+    saman::block_on_current(async move {
+        let d = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(d.path(), None, true);
+        let (bundles, marker) = bundle(d.path(), "exec cat > /dev/null");
+        here::start(
+            &q,
+            here::Spec {
+                root: d.path().join("runner"),
+                bundles: Some(bundles),
+                platform: None,
+            },
+        )
+        .unwrap();
+        let pid = pid_of(&started(&marker, 1).await[0]);
+        assert!(runs(pid), "the runner process runs");
+        assert!(q.end().is_some(), "the queue ended");
+        assert!(q.is_stopped());
+        skuld::wait_until_async("the runner process ended with the queue", 20, || async {
+            (!runs(pid)).then_some(())
+        })
+        .await;
+        assert_eq!(starts(&marker).len(), 1, "no second process started");
+    })
+}
+
 // a runner that dies at each start is started three times again, then it stays down: no fifth process, and its beat
 // says so
 #[test]

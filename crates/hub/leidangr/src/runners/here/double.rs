@@ -56,10 +56,10 @@ pub(super) fn start(
     let first = link(&cfg, &platform)?;
     let session = Session::start(LOCAL, first.channels, queue.route(), queue.link_events());
     queue.register_runner(runner, session);
-    crate::clock::spawn(
+    queue.keep_runner(crate::clock::spawn(
         "runners:local-runner",
         supervise(Arc::downgrade(queue), cfg, platform, first.ended),
-    );
+    ));
     Ok(())
 }
 
@@ -89,7 +89,7 @@ async fn supervise(
             .next()
             .await;
             lost = lost.saturating_add(1);
-            let Some(q) = queue.upgrade() else {
+            let Some(q) = queue.upgrade().filter(|q| !q.is_stopped()) else {
                 return;
             };
             match link(&cfg, &platform) {

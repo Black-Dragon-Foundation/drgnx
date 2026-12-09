@@ -188,14 +188,15 @@ pub fn start(queue: &Arc<Queue>, spec: Spec) -> villa::Result<()> {
     let child =
         saman::supervise::Supervised::new("local-runner", saman::supervise::Policy::Permanent);
     let beat = child.beat().clone();
-    crate::clock::spawn("runners:local-runner", async move {
+    // the queue keeps the task: its stop ends it ([`Queue::stop`]), and with it the process's pipes
+    queue.keep_runner(crate::clock::spawn("runners:local-runner", async move {
         child
             .run(move || run_child(weak.clone(), cfg.clone(), first.take()))
             .await;
         // the runner is down for good (or the queue is gone): its beat stays, saying `down`, for the hub's end
         let _beat = beat;
         std::future::pending::<()>().await;
-    });
+    }));
     Ok(())
 }
 
@@ -235,7 +236,7 @@ async fn run_child(
     let mut child = match first {
         Some(c) => c,
         None => {
-            let Some(q) = queue.upgrade() else {
+            let Some(q) = queue.upgrade().filter(|q| !q.is_stopped()) else {
                 return Ok(gone);
             };
             let next = spawn_child(&cfg)?;
@@ -249,7 +250,7 @@ async fn run_child(
         "runners: the local runner's serve ended ({status:?}): {}",
         child.stderr_tail()
     );
-    if queue.upgrade().is_none() {
+    if queue.upgrade().is_none_or(|q| q.is_stopped()) {
         return Ok(gone);
     }
     Ok(saman::supervise::Ended {
