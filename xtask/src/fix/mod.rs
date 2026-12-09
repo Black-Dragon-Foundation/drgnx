@@ -7,10 +7,14 @@
 //!    rule, applies the edits that do not overlap, and checks the tree again;
 //! 3. an edit that a later check shows to break the build is reverted and reported; a span from a macro expansion is
 //!    reported, never edited; code that this target does not compile is listed in the report (it never has a diagnostic);
-//! 4. rounds go on until one applies nothing, at most [`MAX_ROUNDS`]; then `cargo fmt` runs on the changed packages.
+//! 4. an error that no rule handles, in a file with an error that a rule handles, is a follow-on (rustc reads the
+//!    arguments of a call that lacks one as shifted): it neither stops the run nor counts as broken while its file has
+//!    a rule error; once that file has none, an error still there is the round's, and the round is reverted;
+//! 5. rounds go on until one applies nothing, at most [`MAX_ROUNDS`]; then `cargo fmt` runs on the changed packages.
 //!
-//! The report is `target/fix-report.json` under the root, and text on stdout. The command exits 0 when it ran, whatever
-//! is left. `--dry-run` makes one round and changes nothing.
+//! The report is `target/fix-report.json` under the root, and text on stdout: each follow-on with its verdict, and every
+//! error the last check still has. The command exits 1 when such an error is left (never with `--dry-run`, which makes
+//! one round and changes nothing), else 0.
 
 mod diag;
 mod edit;
@@ -52,8 +56,10 @@ pub trait Rule {
     fn lints(&self) -> &[&'static str];
     /// Whether `cargo clippy --fix` runs for its lints before the first round.
     fn clippy_fix(&self) -> bool;
-    /// The outcome for D, with the parsed FILE and its TEXT (the text the byte offsets of D index).
-    fn edits(&self, d: &Diag, file: &syn::File, text: &str) -> Outcome;
+    /// The outcome for D, with the parsed FILE and its TEXT (the text the byte offsets of D index). ALL is every
+    /// diagnostic of the same check: what the compiler resolved at other sites (the callee that wants a closure of
+    /// another arity), which the syntax alone cannot tell.
+    fn edits(&self, d: &Diag, all: &[Diag], file: &syn::File, text: &str) -> Outcome;
     /// The byte offsets, in SOURCE (an item or a block that this target does not compile), of the rule's pattern.
     fn inactive_sites(&self, _source: &str) -> Vec<usize> {
         Vec::new()
@@ -67,9 +73,20 @@ pub struct Report {
     pub applied: Vec<(String, PathBuf, usize)>,
     /// One entry for each site left for a hand fix: the rule, the file, the line, why.
     pub left: Vec<(String, PathBuf, usize, String)>,
+    /// Each follow-on error (one that no rule handles, in a file with an error a rule handles): the file, the line
+    /// where it was first seen, the compiler's message, and its final verdict.
+    pub follow_ons: Vec<(PathBuf, usize, String, String)>,
+    /// Every error that the last check still has: the file, the line, the compiler's message. Not empty: the command
+    /// fails.
+    pub errors: Vec<(PathBuf, usize, String)>,
     /// The rounds made.
     pub rounds: u8,
 }
+
+/// The verdict of a follow-on that the last check no longer has.
+const RESOLVED: &str = "resolved: it went with its file's rule errors";
+/// The verdict of a follow-on that the last check still has.
+const STILL_THERE: &str = "left: still an error at the end (see the errors)";
 
 impl Report {
     /// The report as lines for a person.
@@ -93,7 +110,47 @@ impl Report {
                 file.display()
             ));
         }
+        for (file, line, message, verdict) in &self.follow_ons {
+            out.push_str(&format!(
+                "  follow-on {}:{line}: {message}: {verdict}\n",
+                file.display()
+            ));
+        }
+        for (file, line, message) in &self.errors {
+            out.push_str(&format!(
+                "  error left {}:{line}: {message}\n",
+                file.display()
+            ));
+        }
         out
+    }
+}
+
+/// The errors of DIAGS that no rule handles (WANTED says which ones a rule does), split into follow-ons and the rest. A
+/// follow-on is in a file that also has an error a rule handles: rustc reads the arguments of a call that lacks the
+/// token as shifted (`write(path, text)` gives an E0277 beside the E0061), and the type that a closure of the wrong
+/// arity returns is unknown. Such an error goes when the rule's error goes. Once its file has no rule error left, it is
+/// not a follow-on any more.
+fn unwanted<'a>(
+    diags: &'a [Diag],
+    wanted: &dyn Fn(&Diag) -> bool,
+) -> (Vec<&'a Diag>, Vec<&'a Diag>) {
+    let ruled: BTreeSet<&Path> = diags
+        .iter()
+        .filter(|d| d.is_error() && wanted(d))
+        .map(|d| d.file.as_path())
+        .collect();
+    diags
+        .iter()
+        .filter(|d| d.is_error() && !wanted(d))
+        .partition(|d| ruled.contains(d.file.as_path()))
+}
+
+/// Note the follow-ons of a check in SEEN (by file and message: the line moves with the edits), with their first line.
+fn note_follow_ons(seen: &mut BTreeMap<(PathBuf, String), usize>, follow: &[&Diag]) {
+    for d in follow {
+        seen.entry((d.file.clone(), d.message.clone()))
+            .or_insert(d.line);
     }
 }
 
@@ -304,7 +361,7 @@ fn groups_of(
                 ));
                 continue;
             };
-            match r.edits(d, parsed, &src.text) {
+            match r.edits(d, diags, parsed, &src.text) {
                 Outcome::Edit(edits) => groups.push(Group {
                     rule: r.name(),
                     file: d.file.clone(),
@@ -416,7 +473,10 @@ pub fn run_with(
         clippy_fix(b, rules, root, packages)?;
     }
     let mut diags = check(b, root, packages, &flags)?;
-    if let Some(d) = diags.iter().find(|d| d.is_error() && !wanted(d)) {
+    let mut seen: BTreeMap<(PathBuf, String), usize> = BTreeMap::new();
+    let (follow, broken) = unwanted(&diags, &wanted);
+    note_follow_ons(&mut seen, &follow);
+    if let Some(d) = broken.first() {
         return Err(
             villa::Error::invalid("the tree does not compile before the fix").with_detail(format!(
                 "{}:{}: {}",
@@ -467,10 +527,9 @@ pub fn run_with(
         loop {
             let placed = write_groups(b, &before, &kept)?;
             diags = check(b, root, packages, &flags)?;
-            let broken: Vec<&Diag> = diags
-                .iter()
-                .filter(|d| d.is_error() && !wanted(d))
-                .collect();
+            // a follow-on waits for its file's rule errors; once they are fixed, an error still there is the round's
+            let (follow, broken) = unwanted(&diags, &wanted);
+            note_follow_ons(&mut seen, &follow);
             let Some(first) = broken.first() else {
                 for g in &kept {
                     report
@@ -510,6 +569,22 @@ pub fn run_with(
             changed.extend(g.edits.iter().map(|e| e.file.clone()));
         }
     }
+    // the last check is of the tree as it stays: every error it has is reported, and a follow-on is never accepted
+    report.errors = diags
+        .iter()
+        .filter(|d| d.is_error())
+        .map(|d| (relative(root, &d.file), d.line, d.message.clone()))
+        .collect();
+    report.follow_ons = seen
+        .into_iter()
+        .map(|((file, message), line)| {
+            let still = diags
+                .iter()
+                .any(|d| d.is_error() && d.file == file && d.message == message);
+            let verdict = if still { STILL_THERE } else { RESOLVED };
+            (relative(root, &file), line, message, verdict.to_string())
+        })
+        .collect();
     let pkgs = workspace_packages(b, root)?;
     report
         .left
@@ -656,5 +731,9 @@ pub fn cli(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     let refs: Vec<&dyn Rule> = boxed.iter().map(|r| &**r).collect();
     let report = run_with(b, &refs, &root, &pkgs, dry_run)?;
     annall::out_line(report.text().trim_end());
-    Ok(ExitCode::SUCCESS)
+    if report.errors.is_empty() || dry_run {
+        Ok(ExitCode::SUCCESS)
+    } else {
+        Ok(ExitCode::from(1))
+    }
 }

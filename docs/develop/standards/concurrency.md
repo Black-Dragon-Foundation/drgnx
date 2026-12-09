@@ -64,7 +64,8 @@ async task has none:
 - Each helper has an async form for a task: the same name with `_async` (`eitri::fs::write_async`,
   `draugr::run_async`, `Command::output_async`), or the async method the `_blocking` or `_sync` one wraps
   (`Door::identify`, `Service::call`). The `eitri` forms run on the `FS` class; `draugr` and `stofn` await the child on
-  the caller's runtime, and no thread waits.
+  the caller's runtime, and no thread waits. `eitri::fs::append_async` takes the bytes too: the open, the writes and
+  the sync all run on `FS` (the sync `append` gives the open file).
 - A function that calls a helper takes the token too: pass it down, never make a new one. A sync function that an async
   caller needs runs through a blocking class (`saman::blocking::FS.run("why", move |b| f(b, …)).await`).
 - A read of `/proc` never waits on a disk and needs no token (`eitri::read_under_string(Path::new("/proc"), …)`).

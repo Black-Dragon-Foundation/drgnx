@@ -60,14 +60,17 @@ fn no_drgnx_name_in_product_code() {
     }
     assert!(files.len() > 8, "the core's folders were not found");
     let mut found = vec![];
-    for f in files {
-        let text = eitri::fs::read_to_string(&f).unwrap_or_default();
-        for (n, line) in product_lines(&text) {
-            if let Some(d) = DENIED.iter().find(|d| line.contains(**d)) {
-                found.push(format!("{}:{n}: {d}", f.display()));
+    saman::entry(|b| {
+        for f in files {
+            let text = eitri::fs::read_to_string(b, &f).unwrap_or_default();
+            for (n, line) in product_lines(&text) {
+                if let Some(d) = DENIED.iter().find(|d| line.contains(**d)) {
+                    found.push(format!("{}:{n}: {d}", f.display()));
+                }
             }
         }
-    }
+    })
+    .unwrap();
     assert!(
         found.is_empty(),
         "drgnx's own names are in the generic core (they belong in .drgnx/jobs.toml):\n{}",

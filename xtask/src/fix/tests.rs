@@ -34,7 +34,7 @@ impl Rule for Rename {
         false
     }
 
-    fn edits(&self, d: &Diag, _file: &syn::File, text: &str) -> Outcome {
+    fn edits(&self, d: &Diag, _all: &[Diag], _file: &syn::File, text: &str) -> Outcome {
         if text.get(d.byte_start..d.byte_end) != Some("foo") {
             return Outcome::Skip;
         }
@@ -205,6 +205,58 @@ fn a_closure_given_to_spawn_thread_takes_the_token_where_it_uses_it() {
         "{text}"
     );
     assert!(report.left.is_empty(), "{report:?}");
+}
+
+#[test]
+fn an_error_that_comes_from_the_missing_token_goes_with_it() {
+    let (text, report) = run_blocking("blocking/follow_on");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/follow_on")),
+        "{text}"
+    );
+    assert!(report.errors.is_empty(), "{report:?}");
+    assert!(!report.follow_ons.is_empty(), "{report:?}");
+    assert!(
+        report
+            .follow_ons
+            .iter()
+            .all(|(_, _, _, verdict)| verdict == super::RESOLVED),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn an_error_of_its_own_in_a_fixed_file_is_reported_at_the_end() {
+    let (text, report) = run_blocking("blocking/follow_on_real");
+    let input = read(&case_dir("blocking/follow_on_real").join("in/src/lib.rs"));
+    assert_eq!(text, input, "the round that left the error is reverted");
+    let own = |file: &Path, line: usize, message: &str| {
+        file == Path::new("src/lib.rs") && line == 27 && message.contains("mismatched types")
+    };
+    assert!(
+        report.errors.iter().any(|(f, l, m)| own(f, *l, m)),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .follow_ons
+            .iter()
+            .any(|(f, l, m, verdict)| own(f, *l, m) && verdict == super::STILL_THERE),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_call_in_a_closure_of_a_callee_that_gives_no_token_takes_the_outer_token() {
+    let (text, report) = run_blocking("blocking/watchdog");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/watchdog")),
+        "{text}"
+    );
+    assert!(report.left.is_empty(), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
 }
 
 #[test]

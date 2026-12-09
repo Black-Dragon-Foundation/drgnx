@@ -44,10 +44,10 @@ impl Rule for Blocking {
         false
     }
 
-    fn edits(&self, d: &Diag, file: &syn::File, text: &str) -> Outcome {
+    fn edits(&self, d: &Diag, all: &[Diag], file: &syn::File, text: &str) -> Outcome {
         let lines = Lines::new(text);
         match d.code.as_str() {
-            "E0061" => call_site(d, file, &lines),
+            "E0061" => call_site(d, all, file, &lines),
             "E0593" => closure_arity(d, file, &lines),
             _ => Outcome::Skip,
         }
@@ -118,7 +118,9 @@ struct ClosureInfo {
     /// The first parameter's name and the bytes of that name.
     token: Option<(String, Range<usize>)>,
     params: usize,
-    /// The closure is an argument of `spawn_thread`, `spawn_blocking`, `block_in_place` or `run`.
+    /// The closure is an argument of a callee that the compiler resolved to one that gives the token (an E0593 at
+    /// the callee in the same check: `saman::spawn_thread`, `Class::run`, ...). A callee of the same name that gives
+    /// none (`saman::ui::Watchdog::run`) has no E0593, so a call in its closure takes the token of the code around it.
     token_api: bool,
 }
 
@@ -139,18 +141,11 @@ struct Found {
     frames: Vec<Frame>,
 }
 
-/// The names of the calls whose closure argument takes the token.
-const TOKEN_APIS: &[&str] = &[
-    "spawn_thread",
-    "spawn_thread_with_stack",
-    "spawn_blocking",
-    "block_in_place",
-    "run",
-];
-
 struct Locator<'a> {
     lines: &'a Lines<'a>,
     at: Range<usize>,
+    /// Where the check's E0593 diagnostics of this file start: each is at a callee that gives its closure the token.
+    token_callees: Vec<usize>,
     stack: Vec<Frame>,
     /// Closures that are arguments of a token API, by where their header starts.
     token_closures: Vec<usize>,
@@ -212,13 +207,13 @@ impl Locator<'_> {
         self.stack.pop();
     }
 
-    /// Whether the callee called NAME takes its closure arguments with the token.
+    /// The closure arguments of the callee at CALLEE, when the compiler said that it gives them the token.
     fn mark_token_closures(
         &mut self,
-        name: &str,
+        callee: Range<usize>,
         args: &syn::punctuated::Punctuated<Expr, syn::Token![,]>,
     ) {
-        if !TOKEN_APIS.contains(&name) {
+        if !self.token_callees.iter().any(|at| callee.contains(at)) {
             return;
         }
         for a in args {
@@ -294,8 +289,8 @@ impl<'ast> Visit<'ast> for Locator<'_> {
             && let Some(seg) = p.path.segments.last()
         {
             let name = seg.ident.to_string();
-            self.mark_token_closures(&name, &c.args);
             let func = self.lines.range(p.span());
+            self.mark_token_closures(func.clone(), &c.args);
             if self.found.is_none() && self.hit(&func) {
                 self.found = Some(Found {
                     call: Call {
@@ -314,8 +309,8 @@ impl<'ast> Visit<'ast> for Locator<'_> {
 
     fn visit_expr_method_call(&mut self, m: &'ast ExprMethodCall) {
         let name = m.method.to_string();
-        self.mark_token_closures(&name, &m.args);
         let name_range = self.lines.range(m.method.span());
+        self.mark_token_closures(name_range.clone(), &m.args);
         if self.found.is_none() && self.hit(&name_range) {
             self.found = Some(Found {
                 call: Call {
@@ -332,10 +327,16 @@ impl<'ast> Visit<'ast> for Locator<'_> {
     }
 }
 
-fn locate(file: &syn::File, lines: &Lines<'_>, at: Range<usize>) -> Option<Found> {
+fn locate(
+    file: &syn::File,
+    lines: &Lines<'_>,
+    at: Range<usize>,
+    token_callees: Vec<usize>,
+) -> Option<Found> {
     let mut l = Locator {
         lines,
         at,
+        token_callees,
         stack: Vec::new(),
         token_closures: Vec::new(),
         found: None,
@@ -353,7 +354,7 @@ fn edit(d: &Diag, range: Range<usize>, text: impl Into<String>) -> Edit {
 }
 
 /// E0061 at a call of a helper.
-fn call_site(d: &Diag, file: &syn::File, lines: &Lines<'_>) -> Outcome {
+fn call_site(d: &Diag, all: &[Diag], file: &syn::File, lines: &Lines<'_>) -> Outcome {
     match arities(&d.message) {
         Some((takes, given)) if takes == given + 1 => {}
         _ => {
@@ -362,7 +363,13 @@ fn call_site(d: &Diag, file: &syn::File, lines: &Lines<'_>) -> Outcome {
             );
         }
     }
-    let Some(Found { call, frames }) = locate(file, lines, d.byte_start..d.byte_end) else {
+    let token_callees = all
+        .iter()
+        .filter(|o| o.code == "E0593" && o.file == d.file)
+        .map(|o| o.byte_start)
+        .collect();
+    let Some(Found { call, frames }) = locate(file, lines, d.byte_start..d.byte_end, token_callees)
+    else {
         return Outcome::Report("the call is not in the file's syntax".into());
     };
     let Some(inner) = frames.last() else {

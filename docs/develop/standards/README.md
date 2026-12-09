@@ -62,11 +62,18 @@ the edits that do not overlap and checks the tree again.
   `cargo clippy --fix` before the first round. `cargo fmt` runs on the changed packages at the end.
 - **The tree always compiles.** An edit that makes a new compile error is reverted, with the others that share its span,
   and goes into the report. A run on a tree that does not compile (apart from the errors a rule is made for) stops.
+- **Follow-ons.** An error that no rule handles, in a file that also has an error a rule handles, is a follow-on: rustc
+  reads the arguments of `write(path, text)` as shifted when the token is missing, and gives an E0277 beside the E0061.
+  A follow-on does not stop the run, and it is not counted against a round while its file has a rule error. When the
+  file has none left, the follow-on is judged again: if it is still there, the round broke the build and is reverted.
+  A follow-on is never accepted: the report gives each one with its verdict (`resolved` or `left`).
 - **What it never edits.** A span that comes from a macro expansion, and code that this target does not compile
   (`#[cfg(target_os = "macos")]`: clippy never sees it). Both are listed in the report with the rule's pattern's line.
   A second run on the same tree changes nothing.
 - **The report.** `target/fix-report.json` and the same as text: for each site rewritten the rule, file and line, and
-  for each site left the rule, file, line and the reason. The exit code is 0 when the run ended, whatever is left.
+  for each site left the rule, file, line and the reason; each follow-on and its verdict; every error that the last
+  check still has, with its file and line. The exit code is 1 when such an error is left, else 0 (always 0 with
+  `--dry-run`).
 - **On the desktop.** `tooling/drgnx-check.sh WT tag=T fix=RULE` runs it in a check container on a clean, committed
   worktree, and the rewritten files come back like those of any run; the report is `.claude/tmp/check/T/fix-report.json`.
   `fix='RULE --dry-run'` changes nothing and gives the counts.

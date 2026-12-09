@@ -251,10 +251,27 @@ pub async fn write_atomic_async(path: &Path, text: &str) -> io::Result<()> {
     on_fs("eitri-write-atomic", move |b| write_atomic(b, &path, &text)).await
 }
 
-/// [`append`] for an async caller: the open runs on the `FS` class; writes to the file are the caller's.
-pub async fn append_async(path: impl AsRef<Path>, create: bool) -> io::Result<std::fs::File> {
-    let path = path.as_ref().to_path_buf();
-    on_fs("eitri-append", move |b| append(b, path, create)).await
+/// [`append`] for an async caller, with its writes: BYTES appended to the log at PATH (made first when CREATE and
+/// absent; a link is refused), then synced. The open, the writes and the sync all run on the `FS` class, so no worker
+/// waits on the disk; a caller that writes often keeps its lines and appends them in one call.
+pub async fn append_async(
+    path: impl AsRef<Path>,
+    create: bool,
+    bytes: impl AsRef<[u8]>,
+) -> io::Result<()> {
+    use std::io::Write;
+    let (path, bytes) = (path.as_ref().to_path_buf(), bytes.as_ref().to_vec());
+    on_fs("eitri-append", move |_b| {
+        let abs = std::path::absolute(&path)?;
+        let mut file =
+            crate::open_append(&abs, create.then_some(0o644)).map_err(io::Error::from)?;
+        // a test's slow disk holds the writes here: they wait on this class's thread, never on the caller's
+        #[cfg(any(test, feature = "test-support"))]
+        disk::gate(&path);
+        file.write_all(&bytes)?;
+        file.sync_data()
+    })
+    .await
 }
 
 /// The log at PATH opened for appending, made first (mode 0o644, less the umask) when CREATE and absent; a link at
@@ -281,10 +298,18 @@ pub mod disk {
     static HELD: AtomicU64 = AtomicU64::new(0);
     /// 0: held, nobody waiting; 1: a call is waiting; 2: released.
     static STATE: AtomicU8 = AtomicU8::new(0);
+    /// The hash of the thread that waits on the held path (0: none yet).
+    static WAITER: AtomicU64 = AtomicU64::new(0);
 
     fn key(path: &Path) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         path.hash(&mut h);
+        h.finish() | 1
+    }
+
+    fn thread_key(id: std::thread::ThreadId) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        id.hash(&mut h);
         h.finish() | 1
     }
 
@@ -294,6 +319,7 @@ pub mod disk {
     /// Hold PATH: calls on it wait until [`Slow::release`].
     pub fn slow(path: &Path) -> Slow {
         STATE.store(0, Ordering::SeqCst);
+        WAITER.store(0, Ordering::SeqCst);
         HELD.store(key(path), Ordering::SeqCst);
         Slow(())
     }
@@ -301,6 +327,7 @@ pub mod disk {
     pub(super) fn gate(path: &Path) {
         let held = HELD.load(Ordering::SeqCst);
         if held != 0 && held == key(path) {
+            WAITER.store(thread_key(std::thread::current().id()), Ordering::SeqCst);
             STATE.fetch_max(1, Ordering::SeqCst);
             while STATE.load(Ordering::SeqCst) != 2 {
                 std::thread::yield_now();
@@ -314,6 +341,11 @@ pub mod disk {
             while STATE.load(Ordering::SeqCst) == 0 {
                 std::thread::yield_now();
             }
+        }
+
+        /// Whether the call that waits on the path waits on THREAD (call it after [`Slow::reached`]).
+        pub fn waits_on(&self, thread: std::thread::ThreadId) -> bool {
+            WAITER.load(Ordering::SeqCst) == thread_key(thread)
         }
 
         /// Let every call waiting on the path, and any later one, go on.
@@ -336,34 +368,69 @@ mod tests {
 
     #[test]
     fn a_write_is_read_back_and_replaces_what_was_there() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("a");
-        write(&file, "one").unwrap();
-        write(&file, b"two".as_slice()).unwrap();
-        assert_eq!(read_to_string(&file).unwrap(), "two");
-        assert_eq!(read(&file).unwrap(), b"two");
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("a");
+            write(b, &file, "one").unwrap();
+            write(b, &file, b"two".as_slice()).unwrap();
+            assert_eq!(read_to_string(b, &file).unwrap(), "two");
+            assert_eq!(read(b, &file).unwrap(), b"two");
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_write_replaces_a_link_and_never_follows_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let (target, link) = (dir.path().join("target"), dir.path().join("link"));
-        write(&target, "kept").unwrap();
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        write(&link, "through the link").unwrap();
-        assert_eq!(read_to_string(&target).unwrap(), "kept");
-        assert_eq!(read_to_string(&link).unwrap(), "through the link");
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let (target, link) = (dir.path().join("target"), dir.path().join("link"));
+            write(b, &target, "kept").unwrap();
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            write(b, &link, "through the link").unwrap();
+            assert_eq!(read_to_string(b, &target).unwrap(), "kept");
+            assert_eq!(read_to_string(b, &link).unwrap(), "through the link");
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_missing_file_is_not_found_and_a_rename_moves_a_file() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let e = read_to_string(b, dir.path().join("none")).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::NotFound);
+            let (from, to) = (dir.path().join("a"), dir.path().join("b"));
+            write(b, &from, "x").unwrap();
+            rename(b, &from, &to).unwrap();
+            assert_eq!(read_to_string(b, &to).unwrap(), "x");
+            assert!(read_to_string(b, &from).is_err());
+        })
+        .unwrap();
+    }
+
+    /// Under a slow disk that the test holds, the writes of an async append wait on the `FS` class's thread, never on
+    /// the thread that runs the caller's runtime.
+    #[test]
+    fn the_async_append_leaves_the_caller_free_while_it_writes() {
         let dir = tempfile::tempdir().unwrap();
-        let e = read_to_string(dir.path().join("none")).unwrap_err();
-        assert_eq!(e.kind(), io::ErrorKind::NotFound);
-        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
-        write(&a, "x").unwrap();
-        rename(&a, &b).unwrap();
-        assert_eq!(read_to_string(&b).unwrap(), "x");
-        assert!(read_to_string(&a).is_err());
+        let file = dir.path().join("log");
+        let slow = disk::slow(&file);
+        let caller = std::thread::current().id();
+        let watcher = saman::spawn_thread("eitri-append-watch", move |_| {
+            slow.reached();
+            let on_caller = slow.waits_on(caller);
+            slow.release();
+            on_caller
+        })
+        .unwrap();
+        let exec = saman::Executor::new(1).unwrap();
+        exec.block_on(append_async(&file, true, b"line\n".as_slice()))
+            .unwrap();
+        assert!(
+            !watcher.join().unwrap(),
+            "the writes waited on the caller's thread"
+        );
+        let text = saman::entry(|b| read_to_string(b, &file)).unwrap().unwrap();
+        assert_eq!(text, "line\n");
     }
 }

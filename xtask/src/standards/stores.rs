@@ -381,7 +381,9 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .expect("the repository");
-        let table = super::super::table::Table::load(root).expect("standards.toml");
+        let table = saman::entry(|b| super::super::table::Table::load(b, root))
+            .unwrap()
+            .expect("standards.toml");
         let owners = |t: &str| -> Vec<&Store> {
             table
                 .store
