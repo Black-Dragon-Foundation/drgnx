@@ -3,6 +3,10 @@
 use std::path::Path;
 
 fn main() -> villa::Result<()> {
+    saman::entry(generate)?
+}
+
+fn generate(_b: &saman::Blocking) -> villa::Result<()> {
     annall::cli_out("cargo::rerun-if-changed=../mal")?;
     let o = mal_gen::Options {
         generated: "crate::generated".into(),

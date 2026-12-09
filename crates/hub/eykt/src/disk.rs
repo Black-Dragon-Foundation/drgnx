@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-type Job = Box<dyn FnOnce() -> std::io::Result<()> + Send>;
+type Job = Box<dyn FnOnce(&saman::Blocking) -> std::io::Result<()> + Send>;
 type Report = Arc<dyn Fn(&str, std::io::Error) + Send + Sync>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -55,11 +55,12 @@ impl Ordered {
         }
     }
 
-    /// WRITE after every write queued before it; WHAT names it in a report of its error.
+    /// WRITE after every write queued before it; WHAT names it in a report of its error. WRITE gets saman's
+    /// [`saman::Blocking`] token: it runs on a blocking thread.
     pub fn push(
         &self,
         what: impl Into<String>,
-        write: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+        write: impl FnOnce(&saman::Blocking) -> std::io::Result<()> + Send + 'static,
     ) {
         let mut p = lock(&self.pending);
         p.jobs.push_back((what.into(), Box::new(write)));

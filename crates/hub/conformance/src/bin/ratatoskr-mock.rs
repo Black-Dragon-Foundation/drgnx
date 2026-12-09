@@ -87,7 +87,7 @@ pub(crate) fn die(why: &str) -> ! {
 
 /// Run F on a thread of its own that nobody joins: it ends with its connection, or with the process.
 pub(crate) fn go(f: impl FnOnce() + Send + 'static) {
-    saman::spawn_thread("ratatoskr-mock", f)
+    saman::spawn_thread("ratatoskr-mock", move |_| f())
         .unwrap_or_else(|e| die(&format!("cannot start a thread: {e}")));
 }
 

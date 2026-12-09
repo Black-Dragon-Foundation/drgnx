@@ -45,7 +45,7 @@ fn streams(f: &Front) -> Result<std::sync::Arc<crate::streams::Service>, Error> 
 
 /// F on a blocking thread (the store and git block).
 async fn blocking<R: Send + 'static>(
-    f: impl FnOnce() -> Result<R, Error> + Send + 'static,
+    f: impl FnOnce(&saman::Blocking) -> Result<R, Error> + Send + 'static,
 ) -> Result<R, Error> {
     crate::clock::blocking(f)
         .await

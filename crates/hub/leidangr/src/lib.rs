@@ -48,7 +48,7 @@ pub(crate) mod disk {
     use std::path::{Path, PathBuf};
 
     async fn on_pool<T: Send + 'static>(
-        f: impl FnOnce() -> io::Result<T> + Send + 'static,
+        f: impl FnOnce(&saman::Blocking) -> io::Result<T> + Send + 'static,
     ) -> io::Result<T> {
         crate::clock::blocking(f).await.map_err(io::Error::other)?
     }

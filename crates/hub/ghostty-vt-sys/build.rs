@@ -9,6 +9,10 @@ use std::time::Duration;
 use std::{env, fs};
 
 fn main() -> villa::Result<()> {
+    saman::entry(build)?
+}
+
+fn build(_b: &saman::Blocking) -> villa::Result<()> {
     annall::cli_out("cargo:rerun-if-changed=build.rs")?;
     annall::cli_out("cargo:rerun-if-changed=pin.toml")?;
     for v in ["GHOSTTY_VT_LIB", "GHOSTTY_VT_TARBALLS", "ZIG"] {

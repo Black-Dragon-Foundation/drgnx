@@ -213,7 +213,7 @@ impl Devices {
     /// caller gives up.
     pub async fn reading<F>(self: &std::sync::Arc<Self>, key: &str, read: F) -> Option<u64>
     where
-        F: FnOnce() -> Option<u64> + Send + 'static,
+        F: FnOnce(&saman::Blocking) -> Option<u64> + Send + 'static,
     {
         let mut answer = {
             let mut m = saman::lock(&self.readings);

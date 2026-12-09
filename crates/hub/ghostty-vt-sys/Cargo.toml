@@ -27,11 +27,13 @@ annall.workspace = true
 eitri.workspace = true
 draugr.workspace = true
 stig.workspace = true
+saman.workspace = true  # the build's thread takes the blocking token for its runs
 
 [dev-dependencies]
 draugr.workspace = true
 eitri.workspace = true
 stig.workspace = true
+saman.workspace = true
 tracing.workspace = true
 
 [lints]

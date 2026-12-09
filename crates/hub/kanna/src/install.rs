@@ -232,7 +232,7 @@ pub(crate) async fn install_with(
 
 /// F on the blocking pool: the install's file work never runs on the hub's async threads.
 async fn on_pool<T: Send + 'static>(
-    f: impl FnOnce() -> Result<T, InstallError> + Send + 'static,
+    f: impl FnOnce(&saman::Blocking) -> Result<T, InstallError> + Send + 'static,
 ) -> Result<T, InstallError> {
     crate::clock::blocking(f)
         .await
