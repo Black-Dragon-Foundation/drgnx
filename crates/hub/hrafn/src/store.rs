@@ -25,6 +25,9 @@ pub enum StoreError {
     Busy(String),
     /// The vector cache's file is of another fingerprint than the one asked for.
     Mismatch(String),
+    /// A blocking class did not run the work (`saman::blocking`: its queue was full, or the task ended): the villa
+    /// error, kind and context kept.
+    Blocking(villa::Error),
 }
 
 impl fmt::Display for StoreError {
@@ -35,6 +38,7 @@ impl fmt::Display for StoreError {
             StoreError::Io(e) => write!(f, "code store: {e}"),
             StoreError::Busy(why) => write!(f, "vector cache: {why}"),
             StoreError::Mismatch(why) => write!(f, "vector cache: {why}"),
+            StoreError::Blocking(e) => write!(f, "code store: {e}"),
         }
     }
 }
@@ -50,6 +54,12 @@ impl From<urdr::Error> for StoreError {
 impl From<std::io::Error> for StoreError {
     fn from(e: std::io::Error) -> Self {
         StoreError::Io(e)
+    }
+}
+
+impl From<villa::Error> for StoreError {
+    fn from(e: villa::Error) -> Self {
+        StoreError::Blocking(e)
     }
 }
 

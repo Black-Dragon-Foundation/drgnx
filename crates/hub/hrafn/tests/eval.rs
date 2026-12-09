@@ -142,7 +142,9 @@ fn gen_drops_identifier_subjects() {
     saman::block_on_current(async {
         let repo = fixture();
         let (store, _db) = indexed(repo.path()).await;
-        let rows = generate(repo.path(), &GitCli, &store).await.unwrap();
+        let rows = generate(repo.path(), std::sync::Arc::new(GitCli), &store)
+            .await
+            .unwrap();
         let mut queries: Vec<&str> = rows.iter().map(|r| r.query.as_str()).collect();
         queries.sort();
         assert_eq!(
@@ -168,7 +170,9 @@ fn gen_maps_targets_through_symbols() {
     saman::block_on_current(async {
         let repo = fixture();
         let (store, _db) = indexed(repo.path()).await;
-        let rows = generate(repo.path(), &GitCli, &store).await.unwrap();
+        let rows = generate(repo.path(), std::sync::Arc::new(GitCli), &store)
+            .await
+            .unwrap();
         let row = |q: &str| {
             rows.iter()
                 .find(|r| r.query == q)

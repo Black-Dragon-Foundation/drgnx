@@ -1659,7 +1659,7 @@ impl Inner {
             let r = {
                 // after any base batch: a base change moves the trees in its own transaction
                 let _one = inner.tier1.lock().await;
-                clock::blocking(move || rt.block_on(i2.run(t, &j2))).await
+                clock::blocking(move |_b| rt.block_on(i2.run(t, &j2))).await
             };
             match r {
                 Ok(Ok(())) => {}
@@ -1685,23 +1685,25 @@ impl Inner {
     }
 
     /// JOB on tree T, on the blocking pool: the tree's git door, its root, the base's rules.
-    async fn run(&self, t: hrafn::TreeId, job: &Job) -> Result<(), ProjectError> {
+    async fn run(self: &Arc<Self>, t: hrafn::TreeId, job: &Job) -> Result<(), ProjectError> {
         let Some(row) = self.store.trees().await?.into_iter().find(|r| r.id == t) else {
             return Ok(());
         };
         let root = PathBuf::from(&row.root);
-        let door = hrafn::door(row.door);
-        let allow = |p: &str| self.deny.check(&root.join(p)) == Verdict::Allowed;
+        // owned: the overlay's git work runs on a blocking class
+        let door: Arc<dyn hrafn::TreeGit + Send + Sync> = Arc::from(hrafn::door(row.door));
+        let (me, under) = (self.clone(), root.clone());
+        let allow = Arc::new(move |p: &str| me.deny.check(&under.join(p)) == Verdict::Allowed);
         // the repo's rules are read for every run, so an edit of `.drgnx/search.toml` takes effect at once
         let repo = hrafn::files::read_repo(&self.base)?;
         let cx = hrafn::overlay::Cx {
             store: &self.store,
             tree: t,
             root: &root,
-            door: &*door,
+            door,
             config: &self.config,
             repo: &repo,
-            allow: &allow,
+            allow,
         };
         let s = match job {
             Job::Seed => hrafn::overlay::seed(&cx).await?,
@@ -1887,12 +1889,13 @@ impl Inner {
                         + 1,
                 })
                 .collect();
+            let me = self.clone();
             let ctx = hrafn::save::SaveCtx {
                 root: &self.base,
-                git: &GitCli,
-                door: &GitCli,
+                git: Arc::new(GitCli),
+                door: Arc::new(GitCli),
                 config: &self.config,
-                allow: &|p: &str| self.allowed(p),
+                allow: Arc::new(move |p: &str| me.allowed(p)),
                 now_ms: now,
             };
             let out = hrafn::save::saved(&self.store, &ctx, &saves).await?;

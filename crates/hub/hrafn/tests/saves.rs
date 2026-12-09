@@ -50,10 +50,10 @@ pub(crate) async fn save(r: &Repo, paths: &[(&str, u64)]) -> Saved {
     let config = Config::default();
     let ctx = SaveCtx {
         root: &r.root,
-        git: &GitCli,
-        door: &GitCli,
+        git: std::sync::Arc::new(GitCli),
+        door: std::sync::Arc::new(GitCli),
         config: &config,
-        allow: &|_| true,
+        allow: std::sync::Arc::new(|_: &str| true),
         now_ms: 0,
     };
     saved(&r.store, &ctx, &saves).await.unwrap()

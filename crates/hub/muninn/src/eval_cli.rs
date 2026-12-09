@@ -592,7 +592,7 @@ fn gen_sets(root: &Path, out: Option<PathBuf>) -> villa::Result<String> {
         .map_err(|e| villa::Error::io(e.to_string()))?;
     let rows = rt.block_on(async {
         index(&store, root, &[]).await?;
-        eval::generate(root, &GitCli, &store)
+        eval::generate(root, std::sync::Arc::new(GitCli), &store)
             .await
             .map_err(|e| villa::Error::invalid(e.to_string()))
     });

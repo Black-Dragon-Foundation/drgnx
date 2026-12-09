@@ -13,7 +13,8 @@ use crate::store::{CodeStore, StoreError};
 use crate::tree::View;
 use std::collections::HashSet;
 use std::os::fd::AsFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// At most this many saves of one drain are single-file commands; the rest go to the pass.
 pub const BURST: usize = 256;
@@ -31,13 +32,14 @@ pub struct Save {
     pub seq: u64,
 }
 
-/// What a save reads: the checkout, git's door and answers, the configuration and the hub's deny-list.
+/// What a save reads: the checkout, git's door and answers, the configuration and the hub's deny-list. The doors and
+/// `allow` are owned: git's answers run on the `GIT` blocking class, which takes them with a copy of the configuration.
 pub struct SaveCtx<'a> {
     pub root: &'a Path,
-    pub git: &'a (dyn Git + Sync),
-    pub door: &'a (dyn TreeGit + Sync),
+    pub git: Arc<dyn Git + Send + Sync>,
+    pub door: Arc<dyn TreeGit + Send + Sync>,
     pub config: &'a Config,
-    pub allow: &'a (dyn Fn(&str) -> bool + Sync),
+    pub allow: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     /// Now, in milliseconds, on the owner's clock.
     pub now_ms: i64,
 }
@@ -84,6 +86,68 @@ fn read_save(root_fd: &eitri::Pinned, path: &str) -> Read {
     }
 }
 
+/// What the judgement of a save's read files takes, owned: git's doors, the root, the rules, the deny-list check and
+/// each file's path, bytes and whether a row names it.
+struct Fates {
+    git: Arc<dyn Git + Send + Sync>,
+    door: Arc<dyn TreeGit + Send + Sync>,
+    root: PathBuf,
+    config: Config,
+    allow: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    files: Vec<(String, Vec<u8>, bool)>,
+}
+
+/// What became of one read file.
+enum Fate {
+    /// No row names it and git does not list it: not a file of the tree.
+    Unlisted,
+    /// Git converts it: the pass has it.
+    Converts,
+    /// The listing's row for it (none: the pass has it).
+    Judged(Option<crate::files::Listed>),
+}
+
+/// Each file's fate, in order, with its bytes given back: a path no row names is a new file only when git lists it
+/// (tracked, or untracked and not ignored); a conversion (`core.autocrlf`, a filter, `eol`, `ident`) makes the blob
+/// git would store another one than the bytes'; the rest are judged as the listing would.
+fn fates(b: &saman::Blocking, f: Fates) -> Result<Vec<(Vec<u8>, Fate)>, StoreError> {
+    let unknown: Vec<String> = f
+        .files
+        .iter()
+        .filter(|(_, _, known)| !known)
+        .map(|(p, ..)| p.clone())
+        .collect();
+    let present: HashSet<String> = f.git.present(b, &f.root, &unknown)?.into_iter().collect();
+    let listed = |p: &String, known: bool| known || present.contains(p);
+    let paths: Vec<String> = f
+        .files
+        .iter()
+        .filter(|(p, _, known)| listed(p, *known))
+        .map(|(p, ..)| p.clone())
+        .collect();
+    let converts: HashSet<String> = f.door.filtered(b, &f.root, &paths)?.into_iter().collect();
+    let plain: Vec<(&str, &[u8])> = f
+        .files
+        .iter()
+        .filter(|(p, _, known)| listed(p, *known) && !converts.contains(p))
+        .map(|(p, bytes, _)| (p.as_str(), bytes.as_slice()))
+        .collect();
+    let mut judged = judge(b, &f.root, &*f.git, &f.config, &*f.allow, &plain)?.into_iter();
+    drop(plain);
+    let mut out = Vec::with_capacity(f.files.len());
+    for (p, bytes, known) in f.files {
+        let fate = if !listed(&p, known) {
+            Fate::Unlisted
+        } else if converts.contains(&p) {
+            Fate::Converts
+        } else {
+            Fate::Judged(judged.next().flatten())
+        };
+        out.push((bytes, fate));
+    }
+    Ok(out)
+}
+
 /// Save SAVES under the base view: see the module doc.
 pub async fn saved(
     store: &CodeStore,
@@ -115,32 +179,39 @@ pub async fn saved(
             Read::Pass => out.to_pass.push(s.path.clone()),
         }
     }
-    // a path no row names is a new file only when git lists it (tracked, or untracked and not ignored)
-    let unknown: Vec<String> = files
-        .iter()
-        .filter(|(s, ..)| snap.get(&s.path).is_none())
-        .map(|(s, ..)| s.path.clone())
-        .collect();
-    let present: HashSet<String> = ctx.git.present(ctx.root, &unknown)?.into_iter().collect();
-    files.retain(|(s, ..)| snap.get(&s.path).is_some() || present.contains(&s.path));
-    // a conversion (`core.autocrlf`, a filter, `eol`, `ident`) makes the blob git would store another one than the bytes'
-    let paths: Vec<String> = files.iter().map(|(s, ..)| s.path.clone()).collect();
-    let converts: HashSet<String> = ctx.door.filtered(ctx.root, &paths)?.into_iter().collect();
-    let (converting, plain): (Vec<_>, Vec<_>) = files
+    // git's answers and the judgement block: they run on the GIT class, with the doors, the rules and the bytes owned
+    let (heads, bodies): (Vec<_>, Vec<_>) = files
         .into_iter()
-        .partition(|(s, ..)| converts.contains(&s.path));
-    out.to_pass
-        .extend(converting.into_iter().map(|(s, ..)| s.path.clone()));
-    let judged = judge(
-        ctx.root,
-        ctx.git,
-        ctx.config,
-        ctx.allow,
-        &plain
-            .iter()
-            .map(|(s, b, _)| (s.path.as_str(), b.as_slice()))
-            .collect::<Vec<_>>(),
-    )?;
+        .map(|(s, bytes, meta)| {
+            (
+                (s, meta),
+                (s.path.clone(), bytes, snap.get(&s.path).is_some()),
+            )
+        })
+        .unzip();
+    let f = Fates {
+        git: ctx.git.clone(),
+        door: ctx.door.clone(),
+        root: ctx.root.to_path_buf(),
+        config: ctx.config.clone(),
+        allow: ctx.allow.clone(),
+        files: bodies,
+    };
+    let fates = saman::blocking::GIT
+        .run("hrafn-save-judge", move |b| fates(b, f))
+        .await??;
+    let mut plain: Vec<(&Save, Vec<u8>, eitri::Meta)> = Vec::new();
+    let mut judged: Vec<Option<crate::files::Listed>> = Vec::new();
+    for ((s, meta), (bytes, fate)) in heads.into_iter().zip(fates) {
+        match fate {
+            Fate::Unlisted => {}
+            Fate::Converts => out.to_pass.push(s.path.clone()),
+            Fate::Judged(l) => {
+                plain.push((s, bytes, meta));
+                judged.push(l);
+            }
+        }
+    }
     let at_ns = stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX));
