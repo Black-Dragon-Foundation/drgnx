@@ -223,6 +223,13 @@ An `image` entry is one digest, `sha256:<64 hex>`: the image's platform digest, 
 (which allows every platform it lists). A repository or a tag is refused. The hub checks a job's image against the list
 before it places the job, and the runner checks the same list again before it pulls.
 
+A `net` entry is `host:port`, `*.suffix:port` or `NAME@HASH`. A suffix entry covers the names under it and never the
+bare name: `*.huggingface.co:443` lets `cdn-lfs.huggingface.co:443` through, not `huggingface.co:443`; add the bare
+name as its own entry. `NAME@HASH` is your approval of a changed networked entry NAME of the job pack. When you add
+`NAME@HASH`, the list takes out every other `NAME@…` entry of that project in the same write, because only the newest
+hash is the one in the pack; the command says `replaces NAME@OLD` for each one it took out. Entries of other names, and
+host entries, stay.
+
 The allow-lists survive an update, `ratatoskr update --back` and an automatic rollback (exit 6). A back or a rollback
 puts the old `runtime.db` in place, and then writes the current lists into it, so no entry you allowed is lost
 ([Update](update.md)).
