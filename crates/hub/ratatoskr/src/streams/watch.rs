@@ -93,6 +93,23 @@ fn is_build_output(p: &Path, worktrees: &Path) -> bool {
     })
 }
 
+/// The word the OS watch's answer RES makes for the queue: None for an answer the streams do not look at (an access, or
+/// events of build output only), an empty word for a lost one.
+fn word_of(res: notify::Result<notify::Event>, worktrees: &Path) -> Option<Vec<PathBuf>> {
+    match res {
+        Ok(ev) if matches!(ev.kind, EventKind::Access(_)) => None,
+        Ok(ev) if ev.need_rescan() => Some(Vec::new()),
+        Ok(ev)
+            if !ev.paths.is_empty() && ev.paths.iter().all(|p| is_build_output(p, worktrees)) =>
+        {
+            None
+        }
+        Ok(ev) => Some(ev.paths),
+        // a lost word: everything is looked at again
+        Err(_) => Some(Vec::new()),
+    }
+}
+
 impl Service {
     /// Follows the journal folder of the project at `root` and the worktrees: an event on either asks for an intake or a
     /// check. Stops when the service ends.
@@ -122,18 +139,8 @@ impl Service {
         let (tx, rx) = queue(QUEUE_CAP);
         let worktrees = self.dir.join("worktrees");
         let os = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-            let paths = match res {
-                Ok(ev) if matches!(ev.kind, EventKind::Access(_)) => return,
-                Ok(ev) if ev.need_rescan() => Vec::new(),
-                Ok(ev)
-                    if ev.paths.iter().all(|p| is_build_output(p, &worktrees))
-                        && !ev.paths.is_empty() =>
-                {
-                    return;
-                }
-                Ok(ev) => ev.paths,
-                // a lost word: everything is looked at again
-                Err(_) => Vec::new(),
+            let Some(paths) = word_of(res, &worktrees) else {
+                return;
             };
             if !tx.send(paths) {
                 tracing::debug!("streams: the OS watch ended");
@@ -270,5 +277,38 @@ mod tests {
             wt
         ));
         assert!(!is_build_output(Path::new("/s/journals/3/target/x"), wt));
+    }
+
+    fn created(paths: &[&str]) -> notify::Result<notify::Event> {
+        let mut ev = notify::Event::new(EventKind::Create(notify::event::CreateKind::File));
+        for p in paths {
+            ev = ev.add_path(PathBuf::from(p));
+        }
+        Ok(ev)
+    }
+
+    /// The OS watch's callback queues no word for events of build output only; it queues the others.
+    #[test]
+    fn the_callback_drops_build_output_and_keeps_the_rest() {
+        let wt = Path::new("/s/worktrees");
+        assert_eq!(word_of(created(&["/s/worktrees/3/target/x.o"]), wt), None);
+        assert_eq!(
+            word_of(
+                created(&["/s/worktrees/3/target/x.o", "/s/worktrees/3/a.rs"]),
+                wt
+            ),
+            Some(vec![
+                PathBuf::from("/s/worktrees/3/target/x.o"),
+                PathBuf::from("/s/worktrees/3/a.rs")
+            ])
+        );
+        assert_eq!(
+            word_of(created(&["/s/journals/1/x"]), wt),
+            Some(word("/s/journals/1/x"))
+        );
+        assert_eq!(
+            word_of(Err(notify::Error::generic("lost")), wt),
+            Some(Vec::new())
+        );
     }
 }

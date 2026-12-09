@@ -390,13 +390,21 @@ async fn hold_all(
             .await,
         )??;
         let held = hrafn::hold(&store, cache, Path::new(""), now_ms).await;
-        // this sweep ends the store it opened; one another holds (a project opened meanwhile) stays open
-        if let Ok(only) = Arc::try_unwrap(store) {
-            joined(crate::clock::blocking(move || only.shutdown()).await)?;
-        }
+        end_if_sole(store).await?;
         held?;
     }
     Ok(())
+}
+
+/// The sweep ends the store it opened; one another holds (a project opened meanwhile) stays open. True when it ended it.
+async fn end_if_sole(store: Arc<CodeStore>) -> Result<bool, PackError> {
+    match Arc::try_unwrap(store) {
+        Ok(only) => {
+            joined(crate::clock::blocking(move || only.shutdown()).await)?;
+            Ok(true)
+        }
+        Err(_) => Ok(false),
+    }
 }
 
 #[cfg(test)]
@@ -437,6 +445,30 @@ mod tests {
             hold_all(&caches, &cache, &[], 1).await.unwrap();
             assert_eq!(building(&c), 1, "the sweep did not open the file again");
             assert!(!store.is_closed(), "the open store is still the open one");
+        });
+    }
+
+    /// The sweep ends a store only when it is the store's sole holder.
+    #[test]
+    fn the_sweep_ends_only_a_store_it_alone_holds() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let caches = Caches::new(dir.path());
+            let parsers = || Arc::new(hrafn::chunk::Parsers::text_only());
+            let kept = caches.open_store("kept", parsers()).unwrap();
+            assert!(
+                !end_if_sole(caches.open_store("kept", parsers()).unwrap())
+                    .await
+                    .unwrap(),
+                "another holds it"
+            );
+            assert!(!kept.is_closed(), "a store another holds stays open");
+            assert!(
+                end_if_sole(caches.open_store("lone", parsers()).unwrap())
+                    .await
+                    .unwrap(),
+                "no other holder"
+            );
         });
     }
 }
