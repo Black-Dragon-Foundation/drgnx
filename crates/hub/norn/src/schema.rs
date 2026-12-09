@@ -460,7 +460,7 @@ mod tests {
                 let before = std::fs::read(&file).unwrap();
                 let rule = open_rule(b, &file);
                 let mut conn = Connection::open(&file).unwrap();
-                let OpenOutcome::NotReady(text) = rule(&mut conn, &file) else {
+                let OpenOutcome::NotReady(text) = rule(b, &mut conn, &file) else {
                     panic!("schema {found}: the store must not be ready");
                 };
                 assert!(text.contains("ratatoskr store reset work.db"), "{text}");
@@ -478,7 +478,7 @@ mod tests {
             let rule = open_rule(b, &file);
             let mut conn = Connection::open(&file).unwrap();
             assert_eq!(
-                rule(&mut conn, &file),
+                rule(b, &mut conn, &file),
                 OpenOutcome::Ready { schema: SCHEMA }
             );
             assert_eq!(urdr::meta(&conn, "instance").unwrap(), before);
