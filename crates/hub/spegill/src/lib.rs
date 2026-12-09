@@ -654,6 +654,7 @@ pub fn is_recording() -> bool {
 /// for PROFILE with SPEC, in the worktree CWD.  Its lines go into `acp/<n>.jsonl`, the manifest names it, and the
 /// session's MCP calls and its worktree's changes are noted in that stream from now on.  None when not recording.
 pub fn acp_tap(
+    b: &saman::Blocking,
     sid: &str,
     job: Option<&str>,
     profile: &str,
@@ -684,7 +685,7 @@ pub fn acp_tap(
         state: Mutex::new(TapState {
             pending: HashMap::new(),
             opened: false,
-            tree: Tree::of(cwd),
+            tree: Tree::of(b, cwd),
         }),
     }))
 }
@@ -777,7 +778,7 @@ impl AcpTap {
     /// `commits.bundle` of the new commits) and an `effect` line, written before the line that completes the tool call
     /// or the turn: the replayer lands them before it sends that line.  Nothing changed: nothing written.
     fn effects(&self, b: &saman::Blocking, tree: &mut Tree, at: Instant) {
-        let (files, head) = scan(&tree.cwd);
+        let (files, head) = scan(b, &tree.cwd);
         let changed: Vec<&String> = files
             .iter()
             .filter(|(k, v)| tree.files.get(*k) != Some(*v))
@@ -931,8 +932,8 @@ struct Tree {
 }
 
 impl Tree {
-    fn of(cwd: &Path) -> Tree {
-        let (files, head) = scan(cwd);
+    fn of(b: &saman::Blocking, cwd: &Path) -> Tree {
+        let (files, head) = scan(b, cwd);
         Tree {
             cwd: cwd.to_path_buf(),
             files,
@@ -1132,44 +1133,48 @@ mod tests {
     // token: every header value that is not on the allowlist is `$SECRET`.
     #[test]
     fn the_gateway_sign_in_header_is_redacted_in_recordings() {
-        let (tx, rx) = mpsc::channel();
-        let rec = Recorder::open(Path::new("/rec/run"), Roots::default(), json!({}), tx);
-        let tap = AcpTap {
-            rec,
-            n: 1,
-            stream: "acp/1.jsonl".into(),
-            state: Mutex::new(TapState {
-                pending: HashMap::new(),
-                opened: false,
-                tree: Tree {
-                    cwd: "/rec/none".into(),
-                    files: HashMap::new(),
-                    head: None,
-                },
-            }),
-        };
-        let token = "gw0session0token0with0no0known0shape0at0all0xyzzy";
-        let line = json!({"jsonrpc": "2.0", "id": 2, "method": "authenticate", "params": {
+        saman::entry(|b| {
+            let (tx, rx) = mpsc::channel();
+            let rec = Recorder::open(Path::new("/rec/run"), Roots::default(), json!({}), tx);
+            let tap = AcpTap {
+                rec,
+                n: 1,
+                stream: "acp/1.jsonl".into(),
+                state: Mutex::new(TapState {
+                    pending: HashMap::new(),
+                    opened: false,
+                    tree: Tree {
+                        cwd: "/rec/none".into(),
+                        files: HashMap::new(),
+                        head: None,
+                    },
+                }),
+            };
+            let token = "gw0session0token0with0no0known0shape0at0all0xyzzy";
+            let line = json!({"jsonrpc": "2.0", "id": 2, "method": "authenticate", "params": {
             "methodId": "gateway",
             "_meta": {"gateway": {"baseUrl": "http://127.0.0.1:3129/v1",
                                   "headers": {"Authorization": format!("Bearer {token}")},
                                   "providerName": "drgnx"}}}});
-        hermod::LineTap::line(
-            &tap,
-            hermod::Dir::In,
-            &line.to_string(),
-            crate::clock::real_now(),
-        );
-        let (stream, text) = rx.recv().expect("the line is written");
-        assert_eq!(stream, "acp/1.jsonl");
-        assert!(!text.contains(token), "{text}");
-        let got: Value = serde_json::from_str(&text).unwrap();
-        let gateway = got
-            .pointer("/msg/params/_meta/gateway")
-            .unwrap_or_else(|| panic!("the request is kept: {got}"));
-        // the token's header name is of the lint's never list: it is not stored at all
-        assert_eq!(gateway["headers"], json!({}));
-        assert_eq!(gateway["baseUrl"], "http://127.0.0.1:3129/v1");
-        assert_eq!(gateway["providerName"], "drgnx");
+            hermod::LineTap::line(
+                &tap,
+                b,
+                hermod::Dir::In,
+                &line.to_string(),
+                crate::clock::real_now(),
+            );
+            let (stream, text) = rx.recv().expect("the line is written");
+            assert_eq!(stream, "acp/1.jsonl");
+            assert!(!text.contains(token), "{text}");
+            let got: Value = serde_json::from_str(&text).unwrap();
+            let gateway = got
+                .pointer("/msg/params/_meta/gateway")
+                .unwrap_or_else(|| panic!("the request is kept: {got}"));
+            // the token's header name is of the lint's never list: it is not stored at all
+            assert_eq!(gateway["headers"], json!({}));
+            assert_eq!(gateway["baseUrl"], "http://127.0.0.1:3129/v1");
+            assert_eq!(gateway["providerName"], "drgnx");
+        })
+        .unwrap();
     }
 }

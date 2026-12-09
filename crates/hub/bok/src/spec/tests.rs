@@ -36,11 +36,12 @@ fn the_standard_directories_come_in_order() {
 
 #[test]
 fn kernelspecs_are_read_and_the_first_directory_wins() {
+    saman::entry(|b2| {
     let t = tempfile::tempdir().unwrap();
     let (a, b) = (t.path().join("a"), t.path().join("b"));
-    put(&a, "python3", PY);
-    put(&b, "python3", &PY.replace("Python 3", "Shadowed"));
-    put(
+    put(b2, &a, "python3", PY);
+    put(b2, &b, "python3", &PY.replace("Python 3", "Shadowed"));
+    put(b2,
         &b,
         "julia",
         r#"{"argv":["julia","{connection_file}"],"display_name":"Julia","language":"julia","interrupt_mode":"message"}"#,
@@ -56,6 +57,7 @@ fn kernelspecs_are_read_and_the_first_directory_wins() {
     assert_eq!(py.interrupt, Interrupt::Signal);
     assert_eq!(py.dir, a.join("python3"));
     assert_eq!(specs[0].interrupt, Interrupt::Message);
+}).unwrap();
 }
 
 #[test]
@@ -63,31 +65,31 @@ fn a_bad_kernelspec_is_skipped_not_fatal() {
     saman::entry(|b| {
     let t = tempfile::tempdir().unwrap();
     let d = t.path();
-    put(d, "ok", PY);
-    put(d, "no-argv", r#"{"display_name":"x","language":"x"}"#);
-    put(d, "empty-argv", r#"{"argv":[],"language":"x"}"#);
-    put(d, "no-placeholder", r#"{"argv":["a","b"],"language":"x"}"#);
-    put(
+    put(b, d, "ok", PY);
+    put(b, d, "no-argv", r#"{"display_name":"x","language":"x"}"#);
+    put(b, d, "empty-argv", r#"{"argv":[],"language":"x"}"#);
+    put(b, d, "no-placeholder", r#"{"argv":["a","b"],"language":"x"}"#);
+    put(b,
         d,
         "argv-not-strings",
         r#"{"argv":["a",3,"{connection_file}"],"language":"x"}"#,
     );
-    put(d, "not-json", "{");
-    put(
+    put(b, d, "not-json", "{");
+    put(b,
         d,
         "bad-mode",
         r#"{"argv":["a","{connection_file}"],"language":"x","interrupt_mode":"carrier-pigeon"}"#,
     );
-    put(
+    put(b,
         d,
         "env-not-strings",
         r#"{"argv":["a","{connection_file}"],"language":"x","env":{"A":1}}"#,
     );
-    put(d, ".hidden", PY);
-    put(d, "has space", PY);
+    put(b, d, ".hidden", PY);
+    put(b, d, "has space", PY);
     eitri::fs::write(b, d.join("a-file"), "x").unwrap();
     fs::create_dir_all(d.join("no-json")).unwrap();
-    put(
+    put(b,
         d,
         "huge",
         &format!("{PY}{}", " ".repeat(MAX_SPEC_BYTES as usize)),
@@ -209,34 +211,38 @@ fn the_private_folder_is_made_0700_and_a_loose_or_foreign_one_is_refused() {
 
 #[test]
 fn a_kernelspec_names_its_transport_ipc_unless_it_says_it_cannot() {
-    let t = tempfile::tempdir().unwrap();
-    let d = t.path();
-    let spec = |name: &str, meta: &str| {
-        put(
-            d,
-            name,
-            &format!(r#"{{"argv":["k","{{connection_file}}"],"language":"x"{meta}}}"#),
-        )
-    };
-    spec("plain", "");
-    spec("ipc", r#","metadata":{"drgnx_transport":"ipc"}"#);
-    spec(
-        "tcp",
-        r#","metadata":{"drgnx_transport":"tcp","debugger":true}"#,
-    );
-    spec("other-metadata", r#","metadata":{"debugger":true}"#);
-    spec("bad", r#","metadata":{"drgnx_transport":"carrier-pigeon"}"#);
-    spec("not-text", r#","metadata":{"drgnx_transport":3}"#);
-    let (specs, skipped) = discover_with_skips(&[d.to_path_buf()]);
-    let of = |n: &str| specs.iter().find(|s| s.name == n).map(|s| s.transport);
-    assert_eq!(of("plain"), Some(Transport::Ipc));
-    assert_eq!(of("ipc"), Some(Transport::Ipc));
-    assert_eq!(of("tcp"), Some(Transport::Tcp));
-    assert_eq!(of("other-metadata"), Some(Transport::Ipc));
-    // an unknown transport is a kernelspec not used, said so: never ipc by guess
-    assert_eq!(of("bad"), None);
-    assert_eq!(of("not-text"), None);
-    assert!(skipped.iter().any(|s| s.name == "bad"));
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        let spec = |name: &str, meta: &str| {
+            put(
+                b,
+                d,
+                name,
+                &format!(r#"{{"argv":["k","{{connection_file}}"],"language":"x"{meta}}}"#),
+            )
+        };
+        spec("plain", "");
+        spec("ipc", r#","metadata":{"drgnx_transport":"ipc"}"#);
+        spec(
+            "tcp",
+            r#","metadata":{"drgnx_transport":"tcp","debugger":true}"#,
+        );
+        spec("other-metadata", r#","metadata":{"debugger":true}"#);
+        spec("bad", r#","metadata":{"drgnx_transport":"carrier-pigeon"}"#);
+        spec("not-text", r#","metadata":{"drgnx_transport":3}"#);
+        let (specs, skipped) = discover_with_skips(&[d.to_path_buf()]);
+        let of = |n: &str| specs.iter().find(|s| s.name == n).map(|s| s.transport);
+        assert_eq!(of("plain"), Some(Transport::Ipc));
+        assert_eq!(of("ipc"), Some(Transport::Ipc));
+        assert_eq!(of("tcp"), Some(Transport::Tcp));
+        assert_eq!(of("other-metadata"), Some(Transport::Ipc));
+        // an unknown transport is a kernelspec not used, said so: never ipc by guess
+        assert_eq!(of("bad"), None);
+        assert_eq!(of("not-text"), None);
+        assert!(skipped.iter().any(|s| s.name == "bad"));
+    })
+    .unwrap();
 }
 
 #[test]
@@ -356,24 +362,27 @@ fn the_sweep_removes_only_connection_files_of_kernels_that_are_gone() {
 
 #[test]
 fn a_kernelspec_writable_by_others_is_not_trusted_and_a_fifo_for_kernel_json_is_not_waited_on() {
-    let t = tempfile::tempdir().unwrap();
-    let d = t.path();
-    put(d, "ok", PY);
-    put(d, "dir-open", PY);
-    fs::set_permissions(d.join("dir-open"), fs::Permissions::from_mode(0o777)).unwrap();
-    put(d, "file-open", PY);
-    fs::set_permissions(
-        d.join("file-open/kernel.json"),
-        fs::Permissions::from_mode(0o666),
-    )
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        put(b, d, "ok", PY);
+        put(b, d, "dir-open", PY);
+        fs::set_permissions(d.join("dir-open"), fs::Permissions::from_mode(0o777)).unwrap();
+        put(b, d, "file-open", PY);
+        fs::set_permissions(
+            d.join("file-open/kernel.json"),
+            fs::Permissions::from_mode(0o666),
+        )
+        .unwrap();
+        fs::create_dir_all(d.join("fifo")).unwrap();
+        mkfifo(&d.join("fifo/kernel.json"));
+        let names: Vec<_> = discover(&[d.to_path_buf()])
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(names, ["ok"]);
+    })
     .unwrap();
-    fs::create_dir_all(d.join("fifo")).unwrap();
-    mkfifo(&d.join("fifo/kernel.json"));
-    let names: Vec<_> = discover(&[d.to_path_buf()])
-        .into_iter()
-        .map(|s| s.name)
-        .collect();
-    assert_eq!(names, ["ok"]);
 }
 
 #[test]
@@ -411,36 +420,39 @@ fn trust_is_ours_or_roots_and_group_write_only_for_the_users_own_private_group()
 
 #[test]
 fn a_skipped_kernelspec_says_why() {
-    let t = tempfile::tempdir().unwrap();
-    let d = t.path();
-    put(d, "ok", PY);
-    put(d, "open", PY);
-    fs::set_permissions(
-        d.join("open/kernel.json"),
-        fs::Permissions::from_mode(0o666),
-    )
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        put(b, d, "ok", PY);
+        put(b, d, "open", PY);
+        fs::set_permissions(
+            d.join("open/kernel.json"),
+            fs::Permissions::from_mode(0o666),
+        )
+        .unwrap();
+        put(b, d, "broken", "{");
+        fs::create_dir_all(d.join("empty")).unwrap();
+        let (specs, skipped) = discover_with_skips(&[d.to_path_buf()]);
+        assert_eq!(
+            specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["ok"]
+        );
+        let mut by_name: Vec<_> = skipped
+            .iter()
+            .map(|s| (s.name.as_str(), s.why.as_str()))
+            .collect();
+        by_name.sort();
+        assert_eq!(by_name.len(), 2, "{by_name:?}");
+        assert!(
+            by_name[0].0 == "broken" && by_name[0].1.contains("not a valid kernelspec"),
+            "{by_name:?}"
+        );
+        assert!(
+            by_name[1].0 == "open" && by_name[1].1.contains("writable by everyone"),
+            "{by_name:?}"
+        );
+    })
     .unwrap();
-    put(d, "broken", "{");
-    fs::create_dir_all(d.join("empty")).unwrap();
-    let (specs, skipped) = discover_with_skips(&[d.to_path_buf()]);
-    assert_eq!(
-        specs.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
-        ["ok"]
-    );
-    let mut by_name: Vec<_> = skipped
-        .iter()
-        .map(|s| (s.name.as_str(), s.why.as_str()))
-        .collect();
-    by_name.sort();
-    assert_eq!(by_name.len(), 2, "{by_name:?}");
-    assert!(
-        by_name[0].0 == "broken" && by_name[0].1.contains("not a valid kernelspec"),
-        "{by_name:?}"
-    );
-    assert!(
-        by_name[1].0 == "open" && by_name[1].1.contains("writable by everyone"),
-        "{by_name:?}"
-    );
 }
 
 #[test]

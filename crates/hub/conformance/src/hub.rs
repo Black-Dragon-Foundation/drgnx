@@ -1065,12 +1065,17 @@ impl Conn {
 
     /// Wait for the `challenge` event and return the hub's nonce (earlier lines stay buffered).  A connection is
     /// challenged once: a second hello on it uses the nonce the first one read.
-    pub(crate) fn challenge(&mut self, within: Duration) -> Result<String, String> {
+    pub(crate) fn challenge(
+        &mut self,
+        b: &saman::Blocking,
+        within: Duration,
+    ) -> Result<String, String> {
         if let Some(n) = &self.hub_nonce {
             return Ok(n.clone());
         }
         let mut caps = Captures::default();
         let v = self.expect(
+            b,
             &serde_json::json!({"event": "challenge", "data": {"nonce": "$capture:n"}}),
             within,
             &mut caps,

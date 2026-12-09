@@ -26,13 +26,13 @@ fn kernel_python(b: &saman::Blocking) -> String {
     python
 }
 
-fn live_spec(transport: Transport) -> Kernelspec {
+fn live_spec(b: &saman::Blocking, transport: Transport) -> Kernelspec {
     Kernelspec {
         name: "python3-live".into(),
         display_name: "Python (live test)".into(),
         language: "python".into(),
         argv: vec![
-            kernel_python(),
+            kernel_python(b),
             "-m".into(),
             "ipykernel_launcher".into(),
             "-f".into(),

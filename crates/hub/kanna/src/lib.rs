@@ -192,10 +192,10 @@ pub async fn watch_memory_events(file: &std::path::Path, stop: impl Fn() -> bool
 use std::ffi::OsString;
 
 /// `ratatoskr browser-host …` ([`host::main`]); its exit code. Not Linux: 1, as there is no browser host there.
-pub fn host_main(args: Vec<OsString>) -> i32 {
+pub fn host_main(b: &saman::Blocking, args: Vec<OsString>) -> i32 {
     #[cfg(target_os = "linux")]
     {
-        host::main(args)
+        host::main(b, args)
     }
     #[cfg(not(target_os = "linux"))]
     {

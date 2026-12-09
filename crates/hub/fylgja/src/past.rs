@@ -460,8 +460,8 @@ impl History {
 
     /// Scan the roots now (blocking): new and changed files read (an append from its offset), gone ones dropped.  The
     /// answer is how many sessions are indexed.
-    pub fn scan(&self) -> villa::Result<u64> {
-        self.scan_changed().map(|(n, _)| n)
+    pub fn scan(&self, b: &saman::Blocking) -> villa::Result<u64> {
+        self.scan_changed(b).map(|(n, _)| n)
     }
 
     /// Files opened to read since the start (a scan that finds nothing new opens none).
@@ -483,19 +483,27 @@ impl History {
     /// `scan`, and whether the index changed: every folder is read again (the start, or the OS lost events).  The walk
     /// is stat-only: the files' size and change time are compared with the known ones held in memory; when nothing is
     /// new, changed or gone nothing is opened, written or listed.
-    pub fn scan_changed(&self) -> villa::Result<(u64, bool)> {
-        self.scan_with(None)
+    pub fn scan_changed(&self, b: &saman::Blocking) -> villa::Result<(u64, bool)> {
+        self.scan_with(b, None)
     }
 
     /// The same, for what the OS named: only the folders of PATHS are read again, the others are taken as they were.
     /// The first scan after the index is opened (or `configure`d) reads every folder.
-    pub fn scan_touched(&self, paths: &[PathBuf]) -> villa::Result<(u64, bool)> {
-        self.scan_with(Some(paths))
+    pub fn scan_touched(
+        &self,
+        b: &saman::Blocking,
+        paths: &[PathBuf],
+    ) -> villa::Result<(u64, bool)> {
+        self.scan_with(b, Some(paths))
     }
 
     /// One scan: it takes what `configure` said (a short lock), then the scan's own state for as long as it runs. A
     /// `configure` or `off` meanwhile moves an epoch, and the list of this scan is then not kept.
-    fn scan_with(&self, touched: Option<&[PathBuf]>) -> villa::Result<(u64, bool)> {
+    fn scan_with(
+        &self,
+        b: &saman::Blocking,
+        touched: Option<&[PathBuf]>,
+    ) -> villa::Result<(u64, bool)> {
         let (roots, db_path, db_epoch, walk_epoch) = {
             let c = lock(&self.cfg);
             let (Some(roots), Some(path)) = (c.roots.clone(), c.db_path.clone()) else {
@@ -517,7 +525,7 @@ impl History {
             st.walk = Walk::default();
             st.walk_epoch = walk_epoch;
         }
-        let (n, changed, list) = self.scan_in(&mut st, &db_path, &roots, touched)?;
+        let (n, changed, list) = self.scan_in(b, &mut st, &db_path, &roots, touched)?;
         drop(st);
         if let Some(list) = list {
             let c = lock(&self.cfg);
@@ -534,13 +542,14 @@ impl History {
     /// The scan over STATE (the scan's own, held by the caller): the new list when the index changed.
     fn scan_in(
         &self,
+        b: &saman::Blocking,
         i: &mut ScanState,
         db_path: &Path,
         roots: &Roots,
         touched: Option<&[PathBuf]>,
     ) -> villa::Result<(u64, bool, Option<Vec<PastSession>>)> {
         if i.db.is_none() {
-            i.db = Some(open_db(db_path)?);
+            i.db = Some(open_db(b, db_path)?);
             i.known = None;
             i.walk = Walk::default();
             i.listed = false;
@@ -702,8 +711,8 @@ impl History {
 
     /// The CLIs whose files read with a share of lines this build does not know: per provider, how many files had at
     /// least `DRIFT_PCT` percent unknown lines over at least `DRIFT_LINES` lines, and the share over those files.
-    pub fn drift(&self) -> villa::Result<Vec<PastDrift>> {
-        let Some(db) = self.reader()? else {
+    pub fn drift(&self, b: &saman::Blocking) -> villa::Result<Vec<PastDrift>> {
+        let Some(db) = self.reader(b)? else {
             return Ok(Vec::new());
         };
         let mut st = db
@@ -727,17 +736,22 @@ impl History {
     }
 
     /// The sessions whose title or transcript hold every word of QUERY, best first.
-    pub fn search(&self, query: &str) -> villa::Result<Vec<PastHit>> {
-        let Some(db) = self.reader()? else {
+    pub fn search(&self, b: &saman::Blocking, query: &str) -> villa::Result<Vec<PastHit>> {
+        let Some(db) = self.reader(b)? else {
             return Ok(Vec::new());
         };
         search_in(&db, query)
     }
 
     /// The session PROVIDER:ID as the list has it, and its file.
-    pub fn find(&self, p: PastProvider, id: &str) -> villa::Result<(PastSession, PathBuf)> {
+    pub fn find(
+        &self,
+        b: &saman::Blocking,
+        p: PastProvider,
+        id: &str,
+    ) -> villa::Result<(PastSession, PathBuf)> {
         let db = self
-            .reader()?
+            .reader(b)?
             .ok_or_else(|| villa::Error::invalid("no past sessions are indexed"))?;
         let key = format!("{}:{id}", provider_of(p).name());
         let mut st = db

@@ -1582,7 +1582,7 @@ mod tests {
                 "--web-port",
                 "3130",
             ];
-            assert_eq!(main(args.map(OsString::from).to_vec()), EXIT_FAILED);
+            assert_eq!(main(b, args.map(OsString::from).to_vec()), EXIT_FAILED);
             assert!(!d.exists(), "refused before it made anything");
         })
         .unwrap();

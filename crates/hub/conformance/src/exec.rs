@@ -962,7 +962,7 @@ impl Runner<'_> {
             "file" => self.file(b, step),
             "proc" => self.proc(b, step),
             "write_file" => self.write_file(b, step),
-            "journal" => self.journal(step),
+            "journal" => self.journal(b, step),
             "sqlite" => self.sqlite(b, step),
             "pid" => self.pid(b, step),
             "class_matrix" => self.class_matrix(b, step),
@@ -1390,7 +1390,7 @@ impl Runner<'_> {
         caps: &mut Captures,
         capture: Option<&str>,
     ) -> R {
-        let hub_nonce = conn.challenge(Duration::from_secs(5))?;
+        let hub_nonce = conn.challenge(b, Duration::from_secs(5))?;
         let client_nonce = random_hex(16);
         let cap = eitri::fs::read_to_string(b, cap_file)
             .map(|t| t.trim().to_string())
@@ -2118,7 +2118,7 @@ impl Runner<'_> {
     /// none) and `inserted` (default none). A file the hub has no document of starts with a create and the file's text,
     /// `base` (the text on disk the editor opened; default none). The hub takes the
     /// journal by itself; a later row polls for what it made of it.
-    fn journal(&mut self, step: &Step) -> R {
+    fn journal(&mut self, b2: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let root = self.text(idx, step, "root")?;
         let path = self.text(idx, step, "path")?;
@@ -2141,7 +2141,7 @@ impl Runner<'_> {
             .get_mut(&name)
             .ok_or_else(|| format!("no connection named {name:?}"))?;
         conn.send_bytes(format!("{ask}\n").as_bytes())?;
-        let reply = conn.expect(&json!({ "id": id }), within, &mut Captures::default())?;
+        let reply = conn.expect(b2, &json!({ "id": id }), within, &mut Captures::default())?;
         let answer = reply
             .get("result")
             .ok_or_else(|| format!("streams/journal: {reply}"))?;

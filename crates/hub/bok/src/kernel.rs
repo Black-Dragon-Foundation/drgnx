@@ -522,10 +522,10 @@ async fn exited(rx: &mut watch::Receiver<Option<Exit>>) -> Exit {
 /// naming the port: nothing is connected to it).
 async fn tcp_listeners_are_the_kernels(ports: [u16; 5], pid: i32) -> villa::Result<bool> {
     let four = [ports[0], ports[1], ports[2], ports[3]];
-    crate::clock::blocking(move |_b| {
+    crate::clock::blocking(move |b| {
         let mut all = true;
         for p in four {
-            match stofn::ports::exclusively_owned(p, &[pid]) {
+            match stofn::ports::exclusively_owned(b, p, &[pid]) {
                 Ok(true) => {}
                 Ok(false) => all = false,
                 Err(e) => return Err(e),
