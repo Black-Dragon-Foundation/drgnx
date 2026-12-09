@@ -70,7 +70,7 @@ fn one_runner(
     b: &saman::Blocking,
     dir: &std::path::Path,
 ) -> (TestQueue, Heard, tokio::io::DuplexStream) {
-    let (q, _rx) = test_queue(b, dir, None, true);
+    let (q, _rx) = test_queue(dir, None, true);
     let (heard, answer) = add_heard(&q, "r1");
     hello(&q, "r1", true, 100);
     ready(&q, "r1", 8000, &[], &[], 100);
@@ -530,7 +530,7 @@ fn a_stop_with_a_stuck_writer_takes_the_forced_end() {
     saman::entry(|b| {
         let (clock, _on) = clock();
         let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(b, dir.path(), None, false);
+        let (q, _rx) = test_queue(dir.path(), None, false);
         let forced = forced_end_heard(&q);
         q.submit_on_owner(job("xs", Priority::P4, T0), T0);
         let hold = q.pause_writer();
@@ -582,7 +582,7 @@ fn a_rebuild_with_a_stuck_writer_takes_the_forced_end() {
     saman::entry(|b2| {
         let (clock, _on) = clock();
         let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(b2, dir.path(), None, false);
+        let (q, _rx) = test_queue(dir.path(), None, false);
         let forced = forced_end_heard(&q);
         let generation = q.generation();
         let hold = q.pause_writer();

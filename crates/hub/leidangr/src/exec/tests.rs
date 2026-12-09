@@ -1872,15 +1872,12 @@ fn left_starting(
 ) -> crate::runners::queue::TestQueue {
     let exec = root.join("exec");
     std::fs::create_dir_all(exec.join(id)).unwrap();
-    let (q, _links) = Queue::for_test(
-        b,
-        QueueCfg {
-            hub_id: "hub".into(),
-            exec_root: exec.clone(),
-            local: LocalRunner::new(Admission::Fixed(1), &exec),
-            store: root.join("jobs.db"),
-        },
-    );
+    let (q, _links) = Queue::for_test(QueueCfg {
+        hub_id: "hub".into(),
+        exec_root: exec.clone(),
+        local: LocalRunner::new(Admission::Fixed(1), &exec),
+        store: root.join("jobs.db"),
+    });
     let mut s = spec(
         Starter::User,
         Path::new("/"),

@@ -33,7 +33,7 @@ struct Run {
 impl Run {
     /// A queue whose one runner is NAME, a real `serve` on [`platform`].
     fn on(b: &saman::Blocking, name: &str, dir: &std::path::Path) -> Run {
-        let (q, rx) = test_queue(b, dir, None, true);
+        let (q, rx) = test_queue(dir, None, true);
         prove(&q, name);
         if name == LOCAL {
             here::start(

@@ -10,7 +10,7 @@ fn run_with(
     Option<runstav::methods::runners::RunnerStatus>,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(b, dir.path(), None, true);
+    let (q, _rx) = test_queue(dir.path(), None, true);
     add(&q, "r1", 0);
     frame(
         &q,

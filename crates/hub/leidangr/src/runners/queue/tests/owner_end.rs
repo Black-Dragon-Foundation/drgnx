@@ -1012,7 +1012,7 @@ struct Run {
 impl Run {
     fn new(b: &saman::Blocking) -> Run {
         let dir = tempfile::tempdir().unwrap();
-        let (q, rx) = test_queue(b, dir.path(), None, false);
+        let (q, rx) = test_queue(dir.path(), None, false);
         // the limit on rebuilds is not this property's concern
         q.rebuilds_up_to(1000);
         let out = q.take_out();

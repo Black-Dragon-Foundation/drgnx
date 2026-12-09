@@ -37,7 +37,7 @@ fn the_oom_ceiling_follows_what_the_machine_gives() {
 fn jobs_why_lists_the_sizing_of_its_key() {
     saman::entry(|b2| {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(b2, dir.path(), None, false);
+    let (q, _rx) = test_queue(dir.path(), None, false);
     q.submit_on_owner(job("x1", Priority::P3, 512), 100);
     let lines = q.wait_lines_on_owner("x1", 100);
     assert!(
@@ -73,7 +73,7 @@ fn jobs_why_lists_the_sizing_of_its_key() {
 fn a_projects_sizing_table_reaches_the_basis_only_when_safer() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(b, dir.path(), None, false);
+        let (q, _rx) = test_queue(dir.path(), None, false);
         q.read_sizing(Arc::new(|| json!({"cap-margin": 1.4})));
         let spec = blank_spec("x1");
         let safer = json!({"cap-margin": 1.6});

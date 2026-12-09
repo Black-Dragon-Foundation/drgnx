@@ -40,13 +40,12 @@ const IMG: &str = "img@sha256:aa";
 /// restore not to have run (it makes the restore itself, or tests the hold) names [`test_queue_unrestored`]. A queue
 /// over a store that holds jobs is the test's own restart story: it is not restored here either.
 fn test_queue(
-    b: &saman::Blocking,
     dir: &std::path::Path,
     _db: Option<urdr::Handle>,
     busy: bool,
 ) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
     let fresh = !dir.join("jobs.db").exists();
-    let (q, rx) = test_queue_unrestored(b, dir, None, busy);
+    let (q, rx) = test_queue_unrestored(dir, None, busy);
     if fresh {
         let alive = busy.then(|| "xbusy".to_string()).into_iter().collect();
         // no runtime: a test may call this inside its own `block_on`
@@ -59,20 +58,16 @@ fn test_queue(
 /// [`test_queue`] before its restart story has run: the owner holds every plain ask (only a setup is answered) until the
 /// test restores it.
 fn test_queue_unrestored(
-    b: &saman::Blocking,
     dir: &std::path::Path,
     _db: Option<urdr::Handle>,
     busy: bool,
 ) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
-    let (q, rx) = Queue::for_test(
-        b,
-        QueueCfg {
-            hub_id: "h".into(),
-            exec_root: dir.to_path_buf(),
-            local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir),
-            store: dir.join("jobs.db"),
-        },
-    );
+    let (q, rx) = Queue::for_test(QueueCfg {
+        hub_id: "h".into(),
+        exec_root: dir.to_path_buf(),
+        local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir),
+        store: dir.join("jobs.db"),
+    });
     if busy {
         q.adopt_on_owner("xbusy", Priority::P1, 100);
     }
@@ -637,7 +632,7 @@ fn a_hello_without_linger_ends_its_attempts_with_the_link() {
 /// A Mac runner `m1` running a job, whose last `ready` said ON_BATTERY; then its link is lost.
 fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, TestQueue) {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(b, dir.path(), None, true);
+    let (q, _rx) = test_queue(dir.path(), None, true);
     prove(&q, "m1");
     q.add_runner_on_owner(
         RemoteRunner {
@@ -712,7 +707,7 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
 
 /// A container job `x1` (any job may leave this machine) on a queue whose machine is free and has no podman.
 fn container_job_without_local_podman(b: &saman::Blocking, dir: &std::path::Path) -> TestQueue {
-    let (q, _rx) = test_queue(b, dir, None, false);
+    let (q, _rx) = test_queue(dir, None, false);
     let mut s = job("x1", Priority::P3, 64);
     s.spec.derived.container = true;
     q.submit_on_owner(s, 100);
@@ -817,7 +812,7 @@ fn feature_queue(
     project: &str,
 ) -> (tempfile::TempDir, TestQueue) {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(b, dir.path(), None, true);
+    let (q, _rx) = test_queue(dir.path(), None, true);
     add(&q, "r1", 600);
     hello(&q, "r1", true, 100);
     let probe = Frame::ProbeResult {
@@ -2445,7 +2440,7 @@ fn with_artifacts(
     rows: Vec<(astore::ArtifactRow, String)>,
 ) -> (tempfile::TempDir, TestQueue) {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(b, dir.path(), None, false);
+    let (q, _rx) = test_queue(dir.path(), None, false);
     q.core(move |st| {
         for (row, runner) in rows {
             astore::ensure(&mut st.store, &row).unwrap();
@@ -2710,7 +2705,7 @@ fn a_unit_is_not_recorded_from_rows_another_machine_gave() {
 fn a_stop_writes_a_report_and_one_notice() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(b, dir.path(), None, false);
+        let (q, _rx) = test_queue(dir.path(), None, false);
         q.guard_stop_on_owner(
             "x1",
             "stuck (stall)",
@@ -2735,7 +2730,7 @@ fn a_stop_writes_a_report_and_one_notice() {
 fn a_job_started_on_battery_says_so_in_why() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(b, dir.path(), None, false);
+        let (q, _rx) = test_queue(dir.path(), None, false);
         let m = forseti::MachineState {
             name: "local".into(),
             profile: forseti::Profile::Workstation,
@@ -2813,7 +2808,7 @@ fn the_machine_block_shows_the_pool_and_the_ladder() {
     saman::entry(|b| {
         use forseti::disk::{DiskItem, DiskReport, ItemKind};
         let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(b, dir.path(), None, false);
+        let (q, _rx) = test_queue(dir.path(), None, false);
         let gb = 1_000_000_000u64;
         let item = DiskItem {
             id: "pool/p/private/author/tc/target/o1".into(),
@@ -2870,7 +2865,7 @@ fn the_graph_has_cache_artifact_lease_and_evicts_nodes() {
 
 fn graph_nodes_body(b: &saman::Blocking, dir: tempfile::TempDir) {
     use forseti::disk::{DiskItem, DiskReport, ItemKind};
-    let (q, _rx) = test_queue(b, dir.path(), None, true);
+    let (q, _rx) = test_queue(dir.path(), None, true);
     add(&q, "r1", 600);
     hello(&q, "r1", true, 100);
     ready(&q, "r1", 8000, &[], &[], 100);
