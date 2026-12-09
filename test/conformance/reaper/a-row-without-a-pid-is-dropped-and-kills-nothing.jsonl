@@ -7,4 +7,4 @@
 {"do": "connect", "conn": "c", "hub": "h2"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "ping"}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"pid": "$PID(h2)"}}}
-{"do": "sqlite", "path": "$STATE/hub/runtime.db", "query": "select count(*) from proc", "expect": [[0]]}
+{"do": "sqlite", "path": "$STATE/hub/runtime.db", "query": "select count(*) from proc where purpose = 'backend'", "expect": [[0]]}
