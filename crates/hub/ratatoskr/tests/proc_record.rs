@@ -395,7 +395,15 @@ fn a_running_hub_has_a_row_for_a_child_it_owns_and_none_after_its_end() {
     use crate::support::{FAILED_AFTER, Hub, Root};
     let root = Root::new();
     let mut hub = Hub::start_with(&root, 1, &["--test-owned-child"]);
-    hub.wait_ready(&root.socket());
+    let socket = root.socket();
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hub.wait_ready(&socket))).is_err() {
+        let mut said = hub.stderr_text();
+        for f in std::fs::read_dir(root.log_dir()).unwrap().flatten() {
+            said.push_str(&eitri::fs::read_to_string(f.path()).unwrap_or_default());
+        }
+        let stalls = eitri::fs::read_to_string(root.stall_file()).unwrap_or_default();
+        panic!("the hub did not answer: {said}\nstalls: {stalls}");
+    }
     let dir = root.dir.path().join("s/drgnx/hub");
     let hub_pid = i32::try_from(hub.pid()).unwrap();
     let owned = skuld::wait_until(
