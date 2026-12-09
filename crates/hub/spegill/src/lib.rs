@@ -1140,6 +1140,7 @@ mod tests {
             match rx.recv().expect("the line is written") {
                 Out::Line(stream, text) => return (stream, text),
                 Out::Manifest(_) => {}
+                Out::End => panic!("the recording ended before the line"),
             }
         }
     }

@@ -556,7 +556,7 @@ fn crash_mid_seed_reseeds() {
             .unwrap()
             .join()
             .unwrap();
-        let store = crate::open_store_on(&path).await.unwrap();
+        let store = Arc::new(crate::open_store_on(&path).await.unwrap());
         let f = Fixture {
             _dir,
             main,
