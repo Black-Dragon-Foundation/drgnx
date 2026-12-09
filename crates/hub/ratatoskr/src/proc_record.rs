@@ -16,7 +16,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use saman::beat::Beat;
+use stund::real::timeout;
 use tokio::sync::{oneshot, watch};
+
+/// How long a stop follows the children that are still ending, in real time (the hub's own stop is real time too).
+const STOP_DRAIN: Duration = Duration::from_secs(5);
 
 /// What the `proc` rows need to equal the live groups.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -96,8 +100,22 @@ pub async fn run<W, F>(
                     return;
                 }
             }
-            // the owner's stop, or its end: one last diff, then the task ends
+            // the owner's stop, or its end: the rows follow the children that are still ending (the local runner's
+            // process is waited for a moment after its queue's end) until none is live, within STOP_DRAIN; then one
+            // last diff, and the task ends
             _ = &mut stop => {
+                let drained = timeout(STOP_DRAIN, async {
+                    loop {
+                        sync(&mut written, &beat, &mut write).await;
+                        if draugr::groups::live().is_empty() || changes.changed().await.is_err() {
+                            return;
+                        }
+                    }
+                })
+                .await;
+                if drained.is_err() {
+                    tracing::warn!("a child of the hub still ran at its stop: its row stays for the next start");
+                }
                 sync(&mut written, &beat, &mut write).await;
                 synced.send_replace(round + 1);
                 return;

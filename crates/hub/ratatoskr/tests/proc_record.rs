@@ -13,7 +13,7 @@ use std::time::Duration;
 use draugr::{Child, Record, Spec, boot_id, env, spawn, start_time};
 use ratatoskr::proc_record::{Delta, diff, reap_recorded, run, start};
 use saman::beat::State;
-use stund::real::{sleep, timeout};
+use stund::real::timeout;
 use tokio::sync::{Notify, oneshot, watch};
 use vitni::runtime_db;
 
@@ -283,8 +283,10 @@ fn drill_hub() {
         let pid = child.id();
         until_rows(&db, &mut rec.synced, |r| r == [pid]).await;
         hlaup::write(&dir.join("child.pid"), pid.to_string()).unwrap();
-        // killed by the parent test; the bound only ends a drill whose parent died
-        sleep(Duration::from_secs(120)).await;
+        // killed by the parent test; a parent that died closes this stdin, which ends the drill too
+        let mut stdin = tokio::io::stdin();
+        let mut one = [0u8; 1];
+        drop(tokio::io::AsyncReadExt::read(&mut stdin, &mut one).await);
     })
 }
 
@@ -292,14 +294,9 @@ fn drill_hub() {
 /// hub that failed says so at once, with its stderr), and never lasts past [`LIMIT`].
 async fn child_pid_file(hub: &mut Child, p: &Path) -> String {
     let stderr = hub.stderr();
-    let file = async {
-        loop {
-            if let Ok(s) = eitri::fs::read_to_string(p) {
-                return s;
-            }
-            sleep(Duration::from_millis(50)).await;
-        }
-    };
+    let file = skuld::wait_until_async("the drill's pid file", LIMIT.as_secs(), || async {
+        eitri::fs::read_to_string(p).ok()
+    });
     let ended = async {
         let status = hub.wait().await;
         panic!(
@@ -331,7 +328,8 @@ fn a_hub_killed_with_sigkill_leaves_a_group_that_the_next_start_reaps_once() {
             ],
             env: env::build(&["PATH"], &[], &[("DRILL_DIR", OsStr::new(dir.path()))]),
             cwd: None,
-            stdin_null: true,
+            // a pipe: the drill's hub waits on it, and a parent that died closes it
+            stdin_null: false,
             pass_fds: vec![],
             new_session: false,
         })

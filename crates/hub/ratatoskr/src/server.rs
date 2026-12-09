@@ -743,14 +743,27 @@ pub async fn run(args: ServeArgs) -> Exit {
     if args.test_hold_store {
         hold_store(&runtime).await;
     }
-    // every child of the hub has ended and was waited for by now: the process rows are made equal to the live groups one
-    // last time, while runtime.db's thread is still open (a forced end leaves them, the next start reaps them)
+    // jobs.db has no thread of its own: its one connection is the runners' queue owner's, which ends first, with the
+    // local runner (a child process) under it
+    let runners = front.clone();
+    stop_threads(
+        vec![Stopping::start(
+            "the runners' queue owner (jobs.db's connection)",
+            || 0,
+            move || runners.core.exec.shutdown_queue(),
+        )],
+        &mut term,
+        &mut int,
+    )
+    .await;
+    stage("the runners' queue ended");
+    // the hub's children have ended or are ending: the process rows follow them to their end (at most a bound) and are
+    // made equal to the live groups one last time, while runtime.db's thread is still open (a forced end leaves them,
+    // the next start reaps them)
     proc_rows.stop().await;
     stage("the process rows written");
     // the store threads stop once what is queued to them is written: no write is dropped, however long it takes
     let (queue, now) = (runtime.clone(), runtime.clone());
-    // jobs.db has no thread of its own: its one connection is the runners' queue owner's, which ends here
-    let runners = front.clone();
     let (kept_queue, kept_now) = (kept.clone(), kept.clone());
     stop_threads(
         vec![
@@ -760,11 +773,6 @@ pub async fn run(args: ServeArgs) -> Exit {
                 move || store.shutdown(),
             )
             .running(move || now.running()),
-            Stopping::start(
-                "the runners' queue owner (jobs.db's connection)",
-                || 0,
-                move || runners.core.exec.shutdown_queue(),
-            ),
             Stopping::start(
                 "search.db's thread",
                 move || kept_queue.queued(),

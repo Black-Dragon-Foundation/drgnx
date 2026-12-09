@@ -167,7 +167,8 @@ fn the_worker_chunks_a_file_exactly_as_the_in_process_chunker_does() {
 fn a_library_whose_hash_is_not_the_given_one_is_refused_and_the_pack_ends_up_text() {
     let (lib, _) = lib_of("c-sharp");
     let (mut w, _) = worker("csharp", "c-sharp", lib, "0".repeat(64), csharp_init());
-    for _ in 0..2 {
+    // the supervisor's window allows three restarts: the fourth failure puts the pack down
+    for _ in 0..3 {
         assert!(matches!(
             w.chunk("a.cs", false, "class A {}", BUDGET),
             Err(WorkerError::File(_))
@@ -181,14 +182,15 @@ fn a_library_whose_hash_is_not_the_given_one_is_refused_and_the_pack_ends_up_tex
 }
 
 /// A grammar that faults on its first token: the worker dies, the caller gets an error for the file, and the next file
-/// gets a new worker (until three failures make the pack text). This test process is the proof the caller survives.
+/// gets a new worker (until the fourth crash in the supervisor's window makes the pack text). This test process is the
+/// proof the caller survives.
 #[test]
 fn a_grammar_that_faults_costs_the_worker_never_the_caller() {
     // the workers fault on purpose: no core dump for the kernel to write (a piped `core_pattern` takes seconds each)
     draugr::limit_cores().unwrap();
     let (lib, sha) = lib_of("fixture:crashy");
     let (mut w, pids) = worker("crashy", "crashy", lib, sha, fixture_init());
-    for _ in 0..2 {
+    for _ in 0..3 {
         let e = w.chunk("a.json", false, "{\"a\": 1}", BUDGET).unwrap_err();
         assert!(matches!(e, WorkerError::File(_)), "{e:?}");
     }
@@ -197,7 +199,7 @@ fn a_grammar_that_faults_costs_the_worker_never_the_caller() {
         Err(WorkerError::Dead(_))
     ));
     let pids = saman::lock(&pids).clone();
-    assert_eq!(pids.len(), 3, "a new process for each of the three tries");
+    assert_eq!(pids.len(), 4, "a new process for each of the four tries");
     assert!(
         pids.iter().all(|p| !alive(*p)),
         "no worker is left: {pids:?}"
