@@ -1,6 +1,6 @@
 [package]
 name = "kvedja"
-description = "Kvedja, the greeting: the command-line client of the hub (the hub lock, the blocking client, the control socket's client); the commands move here in steps"
+description = "Kvedja, the greeting: the command-line client of the hub (the hub lock, the blocking client, the control socket's client, supervise, update and the command files)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

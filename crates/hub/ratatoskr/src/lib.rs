@@ -3,13 +3,13 @@
 //! **What stays here** after the split (docs/develop/hub.md, "Crates of the hub"): the server and its connections
 //! (`server`, `conn`, `hello`, `dispatch`, `sequencer`, `stall`), the front (`front`, with `front/hosts.rs`: the
 //! `Host` of `stjorn`, `starf` and `einherjar` and their ports) and every method handler that takes it, the command
-//! lines (`*_cli`, `cli`, `client`, `supervise`, `doctor`, `idle`), the gateway, the sessions' MCP sockets
+//! lines that still need the hub (`cli`, `bridge`, `jobs_cli`, `store_cli`, `doctor`, `idle`'s watch), the gateway, the sessions' MCP sockets
 //! (`sessions`) and `mcp-bridge`, the streams the edit history is (`streams`), the work facts that read them
 //! (`work::{edits, changes, target}`), the hubs of search, extensions, debug and notebooks, the
 //! settings the hub serves, and the tests that build a front. Every other module lives in a split crate (`stofn`,
 //! `eykt`, `vitni`, `hattr`, `kall`, `spegill`, `las`, `kanna`, `dromi`, `bok`, `muninn`, `skyggna`, `leidangr`,
-//! `stjorn`, `starf`, `fylgja`, `einherjar`, and `kvedja`: the hub lock, the blocking client and the control socket's
-//! client, with the command-line modules that follow them there) and is re-exported here under its old path; a
+//! `stjorn`, `starf`, `fylgja`, `einherjar`, and `kvedja`: the hub lock, the blocking client, the control socket's
+//! client, `supervise`, `update`, `version`'s numbers and the command files) and is re-exported here under its old path; a
 //! `pub use` below, or the re-export at the top of a module, names where its code is.
 //!
 //! - [`cli`]: the command line (`serve`, `ensure`, `stop`, `status`, `doctor`, `restart`, `version`, `methods`,
