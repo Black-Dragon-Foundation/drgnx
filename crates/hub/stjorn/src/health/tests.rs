@@ -2,7 +2,7 @@
 //! test-pattern: D (a temp org folder and work.db; the records as the hub reads them).
 
 use super::*;
-use crate::records::fixture::{Fix, fix};
+use crate::records::fixture::{Fix, fixed};
 use norn::write::memory::MemType;
 use urdr::graph::{Class, TxMeta};
 
@@ -45,7 +45,7 @@ async fn add(f: &Fix, name: &str, body: &str, anchors: Vec<Anchor>) -> String {
 #[test]
 fn a_memory_whose_anchor_file_is_gone_is_found() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let id = add(
             &f,
             "gone-anchor",
@@ -71,7 +71,7 @@ fn the_anchor_work_is_held_and_the_stores_read_thread_still_answers() {
     use std::sync::mpsc;
     use std::time::Duration;
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         add(
             &f,
             "anchored",
@@ -84,7 +84,7 @@ fn the_anchor_work_is_held_and_the_stores_read_thread_still_answers() {
         let check = saman::spawn("test-health-check", {
             let db = f.db.clone();
             async move {
-                memory_check_with(&db, 2_000_000_000.0, move |work| {
+                memory_check_with(&db, 2_000_000_000.0, move |_b, work| {
                     saman::delivered(reached_tx.send(work.len()), "test: the anchor work began");
                     saman::delivered(
                         released.recv_timeout(Duration::from_secs(30)),
@@ -128,7 +128,7 @@ fn the_anchor_work_is_held_and_the_stores_read_thread_still_answers() {
 #[test]
 fn the_weekly_run_writes_its_notes_once_and_waits_a_week() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         add(
             &f,
             "gone-anchor",
@@ -178,7 +178,7 @@ fn recall_at_5_counts_the_expected_ids_in_the_top_five() {
         }
     }
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let id = add(
             &f,
             "slot-queue",

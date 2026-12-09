@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::records::adopt::tests::{SMALL, put};
-use crate::records::fixture::fix;
+use crate::records::fixture::fixed;
 use crate::records::mirror::{self, State};
 
 /// Pattern D. An adoption through the worker makes the file a mirror row and writes the hooks' list with it; a forget
@@ -12,8 +12,8 @@ use crate::records::mirror::{self, State};
 #[test]
 fn the_mirrors_list_is_written_through() {
     saman::block_on_current(async move {
-        let f = fix();
-        let p = put(&f, "docs/plans/drgnx/w.md", SMALL);
+        let f = fixed().await;
+        let p = put(&f, "docs/plans/drgnx/w.md", SMALL).await;
         let w = Worker::start(
             f.mirrors.clone(),
             f.db.clone(),

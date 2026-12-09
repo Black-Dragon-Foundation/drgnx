@@ -33,7 +33,10 @@ impl W {
     async fn new() -> W {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("work.db");
-        let db = CoordDb::spawn(&file);
+        let at = file.clone();
+        let db = crate::clock::blocking(move |b| CoordDb::spawn(b, at))
+            .await
+            .unwrap();
         // the writer makes the file at its first request
         db.write(TxMeta::new("hub", Class::System, "test"), |_| Ok(()))
             .await

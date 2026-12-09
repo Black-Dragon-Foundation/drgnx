@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::records::adopt::tests::{SMALL, adopted, put, set_status};
-use crate::records::fixture::{Fix, fix};
+use crate::records::fixture::{Fix, fixed};
 
 const REL: &str = "docs/plans/drgnx/props.md";
 const AGENT: &str = "ext:claude:9-props";
@@ -28,8 +28,10 @@ impl Rng {
 }
 
 /// The file at P with its first task's status word or step text changed (K picks which).
-fn variant(b: &saman::Blocking, p: &Path, k: usize) -> String {
-    let text = eitri::fs::read_to_string(b, p).unwrap_or_else(|_| SMALL.to_owned());
+async fn variant(p: &Path, k: usize) -> String {
+    let text = eitri::fs::read_to_string_async(p)
+        .await
+        .unwrap_or_else(|_| SMALL.to_owned());
     let words = ["review", "waiting", "open", "wibble", "done"];
     let out = match text.find("**Status:** ") {
         Some(at) if k.is_multiple_of(2) => {
@@ -50,7 +52,7 @@ fn variant(b: &saman::Blocking, p: &Path, k: usize) -> String {
             None => format!("{text}\n- note {k}\n"),
         },
     };
-    eitri::fs::write(b, p, &out).unwrap();
+    eitri::fs::write_async(p, out.clone()).await.unwrap();
     out
 }
 
@@ -112,7 +114,7 @@ async fn check(f: &Fix, p: &Path, bytes: Option<&str>, seed: u64, at: usize) {
 fn random_sequences_keep_the_mirror_promises() {
     for seed in 1..=SEEDS {
         saman::block_on_current(async move {
-            let f = fix();
+            let f = fixed().await;
             let p = adopted(&f, REL, SMALL).await;
             let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
             for at in 0..MOVES {
@@ -134,18 +136,18 @@ fn random_sequences_keep_the_mirror_promises() {
                 let mut bytes = None;
                 let r = match rng.below(9) {
                     0 | 1 => {
-                        bytes = Some(variant(&p, rng.below(10)));
+                        bytes = Some(variant(&p, rng.below(10)).await);
                         file_seen(f.mirrors.lane(), &f.db, &p, Author::User).await
                     }
                     2 => {
-                        bytes = Some(variant(&p, rng.below(10)));
+                        bytes = Some(variant(&p, rng.below(10)).await);
                         file_seen(f.mirrors.lane(), &f.db, &p, Author::Unattributed).await
                     }
                     3 => {
                         claim_open(f.mirrors.lane(), &f.db, AGENT, std::slice::from_ref(&p))
                             .await
                             .unwrap();
-                        bytes = Some(variant(&p, rng.below(10)));
+                        bytes = Some(variant(&p, rng.below(10)).await);
                         let who = author_of(&f.db, &p).await.unwrap();
                         let r = file_seen(f.mirrors.lane(), &f.db, &p, who).await;
                         claim_release(f.mirrors.lane(), &f.db, AGENT, std::slice::from_ref(&p))
@@ -174,7 +176,8 @@ fn random_sequences_keep_the_mirror_promises() {
                             &eitri::fs::read_to_string_async(&p)
                                 .await
                                 .unwrap_or_default(),
-                        );
+                        )
+                        .await;
                         crate::records::worker::Worker::start(
                             f.mirrors.clone(),
                             f.db.clone(),

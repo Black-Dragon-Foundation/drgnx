@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::records::adopt::tests::{SMALL, adopted, set_status};
-use crate::records::fixture::fix;
+use crate::records::fixture::fixed;
 use crate::records::mirror::{self, State};
 
 /// The file's inode and mtime: a swapped-in render gives it a new inode.
@@ -19,7 +19,7 @@ fn stamp(p: &Path) -> (u64, std::time::SystemTime) {
 #[test]
 fn a_status_change_rerenders_the_mirror_once() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
         set_status(&f, &p, "1", "blocked").await;
         let first = mirror::records_changed(f.mirrors.lane(), &f.db, &p)
@@ -44,7 +44,7 @@ fn a_status_change_rerenders_the_mirror_once() {
 #[test]
 fn a_mirrors_render_does_not_hold_the_runtime() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
         set_status(&f, &p, "1", "blocked").await;
         let probe = crate::records::fixture::Probe::start(f.mirrors.lane());
@@ -68,7 +68,7 @@ fn a_mirrors_render_does_not_hold_the_runtime() {
 #[test]
 fn a_decisions_render_does_not_hold_the_runtime() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         std::fs::create_dir_all(f.root.join("drgnx/.git")).unwrap();
         let user = urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test");
         f.db.write(user, |tx| {
@@ -101,7 +101,7 @@ fn a_decisions_render_does_not_hold_the_runtime() {
 #[test]
 fn an_unchanged_record_does_not_rewrite_the_file() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
         let (before, was) = (
             eitri::fs::read_to_string_async(&p).await.unwrap(),
@@ -119,7 +119,7 @@ fn an_unchanged_record_does_not_rewrite_the_file() {
 #[test]
 fn the_render_digests_are_kept_newest_first() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
         let adopted_text = eitri::fs::read_to_string_async(&p).await.unwrap();
         set_status(&f, &p, "1", "blocked").await;
@@ -151,7 +151,7 @@ fn the_render_digests_are_kept_newest_first() {
 #[test]
 fn a_decision_renders_to_its_mirror_file() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         std::fs::create_dir_all(f.root.join("drgnx/.git")).unwrap();
         let user = urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test");
         f.db.write(user, |tx| {
@@ -210,7 +210,7 @@ fn a_decision_renders_to_its_mirror_file() {
 #[test]
 fn decisions_render_where_the_mirrors_are() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let user = urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test");
         f.db.write(user, |tx| {
             let d = norn::write::decisions::Decide {

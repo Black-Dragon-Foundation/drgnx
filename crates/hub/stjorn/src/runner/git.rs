@@ -679,11 +679,16 @@ impl HubGit {
                 .await
                 .is_ok(),
             TreeMode::Snapshot => {
-                agent_text(&path, &format!(".git/refs/heads/{branch}")).is_some()
-                    || agent_text(&path, ".git/packed-refs").is_some_and(|t| {
-                        t.lines()
-                            .any(|l| l.ends_with(&format!(" refs/heads/{branch}")))
-                    })
+                let (at, name) = (path.clone(), branch.clone());
+                crate::clock::blocking(move |b| {
+                    agent_text(b, &at, &format!(".git/refs/heads/{name}")).is_some()
+                        || agent_text(b, &at, ".git/packed-refs").is_some_and(|t| {
+                            t.lines()
+                                .any(|l| l.ends_with(&format!(" refs/heads/{name}")))
+                        })
+                })
+                .await
+                .map_err(|e| err("task_worktree", e.to_string()))?
             }
         };
         if have && path.exists() {
@@ -976,7 +981,10 @@ impl RunGit for HubGit {
                 .and_then(|n| n.to_str())
                 .filter(|n| name_ok(n))
                 .ok_or_else(|| err("rebuilt_base", "not a task folder of a run"))?;
-            let tip = snapshot_tip(path, branch)
+            let (at, name) = (path.to_path_buf(), branch.to_owned());
+            let tip = crate::clock::blocking(move |b| snapshot_tip(b, &at, &name))
+                .await
+                .map_err(|e| err("rebuilt_base", e.to_string()))?
                 .ok_or_else(|| err("rebuilt_base", format!("no branch {branch} in the tree")))?;
             let store = {
                 let _one = self.stores.lock().await;

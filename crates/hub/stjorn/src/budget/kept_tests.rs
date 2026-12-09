@@ -24,6 +24,22 @@ fn rebuild_runtime_db(hub: &Path) {
         .unwrap();
 }
 
+/// `runtime.db` in HUB, opened on a blocking thread.
+async fn runtime_at(hub: &Path) -> (urdr::Store, urdr::Handle) {
+    let at = hub.to_path_buf();
+    crate::clock::blocking(move |b| vitni::runtime_db::open(b, &at).unwrap())
+        .await
+        .unwrap()
+}
+
+/// `decisions.db` in HUB, opened on a blocking thread.
+async fn kept_at(hub: &Path) -> (urdr::Store, urdr::Handle) {
+    let at = hub.to_path_buf();
+    crate::clock::blocking(move |b| decisions_db::open(b, &at).unwrap())
+        .await
+        .unwrap()
+}
+
 /// The hub's start of the two stores, and the budgets opened over them, their saves owned by the returned tree (which
 /// the test keeps: a tree that drops asks its owners to end).
 async fn start(
@@ -35,8 +51,8 @@ async fn start(
     Budgets,
     saman::tree::Tree,
 ) {
-    let (runtime_store, runtime) = vitni::runtime_db::open(hub).unwrap();
-    let (kept_store, kept) = decisions_db::open(hub).unwrap();
+    let (runtime_store, runtime) = runtime_at(hub).await;
+    let (kept_store, kept) = kept_at(hub).await;
     let budgets = Budgets::default();
     let tree = saman::tree::Tree::strict("test", saman::tree::Mode::InOrder);
     budgets.open_store(runtime.clone(), kept, &tree).await;
@@ -134,9 +150,9 @@ fn the_carry_over_moves_the_old_kv_row_once() {
         let other = Budgets::default();
         other.set(&scope(), vec![usd(9.0)]);
         let other_text = serde_json::to_string(&other.saved()).unwrap();
-        let (runtime_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
+        let (runtime_store, runtime) = runtime_at(dir.path()).await;
         vitni::kv::kv_set(&runtime, KV, &old_text).await;
-        let (kept_store, kept) = decisions_db::open(dir.path()).unwrap();
+        let (kept_store, kept) = kept_at(dir.path()).await;
         let tree = saman::tree::Tree::strict("test", saman::tree::Mode::InOrder);
         let budgets = Budgets::default();
         budgets

@@ -765,11 +765,7 @@ pub(crate) mod tests {
     fn dependents_follows_a_chain_of_three() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let (d, _dir, db, shas) = chain().await;
-            let repo_dir = d.path().to_path_buf();
-            let got = db
-                .read(move |c| dependents_in(c, &repo_dir, 1))
-                .await
-                .unwrap();
+            let got = dependents_in(&db, d.path(), 1).await.unwrap();
             // d1's c1 was touched again by c2 (d2), and c2's lines by c3 (d3): a chain, not one step
             assert_eq!(got.decisions, [2, 3]);
             assert_eq!(got.commits, [shas[1].clone(), shas[2].clone()]);
@@ -781,20 +777,10 @@ pub(crate) mod tests {
     fn dependents_ignores_a_commit_on_other_lines() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let (d, _dir, db, _shas) = chain().await;
-            let repo_dir = d.path().to_path_buf();
-            let got = db
-                .read(move |c| dependents_in(c, &repo_dir, 1))
-                .await
-                .unwrap();
+            let got = dependents_in(&db, d.path(), 1).await.unwrap();
             // d4's commit changed line 9 only
             assert!(!got.decisions.contains(&4), "{got:?}");
-            let none = db
-                .read({
-                    let repo_dir = d.path().to_path_buf();
-                    move |c| dependents_in(c, &repo_dir, 4)
-                })
-                .await
-                .unwrap();
+            let none = dependents_in(&db, d.path(), 4).await.unwrap();
             assert!(
                 none.decisions.is_empty() && none.commits.is_empty(),
                 "{none:?}"

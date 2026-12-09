@@ -587,9 +587,14 @@ mod tests {
         eitri::fs::write_async(&p, text).await.unwrap();
         let config = dir.path().join("config");
         std::fs::create_dir_all(&config).unwrap();
-        let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
+        let at = dir.path().to_path_buf();
+        let (_store, runtime, db) = crate::clock::blocking(move |b| {
+            let (store, runtime) = vitni::runtime_db::open(b, &at).unwrap();
+            (store, runtime, CoordDb::spawn(b, at.join("work.db")))
+        })
+        .await
+        .unwrap();
         let settings = std::sync::Arc::new(hattr::Settings::new());
-        let db = CoordDb::spawn(dir.path().join("work.db"));
         settings.bind_projects(norn::project::Door::new(db.clone()));
         settings.open(config.clone(), runtime);
         let mirrors = super::super::Mirrors::default();

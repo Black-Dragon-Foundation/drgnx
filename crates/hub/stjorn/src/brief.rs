@@ -308,15 +308,67 @@ fn interfaces(conn: &Tx, task_n: i64) -> Result<String, CoordError> {
     Ok(cut_with_pointer(&out, INTERFACES_CAP, "see the reports"))
 }
 
-/// What the graph says about TASK; the matrix part is what WHO may do in CTX (the session's own, when it has one: the
-/// same cells its permission seam checks).
+/// Where the files a brief of TASK quotes are, as the store says: its job's plan file, the task's number in it, and the
+/// job's repository.
+#[derive(Clone, Debug, Default)]
+pub struct Where {
+    pub plan: Option<String>,
+    pub n: Option<i64>,
+    pub repo: Option<String>,
+}
+
+/// [`Where`] TASK's files are.  A task that is not there has none.
+pub fn where_of(conn: &Tx, task: &str) -> Result<Where, CoordError> {
+    let Some(ent) = entity::by_id(conn, &format!("task:{}", bare(task)))?
+        .filter(|e| e.kind == "task" && e.retired_tx.is_none())
+    else {
+        return Ok(Where::default());
+    };
+    let job = match ent.data.get("job").and_then(Value::as_str) {
+        Some(j) => norn::read::jobs::job(conn, j)?,
+        None => None,
+    };
+    Ok(Where {
+        plan: job.as_ref().and_then(|j| j.plan.clone()),
+        n: ent.data.get("n").and_then(Value::as_i64),
+        repo: job.and_then(|j| j.repo),
+    })
+}
+
+/// The files a brief quotes, read outside the store's read (a file read there would stall every read of the store):
+/// the task's section of its plan file and the repository's `AGENTS.md`.  None: the file is not there.
+#[derive(Clone, Debug, Default)]
+pub struct Files {
+    pub section: Option<String>,
+    pub agents: Option<String>,
+}
+
+impl Files {
+    /// The files at AT.  Blocking.
+    pub fn read(b: &saman::Blocking, at: &Where) -> Files {
+        Files {
+            section: at
+                .plan
+                .as_deref()
+                .zip(at.n)
+                .and_then(|(f, n)| section_from_file(b, f, n)),
+            agents: at
+                .repo
+                .as_deref()
+                .and_then(|r| eitri::fs::read_to_string(b, Path::new(r).join("AGENTS.md")).ok()),
+        }
+    }
+}
+
+/// What the graph says about TASK, with FILES read before ([`Files::read`]); the matrix part is what WHO may do in CTX
+/// (the session's own, when it has one: the same cells its permission seam checks).
 pub fn gather(
-    b2: &saman::Blocking,
     conn: &Tx,
     gate: &MatrixGate,
     task: &str,
     (who, ctx): (Who, ActionCtx),
     now: f64,
+    files: Files,
 ) -> Result<(Vec<(BriefPart, String)>, String), CoordError> {
     let task = bare(task);
     let ent = entity::by_id(conn, &format!("task:{task}"))?
@@ -348,10 +400,8 @@ pub fn gather(
             .map(str::to_owned)
     });
     let heading = ent.title.clone().unwrap_or_default();
-    let section = plan_file
-        .as_deref()
-        .zip(n)
-        .and_then(|(f, n)| section_from_file(b2, f, n))
+    let section = files
+        .section
         .or_else(|| {
             kept.filter(|b| !b.trim().is_empty())
                 .map(|b| format!("### Task {}: {heading}\n\n{b}", n.unwrap_or_default()))
@@ -359,10 +409,8 @@ pub fn gather(
         .or_else(|| ent.body.clone().filter(|b| !b.trim().is_empty()))
         .unwrap_or_default();
     // the project's AGENTS.md: the one at the run's repo root
-    let agents = job
-        .as_ref()
-        .and_then(|j| j.repo.as_deref())
-        .and_then(|r| eitri::fs::read_to_string(b2, Path::new(r).join("AGENTS.md")).ok())
+    let agents = files
+        .agents
         .map(|t| cut_with_pointer(&t, AGENTS_CAP, "read AGENTS.md in the repo root"))
         .unwrap_or_default();
     let matrix = matrix_lines(&gate.effective_for(conn, &who, &ctx, now));
@@ -491,9 +539,15 @@ pub async fn build(front: &dyn Host, task: &str, sid: Option<&str>) -> Result<Br
             (worker, ctx)
         }
     };
+    // the files on a blocking thread, between two reads of the store: never inside one
+    let t = task.clone();
+    let at = db.read(move |c| where_of(c, &t)).await.map_err(store_err)?;
+    let files = crate::clock::blocking(move |b| Files::read(b, &at))
+        .await
+        .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
     let (gate, t) = (front.matrix().clone(), task.clone());
     let (parts, pointer) = db
-        .read(move |c| gather(c, &gate, &t, sight, now()))
+        .read(move |c| gather(c, &gate, &t, sight, now(), files))
         .await
         .map_err(|e| match e {
             CoordError::Refused(m) => err(ErrorCode::InvalidParams, m),

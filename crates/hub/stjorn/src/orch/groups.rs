@@ -268,8 +268,8 @@ pub async fn gate(
     if pack.groups.is_empty() || !pack.on("affected-groups") || batch.is_empty() {
         return Ok(Gate::Pass);
     }
-    let (d, b) = (dir.to_owned(), batch.to_vec());
-    let (head, commit, tree) = crate::clock::blocking(move |b| combined(b, &d, &b))
+    let (d, ready) = (dir.to_owned(), batch.to_vec());
+    let (head, commit, tree) = crate::clock::blocking(move |b| combined(b, &d, &ready))
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))??;
     let cached = saman::lock(&front.groups().by_tree).get(&tree).cloned();
@@ -422,13 +422,13 @@ async fn reruns(
     use vordr::gates::{State, selector_of, state_after};
     use vordr::reruns::{Verdict, verdict};
     // (task, commit, tree): the line's first ("" its task), then each tip alone
-    let (d, h, b) = (dir.to_owned(), head.to_owned(), batch.to_vec());
+    let (d, h, ready) = (dir.to_owned(), head.to_owned(), batch.to_vec());
     let runs: Vec<(String, String, String)> = crate::clock::blocking(move |b| {
         let line = git(b, &d, &["rev-parse", &format!("{h}^{{tree}}")])?
             .trim()
             .to_owned();
         let mut out = vec![(String::new(), h.clone(), line)];
-        for m in &b {
+        for m in &ready {
             let (_, c, t) = combined(b, &d, std::slice::from_ref(m))?;
             out.push((m.task.clone(), c, t));
         }

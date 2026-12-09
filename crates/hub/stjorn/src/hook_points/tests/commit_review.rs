@@ -87,12 +87,18 @@ fn a_commit_hooks_http_is_judged_under_the_job() {
         let r = rig(&["http-commit-hook"]).await;
         let store_dir = r.dir.path().join("db");
         std::fs::create_dir_all(&store_dir).unwrap();
-        let (store, db) = crate::runtime_db::open(&store_dir).unwrap();
+        let (at, work) = (store_dir.clone(), r.dir.path().join("work.db"));
+        let (store, db, work) = crate::clock::blocking(move |b| {
+            let (store, db) = crate::runtime_db::open(b, &at).unwrap();
+            (store, db, norn::store::CoordDb::spawn(b, work))
+        })
+        .await
+        .unwrap();
         let settings = Arc::new(crate::settings::Settings::new());
         settings.open(store_dir.clone(), db.clone());
         settings.refresh().await;
         let writer = crate::coord::Writer {
-            db: norn::store::CoordDb::spawn(r.dir.path().join("work.db")),
+            db: work,
             signals: Arc::new(crate::coord::Signals::default()),
         };
         let manifests: Vec<_> = r

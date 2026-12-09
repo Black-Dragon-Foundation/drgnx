@@ -15,11 +15,28 @@ use runstav::registry::Class;
 mod after_edit;
 mod commit_review;
 
-fn writer(b: &saman::Blocking, dir: &std::path::Path) -> Writer {
+/// A writer over the work store in DIR, opened on a blocking thread.
+async fn writer(dir: &std::path::Path) -> Writer {
+    let path = dir.join("work.db");
+    let db = crate::clock::blocking(move |b| CoordDb::spawn(b, path))
+        .await
+        .unwrap();
     Writer {
-        db: CoordDb::spawn(b, dir.join("work.db")),
+        db,
         signals: Arc::new(Signals::default()),
     }
+}
+
+/// `runtime.db` and `decisions.db` in DIR, opened on a blocking thread: each store and its handle.
+async fn open_dbs(dir: &std::path::Path) -> (urdr::Store, urdr::Handle, urdr::Store, urdr::Handle) {
+    let at = dir.to_path_buf();
+    crate::clock::blocking(move |b| {
+        let (store, db) = crate::runtime_db::open(b, &at).unwrap();
+        let (decisions, kept) = vitni::decisions_db::open(b, &at).unwrap();
+        (store, db, decisions, kept)
+    })
+    .await
+    .unwrap()
 }
 
 fn rule(id: &str, verdict: Option<Verdict>) -> Record {
@@ -151,7 +168,7 @@ fn a_row_with_16_records_keeps_its_outcome_and_sources() {
 fn events_carry_provenance() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let w = writer(dir.path());
+        let w = writer(dir.path()).await;
         let out = outcome(
             Decision::Deny("no rm -rf".into()),
             Some(1),
@@ -199,7 +216,7 @@ fn events_carry_provenance() {
 fn an_events_add_hook_row_is_not_provenance() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let w = writer(dir.path());
+        let w = writer(dir.path()).await;
         let user = Caller {
             class: Class::User,
             sid: None,
@@ -252,7 +269,7 @@ fn an_events_add_hook_row_is_not_provenance() {
 fn a_step_hooked_at_the_adapter_and_the_seam_shows_one_row() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let w = writer(dir.path());
+        let w = writer(dir.path()).await;
         let allow = outcome(
             Decision::Proceed { changed: None },
             None,
@@ -289,8 +306,7 @@ struct Rig {
 
 async fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
-    let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
-    let (decisions, kept) = vitni::decisions_db::open(dir.path()).unwrap();
+    let (store, db, decisions, kept) = open_dbs(dir.path()).await;
     let settings = Arc::new(Settings::new());
     settings.open(dir.path().to_path_buf(), db.clone());
     settings.keep_overrides(kept.clone());

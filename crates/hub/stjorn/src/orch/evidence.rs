@@ -87,8 +87,8 @@ async fn take(front: &dyn Host, done: &runstav::methods::exec::ExecDone) {
 /// Gate run ID whose tree moved while it ran, as TASK's run without a test result (`error`, so the gate holds at once
 /// rather than starting it again: the same command moves the same tree), on the facts it had at submit, its note
 /// naming the files that changed.  None for a run whose tree stayed.
-pub fn moved_run(runner: &Runner, id: &str, task: &str) -> Option<Evidence> {
-    let (files, facts) = runner.moved(id)?;
+pub async fn moved_run(runner: &Runner, id: &str, task: &str) -> Option<Evidence> {
+    let (files, facts) = runner.moved(id).await?;
     Some(Evidence {
         kind: "red".into(),
         task: task.to_string(),
@@ -111,7 +111,7 @@ pub fn moved_run(runner: &Runner, id: &str, task: &str) -> Option<Evidence> {
 pub async fn settle(front: &dyn Host, id: &str, run: crate::orch::gates::Run) {
     let found = match of_job(front.exec(), id, &run.task).await {
         Some(e) => Some(e),
-        None => moved_run(front.exec(), id, &run.task),
+        None => moved_run(front.exec(), id, &run.task).await,
     };
     match found {
         Some(e) => {

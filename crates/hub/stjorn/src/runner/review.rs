@@ -1224,7 +1224,10 @@ impl PlanHooks {
                 };
                 front.runs().set_busy(tid, Some("merging"));
                 changed(front, job).await;
-                let old = eykt::snapshot::head_of(&job_tree);
+                let at = job_tree.clone();
+                let old = crate::clock::blocking(move |b| eykt::snapshot::head_of(b, &at))
+                    .await
+                    .map_err(|e| internal(e.to_string()))?;
                 match git
                     .merge_into(&job_tree, &tree, message.as_deref(), judged.as_deref())
                     .await
@@ -1327,8 +1330,9 @@ impl PlanHooks {
         );
         let shared = pack.on("merge-notes").then(|| pack.shared_paths.clone());
         let size = pack.batch();
-        let turn = crate::clock::blocking(move |_b| {
+        let turn = crate::clock::blocking(move |b| {
             turn(
+                b,
                 f.queue(),
                 &dir,
                 Entry {
@@ -2422,13 +2426,21 @@ mod tests {
         assert_eq!(recommendation("I recommend A"), None);
     }
 
-    fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) {
-        let out = crate::proc::Command::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .current_dir(dir)
-            .output(b)
-            .unwrap();
+    /// git ARGS in DIR, on a blocking thread.
+    async fn sh(dir: &Path, args: &[&str]) {
+        let dir = dir.to_owned();
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        let out = crate::clock::blocking(move |b| {
+            crate::proc::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(&args)
+                .current_dir(&dir)
+                .output(b)
+                .map(|o| (o, args))
+        })
+        .await
+        .unwrap();
+        let (out, args) = out.unwrap();
         assert!(
             out.status.success(),
             "{args:?}: {}",
@@ -2445,8 +2457,8 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let repo = d.path().join("repo");
             std::fs::create_dir_all(&repo).unwrap();
-            sh(&repo, &["init", "-q", "-b", "main"]);
-            sh(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+            sh(&repo, &["init", "-q", "-b", "main"]).await;
+            sh(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]).await;
             struct NoPolicy;
             impl crate::runner::git::GatePolicy for NoPolicy {
                 fn accepted<'a>(
@@ -2477,7 +2489,7 @@ mod tests {
             );
             for i in 0..8 {
                 let job = format!("J{i}");
-                sh(&repo, &["branch", &format!("job/{job}")]);
+                sh(&repo, &["branch", &format!("job/{job}")]).await;
                 let tree = |n: &str| TaskTree {
                     path: d.path().join("runs").join(&job).join(n),
                     branch: String::new(),

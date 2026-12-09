@@ -3,7 +3,7 @@
 //! test-pattern: D (a temp org folder and work.db; the records as the hub reads them).
 
 use super::*;
-use crate::records::fixture::{Fix, fix};
+use crate::records::fixture::{Fix, fixed};
 use norn::deny::DenyList;
 use serde_json::Value;
 use urdr::graph::entity::{self, Changes};
@@ -14,16 +14,17 @@ include!("../../../../saga/tests/fixtures/runners_like.rs");
 /// A plan of two tasks, the second waiting on the first, the first in review.
 pub(crate) const SMALL: &str = "# W\n\n### Task 1: a\n\n**Status:** review — built\n\n- [ ] x\n\n### Task 2: b\n\n**Depends:** Task 1\n\n- [ ] y\n";
 
-pub(crate) fn put(b: &saman::Blocking, f: &Fix, rel: &str, text: &str) -> PathBuf {
+/// TEXT written at REL under the fixture's root, its folders made: its path.
+pub(crate) async fn put(f: &Fix, rel: &str, text: &str) -> PathBuf {
     let p = f.root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::fs::write(b, &p, text).unwrap();
+    eitri::fs::write_async(&p, text.to_owned()).await.unwrap();
     p
 }
 
 /// REL with TEXT, adopted: its path.
 pub(crate) async fn adopted(f: &Fix, rel: &str, text: &str) -> PathBuf {
-    let p = put(f, rel, text);
+    let p = put(f, rel, text).await;
     let ledger = rel.ends_with(".ledger.md");
     let r = adopt(
         f.mirrors.lane(),
@@ -131,7 +132,7 @@ pub(crate) async fn head_id(f: &Fix, path: &Path) -> String {
 #[test]
 fn adopting_the_runners_fixture_counts_thirty_in_review() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let p = adopted(&f, "docs/plans/drgnx/runners.md", &runners_like()).await;
         let head = head_id(&f, &p).await;
         let count = |s: &'static str| {
@@ -153,12 +154,13 @@ fn adopting_the_runners_fixture_counts_thirty_in_review() {
 #[test]
 fn a_file_with_an_unknown_word_is_not_adopted_and_the_cli_names_it() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let p = put(
             &f,
             "docs/plans/drgnx/bad.md",
             "# B\n\n### Task 1: a\n\n**Status:** wibble — hmm\n\n- [ ] x\n",
-        );
+        )
+        .await;
         let r = adopt(
             f.mirrors.lane(),
             &f.db,
@@ -185,7 +187,7 @@ fn a_file_with_an_unknown_word_is_not_adopted_and_the_cli_names_it() {
 #[test]
 fn an_adopted_file_is_not_imported_again_by_the_walker() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
         let text = eitri::fs::read_to_string_async(&p).await.unwrap();
         eitri::fs::write_async(&p, text.replace("### Task 2: b", "### Task 2: renamed"))
@@ -205,7 +207,7 @@ fn an_adopted_file_is_not_imported_again_by_the_walker() {
 #[test]
 fn a_ledger_adopts_into_notes_and_renders_byte_identical() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let plan = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
         let text = include_str!("../../../../saga/tests/fixtures/ledger-a.md");
         let ledger = adopted(&f, "docs/plans/drgnx/w.ledger.md", text).await;
@@ -248,10 +250,10 @@ fn a_ledger_adopts_into_notes_and_renders_byte_identical() {
 #[test]
 fn a_ledger_is_refused_by_name_unless_asked() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
         let text = include_str!("../../../../saga/tests/fixtures/ledger-a.md");
-        let p = put(&f, "docs/plans/drgnx/w.ledger.md", text);
+        let p = put(&f, "docs/plans/drgnx/w.ledger.md", text).await;
         let r = adopt(
             f.mirrors.lane(),
             &f.db,
@@ -291,7 +293,7 @@ fn a_ledger_is_refused_by_name_unless_asked() {
 #[test]
 fn an_agent_write_to_a_mirror_is_refused_with_the_tools() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
         let why = mirror_refusal(&f.db, &p).await.unwrap();
         let why = why.expect("a mirror is refused");
@@ -299,7 +301,7 @@ fn an_agent_write_to_a_mirror_is_refused_with_the_tools() {
             why.contains("task_write") && why.contains("records_write") && why.contains("mirror"),
             "{why}"
         );
-        let other = put(&f, "docs/plans/drgnx/free.md", SMALL);
+        let other = put(&f, "docs/plans/drgnx/free.md", SMALL).await;
         assert_eq!(mirror_refusal(&f.db, &other).await.unwrap(), None);
         assert_eq!(
             mirror_refusal(&f.db, &f.root.join("src/a.rs"))
@@ -314,7 +316,7 @@ fn an_agent_write_to_a_mirror_is_refused_with_the_tools() {
 #[test]
 fn node_view_has_path_and_plan_status() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let p = adopted(&f, "docs/plans/drgnx/runners.md", &runners_like()).await;
         let head = head_id(&f, &p).await;
         let path = one(
@@ -334,7 +336,7 @@ fn node_view_has_path_and_plan_status() {
 #[test]
 fn two_plans_with_equal_tasks_keep_their_own_records() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let a = adopted(&f, "docs/plans/drgnx/a.md", SMALL).await;
         let b = adopted(&f, "docs/plans/drgnx/b.md", SMALL).await;
         let (ia, ib) = (task_id(&f, &a, "1").await, task_id(&f, &b, "1").await);
@@ -358,7 +360,7 @@ const OWNED: &str = "# O\n\n| Lane | Owns | Waits for |\n|---|---|---|\n| A | `c
 #[test]
 fn task_files_and_lane_owns_are_stored() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let p = adopted(&f, "docs/plans/drgnx/o.md", OWNED).await;
         let task = task_id(&f, &p, "1").await;
         let data = one(&f, "select data from entity where id = ?1", vec![task]).await;
@@ -389,7 +391,7 @@ const MOVES: &str = "# L\n\n## Wave 3 — eykt\n\n- Moved (`git mv`): `clock.rs`
 #[test]
 fn a_moved_file_map_becomes_move_records() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let plan = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
         adopted(&f, "docs/plans/drgnx/w.ledger.md", MOVES).await;
         let head = head_id(&f, &plan).await;
@@ -423,10 +425,13 @@ fn a_moved_file_map_becomes_move_records() {
 #[test]
 fn a_store_made_again_gets_its_records_back_from_the_files() {
     saman::block_on_current(async move {
-        let f = fix();
-        let plan = put(&f, "docs/plans/drgnx/w.md", SMALL);
-        let ledger = put(&f, "docs/plans/drgnx/w.ledger.md", MOVES);
-        let again = CoordDb::spawn(f._dir.path().join("work-again.db"));
+        let f = fixed().await;
+        let plan = put(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        let ledger = put(&f, "docs/plans/drgnx/w.ledger.md", MOVES).await;
+        let at = f._dir.path().join("work-again.db");
+        let again = crate::clock::blocking(move |b| CoordDb::spawn(b, at))
+            .await
+            .unwrap();
         assert!(!is_mirror(&again, &plan).await.unwrap(), "empty at first");
         let r = readopt(f.mirrors.lane(), &again, &f.root, &f.deny)
             .await
@@ -451,7 +456,7 @@ fn a_store_made_again_gets_its_records_back_from_the_files() {
 #[test]
 fn a_denied_root_is_not_adopted_again() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let home = f._dir.path().join("home");
         std::fs::create_dir_all(home.join("org")).unwrap();
         let deny = DenyList::load(&home, &f._dir.path().join("config"));

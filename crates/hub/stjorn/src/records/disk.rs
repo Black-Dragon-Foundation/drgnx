@@ -234,7 +234,7 @@ impl DiskSource for RecordsSource {
                 )));
             }
         };
-        if self.live(id) {
+        if self.live(b, id) {
             return Err(villa::Error::refused(format!(
                 "{id}: the records source keeps it"
             )));
@@ -454,7 +454,7 @@ impl DiskSource for RecordingsSource {
                 "{id}: not a recording the recordings source keeps"
             )));
         };
-        if self.live(id) {
+        if self.live(b, id) {
             return Err(villa::Error::refused(format!(
                 "{id}: the recordings source keeps it"
             )));

@@ -3,15 +3,15 @@
 //!
 //! test-pattern: D (a real store and org folder from `fixture::fix`, the importer and `adopt` as the hub runs them).
 
-use super::fixture::{Fix, fix};
+use super::fixture::{Fix, fixed};
 use serde_json::{Value, json};
 
 const REL: &str = "docs/plans/drgnx/births.md";
 
-fn write(b: &saman::Blocking, f: &Fix, text: &str) {
+async fn write(f: &Fix, text: &str) {
     let p = f.root.join(REL);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::fs::write(b, &p, text).unwrap();
+    eitri::fs::write_async(&p, text.to_owned()).await.unwrap();
 }
 
 /// Task NUMBER of the file: its id, status and data.
@@ -53,11 +53,12 @@ async fn events(f: &Fix, id: &str, op: &'static str) -> i64 {
 #[test]
 fn an_imported_files_task_is_born_with_its_state_and_event_row() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         write(
             &f,
             "# B\n\n### Task 1: a\n\n**Status:** done — merged\n\n- [x] x\n",
-        );
+        )
+        .await;
         f.import(None, false).await;
         let (id, status, data) = task(&f, "1").await;
         assert_eq!(status, "done");
@@ -71,15 +72,16 @@ fn an_imported_files_task_is_born_with_its_state_and_event_row() {
 #[test]
 fn a_reimport_moves_a_task_through_its_writer() {
     saman::block_on_current(async move {
-        let f = fix();
-        write(&f, "# B\n\n### Task 1: a\n\n- [ ] x\n");
+        let f = fixed().await;
+        write(&f, "# B\n\n### Task 1: a\n\n- [ ] x\n").await;
         f.import(None, false).await;
         let (id, status, _) = task(&f, "1").await;
         assert_eq!(status, "open");
         write(
             &f,
             "# B\n\n### Task 1: a\n\n**Status:** done — merged\n\n- [x] x\n",
-        );
+        )
+        .await;
         f.import(None, false).await;
         let (_, status, data) = task(&f, "1").await;
         assert_eq!(status, "done");
@@ -96,11 +98,12 @@ fn a_reimport_moves_a_task_through_its_writer() {
 #[test]
 fn an_imported_wait_becomes_a_wait_at_adoption_not_before() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         write(
             &f,
             "# B\n\n### Task 1: a\n\n- [ ] x\n\n### Task 2: b\n\n- [ ] y\n",
-        );
+        )
+        .await;
         f.import(None, false).await;
         let (first, _, _) = task(&f, "1").await;
         write(
@@ -108,7 +111,8 @@ fn an_imported_wait_becomes_a_wait_at_adoption_not_before() {
             &format!(
                 "# B\n\n### Task 1: a\n\n- [ ] x\n\n### Task 2: b\n\n**Status:** waiting — on {first}\n\n- [ ] y\n"
             ),
-        );
+        )
+        .await;
         f.import(None, false).await;
         let (_, status, data) = task(&f, "2").await;
         assert_eq!(status, "open", "no wait on a file only imported: {data}");

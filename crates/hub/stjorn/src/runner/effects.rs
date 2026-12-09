@@ -13,7 +13,7 @@ use crate::host::Host;
 use crate::runner::plan::{self, Plan};
 use crate::runner::{internal, invalid, now};
 use norn::recorded::{self, Record};
-use norn::store::{CoordError, Tx, WTx};
+use norn::store::{CoordDb, CoordError, Tx, WTx};
 use runstav::methods::plans::{
     ByPlan, CheckRun, DecisionRef, Effects, EffectsParams, Hunk, PlanStep, PlanTask, PlanView,
     PlanWritten, Report, ReportSubmit, Reports, ReportsParams, TaskId, WriteParams,
@@ -1616,48 +1616,66 @@ pub struct Dependents {
     pub label: &'static str,
 }
 
-/// The fixed point behind [`dependents`], reading history in STORE.
-pub fn dependents_in(
-    b: &saman::Blocking,
-    conn: &Tx,
-    store: &Path,
-    n: i64,
-) -> Result<Dependents, CoordError> {
-    let mut seen: Vec<String> = Vec::new();
-    if let Some(d) = entity::by_id(conn, &format!("decision:{n}"))? {
-        for c in srcs(conn, d.n, "implements")? {
-            if let Some(e) = live(conn, c)?.filter(|e| e.kind == "commit") {
-                seen.push(
-                    str_of(&e, "sha").unwrap_or_else(|| e.id.trim_start_matches("commit:").into()),
-                );
+/// The fixed point behind [`dependents`], reading history in STORE.  Each round reads the store, then runs git for the
+/// frontier in one hop on a blocking thread: never git inside a read of the store (its one read thread serves every
+/// read).
+pub async fn dependents_in(db: &CoordDb, store: &Path, n: i64) -> Result<Dependents, Error> {
+    let mut seen: Vec<String> = db
+        .read(move |conn| {
+            let mut out = Vec::new();
+            if let Some(d) = entity::by_id(conn, &format!("decision:{n}"))? {
+                for c in srcs(conn, d.n, "implements")? {
+                    if let Some(e) = live(conn, c)?.filter(|e| e.kind == "commit") {
+                        out.push(
+                            str_of(&e, "sha")
+                                .unwrap_or_else(|| e.id.trim_start_matches("commit:").into()),
+                        );
+                    }
+                }
             }
-        }
-    }
+            Ok(out)
+        })
+        .await
+        .map_err(fail)?;
     let mut frontier = seen.clone();
     let (mut decisions, mut commits) = (std::collections::BTreeSet::new(), Vec::new());
     while !frontier.is_empty() {
+        let at = store.to_path_buf();
+        let hunks = crate::clock::blocking(move |b| later_hunks(b, &at, &frontier))
+            .await
+            .map_err(|e| internal(e.to_string()))?;
         let mut next = Vec::new();
-        for h in later_hunks(b, store, &frontier) {
+        for h in hunks {
             if !seen.contains(&h.commit) {
                 seen.push(h.commit.clone());
                 commits.push(h.commit.clone());
                 next.push(h.commit);
             }
         }
-        for sha in &next {
-            let Some(c) = entity::by_id(conn, &format!("commit:{sha}"))? else {
-                continue;
-            };
-            for d in dsts(conn, c.n, "implements")? {
-                if let Some(e) = live(conn, d)?
-                    .filter(|e| e.kind == "decision" && e.status.as_deref() != Some("withdrawn"))
-                    && let Some(m) = e.id.strip_prefix("decision:").and_then(|m| m.parse().ok())
-                    && m != n
-                {
-                    decisions.insert(m);
+        let shas = next.clone();
+        let found: Vec<i64> = db
+            .read(move |conn| {
+                let mut out = Vec::new();
+                for sha in &shas {
+                    let Some(c) = entity::by_id(conn, &format!("commit:{sha}"))? else {
+                        continue;
+                    };
+                    for d in dsts(conn, c.n, "implements")? {
+                        if let Some(e) = live(conn, d)?.filter(|e| {
+                            e.kind == "decision" && e.status.as_deref() != Some("withdrawn")
+                        }) && let Some(m) =
+                            e.id.strip_prefix("decision:").and_then(|m| m.parse().ok())
+                            && m != n
+                        {
+                            out.push(m);
+                        }
+                    }
                 }
-            }
-        }
+                Ok(out)
+            })
+            .await
+            .map_err(fail)?;
+        decisions.extend(found);
         frontier = next;
     }
     Ok(Dependents {
@@ -1668,7 +1686,8 @@ pub fn dependents_in(
 }
 
 /// Decision N's dependents (see [`Dependents`]), read in the run's trusted store, else the untouched repository.  No
-/// store to read: none.  Git runs inside the store reader's thread, never on the tick.
+/// store to read: none.  Git runs on a blocking thread between the reads of the store ([`dependents_in`]), never
+/// inside one and never on the tick.
 pub async fn dependents(f: &dyn Host, n: i64) -> Result<Dependents, Error> {
     let key = format!("decision:{n}");
     let datas: Vec<Value> = f
@@ -1701,9 +1720,5 @@ pub async fn dependents(f: &dyn Host, n: i64) -> Result<Dependents, Error> {
             label: "computed",
         });
     };
-    f.writer()
-        .db
-        .read(move |c| dependents_in(c, &store, n))
-        .await
-        .map_err(fail)
+    dependents_in(&f.writer().db, &store, n).await
 }

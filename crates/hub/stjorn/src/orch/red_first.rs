@@ -239,7 +239,7 @@ mod tests {
             sh(b2, d.path(), &["rm", "-q", "test/b.rs"]);
             sh(b2, d.path(), &["commit", "-q", "-m", "drop b"]);
             let head = sh(b2, d.path(), &["rev-parse", "HEAD"]);
-            let mut got = test_edits_since(d.path(), &red, &head, &pack).unwrap();
+            let mut got = test_edits_since(b2, d.path(), &red, &head, &pack).unwrap();
             got.sort_by(|a, b| a.path.cmp(&b.path));
             assert_eq!(
                 got.iter()

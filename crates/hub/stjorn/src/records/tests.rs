@@ -1,4 +1,4 @@
-pub use super::fixture::{FILES, Fix, fix};
+pub use super::fixture::{FILES, Fix, fix, fixed};
 use super::*;
 use urdr::graph::link;
 
@@ -13,7 +13,7 @@ const RECS: &str = "select count(*) from entity where source like 'records:%'";
 #[test]
 fn import_then_view_equals_the_file() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         f.import(None, false).await;
         f.import(Some(RecordKind::Board), false).await;
         for (rel, text) in FILES {
@@ -28,7 +28,7 @@ fn import_then_view_equals_the_file() {
 #[test]
 fn an_imported_plan_reads_with_its_tasks() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let rel = "docs/plans/drgnx/q.md";
         eitri::fs::write_async(
             f.root.join(rel),
@@ -106,7 +106,7 @@ fn an_imported_plan_reads_with_its_tasks() {
 #[test]
 fn import_is_idempotent() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let first = f.import(None, false).await;
         assert!(first.files.iter().all(|x| x.ops > 0));
         let (txs, ents) = (f.count(TX).await, f.count(RECS).await);
@@ -122,7 +122,7 @@ fn import_is_idempotent() {
 #[test]
 fn the_backup_is_written_first() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let r = f.import(None, false).await;
         let b = PathBuf::from(r.backup.unwrap());
         assert!(b.starts_with(f.hub.join("records-backup")));
@@ -158,7 +158,7 @@ fn the_backup_is_written_first() {
 #[test]
 fn dry_run_writes_nothing() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let txs = f.count(TX).await;
         let r = f.import(None, true).await;
         assert!(r.dry_run && r.backup.is_none());
@@ -176,35 +176,42 @@ fn dry_run_writes_nothing() {
     })
 }
 
-fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
-    let out = crate::proc::Command::new("git")
-        .args([
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .output(b)
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    String::from_utf8_lossy(&out.stdout).into_owned()
+/// git ARGS in DIR, on a blocking thread: its output.
+async fn git(dir: &Path, args: &[&str]) -> String {
+    let dir = dir.to_owned();
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    crate::clock::blocking(move |b| {
+        let out = crate::proc::Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(&args)
+            .current_dir(&dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .output(b)
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    })
+    .await
+    .unwrap()
 }
 
 #[test]
 fn the_hub_never_commits() {
     saman::block_on_current(async move {
-        let f = fix();
-        git(&f.root, &["init", "-q"]);
-        git(&f.root, &["add", "-A"]);
-        git(&f.root, &["commit", "-q", "-m", "records"]);
+        let f = fixed().await;
+        git(&f.root, &["init", "-q"]).await;
+        git(&f.root, &["add", "-A"]).await;
+        git(&f.root, &["commit", "-q", "-m", "records"]).await;
         let (log, index) = (
-            git(&f.root, &["log", "--format=%H"]),
+            git(&f.root, &["log", "--format=%H"]).await,
             std::fs::read(f.root.join(".git/index")).unwrap(),
         );
         f.import(None, false).await;
@@ -215,7 +222,7 @@ fn the_hub_never_commits() {
             .await
             .unwrap();
         f.import(None, false).await;
-        assert_eq!(git(&f.root, &["log", "--format=%H"]), log);
+        assert_eq!(git(&f.root, &["log", "--format=%H"]).await, log);
         assert_eq!(std::fs::read(f.root.join(".git/index")).unwrap(), index);
     })
 }
@@ -228,11 +235,11 @@ async fn imported(f: &Fix) -> PathBuf {
 }
 
 /// P's text with FROM replaced by TO, written back.  Returns the new text.
-fn edit(b: &saman::Blocking, p: &Path, from: &str, to: &str) -> String {
-    let t = eitri::fs::read_to_string(b, p).unwrap();
+async fn edit(p: &Path, from: &str, to: &str) -> String {
+    let t = eitri::fs::read_to_string_async(p).await.unwrap();
     assert!(t.contains(from), "{from:?} not in the view");
     let n = t.replacen(from, to, 1);
-    eitri::fs::write(b, p, &n).unwrap();
+    eitri::fs::write_async(p, n.clone()).await.unwrap();
     n
 }
 
@@ -266,7 +273,7 @@ async fn set_row(f: &Fix, like: &'static str, ch: Changes) {
 #[test]
 fn statuses_are_the_graphs_words() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         f.import(None, false).await;
         let all: Vec<String> = f
             .db
@@ -311,7 +318,7 @@ async fn ledger_of(f: &Fix, number: &'static str) -> String {
 #[test]
 fn an_sdd_progress_ledger_is_named_for_its_plan_by_its_first_line() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let plan = "# Pair\n\n### Task 1: one\n\n- [ ] a\n\n### Task 2: two\n\n- [x] b\n";
         let pp = f.root.join("docs/plans/drgnx/pair.md");
         eitri::fs::write_async(&pp, plan).await.unwrap();
@@ -371,7 +378,7 @@ async fn rulings(f: &Fix) -> Vec<(String, String, String)> {
 #[test]
 fn a_ledgers_ruling_lines_are_rulings_under_their_task_or_plan() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let plan = "# Pair\n\n### Task 1: one\n\n- [ ] a\n\n### Task 2: two\n\n- [ ] b\n";
         let (pp, lp) = (
             f.root.join("docs/plans/drgnx/pair.md"),
@@ -416,7 +423,7 @@ fn a_ledgers_ruling_lines_are_rulings_under_their_task_or_plan() {
 #[test]
 fn a_board_todo_with_a_plan_file_is_linked_from_its_plan() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let pp = f.root.join("docs/plans/drgnx/pair.md");
         eitri::fs::write_async(&pp, "# Pair\n\n### Task 1: one\n\n- [ ] a\n")
             .await
@@ -550,7 +557,7 @@ fn discover_finds_what_the_lisp_walk_found() {
 #[test]
 fn a_ledger_marks_its_plans_tasks_without_ticking_the_plan() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let plan = "# Pair\n\n### Task 1: one\n\n- [ ] a\n\n### Task 2: two\n\n- [x] b\n\n### Task 3: three\n\n- [ ] c\n";
         let ledger = "# SDD ledger — plan: pair.md\nTask 1: complete (commit abc1234, tests ok)\nTask 2: complete (commits 1111111..2222222)\n";
         let (pp, lp) = (
@@ -618,27 +625,16 @@ async fn implements_of(f: &Fix) -> Vec<(String, String, String, String)> {
 #[test]
 fn a_ledgers_commits_become_implements_links_of_the_importers_task() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let repo = f.root.clone();
-        let git = |args: &[&str]| {
-            let o = crate::proc::Command::new("git")
-                .arg("-C")
-                .arg(&repo)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t.invalid"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(o.status.success(), "git {args:?}: {o:?}");
-            String::from_utf8_lossy(&o.stdout).trim().to_owned()
-        };
-        git(&["init", "-q"]);
+        gitc(&repo, &["init", "-q"]).await;
         eitri::fs::write_async(repo.join("a"), "1").await.unwrap();
-        git(&["add", "-A"]);
-        git(&["commit", "-q", "-m", "first"]);
-        let first = git(&["rev-parse", "HEAD"]);
+        gitc(&repo, &["add", "-A"]).await;
+        gitc(&repo, &["commit", "-q", "-m", "first"]).await;
+        let first = gitc(&repo, &["rev-parse", "HEAD"]).await;
         eitri::fs::write_async(repo.join("a"), "2").await.unwrap();
-        git(&["commit", "-q", "-am", "second"]);
-        let second = git(&["rev-parse", "HEAD"]);
+        gitc(&repo, &["commit", "-q", "-am", "second"]).await;
+        let second = gitc(&repo, &["rev-parse", "HEAD"]).await;
         let plan = "# Pair\n\n### Task 1: one\n\n- [ ] a\n\n### Task 2: two\n\n- [ ] b\n";
         let ledger = format!(
             "# SDD ledger — plan: pair.md\nTask 1: complete (commits {}..{}, tests ok)\n",
@@ -672,16 +668,30 @@ fn a_ledgers_commits_become_implements_links_of_the_importers_task() {
     })
 }
 
-fn gitc(b: &saman::Blocking, repo: &Path, args: &[&str]) -> String {
-    let o = crate::proc::Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t.invalid"])
-        .args(args)
-        .output(b)
-        .unwrap();
-    assert!(o.status.success(), "git {args:?}: {o:?}");
-    String::from_utf8_lossy(&o.stdout).trim().to_owned()
+/// git ARGS in REPO, on a blocking thread: its output, trimmed.
+async fn gitc(repo: &Path, args: &[&str]) -> String {
+    let repo = repo.to_owned();
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    crate::clock::blocking(move |b| {
+        let o = crate::proc::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t.invalid"])
+            .args(&args)
+            .output(b)
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}: {o:?}");
+        String::from_utf8_lossy(&o.stdout).trim().to_owned()
+    })
+    .await
+    .unwrap()
+}
+
+/// TEXT written at REL under ROOT, its folders made.
+async fn put_at(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::write_async(p, text.to_owned()).await.unwrap();
 }
 
 /// `(plan title, spec title)` of every live `derives` link.
@@ -705,25 +715,26 @@ async fn derives_of(f: &Fix) -> Vec<(String, String)> {
 #[test]
 fn a_spec_of_two_plans_and_a_plan_without_one() {
     saman::block_on_current(async move {
-        let f = fix();
-        let w = |rel: &str, text: &str| {
-            let p = f.root.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            eitri::fs::write(p, text).unwrap();
-        };
-        w("docs/specs/drgnx/s.md", "# The spec\n");
-        w(
+        let f = fixed().await;
+        put_at(&f.root, "docs/specs/drgnx/s.md", "# The spec\n").await;
+        put_at(
+            &f.root,
             "docs/plans/drgnx/one.md",
             "# One\n\n**Spec:** `docs/specs/drgnx/s.md`\n\n### Task 1: a\n\n- [ ] x\n",
-        );
-        w(
+        )
+        .await;
+        put_at(
+            &f.root,
             "docs/plans/drgnx/two.md",
             "# Two\n\n**Spec:** `docs/specs/drgnx/s.md`\n\n### Task 1: a\n\n- [ ] x\n",
-        );
-        w(
+        )
+        .await;
+        put_at(
+            &f.root,
             "docs/plans/drgnx/lone.md",
             "# Lone\n\n### Task 1: a\n\n- [ ] x\n",
-        );
+        )
+        .await;
         f.import(None, false).await;
         let got = derives_of(&f).await;
         assert!(got.contains(&("One".into(), "The spec".into())), "{got:?}");
@@ -737,7 +748,7 @@ fn a_spec_of_two_plans_and_a_plan_without_one() {
 #[test]
 fn a_status_line_sets_the_status_and_an_unknown_word_is_reported() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         eitri::fs::write_async(
             f.root.join("docs/plans/drgnx/lines.md"),
             "# Lines\n\n### Task 1: a\n\n**Status:** blocked \u{2014} waits\n\n- [ ] a\n\n### Task 2: b\n\n**Status:** wibble\n\n- [ ] a\n\n### Task 3: c\n\n**Status:** accepted\n\nProse.\n",
@@ -779,7 +790,7 @@ fn a_status_line_sets_the_status_and_an_unknown_word_is_reported() {
 #[test]
 fn a_task_with_every_step_ticked_is_done() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         eitri::fs::write_async(
             f.root.join("docs/plans/drgnx/steps.md"),
             "# Steps\n\n### Task 1: all\n\n- [x] a\n- [x] b\n\n### Task 2: some\n\n- [x] a\n- [ ] b\n",
@@ -810,14 +821,14 @@ fn a_task_with_every_step_ticked_is_done() {
 /// commits' shas and the ledger's path.
 async fn two_commit_fix(f: &Fix, ledger_name: &str) -> (String, String, PathBuf) {
     let repo = f.root.clone();
-    gitc(&repo, &["init", "-q"]);
+    gitc(&repo, &["init", "-q"]).await;
     eitri::fs::write_async(repo.join("a"), "1").await.unwrap();
-    gitc(&repo, &["add", "-A"]);
-    gitc(&repo, &["commit", "-q", "-m", "first"]);
-    let first = gitc(&repo, &["rev-parse", "HEAD"]);
+    gitc(&repo, &["add", "-A"]).await;
+    gitc(&repo, &["commit", "-q", "-m", "first"]).await;
+    let first = gitc(&repo, &["rev-parse", "HEAD"]).await;
     eitri::fs::write_async(repo.join("a"), "2").await.unwrap();
-    gitc(&repo, &["commit", "-q", "-am", "second"]);
-    let second = gitc(&repo, &["rev-parse", "HEAD"]);
+    gitc(&repo, &["commit", "-q", "-am", "second"]).await;
+    let second = gitc(&repo, &["rev-parse", "HEAD"]).await;
     eitri::fs::write_async(
         f.root.join("docs/plans/drgnx/pair.md"),
         "# Pair\n\n### Task 1: one\n\n- [ ] a\n\n### Task 2: two\n\n- [ ] b\n",
@@ -843,7 +854,7 @@ async fn two_commit_fix(f: &Fix, ledger_name: &str) -> (String, String, PathBuf)
 #[test]
 fn a_ledger_never_retires_a_recorded_link() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let (_first, second, lp) = two_commit_fix(&f, "pair.ledger.md").await;
         f.import(None, false).await;
         // the commit is recorded as well: a link of origin recorded, with the hub as its source
@@ -875,7 +886,7 @@ fn a_ledger_never_retires_a_recorded_link() {
 #[test]
 fn a_commit_two_ledgers_name_stays_when_either_goes() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let (_first, second, lp) = two_commit_fix(&f, "pair.ledger.md").await;
         let sdd = f.root.join(".superpowers/sdd/pair");
         std::fs::create_dir_all(&sdd).unwrap();
@@ -927,7 +938,7 @@ async fn live_of(f: &Fix, file: &Path) -> i64 {
 #[test]
 fn a_file_that_left_is_forgotten() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let p = f.root.join("docs/plans/drgnx/gone.md");
         eitri::fs::write_async(&p, "# Gone\n\n### Task 1: a\n\n- [ ] x\n")
             .await
@@ -945,7 +956,7 @@ fn a_file_that_left_is_forgotten() {
 #[test]
 fn a_file_changed_inside_one_tick_is_read_again() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let p = f.root.join("docs/plans/drgnx/tick.md");
         eitri::fs::write_async(&p, "# Tick\n\n### Task 1: a\n\n- [ ] x\n")
             .await
@@ -997,7 +1008,7 @@ async fn stale_of(f: &Fix) -> Vec<(String, String)> {
 #[test]
 fn a_range_git_lost_and_rewritten_commits_make_a_task_stale() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let (first, second, lp) = two_commit_fix(&f, "pair.ledger.md").await;
         let _only_when_used_elsewhere = (&first, &second);
         f.import(None, false).await;
@@ -1006,14 +1017,14 @@ fn a_range_git_lost_and_rewritten_commits_make_a_task_stale() {
             [("1".into(), "no".into()), ("2".into(), "no".into())]
         );
         // the commits are rewritten away: unreachable from every ref
-        gitc(&f.root, &["reset", "-q", "--hard", &first]);
+        gitc(&f.root, &["reset", "-q", "--hard", &first]).await;
         f.sync(&lp).await;
         assert_eq!(
             stale_of(&f).await,
             [("1".into(), "1".into()), ("2".into(), "no".into())]
         );
         // reachable again: the task is current
-        gitc(&f.root, &["reset", "-q", "--hard", &second]);
+        gitc(&f.root, &["reset", "-q", "--hard", &second]).await;
         f.sync(&lp).await;
         assert_eq!(
             stale_of(&f).await,
@@ -1039,7 +1050,7 @@ fn a_range_git_lost_and_rewritten_commits_make_a_task_stale() {
 #[test]
 fn a_ledger_that_goes_keeps_what_was_recorded() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let (_first, second, lp) = two_commit_fix(&f, "pair.ledger.md").await;
         f.import(None, false).await;
         let id = format!("commit:{second}");
@@ -1076,17 +1087,14 @@ fn a_ledger_that_goes_keeps_what_was_recorded() {
 #[test]
 fn a_spec_outside_specs_follows_its_plans() {
     saman::block_on_current(async move {
-        let f = fix();
-        let w = |rel: &str, text: &str| {
-            let p = f.root.join(rel);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            eitri::fs::write(p, text).unwrap();
-        };
-        w("sub/docs/design/s.md", "# Loose spec\n");
-        w(
+        let f = fixed().await;
+        put_at(&f.root, "sub/docs/design/s.md", "# Loose spec\n").await;
+        put_at(
+            &f.root,
             "sub/docs/plans/x.md",
             "# Sub plan\n\n**Spec:** `docs/design/s.md`\n\n### Task 1: a\n\n- [ ] x\n",
-        );
+        )
+        .await;
         f.import(None, false).await;
         assert_eq!(
             derives_of(&f).await,
@@ -1097,7 +1105,7 @@ fn a_spec_outside_specs_follows_its_plans() {
         f.import(None, false).await;
         assert!(derives_of(&f).await.is_empty());
         // back again, then the plan goes: the spec goes with its last plan
-        w("sub/docs/design/s.md", "# Loose spec\n");
+        put_at(&f.root, "sub/docs/design/s.md", "# Loose spec\n").await;
         f.import(None, false).await;
         assert_eq!(derives_of(&f).await.len(), 1);
         std::fs::remove_file(f.root.join("sub/docs/plans/x.md")).unwrap();
@@ -1111,7 +1119,7 @@ fn a_spec_outside_specs_follows_its_plans() {
 #[test]
 fn a_root_inside_the_users_org_is_refused_and_nothing_is_read() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let home = f._dir.path().join("home");
         let proj = home.join("org/proj");
         std::fs::create_dir_all(proj.join("docs/plans")).unwrap();
@@ -1163,7 +1171,7 @@ fn a_root_inside_the_users_org_is_refused_and_nothing_is_read() {
 #[test]
 fn a_spec_a_plan_names_inside_org_is_never_read() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let home = f._dir.path().join("home");
         std::fs::create_dir_all(home.join("org")).unwrap();
         let secret = home.join("org/secret.md");
@@ -1223,7 +1231,7 @@ fn a_spec_a_plan_names_inside_org_is_never_read() {
 fn an_opted_in_spec_in_org_that_a_plan_names_is_read() {
     saman::block_on_current(async move {
         use std::os::unix::fs::PermissionsExt;
-        let f = fix();
+        let f = fixed().await;
         let home = f._dir.path().join("home");
         std::fs::create_dir_all(home.join("org")).unwrap();
         let reading = home.join("org/reading.md");
@@ -1279,7 +1287,7 @@ fn an_opted_in_spec_in_org_that_a_plan_names_is_read() {
 #[test]
 fn an_org_spec_a_plan_names_is_followed() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         std::fs::create_dir_all(f.root.join("notes")).unwrap();
         eitri::fs::write_async(f.root.join("notes/s.org"), "# Org spec\n")
             .await
@@ -1304,7 +1312,7 @@ fn an_org_spec_a_plan_names_is_followed() {
 #[test]
 fn a_spec_outside_the_root_keeps_its_text_and_is_backed_up_beside() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let elsewhere = f._dir.path().join("elsewhere/s.md");
         std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
         eitri::fs::write_async(&elsewhere, "# Far spec\n\nIts text.\n")
@@ -1375,7 +1383,7 @@ fn a_backup_onto_its_source_is_refused_and_writes_nothing() {
 #[test]
 fn a_spec_named_through_dot_dot_is_its_plain_path() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         std::fs::create_dir_all(f.root.join("notes")).unwrap();
         eitri::fs::write_async(f.root.join("notes/s.md"), "# Dot spec\n")
             .await
@@ -1413,7 +1421,7 @@ fn a_spec_named_through_dot_dot_is_its_plain_path() {
 #[test]
 fn the_board_in_the_users_org_is_read_and_nothing_else_of_it() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let home = f._dir.path().join("home");
         let org = home.join("org");
         std::fs::create_dir_all(org.join("docs/plans")).unwrap();
@@ -1475,7 +1483,7 @@ fn the_board_in_the_users_org_is_read_and_nothing_else_of_it() {
 #[test]
 fn task_headings_14b_and_a1_are_tasks_and_fenced_ones_are_not() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         eitri::fs::write_async(
             f.root.join("docs/plans/drgnx/heads.md"),
             "# Plan\n\n### Task 14: fourteen\n- [ ] a\n\n### Task 14b: between\n- [ ] b\n\n\
@@ -1558,27 +1566,18 @@ async fn git_of(f: &Fix) -> String {
 #[test]
 fn a_ledger_in_a_linked_worktree_gives_its_plan_the_branch_and_whether_it_is_merged() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let repo = f.root.clone();
-        let git = |dir: &Path, args: &[&str]| {
-            let o = crate::proc::Command::new("git")
-                .arg("-C")
-                .arg(dir)
-                .args(["-c", "user.name=t", "-c", "user.email=t@t.invalid"])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(o.status.success(), "git {args:?}: {o:?}");
-        };
-        git(&repo, &["init", "-q", "-b", "main"]);
+        gitc(&repo, &["init", "-q", "-b", "main"]).await;
         eitri::fs::write_async(repo.join("a"), "1").await.unwrap();
-        git(&repo, &["add", "-A"]);
-        git(&repo, &["commit", "-q", "-m", "first"]);
+        gitc(&repo, &["add", "-A"]).await;
+        gitc(&repo, &["commit", "-q", "-m", "first"]).await;
         let wt = f.root.parent().unwrap().join("wt");
-        git(
+        gitc(
             &repo,
             &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
-        );
+        )
+        .await;
         let dir = wt.join("docs/plans/drgnx");
         std::fs::create_dir_all(&dir).unwrap();
         let (pp, lp) = (dir.join("pair.md"), dir.join("pair.ledger.md"));
@@ -1646,8 +1645,8 @@ fn a_ledger_in_a_linked_worktree_gives_its_plan_the_branch_and_whether_it_is_mer
         assert_eq!(g["merged"], true, "{g}");
         // a commit on feat that main lacks: not merged
         eitri::fs::write_async(wt.join("b"), "2").await.unwrap();
-        git(&wt, &["add", "-A"]);
-        git(&wt, &["commit", "-q", "-m", "more"]);
+        gitc(&wt, &["add", "-A"]).await;
+        gitc(&wt, &["commit", "-q", "-m", "more"]).await;
         f.sync(&lp).await;
         let g: Value = serde_json::from_str(&git_of(&f).await).unwrap();
         assert_eq!(g["merged"], false, "{g}");
@@ -1659,7 +1658,7 @@ fn a_ledger_in_a_linked_worktree_gives_its_plan_the_branch_and_whether_it_is_mer
 #[test]
 fn an_imported_file_is_never_written_and_its_text_wins() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let p = imported(&f).await;
         let before = eitri::fs::read_to_string_async(&p).await.unwrap();
         let was = row_status(&f, "M2-1%").await;
@@ -1706,13 +1705,14 @@ async fn row_body(f: &Fix, like: &'static str) -> String {
 #[test]
 fn a_hand_edit_of_an_imported_file_reaches_its_records() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let p = imported(&f).await;
         let mine = edit(
             &p,
             "Retry budget is hard-coded",
             "Retry budget is a setting",
-        );
+        )
+        .await;
         assert!(f.sync(&p).await > 0);
         assert!(
             row_body(&f, "M1-2%").await.contains("is a setting"),
@@ -1727,7 +1727,7 @@ fn a_hand_edit_of_an_imported_file_reaches_its_records() {
 #[test]
 fn an_insert_in_the_middle_of_a_plan_keeps_every_id_and_link() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         f.import(None, false).await;
         let p = f.root.join("docs/plans/drgnx/p.md");
         const IDS: &str =
@@ -1749,7 +1749,7 @@ fn an_insert_in_the_middle_of_a_plan_keeps_every_id_and_link() {
             &p,
             "## Task 1: `basket`",
             "## Task 0b: a task added in the middle\n\n- [ ] **Step 1: do it**\n\n## Task 1: `basket`",
-        );
+        ).await;
         f.sync(&p).await;
         let after: Vec<String> = ids(&f).await.unwrap();
         assert_eq!(after.len(), before.len() + 1);
@@ -1764,22 +1764,21 @@ fn an_insert_in_the_middle_of_a_plan_keeps_every_id_and_link() {
 #[test]
 fn adoption_alone_writes_no_byte() {
     saman::block_on_current(async move {
-        let f = fix();
-        let stamp = |f: &Fix| -> Vec<(String, std::time::SystemTime)> {
-            FILES
-                .iter()
-                .map(|(rel, _)| {
-                    let p = f.root.join(rel);
-                    (
-                        eitri::fs::read_to_string(&p).unwrap(),
-                        std::fs::metadata(&p).unwrap().modified().unwrap(),
-                    )
-                })
-                .collect()
-        };
-        let before = stamp(&f);
+        let f = fixed().await;
+        async fn stamp(f: &Fix) -> Vec<(String, std::time::SystemTime)> {
+            let mut out = Vec::new();
+            for (rel, _) in FILES {
+                let p = f.root.join(rel);
+                out.push((
+                    eitri::fs::read_to_string_async(&p).await.unwrap(),
+                    std::fs::metadata(&p).unwrap().modified().unwrap(),
+                ));
+            }
+            out
+        }
+        let before = stamp(&f).await;
         let (r, heard) = f.import_heard(None, false).await;
-        assert_eq!(stamp(&f), before);
+        assert_eq!(stamp(&f).await, before);
         // the notice went out once, listing the files, with the backup
         let notices: Vec<&RecordsNotice> = heard
             .iter()
@@ -1800,7 +1799,7 @@ fn adoption_alone_writes_no_byte() {
 #[test]
 fn a_new_hub_reads_an_imported_file_from_the_file_alone() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let p = imported(&f).await;
         let before = eitri::fs::read_to_string_async(&p).await.unwrap();
         let fresh = Mirrors::default();
@@ -1841,7 +1840,7 @@ fn archive_is_skipped_by_default() {
         let f = fix(b);
         put(b, &f, "archive/docs/plans/x.md", PLAN);
         put(b, &f, "docs/plans/y.md", PLAN);
-        let got = found_rels(&f);
+        let got = found_rels(b, &f);
         assert!(got.contains(&"docs/plans/y.md".to_owned()), "{got:?}");
         assert!(!got.iter().any(|p| p.starts_with("archive/")), "{got:?}");
     })
@@ -1860,7 +1859,7 @@ fn records_toml_ignore_lines_are_gitignore() {
         );
         put(b, &f, "docs/specs/old/a.md", "# A\n");
         put(b, &f, "docs/specs/old/keep.md", "# Keep\n");
-        let got = found_rels(&f);
+        let got = found_rels(b, &f);
         assert!(
             got.contains(&"docs/specs/old/keep.md".to_owned()),
             "{got:?}"
@@ -1876,7 +1875,7 @@ fn a_negated_archive_is_imported() {
         let f = fix(b);
         put(b, &f, ".drgnx/records.toml", "ignore = [\"!archive/\"]\n");
         put(b, &f, "archive/docs/plans/x.md", PLAN);
-        let got = found_rels(&f);
+        let got = found_rels(b, &f);
         assert!(
             got.contains(&"archive/docs/plans/x.md".to_owned()),
             "{got:?}"
@@ -1888,16 +1887,17 @@ fn a_negated_archive_is_imported() {
 #[test]
 fn an_ignored_file_already_adopted_is_forgotten() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         f.import(None, false).await;
         let live = "select count(*) from entity where source like 'records:%' and retired_tx is null \
                     and json_extract(data, '$.records.file') like '%/docs/plans/drgnx/p.md'";
         assert!(f.count(live).await > 0);
-        put(
-            &f,
+        put_at(
+            &f.root,
             ".drgnx/records.toml",
             "ignore = [\"docs/plans/drgnx/p.md\"]\n",
-        );
+        )
+        .await;
         f.import(None, false).await;
         assert_eq!(f.count(live).await, 0);
     })
@@ -1907,8 +1907,8 @@ fn an_ignored_file_already_adopted_is_forgotten() {
 fn a_bad_records_toml_fails_the_import_and_writes_nothing() {
     saman::block_on_current(async move {
         for text in ["nope = 1\n", &format!("# {}\n", "x".repeat(65 * 1024))] {
-            let f = fix();
-            put(&f, ".drgnx/records.toml", text);
+            let f = fixed().await;
+            put_at(&f.root, ".drgnx/records.toml", text).await;
             let before = f.count(TX).await;
             let heard = |_e: ViewEvent| {};
             let e = import_core(
@@ -1956,9 +1956,14 @@ async fn import_path(f: &Fix, one: &Path) -> Result<ImportReport, Error> {
 #[test]
 fn import_path_reads_only_that_file() {
     saman::block_on_current(async move {
-        let f = fix();
-        put(&f, "docs/plans/x/a.md", PLAN);
-        put(&f, "docs/plans/x/b.md", "# B\n\n### Task 1: b\n\n- [ ] y\n");
+        let f = fixed().await;
+        put_at(&f.root, "docs/plans/x/a.md", PLAN).await;
+        put_at(
+            &f.root,
+            "docs/plans/x/b.md",
+            "# B\n\n### Task 1: b\n\n- [ ] y\n",
+        )
+        .await;
         let r = import_path(&f, &f.root.join("docs/plans/x/a.md"))
             .await
             .unwrap();
@@ -1980,7 +1985,7 @@ fn import_path_reads_only_that_file() {
 #[test]
 fn a_path_outside_the_root_is_refused() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let other = f._dir.path().join("elsewhere/docs/plans/x/a.md");
         std::fs::create_dir_all(other.parent().unwrap()).unwrap();
         eitri::fs::write_async(&other, PLAN).await.unwrap();
@@ -1995,8 +2000,8 @@ fn a_path_outside_the_root_is_refused() {
 #[test]
 fn a_path_that_is_no_record_is_refused() {
     saman::block_on_current(async move {
-        let f = fix();
-        put(&f, "src/main.rs", "fn main() {}\n");
+        let f = fixed().await;
+        put_at(&f.root, "src/main.rs", "fn main() {}\n").await;
         let e = import_path(&f, &f.root.join("src/main.rs"))
             .await
             .unwrap_err();
@@ -2007,8 +2012,8 @@ fn a_path_that_is_no_record_is_refused() {
 #[test]
 fn an_ignored_path_is_refused() {
     saman::block_on_current(async move {
-        let f = fix();
-        put(&f, "archive/docs/plans/x.md", PLAN);
+        let f = fixed().await;
+        put_at(&f.root, "archive/docs/plans/x.md", PLAN).await;
         let e = import_path(&f, &f.root.join("archive/docs/plans/x.md"))
             .await
             .unwrap_err();
@@ -2052,9 +2057,9 @@ fn big_plan() -> String {
 #[test]
 fn a_3_mib_plan_is_skipped_and_listed() {
     saman::block_on_current(async move {
-        let f = fix();
-        put(&f, "docs/plans/x/big.md", &big_plan());
-        put(&f, "docs/plans/x/small.md", PLAN);
+        let f = fixed().await;
+        put_at(&f.root, "docs/plans/x/big.md", &big_plan()).await;
+        put_at(&f.root, "docs/plans/x/small.md", PLAN).await;
         f.import(None, false).await;
         assert_eq!(live_under(&f, "docs/plans/x/big.md").await, 0);
         assert!(live_under(&f, "docs/plans/x/small.md").await > 0);
@@ -2068,10 +2073,10 @@ fn a_3_mib_plan_is_skipped_and_listed() {
 #[test]
 fn a_gitignored_spec_is_skipped_and_listed() {
     saman::block_on_current(async move {
-        let f = fix();
-        put(&f, ".gitignore", "docs/specs/secret.md\n");
-        put(&f, "docs/specs/secret.md", "# Secret\n");
-        put(&f, "docs/specs/open.md", "# Open\n");
+        let f = fixed().await;
+        put_at(&f.root, ".gitignore", "docs/specs/secret.md\n").await;
+        put_at(&f.root, "docs/specs/secret.md", "# Secret\n").await;
+        put_at(&f.root, "docs/specs/open.md", "# Open\n").await;
         f.import(None, false).await;
         assert_eq!(live_under(&f, "docs/specs/secret.md").await, 0);
         assert!(live_under(&f, "docs/specs/open.md").await > 0);
@@ -2085,10 +2090,15 @@ fn a_gitignored_spec_is_skipped_and_listed() {
 #[test]
 fn a_negated_gitignore_line_imports_the_file() {
     saman::block_on_current(async move {
-        let f = fix();
-        put(&f, ".gitignore", "docs/specs/*.md\n!docs/specs/keep.md\n");
-        put(&f, "docs/specs/keep.md", "# Keep\n");
-        put(&f, "docs/specs/drop.md", "# Drop\n");
+        let f = fixed().await;
+        put_at(
+            &f.root,
+            ".gitignore",
+            "docs/specs/*.md\n!docs/specs/keep.md\n",
+        )
+        .await;
+        put_at(&f.root, "docs/specs/keep.md", "# Keep\n").await;
+        put_at(&f.root, "docs/specs/drop.md", "# Drop\n").await;
         f.import(None, false).await;
         assert!(live_under(&f, "docs/specs/keep.md").await > 0);
         assert_eq!(live_under(&f, "docs/specs/drop.md").await, 0);
@@ -2103,9 +2113,9 @@ fn a_negated_gitignore_line_imports_the_file() {
 #[test]
 fn an_adopted_file_that_grows_past_the_limit_is_forgotten_not_rewritten() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let rel = "docs/plans/x/grows.md";
-        put(&f, rel, PLAN);
+        put_at(&f.root, rel, PLAN).await;
         f.import(None, false).await;
         assert!(live_under(&f, rel).await > 0);
         let p = f.root.join(rel);
@@ -2133,7 +2143,7 @@ fn an_adopted_file_that_grows_past_the_limit_is_forgotten_not_rewritten() {
         .await
         .unwrap();
         let big = big_plan();
-        put(&f, rel, &big);
+        put_at(&f.root, rel, &big).await;
         f.mirrors.sync_all(&f.db).await.unwrap();
         assert_eq!(
             eitri::fs::read_to_string_async(&p).await.unwrap(),
@@ -2156,9 +2166,9 @@ fn an_adopted_file_that_grows_past_the_limit_is_forgotten_not_rewritten() {
 #[test]
 fn an_adopted_file_that_became_git_ignored_is_not_rewritten() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let rel = "docs/plans/x/ign.md";
-        put(&f, rel, PLAN);
+        put_at(&f.root, rel, PLAN).await;
         f.import(None, false).await;
         assert!(live_under(&f, rel).await > 0);
         let p = f.root.join(rel);
@@ -2185,7 +2195,7 @@ fn an_adopted_file_that_became_git_ignored_is_not_rewritten() {
         .await
         .unwrap();
         assert_eq!(eitri::fs::read_to_string_async(&p).await.unwrap(), PLAN);
-        put(&f, ".gitignore", "docs/plans/x/ign.md\n");
+        put_at(&f.root, ".gitignore", "docs/plans/x/ign.md\n").await;
         f.mirrors.sync_all(&f.db).await.unwrap();
         assert_eq!(
             eitri::fs::read_to_string_async(&p).await.unwrap(),
@@ -2229,7 +2239,7 @@ const LIVE_RECS: &str =
 #[test]
 fn forget_root_retires_and_leaves_every_file_alone() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         f.import(None, false).await;
         let live = f.count(LIVE_RECS).await;
         assert!(live > 0);
@@ -2255,7 +2265,7 @@ fn forget_root_retires_and_leaves_every_file_alone() {
 #[test]
 fn a_parent_root_import_skips_a_forgotten_folder_below_it() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         f.import(None, false).await;
         let kept = live_under(&f, "DEFERRED.md").await;
         assert!(kept > 0 && live_under(&f, "docs/plans/drgnx/p.md").await > 0);
@@ -2299,7 +2309,7 @@ async fn import_result(f: &Fix) -> Result<ImportReport, Error> {
 #[test]
 fn an_import_of_a_forgotten_root_adopts_nothing_while_adopt_is_off() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         f.import(None, false).await;
         forget_root_core(&f.db, &f.mirrors, &f.root).await.unwrap();
         let e = import_result(&f).await.unwrap_err();
@@ -2334,15 +2344,18 @@ fn an_import_of_a_forgotten_root_adopts_nothing_while_adopt_is_off() {
 #[test]
 fn forget_root_writes_the_project_local_file_and_leaves_the_repository() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         f.import(None, false).await;
         let before = snapshot(&f.root);
         forget_root_core(&f.db, &f.mirrors, &f.root).await.unwrap();
         assert_eq!(snapshot(&f.root), before, "the repository is unchanged");
-        assert_eq!(
-            f.settings.project_local_value(&f.root, "records.adopt"),
-            Some(serde_json::json!(false))
-        );
+        let (settings, root) = (f.settings.clone(), f.root.clone());
+        let adopt = crate::clock::blocking(move |b| {
+            settings.project_local_value(b, &root, "records.adopt")
+        })
+        .await
+        .unwrap();
+        assert_eq!(adopt, Some(serde_json::json!(false)));
         let projects = f._dir.path().join("config/projects");
         let files: Vec<PathBuf> = std::fs::read_dir(&projects)
             .unwrap()
@@ -2361,13 +2374,17 @@ fn forget_root_writes_the_project_local_file_and_leaves_the_repository() {
 #[test]
 fn a_repositorys_own_file_can_turn_adopt_off() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let own = f.root.join(".drgnx");
         std::fs::create_dir_all(&own).unwrap();
         eitri::fs::write_async(own.join("settings.toml"), "[records]\nadopt = false\n")
             .await
             .unwrap();
-        f.settings.serve(&f.root).unwrap();
+        let (settings, root) = (f.settings.clone(), f.root.clone());
+        crate::clock::blocking(move |b| settings.serve(b, &root))
+            .await
+            .unwrap()
+            .unwrap();
         let e = import_result(&f).await.unwrap_err();
         assert_eq!(e.code, ErrorCode::NotAllowed, "{}", e.message);
         assert!(e.message.contains("records.adopt"), "{}", e.message);
@@ -2377,7 +2394,7 @@ fn a_repositorys_own_file_can_turn_adopt_off() {
 #[test]
 fn adopt_on_again_imports_the_root_afresh() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         f.import(None, false).await;
         let live = f.count(LIVE_RECS).await;
         forget_root_core(&f.db, &f.mirrors, &f.root).await.unwrap();
