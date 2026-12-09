@@ -79,10 +79,10 @@ impl TestQueue {
         owner.end()
     }
 
-    /// [`TestQueue::end`] for a test that runs on the runtime: the blocking end runs on a thread of the blocking pool.
+    /// [`TestQueue::end`] for a test that runs on the runtime: the blocking end runs through the clock's blocking hop.
     pub async fn end_off_runtime(&self) -> Option<jb::Ended> {
         let owner = saman::lock(&self.owner).take()?;
-        saman::spawn_blocking("test-queue-end", move |_b| owner.end())
+        crate::clock::blocking(move |_b| owner.end())
             .await
             .ok()
             .flatten()

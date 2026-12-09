@@ -157,7 +157,6 @@ const RAW_SPAWN: &[&str] = &["tokio::spawn(", "tokio::task::spawn(", "spawn_untr
 /// the sequencer a write from a task without an origin is counted as unnamed, and a gated test fails on it.
 const RAW_SPAWNS: &[(&str, usize, &str)] = &[
     // never write to a client
-    ("stjorn/budget.rs", 1, "saves the budgets"),
     (
         "exec/hostgrants.rs",
         1,
@@ -170,19 +169,14 @@ const RAW_SPAWNS: &[(&str, usize, &str)] = &[
     ),
     (
         "gateway.rs",
-        2,
-        "the gateway's listeners: their events reach clients through gateway::run_events",
+        1,
+        "the gateway's TCP listener, owned by the tree: its events reach clients through gateway::run_events",
     ),
     ("dromi/lib.rs", 1, "the sandbox binary's stdout"),
     (
         "sequencer.rs",
         1,
         "the sequencer itself, a serving step, and no clock task",
-    ),
-    (
-        "server.rs",
-        1,
-        "the accept loop: a connection's writes are serving steps (its spawn is stall.rs's)",
     ),
     (
         "eykt/stall.rs",
@@ -205,8 +199,6 @@ const RAW_SPAWNS: &[(&str, usize, &str)] = &[
         1,
         "a session's trace socket: the accept loop; what a step opened goes out from its blocking thread",
     ),
-    // a listener's accept loop: what a connection it takes does is a clock task of its own (`sessions:mcp-connection`)
-    ("sessions.rs", 1, "a session's MCP sockets: the accept loop"),
     (
         "conn.rs",
         2,
