@@ -6,6 +6,13 @@
 //!   - in sync code with a token in scope (a parameter or a closure's parameter) the token is passed: `write(b, p, t)`;
 //!   - in a sync function with no token the function gets the parameter `b: &saman::Blocking` and passes it; its own
 //!     callers then report E0061 in the next round, so the token goes up the call graph to a root;
+//!   - a method of a trait (in `impl Trait for T`, or a trait's default body) is one unit: the trait's declaration and
+//!     every impl of the method in the run's packages take the parameter in the same group (`_b` where it is not used
+//!     yet, `b` in a declaration without a body), so the group applies whole or is reverted whole; never an impl alone.
+//!     No single declaration in the workspace (a foreign trait, two traits of one name): the site is reported;
+//!   - a closure's first parameter is the token only when it has the token's type, the compiler named its callee as
+//!     one that gives the token (E0593 in the same check), or it is named `b` or `_b`; any other (`.map(|p| …)`)
+//!     is never passed as the token;
 //!   - a root (a `main` that returns nothing, a `#[test]` that returns nothing) has its body wrapped in `saman::entry`;
 //! - E0593 ("closure is expected to take 1 argument, but it takes 0"), at a closure given to `saman::spawn_thread`,
 //!   `spawn_blocking`, `block_in_place` or `Class::run`: the closure takes `_b`. A call inside it that needs the token
@@ -15,6 +22,7 @@
 //! the token missing.
 
 use std::ops::Range;
+use std::path::Path;
 
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
@@ -23,7 +31,7 @@ use syn::{
 };
 
 use super::super::span::Lines;
-use super::super::{Diag, Edit, Outcome, Rule};
+use super::super::{Diag, Edit, Outcome, Rule, Tree};
 
 /// Where the token type lives for the code that the rule writes.
 const TOKEN_TYPE: &str = "saman::Blocking";
@@ -44,10 +52,17 @@ impl Rule for Blocking {
         false
     }
 
-    fn edits(&self, d: &Diag, all: &[Diag], file: &syn::File, text: &str) -> Outcome {
+    fn edits(
+        &self,
+        d: &Diag,
+        all: &[Diag],
+        file: &syn::File,
+        text: &str,
+        tree: &Tree<'_>,
+    ) -> Outcome {
         let lines = Lines::new(text);
         match d.code.as_str() {
-            "E0061" => call_site(d, all, file, &lines),
+            "E0061" => call_site(d, all, file, &lines, tree),
             "E0593" => closure_arity(d, file, &lines),
             _ => Outcome::Skip,
         }
@@ -102,8 +117,11 @@ struct FnInfo {
     is_test: bool,
     is_main: bool,
     returns_unit: bool,
-    /// The name of a `&Blocking` parameter.
-    token: Option<String>,
+    /// The name of a `&Blocking` parameter, and the bytes of that name.
+    token: Option<(String, Range<usize>)>,
+    /// The trait whose method this is (`impl Trait for T`, or the trait's own body), by its last path segment, and the
+    /// method's name.
+    owner: Option<(String, String)>,
     /// Where `(` of the parameters ends, and where the receiver ends, if it has one.
     open: usize,
     receiver_end: Option<usize>,
@@ -147,6 +165,8 @@ struct Locator<'a> {
     /// Where the check's E0593 diagnostics of this file start: each is at a callee that gives its closure the token.
     token_callees: Vec<usize>,
     stack: Vec<Frame>,
+    /// The trait of the `impl Trait for T` or `trait Trait` the visit is in (none: an inherent impl or none).
+    traits: Vec<Option<String>>,
     /// Closures that are arguments of a token API, by where their header starts.
     token_closures: Vec<usize>,
     found: Option<Found>,
@@ -170,28 +190,58 @@ fn is_token_type(t: &Type) -> bool {
     }
 }
 
+/// The `&Blocking` parameter of SIG: its name and where the name is.
+fn sig_token(sig: &Signature, lines: &Lines<'_>) -> Option<(String, Range<usize>)> {
+    sig.inputs.iter().find_map(|a| match a {
+        FnArg::Typed(t) if is_token_type(&t.ty) => match &*t.pat {
+            Pat::Ident(i) => Some((i.ident.to_string(), lines.range(i.ident.span()))),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// Where the parameter list of SIG takes a new first parameter: `(` ends, the receiver ends, and whether it has any.
+fn sig_place(sig: &Signature, lines: &Lines<'_>) -> (usize, Option<usize>, bool) {
+    let receiver_end = match sig.inputs.first() {
+        Some(FnArg::Receiver(r)) => Some(lines.range(r.span()).end),
+        _ => None,
+    };
+    (
+        lines.range(sig.paren_token.span.open()).end,
+        receiver_end,
+        !sig.inputs.is_empty(),
+    )
+}
+
+/// The edit that gives the function at PLACE (see [`sig_place`]) in FILE the token parameter NAME.
+fn param_edit(file: &Path, place: (usize, Option<usize>, bool), name: &str) -> Edit {
+    let param = format!("{name}: &{TOKEN_TYPE}");
+    let (at, text) = match place {
+        (_, Some(at), _) => (at, format!(", {param}")),
+        (open, None, true) => (open, format!("{param}, ")),
+        (open, None, false) => (open, param),
+    };
+    Edit {
+        file: file.to_path_buf(),
+        range: at..at,
+        text,
+    }
+}
+
 impl Locator<'_> {
     fn fn_info(&self, sig: &Signature, attrs: &[Attribute], body: Option<&syn::Block>) -> FnInfo {
-        let token = sig.inputs.iter().find_map(|a| match a {
-            FnArg::Typed(t) if is_token_type(&t.ty) => match &*t.pat {
-                Pat::Ident(i) => Some(i.ident.to_string()),
-                _ => None,
-            },
-            _ => None,
-        });
-        let receiver_end = match sig.inputs.first() {
-            Some(FnArg::Receiver(r)) => Some(self.lines.range(r.span()).end),
-            _ => None,
-        };
+        let (open, receiver_end, has_inputs) = sig_place(sig, self.lines);
         FnInfo {
             is_async: sig.asyncness.is_some(),
             is_test: is_test(attrs),
             is_main: sig.ident == "main" && self.stack.is_empty(),
             returns_unit: matches!(sig.output, ReturnType::Default),
-            token,
-            open: self.lines.range(sig.paren_token.span.open()).end,
+            token: sig_token(sig, self.lines),
+            owner: None,
+            open,
             receiver_end,
-            has_inputs: !sig.inputs.is_empty(),
+            has_inputs,
             body: body.map(|b| {
                 (
                     self.lines.range(b.brace_token.span.open()).end,
@@ -199,6 +249,23 @@ impl Locator<'_> {
                 )
             }),
         }
+    }
+
+    /// [`Locator::fn_info`] for a method of the impl or trait the visit is in.
+    fn method_info(
+        &self,
+        sig: &Signature,
+        attrs: &[Attribute],
+        body: Option<&syn::Block>,
+    ) -> FnInfo {
+        let mut info = self.fn_info(sig, attrs, body);
+        info.owner = self
+            .traits
+            .last()
+            .cloned()
+            .flatten()
+            .map(|t| (t, sig.ident.to_string()));
+        info
     }
 
     fn in_fn(&mut self, info: FnInfo, f: impl FnOnce(&mut Self)) {
@@ -235,33 +302,62 @@ impl<'ast> Visit<'ast> for Locator<'_> {
         self.in_fn(info, |s| visit::visit_item_fn(s, i));
     }
 
+    fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+        let name = i
+            .trait_
+            .as_ref()
+            .and_then(|(_, p, _)| p.segments.last())
+            .map(|s| s.ident.to_string());
+        self.traits.push(name);
+        visit::visit_item_impl(self, i);
+        self.traits.pop();
+    }
+
+    fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
+        self.traits.push(Some(i.ident.to_string()));
+        visit::visit_item_trait(self, i);
+        self.traits.pop();
+    }
+
     fn visit_impl_item_fn(&mut self, i: &'ast syn::ImplItemFn) {
-        let info = self.fn_info(&i.sig, &i.attrs, Some(&i.block));
+        let info = self.method_info(&i.sig, &i.attrs, Some(&i.block));
+        // an item inside the body is in no impl
+        self.traits.push(None);
         self.in_fn(info, |s| visit::visit_impl_item_fn(s, i));
+        self.traits.pop();
     }
 
     fn visit_trait_item_fn(&mut self, i: &'ast syn::TraitItemFn) {
-        let info = self.fn_info(&i.sig, &i.attrs, i.default.as_ref());
+        let info = self.method_info(&i.sig, &i.attrs, i.default.as_ref());
+        self.traits.push(None);
         self.in_fn(info, |s| visit::visit_trait_item_fn(s, i));
+        self.traits.pop();
     }
 
+    /// A closure's first parameter is its token only when the closure says so: the parameter has the token's type,
+    /// the compiler named its callee as one that gives the token (E0593 in this check), or it carries the name the
+    /// fixer gives the token (`b`, `_b`). Any other parameter (`.map(|p| …)`) is never passed as the token: the call
+    /// takes the token from further out.
     fn visit_expr_closure(&mut self, c: &'ast ExprClosure) {
+        let header_start = self.lines.range(c.or1_token.spans[0]).start;
+        let token_api = self.token_closures.contains(&header_start);
         let token = c.inputs.first().and_then(|p| {
-            let mut p = p;
-            if let Pat::Type(t) = p {
-                p = &t.pat;
-            }
+            let (p, typed) = match p {
+                Pat::Type(t) => (&*t.pat, is_token_type(&t.ty)),
+                p => (p, false),
+            };
             match p {
-                Pat::Ident(i) => Some((i.ident.to_string(), self.lines.range(i.ident.span()))),
+                Pat::Ident(i) if typed || token_api || i.ident == "b" || i.ident == "_b" => {
+                    Some((i.ident.to_string(), self.lines.range(i.ident.span())))
+                }
                 _ => None,
             }
         });
-        let header_start = self.lines.range(c.or1_token.spans[0]).start;
         self.stack.push(Frame::Closure(ClosureInfo {
             is_async: c.asyncness.is_some(),
             token,
             params: c.inputs.len(),
-            token_api: self.token_closures.contains(&header_start),
+            token_api,
         }));
         visit::visit_expr_closure(self, c);
         self.stack.pop();
@@ -338,6 +434,7 @@ fn locate(
         at,
         token_callees,
         stack: Vec::new(),
+        traits: Vec::new(),
         token_closures: Vec::new(),
         found: None,
     };
@@ -354,7 +451,13 @@ fn edit(d: &Diag, range: Range<usize>, text: impl Into<String>) -> Edit {
 }
 
 /// E0061 at a call of a helper.
-fn call_site(d: &Diag, all: &[Diag], file: &syn::File, lines: &Lines<'_>) -> Outcome {
+fn call_site(
+    d: &Diag,
+    all: &[Diag],
+    file: &syn::File,
+    lines: &Lines<'_>,
+    tree: &Tree<'_>,
+) -> Outcome {
     match arities(&d.message) {
         Some((takes, given)) if takes == given + 1 => {}
         _ => {
@@ -422,7 +525,15 @@ fn call_site(d: &Diag, all: &[Diag], file: &syn::File, lines: &Lines<'_>) -> Out
                         "a sync closure in async code: use a blocking class".into(),
                     );
                 }
-                token.clone_from(&f.token);
+                if let Some((name, at)) = &f.token {
+                    // a token the function had no use for yet (`_b`, from a trait unit) is named for its use
+                    if let Some(real) = name.strip_prefix('_') {
+                        renames.push(edit(d, at.clone(), real));
+                        token = Some(real.to_string());
+                    } else {
+                        token = Some(name.clone());
+                    }
+                }
                 root = Some(f);
                 break;
             }
@@ -466,13 +577,128 @@ fn call_site(d: &Diag, all: &[Diag], file: &syn::File, lines: &Lines<'_>) -> Out
         ]);
     }
     // a function that has no token takes one: its callers report it in the next round
-    let param = format!("b: &{TOKEN_TYPE}");
-    let add = match (f.receiver_end, f.has_inputs) {
-        (Some(at), _) => edit(d, at..at, format!(", {param}")),
-        (None, true) => edit(d, f.open..f.open, format!("{param}, ")),
-        (None, false) => edit(d, f.open..f.open, param),
+    let add = param_edit(&d.file, (f.open, f.receiver_end, f.has_inputs), "b");
+    let Some((trait_name, method)) = &f.owner else {
+        return Outcome::Edit(vec![add, arg("b")]);
     };
-    Outcome::Edit(vec![add, arg("b")])
+    // a trait method is one unit: its declaration and every impl take the token in this group, or none does
+    match trait_unit(tree, trait_name, method, &d.file, f.open) {
+        Ok(mut others) => {
+            others.push(add);
+            others.push(arg("b"));
+            Outcome::Edit(others)
+        }
+        Err(why) => Outcome::Report(why),
+    }
+}
+
+/// The edits that give the token to every other signature of METHOD of the trait TRAIT_NAME in TREE: its declaration
+/// and each impl, all but the one in FILE whose parameters open at OPEN (the caller's own edit). A signature that does
+/// not use it yet takes `_b`; a declaration without a body takes `b`. An error when the workspace has no single
+/// declaration of the method (the trait is not ours, or two traits share the name): the unit cannot be made whole.
+fn trait_unit(
+    tree: &Tree<'_>,
+    trait_name: &str,
+    method: &str,
+    file: &Path,
+    open: usize,
+) -> Result<Vec<Edit>, String> {
+    struct Sigs<'a> {
+        trait_name: &'a str,
+        method: &'a str,
+        lines: &'a Lines<'a>,
+        /// Each signature found: whether it is the declaration, whether it has a body, its place, its token.
+        found: Vec<(bool, bool, (usize, Option<usize>, bool), bool)>,
+    }
+    impl<'ast> Visit<'ast> for Sigs<'_> {
+        fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
+            if i.ident == self.trait_name {
+                for item in &i.items {
+                    if let syn::TraitItem::Fn(f) = item
+                        && f.sig.ident == self.method
+                    {
+                        self.found.push((
+                            true,
+                            f.default.is_some(),
+                            sig_place(&f.sig, self.lines),
+                            sig_token(&f.sig, self.lines).is_some(),
+                        ));
+                    }
+                }
+            }
+            visit::visit_item_trait(self, i);
+        }
+
+        fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
+            let ours = i
+                .trait_
+                .as_ref()
+                .and_then(|(_, p, _)| p.segments.last())
+                .is_some_and(|s| s.ident == self.trait_name);
+            if ours {
+                for item in &i.items {
+                    if let syn::ImplItem::Fn(f) = item
+                        && f.sig.ident == self.method
+                    {
+                        self.found.push((
+                            false,
+                            true,
+                            sig_place(&f.sig, self.lines),
+                            sig_token(&f.sig, self.lines).is_some(),
+                        ));
+                    }
+                }
+            }
+            visit::visit_item_impl(self, i);
+        }
+    }
+    let mut edits = Vec::new();
+    let mut declarations = 0;
+    for path in tree.files() {
+        let src = tree
+            .source(path)
+            .map_err(|e| format!("the trait `{trait_name}`: {path:?} cannot be read: {e}"))?;
+        // a cheap test first: most files never name the trait
+        if !src.text.contains(trait_name) {
+            continue;
+        }
+        let Some(parsed) = &src.parsed else {
+            continue;
+        };
+        let lines = Lines::new(&src.text);
+        let mut v = Sigs {
+            trait_name,
+            method,
+            lines: &lines,
+            found: Vec::new(),
+        };
+        v.visit_file(parsed);
+        let here = same_file(path, file);
+        for (is_decl, has_body, place, has_token) in v.found {
+            declarations += usize::from(is_decl);
+            if has_token || (here && place.0 == open) {
+                continue;
+            }
+            let name = if is_decl && !has_body { "b" } else { "_b" };
+            edits.push(param_edit(path, place, name));
+        }
+    }
+    if declarations != 1 {
+        return Err(format!(
+            "the trait method `{trait_name}::{method}` has {declarations} declarations in the workspace, not one: \
+             give its declaration and every impl the token by hand"
+        ));
+    }
+    Ok(edits)
+}
+
+/// Whether A and B name the same file (the compiler's path and the package walk's may differ by a link).
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(x), Ok(y)) if x == y
+        )
 }
 
 /// E0593 at a closure that must take the token. rustc puts the primary span on the callee (`spawn_thread` in

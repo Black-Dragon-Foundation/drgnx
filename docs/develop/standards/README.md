@@ -67,6 +67,10 @@ the edits that do not overlap and checks the tree again.
   A follow-on does not stop the run, and it is not counted against a round while its file has a rule error. When the
   file has none left, the follow-on is judged again: if it is still there, the round broke the build and is reverted.
   A follow-on is never accepted: the report gives each one with its verdict (`resolved` or `left`).
+- **One unit, one verdict.** The edits of one site apply together or not at all, in every file they touch. A trait
+  method is one unit: when a rule changes the signature of an impl's method, the trait's declaration and every other
+  impl of the method in the run's packages change in the same group. The fixer never edits an impl alone. The callers
+  then follow in the next round, as the callers of any changed function do.
 - **What it never edits.** A span that comes from a macro expansion, and code that this target does not compile
   (`#[cfg(target_os = "macos")]`: clippy never sees it). Both are listed in the report with the rule's pattern's line.
   A second run on the same tree changes nothing.

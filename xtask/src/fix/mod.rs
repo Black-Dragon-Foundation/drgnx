@@ -58,8 +58,16 @@ pub trait Rule {
     fn clippy_fix(&self) -> bool;
     /// The outcome for D, with the parsed FILE and its TEXT (the text the byte offsets of D index). ALL is every
     /// diagnostic of the same check: what the compiler resolved at other sites (the callee that wants a closure of
-    /// another arity), which the syntax alone cannot tell.
-    fn edits(&self, d: &Diag, all: &[Diag], file: &syn::File, text: &str) -> Outcome;
+    /// another arity), which the syntax alone cannot tell. TREE is every source file of the run's packages, for an edit
+    /// that must change other files in the same group (a trait method's declaration and its other impls).
+    fn edits(
+        &self,
+        d: &Diag,
+        all: &[Diag],
+        file: &syn::File,
+        text: &str,
+        tree: &Tree<'_>,
+    ) -> Outcome;
     /// The byte offsets, in SOURCE (an item or a block that this target does not compile), of the rule's pattern.
     fn inactive_sites(&self, _source: &str) -> Vec<usize> {
         Vec::new()
@@ -300,9 +308,54 @@ fn clippy_fix(
 }
 
 /// A source file as the round reads it.
-struct Source {
-    text: String,
-    parsed: Option<syn::File>,
+pub struct Source {
+    pub text: String,
+    pub parsed: Option<syn::File>,
+}
+
+/// The source files of one round: the run's packages' `.rs` files, each read once when a rule first asks for it. A
+/// round makes a new one, as the files change between rounds.
+pub struct Tree<'a> {
+    b: &'a saman::Blocking,
+    files: Vec<PathBuf>,
+    read: std::cell::RefCell<BTreeMap<PathBuf, std::rc::Rc<Source>>>,
+}
+
+impl<'a> Tree<'a> {
+    fn new(b: &'a saman::Blocking, files: Vec<PathBuf>) -> Tree<'a> {
+        Tree {
+            b,
+            files,
+            read: std::cell::RefCell::default(),
+        }
+    }
+
+    /// Every file of the tree (absolute paths).
+    pub fn files(&self) -> &[PathBuf] {
+        &self.files
+    }
+
+    /// The file at PATH, read on the first ask.
+    pub fn source(&self, path: &Path) -> villa::Result<std::rc::Rc<Source>> {
+        if let Some(s) = self.read.borrow().get(path) {
+            return Ok(s.clone());
+        }
+        let s = std::rc::Rc::new(read_source(self.b, path)?);
+        self.read.borrow_mut().insert(path.to_path_buf(), s.clone());
+        Ok(s)
+    }
+}
+
+/// The `.rs` files of PKGS, or of the ones named in ONLY when it is not empty.
+fn tree_files(pkgs: &[Package], only: &[String]) -> Vec<PathBuf> {
+    let mut files = BTreeSet::new();
+    for p in pkgs
+        .iter()
+        .filter(|p| only.is_empty() || only.contains(&p.name))
+    {
+        rust_files(&p.dir, &mut files);
+    }
+    files.into_iter().collect()
 }
 
 fn read_source(b: &saman::Blocking, file: &Path) -> villa::Result<Source> {
@@ -323,13 +376,12 @@ fn meets(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
 
 /// The rules' edits for DIAGS, as groups; what no rule edits goes into LEFT.
 fn groups_of(
-    b: &saman::Blocking,
+    tree: &Tree<'_>,
     rules: &[&dyn Rule],
     root: &Path,
     diags: &[Diag],
     left: &mut Vec<(String, PathBuf, usize, String)>,
 ) -> villa::Result<Vec<Group>> {
-    let mut sources: BTreeMap<PathBuf, Source> = BTreeMap::new();
     let mut groups = Vec::new();
     for d in diags {
         for r in rules
@@ -346,12 +398,7 @@ fn groups_of(
                 ));
                 continue;
             }
-            if !sources.contains_key(&d.file) {
-                sources.insert(d.file.clone(), read_source(b, &d.file)?);
-            }
-            let Some(src) = sources.get(&d.file) else {
-                continue;
-            };
+            let src = tree.source(&d.file)?;
             let Some(parsed) = &src.parsed else {
                 left.push((
                     r.name().into(),
@@ -361,7 +408,7 @@ fn groups_of(
                 ));
                 continue;
             };
-            match r.edits(d, diags, parsed, &src.text) {
+            match r.edits(d, diags, parsed, &src.text, tree) {
                 Outcome::Edit(edits) => groups.push(Group {
                     rule: r.name(),
                     file: d.file.clone(),
@@ -489,10 +536,13 @@ pub fn run_with(
     let mut report = Report::default();
     let mut rejected: HashSet<(PathBuf, &'static str, usize, String)> = HashSet::new();
     let mut changed: BTreeSet<PathBuf> = BTreeSet::new();
+    let pkgs = workspace_packages(b, root)?;
+    let files = tree_files(&pkgs, packages);
     for round in 1..=MAX_ROUNDS + 1 {
         report.rounds = round.min(MAX_ROUNDS);
         let mut left = Vec::new();
-        let groups: Vec<Group> = groups_of(b, rules, root, &diags, &mut left)?
+        let tree = Tree::new(b, files.clone());
+        let groups: Vec<Group> = groups_of(&tree, rules, root, &diags, &mut left)?
             .into_iter()
             .filter(|g| !rejected.contains(&g.key()))
             .collect();
@@ -585,10 +635,7 @@ pub fn run_with(
             (relative(root, &file), line, message, verdict.to_string())
         })
         .collect();
-    let pkgs = workspace_packages(b, root)?;
-    report
-        .left
-        .extend(inactive_sites(b, rules, root, &pkgs, packages)?);
+    report.left.extend(inactive_sites(b, rules, root, &files)?);
     format_changed(b, root, &pkgs, &changed)?;
     write_report(b, root, &report)?;
     Ok(report)
@@ -599,19 +646,11 @@ fn inactive_sites(
     b: &saman::Blocking,
     rules: &[&dyn Rule],
     root: &Path,
-    pkgs: &[Package],
-    only: &[String],
+    files: &[PathBuf],
 ) -> villa::Result<Vec<(String, PathBuf, usize, String)>> {
-    let mut files = BTreeSet::new();
-    for p in pkgs
-        .iter()
-        .filter(|p| only.is_empty() || only.contains(&p.name))
-    {
-        rust_files(&p.dir, &mut files);
-    }
     let mut out = Vec::new();
     for file in files {
-        let src = read_source(b, &file)?;
+        let src = read_source(b, file)?;
         let Some(parsed) = &src.parsed else {
             continue;
         };
@@ -619,7 +658,7 @@ fn inactive_sites(
             for line in inactive::lines(*r, parsed, &src.text) {
                 out.push((
                     r.name().into(),
-                    relative(root, &file),
+                    relative(root, file),
                     line,
                     "not compiled on this target".into(),
                 ));

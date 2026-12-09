@@ -34,7 +34,14 @@ impl Rule for Rename {
         false
     }
 
-    fn edits(&self, d: &Diag, _all: &[Diag], _file: &syn::File, text: &str) -> Outcome {
+    fn edits(
+        &self,
+        d: &Diag,
+        _all: &[Diag],
+        _file: &syn::File,
+        text: &str,
+        _tree: &super::Tree<'_>,
+    ) -> Outcome {
         if text.get(d.byte_start..d.byte_end) != Some("foo") {
             return Outcome::Skip;
         }
@@ -253,6 +260,36 @@ fn a_call_in_a_closure_of_a_callee_that_gives_no_token_takes_the_outer_token() {
     assert_eq!(
         squash(&text),
         squash(&expected("blocking/watchdog")),
+        "{text}"
+    );
+    assert!(report.left.is_empty(), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+}
+
+#[test]
+fn a_trait_method_takes_the_token_in_its_declaration_and_every_impl_at_once() {
+    let dir = copy_case("blocking/trait_unit");
+    let report = run(&[&super::rules::blocking()], dir.path(), &[]).unwrap();
+    let lib = lib_of(dir.path());
+    assert_eq!(
+        squash(&lib),
+        squash(&expected("blocking/trait_unit")),
+        "{lib}"
+    );
+    // the impl that does not block, in another file, changed in the same group
+    let fixed = read(&dir.path().join("src/fixed.rs"));
+    let want = read(&case_dir("blocking/trait_unit").join("fixed.rs.expected"));
+    assert_eq!(squash(&fixed), squash(&want), "{fixed}");
+    assert!(report.left.is_empty(), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+}
+
+#[test]
+fn a_closure_parameter_that_is_not_the_token_is_never_passed_as_it() {
+    let (text, report) = run_blocking("blocking/closure_param");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/closure_param")),
         "{text}"
     );
     assert!(report.left.is_empty(), "{report:?}");
