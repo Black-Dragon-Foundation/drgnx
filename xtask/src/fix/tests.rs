@@ -279,6 +279,20 @@ fn a_span_from_a_macro_is_reported_not_rewritten() {
     assert!(why.contains("macro expansion"), "{why}");
 }
 
+/// An error inside a std macro's expansion (`format!`): rustc's primary span is in the toolchain's own file.
+#[test]
+fn an_error_in_a_std_macro_belongs_to_the_call_in_the_tree() {
+    let root = Path::new("/work");
+    let line = r#"{"reason":"compiler-message","message":{"level":"error","message":"mismatched types","code":{"code":"E0308"},"spans":[{"file_name":"/rustc/0ef1/library/alloc/src/macros.rs","byte_start":10,"byte_end":20,"line_start":116,"is_primary":true,"expansion":{"macro_decl_name":"format!","span":{"file_name":"src/lib.rs","byte_start":40,"byte_end":52,"line_start":3,"is_primary":false,"expansion":null}}}]}}"#;
+    let diags = super::diag::parse(line, root);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    let d = &diags[0];
+    assert_eq!(
+        (d.file.as_path(), d.line, d.byte_start, d.from_macro),
+        (Path::new("/work/src/lib.rs"), 3, 40, true)
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_cfg_macos_site_is_reported_not_rewritten() {

@@ -69,7 +69,28 @@ struct Span {
     byte_end: usize,
     line_start: usize,
     is_primary: bool,
-    expansion: Option<serde_json::Value>,
+    expansion: Option<Box<Expansion>>,
+}
+
+/// The macro call that a span's code comes from.
+#[derive(Deserialize)]
+struct Expansion {
+    /// Where the macro is called.
+    span: Option<Span>,
+}
+
+/// SPAN when it lies in a file of the tree at ROOT, else the macro call it comes from, outward, that does: an error in
+/// the expansion of a std macro (`format!`, `vec!`) belongs to the code that calls the macro, never to the toolchain's
+/// own file. None when no span on the way is the tree's.
+fn in_tree<'s>(span: &'s Span, root: &Path) -> Option<&'s Span> {
+    let mut s = span;
+    loop {
+        let p = Path::new(&s.file_name);
+        if p.is_relative() || p.starts_with(root) {
+            return Some(s);
+        }
+        s = s.expansion.as_ref()?.span.as_ref()?;
+    }
 }
 
 /// Whether CODE is a compiler error number (`E0061`), which `-W` cannot name.
@@ -92,7 +113,11 @@ pub fn parse(out: &str, root: &Path) -> Vec<Diag> {
         if m.level != "error" && m.level != "warning" {
             continue;
         }
-        let Some(s) = m.spans.iter().find(|s| s.is_primary) else {
+        let Some(primary) = m.spans.iter().find(|s| s.is_primary) else {
+            continue;
+        };
+        let from_macro = primary.expansion.is_some();
+        let Some(s) = in_tree(primary, root) else {
             continue;
         };
         let code = m.code.map(|c| c.code).unwrap_or_default();
@@ -114,7 +139,7 @@ pub fn parse(out: &str, root: &Path) -> Vec<Diag> {
             code,
             message: m.message,
             level: m.level,
-            from_macro: s.expansion.is_some(),
+            from_macro,
             defined: m
                 .children
                 .iter()
