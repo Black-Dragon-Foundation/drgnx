@@ -79,9 +79,11 @@ through a `Class`, never on a runtime worker: `saman::blocking::GIT.run("task-na
   however old; `status` shows it with its label and age. A request that does its own work stays busy, and its budget is
   the rule. Nothing waits inside the work.db writer's transaction for another thread, a file or git: the close rule
   ("only the user closes tasks") is asked before the write (`Coord::closes_for_task`) and goes into it as a value.
-- No hub task reads a once-cell that runs tools, and does not write or read a file, on a worker. The machine's toolchain
-  stamp (`leidangr::exec::env_stamp`) runs three `--version` calls at its first read: a task of the hub reads it with
-  `env_stamp_ready().await` (a blocking thread). A record mirror's render (`stjorn::records::mirror`) writes its swap file,
+- No hub task runs a tool, or writes or reads a file, on a worker. The machine's toolchain stamp
+  (`leidangr::exec::env_stamp`: `rustc` and `cargo` `--version`, no editor) is read at each use and never kept, so a
+  toolchain that changes under a running hub gives a new stamp at once: a task of the hub reads it with
+  `env_stamp_ready().await` (a blocking thread). A store handle (`urdr::Store`) dropped off a runtime thread waits for
+  its thread; on a runtime thread the owner calls `shutdown` on a blocking class before it opens the file again. A record mirror's render (`stjorn::records::mirror`) writes its swap file,
   swaps it in and reads what it displaced on a blocking class, one call per step. A session's `gateway.sock` is bound and
   served outside the session table's lock (`Sessions::gateway_socket`, one bind for each session).
 

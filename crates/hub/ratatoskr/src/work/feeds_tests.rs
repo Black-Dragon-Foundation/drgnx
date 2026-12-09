@@ -146,7 +146,7 @@ impl World {
 fn facts(tree: &str, selector: &str) -> Facts {
     Facts {
         tree_key: tree.into(),
-        env_stamp: leidangr::exec::env_stamp().into(),
+        env_stamp: leidangr::exec::env_stamp(),
         platform: leidangr::exec::local_platform(),
         selector: selector.into(),
     }

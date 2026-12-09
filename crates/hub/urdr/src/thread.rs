@@ -145,9 +145,21 @@ impl Store {
 }
 
 impl Drop for Store {
+    /// Asks the thread to stop. Off a runtime thread it also waits for the thread, so a store opened on the same file
+    /// after the drop never meets the old thread's last request and its close; on a runtime thread it cannot wait (it
+    /// would hold a worker), so such a caller uses [`Store::shutdown`] on a blocking class when it opens the file again.
+    /// It waits only when the stop was queued: a full queue refuses it, and the thread then ends with its last handle.
     fn drop(&mut self) {
-        if self.thread.is_some() {
-            saman::delivered(self.tx.try_send(Job::Stop), "urdr store stop");
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        let queued = self.tx.try_send(Job::Stop).is_ok();
+        if queued && tokio::runtime::Handle::try_current().is_err() {
+            if thread.join().is_err() {
+                tracing::warn!("the urdr store thread panicked outside a request");
+            }
+        } else if !queued {
+            tracing::debug!("the urdr store's queue is full: its thread ends with its last handle");
         }
     }
 }
@@ -326,6 +338,53 @@ mod tests {
                 .await
                 .unwrap();
         })
+    }
+
+    /// A store dropped off a runtime thread waits for its thread (a request that runs, then the close), so a store
+    /// opened on the file after the drop never meets the old thread. The wait for "not yet" is a short real bound.
+    #[test]
+    fn a_store_dropped_off_a_runtime_waits_for_its_thread() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, h) = Store::spawn(StoreSpec {
+            path: dir.path().join("t.db"),
+            mode: Mode::ReadWrite {
+                file_mode: 0o600,
+                synchronous_full: false,
+            },
+            schema: Some(&TABLE_T),
+        })
+        .unwrap();
+        let (held, holding) = std::sync::mpsc::channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let request = saman::spawn_thread("urdr-test-request", move || {
+            saman::block_on_current(async move {
+                h.read(move |_| {
+                    saman::delivered(held.send(()), "test: the job started");
+                    released.recv().expect("the test releases the job");
+                    Ok(())
+                })
+                .await
+            })
+        })
+        .unwrap();
+        holding.recv_timeout(Duration::from_secs(30)).unwrap();
+        let (dropped_tx, dropped) = std::sync::mpsc::channel::<()>();
+        let dropper = saman::spawn_thread("urdr-test-drop", move || {
+            drop(store);
+            saman::delivered(dropped_tx.send(()), "test: dropped");
+        })
+        .unwrap();
+        let early = dropped.recv_timeout(Duration::from_millis(300));
+        release.send(()).unwrap();
+        let late = dropped.recv_timeout(Duration::from_secs(30));
+        request.join().unwrap().unwrap();
+        dropper.join().unwrap();
+        assert!(
+            early.is_err(),
+            "the drop returned while the thread ran its request"
+        );
+        assert!(late.is_ok(), "the drop ends once the thread has");
     }
 
     use crate::{Mode, Schema, Store, StoreSpec};

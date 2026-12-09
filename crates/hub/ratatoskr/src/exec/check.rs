@@ -486,7 +486,11 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     default_words(&mut words, found.pack.default_pipeline.as_deref()).map_err(invalid)?;
     let check = inner.new_id().replace('j', "c");
     let tree_key = frozen.input_key.clone();
-    let env = format!("{}\n{}", env_stamp(), local_platform());
+    let env = format!(
+        "{}\n{}",
+        leidangr::exec::env_stamp_ready().await,
+        local_platform()
+    );
     let req = graph::Request {
         check: &check,
         role,

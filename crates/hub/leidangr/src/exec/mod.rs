@@ -842,7 +842,7 @@ async fn facts_of(spec: &ExecSpec) -> Option<(vordr::facts::Facts, Snap)> {
     crate::clock::blocking(move || {
         let (top, tree_key, snap) = tree_key_at(&cwd)?;
         let rel = cwd.strip_prefix(&top).ok()?.to_string_lossy().into_owned();
-        let mut stamp = env_stamp().to_string();
+        let mut stamp = env_stamp();
         if let Some(i) = image {
             stamp.push_str("\nimage ");
             stamp.push_str(&i);
