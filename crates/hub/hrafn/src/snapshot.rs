@@ -71,6 +71,14 @@ pub enum Change {
     },
     /// VIEW's row of PATH goes (a base row moves every tree first); its pair is swept when no other row names it.
     Remove { view: View, path: String },
+    /// TREE's row of PATH goes because the tree equals the base there, as the base held BLOB (none: no row, or a
+    /// tombstone) when the diff read it. A base that moved the path since refuses the batch (it comes back in the missed
+    /// paths): the tree's row is its old one, and the diff is made again against the base as it is.
+    Equal {
+        tree: TreeId,
+        path: String,
+        blob: Option<String>,
+    },
     /// The worktree KEY registered at ROOT (or found, its root, git dir and door updated); a new tree is seeding.
     TreeOpen {
         key: String,
@@ -505,6 +513,7 @@ fn moves_files(ch: &Change) -> bool {
         ch,
         Change::Put { .. }
             | Change::Remove { .. }
+            | Change::Equal { .. }
             | Change::TreeDrop { .. }
             | Change::ClearTrees
             | Change::Reset
@@ -690,6 +699,15 @@ fn change(
                 ctx.fx.put(path.clone(), None);
             }
             remove_file_row(c, view.tree(), path)?;
+            Ok(Outcome::Done)
+        }
+        Change::Equal { tree, path, blob } => {
+            let base = row_blob(c, 0, path)?.flatten();
+            if base != *blob {
+                missed.push(path.clone());
+                return Ok(Outcome::Refused);
+            }
+            remove_file_row(c, tree.0, path)?;
             Ok(Outcome::Done)
         }
         Change::Guard { mark } => {
@@ -971,7 +989,7 @@ fn stale_all(c: &Connection, why: StaleWhy) -> urdr::Result<()> {
 }
 
 /// The base's PATH moves to NEW (none: gone or no longer admitted), before the base row is written (H16 overlay design
-/// §5.1 item 4). Every tree that is not seeding follows, with no read of its files: a tree whose row names NEW now
+/// §5.1 item 4). Every tree follows (a tree being seeded too), with no read of its files: a tree whose row names NEW now
 /// equals the base, so its row goes; a tree with no row was equal to the old base content, so it gets a row naming
 /// that content (a tombstone when the base had none), which keeps that content from the sweep.
 fn transition(c: &Connection, path: &str, new: Option<&str>) -> urdr::Result<()> {
@@ -995,9 +1013,10 @@ fn transition(c: &Connection, path: &str, new: Option<&str>) -> urdr::Result<()>
     if old.as_ref().and_then(|o| o.blob.as_deref()) == new {
         return Ok(());
     }
-    // a tree being seeded is not followed: its seed compares every path that can differ with the base as it is then
+    // a tree being seeded follows too: its seed read the base before this move, and a path the seed finds equal to the
+    // base has no row of its own, so the tree would see the base's new content as its own
     let trees: Vec<i64> = c
-        .prepare("select id from tree where state != 'seeding'")?
+        .prepare("select id from tree")?
         .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     for t in trees {
