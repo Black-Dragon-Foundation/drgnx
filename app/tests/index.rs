@@ -3,6 +3,7 @@
 
 use drgnx::frame::{App, Changed};
 use drgnx::index::{Held, Missing, View};
+use drgnx::link::Msg;
 use drgnx::settings::Files;
 use erindi::stub::Stub;
 use runstav::methods::search::{IndexState, PauseWhy};
@@ -48,19 +49,26 @@ async fn woken(app: &App) {
         .unwrap();
 }
 
-/// Polls the hub link until WHAT holds. Each round waits for the link to say something: a message that is no read (the
-/// hub's state) wakes the poll first, so one wake is not one read. A link that never says it fails the test in seconds.
-async fn polled(app: &mut App, what: impl Fn(&App) -> bool) {
-    for _ in 0..8 {
-        stund::timeout(std::time::Duration::from_secs(10), woken(app))
-            .await
-            .expect("the hub link said nothing in 10 s");
-        app.poll_hub().unwrap();
-        if what(app) {
-            return;
+/// Waits for the hub link to tell the UI thread the message WANT accepts (the index's read, not the hub's state that may
+/// come first). Every message on the way is handled as the run loop handles it. One bound for the whole wait: a link that
+/// never says it fails the test in seconds.
+async fn told(app: &mut App, want: impl Fn(&Msg) -> bool) {
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            woken(app).await;
+            let (_, msgs) = app.poll_hub_told().unwrap();
+            if msgs.iter().any(&want) {
+                return;
+            }
         }
-    }
-    panic!("the hub link never said what the test waits for");
+    })
+    .await
+    .expect("the hub link never told the UI thread the message the test waits for");
+}
+
+/// The index's read.
+fn is_read(m: &Msg) -> bool {
+    matches!(m, Msg::Index(_))
 }
 
 /// The next request of METHOD (the ones before it are dropped).
@@ -128,7 +136,8 @@ async fn opened(stub: &mut Stub, dir: &Path, state: Value) -> (App, PathBuf) {
     let mut app = app_at(dir, stub.socket());
     assert_eq!(app.open_path(&root).unwrap(), Changed::Redraw);
     // the first read answered: the state shows, and the store is followed after the list
-    polled(&mut app, |a| a.index_state().is_ok()).await;
+    told(&mut app, is_read).await;
+    assert!(app.index_state().is_ok());
     assert_eq!(
         until(stub, "search/status").await["params"]["root"],
         root.to_string_lossy().as_ref()
@@ -206,11 +215,7 @@ async fn a_bus_change_of_the_root_rereads_the_status_once() {
     // the hub says the root is running now: one change, one read
     stub.answer("search/status", status(json!({"kind": "running"}), 4));
     stub.push(&change(1));
-    polled(&mut app, |a| {
-        a.index_state()
-            .is_ok_and(|v| v.state == IndexState::Running)
-    })
-    .await;
+    told(&mut app, is_read).await;
     assert_eq!(stub.next().await["method"], "search/status");
     assert!(stub.try_next().is_none(), "one change is one read");
     let v = app.index_state().unwrap();
@@ -242,11 +247,7 @@ async fn a_resync_rereads_the_status_and_an_older_answer_is_dropped() {
     let (mut app, _root) = opened(&mut stub, dir.path(), json!({"kind": "idle"})).await;
     stub.answer("search/status", status(json!({"kind": "stopped"}), 7));
     stub.push(&resync(9));
-    polled(&mut app, |a| {
-        a.index_state()
-            .is_ok_and(|v| v.state == IndexState::Stopped)
-    })
-    .await;
+    told(&mut app, is_read).await;
     assert_eq!(stub.next().await["method"], "search/status");
     assert!(stub.try_next().is_none());
     let v = app.index_state().unwrap();

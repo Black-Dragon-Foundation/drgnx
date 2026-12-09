@@ -453,6 +453,33 @@ impl App {
         }
     }
 
+    /// Open DOC as a text view in the app's documents.
+    pub fn open_text_view(
+        &mut self,
+        doc: skjal::Document,
+    ) -> villa::Result<tafl::Obj<mynd::view::ViewModel>> {
+        let docs = self.docs.documents();
+        let id = docs.open_text(doc);
+        docs.open_view(&mut self.engine, id)
+    }
+
+    /// Run `file.save` for view V: the file is written on the work pool and its receipt lands at a later frame
+    /// ([`App::frame_layers`] calls `land_saves`, so a failed write is a notice then); a refusal is a notice at once.
+    pub fn save_view(&mut self, v: tafl::Obj<mynd::view::ViewModel>) -> villa::Result<()> {
+        mynd::save::run(
+            &self.registry,
+            self.docs.documents(),
+            &mut self.engine,
+            v,
+            &self.notices,
+        )
+    }
+
+    /// How many saves are on the pool, their receipts not landed.
+    pub fn saves_pending(&mut self) -> usize {
+        self.docs.documents().saves_pending()
+    }
+
     /// Turns readable while an override of a chrome part changed on disk (none: nothing is watched).
     pub fn chrome_watch_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
         self.docs.watch_fd()
@@ -465,21 +492,26 @@ impl App {
 
     /// Take what the hub link posted (never waits): the settings it read again show at once.
     pub fn poll_hub(&mut self) -> villa::Result<Changed> {
+        self.poll_hub_told().map(|(changed, _)| changed)
+    }
+
+    /// [`App::poll_hub`], and the messages it took, in the order the link posted them (a test waits for the exact one).
+    pub fn poll_hub_told(&mut self) -> villa::Result<(Changed, Vec<Msg>)> {
         // a settings message only says to read them again (the settings' own watch says what changed); an index message
         // carries a read, and this is the one place that decides which read is the newer one
         let told = self.inbox.take();
         let settings = self.poll_settings()?;
         // an override of a chrome part that changed on disk is in at once
         let mut shown = self.docs.reload(&mut self.engine);
-        for m in told {
+        for m in &told {
             match m {
                 Msg::Settings => {}
-                Msg::Model(m) => self.model = Some(*m),
+                Msg::Model(m) => self.model = Some(**m),
                 Msg::Index(read) => {
                     // a read of a project that is closed now is dropped
                     let open = self.project.as_ref().map(|p| p.root().to_string_lossy());
                     if open.as_deref() == Some(read.root.as_str()) {
-                        shown |= self.held.accept(&mut self.engine, *read);
+                        shown |= self.held.accept(&mut self.engine, (**read).clone());
                     }
                 }
                 Msg::Hub => {
@@ -493,10 +525,10 @@ impl App {
         if shown {
             self.sync_chrome();
             if self.all_dirty() == Changed::Redraw {
-                return Ok(Changed::Redraw);
+                return Ok((Changed::Redraw, told));
             }
         }
-        Ok(settings)
+        Ok((settings, told))
     }
 
     /// The fonts (read only: `poll_settings` is their one writer).
