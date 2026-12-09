@@ -815,6 +815,7 @@ fn raise_sets_the_scope_that_hit_not_the_run() {
         assert_eq!(b.limits(&run), [lim(50.0, Unit::Usd)]);
         assert_eq!(left(b, &w, Unit::Usd), Some(5.0));
         assert!(got.held.is_empty(), "{got:?}");
+        f.end_now().await;
     })
 }
 
@@ -865,6 +866,7 @@ fn raise_keeps_the_scopes_other_units() {
         let mut want = vec![lim(8.0, Unit::Usd), lim(0.2, Unit::LimitShare)];
         want.sort_by_key(|l| l.unit);
         assert_eq!(got, want);
+        f.end_now().await;
     })
 }
 
@@ -903,6 +905,7 @@ fn raise_without_resume_leaves_sessions_paused() {
             c.data.unwrap()["raised"],
             json!([{"amount": 2.0, "unit": "usd"}])
         );
+        f.end_now().await;
     })
 }
 
@@ -932,6 +935,7 @@ fn a_settled_card_is_refused() {
         assert!(e.message.contains("already settled"), "{}", e.message);
         // the refused raise set nothing
         assert_eq!(f.core.budgets.limits(&w), [lim(2.0, Unit::Usd)]);
+        f.end_now().await;
     })
 }
 
@@ -952,6 +956,7 @@ fn a_non_budget_card_is_refused() {
         .unwrap_err();
         assert!(e.message.contains("not a budget card"), "{}", e.message);
         assert!(f.core.budgets.limits(&w).is_empty());
+        f.end_now().await;
     })
 }
 
@@ -983,5 +988,6 @@ fn a_session_an_ancestor_still_holds_is_named() {
             }]
         );
         assert!(got.resumed.is_empty(), "{got:?}");
+        f.end_now().await;
     })
 }

@@ -875,6 +875,7 @@ fn the_gate_reads_the_front_settings_and_announces_a_new_card() {
         assert_eq!(ev["data"]["id"], id);
         assert_eq!(ev["data"]["kind"], "matrix");
         assert_eq!(ev["data"]["title"], "commit: git commit");
+        f.end_now().await;
     })
 }
 
@@ -902,6 +903,7 @@ fn presence_sets_the_away_flag_and_answers_it() {
                 .unwrap()
         );
         assert_eq!(f.core.matrix.active_preset(0.0), Preset::Balanced);
+        f.end_now().await;
     })
 }
 
@@ -941,6 +943,7 @@ fn the_gate_reads_the_real_clock_for_the_time_presets() {
             .await
             .unwrap();
         assert_eq!(e.cell(a).verdict, verdict(Preset::Autonomous, a));
+        f.end_now().await;
     })
 }
 

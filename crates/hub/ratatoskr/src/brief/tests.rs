@@ -325,6 +325,7 @@ fn the_brief_carries_the_body() {
             "{}",
             b.text
         );
+        f.end_now().await;
     })
 }
 

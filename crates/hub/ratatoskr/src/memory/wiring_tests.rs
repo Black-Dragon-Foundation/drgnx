@@ -84,6 +84,7 @@ fn a_hooked_file_write_is_a_fact_made_by_the_agent_whatever_its_words_say() {
         );
         assert_eq!(m.fields.source.words, None);
         assert_eq!(m.fields.source.actor, "claude:s1");
+        f.end_now().await;
     })
 }
 
@@ -115,5 +116,6 @@ fn the_timer_runs_the_weekly_memory_check() {
             1,
             "the beat ran the check and kept when it ran"
         );
+        f.end_now().await;
     })
 }

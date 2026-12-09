@@ -944,6 +944,7 @@ mod tests {
                 crate::agent_core::serve(&front, &user, kill).await,
                 "crate::agent_core::serve",
             );
+            front.end_now().await;
         })
     }
 }

@@ -37,6 +37,7 @@ impl Fx {
     /// come back as a restart brings them ([`crate::agents::Hub::resume_all`]).
     pub async fn restart(self) -> Fx {
         self.front.core.agents.shutdown().await;
+        self.front.end_now().await;
         let Fx {
             dir,
             front,
@@ -206,6 +207,7 @@ fn fork_keeps_the_lock() {
         };
         assert!(e.message.contains("refused"), "{}", e.message);
         assert_eq!(fx.logged("b.log", "session/fork").len(), 1, "it was a fork");
+        fx.front.end_now().await;
     })
 }
 
@@ -235,6 +237,7 @@ fn fork_failure_falls_back_to_summary() {
             .prompt(&l.acp, vec![block], None)
             .await
             .expect("the session is alive");
+        fx.front.end_now().await;
     })
 }
 
@@ -249,6 +252,7 @@ fn gemini_lands_as_summary() {
         assert_eq!(l.level, Some(RestoreLevel::Summary));
         assert!(l.level_why.is_some());
         assert_eq!(fx.logged("g.log", "session/new").len(), 1);
+        fx.front.end_now().await;
     })
 }
 
@@ -292,6 +296,7 @@ fn the_queue_is_kept_in_the_sessions_row() {
                 .join(format!("hub/transcripts/{sid}.queue.json"))
                 .exists()
         );
+        fx.front.end_now().await;
     })
 }
 
@@ -317,6 +322,7 @@ fn the_status_names_the_busy_sessions() {
         assert_eq!(fx.front.status().busy, vec![sid.clone()]);
         s.flow.written.send_modify(|w| *w += 1);
         assert!(fx.front.status().busy.is_empty(), "written: idle again");
+        fx.front.end_now().await;
     })
 }
 
@@ -352,5 +358,6 @@ fn a_session_is_busy_until_its_last_step_is_written() {
         // the writer wrote it
         s.flow.written.send_modify(|w| *w += 1);
         assert_eq!(agents.busy_count(), 0, "written: idle again");
+        fx.front.end_now().await;
     })
 }

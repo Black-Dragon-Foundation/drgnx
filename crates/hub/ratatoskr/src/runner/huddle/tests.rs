@@ -245,5 +245,6 @@ fn a_card_settles_its_huddle_after_a_restart() {
         let hub = Huddles::default();
         hub.card_settled(&f, card).await;
         assert_eq!(hub.get(&f, "h1").await.unwrap().state, HuddleState::Closed);
+        f.end_now().await;
     })
 }

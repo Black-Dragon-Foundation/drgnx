@@ -51,6 +51,7 @@ fn editor_endpoint_is_dropped() {
         names(json!([])).await;
         let env = vars(json!([{"name": "DRGNX_BROWSER_CDP", "value": "ws://elsewhere"}]));
         assert!(module_env(&f, Some(env.as_slice())).unwrap().is_empty());
+        f.end_now().await;
     })
 }
 

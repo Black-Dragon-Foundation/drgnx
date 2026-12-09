@@ -258,6 +258,7 @@ fn bind_resolves_the_root_to_its_project_top_level() {
         assert_eq!(role, Some(Role::Worker));
         let listed = list(&w.f, &user(), Empty {}).await.unwrap();
         assert_eq!(listed.bindings, vec![row]);
+        w.f.end_now().await;
     })
 }
 
@@ -295,6 +296,7 @@ fn bind_refuses_home_and_a_non_project() {
                 .bindings
                 .is_empty()
         );
+        w.f.end_now().await;
     })
 }
 
@@ -333,6 +335,7 @@ fn an_agent_connection_cannot_bind() {
             .bindings
             .is_empty()
     );
+    w.f.end_now().await;
 })
 }
 
@@ -368,6 +371,7 @@ fn attach_fills_the_role_from_a_user_binding() {
         // the guard's drop detaches the bridge
         drop(a.guard);
         assert!(w.f.core.outside.get(id).is_none());
+        w.f.end_now().await;
     })
 }
 
@@ -393,6 +397,7 @@ fn attach_without_a_binding_has_no_role() {
             .map(|t| t.name().to_owned())
             .collect();
         assert_eq!(names(w.f.mcp.outside_list_for(&a.who)), today);
+        w.f.end_now().await;
     })
 }
 
@@ -406,6 +411,7 @@ fn a_binding_for_another_kind_or_root_gives_nothing() {
         let a = w.attach(&w.root).await;
         assert_eq!(a.who.outside_role(), None);
         assert!(who_for(&w.f, &agent(a.who.id().unwrap())).await.is_err());
+        w.f.end_now().await;
     })
 }
 
@@ -452,6 +458,7 @@ fn an_unbind_applies_to_a_live_bridge_at_its_next_call() {
             e.contains("plan_read needs the user's binding for claude agents"),
             "{e}"
         );
+        w.f.end_now().await;
     })
 }
 
@@ -482,6 +489,7 @@ fn an_unknown_ext_id_is_refused_not_a_worker() {
         // a session id the hub does not hold keeps today's worker column
         let (who, _) = who_for(&w.f, &agent("s-gone")).await.unwrap();
         assert_eq!(who.role, Some(Role::Worker));
+        w.f.end_now().await;
     })
 }
 
@@ -546,6 +554,7 @@ fn an_outside_write_is_a_tx_with_its_ext_actor() {
             .await
             .unwrap();
         assert!(gone, "the revert retired the plan");
+        w.f.end_now().await;
     })
 }
 
@@ -631,6 +640,7 @@ fn an_outside_actor_reaches_only_the_listed_methods_through_exec() {
                 assert!(!e.contains("not open to an outside agent"), "{method}: {e}");
             }
         }
+        w.f.end_now().await;
     })
 }
 
@@ -677,6 +687,7 @@ fn an_imported_record_of_the_project_is_the_agents_and_one_outside_is_not() {
                 .await
                 .unwrap();
         assert_eq!(r, (true, false));
+        w.f.end_now().await;
     })
 }
 
@@ -712,6 +723,7 @@ fn another_projects_plan_is_refused_to_a_bound_agent() {
         p["project"] = json!(theirs);
         assert!(w.exec(id, "plans/write", p).await.is_err());
         assert_eq!(w.cards().await, 0);
+        w.f.end_now().await;
     })
 }
 
@@ -740,6 +752,7 @@ fn a_bound_outside_agent_lists_the_four_tools() {
                 .map(|s| (*s).to_owned()),
         );
         assert_eq!(names, want);
+        w.f.end_now().await;
     })
 }
 
@@ -765,6 +778,7 @@ fn an_unbound_one_lists_todays_tools() {
                 .iter()
                 .any(|n| norn::tools::outside_tool_names().contains(&n.as_str()))
         );
+        w.f.end_now().await;
     })
 }
 
@@ -791,6 +805,7 @@ fn an_any_binding_binds_every_kind_and_a_kind_binding_wins() {
         assert_eq!(other.who.outside_role(), None);
         // no bridge is of the kind `any`
         assert!(Identity::outside("any", 1, Some(1.0), None).is_err());
+        w.f.end_now().await;
     })
 }
 
@@ -831,6 +846,7 @@ fn a_record_is_own_for_every_agent_under_the_same_binding() {
         let r = w.tool(&c.who, "plan_write", again).await;
         assert!(r.is_err(), "{r:?}");
         assert!(w.cards().await > before);
+        w.f.end_now().await;
     })
 }
 
@@ -881,6 +897,7 @@ fn a_bound_agent_is_served_the_tier_its_bridge_asked_for() {
                 .map(|t| t.name().to_owned())
                 .collect();
         assert_eq!(today, at_full);
+        w.f.end_now().await;
     })
 }
 
@@ -923,6 +940,7 @@ fn plan_write_by_a_bound_worker_outside_agent_creates_its_plan() {
             .await
             .unwrap();
         assert!(read.contains("one, again"), "{read}");
+        w.f.end_now().await;
     })
 }
 
@@ -943,6 +961,7 @@ fn a_bound_chat_outside_agent_cannot_change_the_graph() {
             "{e}"
         );
         assert!(!w.root.join("docs/plans/org/mine.md").exists());
+        w.f.end_now().await;
     })
 }
 
@@ -983,6 +1002,7 @@ fn records_write_on_a_users_spec_asks_and_writes_nothing() {
             .unwrap();
         let v: Value = serde_json::from_str(&again).unwrap();
         assert_eq!(v["version"], json!(version));
+        w.f.end_now().await;
     })
 }
 
@@ -1064,6 +1084,7 @@ fn a_status_done_grant_lets_an_outside_agent_mark_done_under_it() {
         .await
         .unwrap_err();
     assert!(e.contains("marking a task done asks the user first"), "{e}");
+    w.f.end_now().await;
 })
 }
 
@@ -1122,6 +1143,7 @@ fn my_grants_lists_only_the_callers_own() {
             assert!(!text.contains(not.as_str()), "{not} in {text}");
         }
         assert!(text.starts_with("2 grants apply to you"), "{text}");
+        w.f.end_now().await;
     })
 }
 
@@ -1164,6 +1186,7 @@ fn an_outside_agent_only_asks_to_mark_done() {
         assert!(e.starts_with("an agent may not approve a record"), "{e}");
         assert!(!w.root.join("docs/specs/org/mine.md").exists());
         assert_eq!(w.cards().await, cards, "the approval made no card");
+        w.f.end_now().await;
     })
 }
 
@@ -1191,6 +1214,7 @@ fn an_outside_agent_never_parks() {
             .await
             .unwrap_err();
         assert!(e.contains("agents never defer"), "{e}");
+        w.f.end_now().await;
     })
 }
 
@@ -1256,6 +1280,7 @@ fn a_pid_alone_id_owns_nothing() {
                 .await
                 .unwrap();
         assert_eq!(r, (false, true, false));
+        w.f.end_now().await;
     })
 }
 
@@ -1323,6 +1348,7 @@ fn ownership_is_per_binding_not_per_process_or_kind() {
                 .await
                 .unwrap();
         assert!(c);
+        w.f.end_now().await;
     })
 }
 
@@ -1385,6 +1411,7 @@ fn bind_refuses_a_binding_another_writer_made() {
     assert!(e.message.contains("never counts"), "{}", e.message);
     let a = w.attach(&w.root).await;
     assert_eq!(a.who.outside_role(), None);
+    w.f.end_now().await;
 })
 }
 
@@ -1418,6 +1445,7 @@ fn a_claimed_folder_other_than_the_bridges_is_refused() {
             .unwrap_err();
         names_both(&e, &w.root, &w.other);
         assert!(!w.root.join("docs/plans/org/mine.md").exists());
+        w.f.end_now().await;
     })
 }
 
@@ -1434,6 +1462,7 @@ fn a_symlink_to_the_bridges_folder_is_accepted() {
         assert_eq!(a.who.outside_role(), Some(Role::Worker));
         let (who, _) = who_for(&w.f, &agent(a.who.id().unwrap())).await.unwrap();
         assert_eq!(who.role, Some(Role::Worker));
+        w.f.end_now().await;
     })
 }
 
@@ -1476,6 +1505,7 @@ fn a_bridge_that_changes_folder_is_refused_at_its_next_call() {
             .await
             .unwrap_err();
         names_both(&e, &w.root, &w.other);
+        w.f.end_now().await;
     })
 }
 
@@ -1567,6 +1597,7 @@ fn a_yes_lets_the_retry_through_once() {
         let m = card_in(&e);
         assert_ne!(m, n, "a spent yes asks again with a new card");
         assert_eq!(w.cards().await, 2);
+        w.f.end_now().await;
     })
 }
 
@@ -1587,6 +1618,7 @@ fn changed_arguments_ask_again() {
         assert!(w.card_data(n).await.get("spent").is_none());
         let r = w.exec(&id, "plans/write", first).await;
         assert!(r.is_ok(), "{r:?}");
+        w.f.end_now().await;
     })
 }
 
@@ -1606,6 +1638,7 @@ fn a_no_refuses_the_retry() {
         );
         assert_eq!(w.cards().await, 1);
         assert!(!w.task_title(&plan).await.contains("changed"));
+        w.f.end_now().await;
     })
 }
 
@@ -1621,6 +1654,7 @@ fn a_yes_never_opens_a_never_cap() {
         let e = w.exec(&id, "plans/write", p).await.unwrap_err();
         assert_eq!(e, "task.done is never allowed here");
         assert_ne!(w.task_of(&plan).await.1, "done");
+        w.f.end_now().await;
     })
 }
 
@@ -1664,6 +1698,7 @@ fn a_yes_ends_with_its_window() {
         };
         assert_ne!(m, n);
         assert_eq!(check(now + 1.0).await, Gate::Allow);
+        w.f.end_now().await;
     })
 }
 
@@ -1716,6 +1751,7 @@ fn a_no_lasts_the_once_window() {
         // the user answers the new card: a yes now lets the change through
         w.settle_at(m, "allow", now + window + 2.0).await;
         assert_eq!(check(now + window + 3.0).await, Gate::Allow);
+        w.f.end_now().await;
     })
 }
 
@@ -1745,6 +1781,7 @@ fn only_the_user_answers_a_change_card() {
         // the agent's retry still asks on the same card
         let e = w.exec(&id, "plans/write", p).await.unwrap_err();
         assert_eq!(card_in(&e), n);
+        w.f.end_now().await;
     })
 }
 
@@ -1807,6 +1844,7 @@ fn an_outside_agents_question_is_answered_through_message_reply() {
         // read once: the inbox is empty the second time
         let again = w.tool(&a.who, "read_inbox", json!({})).await.unwrap();
         assert!(!again.contains("blue"), "{again}");
+        w.f.end_now().await;
     })
 }
 
@@ -1878,6 +1916,7 @@ fn an_outside_settings_change_makes_a_card() {
                 .await,
             0
         );
+        w.f.end_now().await;
     })
 }
 
@@ -1898,6 +1937,7 @@ fn a_security_setting_is_refused_without_a_card() {
             .unwrap_err();
         assert!(e.contains("agents.hook-rules"), "{e}");
         assert!(w.setting_cards().await.is_empty());
+        w.f.end_now().await;
     })
 }
 
@@ -1934,6 +1974,7 @@ fn a_grant_never_skips_the_card_for_an_outside_agent() {
             .await,
             0
         );
+        w.f.end_now().await;
     })
 }
 
@@ -1984,6 +2025,7 @@ fn card_settle_applies_it() {
             .await,
             1
         );
+        w.f.end_now().await;
     })
 }
 
@@ -2023,6 +2065,7 @@ fn a_declined_card_changes_nothing() {
             .count("select count(*) from message where text like 'your settings request (card %): refused%'")
             .await;
         assert_eq!(told, 1);
+        w.f.end_now().await;
     })
 }
 
@@ -2061,6 +2104,7 @@ fn a_bound_outside_agent_reaches_the_debugger_and_an_unattached_id_does_not() {
                 .await
                 .unwrap_err();
         assert!(gone.contains(NOT_BOUND), "{gone}");
+        w.f.end_now().await;
     })
 }
 
@@ -2105,6 +2149,7 @@ fn a_bound_outside_agent_lists_and_reaches_the_stream_tools() {
             .await
             .unwrap_err();
         assert!(refused.contains("declared"), "{refused}");
+        w.f.end_now().await;
     })
 }
 
@@ -2136,6 +2181,7 @@ fn a_conflict_tool_refuses_an_outside_id_no_bridge_holds() {
                 .await
                 .unwrap_err();
         assert!(gone.contains(NOT_BOUND), "{gone}");
+        w.f.end_now().await;
     })
 }
 
@@ -2171,6 +2217,7 @@ fn a_full_bridge_gets_the_debug_tools_only_where_there_is_something_to_debug() {
             );
             assert!(!process.iter().any(|b| b == n), "{n} at process");
         }
+        w.f.end_now().await;
     })
 }
 
@@ -2199,5 +2246,6 @@ fn a_live_full_bridge_gets_the_debug_tools_when_its_project_begins_to_debug() {
             );
         }
         assert_eq!(tool_names(&process.borrow()), process_before);
+        w.f.end_now().await;
     })
 }

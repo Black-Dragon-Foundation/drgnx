@@ -137,6 +137,7 @@ fn keeps_the_sid_budget_task_and_queue() {
             "the queued message, once, in the new conversation"
         );
         assert!(!of(&prompts, &before).contains(&"later".to_string()));
+        fx.front.end_now().await;
     })
 }
 
@@ -165,6 +166,7 @@ fn rewind_after_agent_cancelled_answer_keeps_no_hold() {
         let snap = hub(&fx).find_process(&sid).unwrap().snapshot();
         assert!(snap.queue.is_empty(), "{:?}", snap.queue);
         assert_ne!(snap.paused, Some(true), "no hold is left on the session");
+        fx.front.end_now().await;
     })
 }
 
@@ -196,6 +198,7 @@ fn seq_continues_after_rewind() {
         let all = steps_of(&fx, &sid).await;
         let last = all.iter().find(|s| s.seq == end).unwrap();
         assert_eq!(last.acp, acp, "the step names the new conversation");
+        fx.front.end_now().await;
     })
 }
 
@@ -229,6 +232,7 @@ fn second_rewind_earlier_uses_the_steps_own_conversation() {
             .find(|s| s.seq == first)
             .and_then(|s| s.message_id);
         assert_eq!(forks[1]["messageId"], json!(at));
+        fx.front.end_now().await;
     })
 }
 
@@ -262,6 +266,7 @@ fn failed_launch_leaves_the_row_resumable() {
             resumed.last().map(|r| r["sessionId"].clone()),
             Some(json!(a))
         );
+        fx.front.end_now().await;
     })
 }
 
@@ -281,6 +286,7 @@ fn summary_without_a_message_is_refused() {
         let s = hub(&fx).find_process(&sid).unwrap();
         assert!(!s.is_closed() && s.status() != SessionStatus::Exited);
         assert_eq!(row_acp(&fx, &sid).await, a);
+        fx.front.end_now().await;
     })
 }
 
@@ -301,6 +307,7 @@ fn runs_with_no_live_session() {
         assert_eq!(level, RestoreLevel::Message);
         assert!(fresh.find_process(&sid).is_ok());
         assert_ne!(row_acp(&fx, &sid).await.unwrap(), a);
+        fx.front.end_now().await;
     })
 }
 
@@ -317,6 +324,7 @@ fn a_gone_session_is_session_gone() {
             panic!("a rewind of a finished session ran")
         };
         assert!(e.message.contains(SESSION_GONE), "{}", e.message);
+        fx.front.end_now().await;
     })
 }
 
@@ -344,6 +352,7 @@ fn first_prompt_reaches_the_agent() {
             ["again", "later"],
             "the first prompt, then the queue saved behind it"
         );
+        fx.front.end_now().await;
     })
 }
 
@@ -361,6 +370,7 @@ fn no_first_prompt_at_message_level_means_no_turn() {
         hub(&fx).send(&sid, "probe".into()).unwrap();
         let prompts = prompted(&fx, "a.log", "probe").await;
         assert_eq!(of(&prompts, &after), ["probe"]);
+        fx.front.end_now().await;
     })
 }
 
@@ -395,6 +405,7 @@ fn spend_after_a_rewind_is_counted() {
         turn_end(&mut steps, &sid).await;
         // the fork's first reading (0.02, its second turn) counts from zero in the new conversation
         assert!((spent() - 0.03).abs() < 1e-9, "{}", spent());
+        fx.front.end_now().await;
     })
 }
 
@@ -451,6 +462,7 @@ fn fork_keeps_the_source_running() {
             (data["seq"].as_i64(), data["level"].as_str()),
             (Some(seq), Some("message"))
         );
+        fx.front.end_now().await;
     })
 }
 
@@ -481,6 +493,7 @@ fn fork_cross_provider_is_a_labelled_summary() {
             "{text}"
         );
         assert!(lines(&fx.dir.path().join("a.log"), "session/fork").is_empty());
+        fx.front.end_now().await;
     })
 }
 
@@ -519,5 +532,6 @@ fn fork_of_a_finished_session_reads_its_entity() {
         let b = row_acp(&fx, &started.id).await.unwrap();
         let prompts = prompted(&fx, "a.log", "go on").await;
         assert_eq!(of(&prompts, &b), ["go on"]);
+        fx.front.end_now().await;
     })
 }

@@ -176,6 +176,7 @@ fn second_agent_runs_from_the_checkpoint() {
             .unwrap()
             .unwrap();
         assert!(known, "the fork's branch {} has a stream", f.branch);
+        l.fx.front.end_now().await;
     })
 }
 
@@ -200,6 +201,7 @@ fn codex_new_cwd_is_marked_untrusted() {
             "{} in {configs:?}",
             f.path
         );
+        fx.front.end_now().await;
     })
 }
 
@@ -255,6 +257,7 @@ fn has_no_task_or_job() {
                 .await
                 .unwrap();
         assert_eq!(works_on, 0);
+        l.fx.front.end_now().await;
     })
 }
 
@@ -300,6 +303,7 @@ fn the_handlers_writes_are_the_agents_records() {
             Some("one\ntwo\n")
         );
         assert_eq!(mine[0].2, t.sid, "the writer is the agent's session");
+        t.fx.front.end_now().await;
     })
 }
 
@@ -341,6 +345,7 @@ fn compare_names_author_and_step() {
         assert_eq!(h.theirs_text, "two\n");
         assert_eq!(h.author, Some(json!({"kind": "agent", "session": t.sid})));
         assert_eq!(h.session.as_deref(), Some(t.sid.as_str()));
+        t.fx.front.end_now().await;
     })
 }
 
@@ -391,6 +396,7 @@ fn drop_frees_the_tree_and_keeps_compare() {
         )
         .await;
         assert!(r.is_err(), "{r:?}");
+        t.fx.front.end_now().await;
     })
 }
 
@@ -441,6 +447,7 @@ fn take_writes_whole_hunks_into_the_worktree() {
             .unwrap()
             .unwrap();
         assert!(found, "no take {op} of the trunk is the take across");
+        t.fx.front.end_now().await;
     })
 }
 
@@ -514,6 +521,7 @@ fn redo_puts_back_what_the_revert_undid() {
                 && p["text"].as_str().is_some_and(|t| t.contains("redid"))),
             "{prompts:?}"
         );
+        l.fx.front.end_now().await;
     })
 }
 
@@ -546,5 +554,6 @@ fn redo_keeps_the_users_conflicting_edit() {
         )
         .await;
         assert!(other.is_err(), "{other:?}");
+        l.fx.front.end_now().await;
     })
 }

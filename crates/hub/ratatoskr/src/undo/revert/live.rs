@@ -393,6 +393,7 @@ fn stops_the_sessions_jobs_first() {
             .unwrap();
         assert_eq!(l.fx.read("a.txt"), FIVE);
         assert_eq!(a.conversation, w::ConversationRestore::Restored);
+        l.fx.front.end_now().await;
     })
 }
 
@@ -416,6 +417,7 @@ fn cancels_queued_jobs() {
         .await
         .unwrap();
         assert!(!marker.exists(), "the queued job never started");
+        l.fx.front.end_now().await;
     })
 }
 
@@ -445,6 +447,8 @@ fn restart_between_code_and_conversation_finishes() {
         assert_eq!(l.reverts(&f2), 1);
         let svc = crate::streams::service_of(&f2).unwrap();
         assert!(crate::streams::revert::running(&svc).await.is_empty());
+        f2.end_now().await;
+        l.fx.front.end_now().await;
     })
 }
 
@@ -464,6 +468,8 @@ fn restart_after_the_conversation_does_not_rewind_again() {
         assert_eq!(l.forks(), 1, "one session/fork in the mock's log");
         assert_eq!(row_acp(&l.fx, &l.sid).await, rewound);
         assert_eq!(l.reverts(&f2), 1);
+        f2.end_now().await;
+        l.fx.front.end_now().await;
     })
 }
 
@@ -481,6 +487,8 @@ fn restart_after_the_commit_is_quiet() {
         finish_pending(&f2).await;
         assert_eq!(snapshot::head_of(&l.wt()), head);
         assert_eq!(git(&l.wt(), &["rev-list", "--count", "HEAD"]), count);
+        f2.end_now().await;
+        l.fx.front.end_now().await;
     })
 }
 
@@ -506,6 +514,9 @@ fn restart_finishing_twice_changes_nothing() {
         assert_eq!(row_acp(&l.fx, &l.sid).await, acp);
         assert_eq!(l.forks(), forks);
         assert_eq!(l.reverts(&f3), 1);
+        f2.end_now().await;
+        f3.end_now().await;
+        l.fx.front.end_now().await;
     })
 }
 
@@ -524,6 +535,7 @@ fn a_runners_patch_after_the_revert_is_kept_not_applied() {
         assert_eq!(a.kept_patches, ["job-remote-1"]);
         assert_eq!(l.fx.read("a.txt"), FIVE);
         assert!(!patch_returned(&l.fx.front, &l.sid, "job-remote-2"));
+        l.fx.front.end_now().await;
     })
 }
 
@@ -580,6 +592,7 @@ fn an_out_of_band_edit_is_the_agents_step() {
         .await
         .unwrap();
         assert_eq!(l.fx.read("a.txt"), "base\n");
+        fx.front.end_now().await;
     })
 }
 
@@ -630,6 +643,7 @@ fn a_long_shell_step_is_its_own_edit() {
         .await
         .unwrap();
         assert_eq!(l.fx.read("a.txt"), "base\n");
+        fx.front.end_now().await;
     })
 }
 
@@ -673,5 +687,6 @@ fn manager_is_told() {
             .collect();
         assert_eq!(told.len(), 1, "{prompts:?}");
         assert!(told[0].contains(&l.sid), "{}", told[0]);
+        fx.front.end_now().await;
     })
 }

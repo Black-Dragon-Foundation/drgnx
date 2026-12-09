@@ -755,6 +755,7 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(e.message.contains("names its view file"), "{}", e.message);
+            front.end_now().await;
         })
     }
 

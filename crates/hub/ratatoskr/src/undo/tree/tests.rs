@@ -220,6 +220,7 @@ fn commit_nothing_is_none() {
             commit_in_sandbox(&f, "s1", &wt, &paths, "revert").await,
             Ok(None)
         );
+        f.end_now().await;
     })
 }
 
@@ -249,6 +250,7 @@ fn commit_takes_only_its_paths() {
         assert_eq!(sh(&wt, &["diff", "--cached", "--name-only"]), "other.txt");
         assert_eq!(sh(&wt, &["diff", "--name-only"]), "");
         assert!(!wt.join(".git").join(COMMIT_INDEX).exists());
+        f.end_now().await;
     })
 }
 
@@ -382,6 +384,7 @@ fn fork_tree_equals_the_checkpoint() {
         );
         // the source is left as it is
         assert_eq!(eitri::fs::read_to_string(wt.join("a.txt")).unwrap(), "two");
+        f.end_now().await;
     })
 }
 
@@ -511,6 +514,7 @@ fn fork_of_a_snapshot_task_imports_through_the_bundle() {
         let tree = fork_tree(&f, &t, "s9abcdef12").await.unwrap();
         assert_eq!(tree.base, head, "the fork starts at the task's own commit");
         assert_eq!(listing(&tree.path), [("a.txt".into(), "two".into())]);
+        f.end_now().await;
     })
 }
 
@@ -536,5 +540,6 @@ fn fork_tree_falls_back_to_the_worktree_base() {
                 ("new.txt".into(), "n".into())
             ]
         );
+        f.end_now().await;
     })
 }

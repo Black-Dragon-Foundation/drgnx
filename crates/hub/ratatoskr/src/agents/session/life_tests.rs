@@ -71,6 +71,7 @@ fn two_resumes_of_a_closed_session_launch_one_agent() {
         let resumes =
             fx.logged("a.log", "session/resume").len() + fx.logged("a.log", "session/load").len();
         assert_eq!(resumes, 1, "one agent launched");
+        fx.front.end_now().await;
     })
 }
 
@@ -102,6 +103,7 @@ fn an_agent_crash_waits_for_the_user_and_a_send_resumes_it() {
             "a send resumes it"
         );
         assert!(until_logged(&fx, "session/resume", 1).await >= 1);
+        fx.front.end_now().await;
     })
 }
 
@@ -131,6 +133,7 @@ fn a_kill_leaves_a_tombstone_and_no_live_session() {
             ),
             "{row:?}"
         );
+        fx.front.end_now().await;
     })
 }
 
@@ -149,6 +152,7 @@ fn a_sessions_snapshot_says_since_from_its_row() {
         };
         assert!(matches!(row.life, life::Life::Closed { .. }), "{row:?}");
         assert_eq!(s.snapshot().since, Some(row.since as f64 / 1000.0));
+        fx.front.end_now().await;
     })
 }
 
@@ -214,6 +218,7 @@ fn a_send_queued_during_a_resume_is_delivered_by_the_new_launch() {
         })
         .await;
         assert!(got.is_ok(), "the send reached the new launch's agent");
+        fx.front.end_now().await;
     })
 }
 
@@ -247,6 +252,7 @@ fn a_stop_during_a_resume_ends_the_session() {
             ),
             "{row:?}"
         );
+        fx.front.end_now().await;
     })
 }
 
@@ -275,6 +281,7 @@ fn a_kill_during_a_resume_leaves_no_process() {
         })
         .await;
         assert!(gone.is_ok(), "no agent process is left over");
+        fx.front.end_now().await;
     })
 }
 
@@ -330,6 +337,7 @@ fn two_wakes_after_a_restart_launch_one_agent() {
         assert!(a.is_ok() && b.is_ok(), "both wakes delivered: {a:?} {b:?}");
         until_said(&fx, "job b done").await;
         assert_eq!(resumes(&fx), 1, "one agent launched");
+        fx.front.end_now().await;
     })
 }
 
@@ -362,6 +370,7 @@ fn a_send_to_an_exited_session_after_a_restart_is_delivered_by_one_relaunch() {
             .expect("the send is taken");
         until_said(&fx, "after the restart").await;
         assert_eq!(resumes(&fx), 1, "one relaunch");
+        fx.front.end_now().await;
     })
 }
 
@@ -399,6 +408,7 @@ fn a_restarts_failed_launch_arms_its_retry_on_the_cell() {
             "{:?}",
             cell.life()
         );
+        fx.front.end_now().await;
     })
 }
 
@@ -446,6 +456,7 @@ fn failed_resume_attempt_keeps_the_socket() {
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock
         );
         assert!(still, "the client's connection was cut by a launch attempt");
+        fx.front.end_now().await;
     })
 }
 
@@ -476,5 +487,6 @@ fn the_always_grants_read_back_from_their_records() {
             .unwrap();
         assert_eq!(load_grants(&fx.front.writer.db, "s1").await, [g]);
         assert!(load_grants(&fx.front.writer.db, "s2").await.is_empty());
+        fx.front.end_now().await;
     })
 }

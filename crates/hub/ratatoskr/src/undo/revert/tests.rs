@@ -246,6 +246,7 @@ fn a_card_is_a_row_and_is_applied_once() {
         assert_eq!(fx.row(card.preview_id).state, spor::RevertState::Done);
         let e = fx.apply(card.preview_id, None, vec![]).await.unwrap_err();
         assert!(e.message.starts_with("stale:"), "{e:?}");
+        fx.f.end_now().await;
     })
 }
 
@@ -274,6 +275,7 @@ fn a_revert_puts_its_files_into_the_streams() {
             .unwrap()
             .unwrap();
         assert!(n > 0, "the revert made no take");
+        fx.f.end_now().await;
     })
 }
 
@@ -308,6 +310,7 @@ fn a_runners_patch_is_held_on_the_running_row() {
         .unwrap();
         assert!(patch_returned(&fx.f, "s1", "job-1"));
         assert_eq!(fx.row(saved.id).held, ["job-1"]);
+        fx.f.end_now().await;
     })
 }
 
@@ -339,6 +342,7 @@ fn a_finished_worker_reverts_code_decisions_and_commit() {
         assert_eq!(a.conversation, card.conversation);
         assert!(fx.running().is_empty());
         assert_eq!(fx.row(card.preview_id).state, spor::RevertState::Done);
+        fx.f.end_now().await;
     })
 }
 
@@ -353,6 +357,7 @@ fn no_commit_when_head_is_unchanged() {
         assert_eq!(a.commit, None);
         assert_eq!(snapshot::head_of(&fx.wt), head);
         assert_eq!(fx.read("a.txt").as_deref(), Some(FIVE));
+        fx.f.end_now().await;
     })
 }
 
@@ -367,6 +372,7 @@ fn commits_after_the_step_get_one_forward_commit() {
         let log = sh(&fx.wt, &["log", "--format=%s"]);
         assert_eq!(log, "revert to step 2 of session s1\nagent\nbase");
         assert_eq!(a.commit, snapshot::head_of(&fx.wt));
+        fx.f.end_now().await;
     })
 }
 
@@ -383,6 +389,7 @@ fn users_later_edit_is_merged_not_overwritten() {
         let a = fx.apply(card.preview_id, None, vec![]).await.unwrap();
         assert_eq!(fx.read("a.txt").as_deref(), Some("l1\nl2\nl3\nl4\nU5\n"));
         assert!(a.skipped.is_empty(), "{:?}", a.skipped);
+        fx.f.end_now().await;
     })
 }
 
@@ -423,6 +430,8 @@ fn users_conflicting_edit_is_kept_unless_chosen() {
         assert_eq!(fx.read("a.txt").as_deref(), Some(FIVE));
         let kept = snapshot::blob(&fx.root, &fx.wt, &a.undone, "a.txt").unwrap();
         assert_eq!(String::from_utf8(kept).unwrap(), mine);
+        fx.f.end_now().await;
+        fx.f.end_now().await;
     })
 }
 
@@ -443,6 +452,7 @@ fn an_edited_answer_writes_its_text() {
         .await
         .unwrap();
         assert_eq!(fx.read("a.txt").as_deref(), Some("E1\n"));
+        fx.f.end_now().await;
     })
 }
 
@@ -461,6 +471,7 @@ fn roll_back_mine_keeps_the_users_version_under_undone() {
         assert_eq!(fx.read("a.txt").as_deref(), Some(FIVE));
         let kept = snapshot::blob(&fx.root, &fx.wt, &a.undone, "a.txt").unwrap();
         assert_eq!(String::from_utf8(kept).unwrap(), mine);
+        fx.f.end_now().await;
     })
 }
 
@@ -479,6 +490,7 @@ fn stale_preview_is_refused() {
         // a preview is used once
         let e = fx.apply(card.preview_id, None, vec![]).await.unwrap_err();
         assert!(e.message.starts_with("stale:"), "{e:?}");
+        fx.f.end_now().await;
     })
 }
 
@@ -500,6 +512,7 @@ fn agent_class_is_refused() {
         };
         let e = preview(&fx.f, &agent, p).await.unwrap_err();
         assert!(e.message.starts_with("not-revertible:"), "{e:?}");
+        fx.f.end_now().await;
     })
 }
 
@@ -515,6 +528,7 @@ fn older_than_the_history_is_refused() {
         );
         let e = fx.preview().await.unwrap_err();
         assert!(e.message.starts_with("not-revertible:"), "{e:?}");
+        fx.f.end_now().await;
     })
 }
 
@@ -535,6 +549,7 @@ fn preview_by_decision_is_its_step() {
         .await
         .unwrap();
         assert_eq!((card.session.as_str(), card.seq), ("s1", 2));
+        fx.f.end_now().await;
     })
 }
 
@@ -577,5 +592,6 @@ fn a_pending_revert_is_finished_at_start_once() {
         finish_pending(&fx.f).await;
         assert_eq!(snapshot::head_of(&fx.wt), head);
         assert_eq!(fx.status_of(2).await.as_deref(), Some("withdrawn"));
+        fx.f.end_now().await;
     })
 }

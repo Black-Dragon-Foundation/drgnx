@@ -300,6 +300,7 @@ mod price_tests {
                 .await
                 .unwrap();
             assert_eq!(n, 3);
+            f.end_now().await;
         })
     }
 
@@ -325,6 +326,7 @@ mod price_tests {
                 .await;
             assert!(got.is_err());
             assert!(load(&f, "J", false).await.unwrap().is_none());
+            f.end_now().await;
         })
     }
 }
@@ -416,6 +418,7 @@ pub(crate) mod graph_plan_tests {
             assert_eq!(read(&f).await, None, "nothing before the approval");
             approve_job(&f, &user(), &id, None).await.unwrap();
             assert_eq!(read(&f).await, Some(crate::orch::policy::default_pack()));
+            f.end_now().await;
         })
     }
 
@@ -484,6 +487,7 @@ pub(crate) mod graph_plan_tests {
         };
         assert_eq!(profile_of(&f, &data, task(1)), "sonnet");
         assert_eq!(profile_of(&f, &data, task(2)), "opus");
+    f.end_now().await;
 })
     }
 
@@ -514,6 +518,7 @@ pub(crate) mod graph_plan_tests {
             .unwrap();
         assert_eq!(t2.row.role.as_deref(), Some("review"));
         assert_eq!(profile_of(&f, &data, t2), "opus");
+    f.end_now().await;
 })
     }
 
@@ -555,6 +560,7 @@ pub(crate) mod graph_plan_tests {
         let wants = crate::forecast::wants_from(&f, &id, &data);
         assert_eq!(wants[0].profile, "opus");
         assert_eq!(wants[0].model.as_deref(), Some("claude-opus-5-5"));
+    f.end_now().await;
 })
     }
 
@@ -606,6 +612,7 @@ pub(crate) mod graph_plan_tests {
                 .await
                 .unwrap();
             assert!(jobs.is_empty(), "{jobs:?}");
+            f.end_now().await;
         })
     }
 
@@ -638,6 +645,7 @@ pub(crate) mod graph_plan_tests {
             !warnings.iter().any(|w| w.starts_with("task 1 ")),
             "{warnings:?}"
         );
+    f.end_now().await;
 })
     }
 
@@ -678,6 +686,7 @@ pub(crate) mod graph_plan_tests {
         assert_eq!(b.usd_left(&id), Some(0.0));
         // one card for the plan, not one per unit
         assert!(b.spend(&scope, Unit::UsdEst, 1.0).is_empty());
+    f.end_now().await;
 })
     }
 
@@ -718,6 +727,7 @@ pub(crate) mod graph_plan_tests {
             );
             let s = summary(&f, &id, false).await.unwrap();
             assert_eq!(s.limits.len(), 1);
+            f.end_now().await;
         })
     }
 
@@ -766,6 +776,7 @@ pub(crate) mod graph_plan_tests {
                 .await
                 .unwrap();
             assert!(f.core.budgets.limits(&scope).is_empty());
+            f.end_now().await;
         })
     }
 
@@ -784,6 +795,7 @@ pub(crate) mod graph_plan_tests {
             assert_eq!(data_for(&data, "profiles", &format!("{id}#1")), None);
             let wants = crate::forecast::wants_from(&f, &id, &data);
             assert_eq!(wants[0].model.as_deref(), Some("claude-haiku-5-5"));
+            f.end_now().await;
         })
     }
 }
@@ -869,6 +881,7 @@ mod resume_tests {
             let e = resume(&f, &c, with_budget()).await.unwrap_err();
             assert!(e.message.contains("was never approved"), "{}", e.message);
             assert_eq!(status_of(&f).await, "stopped");
+            f.end_now().await;
         })
     }
 
@@ -884,6 +897,7 @@ mod resume_tests {
             assert_eq!(status_of(&f).await, "stopped");
             resume(&f, &c, with_budget()).await.unwrap();
             assert_eq!(status_of(&f).await, "running");
+            f.end_now().await;
         })
     }
 
@@ -926,6 +940,7 @@ mod resume_tests {
             // the start ends: the stop answers
             f.core.runs.set_busy(&task, None);
             stopping.await.unwrap().unwrap();
+            f.end_now().await;
         })
     }
 
@@ -947,6 +962,7 @@ mod resume_tests {
             assert!(died.is_err());
             assert_eq!(f.core.runs.busy_of(&task), None);
             f.core.runs.settled(JOB).await;
+            f.end_now().await;
         })
     }
 }

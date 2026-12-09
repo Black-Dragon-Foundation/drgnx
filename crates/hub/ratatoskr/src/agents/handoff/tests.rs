@@ -68,5 +68,6 @@ fn summary_up_to_names_nothing_of_an_abandoned_line() {
         for gone in ["gone", "bbbb222", "cccc333", "after", "eeee555"] {
             assert!(!s.contains(gone), "{gone:?} named in {s}");
         }
+        f.end_now().await;
     })
 }

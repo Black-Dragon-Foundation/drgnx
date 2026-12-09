@@ -187,6 +187,7 @@ fn a_recorded_runs_untouched_failure_opens_a_flake() {
             w.flakes().await,
             [("norn::x::y".to_owned(), "j1".to_owned())]
         );
+        w.f.end_now().await;
     })
 }
 
@@ -233,6 +234,7 @@ fn records_edited_links_the_lane_and_notes_it() {
             .await
             .unwrap();
         assert_eq!(got, (1, 1, 1));
+        w.f.end_now().await;
     })
 }
 
@@ -302,6 +304,7 @@ fn the_followers_pass_renders_a_status_change_and_the_decisions() {
         assert!(text.contains("**Status:** blocked"), "{text}");
         let decision = org.join("docs/decisions/org/0001-warm-targets.md");
         assert!(decision.is_file(), "{}", decision.display());
+        w.f.end_now().await;
     })
 }
 
@@ -364,5 +367,6 @@ fn a_row_the_groups_gate_holds_as_flaky_is_a_flake() {
             "{g:?}"
         );
         assert_eq!(w.flakes().await, [("norn::x::y".to_owned(), key)]);
+        w.f.end_now().await;
     })
 }

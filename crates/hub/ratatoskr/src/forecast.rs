@@ -248,6 +248,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(made, 0);
+            f.end_now().await;
         })
     }
 
@@ -278,6 +279,7 @@ mod tests {
             assert!(t.cost[0].estimate && t.cost[0].p50 > 0.0);
             assert!(got.unpriced.is_empty());
             assert_eq!(got.prices_as_of, "2026-11-01");
+            f.end_now().await;
         })
     }
 
@@ -380,6 +382,7 @@ mod tests {
                 None,
                 "no meter readings"
             );
+            f.end_now().await;
         })
     }
 
@@ -567,6 +570,7 @@ mod tests {
                 cost.p90
             );
             assert_eq!(cost.p50, plan.cost_p50.unwrap());
+            f.end_now().await;
         })
     }
 
@@ -626,6 +630,7 @@ mod tests {
             );
             assert_eq!(joint.forecast.tasks.len(), 12);
             assert!(joint.running.is_empty());
+            f.end_now().await;
         })
     }
 
@@ -656,6 +661,7 @@ mod tests {
                 ("plan:r-run", "job-1")
             );
             assert_eq!(both.running[0].remaining, own);
+            f.end_now().await;
         })
     }
 
@@ -689,6 +695,7 @@ mod tests {
                 "miss {miss:?}"
             );
             assert!(hit < std::time::Duration::from_millis(5), "hit p95 {hit:?}");
+            f.end_now().await;
         })
     }
 
@@ -801,6 +808,7 @@ mod tests {
             assert!(left.tasks[2].start.p50 >= now, "{:?}", left.tasks[2].start);
             // a proposal's forecast has no state on its tasks
             assert!(whole.tasks.iter().all(|t| t.at.is_none()));
+            f.end_now().await;
         })
     }
 
@@ -820,6 +828,7 @@ mod tests {
             let took = t.elapsed();
             annall::out_line(&format!("forecast-remaining: {took:?}"));
             assert!(took < std::time::Duration::from_millis(300), "{took:?}");
+            f.end_now().await;
         })
     }
 
@@ -832,5 +841,6 @@ mod tests {
         let tick = include_str!("../../stjorn/src/runner/tick.rs");
         assert!(tick.contains("agent_slots("));
         assert!(!tick.contains("count < MAX_AGENTS"));
+        saman::block_on_current(f.end_now());
     }
 }

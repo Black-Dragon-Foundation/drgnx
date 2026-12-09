@@ -1675,6 +1675,7 @@ fn the_target_of_a_plan_is_written_and_null_clears_it() {
                 .await
                 .unwrap()
         );
+        fx.front.end_now().await;
     })
 }
 /// A session on TASK (a bare task id), in state STATE.
@@ -1818,6 +1819,7 @@ fn a_task_without_a_plan_sits_under_no_plan() {
             vegvisir::Event::Graph(vegvisir::GraphFact::Plan { id, title, .. })
                 if id == "no-plan" && title == "No plan"
         )));
+        front.end_now().await;
     })
 }
 

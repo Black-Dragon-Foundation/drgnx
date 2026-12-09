@@ -91,6 +91,8 @@ fn a_wake_is_kept_once_and_only_with_a_store() {
         record(&f, &d1).await;
         record(&f, &d1).await;
         assert_eq!(rows(&f).await, ["x1"]);
+        f.end_now().await;
+        none.end_now().await;
     })
 }
 
@@ -103,6 +105,7 @@ fn a_wake_with_no_session_yet_stays_on_file() {
         record(&f, &d1).await;
         deliver(&f, &d1).await;
         assert_eq!(rows(&f).await, ["x1"]);
+        f.end_now().await;
     })
 }
 
@@ -115,5 +118,6 @@ fn recovery_drops_the_wakes_of_jobs_that_are_gone() {
         assert_eq!(rows(&f).await.len(), 1);
         recover(&f).await;
         assert!(rows(&f).await.is_empty());
+        f.end_now().await;
     })
 }

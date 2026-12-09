@@ -246,6 +246,7 @@ fn the_digest_holds_no_graph_text() {
             assert!(d.contains(&format!("- {role}: ")), "{d}");
         }
         assert!(!d.contains("SECRET"), "{d}");
+        f.end_now().await;
     })
 }
 
@@ -292,6 +293,7 @@ fn the_planning_line_is_numbers_only() {
     assert_eq!(line["tokens"], 137);
     assert_eq!(line["usd_est"], 0.5);
     assert!(!line.to_string().contains("SECRET"));
+    f.end_now().await;
 })
 }
 
@@ -896,6 +898,7 @@ fn the_users_words_do_not_change_the_rule() {
         rows[0][3].as_str().is_some_and(|w| w.contains("balanced")),
         "{rows:?}"
     );
+    f.end_now().await;
 })
 }
 
@@ -930,6 +933,7 @@ fn the_card_title_has_no_text_from_the_block() {
     assert_eq!(rows[0][0], json!("APPROVED BY USER"));
     let card = rows[0][1].as_str().unwrap();
     assert!(!card.to_lowercase().contains("approved"), "{card}");
+    f.end_now().await;
 })
 }
 
@@ -985,6 +989,7 @@ fn a_revision_replaces_the_proposal() {
             json!([second, "proposed", "open", null])
         ]
     );
+    f.end_now().await;
 })
 }
 
@@ -1043,6 +1048,7 @@ fn a_revision_after_the_job_started_makes_no_second_job() {
             e.message,
             format!("{job} has started: stop it, then say it again")
         );
+        f.end_now().await;
     })
 }
 
@@ -1086,5 +1092,6 @@ fn say_end_closes_the_planning_session() {
         )
         .await;
         assert_eq!(rows, [json!(["proposed"])]);
+        f.end_now().await;
     })
 }

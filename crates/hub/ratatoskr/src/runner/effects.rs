@@ -337,6 +337,7 @@ pub(crate) mod tests {
             assert_eq!(t.profile.as_deref(), Some("opus"));
             assert_eq!(t.model.as_deref(), Some("claude-opus-5-5"));
             assert_eq!(t.body, "Read the settings code.");
+            f.end_now().await;
         })
     }
 
@@ -353,6 +354,7 @@ pub(crate) mod tests {
         .await;
             let (_, read) = plan_for_job(&f, &plan).await.unwrap();
             assert_eq!(read.tasks[0].body, "Do it.\n\n- [ ] write");
+            f.end_now().await;
         })
     }
 
@@ -372,6 +374,7 @@ pub(crate) mod tests {
         assert_eq!(t.role, "implement");
         assert_eq!((t.profile.as_deref(), t.model.as_deref()), (None, None));
         assert_eq!(t.body, "- [x] write\n\nInterfaces: fn a()");
+    f.end_now().await;
 })
     }
 

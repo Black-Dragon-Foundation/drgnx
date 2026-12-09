@@ -243,6 +243,7 @@ fn thirty_hosts_make_one_card() {
         assert_eq!(code, 403);
         steps(&mut w, 31).await;
         assert_eq!(cards(&f, "browser.web").await.len(), 1);
+        f.end_now().await;
     })
 }
 
@@ -279,6 +280,7 @@ fn refuse_stops_further_cards() {
         let c = cards(&f, "browser.web").await;
         assert_eq!(c.len(), 2, "{c:?}");
         assert_eq!(c[1].2["session"], "s2");
+        f.end_now().await;
     })
 }
 
@@ -315,6 +317,7 @@ fn web_allow_at_launch_needs_no_card() {
         // the hard nevers stay refused with the web on
         let (_s, code) = connect_to(w.socket(), "169.254.169.254:80").await;
         assert_eq!(code, 403);
+        f.end_now().await;
     })
 }
 
@@ -354,6 +357,7 @@ fn a_once_yes_opens_its_host_and_the_next_host_asks_again() {
         let c = cards(&f, "browser.web").await;
         assert_eq!(c.len(), 2, "{c:?}");
         assert_eq!(c[1].2["facts"]["host"], "93.184.215.2:443");
+        f.end_now().await;
     })
 }
 
@@ -409,6 +413,7 @@ fn private_card_then_grant_reaches_the_target() {
         // its events: the target asked, the target reached, the neighbour asked
         steps(&mut w, 3).await;
         assert_eq!(cards(&f, "browser.private").await.len(), 2);
+        f.end_now().await;
     })
 }
 
@@ -471,6 +476,7 @@ fn a_narrowed_cell_refuses_the_next_request() {
         f.config_settings(p).await.unwrap();
         read_through(&f, &mut w).await;
         assert_eq!(net_events(&f, "s1").await.len(), 2);
+        f.end_now().await;
     })
 }
 
@@ -494,6 +500,7 @@ fn one_sessions_flood_does_not_block_another() {
         let (_s, code) = ask(two.socket(), b"GET / HTTP/1.1\r\n\r\n").await;
         assert_eq!(code, 400);
         drop(held);
+        f.end_now().await;
     })
 }
 
@@ -510,5 +517,6 @@ fn the_socket_is_0600_and_goes_with_the_proxy() {
         assert_eq!(mode, 0o600);
         drop(w);
         assert!(!path.exists());
+        f.end_now().await;
     })
 }

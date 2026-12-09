@@ -1757,6 +1757,7 @@ mod tests {
                 row.identity(),
                 Identity::Session { profile: Some(ref n), .. } if n == "p1"
             ));
+            h.front.end_now().await;
         })
     }
 
@@ -1787,6 +1788,7 @@ mod tests {
                 ),
                 0
             );
+            h.front.end_now().await;
         })
     }
 
@@ -1894,6 +1896,7 @@ mod tests {
                 ),
                 0
             );
+            h.front.end_now().await;
         })
     }
 
@@ -1913,6 +1916,7 @@ mod tests {
             assert!(h.front.mcp.close(&a.sid).await.unwrap());
             assert!(!saman::lock(&h.front.mcp.project_chats).contains(&a.sid));
             assert!(!saman::lock(&h.front.mcp.before_tool).contains(&a.sid));
+            h.front.end_now().await;
         })
     }
 
@@ -1931,6 +1935,7 @@ mod tests {
             assert_eq!(h.front.mcp.sessions_now(), None);
             drop(held);
             assert_eq!(h.front.mcp.sessions_now(), Some(1));
+            h.front.end_now().await;
         })
     }
 
@@ -1978,6 +1983,7 @@ mod tests {
                     .load(std::sync::atomic::Ordering::Relaxed),
                 1
             );
+            h.front.end_now().await;
         })
     }
 
@@ -2040,6 +2046,7 @@ mod tests {
             assert_eq!(one, two, "the second ask got another socket");
             assert_eq!(served_again.load(Ordering::Acquire), 0, "served twice");
             assert!(h.front.mcp.is_live(&a.sid));
+            h.front.end_now().await;
         })
     }
 
@@ -2102,6 +2109,8 @@ mod tests {
                 .unwrap();
             let v: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(v, json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+            h.front.end_now().await;
+            next.end_now().await;
         })
     }
 }

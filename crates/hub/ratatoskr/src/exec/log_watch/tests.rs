@@ -150,5 +150,6 @@ fn a_subscription_ends_when_its_connection_closes() {
                 None => panic!("connection 8 lost its subscription"),
             }
         }
+        f.end_now().await;
     })
 }

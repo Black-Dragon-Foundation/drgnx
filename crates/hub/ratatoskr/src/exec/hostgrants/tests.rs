@@ -297,6 +297,7 @@ fn the_card_says_the_grant_is_the_sessions() {
             ),
             "{body}"
         );
+        f.end_now().await;
     })
 }
 
@@ -326,6 +327,7 @@ fn the_card_offers_only_the_reserved_host_port() {
             .collect();
         // the browser's scopes, never a CIDR or "all private"
         assert_eq!(ids, ["once", "session", "refuse"]);
+        f.end_now().await;
     })
 }
 
@@ -344,6 +346,7 @@ fn a_session_that_cannot_be_read_asks_nothing() {
                 .unwrap();
         }
         assert!(cards(&f).await.is_empty());
+        f.end_now().await;
     })
 }
 
@@ -452,5 +455,6 @@ fn a_settled_card_opens_the_port_for_the_next_request() {
             .unwrap();
         assert_eq!(&got, b"port");
         handle.shutdown();
+        f.end_now().await;
     })
 }

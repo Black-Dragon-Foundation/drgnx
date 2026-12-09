@@ -416,6 +416,12 @@ impl Front {
         ends
     }
 
+    /// [`Front::end`] for a test: every owner ends, none is abandoned.
+    #[cfg(test)]
+    pub(crate) async fn end_now(&self) {
+        self.end(&saman::Cancel::new()).await;
+    }
+
     /// The front's stop request is STOP, the one the control thread watches (the server's start, before any connection).
     pub fn with_stop(mut self, stop: Arc<crate::control::Stop>) -> Front {
         self.stop = stop;
@@ -1645,6 +1651,7 @@ mod tests {
         assert!(started.len() == 20 && started.ends_with('Z'), "{started}");
         let m = registry::find("status").unwrap();
         assert_eq!((m.check_result)(&v).unwrap(), v);
+        saman::block_on_current(f.end_now());
     }
 
     #[test]
@@ -1668,6 +1675,7 @@ mod tests {
             assert_eq!(v["store"]["writer"], json!("not-ready"), "{v}");
             assert!(v.get("read_only").is_none(), "{v}");
         }
+        saman::block_on_current(f.end_now());
     }
 
     /// Waits until the front's store writer has answered its opening rule (it runs on the writer's thread).
@@ -1698,6 +1706,7 @@ mod tests {
             f.gone(s.conn);
             f.broadcast("events", json!({"n": 2}));
             assert!(answers(&a).is_empty(), "a is gone");
+            f.end_now().await;
         })
     }
 
@@ -1724,6 +1733,7 @@ mod tests {
             assert_eq!(heard[0]["event"], "notice");
             assert_eq!(heard[0]["data"]["key"], "child-down:t-front-child");
             assert_eq!(heard[0]["data"]["source"], "hub");
+            f.end_now().await;
         })
     }
 
@@ -1775,6 +1785,7 @@ mod tests {
             stund::real::timeout(Duration::from_secs(5), stop)
                 .await
                 .unwrap();
+            f.end_now().await;
         })
     }
 
@@ -1802,6 +1813,8 @@ mod tests {
                     .unwrap(),
                 Exit::Stopped
             );
+            f.end_now().await;
+            g.end_now().await;
         })
     }
 
@@ -1835,6 +1848,7 @@ mod tests {
             for name in ["ping", "agents/list", "graph/backup", "coord/notify"] {
                 assert!(tried.contains(&name), "{name} not tried: {tried:?}");
             }
+            f.end_now().await;
         })
     }
 
@@ -1874,6 +1888,7 @@ mod tests {
                 for name in ["ping", "agents/list", "graph/backup", "coord/notify"] {
                     assert!(tried.contains(&name), "{name} not tried: {tried:?}");
                 }
+                f.end_now().await;
             });
         })
         .unwrap()
@@ -1901,6 +1916,7 @@ mod tests {
         );
         let m = registry::find("status").unwrap();
         assert_eq!((m.check_result)(&v).unwrap(), v);
+        saman::block_on_current(f.end_now());
     }
 
     #[test]
@@ -1963,6 +1979,7 @@ mod tests {
             assert!(u.attach.is_none() && t.attach.is_none());
             peer.kill().unwrap();
             peer.wait().unwrap();
+            f.end_now().await;
         })
     }
 
@@ -1987,6 +2004,7 @@ mod tests {
             f.line(&mut t, &out, &line.to_string()).await;
             assert_eq!(answers(&out)[0]["error"]["code"], "not-allowed");
             assert_eq!(f.status().refusals.map(|r| r.count), Some(1));
+            f.end_now().await;
         })
     }
 
@@ -2019,6 +2037,7 @@ mod tests {
             assert_eq!(n, 0, "{:?}", &buf[..n]);
             served.await.unwrap();
             assert_eq!(f.mcp.status().outside, 0);
+            f.end_now().await;
         })
     }
 

@@ -449,6 +449,7 @@ pub(crate) mod tests {
                 !status.contains("canary"),
                 "status has the params: {status}"
             );
+            f.end_now().await;
         })
     }
 
@@ -485,6 +486,7 @@ pub(crate) mod tests {
             assert!(answer.contains(r#""result":true"#), "{answer}");
             assert_eq!(f.gate.keys_held().providers.len(), 1);
             assert!(f.gate.status().keys_refused.is_none());
+            f.end_now().await;
         })
     }
 }

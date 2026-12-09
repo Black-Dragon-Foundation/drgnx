@@ -244,6 +244,7 @@ fn listed_for_every_profile() {
             assert_eq!(list[0].description(), "Returns its arguments.");
             assert_eq!(list[0].input_schema(), json!({"type": "object"}));
         }
+        r.f.end_now().await;
     })
 }
 
@@ -257,6 +258,7 @@ fn call_round_trips() {
             let got = run(&list, &r.ctx("s1", &who), json!({"a": [1, "b"]})).await;
             assert_eq!(got, Ok(json!({"a": [1, "b"]})));
         }
+        r.f.end_now().await;
     })
 }
 
@@ -284,6 +286,7 @@ fn never_cell_hides_it_and_refuses_a_call() {
             names(&offered(&r.f, "s2", &chat).await),
             ["echo-ability_echo"]
         );
+        r.f.end_now().await;
     })
 }
 
@@ -304,6 +307,7 @@ fn a_plugin_that_is_not_enabled_is_not_offered_or_run() {
         assert!(offered(&r.f, "s1", &who).await.is_empty());
         let why = run(&list, &r.ctx("s1", &who), json!({})).await.unwrap_err();
         assert!(why.contains("not enabled"), "{why}");
+        r.f.end_now().await;
     })
 }
 
@@ -330,6 +334,7 @@ fn arguments_are_checked_against_the_schema() {
                 .check(&json!({"url": "https://api.example.com/"}))
                 .is_ok()
         );
+        r.f.end_now().await;
     })
 }
 
@@ -349,6 +354,7 @@ fn http_to_an_undeclared_host_fails() {
             ToolResult::Err(e) => assert!(e.contains("not a host this plugin declared"), "{e}"),
             _ => panic!("a host the manifest does not name was reached"),
         }
+        r.f.end_now().await;
     })
 }
 
@@ -379,6 +385,7 @@ fn ask_cell_makes_a_card_and_waits_for_the_answer() {
         r.allow(*id).await;
         let got = call.await.unwrap();
         assert_eq!(got, Ok(json!({"x": 1})));
+        r.f.end_now().await;
     })
 }
 
@@ -406,6 +413,7 @@ fn an_ask_waits_past_30_s() {
         let id = r.cards().await[0].0;
         r.allow(id).await;
         assert_eq!(call.await.unwrap(), Ok(json!({})));
+        r.f.end_now().await;
     })
 }
 
@@ -432,6 +440,7 @@ fn the_ask_card_is_withdrawn_when_the_call_ends() {
         let cards = r.cards().await;
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].1, "withdrawn", "{cards:?}");
+        r.f.end_now().await;
     })
 }
 
@@ -470,6 +479,7 @@ fn first_ability_needs_a_restart() {
         r.open("s2", &who).await;
         assert!(r.f.mcp.plugins_socket_of("s2").is_some());
         assert!(!r.f.mcp.plugins_changed("s2"));
+        r.f.end_now().await;
     })
 }
 
@@ -504,6 +514,7 @@ fn a_settings_change_alone_moves_the_sessions_flag() {
             r.f.mcp.plugins_changed("s1"),
             "the set moved with the setting alone"
         );
+        r.f.end_now().await;
     })
 }
 
@@ -530,6 +541,7 @@ fn a_running_sessions_list_follows_the_enabled_set() {
         // the cell of the session's column hides what it may not run
         r.cell("never").await;
         assert!(served(&sock).await.is_empty());
+        r.f.end_now().await;
     })
 }
 
@@ -592,6 +604,7 @@ fn an_ability_call_is_hooked_once() {
         assert_eq!(rows[0]["at"], "hub-server");
         assert_eq!(rows[0]["tool"], "mcp__drgnx-plugins__echo-ability_echo");
         assert_eq!(rows[0]["records"][0]["source"], "rule:seen");
+        r.f.end_now().await;
     })
 }
 
@@ -613,6 +626,7 @@ fn change_rewrites_an_ability_argument() {
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0]["outcome"], "change");
         assert_eq!(rows[0]["records"][0]["verdict"], "change");
+        r.f.end_now().await;
     })
 }
 
@@ -640,5 +654,6 @@ fn change_before_an_ability_is_shown_on_its_card() {
         );
         r.allow(*id).await;
         assert_eq!(call.await.unwrap(), Ok(json!({"changed": true})));
+        r.f.end_now().await;
     })
 }

@@ -1534,6 +1534,7 @@ mod tests {
             assert!(g.unregister(&r.token).await.unwrap());
             assert!(rows_of(h.dir.path(), "select hash from registration").is_empty());
             assert_eq!(g.status().registrations, 0);
+            h.front.end_now().await;
         })
     }
 
@@ -1573,6 +1574,7 @@ mod tests {
                     vec![json!("j2"), Value::Null],
                 ]
             );
+            h.front.end_now().await;
         })
     }
 
@@ -1611,6 +1613,7 @@ mod tests {
                 .map(|k| k.reg.budget)
                 .collect();
             assert_eq!(memory, vec![Some(7.0), Some(7.0)]);
+            h.front.end_now().await;
         })
     }
 
@@ -1660,6 +1663,7 @@ mod tests {
                 "an owner-less one stays until unregistered"
             );
             assert_eq!(g.status().registrations, 2);
+            h.front.end_now().await;
         })
     }
 
@@ -1704,6 +1708,7 @@ mod tests {
             );
             assert_eq!(g.status().registrations, 0);
             drop(squatter);
+            h.front.end_now().await;
         })
     }
 
@@ -1742,6 +1747,7 @@ mod tests {
             )
             .await
             .unwrap();
+            h.front.end_now().await;
         })
     }
 
@@ -1785,6 +1791,7 @@ mod tests {
                 "no key in runtime.db"
             );
             assert!(!r.token.is_empty());
+            h.front.end_now().await;
         })
     }
 
@@ -1892,6 +1899,7 @@ mod tests {
                 rows_of(h.dir.path(), "select class from registration"),
                 vec![vec![json!("agent")]]
             );
+            h.front.end_now().await;
         })
     }
 
@@ -1952,6 +1960,7 @@ mod tests {
             // a caller whose process cannot be read gets none
             let e = g.editor_token(None).await.unwrap_err();
             assert_eq!(e.code, ErrorCode::NotAllowed);
+            h.front.end_now().await;
         })
     }
 
@@ -2009,6 +2018,7 @@ mod tests {
             g.restore(&h.front.mcp).await;
             assert!(g.regs.find(&hash).is_none());
             assert!(rows_of(h.dir.path(), "select hash from registration").is_empty());
+            h.front.end_now().await;
         })
     }
 
@@ -2033,6 +2043,7 @@ mod tests {
             assert_eq!(g.embedders(&chain).unwrap().len(), 1);
             assert_eq!(read(&g.regs.0).len(), 1, "the one token forwards");
             assert_eq!(g.status().registrations, 0);
+            h.front.end_now().await;
         })
     }
 
@@ -2077,6 +2088,7 @@ mod tests {
                 .is_ok()
             );
             assert!(Gate::new(g.coord.clone()).protects_keys().is_err());
+            h.front.end_now().await;
         })
     }
 
@@ -2100,6 +2112,7 @@ mod tests {
             // the answer passes the registry's check of gateway/keys-held's result
             let m = registry::find("gateway/keys-held").unwrap();
             assert_eq!((m.check_result)(&json!(held)).unwrap(), json!(held));
+            h.front.end_now().await;
         })
     }
 
@@ -2137,6 +2150,7 @@ mod tests {
             assert_ne!(changed, g.vectors_stamp(), "a revoked token");
             let text = format!("{none:?}{late:?}{changed:?}");
             assert!(!text.contains("canary"), "never the token: {text}");
+            h.front.end_now().await;
         })
     }
 
@@ -2166,6 +2180,7 @@ mod tests {
             // the method's params and answer go through the registry
             let m = registry::find("gateway/revoke-key").expect("registered");
             assert!((m.check_result)(&json!(true)).is_ok());
+            h.front.end_now().await;
         })
     }
 
@@ -2193,6 +2208,7 @@ mod tests {
             );
             assert_eq!(g.status().providers, 3);
             assert_eq!(g.status().warnings.len(), 1);
+            h.front.end_now().await;
         })
     }
 
@@ -2272,6 +2288,7 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(e.code, ErrorCode::NotAllowed);
+            h.front.end_now().await;
         })
     }
 }

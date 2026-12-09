@@ -269,6 +269,7 @@ fn a_tree_whose_base_row_is_not_written_yet_has_a_base() {
         .map(|t| (t.to_string_lossy().into_owned(), head.clone()))
         .collect();
     assert_eq!(got, want);
+    fx.front.end_now().await;
 })
 }
 

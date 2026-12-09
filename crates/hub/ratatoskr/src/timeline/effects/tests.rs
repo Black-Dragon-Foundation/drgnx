@@ -225,6 +225,7 @@ fn lists_a_pushed_commit() {
             }]
         );
         assert_eq!(e.label, "computed");
+        f.end_now().await;
     })
 }
 
@@ -265,6 +266,7 @@ fn lists_read_messages_only() {
         let e = of(&f, &target("s1", 1)).await.unwrap();
         // before the step, only delivered, and another agent's: not listed
         assert_eq!(e.messages_read, [ids[1], ids[3]]);
+        f.end_now().await;
     })
 }
 
@@ -300,6 +302,7 @@ fn lists_filed_tasks_and_spend_after_the_step() {
                 .collect()
         );
         assert_eq!(e.spent.tokens, 22);
+        f.end_now().await;
     })
 }
 
@@ -314,6 +317,7 @@ fn lists_running_jobs() {
         live.started("j2", "s2");
         let e = of(&f, &target("s1", 1)).await.unwrap();
         assert_eq!(e.jobs_running, ["j1 (here)"]);
+        f.end_now().await;
     })
 }
 
@@ -352,6 +356,7 @@ fn blocked_when_a_dependent_merged_on_top() {
         // the session's own decision that another relies on is listed among what cannot be undone
         let e = of(&f, &target("s1", 1)).await.unwrap();
         assert_eq!(e.decisions_relied_on, [d1]);
+        f.end_now().await;
     })
 }
 
@@ -365,5 +370,6 @@ fn not_blocked_by_the_sessions_own_merge() {
         assert_eq!(deps.decisions, [d2]);
         // the dependent is the session's own: the revert takes it too
         assert!(blocked(&f, &deps, "s1").await.unwrap().is_empty());
+        f.end_now().await;
     })
 }

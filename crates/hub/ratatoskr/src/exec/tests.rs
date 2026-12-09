@@ -76,6 +76,7 @@ fn a_projects_own_runner_settings_reach_its_jobs_only() {
         };
         assert!(overlay("alpha").await);
         assert!(!overlay("beta").await);
+        f.end_now().await;
     })
 }
 
@@ -161,5 +162,6 @@ fn a_mac_job_needs_its_projects_homebrew_packages() {
         assert_eq!(linux.os, forseti::Os::Linux);
         assert!(linux.features.is_empty());
         assert!(!linux.heavy);
+        f.end_now().await;
     })
 }

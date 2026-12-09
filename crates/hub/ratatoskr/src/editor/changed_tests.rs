@@ -71,4 +71,5 @@ fn buffers_changed_never_joins_a_thread_on_a_worker() {
         GIT.now().waiting == 0 && GIT.now().running == 0
     });
     assert!(ended, "the lookup ended: {:?}", GIT.now());
+    rt.block_on(f.end_now());
 }
