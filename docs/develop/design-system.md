@@ -160,19 +160,9 @@ To add a component: write `components/NAME.md` showing `img/NAME-dark.png` and `
 
 ## The book
 
-The whole of `docs/` is published as one book with [mdBook](https://rust-lang.github.io/mdBook/) (pinned, 0.5.4):
-guide, reference, develop and the design system under one sidebar, `docs/index.md` as the landing page.
-
-- `docs/SUMMARY.md` is the table of contents, in four parts. A unit test fails when a page of `docs/` is not in it or
-  an entry has no file, and when a relative link anywhere in `docs/` does not resolve. A new page goes in the file.
-- `docs/book.toml` configures it: no preprocessors, and `design/tokens.css` and `design/book.css` as the theme.
-- The theme is the design system's own. `tokens.css` is generated, one block per variant: its selectors cover the
-  page's `data-theme` and the classes mdBook puts on the html element, so mdBook's light themes get the light tokens and
-  its dark ones the dark tokens, and a reader who asks for more contrast gets the high-contrast ones. `book.css` sets
-  mdBook's own variables from the tokens and holds no colour literal. The token custom properties are `--drgnx-NAME`.
-- `.github/workflows/design-pages.yml` checks the generated pages are current, builds the book on Fedora 45 (mdBook by
-  version and checksum) and publishes it to GitHub Pages. Only a run on `main` deploys; a pull request or a branch
-  builds without deploying, so breakage shows. To build it here: `mdbook build docs -d FOLDER`.
+The whole of `docs/` is published as one book with mdBook: [ci.md](ci.md), "The documentation book". The design
+system's generated pages and its token theme for the book were part of the Emacs-era drgnx and are gone; the book now
+uses mdBook's own light and dark themes.
 
 ## Adding a generated page
 
