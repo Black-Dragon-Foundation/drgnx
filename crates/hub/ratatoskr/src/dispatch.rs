@@ -382,13 +382,18 @@ pub(crate) mod tests {
         );
     }
 
-    fn front(b: &saman::Blocking, dir: &std::path::Path) -> Arc<Front> {
+    /// A front on DIR's work.db (the store opened on a blocking thread).
+    async fn front(dir: &std::path::Path) -> Arc<Front> {
         let work_db = crate::store::WorkDb::spawn(dir.join("work.db")).unwrap();
+        let file = dir.join("work.db");
+        let coord = crate::clock::blocking(move |b| norn::store::CoordDb::spawn(b, file))
+            .await
+            .unwrap();
         Arc::new(Front::new(
             Cap::generate().unwrap(),
             dir.join("hub-x.sock"),
             work_db,
-            norn::store::CoordDb::spawn(b, dir.join("work.db")),
+            coord,
         ))
     }
 
@@ -406,7 +411,7 @@ pub(crate) mod tests {
         saman::block_on_current(async move {
             const CANARY: &str = "sk-canary-1f2e3d";
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let log = annall::daily::capture();
             let out = Arc::new(Outbox::new(1));
             // a service connection: not-allowed
@@ -459,7 +464,7 @@ pub(crate) mod tests {
     fn an_unhardened_hub_takes_no_key() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front(dir.path()).await;
             let out = Arc::new(Outbox::new(1));
             let mut u = user(&f);
             let keys = r#"{"id":1,"method":"gateway/keys","params":{"keys":{"openrouter":"sk-canary-m2"}}}"#;

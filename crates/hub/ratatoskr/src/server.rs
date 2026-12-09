@@ -1776,11 +1776,8 @@ mod tests {
     fn the_listening_socket_is_cloexec() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let (listener, _cap) = bind(
-                &dir.path().join("hub-x.sock"),
-                &dir.path().join("hub-x.cap"),
-            )
-            .unwrap();
+            let (sock, cap) = (dir.path().join("hub-x.sock"), dir.path().join("hub-x.cap"));
+            let (listener, _cap) = step(move |b| bind(b, &sock, &cap)).await.unwrap();
             let cloexec = |fd: std::os::fd::BorrowedFd<'_>| {
                 rustix::io::fcntl_getfd(fd)
                     .unwrap()

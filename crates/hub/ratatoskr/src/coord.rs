@@ -673,9 +673,13 @@ mod tests {
         (find(method).unwrap().decode)(&v).unwrap().0
     }
 
-    fn writer(b: &saman::Blocking, dir: &std::path::Path) -> Writer {
+    /// A writer on DIR's work.db (opened on a blocking thread).
+    async fn writer(dir: &std::path::Path) -> Writer {
+        let file = dir.join("work.db");
         Writer {
-            db: CoordDb::spawn(b, dir.join("work.db")),
+            db: crate::clock::blocking(move |b| CoordDb::spawn(b, file))
+                .await
+                .unwrap(),
             signals: Arc::new(Signals::default()),
         }
     }
@@ -762,7 +766,7 @@ mod tests {
                 .unwrap()
                 .execute("update kv set value = '5' where key = 'schema'", [])
                 .unwrap();
-            let w = writer(dir.path());
+            let w = writer(dir.path()).await;
             assert_eq!(w.signals.writes(), 0);
             // another method's params come back
             assert!(
@@ -790,7 +794,7 @@ mod tests {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             norn::schema::make_file(&dir.path().join("work.db")).unwrap();
-            let w = writer(dir.path());
+            let w = writer(dir.path()).await;
             let e = call(
                 &w,
                 "messages/send",
@@ -858,7 +862,7 @@ mod tests {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             norn::schema::make_file(&dir.path().join("work.db")).unwrap();
-            let w = writer(dir.path());
+            let w = writer(dir.path()).await;
             for c in [
                 caller(),
                 Caller {
@@ -910,13 +914,20 @@ mod tests {
         ).await
         .unwrap();
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let at = dir.path().to_path_buf();
+            let db2 = db.clone();
+            let (coord, opened) = crate::clock::blocking(move |b| {
+                (CoordDb::spawn(b, db2), crate::runtime_db::open(b, &at))
+            })
+            .await
+            .unwrap();
             let front = Arc::new(Front::new(
                 runstav::proof::Cap::generate().unwrap(),
                 dir.path().join("hub-x.sock"),
                 crate::store::WorkDb::spawn(db.clone()).unwrap(),
-                CoordDb::spawn(db),
+                coord,
             ));
-            let (_store, runtime) = crate::runtime_db::open(dir.path()).unwrap();
+            let (_store, runtime) = opened.unwrap();
             front.settings.open(config, runtime);
             let hub: Arc<ToolHub> = front.tool_hub.clone();
             assert!(hub.sessions().await.is_none(), "no front bound yet");

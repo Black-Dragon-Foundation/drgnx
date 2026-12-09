@@ -1015,17 +1015,20 @@ impl Hub {
                 root: base_root,
                 gitdir,
             },
-            _ => hrafn::TreeSpec::main(b, &at),
+            _ => hrafn::TreeSpec::main(&at),
         })
         .await
         .map_err(internal)?;
-        let w2 = watch.clone();
-        let added = crate::clock::blocking(move |b| w2.add_tree(b, main))
-            .await
-            .map_err(internal)?;
-        if watch.is_up() {
-            project.watch(watch.clone());
-        }
+        let (w2, p2) = (watch.clone(), project.clone());
+        let added = crate::clock::blocking(move |b| {
+            let added = w2.add_tree(b, main);
+            if w2.is_up() {
+                p2.watch(b, w2.clone());
+            }
+            added
+        })
+        .await
+        .map_err(internal)?;
         let state = hrafn::Watch::shared_state(&*watch);
         if let Err(e) = added {
             let mut s = saman::lock(&state);

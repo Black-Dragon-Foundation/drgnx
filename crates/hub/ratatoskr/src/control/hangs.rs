@@ -227,7 +227,7 @@ mod tests {
             tx.send(Out::Times(vec![3])).unwrap();
             drop(tx);
             let mut got = Vec::new();
-            serve(b, rx, &mut |o| {
+            serve(b, rx, &mut |_b, o| {
                 got.push(match o {
                     Out::Times(t) => format!("{t:?}"),
                     Out::Stall(s) => s,

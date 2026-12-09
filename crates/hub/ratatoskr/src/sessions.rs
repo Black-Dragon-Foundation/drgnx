@@ -1671,6 +1671,11 @@ mod tests {
         }
     }
 
+    /// [`hub`] for an async test: made on a blocking thread.
+    async fn hub_on() -> Hub {
+        crate::clock::blocking(hub).await.unwrap()
+    }
+
     fn front(b: &saman::Blocking, dir: &Path, socket: &Path) -> Front {
         Front::new(
             Cap::generate().unwrap(),
@@ -1702,7 +1707,7 @@ mod tests {
     #[test]
     fn the_row_is_written_before_the_bind() {
         saman::block_on_current(async move {
-            let h = hub();
+            let h = hub_on().await;
             let db = h.dir.path().join("runtime.db");
             let at_bind = Arc::new(Mutex::new(None));
             let (seen, file) = (at_bind.clone(), db.clone());
@@ -1798,7 +1803,7 @@ mod tests {
     #[test]
     fn a_bad_agent_or_owner_is_refused_before_anything_is_made() {
         saman::block_on_current(async move {
-            let h = hub();
+            let h = hub_on().await;
             for (v, at) in [
                 (json!({"agent": "user", "owner": me()}), "agent"),
                 (json!({"agent": "a]b", "owner": me()}), "agent"),
@@ -1883,7 +1888,7 @@ mod tests {
     #[test]
     fn mcp_sock_goes_beside_an_existing_hub_sock() {
         saman::block_on_current(async move {
-            let h = hub();
+            let h = hub_on().await;
             let dir = paths::make_session_dir(&h.env, &h.socket, "s1").unwrap();
             let _agent =
                 std::os::unix::net::UnixListener::bind(dir.join(paths::SESSION_HUB_SOCKET))
@@ -1938,7 +1943,7 @@ mod tests {
     #[test]
     fn a_closed_sessions_marks_go_with_it() {
         saman::block_on_current(async move {
-            let h = hub();
+            let h = hub_on().await;
             let a = h
                 .front
                 .mcp
@@ -1958,7 +1963,7 @@ mod tests {
     #[test]
     fn the_session_count_does_not_wait_for_a_holder_of_the_table() {
         saman::block_on_current(async move {
-            let h = hub();
+            let h = hub_on().await;
             h.front
                 .mcp
                 .open(params(json!({"agent": "s-1", "owner": me()})))
@@ -1978,7 +1983,7 @@ mod tests {
     #[test]
     fn the_publisher_round_ends_while_the_session_table_is_held() {
         saman::block_on_current(async move {
-            let h = Arc::new(hub());
+            let h = Arc::new(hub_on().await);
             h.front
                 .mcp
                 .open(params(json!({"agent": "s-1", "owner": me()})))
@@ -2029,7 +2034,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::Duration;
         saman::block_on_current(async move {
-            let h = Arc::new(hub());
+            let h = Arc::new(hub_on().await);
             let a = h
                 .front
                 .mcp
@@ -2087,7 +2092,7 @@ mod tests {
     #[test]
     fn a_restart_binds_live_owners_again_and_drops_the_rest() {
         saman::block_on_current(async move {
-            let h = hub();
+            let h = hub_on().await;
             let a = h
                 .front
                 .mcp
@@ -2115,7 +2120,10 @@ mod tests {
             h.front.mcp.unbind_all();
             assert!(!Path::new(&a.socket).exists());
             // the next start
-            let next = front(h.dir.path(), &h.socket);
+            let (d2, s2) = (h.dir.path().to_path_buf(), h.socket.clone());
+            let next = crate::clock::blocking(move |b| front(b, &d2, &s2))
+                .await
+                .unwrap();
             next.mcp
                 .open_store(h.env.clone(), h.socket.clone(), h.db.clone());
             next.mcp.restore().await;

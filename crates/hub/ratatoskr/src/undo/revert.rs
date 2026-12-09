@@ -1020,7 +1020,12 @@ async fn steps(
                 continue;
             }
             E::Commit => {
-                if p.head.is_some() && p.head == snapshot::head_of(&p.cwd) {
+                let at = p.cwd.clone();
+                let head = crate::clock::blocking(move |b| snapshot::head_of(b, &at))
+                    .await
+                    .ok()
+                    .flatten();
+                if p.head.is_some() && p.head == head {
                     V::Done(S::Commit)
                 } else {
                     let subject = format!("revert to step {} of session {}", p.seq, p.sid);

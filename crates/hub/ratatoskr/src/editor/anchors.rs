@@ -157,6 +157,13 @@ mod tests {
         db.write(meta(), move |tx| save_in(tx, &p)).await.unwrap()
     }
 
+    /// The store at FILE, opened on a blocking thread.
+    async fn coord_db(file: std::path::PathBuf) -> CoordDb {
+        crate::clock::blocking(move |b| CoordDb::spawn(b, file))
+            .await
+            .unwrap()
+    }
+
     async fn loaded(db: &CoordDb, path: &'static str) -> Vec<Anchor> {
         db.read(move |c| kept(c, "/w", path))
             .await
@@ -170,7 +177,7 @@ mod tests {
     fn a_files_anchors_come_back_in_order_and_apart_from_other_files() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord_db(dir.path().join("work.db")).await;
             let pin = Anchor {
                 kind: AnchorKind::Pin,
                 fold_kind: None,
@@ -189,7 +196,7 @@ mod tests {
     fn a_save_replaces_the_files_anchors_and_the_same_save_writes_nothing() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = coord_db(dir.path().join("work.db")).await;
             assert!(
                 saved(
                     &db,

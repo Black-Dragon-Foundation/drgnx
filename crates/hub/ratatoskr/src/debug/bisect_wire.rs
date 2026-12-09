@@ -237,9 +237,9 @@ fn records(
     let branch = branch.to_owned();
     svc.call_sync(b2, move |b, st| {
         let s = st.trunk(&branch)?;
-        let events = st.events(s, None, &skra::Version::default())?;
+        let events = st.events(b, s, None, &skra::Version::default())?;
         let mut v = Vec::new();
-        for take in st.takes(s)? {
+        for take in st.takes(b, s)? {
             let Some(session) = take.cause.session.clone() else {
                 continue;
             };
@@ -252,10 +252,10 @@ fn records(
             if at <= since {
                 continue;
             }
-            let version = st.version_at(s, take.index + take.count)?;
+            let version = st.version_at(b, s, take.index + take.count)?;
             let mut texts = Vec::new();
-            for (path, doc) in st.paths(s)? {
-                let d = st.doc_at(s, doc, &version)?;
+            for (path, doc) in st.paths(b, s)? {
+                let d = st.doc_at(b, s, doc, &version)?;
                 if d.exists {
                     texts.push((
                         path.to_string_lossy().into_owned(),
@@ -574,12 +574,12 @@ async fn gather(
     if let Some(r) = &rec {
         r.written().await;
     }
-    let runs: Vec<super::record::RunMeta> = rec.map(|r| r.list(root)).unwrap_or_default();
     let cp = checkpoints(front);
     let good = good.cloned();
     let now = now.map(str::to_owned);
     let root = root.to_owned();
     let r = crate::clock::blocking(move |b| -> Result<Gathered, Error> {
+        let runs: Vec<super::record::RunMeta> = rec.map(|r| r.list(b, &root)).unwrap_or_default();
         let mut objects = vec![common.join("objects"), repo_of(&cp, &rootp).join("objects")];
         // the agent steps of the branch's trunk after a record (its take's list index), a state each
         let records_of = |after: Option<i64>, since: f64| -> villa::Result<Vec<Pending>> {

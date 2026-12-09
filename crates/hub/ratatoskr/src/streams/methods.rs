@@ -385,13 +385,13 @@ impl Service {
                     let (stream, known) = match &branch {
                         Some(br) => {
                             let s = st.trunk(br)?;
-                            (Some(s), st.paths(s)?)
+                            (Some(s), st.paths(b, s)?)
                         }
                         None => (None, Default::default()),
                     };
                     // the editor's one counter for this writer starts at or above the stream's next number
                     let next_seq = match stream {
-                        Some(s) => st.next_seq(s, w)?,
+                        Some(s) => st.next_seq(b, s, w)?,
                         None => 0,
                     };
                     let mut docs = Vec::new();
@@ -400,8 +400,8 @@ impl Service {
                         let rel = rel.strip_prefix(&root).unwrap_or(rel);
                         let (doc, parents) = match (stream, known.get(rel)) {
                             (Some(s), Some(d)) => {
-                                let v = st.stream_version(s)?;
-                                let at = st.doc_at(s, *d, &v)?;
+                                let v = st.stream_version(b, s)?;
+                                let at = st.doc_at(b, s, *d, &v)?;
                                 (d.0, Some(at.parents.iter().map(id_str).collect()))
                             }
                             _ => (skra::doc_id_of(&root.join(rel)).0, None),

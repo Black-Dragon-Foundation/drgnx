@@ -1579,6 +1579,14 @@ mod tests {
         )
     }
 
+    /// [`front`] for an async test: made on a blocking thread.
+    async fn front_on(dir: &std::path::Path) -> Front {
+        let dir = dir.to_path_buf();
+        crate::clock::blocking(move |b| front(b, &dir))
+            .await
+            .unwrap()
+    }
+
     // a front dropped without `end` is a leak: it panics in tests (its drop never blocks: it logs and asks the hub to stop)
     #[test]
     #[should_panic(expected = "the front was dropped without `end()`")]
@@ -1598,7 +1606,7 @@ mod tests {
     fn a_front_whose_owner_does_not_end_cleanly_fails_its_end() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front_on(dir.path()).await;
             f.tree.add(
                 saman::tree::Spec::new("test:bad", saman::tree::Kind::Task),
                 || {
@@ -1624,7 +1632,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let f = front(b, dir.path());
             opened(&f);
-            let v = serde_json::to_value(f.status(b)).unwrap();
+            let v = serde_json::to_value(f.status()).unwrap();
             assert_eq!(v["pid"], std::process::id());
             assert_eq!(
                 v["socket"],
@@ -1679,7 +1687,7 @@ mod tests {
             opened(&f);
             for schema in [6, 99] {
                 f.set_schema(schema);
-                let v = serde_json::to_value(f.status(b)).unwrap();
+                let v = serde_json::to_value(f.status()).unwrap();
                 assert_eq!(v["schema"], json!(schema));
                 assert_eq!(v["store"]["writer"], json!("not-ready"), "{v}");
                 assert!(v.get("read_only").is_none(), "{v}");
@@ -1701,7 +1709,7 @@ mod tests {
     fn subscribe_adds_the_connection_to_the_broadcast() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front_on(dir.path()).await;
             let mut s = Session::new(f.next_conn(), Socket::Main);
             s.class = Class::User;
             let (a, b) = (Arc::new(Outbox::new(s.conn)), Arc::new(Outbox::new(99)));
@@ -1727,7 +1735,7 @@ mod tests {
         use saman::supervise::{INTENSITY, Policy, Supervised};
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = Arc::new(front(dir.path()));
+            let f = Arc::new(front_on(dir.path()).await);
             crate::server::install_child_notice_sink(&f);
             let mut s = Session::new(f.next_conn(), Socket::Main);
             s.class = Class::User;
@@ -1752,7 +1760,7 @@ mod tests {
     fn the_front_serves_ping_events_env_jobs_and_shutdown() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front_on(dir.path()).await;
             let mut s = Session::new(f.next_conn(), Socket::Main);
             s.class = Class::User;
             let out = Arc::new(Outbox::new(s.conn));
@@ -1804,7 +1812,7 @@ mod tests {
     fn restart_answers_true_then_ends_the_hub_with_75() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front_on(dir.path()).await;
             let mut s = Session::new(f.next_conn(), Socket::Main);
             s.class = Class::User;
             let out = Arc::new(Outbox::new(s.conn));
@@ -1815,7 +1823,7 @@ mod tests {
                 .unwrap();
             assert_eq!(how, Exit::Restart);
             // a plain shutdown is still a plain stop
-            let g = front(dir.path());
+            let g = front_on(dir.path()).await;
             g.line(&mut s, &out, r#"{"id":2,"method":"shutdown"}"#)
                 .await;
             assert_eq!(
@@ -1835,7 +1843,7 @@ mod tests {
     fn every_method_reaches_its_handler() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front_on(dir.path()).await;
             let mut s = Session::new(f.next_conn(), Socket::Main);
             s.class = Class::User;
             let out = Arc::new(Outbox::new(s.conn));
@@ -1878,7 +1886,7 @@ mod tests {
         saman::spawn_thread_with_stack("small-stack", Some(DISPATCH_STACK), |_b| {
             saman::block_on_current(async {
                 let dir = tempfile::tempdir().unwrap();
-                let f = front(dir.path());
+                let f = front_on(dir.path()).await;
                 let mut s = Session::new(f.next_conn(), Socket::Main);
                 s.class = Class::User;
                 let out = Arc::new(Outbox::new(s.conn));
@@ -1912,7 +1920,7 @@ mod tests {
         saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let f = front(b, dir.path());
-        let v = serde_json::to_value(f.status(b)).unwrap();
+        let v = serde_json::to_value(f.status()).unwrap();
         assert!(v.get("backend").is_none(), "{v}");
         // the gateway's numbers are the front's own, counted since start; the Lisp hub's keys are gone; a front no
         // one hardened (`serve` does, review m2) refuses keys and says so
@@ -1936,7 +1944,7 @@ mod tests {
     fn attach_is_the_peers_parent_and_hands_the_connection_on() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front_on(dir.path()).await;
             // the peer is a child of this process (a test runner may itself be pid 1's child, or pid 1)
             let mut peer = crate::proc::Command::new("sleep")
                 .arg("60")
@@ -2000,7 +2008,7 @@ mod tests {
     fn a_hello_is_answered_and_sets_the_session() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(dir.path());
+            let f = front_on(dir.path()).await;
             let mut s = Session::new(f.next_conn(), Socket::Main);
             s.hub_nonce = runstav::proof::nonce().unwrap();
             let nonce = runstav::proof::nonce().unwrap();
@@ -2026,7 +2034,7 @@ mod tests {
         saman::block_on_current(async move {
             use tokio::io::AsyncReadExt;
             let dir = tempfile::tempdir().unwrap();
-            let f = Arc::new(front(dir.path()));
+            let f = Arc::new(front_on(dir.path()).await);
             // a connection `mcp/attach` handed on: no longer in the front's registry, served as MCP
             let (hub_side, mut bridge) = tokio::net::UnixStream::pair().unwrap();
             let (r, w) = hub_side.into_split();

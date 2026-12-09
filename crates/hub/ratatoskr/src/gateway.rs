@@ -1414,10 +1414,18 @@ mod tests {
     /// [`hub`] before its gateway listens.
     async fn unopened() -> Hub {
         let dir = tempfile::tempdir().unwrap();
-        let coord = CoordDb::spawn(dir.path().join("work.db"));
+        let at = dir.path().to_path_buf();
+        let (coord, opened) = crate::clock::blocking(move |b| {
+            (
+                CoordDb::spawn(b, at.join("work.db")),
+                crate::runtime_db::open(b, &at),
+            )
+        })
+        .await
+        .unwrap();
         // the opening rule has run once a request is served: the file is there for the raw seeds below
         coord.read(|_| Ok(())).await.unwrap();
-        let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
+        let (store, db) = opened.unwrap();
         let socket = dir.path().join("hub-x.sock");
         let front = Front::new(
             Cap::generate().unwrap(),

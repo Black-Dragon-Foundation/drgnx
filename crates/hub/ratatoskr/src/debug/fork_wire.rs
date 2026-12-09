@@ -149,16 +149,19 @@ async fn fork(front: &Front, p: DebugFork) -> Result<DebugForked, Error> {
         Ok(v) => v,
         Err(first) => return Ok(first),
     };
-    let made = f
-        .fork(Ask {
-            run: p.run.clone(),
-            at: at_of(&p),
-            change: change_of(&p),
-            until: until_of(&p),
-            confirm: p.confirm,
-            anyway: p.anyway,
-            resolved,
-        })
+    let ask = Ask {
+        run: p.run.clone(),
+        at: at_of(&p),
+        change: change_of(&p),
+        until: until_of(&p),
+        confirm: p.confirm,
+        anyway: p.anyway,
+        resolved,
+    };
+    let f2 = f.clone();
+    let made = crate::clock::blocking(move |b| f2.fork(b, ask))
+        .await
+        .map_err(err)?
         .map_err(err)?;
     Ok(match made {
         Made::Fork(id) => DebugForked {

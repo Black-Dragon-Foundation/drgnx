@@ -309,10 +309,12 @@ mod tests {
     use std::cell::Cell;
 
     /// A program that answers `version --json` with TEXT.
-    fn version_program(b: &saman::Blocking, dir: &Path, text: &str) -> std::path::PathBuf {
+    async fn version_program(dir: &Path, text: &str) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let p = dir.join("ratatoskr");
-        eitri::fs::write(b, &p, format!("#!/bin/sh\ncat <<'E'\n{text}\nE\n")).unwrap();
+        eitri::fs::write_async(&p, format!("#!/bin/sh\ncat <<'E'\n{text}\nE\n"))
+            .await
+            .unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
@@ -323,12 +325,11 @@ mod tests {
     fn the_same_commit_with_another_build_id_is_another_build() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let said = |text: &str| version_program(dir.path(), text);
-            let p = said(r#"{"commit":"abc","build_id":"7"}"#);
+            let p = version_program(dir.path(), r#"{"commit":"abc","build_id":"7"}"#).await;
             assert_eq!(build_at(&p, "abc", "7").await, Build::Same);
             assert!(matches!(build_at(&p, "abc", "6").await, Build::Other(_)));
             assert!(matches!(build_at(&p, "xyz", "7").await, Build::Other(_)));
-            let p = said(r#"{"commit":"abc"}"#);
+            let p = version_program(dir.path(), r#"{"commit":"abc"}"#).await;
             assert!(matches!(build_at(&p, "abc", "7").await, Build::Other(_)));
         })
     }
