@@ -382,6 +382,14 @@ fn git_error(e: super::GitError) -> Error {
     internal(format!("{}: {}", e.what, e.stderr))
 }
 
+/// A task's trees at its merge: the task's TREE, its JOB_TREE, and the tip the gates JUDGED (none: the branch's).
+#[derive(Clone, Copy)]
+struct Trees<'a> {
+    tree: &'a TaskTree,
+    job_tree: &'a Path,
+    judged: Option<&'a str>,
+}
+
 impl PlanHooks {
     async fn drive(&self, front: &Arc<dyn Host>, job: &str) -> Result<(), Error> {
         let Some(l) = load(front, job, false).await? else {
@@ -1206,9 +1214,11 @@ impl PlanHooks {
                         tid,
                         &l,
                         &data,
-                        &tree,
-                        &job_tree,
-                        judged.as_deref(),
+                        Trees {
+                            tree: &tree,
+                            job_tree: &job_tree,
+                            judged: judged.as_deref(),
+                        },
                     )
                     .await?
                 {
@@ -1282,7 +1292,6 @@ impl PlanHooks {
 
     /// Task TID's turn in its job's merge queue, once its gates passed (`orch::queue`).  A job with no rule pack
     /// merges as before: one task at a time, as each passes.
-    #[allow(clippy::too_many_arguments)]
     async fn queue_turn(
         &self,
         front: &Arc<dyn Host>,
@@ -1290,10 +1299,13 @@ impl PlanHooks {
         tid: &str,
         l: &Loaded,
         data: &Map<String, Value>,
-        tree: &TaskTree,
-        job_tree: &Path,
-        judged: Option<&str>,
+        at: Trees<'_>,
     ) -> Result<crate::orch::queue::Turn, Error> {
+        let Trees {
+            tree,
+            job_tree,
+            judged,
+        } = at;
         use crate::orch::queue::{Entry, Turn, turn};
         let j = job.to_owned();
         let pack = front

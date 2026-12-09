@@ -146,9 +146,11 @@ impl Fix {
             &self.mirrors,
             &self.hub,
             &self.root,
-            only,
-            None,
-            dry,
+            Pick {
+                only,
+                one: None,
+                dry,
+            },
             Ears {
                 emit: &emit,
                 deny: &self.deny,

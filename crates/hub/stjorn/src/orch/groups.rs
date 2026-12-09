@@ -366,7 +366,14 @@ pub async fn gate(
                 .filter(|g| reds.iter().any(|(n, _)| *n == g.name))
                 .cloned()
                 .collect();
-            reruns(front, job, dir, &head, batch, &red, &tree, &known).await
+            let on = Batch {
+                front,
+                job,
+                dir,
+                head: &head,
+                batch,
+            };
+            reruns(on, &red, &tree, &known).await
         }
         Outcome::Missing(missing) => {
             for g in &missing {
@@ -405,20 +412,32 @@ pub async fn follow(front: &dyn Host, title: &str, data: serde_json::Value) {
     }
 }
 
+/// A gate's batch: JOB's BATCH in the job's tree DIR, HEAD its line, as FRONT sees it.
+#[derive(Clone, Copy)]
+struct Batch<'a> {
+    front: &'a dyn Host,
+    job: &'a str,
+    dir: &'a Path,
+    head: &'a str,
+    batch: &'a [Ready],
+}
+
 /// The batch's RED groups run again at the line's HEAD and at each member's tip merged alone onto it (in parallel,
 /// one round: `vordr::reruns`; a one-member batch's tip alone is its own tree, so a second run there).  Rows red at the line hold it (a followup); tips red alone go back; every tip green
 /// alone, the later one goes back (an interaction red).  KNOWN rows (frozen) never count.
-#[allow(clippy::too_many_arguments)]
 async fn reruns(
-    front: &dyn Host,
-    job: &str,
-    dir: &Path,
-    head: &str,
-    batch: &[Ready],
+    on: Batch<'_>,
     red: &[Check],
     tree: &str,
     known: &(dyn Fn(&str) -> bool + Sync),
 ) -> villa::Result<Gate> {
+    let Batch {
+        front,
+        job,
+        dir,
+        head,
+        batch,
+    } = on;
     use vordr::gates::{State, selector_of, state_after};
     use vordr::reruns::{Verdict, verdict};
     // (task, commit, tree): the line's first ("" its task), then each tip alone

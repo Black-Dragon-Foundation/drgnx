@@ -1136,9 +1136,7 @@ fn a_root_inside_the_users_org_is_refused_and_nothing_is_read() {
             &f.mirrors,
             &f.hub,
             &proj,
-            None,
-            None,
-            false,
+            Pick::default(),
             Ears {
                 emit: &heard,
                 deny: &deny,
@@ -1153,9 +1151,7 @@ fn a_root_inside_the_users_org_is_refused_and_nothing_is_read() {
             &f.mirrors,
             &f.hub,
             &f.root,
-            None,
-            None,
-            false,
+            Pick::default(),
             Ears {
                 emit: &heard,
                 deny: &deny,
@@ -1196,9 +1192,7 @@ fn a_spec_a_plan_names_inside_org_is_never_read() {
             &f.mirrors,
             &f.hub,
             &f.root,
-            None,
-            None,
-            false,
+            Pick::default(),
             Ears {
                 emit: &heard,
                 deny: &deny,
@@ -1265,9 +1259,7 @@ fn an_opted_in_spec_in_org_that_a_plan_names_is_read() {
             &f.mirrors,
             &f.hub,
             &f.root,
-            None,
-            None,
-            false,
+            Pick::default(),
             Ears {
                 emit: &heard,
                 deny: &deny,
@@ -1444,9 +1436,7 @@ fn the_board_in_the_users_org_is_read_and_nothing_else_of_it() {
             &f.mirrors,
             &f.hub,
             &org,
-            None,
-            None,
-            false,
+            Pick::default(),
             Ears {
                 emit: &heard,
                 deny: &deny,
@@ -1459,9 +1449,10 @@ fn the_board_in_the_users_org_is_read_and_nothing_else_of_it() {
             &f.mirrors,
             &f.hub,
             &org,
-            Some(RecordKind::Board),
-            None,
-            false,
+            Pick {
+                only: Some(RecordKind::Board),
+                ..Pick::default()
+            },
             Ears {
                 emit: &heard,
                 deny: &deny,
@@ -1593,9 +1584,10 @@ fn a_ledger_in_a_linked_worktree_gives_its_plan_the_branch_and_whether_it_is_mer
             &f.mirrors,
             &f.hub,
             &wt,
-            Some(RecordKind::Plans),
-            None,
-            false,
+            Pick {
+                only: Some(RecordKind::Plans),
+                ..Pick::default()
+            },
             Ears {
                 emit: &heard,
                 deny: &f.deny,
@@ -1608,9 +1600,10 @@ fn a_ledger_in_a_linked_worktree_gives_its_plan_the_branch_and_whether_it_is_mer
             &f.mirrors,
             &f.hub,
             &wt,
-            Some(RecordKind::Ledgers),
-            None,
-            false,
+            Pick {
+                only: Some(RecordKind::Ledgers),
+                ..Pick::default()
+            },
             Ears {
                 emit: &heard,
                 deny: &f.deny,
@@ -1916,9 +1909,7 @@ fn a_bad_records_toml_fails_the_import_and_writes_nothing() {
                 &f.mirrors,
                 &f.hub,
                 &f.root,
-                None,
-                None,
-                false,
+                Pick::default(),
                 Ears {
                     emit: &heard,
                     deny: &f.deny,
@@ -1942,9 +1933,10 @@ async fn import_path(f: &Fix, one: &Path) -> Result<ImportReport, Error> {
         &f.mirrors,
         &f.hub,
         &f.root,
-        None,
-        Some(one),
-        false,
+        Pick {
+            one: Some(one),
+            ..Pick::default()
+        },
         Ears {
             emit: &heard,
             deny: &f.deny,
@@ -2295,9 +2287,7 @@ async fn import_result(f: &Fix) -> Result<ImportReport, Error> {
         &f.mirrors,
         &f.hub,
         &f.root,
-        None,
-        None,
-        false,
+        Pick::default(),
         Ears {
             emit: &heard,
             deny: &f.deny,
@@ -2324,9 +2314,7 @@ fn an_import_of_a_forgotten_root_adopts_nothing_while_adopt_is_off() {
             &f.mirrors,
             &f.hub,
             &sub,
-            None,
-            None,
-            false,
+            Pick::default(),
             Ears {
                 emit: &heard,
                 deny: &f.deny,

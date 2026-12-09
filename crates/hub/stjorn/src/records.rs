@@ -2065,18 +2065,24 @@ pub struct Ears<'a> {
 pub const PERSONAL_NOTES_REFUSAL: &str =
     "the work tracker never reads a project inside ~/org (personal notes)";
 
-#[allow(clippy::too_many_arguments)] // the plan's signature: ROOT, the kind filter, the one file, the flags
+/// What an import reads: ONLY one kind, ONE file of the root, or a DRY run that reads and counts.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pick<'a> {
+    pub only: Option<RecordKind>,
+    pub one: Option<&'a Path>,
+    pub dry: bool,
+}
+
 pub async fn import_core(
     db: &CoordDb,
     mirrors: &Mirrors,
     hub: &Path,
     root: &Path,
-    only: Option<RecordKind>,
-    one: Option<&Path>,
-    dry: bool,
+    pick: Pick<'_>,
     ears: Ears<'_>,
 ) -> Result<ImportReport, Error> {
     let Ears { emit, deny } = ears;
+    let Pick { only, one, dry } = pick;
     // the user's personal notes (`~/org`) are never read: the hard tier, whatever the user opted in; the one
     // exception is exactly `~/org/board.org`, which the product reads (`only: board` names it, nothing else of the root)
     let board_only =
@@ -2359,9 +2365,11 @@ pub async fn import(f: &dyn Host, _: &Caller, p: ImportParams) -> Result<ImportR
         f.records(),
         &hub,
         Path::new(p.root.as_str()),
-        p.only,
-        p.path.as_ref().map(|a| Path::new(a.as_str())),
-        p.dry_run.unwrap_or(false),
+        Pick {
+            only: p.only,
+            one: p.path.as_ref().map(|a| Path::new(a.as_str())),
+            dry: p.dry_run.unwrap_or(false),
+        },
         Ears {
             emit: &emit,
             deny: &deny,

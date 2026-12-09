@@ -8,7 +8,7 @@
 
 use norn::deny::DenyList;
 use norn::store::CoordDb;
-use ratatoskr::records::{Ears, Mirrors, ViewEvent, import_core, status_core};
+use ratatoskr::records::{Ears, Mirrors, Pick, ViewEvent, import_core, status_core};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -163,7 +163,7 @@ async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
         deny: &deny,
     };
     let t = stund::Instant::now();
-    let cold = import_core(&db, &mirrors, &hub, root, None, None, false, ears)
+    let cold = import_core(&db, &mirrors, &hub, root, Pick::default(), ears)
         .await
         .map_err(fail)?;
     let cold_ms = ms(t);
@@ -174,7 +174,7 @@ async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
         )));
     }
     let t = stund::Instant::now();
-    import_core(&db, &mirrors, &hub, root, None, None, false, ears)
+    import_core(&db, &mirrors, &hub, root, Pick::default(), ears)
         .await
         .map_err(fail)?;
     let again_ms = ms(t);
