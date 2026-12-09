@@ -11,7 +11,7 @@ use std::sync::Arc;
 use drgnx::chrome::{ChromeDocs, Mode};
 use drgnx::models::notices::Rows;
 use kvardi::Lp;
-use mynd::{Args, LpRect, Placement};
+use mynd::{Args, BlockId, Documents, LpRect, Placement, Role};
 use tafl::Engine;
 use tidindi::Notices;
 
@@ -67,6 +67,44 @@ fn shown(env: &mut Env, docs: &mut ChromeDocs) -> String {
     let text = d.text(&mut env.e, root);
     d.close(&mut env.e, i);
     text
+}
+
+/// The blocks under B that have a role, with their names.
+fn roles(d: &Documents, e: &mut Engine, b: BlockId, out: &mut Vec<(Role, String)>) {
+    if let Some(r) = d.role_and_name(e, b) {
+        out.push(r);
+    }
+    for k in d.children(b) {
+        roles(d, e, k, out);
+    }
+}
+
+/// The notices document is a polite live region: a status block named `Notices` holds the toasts, so a screen reader says
+/// a new one without taking the focus (an alert would interrupt).
+#[test]
+fn notices_are_a_polite_live_region() {
+    let mut env = env();
+    let mut docs = ChromeDocs::new(&mut env.e, Mode::Shipped, Arc::new(Notices::new())).unwrap();
+    let at = Placement {
+        window: 1,
+        rect: LpRect::new(Lp(0.0), Lp(0.0), Lp(400.0), Lp(300.0)),
+    };
+    let args = Args::new().with_list(env.rows.toasts);
+    let d = docs.documents();
+    let i = d
+        .open(&mut env.e, "notices", args, at)
+        .expect("open the notices");
+    let root = d.root(i).expect("the root");
+    let mut found = Vec::new();
+    roles(d, &mut env.e, root, &mut found);
+    assert!(
+        found.contains(&(Role::Status, "Notices".to_string())),
+        "no polite live region named Notices: {found:?}"
+    );
+    assert!(
+        !found.iter().any(|(r, _)| *r == Role::Alert),
+        "a toast interrupts: {found:?}"
+    );
 }
 
 /// Wait until FD (the watch's wake socket, non-blocking) is readable: a blocking read of one byte on a clone, the socket
@@ -171,7 +209,7 @@ fn title_row(name: &str, later: Option<&str>) -> String {
 
 /// A document of the test that shows one title row (the part's first presentation, as a window runs it) for a title row
 /// that has N things needing the user; its blocks are built, and the controls with no name are counted.
-fn show_title_row(env: &mut Env, docs: &mut ChromeDocs, needs_you: u64) -> usize {
+fn show_title_row(env: &mut Env, docs: &mut ChromeDocs, needs_you: u64) -> (usize, String) {
     use drgnx::models::chrome::TitleRow;
     let d = docs.documents();
     d.register("title-probe", |ui, args| {
@@ -193,8 +231,9 @@ fn show_title_row(env: &mut Env, docs: &mut ChromeDocs, needs_you: u64) -> usize
         .expect("open the title row");
     d.sync(&mut env.e);
     let unnamed = d.unnamed_controls(&mut env.e, i).len();
+    let text = d.root(i).map(|r| d.text(&mut env.e, r)).unwrap_or_default();
     d.close(&mut env.e, i);
-    unnamed
+    (unnamed, text)
 }
 
 #[test]
@@ -214,7 +253,7 @@ fn an_unnamed_window_button_is_a_load_error() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].0.contains("window.close"), "{said:?}");
     assert!(said[0].0.contains("last good"), "{said:?}");
-    assert_eq!(show_title_row(&mut env, &mut docs, 0), 0);
+    assert_eq!(show_title_row(&mut env, &mut docs, 0).0, 0);
     // a named button loads, and takes the notice away
     write(&env, "title_row.luau", &title_row("Close", None));
     assert!(reload_until(&mut env, &mut docs, |d| !d
@@ -222,6 +261,28 @@ fn an_unnamed_window_button_is_a_load_error() {
         .is_empty()));
     assert_eq!(docs.overridden(), vec!["title_row".to_string()]);
     assert!(load_notices(&notices)[0].2, "the notice was not taken away");
+}
+
+/// The check a load runs first has a scratch engine of its own: 100 of them leave the app's engine as it was.
+#[test]
+fn loading_overrides_leaves_the_apps_engine_as_it_was() {
+    let env = env();
+    write(&env, "title_row.luau", &title_row("Close", None));
+    let path = env.dir.join("title_row.luau");
+    let before = env.e.stats().cells;
+    for _ in 0..100 {
+        assert_eq!(ChromeDocs::probe(&env.e, "title_row", &path), None);
+    }
+    assert_eq!(env.e.stats().cells, before, "the check left cells behind");
+    // the check says why a part may not run
+    write(&env, "title_row.luau", &title_row("", None));
+    let why = ChromeDocs::probe(&env.e, "title_row", &path).expect("a nameless button");
+    assert!(why.contains("window.close"), "{why}");
+    assert_eq!(
+        env.e.stats().cells,
+        before,
+        "the refusing check left cells behind"
+    );
 }
 
 #[test]
@@ -239,7 +300,12 @@ fn a_name_that_is_empty_later_is_a_notice_and_never_a_nameless_button() {
     assert_eq!(docs.overridden(), vec!["title_row".to_string()]);
     assert!(load_notices(&notices).is_empty());
     // the empty name shows up at the next build: the control has its command's id for a name, and a notice names it
-    assert_eq!(show_title_row(&mut env, &mut docs, 3), 0);
+    let (unnamed, text) = show_title_row(&mut env, &mut docs, 3);
+    assert_eq!(unnamed, 0);
+    assert!(
+        text.contains("Maximise or restore the window"),
+        "the button is not named by its command's title: {text:?}"
+    );
     docs.report_problems();
     let said = load_notices(&notices);
     assert_eq!(said.len(), 1, "{said:?}");

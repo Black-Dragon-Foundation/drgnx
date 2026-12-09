@@ -63,6 +63,13 @@ impl Documents {
         });
     }
 
+    /// The role a block was given (`role = …`: a `status` block is a polite live region, an `alert` an assertive one) and
+    /// its name, for a block that has a role.
+    pub fn role_and_name(&self, e: &mut Engine, b: BlockId) -> Option<(Role, String)> {
+        let role = self.tree.get(b)?.mods.role?;
+        Some((role, self.name_of(e, b)))
+    }
+
     /// The selected row's block of focused list F.
     fn focus_row(&self, e: &mut Engine, f: BlockId) -> Option<BlockId> {
         let k = self.selection(e, f)?;

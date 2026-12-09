@@ -3,8 +3,15 @@
 //! test-pattern: the `App` is driven with records and read through the text its `window` document shows
 //! (`App::window_text`); no hub, no real window.
 
-use drgnx::frame::{App, Changed};
+use std::collections::BTreeSet;
+
+use drgnx::chrome::Mode;
+use drgnx::frame::{App, Changed, WindowAct};
+use glitnir::geom::Rect;
+use glitnir::layer::{Frame, LayerKind};
+use glitnir::prim::Prim;
 use skel::event::{ConfigureEv, FrameDoneEv, Record, ShellEvent};
+use smidja::{How, OpenOpts, Origin, Ref, Region, Side, TabId, Vis, WorkbenchRead, load};
 
 const W: u64 = 7;
 const SEARCH: &str = "Search files, commands, symbols";
@@ -28,12 +35,64 @@ fn frame_done() -> Record {
 
 /// An app with one window of SIZE (logical px, scale 1) that has drawn its first frame and seen it shown.
 fn shown(size: (i32, i32)) -> App {
+    first_frame(size).0
+}
+
+/// [`shown`], with the first frame.
+fn first_frame(size: (i32, i32)) -> (App, Frame) {
     let mut app = App::new().unwrap();
     app.add_window(W, size, 120);
     assert_eq!(app.step(configure(1, size)).unwrap(), Changed::Redraw);
-    assert!(app.commit().is_some(), "the first frame");
+    let f = app.commit().expect("the first frame");
     app.step(frame_done()).unwrap();
-    app
+    (app, f)
+}
+
+/// The next frame of APP (its last one is shown first).
+fn next_frame(app: &mut App) -> Frame {
+    app.step(frame_done()).unwrap();
+    app.commit().expect("a frame")
+}
+
+/// Every primitive of the content layer's committed scene in F (none when the layer kept its last scene).
+fn prims(f: &Frame) -> Vec<Prim> {
+    f.layers
+        .iter()
+        .filter(|l| l.kind == LayerKind::Content)
+        .filter_map(|l| l.scene.as_ref())
+        .flat_map(|s| s.layers.iter())
+        .flat_map(|p| p.prims.iter().cloned())
+        .collect()
+}
+
+/// The text runs of F with a baseline in Y0..Y1: the font and the colour of each.
+fn runs(f: &Frame, y0: i32, y1: i32) -> Vec<(u32, u32)> {
+    prims(f)
+        .into_iter()
+        .filter_map(|p| match p {
+            Prim::Text { run, .. } if run.baseline >= y0 && run.baseline < y1 => {
+                run.glyphs.first().map(|g| (g.key.font, run.color))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn file(name: &str) -> Ref {
+    Ref::File {
+        path: format!("/p/{name}"),
+        at: None,
+    }
+}
+
+/// Open file NAME in W's workbench window as HOW.
+fn open(app: &mut App, name: &str, how: How) -> TabId {
+    app.intent(W, |d, w| {
+        d.open(w, file(name), how, OpenOpts::default(), Origin::User)
+    })
+    .expect("the open")
+    .1
+    .expect("a tab")
 }
 
 #[test]
@@ -52,6 +111,33 @@ fn title_row_is_the_designs() {
             "the title row lacks `{part}`: {text:?}"
         );
     }
+}
+
+/// The workbench's window is the OS window's size: a window that starts small and is then given room shows its docks (the
+/// look's default has the explorer, the editor and the agent panel as three cards), and one made small again folds them.
+#[test]
+fn a_window_given_room_shows_its_docks() {
+    let mut app = shown((700, 600));
+    let narrow = app.cards(W).len();
+    app.step(frame_done()).unwrap();
+    assert_eq!(
+        app.step(configure(2, (1440, 900))).unwrap(),
+        Changed::Redraw
+    );
+    app.commit().expect("a frame for the new size");
+    let wide = app.cards(W);
+    assert_eq!(wide.len(), 3, "a wide window has its three cards: {wide:?}");
+    assert!(
+        narrow < 3,
+        "a window of 700 px kept all {narrow} cards: it did not fold"
+    );
+    app.step(frame_done()).unwrap();
+    assert_eq!(app.step(configure(3, (700, 600))).unwrap(), Changed::Redraw);
+    app.commit().expect("a frame for the small size");
+    assert!(
+        app.cards(W).len() < 3,
+        "a window made small again kept its docks"
+    );
 }
 
 /// The text a window's document reads out holds every block, also one the layout leaves out of a narrow row (the layout's
@@ -76,5 +162,304 @@ fn the_title_row_keeps_its_parts_over_a_resize() {
                 "the title row lacks `{part}` at {size:?}: {text:?}"
             );
         }
+    }
+}
+
+/// The status bar is the window's last 24 px: nothing it draws leaves the window, however narrow the window is (the
+/// segments at the right go first).
+#[test]
+fn status_bar_never_wider_than_its_window() {
+    for width in [160, 240, 320, 700, 1440] {
+        let (_app, f) = first_frame((width, 600));
+        let bar: Vec<Prim> = prims(&f)
+            .into_iter()
+            .filter(|p| p.bounds().y >= 600 - 24 && p.kind() != "shadow")
+            .collect();
+        assert!(!bar.is_empty(), "no status bar at {width} px");
+        for p in &bar {
+            let r = p.bounds();
+            assert!(
+                r.x >= 0 && r.x + r.w <= width,
+                "at {width} px the status bar draws {r:?} ({})",
+                p.kind()
+            );
+        }
+    }
+}
+
+/// An override of the status bar whose first segment fails when it is built (while the hub says something, which the
+/// probe's default model does not): the other segments show, and the failure is one notice, however many frames come.
+#[test]
+fn a_failing_segment_is_skipped_and_recorded_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let part = "local ui = require \"drgnx.ui\"\n\
+         ui.present(\"StatusBar\", function(ui, s)\n\
+           ui.row({ height = 24 }, function(ui)\n\
+             ui.when(function() return s.hub ~= \"\" end, function(ui) error(\"segment broke\") end)\n\
+             ui.label(\"still here\")\n\
+           end)\n\
+         end)\n";
+    eitri::replace_file(&dir.path().join("status_bar.luau"), part.as_bytes()).unwrap();
+    let mut app = shown((1440, 900));
+    app.start_chrome(Mode::Overrides(dir.path().to_path_buf()))
+        .unwrap();
+    for (serial, w) in [(2, 1441), (3, 1442), (4, 1443)] {
+        next_frame(&mut app);
+        assert_eq!(
+            app.step(configure(serial, (w, 900))).unwrap(),
+            Changed::Redraw
+        );
+    }
+    // the last frame says what the builds before it could not raise
+    app.commit();
+    let said: Vec<_> = app
+        .notices()
+        .window(0, 50)
+        .entries
+        .into_iter()
+        .filter(|e| e.notice.source == "chrome" && e.notice.text.contains("segment broke"))
+        .map(|e| (e.notice.text, e.count))
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    let text = app.window_text(W);
+    assert!(
+        text.contains("still here"),
+        "the other segment is gone: {text:?}"
+    );
+}
+
+/// A preview tab's name is in the italic face until the tab is kept: pinning it changes the faces its strip draws.
+#[test]
+fn a_preview_tab_is_italic_until_kept() {
+    let mut app = shown((1440, 900));
+    let tab = open(&mut app, "a.rs", How::Preview);
+    let strip = {
+        let c = app.cards(W);
+        let editor = c[1];
+        (editor.y.0 as i32, editor.y.0 as i32 + 34)
+    };
+    let preview = runs(&next_frame(&mut app), strip.0, strip.1);
+    assert!(!preview.is_empty(), "the tab strip has no text");
+    app.intent(W, |d, _| d.pin(tab, Origin::User)).unwrap();
+    let kept = runs(&next_frame(&mut app), strip.0, strip.1);
+    let faces = |v: &[(u32, u32)]| v.iter().map(|r| r.0).collect::<BTreeSet<u32>>();
+    assert_ne!(
+        faces(&preview),
+        faces(&kept),
+        "a kept tab is drawn with the preview's faces"
+    );
+}
+
+/// The theme changes at once, with no restart: the title row's text has the light theme's colours in the next frame,
+/// and the frame has damage.
+#[test]
+fn theme_switch_redraws_the_chrome_at_once() {
+    let (mut app, dark) = first_frame((1440, 900));
+    app.settings()
+        .set_override("ui.theme", serde_json::json!("light"), None, "test")
+        .unwrap();
+    assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+    let light = app.commit().expect("a frame for the new theme");
+    let damaged: u64 = light
+        .layers
+        .iter()
+        .flat_map(|l| l.damage.iter())
+        .map(Rect::area)
+        .sum();
+    assert!(damaged > 0, "no damage");
+    let colours = |f: &Frame| {
+        runs(f, 0, 38)
+            .into_iter()
+            .map(|r| r.1)
+            .collect::<BTreeSet<u32>>()
+    };
+    let (d, l) = (colours(&dark), colours(&light));
+    assert!(!d.is_empty() && !l.is_empty(), "the title row has no text");
+    assert!(
+        d.is_disjoint(&l),
+        "the title row kept its colours: {d:?} / {l:?}"
+    );
+}
+
+/// A chrome part's blocks keep their ids when the chrome is built again (the display items' ids, which the damage of a
+/// frame is made of): the window the new chrome draws is the same scene, or a scene with the same ids.
+#[test]
+fn chrome_part_ids_are_stable_across_rebuilds() {
+    let (mut app, first) = first_frame((1440, 900));
+    let ids = |f: &Frame| prims(f).iter().map(|p| p.id()).collect::<BTreeSet<u64>>();
+    let before = ids(&first);
+    assert!(before.len() > 20, "{} prims", before.len());
+    app.start_chrome(Mode::Shipped).unwrap();
+    if let Some(f) = app.commit() {
+        let after = ids(&f);
+        if !after.is_empty() {
+            assert_eq!(before, after, "a rebuilt chrome drew other ids");
+        }
+    }
+}
+
+/// Every part of the old chrome's list has a part of the window's documents: the title row (project, search box, the
+/// window's three buttons), the docks (the explorer's and the agent's headers), the status bar, the cards and the focus
+/// ring.
+#[test]
+fn every_chrome_element_of_the_old_list_has_a_document_part() {
+    let (mut app, f) = first_frame((1440, 900));
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("orchard");
+    std::fs::create_dir(&project).unwrap();
+    app.open_path(&project).unwrap();
+    app.commit();
+    let text = app.window_text(W);
+    for part in [
+        "orchard", SEARCH, "Ctrl P", "Minimise", "Maximise", "Close", "Explorer",
+    ] {
+        assert!(text.contains(part), "the window lacks `{part}`: {text:?}");
+    }
+    assert_eq!(
+        app.cards(W).len(),
+        3,
+        "the explorer, the editor and the agent"
+    );
+    let rings = prims(&f).iter().filter(|p| p.kind() == "ring").count();
+    assert!(rings > 0, "no focus ring");
+}
+
+/// The cards are the workbench's regions: hiding the right region takes its card away at the next frame, and showing it
+/// brings it back.
+#[test]
+fn the_cards_follow_the_workbench() {
+    let mut app = shown((1440, 900));
+    assert_eq!(app.cards(W).len(), 3);
+    app.intent(W, |d, w| d.side(w, Region::Right, Vis::Hide, Origin::User))
+        .unwrap();
+    next_frame(&mut app);
+    assert_eq!(app.cards(W).len(), 2, "the right card stayed");
+    app.intent(W, |d, w| d.side(w, Region::Right, Vis::Show, Origin::User))
+        .unwrap();
+    next_frame(&mut app);
+    assert_eq!(app.cards(W).len(), 3, "the right card did not come back");
+}
+
+/// The groups of a split tile the centre's rectangle: side by side, one gap between them, one top and one height. (The
+/// old scene merged windows that tile a rectangle into one card; the documents give each group its own card, so the
+/// tiling is the rule that stays.)
+#[test]
+fn windows_that_tile_a_rectangle_are_one_card() {
+    let mut app = shown((1440, 900));
+    open(&mut app, "a.rs", How::Pin);
+    let g = app.group_ids(W)[0];
+    app.intent(W, |d, _| d.split(g, Side::Right, Origin::User))
+        .unwrap();
+    next_frame(&mut app);
+    let c = app.cards(W);
+    assert_eq!(c.len(), 4, "the explorer, two groups and the agent: {c:?}");
+    let (a, b) = (c[1], c[2]);
+    assert_eq!((a.y, a.h), (b.y, b.h), "the groups are not one band");
+    assert_eq!(a.x.0 + a.w.0 + 6.0, b.x.0, "a gap of 6 between the groups");
+    // together with the gap they fill the room between the docks
+    let (left, right) = (c[0], c[3]);
+    assert_eq!(a.x.0, left.x.0 + left.w.0 + 6.0);
+    assert_eq!(b.x.0 + b.w.0 + 6.0, right.x.0);
+}
+
+/// A click runs the command of the button under it: the title row's buttons ask the shell; a click on the gap runs
+/// nothing.
+#[test]
+fn a_click_runs_the_hit_buttons_command() {
+    let mut app = shown((1440, 900));
+    // the buttons are 26 px with 4 between, the last 8 px from the right edge, in the title row's middle
+    assert_eq!(app.click(W, (1419.0, 19.0)), Changed::Shell);
+    assert_eq!(app.click(W, (1359.0, 19.0)), Changed::Shell);
+    assert_eq!(
+        app.take_shell_acts(),
+        vec![(W, WindowAct::Close), (W, WindowAct::Minimise)]
+    );
+    assert_eq!(app.click(W, (700.0, 500.0)), Changed::Nothing);
+    assert!(app.take_shell_acts().is_empty());
+}
+
+/// A tab dragged out of its group and dropped on another group's body goes there: the drop is what the documents say is
+/// under the pointer. The first group, left with no tab, goes.
+#[test]
+fn a_tab_drag_drops_over_the_documents_hit() {
+    let mut app = shown((1440, 900));
+    open(&mut app, "a.rs", How::Pin);
+    let g = app.group_ids(W)[0];
+    app.intent(W, |d, _| d.split(g, Side::Right, Origin::User))
+        .unwrap();
+    next_frame(&mut app);
+    assert_eq!(app.group_ids(W).len(), 2);
+    let c = app.cards(W);
+    let (a, b) = (c[1], c[2]);
+    // the first group's tab: on its strip, a little in from the card's corner
+    let from = (a.x.0 + 40.0, a.y.0 + 19.0);
+    let over = (b.x.0 + b.w.0 / 2.0, b.y.0 + b.h.0 / 2.0);
+    app.pointer_press(W, from);
+    assert_eq!(
+        app.pointer_move(W, (from.0 + 30.0, from.1 + 30.0)),
+        Changed::Nothing
+    );
+    app.pointer_move(W, over);
+    let done = app.pointer_release(W, over);
+    assert!(done.is_some(), "no drag started on the tab");
+    assert_eq!(app.group_ids(W).len(), 1, "the emptied group stayed");
+}
+
+/// A layout saved as text comes back through the one writer (an intent): the groups are the ones that were saved.
+#[test]
+fn a_persisted_layout_restores_through_the_one_writer() {
+    let mut app = shown((1440, 900));
+    open(&mut app, "a.rs", How::Pin);
+    open(&mut app, "b.rs", How::Pin);
+    let g = app.group_ids(W)[0];
+    app.intent(W, |d, _| d.split(g, Side::Right, Origin::User))
+        .unwrap();
+    let saved = {
+        let m = app.models();
+        m.workbench.snapshot(m.engine).read().save(None)
+    };
+    assert!(saved.starts_with(smidja::persist::HEADER), "{saved}");
+    let groups = app.group_ids(W).len();
+    assert_eq!(groups, 2);
+    // a new editor reads the text
+    let mut other = shown((1440, 900));
+    assert_eq!(other.group_ids(W).len(), 1);
+    other
+        .intent(W, |d, _| {
+            d.restore_begin(load(&saved)?)?;
+            d.restore_tick();
+            Ok(())
+        })
+        .expect("the restore");
+    assert_eq!(other.group_ids(W).len(), groups);
+    next_frame(&mut other);
+    assert_eq!(
+        other.cards(W).len(),
+        4,
+        "the cards follow the restored groups"
+    );
+}
+
+/// A divider dragged again and again (live resizes of a split, each a new tree for the centre) leaves no cell behind: the
+/// engine's cell count after 50 resizes is the count after the first.
+#[test]
+fn resizing_a_split_over_and_over_leaves_no_cells_behind() {
+    let mut app = shown((1440, 900));
+    open(&mut app, "a.rs", How::Pin);
+    let g = app.group_ids(W)[0];
+    app.intent(W, |d, _| d.split(g, Side::Right, Origin::User))
+        .unwrap();
+    next_frame(&mut app);
+    let mut cells = None;
+    for n in 0..50u8 {
+        let a = 0.3 + 0.01 * f32::from(n % 20);
+        app.intent(W, |d, w| {
+            d.resize_split(w, &[], &[a, 1.0 - a], Origin::User)
+        })
+        .unwrap();
+        next_frame(&mut app);
+        let now = app.models().engine.stats().cells;
+        let first = *cells.get_or_insert(now);
+        assert_eq!(now, first, "resize {n} left cells behind");
     }
 }
