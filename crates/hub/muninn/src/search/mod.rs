@@ -628,7 +628,7 @@ mod tests {
                 store_consent(&db, &consent).await;
                 // the first store ends, thread joined, before the file is opened again: a dropped store only
                 // queues its stop, so its thread could still hold the file when the next open reads it
-                store.shutdown();
+                kept::end_test(store).await;
             }
             let (_store, db) = kept::open_test(dir.path()).await;
             assert_eq!(stored_consent(&db).await, Some(consent));

@@ -77,6 +77,15 @@ pub(crate) async fn open_test(dir: &Path) -> (urdr::Store, urdr::Handle) {
     open(dir, &handle).await.unwrap()
 }
 
+/// A test's end for STORE: its thread stopped and joined, on a blocking thread (never a blocking stop on the runtime), so
+/// the next open of the file finds no thread on it. A dropped store only queues its stop.
+#[cfg(test)]
+pub(crate) async fn end_test(store: urdr::Store) {
+    saman::spawn_blocking("test: a store ends", move || store.shutdown())
+        .await
+        .unwrap();
+}
+
 /// The rows an older hub kept in `runtime.db`'s `kv`, by key: `(kind, name)` of the row each becomes.
 fn moved(key: &str) -> Option<(&'static str, String)> {
     match key {
@@ -271,9 +280,9 @@ mod tests {
 
     /// The hub's end of the two stores: both threads joined, so the next start finds no thread on either file (a dropped
     /// store only queues its stop).
-    fn stop(runtime: (urdr::Store, urdr::Handle), kept: urdr::Store) {
-        runtime.0.shutdown();
-        kept.shutdown();
+    async fn stop(runtime: (urdr::Store, urdr::Handle), kept: urdr::Store) {
+        end_test(runtime.0).await;
+        end_test(kept).await;
     }
 
     /// An update that changes runtime.db's schema makes the file again, empty. The engine's consent and the install row
@@ -305,7 +314,7 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                stop(runtime, store);
+                stop(runtime, store).await;
             }
             rebuild_runtime_db(hub);
             let (_runtime, (_store, kept)) = start(hub).await;
@@ -330,7 +339,7 @@ mod tests {
                 let (runtime, (store, kept)) = start(dir.path()).await;
                 assert_eq!(stored_consent(&kept).await, None);
                 store_consent(&kept, &consent).await;
-                stop(runtime, store);
+                stop(runtime, store).await;
             }
             rebuild_runtime_db(dir.path());
             let (_runtime, (_store, kept)) = start(dir.path()).await;
@@ -347,7 +356,7 @@ mod tests {
                 let (runtime, (store, kept)) = start(dir.path()).await;
                 put_pin(&kept, "desk", "ab12").await;
                 put_pin(&kept, "team", "cd34").await;
-                stop(runtime, store);
+                stop(runtime, store).await;
             }
             rebuild_runtime_db(dir.path());
             let (_runtime, (_store, kept)) = start(dir.path()).await;

@@ -364,7 +364,7 @@ mod tests {
                     .unwrap();
                 // joined before the file is opened again (a dropped store only queues its stop)
                 drop(first);
-                store.shutdown();
+                crate::search::kept::end_test(store).await;
             }
             let (_store, db) = crate::search::kept::open_test(dir.path()).await;
             let next = Installs::new(db);
