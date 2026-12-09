@@ -82,6 +82,10 @@ pub struct ResultJson {
     /// The biggest processes by command and unit, MiB, biggest first (`peaks`); none: not sampled.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peaks: Vec<Peak>,
+    /// What the job's compiler cache did for it (its `stats`, read after the job); none: the job named no cache with
+    /// stats, the stats command gave nothing, or the cache did not work for the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<super::cachestats::CacheStats>,
     /// Something outside the job slowed it (paused, throttled); its time is not a fair sample.
     pub disturbed: bool,
     /// The attempt's log.
@@ -145,6 +149,7 @@ mod tests {
             io_mib: 12,
             mem_overshoot_mib: None,
             peaks: vec![],
+            cache: None,
             disturbed: false,
             log: "/r/jobs/a.1/a.1.log".into(),
         };

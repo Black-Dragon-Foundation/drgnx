@@ -217,6 +217,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "when the machine's queue calls a running job quiet",
     ),
     (
+        "jobs.checks-shown",
+        D,
+        "how many ended checks the checks list shows",
+    ),
+    (
         "jobs.sizing",
         A,
         "a team's choice to make the sizing rules safer (the queue ignores a less safe value)",

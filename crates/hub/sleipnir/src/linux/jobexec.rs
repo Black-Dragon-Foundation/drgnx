@@ -81,6 +81,10 @@ pub struct JobExec {
     /// The job's helper (keys, network, the disk watch), started before the command; none: the job has no helper.
     #[serde(default)]
     pub helper: Option<HelperSpec>,
+    /// The file the job's cache stats command writes (it runs after the job, inside its container: argv carries it), and
+    /// the reader of its text: job-exec reads it once the job has ended ([`super::cachestats`]).
+    #[serde(default)]
+    pub cache_stats: Option<super::cachestats::StatsFile>,
 }
 
 /// What the job helper serves the job: `sleipnir job-helper` in the job's own service, ended with job-exec.
@@ -474,6 +478,11 @@ pub fn run(dir: &Path, spec: &JobExec) -> ResultJson {
     let stop_slice = seen.oom || seen.timed_out || seen.stopped;
     let mut result = judge_run(dir, spec, &seen, &before, &after, t0.elapsed());
     result.peaks = end_peaks(peaks);
+    // the stats command ran in the job's container after the job's own command; they never change the verdict
+    result.cache = spec
+        .cache_stats
+        .as_ref()
+        .and_then(super::cachestats::of_file);
     if let Err(e) = result.write(dir) {
         annall::eline!("sleipnir job-exec: result.json: {e}");
     }
@@ -684,6 +693,7 @@ fn judge_run(
             .div_ceil(1024 * 1024),
         mem_overshoot_mib: None,
         peaks: vec![],
+        cache: None,
         disturbed,
         log: spec.log.display().to_string(),
     }
@@ -719,6 +729,7 @@ mod tests {
             silent_s: None,
             unit_from_argv: None,
             helper: None,
+            cache_stats: None,
         }
     }
 

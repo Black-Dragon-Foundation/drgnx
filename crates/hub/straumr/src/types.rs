@@ -31,8 +31,12 @@ impl From<&str> for StoreId {
 pub enum Delta {
     /// work.db: records (entities of the graph) written.
     Records { ids: BTreeSet<String> },
-    /// jobs.db job store: jobs written.
-    Jobs { ids: BTreeSet<String> },
+    /// jobs.db job store: jobs written, and the checks (by id) whose record or whose jobs' ends changed with them.
+    Jobs {
+        ids: BTreeSet<String>,
+        #[serde(default)]
+        checks: BTreeSet<String>,
+    },
     /// runtime.db sessions: sessions written.
     Sessions { ids: BTreeSet<String> },
     /// Settings: keys set.
@@ -69,14 +73,13 @@ impl Delta {
     pub fn entities(&self) -> impl Iterator<Item = &str> {
         let extra = match self {
             Delta::Streams { docs, .. } => Some(docs),
+            Delta::Jobs { checks, .. } => Some(checks),
             _ => None,
         };
         let set = match self {
             Delta::Streams { streams, .. } => Some(streams),
-            Delta::Records { ids }
-            | Delta::Jobs { ids }
-            | Delta::Sessions { ids }
-            | Delta::Docs { ids } => Some(ids),
+            Delta::Jobs { ids, .. } => Some(ids),
+            Delta::Records { ids } | Delta::Sessions { ids } | Delta::Docs { ids } => Some(ids),
             Delta::Settings { keys } | Delta::Presence { keys } => Some(keys),
             Delta::Coord { rows } => Some(rows),
             Delta::Privacy { projects } => Some(projects),
@@ -98,8 +101,21 @@ impl Delta {
     /// when it is not.
     pub fn join(&mut self, other: &Delta) -> bool {
         match (self, other) {
+            (
+                Delta::Jobs {
+                    ids: ia,
+                    checks: ca,
+                },
+                Delta::Jobs {
+                    ids: ib,
+                    checks: cb,
+                },
+            ) => {
+                ia.extend(ib.iter().cloned());
+                ca.extend(cb.iter().cloned());
+                true
+            }
             (Delta::Records { ids: a }, Delta::Records { ids: b })
-            | (Delta::Jobs { ids: a }, Delta::Jobs { ids: b })
             | (Delta::Sessions { ids: a }, Delta::Sessions { ids: b })
             | (Delta::Docs { ids: a }, Delta::Docs { ids: b })
             | (Delta::Settings { keys: a }, Delta::Settings { keys: b })

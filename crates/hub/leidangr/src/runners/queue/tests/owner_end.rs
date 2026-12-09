@@ -715,8 +715,11 @@ fn check_of(check: &str, job: &str) -> super::super::checks::CheckRec {
             job: job.into(),
             command: None,
             filter: None,
+            needs: vec![],
         }],
         artifacts: vec![],
+        submitter: "user".into(),
+        pipeline: vec![],
     }
 }
 

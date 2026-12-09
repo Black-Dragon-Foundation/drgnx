@@ -314,6 +314,7 @@ fn the_live_ids_name_the_caches_a_running_attempt_mounts() {
         env: vec![],
         readonly_env: vec![],
         size_env: None,
+        stats: None,
     };
     let mut spec = tests_spec();
     spec.derived.caches = vec![

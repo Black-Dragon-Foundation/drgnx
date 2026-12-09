@@ -324,6 +324,7 @@ fn job_setup_failed(dir: &std::path::Path, why: &str) -> ExitCode {
         io_mib: 0,
         mem_overshoot_mib: None,
         peaks: vec![],
+        cache: None,
         disturbed: false,
         log: spec.log.display().to_string(),
     };

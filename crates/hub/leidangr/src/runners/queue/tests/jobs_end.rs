@@ -4,8 +4,8 @@
 //! test-pattern: [D] pure: a queue fed by hand (`test_queue`), frames as a runner would send them, the store read back.
 
 use super::*;
-use crate::runners::job::{Failure, Phase, end_reason};
-use runstav::methods::runners::EndReason;
+use crate::runners::job::{Failure, Phase, cache_hits, end_reason};
+use runstav::methods::runners::{CacheHits, EndReason};
 
 /// The id of the fetch artifact's download job below.
 fn fetch_id() -> String {
@@ -105,6 +105,56 @@ fn a_failed_fetch_artifact_job_answers_why_with_its_reason_and_log_tail() {
                 exit: Some(6),
             }
         );
+    })
+}
+
+// [D] pure (D7): a runner's `finished` frame whose result carries the compiler cache's hits and misses gives the job's end
+// its cache; the wire says it with the rate in whole percent. A result with none, and one with zero of both, give none.
+#[test]
+fn a_stage_end_keeps_its_cache_hits() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        let r = fetch_on_r1(&q);
+        frame(
+            &q,
+            "r1",
+            Frame::Finished {
+                r,
+                result: json!({
+                    "verdict": "Red",
+                    "cache": { "hits": 812, "misses": 40 },
+                }),
+            },
+            102,
+        );
+        let end = stored(&q, &fetch_id())
+            .await
+            .phase
+            .ended()
+            .cloned()
+            .expect("ended");
+        assert_eq!(
+            end.cache,
+            Some(crate::runners::job::CacheStats {
+                hits: 812,
+                misses: 40
+            })
+        );
+        assert_eq!(
+            cache_hits(&end),
+            Some(CacheHits {
+                hits: 812,
+                misses: 40,
+                rate_pct: 95
+            })
+        );
+        // an end with none, and one with zero of both, say nothing
+        let mut none = end.clone();
+        none.cache = None;
+        assert_eq!(cache_hits(&none), None);
+        none.cache = Some(crate::runners::job::CacheStats::default());
+        assert_eq!(cache_hits(&none), None);
     })
 }
 

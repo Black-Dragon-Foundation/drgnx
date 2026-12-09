@@ -1044,6 +1044,92 @@ mod watchdog {
     }
 }
 
+mod cache_stats {
+    use super::*;
+
+    /// [C] (D7) A stage whose cache names a `stats` command: the real `serve` runs it in the job's container after the job,
+    /// and the result of the `finished` frame carries the hits and misses it printed. The stage's own exit stands.
+    #[test]
+    #[ignore = "fleet"]
+    fn a_cached_stage_reports_its_hits_on_the_hub() {
+        saman::block_on_current(async move {
+            let (r1, prefix, hub) = ("r1", "flcache", "hubcache");
+            let root = root(r1, "fl-cache");
+            let img = image(r1);
+            let dir = tempfile::tempdir().unwrap();
+            let r = JobRef {
+                job: "j1".into(),
+                attempt: 1,
+                nonce: Nonce([6; 16]),
+            };
+            let route = Arc::new(OneLog {
+                r: r.clone(),
+                path: dir.path().join("log"),
+            });
+            let mut a = Link::open(r1, &root, prefix, hub, route);
+            assert_eq!(a.hello(hub).await, []);
+            let mut s = spec("echo built");
+            s.derived.caches = vec![forseti::CacheSpec {
+                name: "objects".into(),
+                inside: "/objects".into(),
+                kind: Some("compiler".into()),
+                sharing: forseti::Sharing::Shared,
+                budget_gib: None,
+                env: vec![],
+                readonly_env: vec![],
+                size_env: None,
+                stats: Some(forseti::StatsSpec {
+                    command: vec![
+                        "sh".into(),
+                        "-c".into(),
+                        r#"echo '{"stats":{"cache_hits":{"counts":{"Rust":812}},"cache_misses":{"counts":{"Rust":40}}}}'"#
+                            .into(),
+                    ],
+                    reader: "cache-json".into(),
+                }),
+            }];
+            a.send(Frame::Offer {
+                r: r.clone(),
+                spec: Box::new(s),
+                priority: Priority::P3,
+                input_key: String::new(),
+                grant_hint: None,
+                expected: None,
+                sizing: None,
+            });
+            a.frame("admit", |f| {
+                matches!(f, Frame::Admit { r: x, .. } if *x == r).then_some(())
+            })
+            .await;
+            a.send(Frame::Start {
+                r: r.clone(),
+                image: Some(img),
+                env: vec![],
+                net_hosts: vec![],
+                net: vec![],
+                pins: vec![],
+                parser: "exit".into(),
+            });
+            let result = a
+                .frame("finished", |f| match f {
+                    Frame::Finished { r: x, result } if *x == r => Some(result.clone()),
+                    _ => None,
+                })
+                .await;
+            assert_eq!(result["verdict"], "Pass", "{result}");
+            assert_eq!(
+                result["cache"],
+                json!({"hits": 812, "misses": 40}),
+                "{result}"
+            );
+            a.send(Frame::Done { r });
+            a.send(Frame::Bye { why: "test".into() });
+            a.next("bye", |e| matches!(e, LinkEvent::Bye { .. }).then_some(()))
+                .await;
+        })
+    }
+}
+
 mod progress {
     use super::*;
 

@@ -11,6 +11,7 @@ ratatoskr jobs log J [-f]           # J's log (-f: follow it until it ends)
 ratatoskr jobs stop J               # J stopped; one still queued (an artifact's build too) never starts
 ratatoskr jobs --history STAGE      # how long STAGE ran on each machine, and its peak memory
 ratatoskr jobs peaks [J] [--top N] [--over 3G]   # the biggest processes by memory peak, by command and unit
+ratatoskr jobs checks [--limit N]   # the open checks and the last ended ones, one row each, stage by stage
 ```
 
 ## Checks
@@ -101,6 +102,22 @@ starts. A job that shows no life for `jobs.quiet-minutes` minutes (10 by default
 progress; the hub reads each with its own clock. A job on this machine that no slice guards (a plain job with no
 systemd slice) has no CPU reading, so only its output counts. `jobs history NAME` also shows the usual time, `p50 N min`:
 the median of the last ten runs, from three runs on.
+
+A stage that uses a compiler cache whose pack entry has a `stats` key (see "Caches" in the job packs guide) says how the
+cache did: `jobs why J` prints `compiler cache: 812 hits, 40 misses (95%)` for the ended job. A job that used no cache, or
+whose cache answered and missed nothing, prints no such line. The counts never change the verdict: a stats command that
+fails, or prints what the reader cannot read, leaves the job with no counts.
+
+### The checks list
+
+`jobs checks` lists every open check and the last ended ones (`--limit N`, 1 to 200; the setting `jobs.checks-shown`
+gives the default, 20). Each row names the check, who asked (a session's id, or `user`), its project, whether it is open
+or ended, and the pipeline's stages in order, each as `name word`. The word is `pass`, `red`, `red-infra` (the machine
+or the hub failed it, not the job), `running` (with a percent when its tests say it, and the seconds it has run),
+`waiting` (with the seconds its history expects), `cached` (an earlier pass answered it) or `not-asked` (the check left
+the stage out). A `*` marks the stages of the critical path: the chain of stages, by what each needs and how long each
+takes, that sets the time of the check. The same rows are a change on the bus: a change of the job store names the checks
+it opened or whose stages ended.
 
 ### This machine's switches
 

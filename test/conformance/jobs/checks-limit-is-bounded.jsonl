@@ -1,0 +1,9 @@
+{"scenario": "jobs/checks-limit-is-bounded", "requires": ["v1"], "doc": "jobs/checks takes a limit of 1 to 200 ended checks: 0 and 201 are refused with invalid-params at limit, and 200 is answered."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/checks", "params": {"limit": 0}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params", "path": "limit"}}, "within_ms": 5000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "jobs/checks", "params": {"limit": 201}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params", "path": "limit"}}, "within_ms": 5000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "jobs/checks", "params": {"limit": 200}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"checks": [], "at": {"store": "jobs", "instance_id": "$any", "version": "$any"}}}, "within_ms": 5000}

@@ -2279,8 +2279,16 @@
                 "type": "object"
               },
               {
-                "description": "jobs.db job store: jobs written.",
+                "description": "jobs.db job store: jobs written, and the checks (by id) whose record or whose jobs' ends changed with them.",
                 "properties": {
+                  "checks": {
+                    "default": [],
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
                   "ids": {
                     "items": {
                       "type": "string"
@@ -17995,6 +18003,37 @@
       },
       "result": {
         "$defs": {
+          "CacheHits": {
+            "additionalProperties": false,
+            "description": "What a job's compiler cache did for it, in an ended job's row (`jobs/why`, `exec/get`).",
+            "properties": {
+              "hits": {
+                "description": "The compile steps the cache answered.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "misses": {
+                "description": "The compile steps it did not have.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rate_pct": {
+                "description": "`hits` of both, in whole percent (0 to 100, rounded).",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hits",
+              "misses",
+              "rate_pct"
+            ],
+            "type": "object"
+          },
           "EndReason": {
             "description": "Why a job ended, as data (`kind` names the case; the other fields are that case's own). The one map from the job\nstore's end is `leidangr::runners::job::end_reason`.",
             "oneOf": [
@@ -18469,6 +18508,17 @@
               "integer",
               "null"
             ]
+          },
+          "cache": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CacheHits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What an ended job's compiler cache did for it; none while it waits or runs, and for a job with no cache stats."
           },
           "cwd": {
             "type": "string"
@@ -18662,6 +18712,37 @@
       },
       "result": {
         "$defs": {
+          "CacheHits": {
+            "additionalProperties": false,
+            "description": "What a job's compiler cache did for it, in an ended job's row (`jobs/why`, `exec/get`).",
+            "properties": {
+              "hits": {
+                "description": "The compile steps the cache answered.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "misses": {
+                "description": "The compile steps it did not have.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rate_pct": {
+                "description": "`hits` of both, in whole percent (0 to 100, rounded).",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hits",
+              "misses",
+              "rate_pct"
+            ],
+            "type": "object"
+          },
           "EndReason": {
             "description": "Why a job ended, as data (`kind` names the case; the other fields are that case's own). The one map from the job\nstore's end is `leidangr::runners::job::end_reason`.",
             "oneOf": [
@@ -19136,6 +19217,17 @@
               "integer",
               "null"
             ]
+          },
+          "cache": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CacheHits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What an ended job's compiler cache did for it; none while it waits or runs, and for a job with no cache stats."
           },
           "cwd": {
             "type": "string"
@@ -19341,6 +19433,37 @@
       },
       "result": {
         "$defs": {
+          "CacheHits": {
+            "additionalProperties": false,
+            "description": "What a job's compiler cache did for it, in an ended job's row (`jobs/why`, `exec/get`).",
+            "properties": {
+              "hits": {
+                "description": "The compile steps the cache answered.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "misses": {
+                "description": "The compile steps it did not have.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rate_pct": {
+                "description": "`hits` of both, in whole percent (0 to 100, rounded).",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hits",
+              "misses",
+              "rate_pct"
+            ],
+            "type": "object"
+          },
           "EndReason": {
             "description": "Why a job ended, as data (`kind` names the case; the other fields are that case's own). The one map from the job\nstore's end is `leidangr::runners::job::end_reason`.",
             "oneOf": [
@@ -19681,6 +19804,17 @@
                   "integer",
                   "null"
                 ]
+              },
+              "cache": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CacheHits"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What an ended job's compiler cache did for it; none while it waits or runs, and for a job with no cache stats."
               },
               "cwd": {
                 "type": "string"
@@ -20697,6 +20831,37 @@
       },
       "result": {
         "$defs": {
+          "CacheHits": {
+            "additionalProperties": false,
+            "description": "What a job's compiler cache did for it, in an ended job's row (`jobs/why`, `exec/get`).",
+            "properties": {
+              "hits": {
+                "description": "The compile steps the cache answered.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "misses": {
+                "description": "The compile steps it did not have.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rate_pct": {
+                "description": "`hits` of both, in whole percent (0 to 100, rounded).",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hits",
+              "misses",
+              "rate_pct"
+            ],
+            "type": "object"
+          },
           "EndReason": {
             "description": "Why a job ended, as data (`kind` names the case; the other fields are that case's own). The one map from the job\nstore's end is `leidangr::runners::job::end_reason`.",
             "oneOf": [
@@ -21171,6 +21336,17 @@
               "integer",
               "null"
             ]
+          },
+          "cache": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CacheHits"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What an ended job's compiler cache did for it; none while it waits or runs, and for a job with no cache stats."
           },
           "cwd": {
             "type": "string"
@@ -33180,6 +33356,220 @@
         "user",
         "agent"
       ],
+      "doc": "the open checks and the last ended ones (limit 1 to 200, default the jobs.checks-shown setting), newest first: each with its stages in order, how each stands (pass, red, red-infra, running with its percent, waiting, cached, not asked), the seconds, and the critical path",
+      "name": "jobs/checks",
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/checks`' params: how many ended checks to list besides the open ones.",
+        "properties": {
+          "limit": {
+            "default": null,
+            "description": "1 to 200; none: the `jobs.checks-shown` setting.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "title": "ChecksParams",
+        "type": "object"
+      },
+      "result": {
+        "$defs": {
+          "CheckLine": {
+            "additionalProperties": false,
+            "description": "One check in `jobs/checks`.",
+            "properties": {
+              "check": {
+                "type": "string"
+              },
+              "ended": {
+                "description": "When its last stage ended; none while it is open.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "project": {
+                "type": "string"
+              },
+              "stages": {
+                "default": [],
+                "description": "The pipeline's stages in order, each with how it stands.",
+                "items": {
+                  "$ref": "#/$defs/StageCell"
+                },
+                "type": "array"
+              },
+              "started": {
+                "description": "Seconds since the epoch.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "submitter": {
+                "description": "Who asked for it: the session's id, or `user`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "check",
+              "submitter",
+              "project",
+              "started"
+            ],
+            "type": "object"
+          },
+          "Cursor": {
+            "additionalProperties": false,
+            "description": "A subscriber's place in one store: every change after `version` of `instance_id` is still to come.",
+            "properties": {
+              "instance_id": {
+                "type": "string"
+              },
+              "store": {
+                "$ref": "#/$defs/StoreId"
+              },
+              "version": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "store",
+              "instance_id",
+              "version"
+            ],
+            "type": "object"
+          },
+          "StageCell": {
+            "additionalProperties": false,
+            "description": "One stage in a check's line (`jobs/checks`).",
+            "properties": {
+              "critical": {
+                "default": false,
+                "description": "It is on the check's critical path: the chain of stages that sets the time the check takes.",
+                "type": "boolean"
+              },
+              "job": {
+                "description": "Its job; none for a stage not asked.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "percent": {
+                "description": "How far a running stage is, whole percent (0 to 99), when its units or tests say it.",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "secs": {
+                "description": "Seconds it ran, or has run; for a waiting stage, the seconds its history expects; none when nothing says.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "stage": {
+                "type": "string"
+              },
+              "word": {
+                "$ref": "#/$defs/StageWord"
+              }
+            },
+            "required": [
+              "stage",
+              "word"
+            ],
+            "type": "object"
+          },
+          "StageWord": {
+            "description": "How a stage stands in a check's line.",
+            "oneOf": [
+              {
+                "const": "pass",
+                "description": "It ended and passed.",
+                "type": "string"
+              },
+              {
+                "const": "red",
+                "description": "It ended red (a failed test or step, a timeout, a stop).",
+                "type": "string"
+              },
+              {
+                "const": "red-infra",
+                "description": "It ended for a reason of the machine or the hub, not of the job.",
+                "type": "string"
+              },
+              {
+                "const": "running",
+                "description": "It runs.",
+                "type": "string"
+              },
+              {
+                "const": "waiting",
+                "description": "It waits for a machine or for a stage it needs.",
+                "type": "string"
+              },
+              {
+                "const": "cached",
+                "description": "An earlier pass answered it: it did not run.",
+                "type": "string"
+              },
+              {
+                "const": "not-asked",
+                "description": "The check did not ask for it (a stage of the pipeline that it left out, or one a failed stage stopped).",
+                "type": "string"
+              }
+            ]
+          },
+          "StoreId": {
+            "description": "A store's name on the bus (`jobs`, `history`, `records`, a Hrafn index): the owner's, one per owner.",
+            "type": "string"
+          }
+        },
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "description": "`jobs/checks`' answer: the open checks, then the last ended ones, newest first.",
+        "properties": {
+          "at": {
+            "$ref": "#/$defs/Cursor",
+            "description": "The `jobs` store's place when the lines were read: a client that applies bus changes drops each change at or\nbelow `at.version`."
+          },
+          "checks": {
+            "default": [],
+            "items": {
+              "$ref": "#/$defs/CheckLine"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "at"
+        ],
+        "title": "Checks",
+        "type": "object"
+      },
+      "writes": false
+    },
+    {
+      "classes": [
+        "user",
+        "agent"
+      ],
       "doc": "whether every unit of the project file's gate stages has a pass record at a tree (a worktree, or a commit frozen from the repository): the missing units, and with run the stages submitted for them",
       "name": "jobs/green",
       "params": {
@@ -33760,6 +34150,37 @@
       },
       "result": {
         "$defs": {
+          "CacheHits": {
+            "additionalProperties": false,
+            "description": "What a job's compiler cache did for it, in an ended job's row (`jobs/why`, `exec/get`).",
+            "properties": {
+              "hits": {
+                "description": "The compile steps the cache answered.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "misses": {
+                "description": "The compile steps it did not have.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rate_pct": {
+                "description": "`hits` of both, in whole percent (0 to 100, rounded).",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hits",
+              "misses",
+              "rate_pct"
+            ],
+            "type": "object"
+          },
           "Cursor": {
             "additionalProperties": false,
             "description": "A subscriber's place in one store: every change after `version` of `instance_id` is still to come.",
@@ -34123,6 +34544,17 @@
                   "integer",
                   "null"
                 ]
+              },
+              "cache": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CacheHits"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What an ended job's compiler cache did for it; none while it waits or runs, and for a job with no cache stats."
               },
               "cwd": {
                 "type": "string"
@@ -34822,6 +35254,37 @@
       },
       "result": {
         "$defs": {
+          "CacheHits": {
+            "additionalProperties": false,
+            "description": "What a job's compiler cache did for it, in an ended job's row (`jobs/why`, `exec/get`).",
+            "properties": {
+              "hits": {
+                "description": "The compile steps the cache answered.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "misses": {
+                "description": "The compile steps it did not have.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "rate_pct": {
+                "description": "`hits` of both, in whole percent (0 to 100, rounded).",
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "hits",
+              "misses",
+              "rate_pct"
+            ],
+            "type": "object"
+          },
           "EndReason": {
             "description": "Why a job ended, as data (`kind` names the case; the other fields are that case's own). The one map from the job\nstore's end is `leidangr::runners::job::end_reason`.",
             "oneOf": [
@@ -35125,6 +35588,17 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "cache": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CacheHits"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the job's compiler cache did for it; none: the job has no cache with stats, or the cache did nothing."
               },
               "log_tail": {
                 "default": [],

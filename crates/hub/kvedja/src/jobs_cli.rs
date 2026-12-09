@@ -56,6 +56,10 @@ pub enum Sub {
     Why {
         id: String,
     },
+    /// `checks [--limit N]`: the open checks and the last ended ones, each with how its stages stand.
+    Checks {
+        limit: Option<u32>,
+    },
     Log {
         id: String,
         follow: bool,
@@ -185,7 +189,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
     // options that take a value
     const VALUED: &[&str] = &[
         "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "top",
-        "over", "tag", "wall", "name",
+        "over", "tag", "wall", "name", "limit",
     ];
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
@@ -250,6 +254,20 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
             Sub::Why {
                 id: one("a job id", &rest)?,
             }
+        }
+        Some("checks") => {
+            allowed(&["limit"])?;
+            if let [extra, ..] = rest.as_slice() {
+                return Err(bad(format!("unexpected argument {extra:?}")));
+            }
+            let limit = match val("limit") {
+                Some(l) => Some(
+                    l.parse::<u32>()
+                        .map_err(|_| bad(format!("--limit is a number, not {l:?}")))?,
+                ),
+                None => None,
+            };
+            Sub::Checks { limit }
         }
         Some("log") => {
             allowed(&["follow"])?;
@@ -513,6 +531,10 @@ impl JobsCommand {
         Some(match &self.sub {
             Sub::Status { .. } => ("jobs/status", json!({})),
             Sub::Why { id } => ("jobs/why", json!({"id": id})),
+            Sub::Checks { limit } => (
+                "jobs/checks",
+                limit.map_or_else(|| json!({}), |l| json!({"limit": l})),
+            ),
             Sub::Log { id, .. } => ("exec/log", json!({"id": id, "tail_bytes": 65536})),
             Sub::Stop { id } => ("exec/stop", json!({"id": id})),
             Sub::History { job } => ("jobs/history", json!({"job": job})),
@@ -836,6 +858,53 @@ fn clock(t: u64) -> String {
     format!("{:02}:{:02}Z", day / 3600, day % 3600 / 60)
 }
 
+/// `jobs checks`' lines: one row per check, its stages in order each as `name word`, with the percent of a running stage
+/// and the seconds, and a `*` after each stage of the critical path.
+pub fn render_checks(c: &runstav::methods::runners::Checks) -> String {
+    use runstav::methods::runners::StageWord as W;
+    if c.checks.is_empty() {
+        return "no checks\n".into();
+    }
+    let mut out = String::new();
+    for l in &c.checks {
+        let stages: Vec<String> = l
+            .stages
+            .iter()
+            .map(|s| {
+                let word = match s.word {
+                    W::Pass => "pass",
+                    W::Red => "red",
+                    W::RedInfra => "red-infra",
+                    W::Running => "running",
+                    W::Waiting => "waiting",
+                    W::Cached => "cached",
+                    W::NotAsked => "not-asked",
+                };
+                let mut cell = format!("{} {word}", s.stage);
+                if let Some(p) = s.percent {
+                    cell.push_str(&format!(" {p}%"));
+                }
+                if let Some(t) = s.secs {
+                    cell.push_str(&format!(" {t}s"));
+                }
+                if s.critical {
+                    cell.push_str(" *");
+                }
+                cell
+            })
+            .collect();
+        let state = if l.ended.is_some() { "ended" } else { "open" };
+        out.push_str(&format!(
+            "{}  {}  {}  {state}  {}\n",
+            l.check,
+            l.submitter,
+            l.project,
+            stages.join("  ")
+        ));
+    }
+    out
+}
+
 /// `jobs why J`'s lines.
 pub fn render_why(w: &Why) -> String {
     let mut out = String::new();
@@ -845,6 +914,12 @@ pub fn render_why(w: &Why) -> String {
         out.push_str(&format!("ended {word}: {text}\n"));
         for l in &e.log_tail {
             out.push_str(&format!("  | {l}\n"));
+        }
+        if let Some(c) = &e.cache {
+            out.push_str(&format!(
+                "compiler cache: {} hits, {} misses ({}%)\n",
+                c.hits, c.misses, c.rate_pct
+            ));
         }
     }
     if let Some(q) = w.quiet_since {
@@ -1343,6 +1418,13 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
             }
             Err(e) => fail("the hub", e),
         },
+        Sub::Checks { .. } => match decode::<runstav::methods::runners::Checks>(answer) {
+            Ok(c) => {
+                annall::out_text(&render_checks(&c));
+                0
+            }
+            Err(e) => fail("the hub", e),
+        },
         Sub::Why { id } => match decode::<Why>(answer) {
             Ok(w) => {
                 annall::out_text(&render_why(&w));
@@ -1628,6 +1710,7 @@ mod tests {
             unreachable: None,
             tests: None,
             quiet_since: None,
+            cache: None,
         }
     }
 
@@ -1798,6 +1881,7 @@ mod tests {
                 },
                 at: 100,
                 log_tail: vec!["curl: (6) could not resolve host".into()],
+                cache: None,
             }),
             quiet_since: None,
         };
@@ -1808,6 +1892,102 @@ mod tests {
         );
         assert!(text.contains("curl: (6) could not resolve host"), "{text}");
         assert!(!text.contains("no such job"), "{text}");
+        assert!(!text.contains("compiler cache"), "{text}");
+    }
+
+    /// [D] pure (D7): `jobs why` of a stage that ended names what its compiler cache did, with the rate in percent.
+    #[test]
+    fn why_prints_the_cache_hits_of_an_ended_stage() {
+        use runstav::methods::runners::{CacheHits, EndReason, JobEnd};
+        let w = Why {
+            steps: vec![],
+            end: Some(JobEnd {
+                reason: EndReason::Passed,
+                at: 100,
+                log_tail: vec![],
+                cache: Some(CacheHits {
+                    hits: 812,
+                    misses: 40,
+                    rate_pct: 95,
+                }),
+            }),
+            quiet_since: None,
+        };
+        let text = render_why(&w);
+        assert!(
+            text.contains("compiler cache: 812 hits, 40 misses (95%)"),
+            "{text}"
+        );
+    }
+
+    /// [D] pure (D8): `jobs checks` asks for the list (`--limit N` bounds the ended ones) and prints one row per check:
+    /// who asked, its stages with their words, the percent of a running stage, and `*` on the critical path.
+    #[test]
+    fn jobs_checks_prints_one_row_per_check() {
+        use runstav::methods::runners::{CheckLine, Checks, StageCell, StageWord};
+        let cwd = Path::new("/w");
+        assert_eq!(
+            p(&["checks"]).unwrap().request(cwd),
+            Some(("jobs/checks", json!({})))
+        );
+        assert_eq!(
+            p(&["checks", "--limit", "5"]).unwrap().request(cwd),
+            Some(("jobs/checks", json!({"limit": 5})))
+        );
+        assert!(p(&["checks", "--limit", "many"]).is_err());
+        assert!(p(&["checks", "extra"]).is_err());
+        let cell = |stage: &str, word, percent, secs, critical| StageCell {
+            stage: stage.into(),
+            job: Some(format!("j-{stage}")),
+            word,
+            percent,
+            secs,
+            critical,
+        };
+        let line = |check: &str, ended, stages| CheckLine {
+            check: check.into(),
+            submitter: "s7".into(),
+            project: "p".into(),
+            started: 100,
+            ended,
+            stages,
+        };
+        let c = Checks {
+            at: at(),
+            checks: vec![
+                line(
+                    "c2",
+                    None,
+                    vec![
+                        cell("build", StageWord::Pass, None, Some(60), true),
+                        cell("nextest", StageWord::Running, Some(25), Some(30), true),
+                        cell("fmt", StageWord::Cached, None, None, false),
+                    ],
+                ),
+                line(
+                    "c1",
+                    Some(160),
+                    vec![cell("fmt", StageWord::RedInfra, None, Some(3), false)],
+                ),
+            ],
+        };
+        let text = render_checks(&c);
+        assert_eq!(text.lines().count(), 2, "one row per check: {text}");
+        let first = text.lines().next().unwrap();
+        assert!(first.contains("c2") && first.contains("s7"), "{first}");
+        assert!(first.contains("nextest running 25% 30s *"), "{first}");
+        assert!(first.contains("build pass 60s *"), "{first}");
+        assert!(first.contains("fmt cached"), "{first}");
+        assert!(!first.contains("fmt cached *"), "{first}");
+        let second = text.lines().nth(1).unwrap();
+        assert!(second.contains("fmt red-infra 3s"), "{second}");
+        assert_eq!(
+            render_checks(&Checks {
+                at: at(),
+                checks: vec![]
+            }),
+            "no checks\n"
+        );
     }
 
     /// [D] pure (D2): a job whose runner is not heard is marked, with since when.

@@ -530,6 +530,7 @@ fn spec(id: &str, j: &JobDir, argv: Vec<String>) -> JobExec {
         silent_s: None,
         unit_from_argv: None,
         helper: None,
+        cache_stats: None,
     }
 }
 

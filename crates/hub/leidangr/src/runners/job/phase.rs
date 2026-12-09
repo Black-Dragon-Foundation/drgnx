@@ -223,7 +223,14 @@ pub struct End {
     /// wrote.
     #[serde(default)]
     pub failure: Option<Failure>,
+    /// What the job's compiler cache did for it (hits and misses), as its runner read them after the job: written in the
+    /// verdict's transition with the rest of the end; none for a job with no cache stats, and for a row an older hub wrote.
+    #[serde(default)]
+    pub cache: Option<CacheStats>,
 }
+
+/// What a job's compiler cache did for it ([`End::cache`]); the runner's own type, as its `result.json` carries it.
+pub use sleipnir::linux::cachestats::CacheStats;
 
 /// A job's phase: the only state a job has.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

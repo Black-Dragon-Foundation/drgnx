@@ -1223,8 +1223,11 @@ fn a_finished_checks_stages_name_their_log_and_their_end() {
                 job: "x1".into(),
                 command: None,
                 filter: None,
+                needs: vec![],
             }],
             artifacts: vec![],
+            submitter: "user".into(),
+            pipeline: vec![],
         },
         BTreeMap::new(),
     );

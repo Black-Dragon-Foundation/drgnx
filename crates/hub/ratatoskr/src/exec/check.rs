@@ -582,6 +582,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                 job: id,
                 command: Some(pl.argv.join(" ")),
                 filter: pl.select.clone(),
+                needs: pl.needs.clone(),
             });
             continue;
         }
@@ -597,6 +598,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
                 job: live.id,
                 command: Some(pl.argv.join(" ")),
                 filter: pl.select.clone(),
+                needs: pl.needs.clone(),
             });
             continue;
         }
@@ -713,6 +715,7 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             job: id,
             command: Some(pl.argv.join(" ")),
             filter: pl.select.clone(),
+            needs: pl.needs.clone(),
         });
     }
     artifacts.sort();
@@ -728,6 +731,8 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
             role: role_wire,
             stages: recs,
             artifacts,
+            submitter: c.sid.clone().unwrap_or_else(|| "user".into()),
+            pipeline: found.pack.stages.iter().map(|e| e.name.clone()).collect(),
         },
         ends,
     )

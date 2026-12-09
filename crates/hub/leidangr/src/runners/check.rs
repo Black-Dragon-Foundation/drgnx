@@ -392,6 +392,12 @@ fn caches_of(c: &Canon) -> Vec<CacheSpec> {
                 readonly_env: vec![],
                 // a pack's cache names no size variable: the stage's preset gives it (`plan_stage`)
                 size_env: None,
+                stats: x.get("stats").and_then(|s| {
+                    Some(forseti::StatsSpec {
+                        command: strs(s, "command"),
+                        reader: str_of(s, "reader")?,
+                    })
+                }),
                 name,
             })
         })

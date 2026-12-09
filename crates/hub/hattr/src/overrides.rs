@@ -217,6 +217,13 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             }
             values.jobs_quiet_minutes = n;
         }
+        "jobs.checks-shown" => {
+            let n: u64 = de(v)?;
+            if !(1..=200).contains(&n) {
+                return Err(refused("", "checks, from 1 to 200"));
+            }
+            values.jobs_checks_shown = n;
+        }
         "jobs.sizing" => {
             // the keys and values are checked by the queue's decoder (`forseti::SizingSettings`); here it must be a table
             if !v.is_object() {
@@ -439,6 +446,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "runners.jobs-overlay" => json!(values.runners_jobs_overlay),
         "jobs.wait-limit" => json!(values.jobs_wait_limit),
         "jobs.quiet-minutes" => json!(values.jobs_quiet_minutes),
+        "jobs.checks-shown" => json!(values.jobs_checks_shown),
         "jobs.sizing" => values.jobs_sizing.clone(),
         "recordings.root" => json!(values.recordings_root),
         "records.adopt" => json!(values.records_adopt),

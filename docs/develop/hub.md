@@ -1726,6 +1726,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `jobs/artifacts` | user, agent | `{kind?: string}` | `{artifacts?: [ArtifactLine]}` | no |
 | `jobs/check` | user, agent | `{fresh?: boolean, image?: string, role?: "author" \| "gate", stages?: [string], tag?: string, worktree: AbsPath}` | `{check: string, project: string, stages?: [StageStarted]}` | no |
 | `jobs/check-state` | user, agent | `{check: string}` | `{check: string, done: boolean, ended?: CheckEnded, stages?: [StageState]}` | no |
+| `jobs/checks` | user, agent | `{limit?: natnum}` | `{at: Cursor, checks?: [CheckLine]}` | no |
 | `jobs/green` | user, agent | `{commit?: string, role?: "author" \| "gate", run?: boolean, tag?: string, worktree?: AbsPath}` | `{missing?: [GreenMissing], ran?: [string]}` | no |
 | `jobs/history` | user, agent | `{job: string}` | `{lines?: [HistoryLine]}` | no |
 | `jobs/peaks` | user, agent | `{job?: string, over_mib?: natnum, top?: natnum}` | `{lines?: [PeakLine]}` | no |
@@ -4606,7 +4607,19 @@ current attempt counts (`frame_ok == Some(false)`); `Queue::apply` drops a job's
 - **The usual time.** `jobs/history` gives `p50_minutes`: the median `wall_s` of the last ten runs of a name on a
   machine (by the run's time), none under three runs.
 
+- **The checks list.** `jobs/checks {limit?}` answers `{at, checks}`: every open check and the last `limit` ended ones
+  (default the setting `jobs.checks-shown`, 20; 1 to 200), each a `CheckLine` with a `StageCell` per stage of the
+  project file's pipeline (`CheckRec.pipeline`; a stage the check left out is `not-asked`). The check is the job
+  store's (`job_check.rec`, a `Held`): `CheckRec` keeps `submitter` and `pipeline`, and `StageRec.needs`, as new
+  defaulted JSON fields (no schema step). `Queue::checks` reads in two steps like `check_state`: the owner hands the
+  writer the listing (`Store::listing_later`) with the jobs snapshot, each running job's test counts and each stage's
+  usual time; `checks_from` then maps them to `checks_list::CheckIn`s, and `choose`, `line_of` and `critical_path` (pure)
+  make the lines. The critical path is the chain of needs with the most seconds. The same change is on the bus: a commit
+  that opens a check or ends a stage job of an open check names it in `Delta::Jobs.checks`
+  (`Shared::touch`, drained at `writer::transition`); two jobs deltas join their checks.
+
 Tests: `queue::tests::live_facts::`, `queue::live::tests::`, `queue::views::tests::`, `sleipnir::linux::testrun::tests::`,
+`sleipnir::linux::cachestats::tests::`, `job::checks_list::tests::`, `job::check::tests::a_check_change_names_the_check_on_the_bus`,
 `jobs_cli::tests::the_frame_shows_test_progress`, conformance `jobs/tests-*`, the fleet row
 `fleet_runners::progress::a_nextest_stage_shows_progress_on_the_hub`.
 

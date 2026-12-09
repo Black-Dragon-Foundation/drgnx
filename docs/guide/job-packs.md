@@ -46,6 +46,16 @@ and the hub shows how far the tests are (`jobs` shows `120/400 tests`; `jobs why
 ones on a retry). `progress` only shows; it never changes a verdict, and it is not part of the stage's key. A name that
 is no reader is refused, with the list of readers.
 
+A compiler cache (`[caches.NAME]`) may say `stats = { command = ["sccache", "--show-stats", "--stats-format", "json"],
+reader = "cache-json" }`. After the stage's own command, in the same container, the runner runs `command` (at most 10 s,
+where the image has `timeout`) and reads its output with the reader. The hub then shows the hits and the misses of the
+cache for that stage (`jobs why`, the job's end). The stats run in the stage's container because the tool keeps its counts
+in a server process that ends with the container. They only show: the stage's verdict is the exit of its own command,
+and a stats command that fails or prints what the reader cannot read gives no counts. `command` is an argv; it names no
+placeholder. `reader = "cache-json"` reads the JSON that sccache 0.19 prints (the per-language counts of cache hits and
+cache misses, summed); a name that is no reader is refused, with the list of readers. A cache used by an artifact's build
+gets no stats.
+
 ## Defaults, tools and wall time
 
 - `default-pipeline = "quick"` (top level) names the pipeline `jobs check` runs when no stage word is given.

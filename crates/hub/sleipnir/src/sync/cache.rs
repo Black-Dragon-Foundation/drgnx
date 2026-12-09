@@ -699,6 +699,7 @@ mod tests {
             env: vec![],
             readonly_env: vec![],
             size_env: None,
+            stats: None,
         };
         let c = SuiteCache::from(&spec);
         assert_eq!(c.budget_bytes, Some(forseti::disk::COMPILER_CACHE_GB << 30));
@@ -717,6 +718,7 @@ mod tests {
             env: vec![],
             readonly_env: vec![],
             size_env: Some("SCCACHE_CACHE_SIZE".into()),
+            stats: None,
         };
         let mut all = vec![SuiteCache::from(&spec)];
         all.extend(caches());

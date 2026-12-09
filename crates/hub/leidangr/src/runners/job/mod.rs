@@ -3,6 +3,7 @@
 //! writer that keeps each change in one transaction, [`render`] its words.
 
 pub mod check;
+pub mod checks_list;
 pub mod due;
 pub mod load;
 pub mod passes;
@@ -17,11 +18,11 @@ pub mod writer;
 
 pub use passes::{Evidence, StageRef, UnitResult};
 pub use phase::{
-    Class, End, Failure, Held, How, Job, Kind, Phase, Proc, Refusal, Requeue, Room, Site, Stop,
-    Why, tail_of,
+    CacheStats, Class, End, Failure, Held, How, Job, Kind, Phase, Proc, Refusal, Requeue, Room,
+    Site, Stop, Why, tail_of,
 };
 pub use publish::{Cmd, Outcome, STORE};
-pub use reason::end_reason;
+pub use reason::{cache_hits, end_reason};
 pub use store::{
     ASK_ACK_BOUND, Behind, CLOSE_BOUND, Later, Store, ViewSlot, Views, WRITER_ACK_BOUND,
     WRITER_AGE_MAX, WRITER_DEPTH_MAX, answered,

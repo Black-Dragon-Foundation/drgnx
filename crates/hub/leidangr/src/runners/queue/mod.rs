@@ -389,6 +389,8 @@ pub struct Exited {
     pub rows: Vec<Value>,
     /// What it failed with, for a verdict that is not a pass.
     pub failure: Option<jb::Failure>,
+    /// What its compiler cache did for it, when its result says.
+    pub cache: Option<jb::CacheStats>,
 }
 
 impl Exited {
@@ -400,6 +402,7 @@ impl Exited {
             wall_s,
             rows: vec![],
             failure: None,
+            cache: None,
         }
     }
 
@@ -420,6 +423,7 @@ impl Exited {
                 .cloned()
                 .unwrap_or_default(),
             failure: None,
+            cache: cache_of(result),
         })
     }
 }
@@ -1533,6 +1537,14 @@ fn not_allowed(allow: &super::allow::Allow, job: &Job) -> Option<WaitReason> {
 /// The verdict in a runner's `result.json`.
 pub fn verdict_of(result: &Value) -> Option<forseti::Verdict> {
     serde_json::from_value(result.get("verdict")?.clone()).ok()
+}
+
+/// What the compiler cache did for the job, in a runner's `result.json`; none when it names none (a cache with no hits and
+/// no misses did nothing the user can read).
+pub fn cache_of(result: &Value) -> Option<jb::CacheStats> {
+    serde_json::from_value::<jb::CacheStats>(result.get("cache")?.clone())
+        .ok()
+        .filter(|c| c.hits + c.misses > 0)
 }
 
 impl Queue {

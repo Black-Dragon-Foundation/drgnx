@@ -129,6 +129,7 @@ fn spec(id: &str, dir: &Path, argv: Vec<String>, helper: HelperSpec) -> JobExec 
         silent_s: None,
         unit_from_argv: None,
         helper: Some(helper),
+        cache_stats: None,
     }
 }
 

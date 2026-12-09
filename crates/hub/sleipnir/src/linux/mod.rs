@@ -9,6 +9,7 @@
 //! every job (the binary says so) instead of running one unconfined. The argv, the shim, the parsers and the result
 //! are pure and build everywhere: a hub on macOS runs its container jobs with the same argv.
 
+pub mod cachestats;
 pub mod confined;
 pub mod netcheck;
 /// a stage's own writable layer over its read-only tree, and where its report is (pure but the folders it makes)

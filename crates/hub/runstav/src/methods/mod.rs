@@ -496,6 +496,7 @@ params! {
     // runner jobs (runners lane A2): checks, status, why, pins, artifacts
     JobsCheck(runners::CheckParams),
     JobsCheckState(runners::CheckRef),
+    JobsChecks(runners::ChecksParams),
     JobsStatus(Empty),
     JobsWhy(exec::ById),
     JobsTests(runners::TestsParams),

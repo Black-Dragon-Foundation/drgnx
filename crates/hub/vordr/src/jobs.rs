@@ -34,6 +34,10 @@ pub const PARSERS: [&str; 4] = ["exit", "regex", "tap", "junit"];
 /// equal).
 pub const PROGRESS: [&str; 1] = ["nextest"];
 
+/// The readers of a compiler cache's `stats` output that a cache may name (`sleipnir::linux::cachestats::READERS`; a hub
+/// row keeps the two equal).
+pub const STATS_READERS: [&str; 1] = ["cache-json"];
+
 /// Why the parser P is refused: the removed tool-named parsers say what replaces them.
 pub fn parser_refusal(p: &str) -> String {
     if matches!(p.split(':').next(), Some("libtest" | "libtest-json")) {
@@ -86,7 +90,8 @@ const ARTIFACT_ONLY: &[&str] = &[
     "kind", "keep", "retain", "path", "pins", "config", "tree", "refresh", "pinned",
 ];
 const TOOLCHAIN: &[&str] = &["image", "env"];
-const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib"];
+const CACHE: &[&str] = &["kind", "env", "sharing", "budget-gib", "stats"];
+const STATS: &[&str] = &["command", "reader"];
 const EXPECT: &[&str] = &["min-ran", "max-skipped"];
 const GATE: &[&str] = &["stages", "max-age"];
 /// Keys the product does not build yet: a pack that sets one is refused, saying so. (`flaky`, `recheck`, `kind`,
@@ -154,6 +159,16 @@ pub struct CacheDef {
     pub sharing: Option<String>,
     /// The cache's own budget, GiB; scheduling only.
     pub budget_gib: Option<u64>,
+    /// How to read what the cache did for a job; scheduling only (it never changes what a job builds).
+    pub stats: Option<StatsDef>,
+}
+
+/// A cache's `stats`: the command that prints its counts (run in the job's container after the job) and the reader of
+/// its output (one of [`STATS_READERS`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatsDef {
+    pub command: Vec<String>,
+    pub reader: String,
 }
 
 /// A use of an artifact: `ro` (mounted read-only), `seed` (copied into an empty build folder), `image` (the job's image)
@@ -534,6 +549,45 @@ fn cache(cx: &mut Cx, name: &str, item: &Item) -> Option<CacheDef> {
             .get("budget-gib")
             .and_then(|v| v.as_integer())
             .and_then(|n| u64::try_from(n).ok()),
+        stats: t.get("stats").and_then(|s| stats_def(cx, s)),
+    })
+}
+
+/// A cache's `stats`: the command that prints its counts and the reader of its output.
+fn stats_def(cx: &mut Cx, item: &Item) -> Option<StatsDef> {
+    let Some(t) = item.as_table_like() else {
+        cx.err(
+            item.span(),
+            "`stats` is a table: { command = [\"...\"], reader = \"NAME\" }",
+        );
+        return None;
+    };
+    cx.keys(t, &[STATS], "a cache's `stats`");
+    let command = t
+        .get("command")
+        .map(|c| strings(cx, c, "command"))
+        .unwrap_or_default();
+    if command.is_empty() {
+        cx.err(
+            item.span(),
+            "`stats` names its `command`, the argv that prints the counts",
+        );
+    }
+    let reader = t.get("reader").and_then(str_of).map(String::from);
+    match &reader {
+        None => cx.err(item.span(), "`stats` names its `reader`"),
+        Some(r) if !STATS_READERS.contains(&r.as_str()) => cx.err(
+            item.span(),
+            format!(
+                "no stats reader `{r}` (the readers are: {})",
+                STATS_READERS.join(", ")
+            ),
+        ),
+        Some(_) => {}
+    }
+    Some(StatsDef {
+        command,
+        reader: reader?,
     })
 }
 
@@ -567,6 +621,7 @@ fn entry(
                     | "refresh"
                     | "pinned"
                     | "deps"
+                    | "stats"
             )
         })
         .collect();
@@ -1396,6 +1451,18 @@ fn cache_canon(c: &CacheDef) -> Canon {
     if let Some(g) = c.budget_gib {
         kv.push(("budget-gib".into(), Canon::Int(g as i64)));
     }
+    if let Some(s) = &c.stats {
+        kv.push((
+            "stats".into(),
+            Canon::Plist(vec![
+                (
+                    "command".into(),
+                    Canon::List(s.command.iter().cloned().map(Canon::Str).collect()),
+                ),
+                ("reader".into(), Canon::Str(s.reader.clone())),
+            ]),
+        ));
+    }
     Canon::Plist(kv)
 }
 
@@ -1891,6 +1958,60 @@ max-age = { everything = "24h" }
             p.entry("p").and_then(|s| s.progress.as_deref()),
             Some("nextest")
         );
+    }
+
+    /// [D] pure (D7): a cache's `stats` names the command that prints its counts and one of the known readers; both are
+    /// kept on the cache, and the cache reaches a stage's resolved entry with it
+    #[test]
+    fn a_cache_with_stats_names_a_known_reader() {
+        let text = hello_c()
+            + "\n[caches.objects]\nkind = \"compiler\"\n\
+               stats = { command = [\"objs\", \"--show-stats\"], reader = \"cache-json\" }\n";
+        assert!(refused(&text).is_empty(), "{:?}", refused(&text));
+        let p = load(&text, FILE).unwrap();
+        let c = p.caches.iter().find(|c| c.name == "objects").unwrap();
+        assert_eq!(
+            c.stats,
+            Some(StatsDef {
+                command: vec!["objs".into(), "--show-stats".into()],
+                reader: "cache-json".into(),
+            })
+        );
+        // a cache with none has none
+        assert_eq!(
+            load(
+                &(hello_c() + "\n[caches.other]\nkind = \"compiler\"\n"),
+                FILE
+            )
+            .unwrap()
+            .caches
+            .iter()
+            .find(|c| c.name == "other")
+            .unwrap()
+            .stats,
+            None
+        );
+    }
+
+    /// [D] pure (D7): a `stats` that names a reader the runner does not have is refused by name, at the cache's line, with
+    /// the readers there are; a `stats` with no command or no reader is refused too
+    #[test]
+    fn an_unknown_stats_reader_is_refused_by_name() {
+        let add = |stats: &str| {
+            hello_c() + &format!("\n[caches.objects]\nkind = \"compiler\"\nstats = {stats}\n")
+        };
+        let e = refused(&add("{ command = [\"objs\"], reader = \"nope\" }"));
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(
+            e[0].msg.contains("no stats reader `nope`") && e[0].msg.contains("cache-json"),
+            "{e:?}"
+        );
+        let e = refused(&add("{ reader = \"cache-json\" }"));
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].msg.contains("`command`"), "{e:?}");
+        let e = refused(&add("{ command = [\"objs\"] }"));
+        assert_eq!(e.len(), 1, "{e:?}");
+        assert!(e[0].msg.contains("`reader`"), "{e:?}");
     }
 
     /// [D] pure: a stage on a preset that places `{jobs}` names no literal `-j N`, `--jobs N` or `--build-jobs N` (the

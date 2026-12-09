@@ -269,6 +269,7 @@ impl Platform for Fake {
             io_mib: 0,
             mem_overshoot_mib: None,
             peaks: vec![],
+            cache: None,
             disturbed: false,
             log: String::new(),
         }

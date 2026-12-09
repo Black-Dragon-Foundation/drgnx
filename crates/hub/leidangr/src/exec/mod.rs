@@ -1206,6 +1206,7 @@ impl Runner {
             reason: crate::runners::job::end_reason(end),
             at: end.at,
             log_tail: crate::runners::job::tail_of(&lines),
+            cache: crate::runners::job::cache_hits(end),
         })
     }
 
@@ -1891,6 +1892,7 @@ fn stopped_row(id: &str) -> ExecRow {
         unreachable: None,
         tests: None,
         quiet_since: None,
+        cache: None,
     }
 }
 

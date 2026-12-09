@@ -92,6 +92,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `runners.jobs-overlay` | no | what a runner's jobs overlay |
 | `jobs.wait-limit` | no | how long the machine's queue holds a job |
 | `jobs.quiet-minutes` | no | when the machine's queue calls a running job quiet |
+| `jobs.checks-shown` | no | how many ended checks the checks list shows |
 | `jobs.sizing` | yes | a team's choice to make the sizing rules safer (a less safe value is ignored) |
 | `recordings.root` | no | a folder outside the project |
 | `records.adopt` | yes | a team's choice about its own record files |

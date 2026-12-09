@@ -7,9 +7,9 @@ use crate::front::Front;
 use runstav::methods::Empty;
 use runstav::methods::exec::{ById, ExecStatus};
 use runstav::methods::runners::{
-    Artifacts, ArtifactsParams, CheckParams, CheckRef, CheckRole, CheckStarted, CheckState,
-    History, HistoryParams, JobsPinParams, JobsStatus, PeakLine, Peaks, PeaksParams, Pins,
-    RetireParams, Retired, TestsAnswer, TestsParams, TestsSubscribe, TestsSubscribed,
+    Artifacts, ArtifactsParams, CheckParams, CheckRef, CheckRole, CheckStarted, CheckState, Checks,
+    ChecksParams, History, HistoryParams, JobsPinParams, JobsStatus, PeakLine, Peaks, PeaksParams,
+    Pins, RetireParams, Retired, TestsAnswer, TestsParams, TestsSubscribe, TestsSubscribed,
     TestsUnsubscribed, Why,
 };
 use runstav::wire::{Error, ErrorCode};
@@ -73,6 +73,20 @@ pub async fn check_state(f: &Front, _: &Caller, p: CheckRef) -> Result<CheckStat
                 format!("no check {}", p.check.as_str()),
             )
         })
+}
+
+/// `jobs/checks`: the open checks and the last ended ones.
+pub async fn checks(f: &Front, _: &Caller, p: ChecksParams) -> Result<Checks, Error> {
+    let q = crate::exec::queue(f)?;
+    // how many ended checks: the ask's limit, else the setting as it is now
+    let limit = p.limit.map_or_else(
+        || f.settings.current().loaded.values.jobs_checks_shown as usize,
+        |n| n as usize,
+    );
+    // the cursor is read before the rows, as for `jobs/status`
+    let at = q.jobs_cursor().await.map_err(owner_error)?;
+    let checks = q.checks(limit).await.map_err(owner_error)?;
+    Ok(Checks { at, checks })
 }
 
 /// `jobs/status`: the jobs waiting or running, and the machines.

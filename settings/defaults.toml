@@ -345,6 +345,8 @@ mac-toolchains = []
 wait-limit = 3600
 # minutes a running job may show no life (no CPU, no output, no test progress) before it is called quiet
 quiet-minutes = 10
+# how many ended checks `jobs checks` and the jobs panel list besides the open ones (1 to 200)
+checks-shown = 20
 # how the runners size a job (job-sizing design §5.9); empty: every default of `forseti::SizingSettings`
 sizing = {}
 

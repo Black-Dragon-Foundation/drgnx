@@ -4,6 +4,7 @@ use super::super::attempts::{self, LOG};
 use super::super::cleanup;
 use super::super::{Config, NET_ALLOW, Pins, SLICE_ROOT, UNIT_SLACK_S};
 use super::{LaunchReq, Platform};
+use crate::linux::cachestats;
 use crate::linux::jobexec::{HELPER_SOCK, HelperSpec, JobExec};
 use crate::linux::parse::Parser;
 use crate::linux::podman::{self, Caps, ContainerImage, ContainerReq, RunnerArgs, RunnerMounts};
@@ -270,7 +271,7 @@ impl Platform for LinuxPlatform {
             &req.net_hosts,
         )?;
         let canary = super::artifacts::canary_on_host(&meta.spec, req.image.as_deref());
-        let plan = match (&files, canary) {
+        let mut plan = match (&files, canary) {
             (Some(argv), _) => super::artifacts::Plan::Host {
                 argv: argv.clone(),
                 env: vec![],
@@ -290,6 +291,33 @@ impl Platform for LinuxPlatform {
                 &ra0,
             )?,
         };
+        // a stage that uses a cache with `stats` runs the stats command after its own, in the same container (the tool keeps
+        // its counts in its server process): the output goes to a folder of the attempt's own, which job-exec reads at the
+        // end. An artifact's build has none. (`list_units` plans too, and runs no job: it does not come here.)
+        let mut cache_stats = None;
+        if let super::artifacts::Plan::Run(r) = &mut plan
+            && meta.spec.derived.build.is_none()
+            && let Some(s) = meta
+                .spec
+                .derived
+                .caches
+                .iter()
+                .find_map(|c| c.stats.as_ref())
+        {
+            let host = dir.join("cache-stats");
+            std::fs::create_dir_all(&host)
+                .map_err(|e| villa::Error::io(format!("{}: {e}", host.display())))?;
+            let dest = format!("{}/{}", cachestats::INSIDE, cachestats::FILE);
+            r.argv = cachestats::wrap_argv(&s.command, &dest, std::mem::take(&mut r.argv));
+            cache_stats = Some(cachestats::StatsFile {
+                file: host.join(cachestats::FILE),
+                reader: s.reader.clone(),
+            });
+            r.outputs.push(podman::OutputMount {
+                host,
+                inside: cachestats::INSIDE.into(),
+            });
+        }
         let image = match (&plan, req.image.clone()) {
             (super::artifacts::Plan::Host { .. }, i) => i.unwrap_or_default(),
             (_, Some(i)) => i,
@@ -507,6 +535,7 @@ impl Platform for LinuxPlatform {
                 container: (!is_host).then_some(container),
                 ..HelperSpec::default()
             }),
+            cache_stats,
         }
         .write(dir)
         .map_err(|e| villa::Error::unavailable(format!("job.json: {e}")))?;

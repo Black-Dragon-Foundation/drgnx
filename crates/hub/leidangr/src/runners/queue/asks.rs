@@ -21,6 +21,14 @@ impl Queue {
         Ok(self.check_state_from(&jobs, check, found))
     }
 
+    /// `jobs/checks`: the open checks and the last LIMIT ended ones, as lines.
+    pub async fn checks(&self, limit: usize) -> villa::Result<Vec<wire::CheckLine>> {
+        let (later, read) = self.ask_owner(move |q, st| q.checks_in(st, limit)).await?;
+        let listed = jb::answered(later).await?;
+        let now = crate::clock::wall_secs() as u64;
+        Ok(self.checks_from(&read, listed, now, limit))
+    }
+
     /// The job in flight with IDENTITY under ROLE: a job with that identity joins it.
     pub async fn find_live(
         &self,

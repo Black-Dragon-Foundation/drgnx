@@ -540,6 +540,24 @@ pins; the fixture in `linux/testrun/` is assembled from real runs). The choice, 
 job-exec writes the `active` file (the time, in milliseconds) at each guard reading in which the job used CPU above the
 guard's floor; `serve` sends an `active` frame when it changes. A job-exec cannot send frames: it is a process of its own.
 
+### Cache hits (`linux::cachestats`)
+
+A cache of a pack may name a `stats` command and a reader (`linux::cachestats::READERS`; the hub's pack check,
+`vordr::jobs::STATS_READERS`, holds the same list). The one reader is `cache-json`: the JSON of sccache 0.19.0's
+`--show-stats --stats-format json` (the fixture in `linux/cachestats/` is hand-written from that version's documented
+shape, not captured), whose `stats.cache_hits.counts` and `stats.cache_misses.counts` it sums over the languages. A
+count it cannot find makes no stats; hits and misses both zero make none either (no cache was used).
+
+The tool keeps its counts in a server process that ends with the container, so the stats command runs in the stage's
+own container, after the stage's own command: `cachestats::wrap_argv` makes the argv `sh -c SCRIPT drgnx-stats ARGV…`.
+The script runs the job (`"$@"`), keeps its exit code, runs the stats command (in `timeout 10` where the image has it)
+into `/drgnx-stats/cache-stats.json`, removes the file when the command failed, and exits with the job's code. The folder
+is `<attempt dir>/cache-stats`, an extra `OutputMount` of the plan (`serve::platform::linux`, `launch`); an artifact's
+build gets none. job-exec reads the file after the job ended into `ResultJson.cache`; a missing or unreadable file is no
+stats, and the verdict is not touched. The hub takes `cache` from the `Finished` frame's result (`queue::cache_of`) into
+the job's `End.cache` (`Event::Verdict`), and `jobs/why` and the stage row carry it as `CacheHits {hits, misses, rate_pct}`
+(`job::cache_hits`).
+
 ### jobq's shim (`linux::shim`)
 
 jobq's binary answers to `argv[0] == "podman"` and calls `shim::rewrite(argv, env)`: on the first `run` or `create`

@@ -311,6 +311,7 @@ impl Platform for DarwinPlatform {
                 proxy_port: Some(n.port),
                 ..HelperSpec::default()
             }),
+            cache_stats: None,
         }
         .write(dir)
         .map_err(|e| villa::Error::unavailable(format!("job.json: {e}")))?;

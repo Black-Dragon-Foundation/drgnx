@@ -417,6 +417,7 @@ fn judge(dir: &Path, spec: &JobExec, seen: &Seen, wall_s: f64) -> ResultJson {
         .div_ceil(1024 * 1024),
         mem_overshoot_mib: Some(seen.peak.saturating_sub(spec.grant.mem_cap_mib << 20) >> 20),
         peaks: vec![],
+        cache: None,
         disturbed,
         log: spec.log.display().to_string(),
     }
@@ -455,6 +456,7 @@ mod tests {
             silent_s: None,
             unit_from_argv: None,
             helper: None,
+            cache_stats: None,
         }
     }
 
