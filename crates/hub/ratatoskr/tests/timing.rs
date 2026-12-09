@@ -237,7 +237,7 @@ async fn ask(
 async fn query_row(chunks: usize, budget: Duration) {
     let dir = tempfile::tempdir().unwrap();
     let built = stund::real::instant();
-    let (store, cache) = synthetic(dir.path(), chunks, false).await;
+    let (store, cache) = synthetic(b, dir.path(), chunks, false).await;
     annall::out_line(&format!("{chunks} chunks built in {:?}", built.elapsed()));
     let keyword = ask((&store, &cache), hrafn::View::Base, false, 6).await;
     let full = ask((&store, &cache), hrafn::View::Base, true, 6).await;
@@ -304,127 +304,130 @@ where
 #[test]
 #[ignore = "timing: repo map, usages, symbols and outline at 50,000 chunks"]
 fn agent_tools_at_50k_chunks() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        use hrafn::map::{MapAsk, repo_map, usages};
-        use hrafn::symbols::{Find, Match, find, outline};
-        let dir = tempfile::tempdir().unwrap();
-        let built = stund::real::instant();
-        let (store, _cache) = synthetic(dir.path(), 50_000, true).await;
-        let files = 25_000;
-        let refs: i64 = store
-            .handle()
-            .read(|c| Ok(c.query_row("select sum(n) from ref", [], |r| r.get(0))?))
-            .await
-            .unwrap();
-        annall::out_line(&format!(
-            "50000 chunks with {refs} references built in {:?}",
-            built.elapsed()
-        ));
-        let view = hrafn::View::Base;
-        let ask = |budget: usize, focus: Vec<String>| MapAsk {
-            budget,
-            focus,
-            names: vec![],
-            all: false,
-        };
-
-        let started = stund::real::instant();
-        let m = repo_map(&store, view, &ask(2_000, vec![])).await.unwrap();
-        let cold = started.elapsed();
-        assert!(m.built && !m.files.is_empty());
-        annall::out_line(&format!(
-            "map cold: {cold:?} ({} files, ~{} tokens)",
-            m.files.len(),
-            m.tokens
-        ));
-        let cache = hrafn::graph::cache_bytes(&store);
-        annall::out_line(&format!(
-            "graph cache: {:.1} MB",
-            cache as f64 / (1 << 20) as f64
-        ));
-
-        let budgets = [1_000, 2_000, 4_000, 8_000];
-        let warm = timed(20, |r| {
-            let a = ask(
-                budgets[r % 4],
-                vec![format!("src/m{}.rs", (r * 997) % files)],
-            );
-            let s = &store;
-            async move {
-                let m = repo_map(s, view, &a).await.unwrap();
-                assert!(!m.built && m.tokens <= a.budget);
-            }
-        })
-        .await;
-        let used = timed(20, |r| {
-            let name = fn_name((r * r * 31) % 200, r % FNS);
-            let s = &store;
-            async move {
-                usages(s, view, &name, Scope::All, 20).await.unwrap();
-            }
-        })
-        .await;
-        let syms = timed(40, |r| {
-            let (name, mode) = if r % 2 == 0 {
-                (fn_name((r * 613) % files, r % FNS), Match::Exact)
-            } else {
-                (
-                    format!("{}_{}", VERBS[r % 12], NOUNS[r % 16]),
-                    Match::Prefix,
-                )
-            };
-            let s = &store;
-            async move {
-                let f = Find {
-                    name,
-                    mode,
-                    kinds: vec![],
-                    glob: None,
-                    scope: Scope::All,
-                    k: 20,
-                };
-                find(s, view, &f).await.unwrap();
-            }
-        })
-        .await;
-        let outlined = timed(40, |r| {
-            let path = format!("src/m{}.rs", (r * 389) % files);
-            let s = &store;
-            async move {
-                assert_eq!(outline(s, view, &path).await.unwrap().entries.len(), FNS);
-            }
-        })
-        .await;
-        for (what, t) in [
-            ("map warm", &warm),
-            ("usages", &used),
-            ("symbols", &syms),
-            ("outline", &outlined),
-        ] {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            use hrafn::map::{MapAsk, repo_map, usages};
+            use hrafn::symbols::{Find, Match, find, outline};
+            let dir = tempfile::tempdir().unwrap();
+            let built = stund::real::instant();
+            let (store, _cache) = synthetic(b, dir.path(), 50_000, true).await;
+            let files = 25_000;
+            let refs: i64 = store
+                .handle()
+                .read(|c| Ok(c.query_row("select sum(n) from ref", [], |r| r.get(0))?))
+                .await
+                .unwrap();
             annall::out_line(&format!(
-                "{what}: p50 {:?} p95 {:?} max {:?}",
-                percentile(t, 0.5),
-                percentile(t, 0.95),
-                t.last().unwrap()
+                "50000 chunks with {refs} references built in {:?}",
+                built.elapsed()
             ));
-        }
-        let over: Vec<String> = [
-            ("map cold", cold, MAP_COLD),
-            ("map warm p95", percentile(&warm, 0.95), MAP_WARM_P95),
-            ("usages p95", percentile(&used, 0.95), USAGES_P95),
-            ("symbols p95", percentile(&syms, 0.95), SYMBOLS_P95),
-            ("outline p95", percentile(&outlined, 0.95), OUTLINE_P95),
-        ]
-        .iter()
-        .filter(|(_, t, b)| t > b)
-        .map(|(w, t, b)| format!("{w} {t:?} over {b:?}"))
-        .chain(
-            (cache > GRAPH_CACHE_BYTES)
-                .then(|| format!("graph cache {cache} over {GRAPH_CACHE_BYTES}")),
-        )
-        .collect();
-        assert!(over.is_empty(), "{over:?}");
+            let view = hrafn::View::Base;
+            let ask = |budget: usize, focus: Vec<String>| MapAsk {
+                budget,
+                focus,
+                names: vec![],
+                all: false,
+            };
+
+            let started = stund::real::instant();
+            let m = repo_map(&store, view, &ask(2_000, vec![])).await.unwrap();
+            let cold = started.elapsed();
+            assert!(m.built && !m.files.is_empty());
+            annall::out_line(&format!(
+                "map cold: {cold:?} ({} files, ~{} tokens)",
+                m.files.len(),
+                m.tokens
+            ));
+            let cache = hrafn::graph::cache_bytes(&store);
+            annall::out_line(&format!(
+                "graph cache: {:.1} MB",
+                cache as f64 / (1 << 20) as f64
+            ));
+
+            let budgets = [1_000, 2_000, 4_000, 8_000];
+            let warm = timed(20, |r| {
+                let a = ask(
+                    budgets[r % 4],
+                    vec![format!("src/m{}.rs", (r * 997) % files)],
+                );
+                let s = &store;
+                async move {
+                    let m = repo_map(s, view, &a).await.unwrap();
+                    assert!(!m.built && m.tokens <= a.budget);
+                }
+            })
+            .await;
+            let used = timed(20, |r| {
+                let name = fn_name((r * r * 31) % 200, r % FNS);
+                let s = &store;
+                async move {
+                    usages(s, view, &name, Scope::All, 20).await.unwrap();
+                }
+            })
+            .await;
+            let syms = timed(40, |r| {
+                let (name, mode) = if r % 2 == 0 {
+                    (fn_name((r * 613) % files, r % FNS), Match::Exact)
+                } else {
+                    (
+                        format!("{}_{}", VERBS[r % 12], NOUNS[r % 16]),
+                        Match::Prefix,
+                    )
+                };
+                let s = &store;
+                async move {
+                    let f = Find {
+                        name,
+                        mode,
+                        kinds: vec![],
+                        glob: None,
+                        scope: Scope::All,
+                        k: 20,
+                    };
+                    find(s, view, &f).await.unwrap();
+                }
+            })
+            .await;
+            let outlined = timed(40, |r| {
+                let path = format!("src/m{}.rs", (r * 389) % files);
+                let s = &store;
+                async move {
+                    assert_eq!(outline(s, view, &path).await.unwrap().entries.len(), FNS);
+                }
+            })
+            .await;
+            for (what, t) in [
+                ("map warm", &warm),
+                ("usages", &used),
+                ("symbols", &syms),
+                ("outline", &outlined),
+            ] {
+                annall::out_line(&format!(
+                    "{what}: p50 {:?} p95 {:?} max {:?}",
+                    percentile(t, 0.5),
+                    percentile(t, 0.95),
+                    t.last().unwrap()
+                ));
+            }
+            let over: Vec<String> = [
+                ("map cold", cold, MAP_COLD),
+                ("map warm p95", percentile(&warm, 0.95), MAP_WARM_P95),
+                ("usages p95", percentile(&used, 0.95), USAGES_P95),
+                ("symbols p95", percentile(&syms, 0.95), SYMBOLS_P95),
+                ("outline p95", percentile(&outlined, 0.95), OUTLINE_P95),
+            ]
+            .iter()
+            .filter(|(_, t, b)| t > b)
+            .map(|(w, t, b)| format!("{w} {t:?} over {b:?}"))
+            .chain(
+                (cache > GRAPH_CACHE_BYTES)
+                    .then(|| format!("graph cache {cache} over {GRAPH_CACHE_BYTES}")),
+            )
+            .collect();
+            assert!(over.is_empty(), "{over:?}");
+        })
     })
+    .unwrap()
 }
 
 /// A worktree's search (H16 overlay design §7): p95 ≤ 50 ms, and ≤ 1.15× the same query in the base view.
@@ -450,7 +453,7 @@ fn worktree_search_p95() {
     saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
     let dir = tempfile::tempdir().unwrap();
     let built = stund::real::instant();
-    let (store, cache) = synthetic(dir.path(), 50_000, false).await;
+    let (store, cache) = synthetic(b, dir.path(), 50_000, false).await;
     let files = 25_000;
     let mut trees = Vec::new();
     for n in 0..10 {

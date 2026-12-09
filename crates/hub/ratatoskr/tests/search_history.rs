@@ -1012,31 +1012,35 @@ fn machine(b: &saman::Blocking, dir: &Path, load: f64) -> PathBuf {
 /// 27b. With no engine, the history waits for the reason the file index gives, in the same words.
 #[test]
 fn history_backfill_waits_with_the_file_index() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let permits = Arc::new(Semaphore::new(100));
-        let p = project(
-            home.path(),
-            state.path(),
-            Vec::new(),
-            Path::new("/nonexistent"),
-            &permits,
-        )
-        .await;
-        let why = "the engine is not installed".to_string();
-        p.set_sources(Vec::new(), Some(why.clone()));
-        p.history_sync().await.unwrap();
-        let st = p.history_status().await.unwrap();
-        assert_eq!(st.commits, 3);
-        assert!(st.missing > 0, "{st:?}");
-        let file_index = PauseWhy::Engine(why).text();
-        assert_eq!(p.state().why().map(|w| w.text()), Some(file_index.clone()));
-        assert_eq!(
-            st.waiting.as_deref(),
-            Some(file_index.as_str()),
-            "the same reason"
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let permits = Arc::new(Semaphore::new(100));
+            let p = project(
+                b,
+                home.path(),
+                state.path(),
+                Vec::new(),
+                Path::new("/nonexistent"),
+                &permits,
+            )
+            .await;
+            let why = "the engine is not installed".to_string();
+            p.set_sources(Vec::new(), Some(why.clone()));
+            p.history_sync().await.unwrap();
+            let st = p.history_status().await.unwrap();
+            assert_eq!(st.commits, 3);
+            assert!(st.missing > 0, "{st:?}");
+            let file_index = PauseWhy::Engine(why).text();
+            assert_eq!(p.state().why().map(|w| w.text()), Some(file_index.clone()));
+            assert_eq!(
+                st.waiting.as_deref(),
+                Some(file_index.as_str()),
+                "the same reason"
+            );
+        })
     })
+    .unwrap()
 }
 
 /// 27b. An engine the user chose to run on the CPU (`cpu-idle`: only while the machine is idle) fills the history,
@@ -1055,6 +1059,7 @@ fn history_backfill_runs_on_the_cpu_the_user_chose() {
             let cpu = Gated::new(SourceKind::LocalEngine, &id);
             let host = machine(b, sys.path(), 9.0);
             let p = project(
+                b,
                 home.path(),
                 state.path(),
                 vec![cpu.clone()],
@@ -1084,42 +1089,47 @@ fn history_backfill_runs_on_the_cpu_the_user_chose() {
 /// 27b. A provider of the `embed` chain (a TEI server) embeds the history; with none in the chain, nothing does.
 #[test]
 fn history_embeds_through_a_tei_provider_the_chain_names() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let permits = Arc::new(Semaphore::new(1000));
-        let id = ident("tei");
-        let tei = Gated::new(SourceKind::Embed, &id);
-        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let p = project(
-            home.path(),
-            state.path(),
-            vec![tei.clone()],
-            Path::new("/nonexistent"),
-            &permits,
-        )
-        .await;
-        p.history_sync().await.unwrap();
-        p.start_tier2();
-        until(&p, "idle", |t| *t == Tier2::Idle).await;
-        assert_eq!(p.history_status().await.unwrap().missing, 0);
-        for word in ["add alpha", "add beta", "add gamma"] {
-            assert!(tei.texts().iter().any(|t| t.contains(word)), "{word}");
-        }
-        // the chain names no provider: nothing embeds, and the history says it waits
-        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let none = project(
-            home.path(),
-            state.path(),
-            Vec::new(),
-            Path::new("/nonexistent"),
-            &permits,
-        )
-        .await;
-        none.history_sync().await.unwrap();
-        none.start_tier2();
-        until(&none, "settled", |t| *t != Tier2::Waiting(Wait::User)).await;
-        let st = none.history_status().await.unwrap();
-        assert!(st.missing > 0 && st.waiting.is_some(), "{st:?}");
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let permits = Arc::new(Semaphore::new(1000));
+            let id = ident("tei");
+            let tei = Gated::new(SourceKind::Embed, &id);
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let p = project(
+                b,
+                home.path(),
+                state.path(),
+                vec![tei.clone()],
+                Path::new("/nonexistent"),
+                &permits,
+            )
+            .await;
+            p.history_sync().await.unwrap();
+            p.start_tier2();
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            assert_eq!(p.history_status().await.unwrap().missing, 0);
+            for word in ["add alpha", "add beta", "add gamma"] {
+                assert!(tei.texts().iter().any(|t| t.contains(word)), "{word}");
+            }
+            // the chain names no provider: nothing embeds, and the history says it waits
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let none = project(
+                b,
+                home.path(),
+                state.path(),
+                Vec::new(),
+                Path::new("/nonexistent"),
+                &permits,
+            )
+            .await;
+            none.history_sync().await.unwrap();
+            none.start_tier2();
+            until(&none, "settled", |t| *t != Tier2::Waiting(Wait::User)).await;
+            let st = none.history_status().await.unwrap();
+            assert!(st.missing > 0 && st.waiting.is_some(), "{st:?}");
+        })
     })
+    .unwrap()
 }
 
 /// The status counts the vectors of commits as written. A commit that removes a file adds no file chunk, so only its
@@ -1132,6 +1142,7 @@ fn history_vectors_count_as_written() {
             let tei = Gated::new(SourceKind::Embed, &ident("tei"));
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let p = project(
+                b,
                 home.path(),
                 state.path(),
                 vec![tei.clone()],
@@ -1232,7 +1243,7 @@ fn history_is_out_of_a_pack_unless_asked() {
             let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
             h.sync(&f, T0, None).await.unwrap();
             fill(&h, &caches).await;
-            let store = one_file_store(state.path(), &caches).await;
+            let store = one_file_store(b, state.path(), &caches).await;
             let plain = state.path().join("plain.vpack");
             let e = packs::export(
                 &caches,
@@ -1290,7 +1301,7 @@ fn an_imported_pack_drops_unknown_shas() {
             let (ha, f) = (open_history(b, &r, sa.path()), filter(b, &r));
             ha.sync(&f, T0, None).await.unwrap();
             fill(&ha, &a_caches).await;
-            let store = one_file_store(sa.path(), &a_caches).await;
+            let store = one_file_store(b, sa.path(), &a_caches).await;
             let pack = sa.path().join("p.vpack");
             packs::export_with(
                 &a_caches,

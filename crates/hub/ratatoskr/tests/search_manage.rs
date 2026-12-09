@@ -251,6 +251,7 @@ fn pause_finishes_the_batch_then_holds() {
             let e = Gated::new(SourceKind::Embed, &id, Some(hold.clone()));
             let permits = Arc::new(Semaphore::new(100));
             let p = open(
+                b,
                 home.path(),
                 state.path(),
                 &root,
@@ -290,6 +291,7 @@ fn pause_survives_a_hub_restart() {
             let permits = Arc::new(Semaphore::new(100));
             {
                 let p = open(
+                    b,
                     home.path(),
                     state.path(),
                     &root,
@@ -302,6 +304,7 @@ fn pause_survives_a_hub_restart() {
             }
             let e = Gated::new(SourceKind::Embed, &id, None);
             let p = open(
+                b,
                 home.path(),
                 state.path(),
                 &root,
@@ -356,6 +359,7 @@ fn resume_redoes_nothing() {
             // two passes, then tier 2 waits for a permit
             let permits = Arc::new(Semaphore::new(2));
             let p = open(
+                b,
                 home.path(),
                 state.path(),
                 &root,
@@ -408,6 +412,7 @@ fn stop_keeps_the_done_part_and_the_watcher() {
             let e = Gated::new(SourceKind::Embed, &id, Some(hold.clone()));
             let permits = Arc::new(Semaphore::new(100));
             let p = open(
+                b,
                 home.path(),
                 state.path(),
                 &root,
@@ -467,7 +472,7 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
         let id = ident("main");
         let permits = Arc::new(Semaphore::new(1000));
         let e = Gated::new(SourceKind::Embed, &id, None);
-        let a = open(
+        let a = open(b,
             home.path(),
             state.path(),
             &ra,
@@ -476,7 +481,7 @@ fn delete_frees_the_root_and_keeps_shared_vectors() {
             &permits,
         )
         .await;
-        let b = open(
+        let b = open(b,
             home.path(),
             state.path(),
             &rb,
@@ -581,6 +586,7 @@ fn a_waiting_engine_is_the_pause_reason() {
             let permits = Arc::new(Semaphore::new(1000));
             let sysfs = power(b, sys.path(), false);
             let p = open(
+                b,
                 home.path(),
                 state.path(),
                 &root,
@@ -642,6 +648,7 @@ fn an_auto_pause_never_clears_a_user_pause() {
             let permits = Arc::new(Semaphore::new(1000));
             let sysfs = power(b, sys.path(), false);
             let p = open(
+                b,
                 home.path(),
                 state.path(),
                 &root,
@@ -719,6 +726,7 @@ fn load_pauses_until_the_machine_is_quiet() {
             let permits = Arc::new(Semaphore::new(1000));
             let host = machine(b, sys.path(), 9.0, 4, 500 * GB, 1000 * GB);
             let p = open(
+                b,
                 home.path(),
                 state.path(),
                 &root,
@@ -758,6 +766,7 @@ fn index_now_goes_through_the_load() {
             let permits = Arc::new(Semaphore::new(1000));
             let host = machine(b, sys.path(), 9.0, 4, 500 * GB, 1000 * GB);
             let p = open(
+                b,
                 home.path(),
                 state.path(),
                 &root,
@@ -793,6 +802,7 @@ fn the_disk_floor_pauses_even_index_now() {
             let permits = Arc::new(Semaphore::new(1000));
             let host = machine(b, sys.path(), 0.5, 4, GB, 10 * GB);
             let p = open(
+                b,
                 home.path(),
                 state.path(),
                 &root,
@@ -841,6 +851,7 @@ fn status_names_why_it_waits() {
             let root = repo(b, home.path(), "a", 3, false);
             let permits = Arc::new(Semaphore::new(1000));
             let p = open(
+                b,
                 home.path(),
                 state.path(),
                 &root,
@@ -964,7 +975,7 @@ proptest::proptest! {
             let mut sources: Vec<Arc<dyn Source>> = vec![e.clone()];
             let reopen = |sources: Vec<Arc<dyn Source>>| {
                 let (home, state, root, permits) = (home.path(), state.path(), root.clone(), permits.clone());
-                async move { open(home, state, &root, sources, &no_power(), &permits).await }
+                async move { open(b, home, state, &root, sources, &no_power(), &permits).await }
             };
             let mut p = reopen(sources.clone()).await;
             p.start_tier2();
@@ -1081,6 +1092,7 @@ fn no_embedder_waits_then_resumes_when_one_answers() {
             e.set_up(false);
             let permits = Arc::new(Semaphore::new(1000));
             let p = open(
+                b,
                 home.path(),
                 state.path(),
                 &root,
@@ -1119,6 +1131,7 @@ fn a_pause_publishes_one_change_and_a_resume_another() {
             let root = repo(b, home.path(), "a", 3, false);
             let permits = Arc::new(Semaphore::new(100));
             let p = open(
+                b,
                 home.path(),
                 state.path(),
                 &root,

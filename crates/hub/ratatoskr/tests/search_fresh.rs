@@ -234,7 +234,7 @@ async fn fixture(
     }
     git(b, &root, &["add", "-A"]);
     git(b, &root, &["commit", "-q", "-m", "three files"]);
-    let p = open_at(home.path(), state.path(), power_root, permits).await;
+    let p = open_at(b, home.path(), state.path(), power_root, permits).await;
     p.refresh_now().await.unwrap();
     p.add_sources(sources);
     Fx {
@@ -288,7 +288,7 @@ async fn reopen(
     } = fx;
     drop(p);
     between(&root);
-    let p = open_at(home.path(), state.path(), power_root, permits).await;
+    let p = open_at(b, home.path(), state.path(), power_root, permits).await;
     p.add_sources(sources);
     Fx {
         _home: home,
@@ -378,7 +378,7 @@ fn a_query_right_after_an_edit_finds_the_new_text_by_meaning() {
     saman::entry(|b| {
         on_hub_runtime(async {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
-            let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
+            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 0).await;
             append(b, &fx.root, "core/alpha.el", SUITCASE);
             fx.p.fresh_for_query().await.unwrap();
             let cache = fx.p.cache(&ident()).await.unwrap();
@@ -415,7 +415,7 @@ fn a_dirty_set_over_the_limit_answers_in_time_and_names_the_rest() {
     saman::entry(|b| {
         on_hub_runtime(async {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::from_millis(50));
-            let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
+            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 0).await;
             // each form over half the chunk budget, so each is a chunk of its own
             let words = "word ".repeat(250);
             let more: String = (0..10)
@@ -460,18 +460,21 @@ fn a_dirty_set_over_the_limit_answers_in_time_and_names_the_rest() {
 /// Task 34. A tree with no edit since its last index embeds nothing at query time.
 #[test]
 fn an_unchanged_tree_embeds_nothing_at_query_time() {
-    on_hub_runtime(async {
-        let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
-        let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
-        fx.p.fresh_for_query().await.unwrap();
-        let cache = fx.p.cache(&ident()).await.unwrap();
-        let done =
-            fx.p.embed_dirty(&cache, Duration::from_millis(150))
-                .await
-                .unwrap();
-        assert_eq!(done, Default::default());
-        assert!(m.texts().is_empty(), "{:?}", m.texts());
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 0).await;
+            fx.p.fresh_for_query().await.unwrap();
+            let cache = fx.p.cache(&ident()).await.unwrap();
+            let done =
+                fx.p.embed_dirty(&cache, Duration::from_millis(150))
+                    .await
+                    .unwrap();
+            assert_eq!(done, Default::default());
+            assert!(m.texts().is_empty(), "{:?}", m.texts());
+        })
     })
+    .unwrap()
 }
 
 // ---- Task 35: embed on save ----
@@ -523,7 +526,7 @@ fn a_saved_edit_is_embedded_before_any_query() {
     saman::entry(|b| {
         on_hub_runtime(async {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
-            let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 1000).await;
+            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 1000).await;
             fx.p.start_tier2();
             status_until(&fx.p, "idle after the first fill", |s| {
                 s.tier2 == Tier2::Idle
@@ -564,7 +567,7 @@ fn a_watcher_set_while_tier2_waits_still_embeds_the_save() {
     saman::entry(|b| {
         on_hub_runtime(async {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
-            let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 1000).await;
+            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 1000).await;
             fx.p.start_tier2();
             status_until(&fx.p, "idle after the first fill", |s| {
                 s.tier2 == Tier2::Idle
@@ -602,7 +605,7 @@ fn a_watcher_set_while_tier2_waits_takes_the_save_in_that_round() {
     saman::entry(|b| {
         on_hub_runtime(async {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
-            let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 1000).await;
+            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 1000).await;
             fx.p.start_tier2();
             status_until(&fx.p, "idle after the first fill", |s| {
                 s.tier2 == Tier2::Idle
@@ -632,7 +635,7 @@ fn a_burst_of_saves_embeds_the_last_text_once() {
     saman::entry(|b| {
         on_hub_runtime(async {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
-            let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
+            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 0).await;
             let tx = watched(b, &fx.p);
             for n in 1..=3 {
                 eitri::fs::write_async(
@@ -679,7 +682,7 @@ fn a_branch_switch_goes_through_the_batch_path() {
     saman::entry(|b| {
         on_hub_runtime(async {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
-            let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
+            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 0).await;
             let tx = watched(b, &fx.p);
             git(b, &fx.root, &["checkout", "-q", "-b", "other"]);
             eitri::fs::write_async(
@@ -717,7 +720,7 @@ fn typing_does_not_hold_a_fresh_edit() {
     saman::entry(|b| {
         on_hub_runtime(async {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
-            let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 1000).await;
+            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 1000).await;
             fx.p.start_tier2();
             status_until(&fx.p, "idle after the first fill", |s| {
                 s.tier2 == Tier2::Idle
@@ -751,7 +754,7 @@ fn on_battery_a_fresh_edit_still_embeds_and_the_backlog_waits() {
         on_hub_runtime(async {
             let bat = power(b, false);
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
-            let fx = fixture(vec![m.clone()], bat.path(), 1000).await;
+            let fx = fixture(b, vec![m.clone()], bat.path(), 1000).await;
             fx.p.start_tier2();
             status_until(&fx.p, "waits on battery", |s| {
                 s.tier2 == Tier2::Waiting(Wait::Battery)
@@ -791,8 +794,8 @@ fn an_edit_one_cache_has_stays_fresh_for_the_other() {
         on_hub_runtime(async {
             let bat = power(b, false);
             let a = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
-            let b = Meaning::of(SourceKind::LocalEngine, Duration::ZERO, ident_of("other"));
-            let fx = fixture(vec![a.clone(), b.clone()], bat.path(), 1000).await;
+            let second = Meaning::of(SourceKind::LocalEngine, Duration::ZERO, ident_of("other"));
+            let fx = fixture(b, vec![a.clone(), second.clone()], bat.path(), 1000).await;
             append(b, &fx.root, "core/alpha.el", SUITCASE);
             fx.p.fresh_for_query().await.unwrap();
             let cache = fx.p.cache(&ident()).await.unwrap();
@@ -801,11 +804,15 @@ fn an_edit_one_cache_has_stays_fresh_for_the_other() {
                     .await
                     .unwrap();
             assert_eq!(done.left, 0, "the first cache has the edit: {done:?}");
-            assert!(b.texts().is_empty(), "{:?}", b.texts());
+            assert!(second.texts().is_empty(), "{:?}", second.texts());
             fx.p.start_tier2();
             let filled = real_bound(BOUND, async {
                 loop {
-                    if b.texts().iter().any(|t| t.contains("pack-the-suitcase")) {
+                    if second
+                        .texts()
+                        .iter()
+                        .any(|t| t.contains("pack-the-suitcase"))
+                    {
                         return;
                     }
                     clock::advance(Duration::from_millis(10)).await;
@@ -816,7 +823,7 @@ fn an_edit_one_cache_has_stays_fresh_for_the_other() {
             assert!(
                 filled.is_some(),
                 "the second model embedded the edit: {:?}",
-                b.texts()
+                second.texts()
             );
             let other = fx.p.cache(&ident_of("other")).await.unwrap();
             let left: Vec<String> = hrafn::missing(fx.p.store(), &other, 10_000)
@@ -844,7 +851,7 @@ fn f1a_a_save_survives_a_kill_before_its_pass() {
     saman::entry(|b| {
         on_hub_runtime(async {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
-            let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
+            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 0).await;
             let tx = watched(b, &fx.p);
             append(b, &fx.root, "core/alpha.el", SUITCASE);
             heard(&fx.p, &tx, saved("core/alpha.el")).await;
@@ -873,7 +880,7 @@ fn f1b_an_edit_while_the_hub_was_down_is_caught_up_at_open() {
     saman::entry(|b| {
         on_hub_runtime(async {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
-            let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
+            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 0).await;
             let fx = reopen(fx, vec![m.clone()], Path::new("/nonexistent"), 0, |root| {
                 append(b, root, "core/beta.el", SUITCASE);
             })
@@ -900,7 +907,7 @@ fn f1c_an_edit_stays_fresh_when_its_pass_fills_nothing() {
             let bat = power(b, false);
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
             m.down.store(true, Ordering::SeqCst);
-            let fx = fixture(vec![m.clone()], bat.path(), 1000).await;
+            let fx = fixture(b, vec![m.clone()], bat.path(), 1000).await;
             fx.p.start_tier2();
             append(b, &fx.root, "core/alpha.el", SUITCASE);
             fx.p.refresh_now().await.unwrap();
@@ -927,55 +934,61 @@ fn f1c_an_edit_stays_fresh_when_its_pass_fills_nothing() {
 /// Pattern B. F4: new sources are a transition of the project, never a reopen: tier 2 goes on, with the new source.
 #[test]
 fn f4_new_sources_keep_the_project_and_tier2() {
-    on_hub_runtime(async {
-        let a = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
-        let fx = fixture(vec![a.clone()], Path::new("/nonexistent"), 1000).await;
-        fx.p.start_tier2();
-        status_until(&fx.p, "idle after the first fill", |s| {
-            s.tier2 == Tier2::Idle
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let a = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+            let fx = fixture(b, vec![a.clone()], Path::new("/nonexistent"), 1000).await;
+            fx.p.start_tier2();
+            status_until(&fx.p, "idle after the first fill", |s| {
+                s.tier2 == Tier2::Idle
+            })
+            .await;
+            let b = Meaning::of(SourceKind::LocalEngine, Duration::ZERO, ident_of("other"));
+            fx.p.set_sources(vec![b.clone()], None);
+            until("the new source fills its own cache", || {
+                b.texts().iter().any(|t| t.contains("gamma-run"))
+            })
+            .await;
         })
-        .await;
-        let b = Meaning::of(SourceKind::LocalEngine, Duration::ZERO, ident_of("other"));
-        fx.p.set_sources(vec![b.clone()], None);
-        until("the new source fills its own cache", || {
-            b.texts().iter().any(|t| t.contains("gamma-run"))
-        })
-        .await;
     })
+    .unwrap()
 }
 
 /// Pattern B. F5: a pass that failed says why, typed, and when it is tried again; at that time tier 2 tries again by
 /// itself (a failure waited for the next change, with a reason in words only).
 #[test]
 fn f5_a_failed_pass_is_typed_and_tried_again() {
-    on_hub_runtime(async {
-        let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
-        m.down.store(true, Ordering::SeqCst);
-        let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 1000).await;
-        fx.p.start_tier2();
-        let s = status_until(&fx.p, "failed, with a retry", |s| {
-            matches!(
-                &s.tier2,
-                Tier2::Failed {
-                    reason: Fault::Down(_),
-                    retry_at: Some(_)
-                }
-            )
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
+            m.down.store(true, Ordering::SeqCst);
+            let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 1000).await;
+            fx.p.start_tier2();
+            let s = status_until(&fx.p, "failed, with a retry", |s| {
+                matches!(
+                    &s.tier2,
+                    Tier2::Failed {
+                        reason: Fault::Down(_),
+                        retry_at: Some(_)
+                    }
+                )
+            })
+            .await;
+            let Tier2::Failed {
+                reason,
+                retry_at: Some(at),
+            } = s.tier2
+            else {
+                unreachable!()
+            };
+            assert!(reason.detail().contains("does not answer"), "{reason:?}");
+            m.down.store(false, Ordering::SeqCst);
+            clock::advance(at.saturating_duration_since(clock::now())).await;
+            status_until(&fx.p, "idle after the retry", |s| s.tier2 == Tier2::Idle).await;
+            assert!(lacking(&fx.p).await.is_empty());
         })
-        .await;
-        let Tier2::Failed {
-            reason,
-            retry_at: Some(at),
-        } = s.tier2
-        else {
-            unreachable!()
-        };
-        assert!(reason.detail().contains("does not answer"), "{reason:?}");
-        m.down.store(false, Ordering::SeqCst);
-        clock::advance(at.saturating_duration_since(clock::now())).await;
-        status_until(&fx.p, "idle after the retry", |s| s.tier2 == Tier2::Idle).await;
-        assert!(lacking(&fx.p).await.is_empty());
     })
+    .unwrap()
 }
 
 /// Pattern B. F5: `index now` is the user's, kept in the store: it holds over a restart (on battery, the backlog fills
@@ -986,7 +999,7 @@ fn f5_index_now_survives_a_restart() {
         on_hub_runtime(async {
             let bat = power(b, false);
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
-            let fx = fixture(vec![m.clone()], bat.path(), 1000).await;
+            let fx = fixture(b, vec![m.clone()], bat.path(), 1000).await;
             fx.p.index_now().await.unwrap();
             let fx = reopen(fx, vec![m.clone()], bat.path(), 1000, |_| {}).await;
             fx.p.start_tier2();

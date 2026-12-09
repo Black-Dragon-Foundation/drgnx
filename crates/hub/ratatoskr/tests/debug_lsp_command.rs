@@ -348,20 +348,29 @@ async fn fill_without_project(
 
 #[test]
 fn an_optional_key_the_answer_lacks_is_left_out_and_its_config_word_reads_null() {
-    saman::block_on_current(async move {
-        let args = fill_without_project(true).await.unwrap();
-        assert_eq!(args["mainClass"], "app.Main");
-        assert!(args.get("projectName").is_none(), "{args}");
-        assert_eq!(args["javaExec"], "/jdk/bin/java");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let args = fill_without_project(b, true).await.unwrap();
+            assert_eq!(args["mainClass"], "app.Main");
+            assert!(args.get("projectName").is_none(), "{args}");
+            assert_eq!(args["javaExec"], "/jdk/bin/java");
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn a_key_that_is_not_optional_still_errors_when_the_answer_lacks_it() {
-    saman::block_on_current(async move {
-        let e = fill_without_project(false).await.unwrap_err().to_string();
-        assert!(e.contains("the answer has no projectName"), "{e}");
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let e = fill_without_project(b, false)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("the answer has no projectName"), "{e}");
+        })
     })
+    .unwrap()
 }
 
 /// A key the launch has but not as a string is an error, as `${config:KEY}` says; only a missing key (or null) reads null.

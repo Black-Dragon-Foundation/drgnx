@@ -409,9 +409,9 @@ fn count(db: &Path, sql: &str, args: [String; 2]) -> i64 {
 
 #[test]
 fn rust_doors_never_store_the_canary() {
-    saman::block_on_current(async {
+    saman::entry(|b| saman::block_on_current(async {
         let fx = Fx::new();
-        let ran = run_doors(&fx).await;
+        let ran = run_doors(b, &fx).await;
         let db = fx.db();
 
         // The doors refused what they had to, and let the rest through (so the absence below means something).
@@ -493,15 +493,15 @@ fn rust_doors_never_store_the_canary() {
             );
         }
         assert!(sent.contains("a recorded note") && sent.contains("a plain imported note"));
-    })
+    })).unwrap()
 }
 
 #[test]
 fn the_hub_never_writes_org() {
-    saman::block_on_current(async {
+    saman::entry(|b| saman::block_on_current(async {
         let fx = Fx::new();
         let before = fx.org_snapshot();
-        let ran = run_doors(&fx).await;
+        let ran = run_doors(b, &fx).await;
         let todo = format!("todo:{}#1", fx.at("org/board.org"));
         let row = || {
             Connection::open(fx.db())
@@ -546,5 +546,5 @@ fn the_hub_never_writes_org() {
         assert_eq!(row(), read, "the board's TODO is as the scan left it");
         // No file under HOME/org changed: the same files, bytes, times and modes.
         assert_eq!(fx.org_snapshot(), before);
-    })
+    })).unwrap()
 }

@@ -385,7 +385,7 @@ fn a_question_waits_for_at_most_the_one_request_in_flight() {
                 (slow_came() >= 1).then_some(())
             });
             // an index's pass: its request came behind it, or waits for its turn
-            let b = pass("test:index-pass", ["slow b1", "slow b2"]);
+            let second = pass("test:index-pass", ["slow b1", "slow b2"]);
             skuld::wait_until("the second pass queued", 30, || {
                 (slow_came() >= 2 || e.docs_waiting() >= 1).then_some(())
             });
@@ -413,7 +413,7 @@ fn a_question_waits_for_at_most_the_one_request_in_flight() {
                 go(n);
             }
             assert_eq!(a.await.unwrap().unwrap().len(), 2);
-            assert_eq!(b.await.unwrap().unwrap().len(), 2);
+            assert_eq!(second.await.unwrap().unwrap().len(), 2);
             e.close().await;
         })
     })
@@ -534,7 +534,7 @@ fn a_question_on_a_held_device_answers_at_once_with_the_reason() {
             let mut spec = r.spec();
             spec.device = Some("ROCm0".into());
             let l = looks.clone();
-            spec.hold = Some(Arc::new(move |_device, _own| {
+            spec.hold = Some(Arc::new(move |_b, _device, _own| {
                 l.fetch_add(1, Ordering::SeqCst);
                 Some("game (pid 9) uses the GPU".to_owned())
             }));
@@ -1338,19 +1338,22 @@ fn eight_engines_share_a_batch_by_their_rates() {
 
 #[test]
 fn a_dead_engines_batch_moves_to_the_others() {
-    on_hub_runtime(async {
-        let (a, b) = (Fake::new(true), Fake::new(false));
-        let p = pool_of(b, &[("ROCm0", &a, 5.0), ("ROCm1", &b, 5.0)]);
-        let v = p.embed_docs(&numbered(10)).await.unwrap();
-        assert!(in_order(&v), "every text has its own vector");
-        assert_eq!((a.count(), b.count()), (0, 10));
-        // the dead one gets nothing the next time
-        saman::lock(&b.got).clear();
-        a.fail.store(false, std::sync::atomic::Ordering::SeqCst);
-        let v = p.embed_docs(&numbered(4)).await.unwrap();
-        assert!(in_order(&v));
-        assert_eq!((a.count(), b.count()), (0, 4));
-    });
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (dead, live) = (Fake::new(true), Fake::new(false));
+            let p = pool_of(b, &[("ROCm0", &dead, 5.0), ("ROCm1", &live, 5.0)]);
+            let v = p.embed_docs(&numbered(10)).await.unwrap();
+            assert!(in_order(&v), "every text has its own vector");
+            assert_eq!((dead.count(), live.count()), (0, 10));
+            // the dead one gets nothing the next time
+            saman::lock(&live.got).clear();
+            dead.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+            let v = p.embed_docs(&numbered(4)).await.unwrap();
+            assert!(in_order(&v));
+            assert_eq!((dead.count(), live.count()), (0, 4));
+        })
+    })
+    .unwrap();
 }
 
 #[test]
@@ -1399,7 +1402,7 @@ fn a_game_on_the_device_pauses_the_engine_after_its_batch_and_says_why() {
             spec.device = Some("ROCm0".into());
             let (g, l) = (game.clone(), looks.clone());
             // the first look is before the first batch: the game starts as that batch runs
-            spec.hold = Some(Arc::new(move |device, _own| {
+            spec.hold = Some(Arc::new(move |_b, device, _own| {
                 assert_eq!(device, "ROCm0", "the look is at the engine's own device");
                 let first = l.fetch_add(1, Ordering::SeqCst) == 0;
                 (!first && g.load(Ordering::SeqCst)).then(|| "game (pid 9) uses the GPU".to_owned())
@@ -1483,7 +1486,7 @@ fn a_held_engine_shows_as_held_with_its_reason_in_the_chain_status() {
             let r = rig_with_devices(b, ROCM_ONE);
             let mut spec = r.spec();
             spec.device = Some("ROCm0".into());
-            spec.hold = Some(Arc::new(|_, _| {
+            spec.hold = Some(Arc::new(|_b, _, _| {
                 Some("train.py (pid 4) uses the GPU".to_owned())
             }));
             let e = Arc::new(LocalEngine::new(spec));
@@ -1558,7 +1561,7 @@ async fn refused_engine(b: &saman::Blocking) -> (Rig, LocalEngine) {
 fn f3a_a_refused_engine_is_tried_again_after_its_wait() {
     saman::entry(|b| {
         on_hub_runtime(async {
-            let (off, e) = refused_engine().await;
+            let (off, e) = refused_engine(b).await;
             assert!(e.embed_docs(&texts(&["a"])).await.is_err());
             match e.state() {
                 EngineState::Refused {
@@ -1669,7 +1672,7 @@ fn f3d_a_dropped_request_leaves_no_hold_behind() {
             let mut spec = r.spec();
             spec.device = Some("ROCm0".into());
             let g = game.clone();
-            spec.hold = Some(Arc::new(move |_, _| saman::lock(&g).clone()));
+            spec.hold = Some(Arc::new(move |_b, _, _| saman::lock(&g).clone()));
             let e = LocalEngine::new(spec);
             let waited =
                 clock::real_timeout(Duration::from_millis(300), e.embed_docs(&texts(&["doc"])))
@@ -1730,39 +1733,47 @@ fn f3e_dropping_the_engine_during_its_start_kills_the_process() {
 /// ever).
 #[test]
 fn f3b_a_failed_member_revives_after_its_wait() {
-    on_hub_runtime(async {
-        let (a, b) = (Fake::new(true), Fake::new(false));
-        let p = pool_of(b, &[("ROCm0", &a, 5.0), ("ROCm1", &b, 5.0)]);
-        assert!(in_order(&p.embed_docs(&numbered(10)).await.unwrap()));
-        assert!(
-            matches!(&p.members()[0], (id, MemberState::Down { .. }) if id == "ROCm0"),
-            "{:?}",
-            p.members()
-        );
-        a.fail.store(false, std::sync::atomic::Ordering::SeqCst);
-        clock::advance(DOWN_FOR).await;
-        assert!(in_order(&p.embed_docs(&numbered(10)).await.unwrap()));
-        assert!(a.count() > 0, "the member is back");
-        assert_eq!(p.members()[0].1, MemberState::Live);
-    });
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (dead, live) = (Fake::new(true), Fake::new(false));
+            let p = pool_of(b, &[("ROCm0", &dead, 5.0), ("ROCm1", &live, 5.0)]);
+            assert!(in_order(&p.embed_docs(&numbered(10)).await.unwrap()));
+            assert!(
+                matches!(&p.members()[0], (id, MemberState::Down { .. }) if id == "ROCm0"),
+                "{:?}",
+                p.members()
+            );
+            dead.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+            clock::advance(DOWN_FOR).await;
+            assert!(in_order(&p.embed_docs(&numbered(10)).await.unwrap()));
+            assert!(dead.count() > 0, "the member is back");
+            assert_eq!(p.members()[0].1, MemberState::Live);
+        })
+    })
+    .unwrap();
 }
 
 /// Pattern D. F4: a text over the model's tokens is no member's failure: the pool answers with it, and no member goes
 /// down (one over-long chunk took the member, then the pool, out).
 #[test]
 fn f4_a_text_over_the_tokens_takes_no_member_down() {
-    on_hub_runtime(async {
-        let (a, b) = (Fake::new(false), Fake::new(false));
-        a.too_long.store(true, std::sync::atomic::Ordering::SeqCst);
-        let p = pool_of(b, &[("CUDA0", &a, 1.0), ("CUDA1", &b, 1.0)]);
-        let err = p.embed_docs(&numbered(4)).await.unwrap_err();
-        assert!(ratatoskr::search::engine::too_long(&err), "{}", err.0);
-        assert!(
-            p.members().iter().all(|(_, s)| *s == MemberState::Live),
-            "{:?}",
-            p.members()
-        );
-    });
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (first, second) = (Fake::new(false), Fake::new(false));
+            first
+                .too_long
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let p = pool_of(b, &[("CUDA0", &first, 1.0), ("CUDA1", &second, 1.0)]);
+            let err = p.embed_docs(&numbered(4)).await.unwrap_err();
+            assert!(ratatoskr::search::engine::too_long(&err), "{}", err.0);
+            assert!(
+                p.members().iter().all(|(_, s)| *s == MemberState::Live),
+                "{:?}",
+                p.members()
+            );
+        })
+    })
+    .unwrap();
 }
 
 proptest::proptest! {
@@ -1775,7 +1786,7 @@ proptest::proptest! {
     fn the_engine_ends_absent_from_every_state(
         evs in proptest::collection::vec(0u8..5, 1..10)
     ) {
-        engine_events(evs);
+        engine_events(b, evs);
     }
 }
 
@@ -1783,7 +1794,7 @@ proptest::proptest! {
 /// document answered, then the close, leaves the engine absent and no process behind.
 #[test]
 fn one_document_then_a_close_ends_absent() {
-    engine_events(vec![0]);
+    engine_events(b, vec![0]);
 }
 
 /// The engine property's run of EVS (see `the_engine_ends_absent_from_every_state`): 0 a document, 1 a question, 2 a
@@ -1913,7 +1924,7 @@ fn free_read(
     foreign: &std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> ratatoskr::search::engine_hold::FreeFn {
     let (rig, foreign) = (rig.clone(), foreign.clone());
-    std::sync::Arc::new(move |_: &str| {
+    std::sync::Arc::new(move |_b: &saman::Blocking, _: &str| {
         Some(22212 - OWN_MIB * servers_of(&rig) - foreign.load(std::sync::atomic::Ordering::SeqCst))
     })
 }

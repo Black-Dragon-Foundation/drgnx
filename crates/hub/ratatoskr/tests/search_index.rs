@@ -1018,7 +1018,7 @@ fn edit(b: &saman::Blocking, root: &Path, rel: &str, name: &str) {
 fn view_for_names_the_tree() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (f, p, trees) = with_trees(1).await;
+            let (f, p, trees) = with_trees(b, 1).await;
             let v = p.view_for(&f.root, false).await.unwrap();
             assert_eq!(v.view, hrafn::View::Base);
             assert_eq!(v.worktree, None);
@@ -1038,7 +1038,7 @@ fn view_for_names_the_tree() {
 fn f7_an_unwatched_tree_is_checked_at_every_query() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(1).await;
+            let (_f, p, trees) = with_trees(b, 1).await;
             let key = seeded(&p, &trees[0]).await;
             edit(b, &trees[0], "core/f1.el", "first-edit");
             p.view_for(&trees[0], false).await.unwrap();
@@ -1063,7 +1063,7 @@ fn f7_an_unwatched_tree_is_checked_at_every_query() {
 fn a_worktree_named_through_a_link_is_seeded() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (f, p, trees) = with_trees(1).await;
+            let (f, p, trees) = with_trees(b, 1).await;
             let link = f.home.path().join("link");
             std::os::unix::fs::symlink(f.home.path().join("src"), &link).unwrap();
             let via = link.join(trees[0].file_name().unwrap());
@@ -1084,7 +1084,7 @@ fn a_worktree_named_through_a_link_is_seeded() {
 fn lagged_feed_rediffs() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(1).await;
+            let (_f, p, trees) = with_trees(b, 1).await;
             let key = seeded(&p, &trees[0]).await;
             assert!(tree_rows(&p, &key).await.is_empty());
             edit(b, &trees[0], "core/f1.el", "missed-fn");
@@ -1140,7 +1140,7 @@ impl hrafn::Watch for Quiet {
         saman::lock(&self.rx).take().unwrap_or_else(|| channel().1)
     }
 
-    fn add_tree(&self, spec: hrafn::TreeSpec) -> Result<(), hrafn::AddError> {
+    fn add_tree(&self, _b: &saman::Blocking, spec: hrafn::TreeSpec) -> Result<(), hrafn::AddError> {
         if spec.key != hrafn::MAIN_TREE && self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(hrafn::AddError::NoSpace("the double's budget".into()));
         }
@@ -1176,7 +1176,7 @@ async fn row_paths(p: &Project, key: &str) -> Vec<String> {
 fn a_commit_no_event_told_of_is_in_the_next_answer() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(1).await;
+            let (_f, p, trees) = with_trees(b, 1).await;
             let _tx = quiet_watch(b, &p);
             let key = seeded(&p, &trees[0]).await;
             assert!(tree_live(&p, &key).await.watched);
@@ -1198,7 +1198,7 @@ fn a_commit_no_event_told_of_is_in_the_next_answer() {
 fn files_in_new_directories_are_in_the_next_answer() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(1).await;
+            let (_f, p, trees) = with_trees(b, 1).await;
             let _tx = quiet_watch(b, &p);
             let key = seeded(&p, &trees[0]).await;
             edit_new(
@@ -1234,7 +1234,7 @@ fn edit_new(b: &saman::Blocking, root: &Path, rel: &str, name: &str) {
 fn a_dropped_edit_event_is_in_the_next_answer() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(1).await;
+            let (_f, p, trees) = with_trees(b, 1).await;
             let _tx = quiet_watch(b, &p);
             let key = seeded(&p, &trees[0]).await;
             edit(b, &trees[0], "core/f2.el", "dropped-fn");
@@ -1252,7 +1252,7 @@ fn a_dropped_edit_event_is_in_the_next_answer() {
 fn a_base_moved_inside_the_quiet_period_answers_at_the_new_commit() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (f, p, _trees) = with_trees(0).await;
+            let (f, p, _trees) = with_trees(b, 0).await;
             let _tx = quiet_watch(b, &p);
             edit(b, &f.root, "core/f0.el", "new-base-fn");
             git(b, &f.root, &["add", "-A"]);
@@ -1272,7 +1272,7 @@ fn a_base_moved_inside_the_quiet_period_answers_at_the_new_commit() {
 fn a_stale_trees_first_answer_has_the_edit() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (f, p, trees) = with_trees(1).await;
+            let (f, p, trees) = with_trees(b, 1).await;
             let key = seeded(&p, &trees[0]).await;
             drop(p);
             edit(b, &trees[0], "core/f2.el", "while-down-fn");
@@ -1293,7 +1293,7 @@ fn a_stale_trees_first_answer_has_the_edit() {
 fn a_lost_tree_is_unwatched_and_checked_at_the_next_query() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(1).await;
+            let (_f, p, trees) = with_trees(b, 1).await;
             let q = quiet_watch(b, &p);
             let key = seeded(&p, &trees[0]).await;
             assert!(tree_live(&p, &key).await.watched);
@@ -1331,7 +1331,7 @@ fn a_lost_tree_is_unwatched_and_checked_at_the_next_query() {
 fn an_evicted_tree_never_answers_as_exact_from_base_data() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(2).await;
+            let (_f, p, trees) = with_trees(b, 2).await;
             p.set_resident_cap(1);
             edit(b, &trees[0], "core/f0.el", "first-tree-fn");
             edit(b, &trees[1], "core/f1.el", "second-tree-fn");
@@ -1397,7 +1397,7 @@ fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
     for seed in 1..=6u64 {
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
-                let (f, mut p, trees) = with_trees(2).await;
+                let (f, mut p, trees) = with_trees(b, 2).await;
                 // held so that the double's channel stays open
                 let mut _tx = (seed % 2 == 0).then(|| quiet_watch(b, &p));
                 let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
@@ -1513,7 +1513,7 @@ impl hrafn::Watch for OneTree {
 fn watch_budget_unwatches_lru_tree() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(2).await;
+            let (_f, p, trees) = with_trees(b, 2).await;
             let w = Arc::new(hrafn::ProjectWatch::new(|| {
                 Ok(Arc::new(OneTree {
                     trees: Mutex::new(vec![]),
@@ -1523,8 +1523,11 @@ fn watch_budget_unwatches_lru_tree() {
             p.watch(b, w);
             let a = seeded(&p, &trees[0]).await;
             assert!(tree_live(&p, &a).await.watched);
-            let b = seeded(&p, &trees[1]).await;
-            assert!(tree_live(&p, &b).await.watched, "the new tree is watched");
+            let newer = seeded(&p, &trees[1]).await;
+            assert!(
+                tree_live(&p, &newer).await.watched,
+                "the new tree is watched"
+            );
             let la = tree_live(&p, &a).await;
             assert!(!la.watched);
             assert_eq!(
@@ -1553,7 +1556,7 @@ fn watch_budget_unwatches_lru_tree() {
 fn query_check_is_stat_bound_and_coalesced() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(1).await;
+            let (_f, p, trees) = with_trees(b, 1).await;
             let key = seeded(&p, &trees[0]).await;
             let not_watched = hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::NotWatched);
             assert_eq!(tree_live(&p, &key).await.state, not_watched);
@@ -1595,7 +1598,7 @@ fn resident_cap_evicts_lru() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
             use ratatoskr::search::project::RESIDENT_CAP;
-            let (_f, p, trees) = with_trees(RESIDENT_CAP + 1).await;
+            let (_f, p, trees) = with_trees(b, RESIDENT_CAP + 1).await;
             let mut keys = Vec::new();
             for (i, t) in trees.iter().enumerate().take(RESIDENT_CAP) {
                 edit(b, t, "core/f0.el", &format!("tree-{i}-fn"));
@@ -1629,10 +1632,10 @@ fn resident_cap_evicts_lru() {
 fn removed_worktree_drops_its_overlay() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (f, p, trees) = with_trees(2).await;
+            let (f, p, trees) = with_trees(b, 2).await;
             edit(b, &trees[0], "core/f0.el", "gone-fn");
             edit(b, &trees[1], "core/f0.el", "locked-fn");
-            let (a, b) = (seeded(&p, &trees[0]).await, seeded(&p, &trees[1]).await);
+            let (gone, locked) = (seeded(&p, &trees[0]).await, seeded(&p, &trees[1]).await);
             git(
                 b,
                 &f.root,
@@ -1654,9 +1657,9 @@ fn removed_worktree_drops_its_overlay() {
                 .into_iter()
                 .map(|t| t.key)
                 .collect();
-            assert_eq!(held, std::slice::from_ref(&b));
-            assert!(tree_rows(&p, &a).await.is_empty());
-            assert_eq!(tree_rows(&p, &b).await.len(), 1);
+            assert_eq!(held, std::slice::from_ref(&locked));
+            assert!(tree_rows(&p, &gone).await.is_empty());
+            assert_eq!(tree_rows(&p, &locked).await.len(), 1);
         })
     })
     .unwrap()
@@ -1668,7 +1671,7 @@ fn removed_worktree_drops_its_overlay() {
 fn restart_rechecks_stale_tree() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (f, p, trees) = with_trees(1).await;
+            let (f, p, trees) = with_trees(b, 1).await;
             edit(b, &trees[0], "core/f0.el", "before-down-fn");
             let key = seeded(&p, &trees[0]).await;
             drop(p);

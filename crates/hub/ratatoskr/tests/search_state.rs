@@ -226,10 +226,10 @@ async fn run(b: &saman::Blocking, events: Vec<Ev>) {
                     .await;
                     cut = !ended;
                 }
-                s = reopen(s, &db).await;
+                s = reopen(b, s, &db).await;
             }
             Ev::Restart => {
-                s = reopen(s, &db).await;
+                s = reopen(b, s, &db).await;
                 state::catch_up(&s, &m.listed(), m.now).await.unwrap();
                 let again = state::catch_up(&s, &m.listed(), m.now).await.unwrap();
                 assert_eq!(again, 0, "a second catch-up marks nothing");
@@ -241,7 +241,7 @@ async fn run(b: &saman::Blocking, events: Vec<Ev>) {
         }
     }
     // the events stop: the hub opens again and the clock passes every settle
-    let s = reopen(s, &db).await;
+    let s = reopen(b, s, &db).await;
     state::catch_up(&s, &m.listed(), m.now).await.unwrap();
     for _ in 0..4 {
         m.now += 10_000;
@@ -337,7 +337,7 @@ async fn run_snapshots(b: &saman::Blocking, events: Vec<Sev>) {
         match e {
             Sev::Base(Ev::Restart) | Sev::Base(Ev::Cut(_)) => {
                 // a restart of either kind: the trees are reopened (the hub's open does it), the base caught up
-                s = reopen(s, &db).await;
+                s = reopen(b, s, &db).await;
                 s.trees_reopened().await.unwrap();
                 state::catch_up(&s, &m.listed(), m.now).await.unwrap();
             }
@@ -450,7 +450,7 @@ proptest! {
     /// Property: tier 1 ends where the tree is, whatever the order of saves, deletes, git, cuts and restarts.
     #[test]
     fn tier1_ends_where_the_tree_is(events in proptest::collection::vec(ev(), 1..40)) {
-        saman::block_on_current(run(events));
+        saman::block_on_current(run(b, events));
     }
 
     /// Property (h6 T1): whatever the order of base and worktree writes, drops and restarts, each view's snapshot is
@@ -458,6 +458,6 @@ proptest! {
     /// change, and no tree is in a state without its reason.
     #[test]
     fn snapshots_are_the_store_at_its_epoch(events in proptest::collection::vec(sev(), 1..40)) {
-        saman::block_on_current(run_snapshots(events));
+        saman::block_on_current(run_snapshots(b, events));
     }
 }
