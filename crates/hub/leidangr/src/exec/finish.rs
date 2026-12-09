@@ -670,7 +670,7 @@ impl Inner {
                         }
                     )
                     && let Some((needs_relay, keyed)) = Self::kind_from(j)
-                    && let Some((pid, start_time)) = self.scope_leader(b2, &id)
+                    && let Some((pid, start_time)) = self.scope_leader(&id)
                 {
                     self.queue.found_unit(
                         &id,

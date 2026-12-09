@@ -3,17 +3,15 @@ use super::*;
 /// A queue with runner r1 linked: its `hello-ok` names VERSION, and it is ready for a job that takes the one local slot's
 /// place. Job x1 is submitted and the queue ticks a few times, a long time apart. The machine x1 went to, and r1's row.
 fn run_with(
-    b: &saman::Blocking,
     version: u32,
 ) -> (
     Option<String>,
     Option<runstav::methods::runners::RunnerStatus>,
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(b, dir.path(), None, true);
+    let (q, _rx) = test_queue(dir.path(), None, true);
     add(&q, "r1", 0);
     frame(
-        b,
         &q,
         "r1",
         Frame::HelloOk {
@@ -28,11 +26,11 @@ fn run_with(
         },
         100,
     );
-    ready(b, &q, "r1", 8000, &[], &[IMG], 100);
-    q.submit_on_owner(b, job("x1", Priority::P3, 100), 100);
+    ready(&q, "r1", 8000, &[], &[IMG], 100);
+    q.submit_on_owner(job("x1", Priority::P3, 100), 100);
     // past the health check's period too: an old runner is checked no more
     for now in [100, 101, 1_000, 100_000] {
-        q.tick(b, now);
+        q.tick(now);
     }
     let machine = q.row_on_owner("x1").and_then(|r| r.machine);
     let state = q.runner_on_owner("r1").map(|r| r.state);

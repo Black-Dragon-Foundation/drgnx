@@ -1099,7 +1099,7 @@ async fn ask_rows<R: Send + 'static>(
     queue: &Queue,
     f: impl FnOnce(&urdr::Connection) -> Result<R, urdr::Error> + Send + 'static,
 ) -> villa::Result<R> {
-    let answer = queue.setup_ask(move |_, st| st.store.later(f)).await?;
+    let answer = queue.setup_ask(move |b, _, st| st.store.later(f)).await?;
     answer
         .await
         .map_err(|_| villa::Error::cancelled("the job store's writer ended"))?
@@ -1559,11 +1559,8 @@ impl Queue {
     /// [`Queue::open`] for a test: a queue that does not open fails the test. It is a [`TestQueue`]: its owner ends with
     /// it (the way a test ends its queue earlier is [`TestQueue::end`]).
     #[cfg(any(test, feature = "test-support"))]
-    pub fn for_test(
-        b: &saman::Blocking,
-        cfg: QueueCfg,
-    ) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
-        match Queue::open(b, cfg) {
+    pub fn for_test(cfg: QueueCfg) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
+        match Queue::open(cfg) {
             Ok((owner, rx)) => (TestQueue::of(owner), rx),
             Err(e) => panic!("runners: the queue did not open: {}", e.message()),
         }
@@ -1572,24 +1569,20 @@ impl Queue {
     /// The queue's one owner handle, and the receiver of its runners' link events (the job layer pumps them into
     /// [`Queue::on_link`]). A store or an owner thread that does not open is an error, never a panic: the hub's start
     /// goes on with its runners down and says why ([`crate::exec::Runner::open`]).
-    pub fn open(
-        b: &saman::Blocking,
-        cfg: QueueCfg,
-    ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
+    pub fn open(cfg: QueueCfg) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
         // the hub opened (and migrated) this file before the queue: a store that can't open is no queue at all
         let store =
-            jb::Store::open_writer(b, &cfg.store).map_err(|e| Self::store_refused(&cfg, &e))?;
+            jb::Store::open_writer(&cfg.store).map_err(|e| Self::store_refused(&cfg, &e))?;
         Self::over(cfg, store)
     }
 
     /// [`Queue::open`] on the file of a queue that ENDED ([`Queue::stop`]): the next queue of a file opens with the end of
     /// the one before it (the lease rule in the types, [`jb::Store::open_writer_after`]).
     pub fn open_after(
-        b: &saman::Blocking,
         cfg: QueueCfg,
         ended: &jb::Ended,
     ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
-        let store = jb::Store::open_writer_after(b, &cfg.store, ended)
+        let store = jb::Store::open_writer_after(&cfg.store, ended)
             .map_err(|e| Self::store_refused(&cfg, &e))?;
         Self::over(cfg, store)
     }
@@ -1666,11 +1659,11 @@ impl Queue {
         let clock = saman::owner::inherit_clock();
         #[cfg(test)]
         let counted = OwnerCount::new();
-        let thread = saman::spawn_thread("runners-queue", move |b| {
+        let thread = saman::spawn_thread("runners-queue", move |_b| {
             #[cfg(test)]
             let _counted = counted;
             clock();
-            owner::serve(b, held, inbox, out_tx, core)
+            owner::serve(held, inbox, out_tx, core)
         })
         .map_err(|e| {
             villa::Error::unavailable(format!("the queue's owner thread: {}", e.message()))
@@ -1901,7 +1894,7 @@ impl Queue {
     /// `touched` does not see).
     pub async fn flush(&self) {
         let acked = self
-            .setup_ask(|_, st| {
+            .setup_ask(|b, _, st| {
                 Queue::write_disk_rows(st);
                 let (tx, rx) = tokio::sync::oneshot::channel::<()>();
                 st.gate.push(Box::new(move |_, _| {
@@ -2294,7 +2287,7 @@ impl Queue {
                 if let Some(l) = login {
                     let (name, command) = (cfg.name.clone(), l.command(&cfg.host));
                     let told = self
-                        .ask_owner(move |_, st| {
+                        .ask_owner(move |b, _, st| {
                             if let Some(r) = st.runners.get_mut(&name) {
                                 r.state = RunnerState::NeedsLogin(command);
                             }
@@ -2315,7 +2308,7 @@ impl Queue {
         let name = cfg.name.clone();
         // one message: a runner the queue knows takes the new session, else the first link adds it
         let linked = self
-            .ask_owner(move |q, st| {
+            .ask_owner(move |b, q, st| {
                 if !q.set_session_in(st, &name, session.clone()) {
                     q.add_runner_in(st, remote, session);
                 }
@@ -2358,13 +2351,7 @@ impl Queue {
     ///
     /// The old session ends without a `Lost` (closing it stops its reader), so a health check that ran on it is dropped
     /// here, as `link_lost` drops one, never judged: a fresh check is due at once on the new link.
-    pub(super) fn set_session_in(
-        &self,
-        b: &saman::Blocking,
-        st: &mut Core,
-        name: &str,
-        session: Session,
-    ) -> bool {
+    pub(super) fn set_session_in(&self, st: &mut Core, name: &str, session: Session) -> bool {
         let gate = st.gate.clone();
         let Some(r) = st.runners.get_mut(name) else {
             return false;
@@ -2384,7 +2371,7 @@ impl Queue {
             c.canary
         });
         if let Some(job) = canary {
-            self.dropped_canary(b, st, &job, crate::clock::wall_secs() as u64);
+            self.dropped_canary(st, &job, crate::clock::wall_secs() as u64);
         }
         true
     }
@@ -2418,12 +2405,7 @@ impl Queue {
     }
 
     /// Runner NAME forgotten (its session ends). Refused, with the reason, while a job is on it.
-    pub(super) fn remove_runner_in(
-        &self,
-        b: &saman::Blocking,
-        st: &mut Core,
-        name: &str,
-    ) -> villa::Result<()> {
+    pub(super) fn remove_runner_in(&self, st: &mut Core, name: &str) -> villa::Result<()> {
         let busy = st.on_runner(name);
         if busy > 0 {
             return Err(villa::Error::invalid(format!(
@@ -2433,8 +2415,8 @@ impl Queue {
         st.runners.remove(name);
         // its copies are gone with it; a copy from or to it ends
         let now = crate::clock::wall_secs() as u64;
-        self.copies_removed(b, st, name, now);
-        self.relays_lost(b, st, name, now);
+        self.copies_removed(st, name, now);
+        self.relays_lost(st, name, now);
         Ok(())
     }
 
@@ -2711,18 +2693,18 @@ impl Queue {
 
     /// `jobs.wait-limit` from now on, as READ says at each transition (never kept: a change applies at once).
     pub fn read_wait_limit(&self, read: WaitLimit) {
-        self.setup_tell(move |_, st| st.wait_limit = Some(read));
+        self.setup_tell(move |b, _, st| st.wait_limit = Some(read));
     }
 
     /// `jobs.quiet-minutes` from now on, as READ says at each read of a quiet mark (never kept: a change applies at
     /// once).
     pub fn read_quiet_minutes(&self, read: QuietRead) {
-        self.setup_tell(move |_, st| st.quiet_minutes = Some(read));
+        self.setup_tell(move |b, _, st| st.quiet_minutes = Some(read));
     }
 
     /// `jobs.sizing` from now on, as READ says at each sizing (never kept: a change applies at once).
     pub fn read_sizing(&self, read: SizingRead) {
-        self.setup_tell(move |_, st| st.sizing = Some(read));
+        self.setup_tell(move |b, _, st| st.sizing = Some(read));
     }
 
     /// Each job the store holds here counts what its slice uses now (this tick's reading, keyed by the store's jobs
@@ -2800,14 +2782,14 @@ impl Queue {
     /// A job enters the queue at NOW, and the queue's tick is woken. With frozen inputs, its trust is theirs (design
     /// §6.6: from what the public origin has, and the keys it names), whatever the spec said, and they are kept in
     /// `rq_input`.
-    pub(super) fn submit_in(&self, b: &saman::Blocking, st: &mut Core, s: Submit, now: u64) {
-        self.enter_in(b, st, s, now);
+    pub(super) fn submit_in(&self, st: &mut Core, s: Submit, now: u64) {
+        self.enter_in(st, s, now);
         self.wake_tick();
     }
 
     /// [`submit`](Self::submit) without waking the tick: a caller that ticks at once itself (`exec`'s start, so a job
     /// admitted at once is its own to launch, never the background tick's) wakes it after that tick.
-    pub(super) fn enter_in(&self, b: &saman::Blocking, st: &mut Core, mut s: Submit, now: u64) {
+    pub(super) fn enter_in(&self, st: &mut Core, mut s: Submit, now: u64) {
         // the session's preference, the user's move: its job goes there when it names no machine and may go there
         if s.place.machine == Machine::Auto
             && let Some(to) = s
@@ -2839,7 +2821,7 @@ impl Queue {
                 if let Some(f) = &s.inputs {
                     st.keep_inputs(f);
                 }
-                self.carry(b, st, fx, None, now, &mut out)
+                self.carry(st, fx, None, now, &mut out)
             }
             Err(e) => tracing::warn!("runners: job {}: {}", s.id, e.message()),
         }
@@ -2883,14 +2865,14 @@ impl Slot {
     /// The job's process runs: its room is the store's until that process exits, which the job layer tells
     /// ([`Queue::release`] then). A hub that stops meanwhile (its tasks dropped) leaves the job running in the store,
     /// for the next hub's restart to adopt or end.
-    pub fn to_process(mut self, b: &saman::Blocking) {
+    pub fn to_process(mut self) {
         self.armed = false;
         self.end_launch();
         // the launch is carried out: its start is acknowledged in the store's outbox, by the owner (no permit: this runs
         // in a launch task, and in a `Drop`)
         let id = self.id.clone();
         self.q
-            .tell_owner(move |q, st| q.started_in(b, st, &id, &jb::Site::Local));
+            .tell_owner(move |b, q, st| q.started_in(st, &id, &jb::Site::Local));
     }
 }
 
@@ -2899,7 +2881,7 @@ impl Drop for Slot {
         if self.armed {
             if self.generation == self.q.generation.load(std::sync::atomic::Ordering::SeqCst) {
                 let id = self.id.clone();
-                self.q.tell_owner(move |q, st| q.release_in(st, &id));
+                self.q.tell_owner(move |b, q, st| q.release_in(st, &id));
             } else {
                 // the state it belonged to is gone and the restart story took the job as it found it: only what is
                 // not the state's goes, the reservation this machine's runner holds for the job

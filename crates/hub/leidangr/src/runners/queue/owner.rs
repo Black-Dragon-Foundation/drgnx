@@ -97,13 +97,12 @@ impl RebuildLimit {
 /// writer ended and joined. What it gives is the writer's end, the proof the file is free ([`jb::Ended`]); none when the
 /// writer is stuck past its bound (the forced end took the process) or the store has no file.
 pub(super) fn serve(
-    b: &saman::Blocking,
     q: Arc<Queue>,
     inbox: Inbox<Msg>,
     out: mpsc::UnboundedSender<Out>,
     mut core: Core,
 ) -> Option<jb::Ended> {
-    batches(b, &q, inbox, out, &mut core);
+    batches(&q, inbox, out, &mut core);
     // a no-op for a writer that ended in the stop's batch
     core.store.close(jb::CLOSE_BOUND);
     core.store.ended()
@@ -111,7 +110,6 @@ pub(super) fn serve(
 
 /// The thread's loop: batches until a `Stop` comes.
 fn batches(
-    b: &saman::Blocking,
     q: &Arc<Queue>,
     mut inbox: Inbox<Msg>,
     out: mpsc::UnboundedSender<Out>,
@@ -146,7 +144,7 @@ fn batches(
                     continue;
                 }
                 let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run(b, q, &mut *core, setups, vec![], &out, &mut sent)
+                    run(q, &mut *core, setups, vec![], &out, &mut sent)
                 }));
                 match went {
                     Err(p) => {
@@ -175,7 +173,7 @@ fn batches(
         // from the job store, and the owner holds every message until the restart story has run again. No running job
         // ends: the job layer says which units live.
         let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run(b, q, &mut *core, msgs, holds, &out, &mut sent)
+            run(q, &mut *core, msgs, holds, &out, &mut sent)
         }));
         match went {
             Ok(true) => {}
@@ -195,7 +193,7 @@ fn batches(
                 q.tick_pending.store(false, Ordering::SeqCst);
                 // a panic in the rebuild itself leaves the old state: the owner stays up
                 let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    q.rebuild(b, &mut *core)
+                    q.rebuild(&mut *core)
                 }));
                 if built.is_err() {
                     tracing::error!(
@@ -289,7 +287,7 @@ fn run(
                 #[cfg(test)]
                 q.watch.linked();
                 tick |= needs_tick(&ev);
-                let mut got = core.handle(b, q, Msg::Link(ev), now);
+                let mut got = core.handle(q, Msg::Link(ev), now);
                 fx.outcomes.append(&mut got.outcomes);
                 q.heard.notify_waiters();
             }
@@ -301,7 +299,7 @@ fn run(
                 }
                 Ok(()) => {
                     let id = s.id.clone();
-                    q.enter_in(b, core, *s, now);
+                    q.enter_in(core, *s, now);
                     #[cfg(test)]
                     if q.panic_after_submit.swap(false, Ordering::SeqCst) {
                         panic!("a test panic after a submit entered the store");
@@ -311,7 +309,7 @@ fn run(
                     woken = true;
                 }
             },
-            Msg::Ask(f) | Msg::Setup(f) => f(q, core),
+            Msg::Ask(f) | Msg::Setup(f) => f(b, q, core),
             Msg::FileDone { what, then } => {
                 tracing::trace!("runners: file work done: {what}");
                 // the second transition is the owner's: its outcomes go out with this batch, after its ack
@@ -372,7 +370,7 @@ fn run(
         report.set_phase(Phase::Tick);
         // the checks that ended since the last batch are told before this one's own work
         ends = q.untold_ends(core, sent);
-        let mut t = core.handle(b, q, Msg::Tick, now);
+        let mut t = core.handle(q, Msg::Tick, now);
         fx.starts = std::mem::take(&mut t.starts);
         fx.outcomes.append(&mut t.outcomes);
         fx.evict = std::mem::take(&mut t.evict);
@@ -584,21 +582,26 @@ impl Queue {
     /// there). The queue's public methods are the closed set of callers; the tests of this module are the others.
     pub(super) async fn ask_owner<R: Send + 'static>(
         &self,
-        f: impl FnOnce(&Queue, &mut Core) -> R + Send + 'static,
+        f: impl FnOnce(&saman::Blocking, &Queue, &mut Core) -> R + Send + 'static,
     ) -> villa::Result<R> {
         acked_within(self.mail.ask(|reply| {
-            Msg::Ask(Box::new(move |q: &Queue, st: &mut Core| {
-                let touched = st.store.touched();
-                let answer = f(q, st);
-                st.answer(reply, answer, touched, "owner ask reply");
-            }))
+            Msg::Ask(Box::new(
+                move |b: &saman::Blocking, q: &Queue, st: &mut Core| {
+                    let touched = st.store.touched();
+                    let answer = f(b, q, st);
+                    st.answer(reply, answer, touched, "owner ask reply");
+                },
+            ))
         }))
         .await
     }
 
     /// F run on the owner thread over the state, with no answer and no permit: a message made where nothing can wait (in
     /// a `Drop`). It waits for the restore, as every message but a setup does.
-    pub(super) fn tell_owner(&self, f: impl FnOnce(&Queue, &mut Core) + Send + 'static) {
+    pub(super) fn tell_owner(
+        &self,
+        f: impl FnOnce(&saman::Blocking, &Queue, &mut Core) + Send + 'static,
+    ) {
         self.mail.tell(Msg::Ask(Box::new(f)));
     }
 
@@ -606,7 +609,7 @@ impl Queue {
     /// is answered at once, however long the restore takes to come.
     pub(super) async fn setup_ask<R: Send + 'static>(
         &self,
-        f: impl FnOnce(&Queue, &mut Core) -> R + Send + 'static,
+        f: impl FnOnce(&saman::Blocking, &Queue, &mut Core) -> R + Send + 'static,
     ) -> villa::Result<R> {
         acked_within(self.mail.ask(|reply| Self::setup_msg(f, reply))).await
     }
@@ -616,7 +619,7 @@ impl Queue {
     /// no tokio timer).
     pub(super) fn setup_ask_blocking<R: Send + 'static>(
         &self,
-        f: impl FnOnce(&Queue, &mut Core) -> R + Send + 'static,
+        f: impl FnOnce(&saman::Blocking, &Queue, &mut Core) -> R + Send + 'static,
     ) -> villa::Result<R> {
         self.mail
             .ask_within(|reply| Self::setup_msg(f, reply), jb::ASK_ACK_BOUND)
@@ -631,19 +634,24 @@ impl Queue {
 
     /// The setup message that runs F and sends its answer to REPLY, after the ack of what F wrote.
     fn setup_msg<R: Send + 'static>(
-        f: impl FnOnce(&Queue, &mut Core) -> R + Send + 'static,
+        f: impl FnOnce(&saman::Blocking, &Queue, &mut Core) -> R + Send + 'static,
         reply: tokio::sync::oneshot::Sender<R>,
     ) -> Msg {
-        Msg::Setup(Box::new(move |q: &Queue, st: &mut Core| {
-            let touched = st.store.touched();
-            let answer = f(q, st);
-            st.answer(reply, answer, touched, "owner setup reply");
-        }))
+        Msg::Setup(Box::new(
+            move |b: &saman::Blocking, q: &Queue, st: &mut Core| {
+                let touched = st.store.touched();
+                let answer = f(b, q, st);
+                st.answer(reply, answer, touched, "owner setup reply");
+            },
+        ))
     }
 
     /// F run on the owner thread at once, even before the restore, with no answer and no permit: a registration the
     /// hub's start makes where nothing can wait.
-    pub(super) fn setup_tell(&self, f: impl FnOnce(&Queue, &mut Core) + Send + 'static) {
+    pub(super) fn setup_tell(
+        &self,
+        f: impl FnOnce(&saman::Blocking, &Queue, &mut Core) + Send + 'static,
+    ) {
         self.mail.tell(Msg::Setup(Box::new(f)));
     }
 
@@ -695,7 +703,7 @@ impl Queue {
             tracing::error!("runners: the old job store's writer has no end: no rebuild");
             return false;
         };
-        let mut store = match jb::Store::open_writer_after(b, &self.store_file, &ended) {
+        let mut store = match jb::Store::open_writer_after(&self.store_file, &ended) {
             Ok(s) => s,
             Err(e) => {
                 tracing::error!(
@@ -858,7 +866,7 @@ impl Queue {
     /// it) start one with it. The asker gets an error.
     #[cfg(test)]
     pub(crate) async fn owner_panics(&self) -> villa::Result<()> {
-        self.ask_owner(|_, _| panic!("a test panic in a message of the owner thread"))
+        self.ask_owner(|b, _, _| panic!("a test panic in a message of the owner thread"))
             .await
     }
 

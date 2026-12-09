@@ -9,17 +9,17 @@ use runstav::methods::runners::{TestProgress as WireProgress, TestsEvent};
 use sleipnir::proto::{AttemptInfo, AttemptState, RunningTest, TestProgress};
 
 /// Job `x1` placed on `r1`, admitted and started at 101: the attempt's ref.
-fn running_on_r1(b2: &saman::Blocking, q: &Arc<Queue>) -> JobRef {
+fn running_on_r1(q: &Arc<Queue>) -> JobRef {
     add(q, "r1", 600);
-    hello(b2, q, "r1", true, 100);
-    ready(b2, q, "r1", 8000, &[], &[], 100);
+    hello(q, "r1", true, 100);
+    ready(q, "r1", 8000, &[], &[], 100);
     let mut b = job("x1", Priority::P3, 64);
     b.place.machine = Machine::Runner("r1".into());
-    q.submit_on_owner(b2, b, 100);
-    q.tick(b2, 100);
+    q.submit_on_owner(b, 100);
+    q.tick(100);
     let r = current(q, "x1");
-    admitted(b2, q, "r1", &r, 256, 101);
-    started(b2, q, "r1", &r, 101);
+    admitted(q, "r1", &r, 256, 101);
+    started(q, "r1", &r, 101);
     r
 }
 
@@ -33,9 +33,8 @@ fn progress(ran: u32, total: u32) -> TestProgress {
     }
 }
 
-fn tests_frame(b: &saman::Blocking, q: &Queue, r: &JobRef, p: TestProgress, now: u64) {
+fn tests_frame(q: &Queue, r: &JobRef, p: TestProgress, now: u64) {
     frame(
-        b,
         q,
         "r1",
         Frame::Tests {

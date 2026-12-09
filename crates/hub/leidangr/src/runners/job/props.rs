@@ -199,7 +199,7 @@ impl Run {
         }
     }
 
-    fn step(&mut self, b2: &saman::Blocking, op: &Op) {
+    fn step(&mut self, op: &Op) {
         match op {
             Op::Submit(i) => {
                 let id = IDS[*i];
@@ -315,7 +315,7 @@ impl Run {
             }
             Op::Restart(lives) => {
                 let before = snapshot(&self.store);
-                let mut back = reload(b2, self.dir.path());
+                let mut back = reload(self.dir.path());
                 assert_eq!(
                     snapshot(&back),
                     before,
@@ -343,7 +343,7 @@ impl Run {
                         s.phase
                     );
                 }
-                let mut again = reload(b2, self.dir.path());
+                let mut again = reload(self.dir.path());
                 again.restart(&alive, &ctx(self.now)).unwrap();
                 assert_eq!(
                     snapshot(&again),
@@ -580,13 +580,13 @@ proptest! {
 impl Run {
     /// The case's file opened again by a writer-thread store: what a restarted hub reads. The old writer's connection ends
     /// first (one writing connection at a time; a crashed writer's thread is joined).
-    fn reopen(&mut self, b: &saman::Blocking) {
+    fn reopen(&mut self) {
         let closed = self.store.close(super::CLOSE_BOUND);
         assert!(
             matches!(closed, super::WriterState::Ended { .. }),
             "the old writer ends: {closed:?}"
         );
-        self.store.reopen(b).unwrap();
+        self.store.reopen().unwrap();
     }
 
     /// OP, and the writer is stuck in a call when the stop comes (a test's hold): the close gives `Stuck` at its bound,
@@ -598,7 +598,7 @@ impl Run {
         let before = snapshot(&self.store);
         let tracked = (self.stopped.clone(), self.ran_here.clone());
         let hold = self.store.pause_writer();
-        self.step(b, op);
+        self.step(op);
         self.store.seal();
         let state = self.store.close(std::time::Duration::ZERO);
         assert!(
@@ -612,7 +612,7 @@ impl Run {
             "a held writer past the bound is stuck: {state:?}"
         );
         assert!(
-            self.store.reopen(b).is_err(),
+            self.store.reopen().is_err(),
             "never two writers: the reopen"
         );
         assert!(
@@ -627,7 +627,7 @@ impl Run {
                 reason: super::WriterEnd::Crashed
             }
         );
-        self.store.reopen(b).unwrap();
+        self.store.reopen().unwrap();
         assert_eq!(
             snapshot(&self.store),
             before,
@@ -644,21 +644,21 @@ impl Run {
 
     /// OP, and the process ends at POINT of the writer's protocol: 0, before the ack of OP's batch (it never reaches the
     /// file); 1, after that ack; 2, after that ack and the store's restart (run twice: the second changes nothing).
-    fn crash(&mut self, b: &saman::Blocking, op: &Op, point: u8) {
+    fn crash(&mut self, op: &Op, point: u8) {
         self.acked();
         let before = snapshot(&self.store);
         let tracked = (self.stopped.clone(), self.ran_here.clone());
         if point == 0 {
             let hold = self.store.pause_writer();
-            self.step(b, op);
+            self.step(op);
             self.store.seal();
             hold.crash();
         } else {
-            self.step(b, op);
+            self.step(op);
             self.acked();
         }
         let after = snapshot(&self.store);
-        self.reopen(b);
+        self.reopen();
         if point == 0 {
             assert_eq!(
                 snapshot(&self.store),
@@ -679,7 +679,7 @@ impl Run {
             self.store.restart(&alive, &ctx(self.now)).unwrap();
             self.acked();
             let once = snapshot(&self.store);
-            self.reopen(b);
+            self.reopen();
             self.store.restart(&alive, &ctx(self.now)).unwrap();
             self.acked();
             assert_eq!(
@@ -693,7 +693,7 @@ impl Run {
     /// Invariant 8 (everything reaches an end, or waits only on the user): the clock past every bound, the jobs ahead
     /// end (each attempt's verdict comes), so a wait they bound meets only the machines that may never take it, and
     /// its deadline ends it; a card waits for the user, without a deadline.
-    fn settle(&mut self, b: &saman::Blocking) {
+    fn settle(&mut self) {
         for _ in 0..IDS.len() + 1 {
             for j in self.store.live_all() {
                 match &j.phase {
@@ -709,7 +709,7 @@ impl Run {
                     Phase::Held(_) | Phase::Ended(_) => {}
                 }
             }
-            self.step(b, &Op::Clock(2 * LIMIT_S + 1));
+            self.step(&Op::Clock(2 * LIMIT_S + 1));
             self.check();
         }
         let live: BTreeSet<String> = self.store.live_all().into_iter().map(|j| j.id).collect();

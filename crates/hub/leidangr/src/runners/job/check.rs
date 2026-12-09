@@ -520,249 +520,229 @@ mod tests {
     // included; a job of no check names none
     #[test]
     fn a_check_change_names_the_check_on_the_bus() {
-        saman::entry(|b| {
-            let dir = tempfile::tempdir().unwrap();
-            let mut s = store(b, dir.path());
-            let bus = straumr::Bus::new(straumr::Limits::default());
-            s.publish_to(bus.clone());
-            let mut sub = bus.subscribe([straumr::Cursor {
-                store: straumr::StoreId::from(super::super::publish::STORE),
-                instance_id: s.instance_id(),
-                version: 0,
-            }]);
-            let checks_heard = |sub: &mut straumr::Subscription| -> Vec<Vec<String>> {
-                std::iter::from_fn(|| sub.try_next())
-                    .filter_map(|d| match d {
-                        straumr::Delivery::Change(c) => match c.delta {
-                            straumr::Delta::Jobs { checks, .. } => {
-                                Some(checks.into_iter().collect())
-                            }
-                            _ => None,
-                        },
-                        straumr::Delivery::Resync(_) => None,
-                    })
-                    .collect()
-            };
-            ready(&mut s, &["xj0", "xj1"]);
-            assert!(
-                checks_heard(&mut sub).iter().all(Vec::is_empty),
-                "no check yet"
-            );
-            s.open_check(&rec("c1", &["xj0"]), &BTreeMap::new(), &ctx(101))
-                .unwrap();
-            end(&mut s, "xj0", Verdict::Pass, 110);
-            let got = checks_heard(&mut sub);
-            assert!(
-                got.iter().any(|c| c == &["c1".to_string()]),
-                "the end of its stage names the check: {got:?}"
-            );
-            end(&mut s, "xj1", Verdict::Pass, 111);
-            let got = checks_heard(&mut sub);
-            assert!(
-                got.iter().all(Vec::is_empty),
-                "a job of no check names none: {got:?}"
-            );
-        })
-        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        let bus = straumr::Bus::new(straumr::Limits::default());
+        s.publish_to(bus.clone());
+        let mut sub = bus.subscribe([straumr::Cursor {
+            store: straumr::StoreId::from(super::super::publish::STORE),
+            instance_id: s.instance_id(),
+            version: 0,
+        }]);
+        let checks_heard = |sub: &mut straumr::Subscription| -> Vec<Vec<String>> {
+            std::iter::from_fn(|| sub.try_next())
+                .filter_map(|d| match d {
+                    straumr::Delivery::Change(c) => match c.delta {
+                        straumr::Delta::Jobs { checks, .. } => Some(checks.into_iter().collect()),
+                        _ => None,
+                    },
+                    straumr::Delivery::Resync(_) => None,
+                })
+                .collect()
+        };
+        ready(&mut s, &["xj0", "xj1"]);
+        assert!(
+            checks_heard(&mut sub).iter().all(Vec::is_empty),
+            "no check yet"
+        );
+        s.open_check(&rec("c1", &["xj0"]), &BTreeMap::new(), &ctx(101))
+            .unwrap();
+        end(&mut s, "xj0", Verdict::Pass, 110);
+        let got = checks_heard(&mut sub);
+        assert!(
+            got.iter().any(|c| c == &["c1".to_string()]),
+            "the end of its stage names the check: {got:?}"
+        );
+        end(&mut s, "xj1", Verdict::Pass, 111);
+        let got = checks_heard(&mut sub);
+        assert!(
+            got.iter().all(Vec::is_empty),
+            "a job of no check names none: {got:?}"
+        );
     }
 
     // [D] pure (a file): the state is a view of the stages' ends, written with the end of the last one
     #[test]
     fn a_check_ends_in_the_transaction_that_ends_its_last_stage() {
-        saman::entry(|b| {
-            let dir = tempfile::tempdir().unwrap();
-            let mut s = store(b, dir.path());
-            ready(&mut s, &["xj0", "xj1"]);
-            s.open_check(&rec("c1", &["xj0", "xj1"]), &BTreeMap::new(), &ctx(101))
-                .unwrap();
-            assert_eq!(
-                waiting(&s, "c1"),
-                Some(vec!["xj0".to_string(), "xj1".to_string()])
-            );
-            end(&mut s, "xj0", Verdict::Pass, 110);
-            assert_eq!(waiting(&s, "c1"), Some(vec!["xj1".to_string()]));
-            assert!(s.untold().is_empty(), "not over yet");
-            s.put_tests("xj1", 5, 2, &[]).unwrap();
-            end(&mut s, "xj1", Verdict::Red, 120);
-            let (_, state) = s.check("c1").unwrap();
-            let CheckState::Ended(done) = state else {
-                panic!("the last stage ended: {state:?}");
-            };
-            assert_eq!(done.verdict, Wire::Fail, "the worst of its stages");
-            assert_eq!(
-                done.stages
-                    .iter()
-                    .map(|r| (r.job.as_str(), r.verdict, r.tests))
-                    .collect::<Vec<_>>(),
-                vec![("xj0", Wire::Pass, None), ("xj1", Wire::Fail, Some((5, 2)))]
-            );
-            assert_eq!(done.stages[1].machine, "local");
-            assert_eq!((done.stages[1].started, done.stages[1].ended), (101, 120));
-            assert_eq!(s.untold(), vec![done.clone()]);
-            s.told("c1").unwrap();
-            s.told("c1").unwrap();
-            assert!(s.untold().is_empty(), "told once");
-            assert!(s.open_checks().is_empty());
-        })
-        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        ready(&mut s, &["xj0", "xj1"]);
+        s.open_check(&rec("c1", &["xj0", "xj1"]), &BTreeMap::new(), &ctx(101))
+            .unwrap();
+        assert_eq!(
+            waiting(&s, "c1"),
+            Some(vec!["xj0".to_string(), "xj1".to_string()])
+        );
+        end(&mut s, "xj0", Verdict::Pass, 110);
+        assert_eq!(waiting(&s, "c1"), Some(vec!["xj1".to_string()]));
+        assert!(s.untold().is_empty(), "not over yet");
+        s.put_tests("xj1", 5, 2, &[]).unwrap();
+        end(&mut s, "xj1", Verdict::Red, 120);
+        let (_, state) = s.check("c1").unwrap();
+        let CheckState::Ended(done) = state else {
+            panic!("the last stage ended: {state:?}");
+        };
+        assert_eq!(done.verdict, Wire::Fail, "the worst of its stages");
+        assert_eq!(
+            done.stages
+                .iter()
+                .map(|r| (r.job.as_str(), r.verdict, r.tests))
+                .collect::<Vec<_>>(),
+            vec![("xj0", Wire::Pass, None), ("xj1", Wire::Fail, Some((5, 2)))]
+        );
+        assert_eq!(done.stages[1].machine, "local");
+        assert_eq!((done.stages[1].started, done.stages[1].ended), (101, 120));
+        assert_eq!(s.untold(), vec![done.clone()]);
+        s.told("c1").unwrap();
+        s.told("c1").unwrap();
+        assert!(s.untold().is_empty(), "told once");
+        assert!(s.open_checks().is_empty());
     }
 
     // [D] pure (a file): a stage's end carries each test by name, the command and the filter of the stage, and the hash
     // of the names it listed (the same names in any order are one set)
     #[test]
     fn a_stage_row_carries_its_tests_by_name_its_command_and_its_filter() {
-        saman::entry(|b| {
-            use runstav::methods::runners::TestVerdict;
-            let dir = tempfile::tempdir().unwrap();
-            let mut s = store(b, dir.path());
-            ready(&mut s, &["xj0", "xj1", "xj2"]);
-            let row = |n: &str, v| TestRow {
-                name: n.into(),
-                verdict: v,
-            };
-            let rows = vec![
-                row("a::b", TestVerdict::Pass),
-                row("c::d", TestVerdict::Fail),
-            ];
-            let mut r = rec("c1", &["xj0"]);
-            r.stages[0].command = Some("cargo nextest run".into());
-            r.stages[0].filter = Some("test(b)".into());
-            s.open_check(&r, &BTreeMap::new(), &ctx(101)).unwrap();
-            s.put_tests("xj0", 2, 1, &rows).unwrap();
-            end(&mut s, "xj0", Verdict::Red, 120);
-            // the same two names the other way round, and another set
-            s.open_check(&rec("c2", &["xj1"]), &BTreeMap::new(), &ctx(101))
-                .unwrap();
-            let reversed: Vec<TestRow> = rows.iter().rev().cloned().collect();
-            s.put_tests("xj1", 2, 1, &reversed).unwrap();
-            end(&mut s, "xj1", Verdict::Red, 121);
-            s.open_check(&rec("c3", &["xj2"]), &BTreeMap::new(), &ctx(101))
-                .unwrap();
-            s.put_tests("xj2", 1, 0, &rows[..1]).unwrap();
-            end(&mut s, "xj2", Verdict::Pass, 122);
-            let ended = |c: &str| match s.check(c).unwrap().1 {
-                CheckState::Ended(e) => e.stages[0].clone(),
-                CheckState::Open { .. } => panic!("{c} is open"),
-            };
-            let first = ended("c1");
-            assert_eq!(first.rows, rows);
-            assert_eq!(first.command.as_deref(), Some("cargo nextest run"));
-            assert_eq!(first.filter.as_deref(), Some("test(b)"));
-            let set = first.test_set.clone().expect("the hash of the names");
-            assert_eq!(ended("c2").test_set.as_deref(), Some(set.as_str()));
-            assert_ne!(ended("c3").test_set, Some(set));
-            assert!(ended("c3").command.is_none());
-        })
-        .unwrap();
+        use runstav::methods::runners::TestVerdict;
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        ready(&mut s, &["xj0", "xj1", "xj2"]);
+        let row = |n: &str, v| TestRow {
+            name: n.into(),
+            verdict: v,
+        };
+        let rows = vec![
+            row("a::b", TestVerdict::Pass),
+            row("c::d", TestVerdict::Fail),
+        ];
+        let mut r = rec("c1", &["xj0"]);
+        r.stages[0].command = Some("cargo nextest run".into());
+        r.stages[0].filter = Some("test(b)".into());
+        s.open_check(&r, &BTreeMap::new(), &ctx(101)).unwrap();
+        s.put_tests("xj0", 2, 1, &rows).unwrap();
+        end(&mut s, "xj0", Verdict::Red, 120);
+        // the same two names the other way round, and another set
+        s.open_check(&rec("c2", &["xj1"]), &BTreeMap::new(), &ctx(101))
+            .unwrap();
+        let reversed: Vec<TestRow> = rows.iter().rev().cloned().collect();
+        s.put_tests("xj1", 2, 1, &reversed).unwrap();
+        end(&mut s, "xj1", Verdict::Red, 121);
+        s.open_check(&rec("c3", &["xj2"]), &BTreeMap::new(), &ctx(101))
+            .unwrap();
+        s.put_tests("xj2", 1, 0, &rows[..1]).unwrap();
+        end(&mut s, "xj2", Verdict::Pass, 122);
+        let ended = |c: &str| match s.check(c).unwrap().1 {
+            CheckState::Ended(e) => e.stages[0].clone(),
+            CheckState::Open { .. } => panic!("{c} is open"),
+        };
+        let first = ended("c1");
+        assert_eq!(first.rows, rows);
+        assert_eq!(first.command.as_deref(), Some("cargo nextest run"));
+        assert_eq!(first.filter.as_deref(), Some("test(b)"));
+        let set = first.test_set.clone().expect("the hash of the names");
+        assert_eq!(ended("c2").test_set.as_deref(), Some(set.as_str()));
+        assert_ne!(ended("c3").test_set, Some(set));
+        assert!(ended("c3").command.is_none());
     }
 
     // [D] pure (a file): a stage a pass answered has no job; a check of such stages only ends at once
     #[test]
     fn reused_stages_answer_without_a_job_and_a_check_of_only_those_ends_at_once() {
-        saman::entry(|b| {
-            let dir = tempfile::tempdir().unwrap();
-            let mut s = store(b, dir.path());
-            let reused = |v| JobEnd {
-                verdict: v,
-                tests: Some((3, 0)),
-                machine: "r1".into(),
-                started: 50,
-                ended: 60,
-                log: None,
-                rows: vec![],
-            };
-            let only = BTreeMap::from([("xj9".to_string(), reused(Verdict::Pass))]);
-            s.open_check(&rec("c1", &["xj9"]), &only, &ctx(101))
-                .unwrap();
-            let state = s.check("c1").unwrap().1;
-            assert!(matches!(state, CheckState::Ended(ref e) if e.verdict == Wire::Pass));
-            assert_eq!(s.untold().len(), 1);
-            // a mix: it waits for the job only
-            ready(&mut s, &["xj0"]);
-            let mix = BTreeMap::from([("xj8".to_string(), reused(Verdict::Pass))]);
-            s.open_check(&rec("c2", &["xj8", "xj0"]), &mix, &ctx(102))
-                .unwrap();
-            assert_eq!(waiting(&s, "c2"), Some(vec!["xj0".to_string()]));
-            end(&mut s, "xj0", Verdict::Pass, 110);
-            assert!(matches!(s.check("c2").unwrap().1, CheckState::Ended(_)));
-            assert!(
-                s.open_check(&rec("c2", &["xj0"]), &BTreeMap::new(), &ctx(111))
-                    .is_err(),
-                "a check's id is its own"
-            );
-        })
-        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        let reused = |v| JobEnd {
+            verdict: v,
+            tests: Some((3, 0)),
+            machine: "r1".into(),
+            started: 50,
+            ended: 60,
+            log: None,
+            rows: vec![],
+        };
+        let only = BTreeMap::from([("xj9".to_string(), reused(Verdict::Pass))]);
+        s.open_check(&rec("c1", &["xj9"]), &only, &ctx(101))
+            .unwrap();
+        let state = s.check("c1").unwrap().1;
+        assert!(matches!(state, CheckState::Ended(ref e) if e.verdict == Wire::Pass));
+        assert_eq!(s.untold().len(), 1);
+        // a mix: it waits for the job only
+        ready(&mut s, &["xj0"]);
+        let mix = BTreeMap::from([("xj8".to_string(), reused(Verdict::Pass))]);
+        s.open_check(&rec("c2", &["xj8", "xj0"]), &mix, &ctx(102))
+            .unwrap();
+        assert_eq!(waiting(&s, "c2"), Some(vec!["xj0".to_string()]));
+        end(&mut s, "xj0", Verdict::Pass, 110);
+        assert!(matches!(s.check("c2").unwrap().1, CheckState::Ended(_)));
+        assert!(
+            s.open_check(&rec("c2", &["xj0"]), &BTreeMap::new(), &ctx(111))
+                .is_err(),
+            "a check's id is its own"
+        );
     }
 
     // [D] pure (a file): the restart story: an open check is read back and ends when its stages do; an end not told is
     // told again, one told is not
     #[test]
     fn a_restart_reads_the_open_checks_back_and_tells_an_end_once() {
-        saman::entry(|b| {
-            let dir = tempfile::tempdir().unwrap();
-            {
-                let mut s = store(b, dir.path());
-                ready(&mut s, &["xj0", "xj1", "xj2"]);
-                s.open_check(&rec("c1", &["xj0", "xj1"]), &BTreeMap::new(), &ctx(101))
-                    .unwrap();
-                s.open_check(&rec("c2", &["xj2"]), &BTreeMap::new(), &ctx(101))
-                    .unwrap();
-                end(&mut s, "xj0", Verdict::Pass, 110);
-                end(&mut s, "xj2", Verdict::Pass, 111);
-                s.told("c2").unwrap();
-            }
-            let mut s = reload(b, dir.path());
-            assert_eq!(
-                s.open_checks()
-                    .iter()
-                    .map(|(r, _)| r.check.as_str())
-                    .collect::<Vec<_>>(),
-                vec!["c1"]
-            );
-            assert!(s.untold().is_empty(), "c2 was told");
-            end(&mut s, "xj1", Verdict::Pass, 120);
-            assert_eq!(
-                s.untold()
-                    .iter()
-                    .map(|e| e.check.as_str())
-                    .collect::<Vec<_>>(),
-                vec!["c1"]
-            );
-            // a second restart changes nothing
-            let mut s = reload(b, dir.path());
-            assert_eq!(s.untold().len(), 1);
-            assert!(s.open_checks().is_empty());
-        })
-        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut s = store(dir.path());
+            ready(&mut s, &["xj0", "xj1", "xj2"]);
+            s.open_check(&rec("c1", &["xj0", "xj1"]), &BTreeMap::new(), &ctx(101))
+                .unwrap();
+            s.open_check(&rec("c2", &["xj2"]), &BTreeMap::new(), &ctx(101))
+                .unwrap();
+            end(&mut s, "xj0", Verdict::Pass, 110);
+            end(&mut s, "xj2", Verdict::Pass, 111);
+            s.told("c2").unwrap();
+        }
+        let mut s = reload(dir.path());
+        assert_eq!(
+            s.open_checks()
+                .iter()
+                .map(|(r, _)| r.check.as_str())
+                .collect::<Vec<_>>(),
+            vec!["c1"]
+        );
+        assert!(s.untold().is_empty(), "c2 was told");
+        end(&mut s, "xj1", Verdict::Pass, 120);
+        assert_eq!(
+            s.untold()
+                .iter()
+                .map(|e| e.check.as_str())
+                .collect::<Vec<_>>(),
+            vec!["c1"]
+        );
+        // a second restart changes nothing
+        let mut s = reload(dir.path());
+        assert_eq!(s.untold().len(), 1);
+        assert!(s.open_checks().is_empty());
     }
 
     // [D] pure (a file): stopping a check is stopping its stages: it ends stopped, from any state of them
     #[test]
     fn stopping_every_stage_ends_the_check_stopped() {
-        saman::entry(|b| {
-            let dir = tempfile::tempdir().unwrap();
-            let mut s = store(b, dir.path());
-            ready(&mut s, &["xj0"]);
-            s.submit(job("xj1", &[]), &ctx(100)).unwrap();
-            s.open_check(&rec("c1", &["xj0", "xj1"]), &BTreeMap::new(), &ctx(101))
-                .unwrap();
-            let stop = |at| {
-                Event::Stop(super::super::phase::Stop {
-                    by: "you".into(),
-                    at,
-                })
-            };
-            s.apply("xj1", stop(110), &ctx(110)).unwrap();
-            assert_eq!(waiting(&s, "c1"), Some(vec!["xj0".to_string()]));
-            s.apply("xj0", stop(111), &ctx(111)).unwrap();
-            s.apply("xj0", Event::verdict(Verdict::Cancelled), &ctx(112))
-                .unwrap();
-            let CheckState::Ended(done) = s.check("c1").unwrap().1 else {
-                panic!("both stages ended");
-            };
-            assert_eq!(done.verdict, Wire::Stopped);
-        })
-        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        ready(&mut s, &["xj0"]);
+        s.submit(job("xj1", &[]), &ctx(100)).unwrap();
+        s.open_check(&rec("c1", &["xj0", "xj1"]), &BTreeMap::new(), &ctx(101))
+            .unwrap();
+        let stop = |at| {
+            Event::Stop(super::super::phase::Stop {
+                by: "you".into(),
+                at,
+            })
+        };
+        s.apply("xj1", stop(110), &ctx(110)).unwrap();
+        assert_eq!(waiting(&s, "c1"), Some(vec!["xj0".to_string()]));
+        s.apply("xj0", stop(111), &ctx(111)).unwrap();
+        s.apply("xj0", Event::verdict(Verdict::Cancelled), &ctx(112))
+            .unwrap();
+        let CheckState::Ended(done) = s.check("c1").unwrap().1 else {
+            panic!("both stages ended");
+        };
+        assert_eq!(done.verdict, Wire::Stopped);
     }
 
     #[derive(Clone, Debug)]

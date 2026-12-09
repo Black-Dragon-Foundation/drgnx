@@ -38,17 +38,17 @@ impl Queue {
         }
         let names: Vec<String> = st.runners.keys().cloned().collect();
         for name in names {
-            self.health(b, st, &name, now);
+            self.health(st, &name, now);
         }
         // the clock: deadlines of waits, the stop waits, the graces of detached attempts: only the jobs whose time has
         // come are looked at ([`jb::Store::run_due`])
         let ctx = st.ctx(now);
         match st.store.run_due(&ctx) {
-            Ok(fx) => self.carry(b, st, fx, None, now, &mut t.outcomes),
+            Ok(fx) => self.carry(st, fx, None, now, &mut t.outcomes),
             Err(e) => tracing::warn!("runners: the job store's clock: {}", e.message()),
         }
         // the jobs held for their inputs: each whose inputs are all there is placed below, in this tick
-        self.review_held(b, st, now, &mut t.outcomes);
+        self.review_held(st, now, &mut t.outcomes);
         // a job's needs before anything else (design §5.2 item 2): the store holds a job whose need hasn't ended, and
         // ends one whose need failed; a path held exclusively (a `locked` cache, `state`): one job at a time; of two
         // queued jobs naming one, the first by id goes on and the other waits for it, as it waits for a running holder
@@ -75,7 +75,7 @@ impl Queue {
             };
             if let Some(ev) = ev {
                 let fx = st.apply(&j.id, ev, now);
-                self.carry(b, st, fx, None, now, &mut t.outcomes);
+                self.carry(st, fx, None, now, &mut t.outcomes);
             }
             if let Some(j) = st
                 .job(&j.id)
@@ -112,7 +112,7 @@ impl Queue {
                         .iter()
                         .map(|d| (d.id.clone(), d.refused.clone(), d.why.text()))
                         .collect();
-                    self.evicted_copies(b, st, LOCAL, &each, now);
+                    self.evicted_copies(st, LOCAL, &each, now);
                     st.disk.evicted(LOCAL, None, &done);
                 }
             }
@@ -131,7 +131,7 @@ impl Queue {
         let behind = st.store.behind();
         if behind.holds_starts() {
             for job in &queued {
-                self.store_behind(b, st, &job.id.0, behind, now, &mut t.outcomes);
+                self.store_behind(st, &job.id.0, behind, now, &mut t.outcomes);
             }
             Self::tell_head(st, None);
             return t;
@@ -165,7 +165,7 @@ impl Queue {
         for id in &order {
             let job = by_id[id];
             let e = eff.get(id).copied().unwrap_or(job.own);
-            self.place(b, st, job, (e, &eff), now, &mut t);
+            self.place(st, job, (e, &eff), now, &mut t);
         }
         // the builds a held consumer's inputs started in this tick are placed in it too (each is pinned to its machine)
         let late: Vec<Job> = st
@@ -180,7 +180,7 @@ impl Queue {
             .map(Self::forseti_job)
             .collect();
         for job in &late {
-            self.place(b, st, job, (job.own, &eff), now, &mut t);
+            self.place(st, job, (job.own, &eff), now, &mut t);
         }
         let need = st.reservation.as_ref().map(|r| need_of(by_id[&r.job]));
         Self::tell_head(st, need);
@@ -767,7 +767,6 @@ impl Queue {
     /// its effective priority, and every job's (EFFS: what the jobs here are lifted to).
     fn place(
         &self,
-        b: &saman::Blocking,
         st: &mut Core,
         job: &Job,
         (eff, effs): (Priority, &HashMap<JobId, Priority>),
@@ -777,7 +776,7 @@ impl Queue {
         let id = job.id.0.clone();
         if let Some(why) = Self::whole_machine_waits(st, job) {
             let fx = st.apply(&id, jb::Event::Waits(why), now);
-            self.carry(b, st, fx, None, now, &mut t.outcomes);
+            self.carry(st, fx, None, now, &mut t.outcomes);
             return;
         }
         let Some(q) = st.job(&id) else {
@@ -788,7 +787,7 @@ impl Queue {
             && let Some(why) = not_allowed(&st.allow, job)
         {
             let fx = st.apply(&id, jb::Event::Waits(Why::Card(why)), now);
-            self.carry(b, st, fx, None, now, &mut t.outcomes);
+            self.carry(st, fx, None, now, &mut t.outcomes);
             return;
         }
         let (mut cands, off, no_room) = self.candidates(st, job, &q, true, Some(now));
@@ -904,7 +903,7 @@ impl Queue {
         }
         // the machine chosen lacks an input: the job is held there while each is made (artifact placement spec §5.3)
         if let Some(on) = chosen
-            && self.hold_inputs(b, st, &id, on, now, &mut t.outcomes)
+            && self.hold_inputs(st, &id, on, now, &mut t.outcomes)
         {
             return;
         }
@@ -929,23 +928,23 @@ impl Queue {
                 );
                 if st.job(&id).is_none_or(|j| !j.phase.here()) {
                     // the store refused it: it waits as the store says
-                    self.carry(b, st, fx, None, now, &mut t.outcomes);
+                    self.carry(st, fx, None, now, &mut t.outcomes);
                     return;
                 }
                 st.last_local_start = forseti::LastStart {
                     at: Some(now),
                     small: forseti::admit::small(&st.expected_on(&job.spec, LOCAL)),
                 };
-                self.carry(b, st, fx, None, now, &mut t.outcomes);
+                self.carry(st, fx, None, now, &mut t.outcomes);
                 t.starts.push(id);
             }
             Placed::There(name, e, warm) => {
-                self.offer(b, st, job, eff, (&name, e, warm), now, &mut t.outcomes)
+                self.offer(st, job, eff, (&name, e, warm), now, &mut t.outcomes)
             }
             Placed::Wait(r) => {
                 let each = Self::refusals(st, job, &q, &all, &off, &seen, &r);
                 let fx = st.apply(&id, jb::Event::Waits(Why::Machines(each)), now);
-                self.carry(b, st, fx, None, now, &mut t.outcomes);
+                self.carry(st, fx, None, now, &mut t.outcomes);
             }
         }
     }
@@ -953,7 +952,6 @@ impl Queue {
     /// Job ID waits while the job store's writer is BEHIND: the reason `StoreBehind`, unless it already waits for it.
     fn store_behind(
         &self,
-        b: &saman::Blocking,
         st: &mut Core,
         id: &str,
         behind: jb::Behind,
@@ -977,7 +975,7 @@ impl Queue {
             None,
         )]);
         let fx = st.apply(id, jb::Event::Waits(why), now);
-        self.carry(b, st, fx, None, now, out);
+        self.carry(st, fx, None, now, out);
     }
 
     /// Why whole-machine run JOB waits before placing: behind P1–P2 work while its drain can't start, then while
@@ -1012,7 +1010,6 @@ impl Queue {
     /// with a nonce. Until the runner's next `ready`, its budget counts the job's need as taken.
     fn offer(
         &self,
-        b: &saman::Blocking,
         st: &mut Core,
         job: &Job,
         eff: Priority,
@@ -1042,7 +1039,7 @@ impl Queue {
             .as_deref()
             != Some(name)
         {
-            self.carry(b, st, fx, None, now, out);
+            self.carry(st, fx, None, now, out);
             return;
         }
         let rr = st
@@ -1114,7 +1111,7 @@ impl Queue {
         let (started, on) = (id.clone(), Site::Runner(name.into()));
         st.gate
             .push(Box::new(move |q, st| q.started_in(st, &started, &on)));
-        self.carry(b, st, fx, None, now, out);
+        self.carry(st, fx, None, now, out);
     }
 }
 

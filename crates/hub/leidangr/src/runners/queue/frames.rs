@@ -5,7 +5,7 @@ impl Queue {
     /// refusal), judged once every answer is in or its wait has run out. A pass proves its bundle (the store's
     /// [`Health::Healthy`]), clears its strikes and returns it to rotation; a failure of a proven runner is a strike,
     /// which may bench it, and of an unproven one its [`Health::Failed`] (no strike: it was in no rotation).
-    pub(super) fn health(&self, b: &saman::Blocking, st: &mut Core, name: &str, now: u64) {
+    pub(super) fn health(&self, st: &mut Core, name: &str, now: u64) {
         Self::drain_for_upgrade(st, name, now);
         let Some(r) = st.runners.get_mut(name) else {
             return;
@@ -71,7 +71,7 @@ impl Queue {
             );
             let ctx = st.ctx(now);
             match st.store.canary(canary, name, &ctx) {
-                Ok(fx) => self.carry(b, st, fx, Some(&id), now, &mut vec![]),
+                Ok(fx) => self.carry(st, fx, Some(&id), now, &mut vec![]),
                 Err(e) => tracing::warn!("runners: {name}: its canary {id}: {}", e.message()),
             }
             st.attempts.step(
@@ -186,7 +186,6 @@ impl Queue {
         if let Some(job) = c.canary {
             // a canary the check gave up waiting for ends cancelled (a no-op when it ended with its verdict)
             self.canary_event(
-                b,
                 st,
                 &job,
                 jb::Event::verdict(forseti::Verdict::Cancelled),
@@ -234,9 +233,9 @@ impl Queue {
     }
 
     /// Canary JOB's EVENT in the store, its effects carried (its end is told to no job layer: a canary is no job of it).
-    fn canary_event(&self, b: &saman::Blocking, st: &mut Core, job: &str, ev: jb::Event, now: u64) {
+    fn canary_event(&self, st: &mut Core, job: &str, ev: jb::Event, now: u64) {
         let fx = st.apply(job, ev, now);
-        self.carry(b, st, fx, Some(job), now, &mut vec![]);
+        self.carry(st, fx, Some(job), now, &mut vec![]);
     }
 
     /// The canary of a check on RUNNER ended: VERDICT, or none when it never ran (refused for WHY: offered again when the
@@ -345,7 +344,7 @@ impl Queue {
                 frame,
             } => {
                 // an artifact's frame is the copies' ([`Queue::artifact_frame`]); the rest are the jobs' and the runner's
-                if let Some(f) = self.artifact_frame(b, st, &runner, link, frame, now) {
+                if let Some(f) = self.artifact_frame(st, &runner, link, frame, now) {
                     self.frame(b, st, &runner, f, now, &mut out);
                 }
             }
@@ -366,7 +365,7 @@ impl Queue {
                 let name = name.to_string();
                 // a look at the state, which runs at once: a link settles before the restore has run
                 let waiting = self
-                    .setup_ask(move |_, st| {
+                    .setup_ask(move |b, _, st| {
                         st.runners.get(&name).is_some_and(|r| {
                             matches!(r.state, RunnerState::Unreachable { since: 0 })
                                 && !r.session.ended()
@@ -396,7 +395,7 @@ impl Queue {
             heard.as_mut().enable();
             let name = name.to_string();
             let probed = self
-                .setup_ask(move |_, st| st.runners.get(&name).is_some_and(|r| r.probed))
+                .setup_ask(move |b, _, st| st.runners.get(&name).is_some_and(|r| r.probed))
                 .await;
             if probed.unwrap_or(true) {
                 return;
@@ -423,9 +422,8 @@ impl Queue {
 
     /// Canary JOB of a health check that was dropped (its link lost or replaced) never ran to a verdict, and ends so (a
     /// no-op when the loss ended it already); the check is gone, so its end is no verdict on the runner.
-    pub(super) fn dropped_canary(&self, b: &saman::Blocking, st: &mut Core, job: &str, now: u64) {
+    pub(super) fn dropped_canary(&self, st: &mut Core, job: &str, now: u64) {
         self.canary_event(
-            b,
             st,
             job,
             jb::Event::verdict(forseti::Verdict::Cancelled),
@@ -447,7 +445,7 @@ impl Queue {
         Self::probe_may_end(st, runner);
         Self::never_may_end(st, runner);
         // a copy from it ends; one to it waits for its next link
-        self.relays_lost(b, st, runner, now);
+        self.relays_lost(st, runner, now);
         // a health check the loss cut short is no verdict on the runner: its canary's attempt is no job that ran
         let canary = st
             .runners
@@ -496,9 +494,9 @@ impl Queue {
         let jobs = jobs_of(&effects);
         self.apply(b, st, effects, now, out);
         if let Some(job) = canary {
-            self.dropped_canary(b, st, &job, now);
+            self.dropped_canary(st, &job, now);
         }
-        self.sync_runner(b, st, runner, now, out);
+        self.sync_runner(st, runner, now, out);
         let on: BTreeSet<String> = st
             .attempts
             .attempts()
@@ -556,7 +554,7 @@ impl Queue {
                     st.attempts.set_grace(runner, grace);
                 }
                 // a copy to it asks again what it has
-                self.relays_relinked(b, st, runner, now);
+                self.relays_relinked(st, runner, now);
                 // a new link's serve holds no head: the next tick tells it again
                 if st.head_told.as_ref().is_some_and(|(m, ..)| m == runner) {
                     st.head_told = None;
@@ -719,7 +717,7 @@ impl Queue {
                 );
                 self.apply(b, st, effects, now, out);
                 // the attempt runs: the store says so, so a restart reads `running`, never `offered`
-                self.sync_phase(b, st, &job, now, out);
+                self.sync_phase(st, &job, now, out);
                 Self::put_attempts(st, &job);
                 return;
             }
@@ -903,7 +901,7 @@ impl Queue {
                         )
                     })
                     .collect();
-                self.evicted_copies(b, st, runner, &gone, now);
+                self.evicted_copies(st, runner, &gone, now);
                 st.disk.report(runner, &rep, now);
                 self.tell_disk_notices(st);
                 // the runner plans its own disk: the hub keeps the view and sends the pins, never an order
@@ -916,7 +914,7 @@ impl Queue {
                     .iter()
                     .map(|d| (d.id.clone(), d.refused.clone(), d.why.text()))
                     .collect();
-                self.evicted_copies(b, st, runner, &each, now);
+                self.evicted_copies(st, runner, &each, now);
                 st.disk.evicted(runner, order, &done);
                 return;
             }
@@ -943,10 +941,10 @@ impl Queue {
         self.apply(b, st, effects, now, out);
         // a hello reattaches the runner's attempts, a frame of one may be its admission
         if whole {
-            self.sync_runner(b, st, runner, now, out);
+            self.sync_runner(st, runner, now, out);
         }
         for j in &jobs {
-            self.sync_phase(b, st, j, now, out);
+            self.sync_phase(st, j, now, out);
         }
         for j in jobs {
             Self::put_attempts(st, &j);
@@ -1082,7 +1080,7 @@ impl Queue {
 
     /// The viewer under ID is done: its runner stops sending.
     pub fn telemetry_unwatch(&self, id: u64) {
-        self.tell_owner(move |_, st| {
+        self.tell_owner(move |b, _, st| {
             if let Some(runner) = st.telemetry.unwatch(id)
                 && let Some(r) = st.runners.get(&runner)
             {
@@ -1305,7 +1303,7 @@ impl Queue {
             }
         }
         let fx = st.apply(job, jb::Event::Requeued(why), now);
-        self.carry(b, st, fx, None, now, &mut out);
+        self.carry(st, fx, None, now, &mut out);
         // the requeued job is placed again at the next tick
         self.tick_soon();
         out
@@ -1816,7 +1814,7 @@ impl Queue {
         let ended = fx
             .iter()
             .any(|(j, e)| j == id && matches!(e, jb::Effect::Ended(_)));
-        self.carry(b, st, fx, Some(id), now, out);
+        self.carry(st, fx, Some(id), now, out);
         if !ended {
             // an `oom` that goes back larger: the next attempt's log starts afresh, this one's is kept as its own
             if let Some(j) = st.job(id)
@@ -1863,14 +1861,7 @@ impl Queue {
     /// What the attempt protocol's state of job ID's current attempt means for the job's phase, carried to the store:
     /// a runner's `started` is the job's start there, its link lost a detach (for its grace), its `hello` listing it
     /// again a reattach. Verdicts, requeues and losses come as the protocol's effects ([`Queue::apply`]).
-    fn sync_phase(
-        &self,
-        b: &saman::Blocking,
-        st: &mut Core,
-        id: &str,
-        now: u64,
-        out: &mut Vec<Outcome>,
-    ) {
+    fn sync_phase(&self, st: &mut Core, id: &str, now: u64, out: &mut Vec<Outcome>) {
         if is_canary(id) {
             return;
         }
@@ -1899,18 +1890,11 @@ impl Queue {
             st.live.begin(id, now);
         }
         let fx = st.apply(id, ev, now);
-        self.carry(b, st, fx, None, now, out);
+        self.carry(st, fx, None, now, out);
     }
 
     /// [`Queue::sync_phase`] for every job on RUNNER.
-    fn sync_runner(
-        &self,
-        b: &saman::Blocking,
-        st: &mut Core,
-        runner: &str,
-        now: u64,
-        out: &mut Vec<Outcome>,
-    ) {
+    fn sync_runner(&self, st: &mut Core, runner: &str, now: u64, out: &mut Vec<Outcome>) {
         let on: Vec<String> = st
             .store
             .live()
@@ -1919,7 +1903,7 @@ impl Queue {
             .map(|j| j.id)
             .collect();
         for id in on {
-            self.sync_phase(b, st, &id, now, out);
+            self.sync_phase(st, &id, now, out);
         }
     }
 
@@ -1964,7 +1948,7 @@ impl Queue {
                     let verdict = verdict_of(&result)
                         .unwrap_or_else(|| forseti::Verdict::Infra("no verdict".into()));
                     if is_canary(&job) {
-                        self.canary_event(b2, st, &job, jb::Event::verdict(verdict.clone()), now);
+                        self.canary_event(st, &job, jb::Event::verdict(verdict.clone()), now);
                         Self::canary_ended(st, &job, Some(verdict), None, now);
                         continue;
                     }
@@ -2019,7 +2003,6 @@ impl Queue {
                 // a refused canary never ran: it ends cancelled (the check offers a new one), never back in the queue
                 Effect::Requeue { job, .. } if is_canary(&job) => {
                     self.canary_event(
-                        b2,
                         st,
                         &job,
                         jb::Event::verdict(forseti::Verdict::Cancelled),
@@ -2044,7 +2027,7 @@ impl Queue {
                     let Some(suite) = j.place.suite.clone() else {
                         Self::file_effect(st, "a requeued attempt's log kept", rename, None);
                         let fx = st.apply(&job, jb::Event::Requeued(why), now);
-                        self.carry(b2, st, fx, None, now, out);
+                        self.carry(st, fx, None, now, out);
                         continue;
                     };
                     // the rows its log shows have their results, so the next attempt runs only the rest: two
@@ -2067,7 +2050,7 @@ impl Queue {
                 Effect::Lost { job } if is_canary(&job) => {
                     let lost =
                         forseti::Verdict::Infra(forseti::classify::infra::RUNNER_LOST.into());
-                    self.canary_event(b2, st, &job, jb::Event::LinkLost { grace_until: None }, now);
+                    self.canary_event(st, &job, jb::Event::LinkLost { grace_until: None }, now);
                     Self::canary_ended(st, &job, Some(lost), None, now);
                 }
                 Effect::Lost { job } => {
@@ -2076,7 +2059,7 @@ impl Queue {
                         _ => jb::Event::LinkLost { grace_until: None },
                     };
                     let fx = st.apply(&job, ev, now);
-                    self.carry(b2, st, fx, Some(&job), now, out);
+                    self.carry(st, fx, Some(&job), now, out);
                     match st.store.get(&job).map(|j| j.phase) {
                         Some(Phase::Ended(End {
                             how: How::Lost(_), ..

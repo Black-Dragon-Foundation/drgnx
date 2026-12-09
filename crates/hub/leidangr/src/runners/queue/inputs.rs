@@ -436,7 +436,6 @@ impl Queue {
     /// true; false when every one is there (it is placed, and each is used now).
     pub(super) fn hold_inputs(
         &self,
-        b: &saman::Blocking,
         st: &mut Core,
         id: &str,
         m: &str,
@@ -456,7 +455,7 @@ impl Queue {
             }
             return false;
         }
-        let waits = self.make_inputs(b, st, &q, m, now, out);
+        let waits = self.make_inputs(st, &q, m, now, out);
         if waits.is_empty() {
             return false;
         }
@@ -468,7 +467,7 @@ impl Queue {
             },
             now,
         );
-        self.carry(b, st, fx, None, now, out);
+        self.carry(st, fx, None, now, out);
         true
     }
 
@@ -476,7 +475,6 @@ impl Queue {
     /// for. A consumer whose input can't be made any more ends, naming why.
     fn make_inputs(
         &self,
-        b: &saman::Blocking,
         st: &mut Core,
         q: &QJob,
         m: &str,
@@ -504,17 +502,17 @@ impl Queue {
                     job,
                     error: verdict,
                 };
-                self.end_for_input(b, st, q, m, &i.view.name, why, now, out);
+                self.end_for_input(st, q, m, &i.view.name, why, now, out);
                 return vec![];
             }
             match c {
                 Cost::Ready => continue,
                 Cost::Never(u) if matches!(q.phase, Phase::Held(_)) => {
-                    self.end_for_input(b, st, q, m, &i.view.name, u, now, out);
+                    self.end_for_input(st, q, m, &i.view.name, u, now, out);
                     return vec![];
                 }
                 Cost::Never(_) => {}
-                Cost::Way(w, _) => self.start_way(b, st, q, i, &k, w, now),
+                Cost::Way(w, _) => self.start_way(st, q, i, &k, w, now),
             }
             waits.push(i.view.name.clone());
         }
@@ -526,7 +524,6 @@ impl Queue {
     #[allow(clippy::too_many_arguments)]
     fn end_for_input(
         &self,
-        b: &saman::Blocking,
         st: &mut Core,
         q: &QJob,
         m: &str,
@@ -550,36 +547,27 @@ impl Queue {
             fx = st.apply(&q.id, jb::Event::InputsReady, now);
         }
         fx.extend(st.apply(&q.id, jb::Event::Waits(Why::Machines(each)), now));
-        self.carry(b, st, fx, None, now, out);
+        self.carry(st, fx, None, now, out);
     }
 
     /// Consumer Q wants input I's copy K; a copy not under way gets way W: a build on K's machine, or a copy from another
     /// machine through the hub. A wait on a source's build starts that build when the source has no copy under way (the
     /// consumer wants the source's copy too); the next look after its commit copies it.
-    fn start_way(
-        &self,
-        b: &saman::Blocking,
-        st: &mut Core,
-        q: &QJob,
-        i: &Input,
-        k: &CopyId,
-        w: Way,
-        now: u64,
-    ) {
-        if !self.want(b, st, q, k, now) {
+    fn start_way(&self, st: &mut Core, q: &QJob, i: &Input, k: &CopyId, w: Way, now: u64) {
+        if !self.want(st, q, k, now) {
             return;
         }
         match w {
-            Way::Building { .. } => self.start_build(b, st, q, i, k, now),
-            Way::Copying { from, .. } => self.start_copy(b, st, k, &from, now),
+            Way::Building { .. } => self.start_build(st, q, i, k, now),
+            Way::Copying { from, .. } => self.start_copy(st, k, &from, now),
             Way::Waiting { on, .. } => {
                 let source = CopyId {
                     machine: on,
                     ..k.clone()
                 };
                 let under_way = astore::copy(&st.store, &source).is_some_and(|c| !c.terminal());
-                if !under_way && self.want(b, st, q, &source, now) {
-                    self.start_build(b, st, q, i, &source, now);
+                if !under_way && self.want(st, q, &source, now) {
+                    self.start_build(st, q, i, &source, now);
                 }
             }
             Way::Present => {}
@@ -587,9 +575,8 @@ impl Queue {
     }
 
     /// Consumer Q wants copy K: whether K waits for a way now (none under way yet).
-    fn want(&self, b: &saman::Blocking, st: &mut Core, q: &QJob, k: &CopyId, now: u64) -> bool {
+    fn want(&self, st: &mut Core, q: &QJob, k: &CopyId, now: u64) -> bool {
         self.copy_apply(
-            b,
             st,
             k,
             CEvent::Want {
@@ -601,21 +588,13 @@ impl Queue {
     }
 
     /// Input I's copy K is built on K's machine for consumer Q.
-    fn start_build(
-        &self,
-        b: &saman::Blocking,
-        st: &mut Core,
-        q: &QJob,
-        i: &Input,
-        k: &CopyId,
-        now: u64,
-    ) {
+    fn start_build(&self, st: &mut Core, q: &QJob, i: &Input, k: &CopyId, now: u64) {
         let Some(s) = Self::build_submit(st, q, &i.u, k) else {
             return;
         };
         let job = s.id.clone();
-        self.enter_in(b, st, s, now);
-        self.copy_apply(b, st, k, CEvent::BuildStarted { job }, now);
+        self.enter_in(st, s, now);
+        self.copy_apply(st, k, CEvent::BuildStarted { job }, now);
     }
 
     /// The build of U for consumer Q, pinned to K's machine: its consumer's tree, project, role and inputs (a fetch's are
@@ -655,7 +634,7 @@ impl Queue {
     }
 
     /// Copy K starts from runner FROM: a copy job relayed by the hub, verified against FROM's digest.
-    fn start_copy(&self, b: &saman::Blocking, st: &mut Core, k: &CopyId, from: &str, now: u64) {
+    fn start_copy(&self, st: &mut Core, k: &CopyId, from: &str, now: u64) {
         let src = CopyId {
             machine: from.into(),
             ..k.clone()
@@ -674,7 +653,6 @@ impl Queue {
             now
         );
         self.copy_apply(
-            b,
             st,
             k,
             CEvent::CopyStarted {
@@ -698,11 +676,11 @@ impl Queue {
         let (relay, outs) =
             Relay::start(&job, from, &k.machine, item, row.bytes, &digest, now * 1000);
         st.relays.insert(job.clone(), relay);
-        self.relay_outs(b, st, &job, outs, now);
+        self.relay_outs(st, &job, outs, now);
     }
 
     /// What copy JOB's relay asks: frames sent, the store's progress and end, the links' rates.
-    fn relay_outs(&self, b: &saman::Blocking, st: &mut Core, job: &str, outs: Vec<Out>, now: u64) {
+    fn relay_outs(&self, st: &mut Core, job: &str, outs: Vec<Out>, now: u64) {
         for o in outs {
             match o {
                 Out::Send { to, frame } => {
@@ -716,7 +694,7 @@ impl Queue {
                             job: job.into(),
                             offset,
                         };
-                        self.copy_apply(b, st, &k, ev, now);
+                        self.copy_apply(st, &k, ev, now);
                     }
                 }
                 Out::Sample {
@@ -732,7 +710,7 @@ impl Queue {
                             job: job.into(),
                             result: result.clone(),
                         };
-                        self.copy_apply(b, st, &k, ev, now);
+                        self.copy_apply(st, &k, ev, now);
                         // a source whose bytes gave another digest is no source of this artifact again
                         let mismatch = matches!(
                             astore::copy(&st.store, &k),
@@ -751,7 +729,7 @@ impl Queue {
                                 ..k.clone()
                             };
                             let ev = CEvent::SourceMismatch { got: got.clone() };
-                            self.copy_apply(b, st, &src, ev, now);
+                            self.copy_apply(st, &src, ev, now);
                         }
                     }
                 }
@@ -760,16 +738,9 @@ impl Queue {
     }
 
     /// EV happens to copy K at NOW: the store's transition (a refused event changes nothing), then its effects.
-    pub(super) fn copy_apply(
-        &self,
-        b: &saman::Blocking,
-        st: &mut Core,
-        k: &CopyId,
-        ev: CEvent,
-        now: u64,
-    ) {
+    pub(super) fn copy_apply(&self, st: &mut Core, k: &CopyId, ev: CEvent, now: u64) {
         match astore::apply(&mut st.store, k, ev, now) {
-            Ok(fx) => self.copy_effects(b, st, fx, now),
+            Ok(fx) => self.copy_effects(st, fx, now),
             Err(e) => tracing::debug!(
                 "runners: copy of {} on {}: {}",
                 short(&k.key),
@@ -780,18 +751,18 @@ impl Queue {
     }
 
     /// What a copy's change causes: a job stopped, held consumers looked at again, a runner's pins sent.
-    fn copy_effects(&self, b: &saman::Blocking, st: &mut Core, fx: Vec<CEffect>, now: u64) {
+    fn copy_effects(&self, st: &mut Core, fx: Vec<CEffect>, now: u64) {
         for e in fx {
             match e {
                 CEffect::StopJob(job) => {
                     if let Some(r) = st.relays.get_mut(&job) {
                         let outs = r.stop();
-                        self.relay_outs(b, st, &job, outs, now);
+                        self.relay_outs(st, &job, outs, now);
                     } else if st
                         .store
                         .get(&job)
                         .is_some_and(|j| j.phase.ended().is_none())
-                        && let Err(e) = self.stop_in(b, st, &job, "the hub: no job wants it", now)
+                        && let Err(e) = self.stop_in(st, &job, "the hub: no job wants it", now)
                     {
                         tracing::warn!("runners: job {job}: {}", e.message());
                     }
@@ -805,7 +776,7 @@ impl Queue {
     }
 
     /// Job ID ended: a build's copies hear its end, and every copy it wanted lets it go.
-    pub(super) fn job_ended_copies(&self, b: &saman::Blocking, st: &mut Core, id: &str, now: u64) {
+    pub(super) fn job_ended_copies(&self, st: &mut Core, id: &str, now: u64) {
         let Some(j) = st.store.get(id) else { return };
         if j.kind == jb::Kind::Build {
             let passed = j.phase.ended().is_some_and(|e| jb::passed(&e.verdict));
@@ -814,7 +785,7 @@ impl Queue {
                     job: id.into(),
                     passed,
                 };
-                self.copy_apply(b, st, &k, ev, now);
+                self.copy_apply(st, &k, ev, now);
             }
         }
         for (k, c) in astore::live(&st.store) {
@@ -822,20 +793,14 @@ impl Queue {
                 let ev = CEvent::Unwant {
                     consumer: id.into(),
                 };
-                self.copy_apply(b, st, &k, ev, now);
+                self.copy_apply(st, &k, ev, now);
             }
         }
     }
 
     /// Each job held for its inputs looked at again (each tick): an input now there is done; a way that went gets the
     /// next one; a consumer whose machine is no longer up, or whose inputs are all there, is placed again.
-    pub(super) fn review_held(
-        &self,
-        b: &saman::Blocking,
-        st: &mut Core,
-        now: u64,
-        out: &mut Vec<Outcome>,
-    ) {
+    pub(super) fn review_held(&self, st: &mut Core, now: u64, out: &mut Vec<Outcome>) {
         let held: Vec<(QJob, String, Vec<String>)> = st
             .store
             .live()
@@ -850,7 +815,7 @@ impl Queue {
             .collect();
         for (q, m, was) in held {
             let waits = if Self::is_up(st, &m) {
-                self.make_inputs(b, st, &q, &m, now, out)
+                self.make_inputs(st, &q, &m, now, out)
             } else {
                 vec![]
             };
@@ -868,7 +833,7 @@ impl Queue {
                 continue;
             };
             let fx = st.apply(&q.id, ev, now);
-            self.carry(b, st, fx, None, now, out);
+            self.carry(st, fx, None, now, out);
         }
     }
 
@@ -876,7 +841,6 @@ impl Queue {
     /// the runner's newer one replaced changes nothing. None: F is no artifact frame (it is the caller's).
     pub(super) fn artifact_frame(
         &self,
-        b: &saman::Blocking,
         st: &mut Core,
         runner: &str,
         link: u64,
@@ -902,7 +866,7 @@ impl Queue {
             return None;
         }
         match f {
-            Frame::Inventory { artifacts } => self.inventory(b, st, runner, artifacts, now),
+            Frame::Inventory { artifacts } => self.inventory(st, runner, artifacts, now),
             Frame::Committed {
                 project,
                 key,
@@ -924,14 +888,14 @@ impl Queue {
                     bytes,
                     cost_s,
                 };
-                self.copy_apply(b, st, &k, CEvent::Committed { built }, now);
+                self.copy_apply(st, &k, CEvent::Committed { built }, now);
                 // a copy on that runner changed: it hears what to keep at once (placement spec §7.2)
                 Self::send_pins(st, runner);
             }
             Frame::Evicting { items } => {
                 for (id, why) in items {
                     if let Some(k) = copy_of_item(&id, runner) {
-                        self.copy_apply(b, st, &k, CEvent::EvictPlanned { why }, now);
+                        self.copy_apply(st, &k, CEvent::EvictPlanned { why }, now);
                     }
                 }
             }
@@ -946,7 +910,7 @@ impl Queue {
                     Some(r) => r.on_frame(runner, &f, now * 1000),
                     None => vec![],
                 };
-                self.relay_outs(b, st, &copy, outs, now);
+                self.relay_outs(st, &copy, outs, now);
             }
             _ => {}
         }
@@ -957,7 +921,6 @@ impl Queue {
     /// one it refused to remove stays.
     pub(super) fn evicted_copies(
         &self,
-        b: &saman::Blocking,
         st: &mut Core,
         runner: &str,
         done: &[(String, Option<String>, String)],
@@ -977,7 +940,7 @@ impl Queue {
                     CEvent::Evicted { why }
                 }
             };
-            self.copy_apply(b, st, &k, ev, now);
+            self.copy_apply(st, &k, ev, now);
         }
     }
 
@@ -1015,14 +978,7 @@ impl Queue {
 
     /// Runner RUNNER's inventory at its hello (spec §12): what it lists is held, with its digest; a copy the hub knew
     /// there that it does not list is gone.
-    fn inventory(
-        &self,
-        b: &saman::Blocking,
-        st: &mut Core,
-        runner: &str,
-        listed: Vec<sleipnir::proto::Held>,
-        now: u64,
-    ) {
+    fn inventory(&self, st: &mut Core, runner: &str, listed: Vec<sleipnir::proto::Held>, now: u64) {
         let mut seen = BTreeSet::new();
         for h in listed {
             let k = CopyId {
@@ -1033,64 +989,52 @@ impl Queue {
             };
             Self::ensure_listed(st, &k, &h.kind, Some(&h.digest), h.bytes, now);
             seen.insert(k.clone());
-            self.copy_apply(b, st, &k, CEvent::Held { digest: h.digest }, now);
+            self.copy_apply(st, &k, CEvent::Held { digest: h.digest }, now);
         }
         for (k, c) in astore::on(&st.store, runner) {
             if !c.terminal() && !seen.contains(&k) {
-                self.copy_apply(b, st, &k, CEvent::NotHeld, now);
+                self.copy_apply(st, &k, CEvent::NotHeld, now);
             }
         }
         Self::send_pins(st, runner);
     }
 
     /// Runner RUNNER's link was lost: a copy from it ends; one to it waits for its next link.
-    pub(super) fn relays_lost(&self, b: &saman::Blocking, st: &mut Core, runner: &str, now: u64) {
+    pub(super) fn relays_lost(&self, st: &mut Core, runner: &str, now: u64) {
         let ids: Vec<String> = st.relays.keys().cloned().collect();
         for id in ids {
             let outs = match st.relays.get_mut(&id) {
                 Some(r) => r.lost(runner),
                 None => continue,
             };
-            self.relay_outs(b, st, &id, outs, now);
+            self.relay_outs(st, &id, outs, now);
         }
     }
 
     /// Runner RUNNER said hello on a new link: a copy to it asks it again what it has.
-    pub(super) fn relays_relinked(
-        &self,
-        b: &saman::Blocking,
-        st: &mut Core,
-        runner: &str,
-        now: u64,
-    ) {
+    pub(super) fn relays_relinked(&self, st: &mut Core, runner: &str, now: u64) {
         let ids: Vec<String> = st.relays.keys().cloned().collect();
         for id in ids {
             let outs = match st.relays.get_mut(&id) {
                 Some(r) => r.relinked(runner, now * 1000),
                 None => continue,
             };
-            self.relay_outs(b, st, &id, outs, now);
+            self.relay_outs(st, &id, outs, now);
         }
     }
 
     /// Runner RUNNER is removed: each copy there is gone.
-    pub(super) fn copies_removed(
-        &self,
-        b: &saman::Blocking,
-        st: &mut Core,
-        runner: &str,
-        now: u64,
-    ) {
+    pub(super) fn copies_removed(&self, st: &mut Core, runner: &str, now: u64) {
         for (k, c) in astore::on(&st.store, runner) {
             if !c.terminal() {
-                self.copy_apply(b, st, &k, CEvent::RunnerRemoved, now);
+                self.copy_apply(st, &k, CEvent::RunnerRemoved, now);
             }
         }
     }
 
     /// The hub started again (spec §12): a copy that waits on a build follows that job's restart story (its end
     /// event comes, or came); one that waits on a copy relay, which a restart ends, ends with the link lost.
-    pub(super) fn copies_restart(&self, b: &saman::Blocking, st: &mut Core, now: u64) {
+    pub(super) fn copies_restart(&self, st: &mut Core, now: u64) {
         for (k, c) in astore::live(&st.store) {
             let RestartStep::CheckJob(job) = art_mod::on_restart(&c) else {
                 continue;
@@ -1099,14 +1043,14 @@ impl Queue {
                 Some(j) if j.phase.ended().is_none() => {}
                 Some(j) => {
                     let passed = j.phase.ended().is_some_and(|e| jb::passed(&e.verdict));
-                    self.copy_apply(b, st, &k, CEvent::BuildEnded { job, passed }, now);
+                    self.copy_apply(st, &k, CEvent::BuildEnded { job, passed }, now);
                 }
                 None if !st.relays.contains_key(&job) => {
                     let ev = CEvent::CopyEnded {
                         job,
                         result: Err(CopyFailure::LinkLost),
                     };
-                    self.copy_apply(b, st, &k, ev, now);
+                    self.copy_apply(st, &k, ev, now);
                 }
                 None => {}
             }

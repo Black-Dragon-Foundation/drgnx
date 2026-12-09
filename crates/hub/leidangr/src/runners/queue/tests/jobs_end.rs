@@ -15,10 +15,10 @@ fn fetch_id() -> String {
 
 /// The download job of a fetch artifact (its network reaching `github.com:443`), made for a consumer `use`, offered to
 /// `r1`, admitted and started.
-fn fetch_on_r1(b2: &saman::Blocking, q: &Arc<Queue>) -> JobRef {
+fn fetch_on_r1(q: &Arc<Queue>) -> JobRef {
     add(q, "r1", 600);
-    hello(b2, q, "r1", true, 100);
-    ready(b2, q, "r1", 8000, &[], &[], 100);
+    hello(q, "r1", true, 100);
+    ready(q, "r1", 8000, &[], &[], 100);
     let k = forseti::ArtifactKey("f".repeat(64));
     let mut b = blank_spec("build");
     b.restartable = false;
@@ -54,12 +54,12 @@ fn fetch_on_r1(b2: &saman::Blocking, q: &Arc<Queue>) -> JobRef {
         true,
     )
     .unwrap();
-    q.submit_on_owner(b2, s, 100);
-    q.tick(b2, 100);
+    q.submit_on_owner(s, 100);
+    q.tick(100);
     let art = fetch_id();
     let r = current(q, &art);
-    admitted(b2, q, "r1", &r, 256, 101);
-    started(b2, q, "r1", &r, 101);
+    admitted(q, "r1", &r, 256, 101);
+    started(q, "r1", &r, 101);
     r
 }
 

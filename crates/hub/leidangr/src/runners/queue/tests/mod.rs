@@ -40,13 +40,12 @@ const IMG: &str = "img@sha256:aa";
 /// restore not to have run (it makes the restore itself, or tests the hold) names [`test_queue_unrestored`]. A queue
 /// over a store that holds jobs is the test's own restart story: it is not restored here either.
 fn test_queue(
-    b: &saman::Blocking,
     dir: &std::path::Path,
     _db: Option<urdr::Handle>,
     busy: bool,
 ) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
     let fresh = !dir.join("jobs.db").exists();
-    let (q, rx) = test_queue_unrestored(b, dir, None, busy);
+    let (q, rx) = test_queue_unrestored(dir, None, busy);
     if fresh {
         let alive = busy.then(|| "xbusy".to_string()).into_iter().collect();
         // no runtime: a test may call this inside its own `block_on`
@@ -59,20 +58,16 @@ fn test_queue(
 /// [`test_queue`] before its restart story has run: the owner holds every plain ask (only a setup is answered) until the
 /// test restores it.
 fn test_queue_unrestored(
-    b: &saman::Blocking,
     dir: &std::path::Path,
     _db: Option<urdr::Handle>,
     busy: bool,
 ) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
-    let (q, rx) = Queue::for_test(
-        b,
-        QueueCfg {
-            hub_id: "h".into(),
-            exec_root: dir.to_path_buf(),
-            local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir),
-            store: dir.join("jobs.db"),
-        },
-    );
+    let (q, rx) = Queue::for_test(QueueCfg {
+        hub_id: "h".into(),
+        exec_root: dir.to_path_buf(),
+        local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir),
+        store: dir.join("jobs.db"),
+    });
     if busy {
         q.adopt_on_owner("xbusy", Priority::P1, 100);
     }
@@ -125,20 +120,19 @@ fn add_unproven(q: &Arc<Queue>, name: &str, grace_s: u64) {
 
 /// This machine's own runner (the in-process one) linked, its bundle proven and ready, with the FEATURES its probe
 /// found (`podman`, `kvm`): the machine a job that is not pinned here is offered, as to any runner.
-fn local_runner(b: &saman::Blocking, q: &Arc<Queue>, features: &[&str]) {
+fn local_runner(q: &Arc<Queue>, features: &[&str]) {
     add(q, LOCAL, 600);
-    hello(b, q, LOCAL, true, 100);
-    ready(b, q, LOCAL, 8000, &[], &[], 100);
+    hello(q, LOCAL, true, 100);
+    ready(q, LOCAL, 8000, &[], &[], 100);
     q.set_features_on_owner(LOCAL, features.iter().map(|f| f.to_string()).collect());
 }
 
 /// Job ID, offered to runner RUNNER, ended with VERDICT at NOW as that runner's `finished` frame says.
-fn finished_on(b: &saman::Blocking, q: &Queue, runner: &str, id: &str, verdict: &str, now: u64) {
+fn finished_on(q: &Queue, runner: &str, id: &str, verdict: &str, now: u64) {
     let r = current(q, id);
-    admitted(b, q, runner, &r, 256, now);
-    started(b, q, runner, &r, now);
+    admitted(q, runner, &r, 256, now);
+    started(q, runner, &r, now);
     frame(
-        b,
         q,
         runner,
         Frame::Finished {
@@ -150,10 +144,9 @@ fn finished_on(b: &saman::Blocking, q: &Queue, runner: &str, id: &str, verdict: 
 }
 
 /// Runner RUNNER's frame F, read on its current link, at NOW.
-fn frame(b: &saman::Blocking, q: &Queue, runner: &str, f: Frame, now: u64) -> Vec<Outcome> {
+fn frame(q: &Queue, runner: &str, f: Frame, now: u64) -> Vec<Outcome> {
     let link = link_of(q, runner);
     q.on_link(
-        b,
         LinkEvent::Frame {
             runner: runner.into(),
             link,
@@ -169,7 +162,7 @@ fn link_of(q: &Queue, runner: &str) -> u64 {
     q.core(move |st| st.runners.get(&name).map_or(0, |r| r.session.id()))
 }
 
-fn hello(b: &saman::Blocking, q: &Queue, runner: &str, linger: bool, now: u64) {
+fn hello(q: &Queue, runner: &str, linger: bool, now: u64) {
     let f = Frame::HelloOk {
         version: PROTO_VERSION,
         bundle: String::new(),
@@ -180,18 +173,10 @@ fn hello(b: &saman::Blocking, q: &Queue, runner: &str, linger: bool, now: u64) {
         attempts: vec![],
         missing: vec![],
     };
-    frame(b, q, runner, f, now);
+    frame(q, runner, f, now);
 }
 
-fn ready(
-    b: &saman::Blocking,
-    q: &Queue,
-    runner: &str,
-    free_mib: i64,
-    slots: &[String],
-    images: &[&str],
-    now: u64,
-) {
+fn ready(q: &Queue, runner: &str, free_mib: i64, slots: &[String], images: &[&str], now: u64) {
     let f = Frame::Ready {
         free_mib,
         mem_available_mib: 7000,
@@ -203,7 +188,7 @@ fn ready(
         on_battery: false,
         sampled_ms: 0,
     };
-    frame(b, q, runner, f, now);
+    frame(q, runner, f, now);
 }
 
 /// Job ID (its command `make ID`, so each job has its own history key) of priority OWN needing MEM_MIN MiB; any
@@ -261,14 +246,13 @@ fn current(q: &Queue, id: &str) -> JobRef {
     })
 }
 
-fn admitted(b: &saman::Blocking, q: &Queue, runner: &str, r: &JobRef, reserve_mib: u64, now: u64) {
+fn admitted(q: &Queue, runner: &str, r: &JobRef, reserve_mib: u64, now: u64) {
     let grant = forseti::Grant {
         cores: 1,
         mem_cap_mib: reserve_mib,
         reserve_mib,
     };
     frame(
-        b,
         q,
         runner,
         Frame::Admit {
@@ -279,18 +263,17 @@ fn admitted(b: &saman::Blocking, q: &Queue, runner: &str, r: &JobRef, reserve_mi
     );
 }
 
-fn started(b: &saman::Blocking, q: &Queue, runner: &str, r: &JobRef, now: u64) {
+fn started(q: &Queue, runner: &str, r: &JobRef, now: u64) {
     let f = Frame::Started {
         r: r.clone(),
         unit: "u".into(),
         at: now,
     };
-    frame(b, q, runner, f, now);
+    frame(q, runner, f, now);
 }
 
-fn lost(b: &saman::Blocking, q: &Queue, runner: &str, now: u64) -> Vec<Outcome> {
+fn lost(q: &Queue, runner: &str, now: u64) -> Vec<Outcome> {
     q.on_link(
-        b,
         LinkEvent::Lost {
             runner: runner.into(),
             why: "test".into(),
@@ -307,7 +290,7 @@ fn canary_of(q: &Queue, name: &str) -> Option<String> {
 
 /// Runner NAME's health check at NOW answered in full: the probe passes the contract, the clock is the hub's, the
 /// canary (offered by the tick before) ends VERDICT; then a tick judges it.
-fn check_answered(b: &saman::Blocking, q: &Queue, name: &str, verdict: &str, now: u64) {
+fn check_answered(q: &Queue, name: &str, verdict: &str, now: u64) {
     let probe = Frame::ProbeResult {
         facts: Some(sleipnir::proto::Facts {
             disk_free_gb: 100,
@@ -318,21 +301,13 @@ fn check_answered(b: &saman::Blocking, q: &Queue, name: &str, verdict: &str, now
         features: vec![],
         mem_available_mib: 8192,
     };
-    check_answered_with(b, q, name, probe, verdict, now);
+    check_answered_with(q, name, probe, verdict, now);
 }
 
 /// [`check_answered`] with the probe's answer PROBE (a late tool, a probe with no facts).
-fn check_answered_with(
-    b: &saman::Blocking,
-    q: &Queue,
-    name: &str,
-    probe: Frame,
-    verdict: &str,
-    now: u64,
-) {
-    frame(b, q, name, probe, now);
+fn check_answered_with(q: &Queue, name: &str, probe: Frame, verdict: &str, now: u64) {
+    frame(q, name, probe, now);
     q.on_link(
-        b,
         LinkEvent::Clock {
             runner: name.into(),
             skew: health::Skew {
@@ -345,10 +320,9 @@ fn check_answered_with(
     );
     let canary = canary_of(q, name).expect("the check's canary is offered");
     let c = current(q, &canary);
-    admitted(b, q, name, &c, 256, now);
-    started(b, q, name, &c, now);
+    admitted(q, name, &c, 256, now);
+    started(q, name, &c, now);
     frame(
-        b,
         q,
         name,
         Frame::Finished {
@@ -357,7 +331,7 @@ fn check_answered_with(
         },
         now,
     );
-    q.tick(b, now);
+    q.tick(now);
 }
 
 // [D] pure (w5f commit 8): an added runner is unproven: no job goes there before its canary, due at its first link,
@@ -656,9 +630,9 @@ fn a_hello_without_linger_ends_its_attempts_with_the_link() {
 }
 
 /// A Mac runner `m1` running a job, whose last `ready` said ON_BATTERY; then its link is lost.
-fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, TestQueue) {
+fn mac_goes_quiet(on_battery: bool) -> (tempfile::TempDir, TestQueue) {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(b, dir.path(), None, true);
+    let (q, _rx) = test_queue(dir.path(), None, true);
     prove(&q, "m1");
     q.add_runner_on_owner(
         RemoteRunner {
@@ -668,7 +642,7 @@ fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, 
         },
         Session::start("m1", idle(), q.route(), q.link_events()),
     );
-    hello(b, &q, "m1", true, 100);
+    hello(&q, "m1", true, 100);
     let f = Frame::Ready {
         free_mib: 8192,
         mem_available_mib: 8192,
@@ -680,15 +654,15 @@ fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, 
         on_battery,
         sampled_ms: 0,
     };
-    frame(b, &q, "m1", f, 100);
+    frame(&q, "m1", f, 100);
     let mut s = job("x1", Priority::P3, 64);
     s.spec.os = Os::Macos;
     s.place.image = None;
-    q.submit_on_owner(b, s, 100);
-    q.tick(b, 100);
+    q.submit_on_owner(s, 100);
+    q.tick(100);
     let r = current(&q, "x1");
-    started(b, &q, "m1", &r, 101);
-    lost(b, &q, "m1", 110);
+    started(&q, "m1", &r, 101);
+    lost(&q, "m1", 110);
     (dir, q)
 }
 
@@ -732,11 +706,11 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
 }
 
 /// A container job `x1` (any job may leave this machine) on a queue whose machine is free and has no podman.
-fn container_job_without_local_podman(b: &saman::Blocking, dir: &std::path::Path) -> TestQueue {
-    let (q, _rx) = test_queue(b, dir, None, false);
+fn container_job_without_local_podman(dir: &std::path::Path) -> TestQueue {
+    let (q, _rx) = test_queue(dir, None, false);
     let mut s = job("x1", Priority::P3, 64);
     s.spec.derived.container = true;
-    q.submit_on_owner(b, s, 100);
+    q.submit_on_owner(s, 100);
     q
 }
 
@@ -832,15 +806,14 @@ fn a_linux_runner_has_only_its_probes_features() {
 /// A queue with runner `r1` whose probe found PROBED, and a job `x1` of project "drgnx" that needs FEATURES; the
 /// machine here is busy, so the runner is the only place the job can go.
 fn feature_queue(
-    b: &saman::Blocking,
     probed: &[&str],
     features: &[&str],
     project: &str,
 ) -> (tempfile::TempDir, TestQueue) {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(b, dir.path(), None, true);
+    let (q, _rx) = test_queue(dir.path(), None, true);
     add(&q, "r1", 600);
-    hello(b, &q, "r1", true, 100);
+    hello(&q, "r1", true, 100);
     let probe = Frame::ProbeResult {
         facts: None,
         missing: vec![],
@@ -848,11 +821,11 @@ fn feature_queue(
         features: probed.iter().map(|f| f.to_string()).collect(),
         mem_available_mib: 16_384,
     };
-    frame(b, &q, "r1", probe, 100);
+    frame(&q, "r1", probe, 100);
     let mut s = job("x1", Priority::P3, 64);
     s.spec.features = features.iter().map(|f| f.to_string()).collect();
     s.spec.project = ProjectId::from(project);
-    q.submit_on_owner(b, s, 100);
+    q.submit_on_owner(s, 100);
     (dir, q)
 }
 
@@ -876,8 +849,8 @@ fn enable(q: &Queue, rows: &[(Feature, &str)]) {
     );
 }
 
-fn placed(b: &saman::Blocking, q: &Queue, now: u64) -> Option<String> {
-    q.tick(b, now);
+fn placed(q: &Queue, now: u64) -> Option<String> {
+    q.tick(now);
     q.row_on_owner("x1").unwrap().machine
 }
 
@@ -1350,7 +1323,7 @@ fn the_head_reserves_a_runner_and_a_short_job_backfills_it() {
         {
             let spec = short.spec.clone();
             let ran = json!({"verdict": "Pass", "wall_s": 100.0});
-            q.hand(move |q, st| q.record_run(st, &spec, "r1", &ran, 50));
+            q.hand(move |b, q, st| q.record_run(st, &spec, "r1", &ran, 50));
         }
         q.submit_on_owner(job("xh", Priority::P1, 3500), 400);
         // the order reads history, so xs2 (100 s) is placed before xs; xs is small enough to fit after it, so only
@@ -1637,19 +1610,18 @@ async fn listed_plan_on(
     (r, plans[0].clone())
 }
 
-fn passed(b: &saman::Blocking, q: &Queue, r: &JobRef, rows: &[&str]) {
-    passed_on(b, q, "r1", r, rows)
+fn passed(q: &Queue, r: &JobRef, rows: &[&str]) {
+    passed_on(q, "r1", r, rows)
 }
 
 /// [`passed`] as runner RUNNER's `finished` frame.
-fn passed_on(b: &saman::Blocking, q: &Queue, runner: &str, r: &JobRef, rows: &[&str]) {
+fn passed_on(q: &Queue, runner: &str, r: &JobRef, rows: &[&str]) {
     let rows: Vec<Value> = rows
         .iter()
         .map(|n| json!({"name": n, "verdict": "pass"}))
         .collect();
     let result = json!({"verdict": "Pass", "wall_s": 1.0, "rows": rows});
     frame(
-        b,
         q,
         runner,
         Frame::Finished {
@@ -2042,14 +2014,14 @@ fn frozen(key: &str, size: u64) -> Frozen {
     }
 }
 
-fn sync_done(b: &saman::Blocking, q: &Queue, runner: &str, r: &JobRef, now: u64) {
+fn sync_done(q: &Queue, runner: &str, r: &JobRef, now: u64) {
     let f = Frame::SyncNeed {
         r: r.clone(),
         blobs: vec![],
         commit: false,
         refs: vec![],
     };
-    frame(b, q, runner, f, now);
+    frame(q, runner, f, now);
 }
 
 // [D] pure (links fed by hand): a bundle's answer times the link (10 MiB in 10 s: 1 MiB/s to r1), and a job's
@@ -2216,11 +2188,11 @@ fn a_keyed_job_runs_here_only() {
 }
 
 /// Runners R1 and R2, linked and ready (8000 MiB free), and the local slot held: a job goes to a runner.
-fn two_runners(b: &saman::Blocking, q: &Arc<Queue>, now: u64) {
+fn two_runners(q: &Arc<Queue>, now: u64) {
     for r in ["r1", "r2"] {
         add(q, r, 600);
-        hello(b, q, r, true, now);
-        ready(b, q, r, 8000, &[], &[], now);
+        hello(q, r, true, now);
+        ready(q, r, 8000, &[], &[], now);
     }
 }
 
@@ -2462,12 +2434,9 @@ fn present(key: &str, kind: &str, runner: &str, size: u64) -> (astore::ArtifactR
 }
 
 /// A queue whose artifact store holds ROWS, each with a present copy on its runner (the runner's committed word).
-fn with_artifacts(
-    b: &saman::Blocking,
-    rows: Vec<(astore::ArtifactRow, String)>,
-) -> (tempfile::TempDir, TestQueue) {
+fn with_artifacts(rows: Vec<(astore::ArtifactRow, String)>) -> (tempfile::TempDir, TestQueue) {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(b, dir.path(), None, false);
+    let (q, _rx) = test_queue(dir.path(), None, false);
     q.core(move |st| {
         for (row, runner) in rows {
             astore::ensure(&mut st.store, &row).unwrap();
@@ -2497,83 +2466,71 @@ fn with_artifacts(
 /// [D] pure
 #[test]
 fn artifacts_lists_key_kind_size_holder() {
-    saman::entry(|b2| {
-        let a = "a".repeat(64);
-        let b = "b".repeat(64);
-        let (_d, q) = with_artifacts(
-            b2,
-            vec![
-                present(&a, "image", "box", 3 << 20),
-                present(&b, "command", "laptop", 5),
-            ],
-        );
-        let all = q.artifact_lines_on_owner(None);
-        assert_eq!(all.len(), 2);
-        let img = all.iter().find(|l| l.key == a).unwrap();
-        assert_eq!(
-            (
-                img.kind.as_str(),
-                img.bytes,
-                img.holder.as_str(),
-                img.last_use,
-                img.pinned
-            ),
-            ("image", 3 << 20, "box", 2, false)
-        );
-        let only = q.artifact_lines_on_owner(Some("command"));
-        assert_eq!(only.len(), 1);
-        assert_eq!(only[0].key, b);
-    })
-    .unwrap();
+    let a = "a".repeat(64);
+    let b = "b".repeat(64);
+    let (_d, q) = with_artifacts(vec![
+        present(&a, "image", "box", 3 << 20),
+        present(&b, "command", "laptop", 5),
+    ]);
+    let all = q.artifact_lines_on_owner(None);
+    assert_eq!(all.len(), 2);
+    let img = all.iter().find(|l| l.key == a).unwrap();
+    assert_eq!(
+        (
+            img.kind.as_str(),
+            img.bytes,
+            img.holder.as_str(),
+            img.last_use,
+            img.pinned
+        ),
+        ("image", 3 << 20, "box", 2, false)
+    );
+    let only = q.artifact_lines_on_owner(Some("command"));
+    assert_eq!(only.len(), 1);
+    assert_eq!(only[0].key, b);
 }
 
 /// [D] pure: the user's pin is on the row the disk guard reads, and goes with `rm`
 #[test]
 fn pin_add_keeps_an_item_through_the_guard() {
-    saman::entry(|b| {
-        let a = "a".repeat(64);
-        let (_d, q) = with_artifacts(b, vec![present(&a, "image", "box", 9)]);
-        assert!(q.pins_on_owner().is_empty());
-        // a key prefix of 6 digits pins it; a short or non-hex id matches nothing
-        assert!(!q.pin_artifact_on_owner("aaa", true).unwrap());
-        assert!(!q.pin_artifact_on_owner("zzzzzz", true).unwrap());
-        assert!(q.pin_artifact_on_owner("aaaaaa", true).unwrap());
-        assert_eq!(q.pins_on_owner(), vec![a.clone()]);
-        assert!(
-            q.artifact_lines_on_owner(None)[0].pinned,
-            "the row the guard reads is pinned"
-        );
-        assert!(q.pin_artifact_on_owner("aaaaaa", false).unwrap());
-        assert!(q.pins_on_owner().is_empty());
-        assert!(!q.artifact_lines_on_owner(None)[0].pinned);
-    })
-    .unwrap();
+    let a = "a".repeat(64);
+    let (_d, q) = with_artifacts(vec![present(&a, "image", "box", 9)]);
+    assert!(q.pins_on_owner().is_empty());
+    // a key prefix of 6 digits pins it; a short or non-hex id matches nothing
+    assert!(!q.pin_artifact_on_owner("aaa", true).unwrap());
+    assert!(!q.pin_artifact_on_owner("zzzzzz", true).unwrap());
+    assert!(q.pin_artifact_on_owner("aaaaaa", true).unwrap());
+    assert_eq!(q.pins_on_owner(), vec![a.clone()]);
+    assert!(
+        q.artifact_lines_on_owner(None)[0].pinned,
+        "the row the guard reads is pinned"
+    );
+    assert!(q.pin_artifact_on_owner("aaaaaa", false).unwrap());
+    assert!(q.pins_on_owner().is_empty());
+    assert!(!q.artifact_lines_on_owner(None)[0].pinned);
 }
 
 /// [D] pure: a retired worktree's pins go, the user's stay
 #[test]
 fn retire_lets_go_of_the_pins_a_worktree_held() {
-    saman::entry(|b| {
-        let a = "a".repeat(64);
-        let (_d, q) = with_artifacts(b, vec![present(&a, "image", "box", 9)]);
-        let key = a.clone();
-        q.core(move |st| {
-            let v = forseti::artifact::Variant::Author;
-            astore::pin(&mut st.store, "p", &key, v, "/w/one", true).unwrap();
-            astore::pin(&mut st.store, "p", &key, v, "user", true).unwrap();
-        });
-        assert_eq!(q.retire_on_owner(&["/w/two".into()]), 0);
-        assert_eq!(q.retire_on_owner(&["/w/one".into()]), 1);
-        assert_eq!(q.pins_on_owner(), vec![a], "the user's pin stays");
-    })
-    .unwrap();
+    let a = "a".repeat(64);
+    let (_d, q) = with_artifacts(vec![present(&a, "image", "box", 9)]);
+    let key = a.clone();
+    q.core(move |st| {
+        let v = forseti::artifact::Variant::Author;
+        astore::pin(&mut st.store, "p", &key, v, "/w/one", true).unwrap();
+        astore::pin(&mut st.store, "p", &key, v, "user", true).unwrap();
+    });
+    assert_eq!(q.retire_on_owner(&["/w/two".into()]), 0);
+    assert_eq!(q.retire_on_owner(&["/w/one".into()]), 1);
+    assert_eq!(q.pins_on_owner(), vec![a], "the user's pin stays");
 }
 
 /// A job `x1` on runner `r1`, started, whose spec mounts the caches `cargo-home` (shared) and `dnf` (private).
-fn on_r1_with_caches(b: &saman::Blocking, q: &Arc<Queue>) -> JobRef {
+fn on_r1_with_caches(q: &Arc<Queue>) -> JobRef {
     add(q, "r1", 600);
-    hello(b, q, "r1", true, 100);
-    ready(b, q, "r1", 8000, &[], &[], 100);
+    hello(q, "r1", true, 100);
+    ready(q, "r1", 8000, &[], &[], 100);
     let mut s = job("x1", Priority::P3, 64);
     s.place.machine = Machine::Runner("r1".into());
     let cache = |name: &str, sharing| forseti::CacheSpec {
@@ -2591,10 +2548,10 @@ fn on_r1_with_caches(b: &saman::Blocking, q: &Arc<Queue>) -> JobRef {
         cache("cargo-home", forseti::Sharing::Shared),
         cache("dnf", forseti::Sharing::Private),
     ];
-    q.submit_on_owner(b, s, 100);
-    q.tick(b, 100);
+    q.submit_on_owner(s, 100);
+    q.tick(100);
     let r = current(q, "x1");
-    admitted(b, q, "r1", &r, 64, 100);
+    admitted(q, "r1", &r, 64, 100);
     r
 }
 
@@ -2630,9 +2587,8 @@ fn the_pins_keep_the_caches_of_a_running_job() {
 }
 
 /// Finished attempt R of `x1` on `r1` with RESULT.
-fn finished(b: &saman::Blocking, q: &Queue, r: &JobRef, result: Value) {
+fn finished(q: &Queue, r: &JobRef, result: Value) {
     frame(
-        b,
         q,
         "r1",
         Frame::Finished {
@@ -2731,62 +2687,56 @@ fn a_unit_is_not_recorded_from_rows_another_machine_gave() {
 /// [D] pure (Task 33): a guard stop sends one notice that names the job, the rule and the report, once
 #[test]
 fn a_stop_writes_a_report_and_one_notice() {
-    saman::entry(|b| {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(b, dir.path(), None, false);
-        q.guard_stop_on_owner(
-            "x1",
-            "stuck (stall)",
-            std::path::Path::new("/state/reports/100-x1.txt"),
-        );
-        let first = q.wait_notices_on_owner(100);
-        assert_eq!(first.len(), 1, "{first:?}");
-        assert_eq!(first[0].job, "x1");
-        assert!(first[0].text.contains("stuck (stall)"), "{}", first[0].text);
-        assert!(
-            first[0].text.contains("/state/reports/100-x1.txt"),
-            "{}",
-            first[0].text
-        );
-        assert!(q.wait_notices_on_owner(101).is_empty(), "said once");
-    })
-    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _rx) = test_queue(dir.path(), None, false);
+    q.guard_stop_on_owner(
+        "x1",
+        "stuck (stall)",
+        std::path::Path::new("/state/reports/100-x1.txt"),
+    );
+    let first = q.wait_notices_on_owner(100);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert_eq!(first[0].job, "x1");
+    assert!(first[0].text.contains("stuck (stall)"), "{}", first[0].text);
+    assert!(
+        first[0].text.contains("/state/reports/100-x1.txt"),
+        "{}",
+        first[0].text
+    );
+    assert!(q.wait_notices_on_owner(101).is_empty(), "said once");
 }
 
 /// [D] pure (Task 33): a job that started on battery says so in `jobs why`
 #[test]
 fn a_job_started_on_battery_says_so_in_why() {
-    saman::entry(|b| {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(b, dir.path(), None, false);
-        let m = forseti::MachineState {
-            name: "local".into(),
-            profile: forseti::Profile::Workstation,
-            now: 100,
-            boot_id: "b".into(),
-            mem_total_mib: 32768,
-            mem_available_mib: 20000,
-            psi: Default::default(),
-            disk_free_gb: 500,
-            disk_total_gb: 1000,
-            disk_unused_gib: 0,
-            disk_health: Default::default(),
-            on_ac: false,
-            last_start: None,
-            last_start_small: false,
-            running: vec![],
-            features: vec![],
-            reachable: true,
-            others: vec![],
-            island: None,
-        };
-        let limits = super::super::local::local_limits(32768, 16).with_battery_ok(true);
-        q.local.note_start("x1", &limits, &m);
-        let lines = q.wait_lines_on_owner("x1", 100);
-        assert!(lines.iter().any(|l| l.contains("on battery")), "{lines:?}");
-        assert!(q.wait_lines_on_owner("x2", 100).is_empty());
-    })
-    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _rx) = test_queue(dir.path(), None, false);
+    let m = forseti::MachineState {
+        name: "local".into(),
+        profile: forseti::Profile::Workstation,
+        now: 100,
+        boot_id: "b".into(),
+        mem_total_mib: 32768,
+        mem_available_mib: 20000,
+        psi: Default::default(),
+        disk_free_gb: 500,
+        disk_total_gb: 1000,
+        disk_unused_gib: 0,
+        disk_health: Default::default(),
+        on_ac: false,
+        last_start: None,
+        last_start_small: false,
+        running: vec![],
+        features: vec![],
+        reachable: true,
+        others: vec![],
+        island: None,
+    };
+    let limits = super::super::local::local_limits(32768, 16).with_battery_ok(true);
+    q.local.note_start("x1", &limits, &m);
+    let lines = q.wait_lines_on_owner("x1", 100);
+    assert!(lines.iter().any(|l| l.contains("on battery")), "{lines:?}");
+    assert!(q.wait_lines_on_owner("x2", 100).is_empty());
 }
 
 /// [D] pure (Task 33): the guard's line of a local job shows under the local machine while the job is under it,
@@ -2833,54 +2783,51 @@ fn the_machine_block_names_this_machine_once() {
 /// [D] pure (Task 33): the local machine's block shows the output pool under it, and the memory ladder's state
 #[test]
 fn the_machine_block_shows_the_pool_and_the_ladder() {
-    saman::entry(|b| {
-        use forseti::disk::{DiskItem, DiskReport, ItemKind};
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(b, dir.path(), None, false);
-        let gb = 1_000_000_000u64;
-        let item = DiskItem {
-            id: "pool/p/private/author/tc/target/o1".into(),
-            kind: ItemKind::Output,
-            owner: "p".into(),
-            machine: String::new(),
-            bytes: 2 << 30,
-            last_used: 100,
-            created: 100,
-            name: None,
-            budget_bytes: None,
-            trust: forseti::JobTrust::Private,
-        };
-        q.core(move |st| {
-            st.disk.report(
-                LOCAL,
-                &DiskReport {
-                    free: 500 * gb,
-                    total: 1000 * gb,
-                    ours: item.bytes,
-                    quota: None,
-                    btrfs_unallocated: None,
-                    classes: vec![],
-                    changed: vec![item],
-                    gone: vec![],
-                    fs: vec![],
-                    ephemeral: false,
-                    hosted: false,
-                },
-                100,
-            )
-        });
-        let block = q.machine_block_on_owner(100 + 3600);
-        let local = block.iter().find(|l| l.name == LOCAL).unwrap();
-        assert!(
-            local
-                .notes
-                .iter()
-                .any(|n| n == "output pool/p/private/author/tc/target/o1: 2048 MiB, idle 1h"),
-            "{:?}",
-            local.notes
-        );
-    })
-    .unwrap();
+    use forseti::disk::{DiskItem, DiskReport, ItemKind};
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _rx) = test_queue(dir.path(), None, false);
+    let gb = 1_000_000_000u64;
+    let item = DiskItem {
+        id: "pool/p/private/author/tc/target/o1".into(),
+        kind: ItemKind::Output,
+        owner: "p".into(),
+        machine: String::new(),
+        bytes: 2 << 30,
+        last_used: 100,
+        created: 100,
+        name: None,
+        budget_bytes: None,
+        trust: forseti::JobTrust::Private,
+    };
+    q.core(move |st| {
+        st.disk.report(
+            LOCAL,
+            &DiskReport {
+                free: 500 * gb,
+                total: 1000 * gb,
+                ours: item.bytes,
+                quota: None,
+                btrfs_unallocated: None,
+                classes: vec![],
+                changed: vec![item],
+                gone: vec![],
+                fs: vec![],
+                ephemeral: false,
+                hosted: false,
+            },
+            100,
+        )
+    });
+    let block = q.machine_block_on_owner(100 + 3600);
+    let local = block.iter().find(|l| l.name == LOCAL).unwrap();
+    assert!(
+        local
+            .notes
+            .iter()
+            .any(|n| n == "output pool/p/private/author/tc/target/o1: 2048 MiB, idle 1h"),
+        "{:?}",
+        local.notes
+    );
 }
 
 /// [D] pure (Task 39): a running job's graph has the caches and artifacts it uses and the output folders it holds,
@@ -2891,12 +2838,12 @@ fn the_graph_has_cache_artifact_lease_and_evicts_nodes() {
     saman::block_on_current(async move { graph_nodes_body(dir) })
 }
 
-fn graph_nodes_body(b: &saman::Blocking, dir: tempfile::TempDir) {
+fn graph_nodes_body(dir: tempfile::TempDir) {
     use forseti::disk::{DiskItem, DiskReport, ItemKind};
-    let (q, _rx) = test_queue(b, dir.path(), None, true);
+    let (q, _rx) = test_queue(dir.path(), None, true);
     add(&q, "r1", 600);
-    hello(b, &q, "r1", true, 100);
-    ready(b, &q, "r1", 8000, &[], &[], 100);
+    hello(&q, "r1", true, 100);
+    ready(&q, "r1", 8000, &[], &[], 100);
     let mut s = job("x1", Priority::P3, 64);
     s.place.machine = Machine::Runner("r1".into());
     s.spec.derived.caches = vec![forseti::CacheSpec {
@@ -2910,10 +2857,10 @@ fn graph_nodes_body(b: &saman::Blocking, dir: tempfile::TempDir) {
         size_env: None,
         stats: None,
     }];
-    q.submit_on_owner(b, s, 100);
-    q.tick(b, 100);
+    q.submit_on_owner(s, 100);
+    q.tick(100);
     let r = current(&q, "x1");
-    admitted(b, &q, "r1", &r, 64, 100);
+    admitted(&q, "r1", &r, 64, 100);
     // an artifact nobody built would keep the job queued: it is set on the running job
     q.core(|st| {
         st.store

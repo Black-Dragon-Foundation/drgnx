@@ -5,7 +5,7 @@
 use super::*;
 
 /// Runner NAME says it is ready, ON_BATTERY or not, at NOW.
-fn ready_battery(b: &saman::Blocking, q: &Queue, name: &str, on_battery: bool, now: u64) {
+fn ready_battery(q: &Queue, name: &str, on_battery: bool, now: u64) {
     let f = Frame::Ready {
         free_mib: 8000,
         mem_available_mib: 7000,
@@ -17,16 +17,16 @@ fn ready_battery(b: &saman::Blocking, q: &Queue, name: &str, on_battery: bool, n
         on_battery,
         sampled_ms: 0,
     };
-    frame(b, q, name, f, now);
+    frame(q, name, f, now);
 }
 
 /// Every canary the check on r1 offers from FROM to TO (a ready frame saying ON_BATTERY and a tick every 2 s),
 /// each refused as the runner does on battery. The ids, in order.
-fn offers(b: &saman::Blocking, q: &Queue, from: u64, to: u64, on_battery: bool) -> Vec<String> {
+fn offers(q: &Queue, from: u64, to: u64, on_battery: bool) -> Vec<String> {
     let mut seen: Vec<String> = vec![];
     for now in (from..=to).step_by(2) {
-        ready_battery(b, q, "r1", on_battery, now);
-        q.tick(b, now);
+        ready_battery(q, "r1", on_battery, now);
+        q.tick(now);
         if let Some(id) = canary_of(q, "r1")
             && !seen.contains(&id)
         {
@@ -41,7 +41,6 @@ fn offers(b: &saman::Blocking, q: &Queue, from: u64, to: u64, on_battery: bool) 
             });
             let r = r.unwrap_or_else(|| panic!("{now}: canary {id} has no attempt"));
             frame(
-                b,
                 q,
                 "r1",
                 Frame::Refuse {

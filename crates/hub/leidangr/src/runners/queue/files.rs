@@ -32,7 +32,7 @@ impl Files {
     pub(crate) fn start() -> villa::Result<Files> {
         let (tx, rx) = std::sync::mpsc::channel::<Work>();
         let clock = saman::owner::inherit_clock();
-        let thread = saman::spawn_thread("queue-files", move |_b| {
+        let thread = saman::spawn_thread("queue-files", move || {
             clock();
             while let Ok(w) = rx.recv() {
                 w();

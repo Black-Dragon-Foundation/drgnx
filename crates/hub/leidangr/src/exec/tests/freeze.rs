@@ -4,10 +4,9 @@
 use super::*;
 
 /// A runner whose tree freeze is FREEZER (in place of `sync::freeze`).
-fn freezing(b: &saman::Blocking, root: &Path, freezer: Freezer) -> Runner {
+fn freezing(root: &Path, freezer: Freezer) -> Runner {
     let r = Runner::default();
     r.open(
-        b,
         root.join("exec"),
         Hooks {
             freezer: Some(freezer),

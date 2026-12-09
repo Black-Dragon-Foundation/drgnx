@@ -426,11 +426,7 @@ struct Ctx<'a> {
     stack: Vec<String>,
 }
 
-fn toolchain_of(
-    b: &saman::Blocking,
-    cx: &mut Ctx,
-    name: Option<&str>,
-) -> villa::Result<Option<Tc>> {
+fn toolchain_of(cx: &mut Ctx, name: Option<&str>) -> villa::Result<Option<Tc>> {
     let Some(name) = name else {
         return Ok(None);
     };
@@ -470,7 +466,7 @@ fn toolchain_of(
             }
         }
         ImageSrc::Artifact(a) => {
-            let used = artifact(b, cx, a, "image", &None)?;
+            let used = artifact(cx, a, "image", &None)?;
             Tc {
                 image: None,
                 identity: forseti::toolchain_identity(&used.key.0)?,
@@ -483,7 +479,6 @@ fn toolchain_of(
 
 /// The artifact NAME as a use HOW: its key, and the spec of the job that builds it (made once per name).
 fn artifact(
-    b: &saman::Blocking,
     cx: &mut Ctx,
     name: &str,
     how: &str,
@@ -511,10 +506,10 @@ fn artifact(
         .clone();
     let canon = pack.resolve(name)?;
     cx.stack.push(name.to_string());
-    let tc = toolchain_of(b, cx, e.toolchain.as_deref())?;
+    let tc = toolchain_of(cx, e.toolchain.as_deref())?;
     let mut uses = vec![];
     for u in &e.uses {
-        uses.push(artifact(b, cx, &u.artifact, &u.how, &u.at)?);
+        uses.push(artifact(cx, &u.artifact, &u.how, &u.at)?);
     }
     cx.stack.pop();
     let kind = e.kind.clone().unwrap_or_else(|| "command".into());
@@ -538,10 +533,9 @@ fn artifact(
             .listing
             .iter()
             .filter(|(p, _)| e.inputs.iter().any(|g| forseti::artifact::glob_match(g, p)))
-            .filter_map(|(p, _)| cx.facts.tree.sha256(b, p).map(|h| (p.clone(), h)))
+            .filter_map(|(p, _)| cx.facts.tree.sha256(p).map(|h| (p.clone(), h)))
             .collect();
         let (key, image) = images::plan(
-            b,
             &entry,
             cx.facts.tree,
             &inputs,
@@ -552,11 +546,7 @@ fn artifact(
         // built from the tree: the bases its Containerfile names by digest are inputs of the build, made present on its
         // machine by a copy or a pull (the key's tag rule reads the Containerfile, so the bases are in the key already)
         if image.digest.is_none() {
-            let text = cx
-                .facts
-                .tree
-                .text(b, &entry.containerfile)
-                .unwrap_or_default();
+            let text = cx.facts.tree.text(&entry.containerfile).unwrap_or_default();
             uses.extend(bases(&text, cx.req.role, cx.req.fresh, &cx.allow));
         }
         (
@@ -746,7 +736,7 @@ fn net_of(
     Ok((hosts, hash, base))
 }
 
-fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
+fn plan_stage(cx: &mut Ctx, w: &Word) -> villa::Result<Planned> {
     let found = cx.found;
     let e: Entry = found
         .pack
@@ -756,10 +746,10 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
         .ok_or_else(|| villa::Error::not_found(format!("no stage `{}`", w.stage)))?
         .clone();
     let canon = found.pack.resolve(&w.stage)?;
-    let tc = toolchain_of(b2, cx, e.toolchain.as_deref())?;
+    let tc = toolchain_of(cx, e.toolchain.as_deref())?;
     let mut artifacts: Vec<ArtifactUse> = tc.iter().filter_map(|t| t.artifact.clone()).collect();
     for u in &e.uses {
-        artifacts.push(artifact(b2, cx, &u.artifact, &u.how, &u.at)?);
+        artifacts.push(artifact(cx, &u.artifact, &u.how, &u.at)?);
     }
     let mut keys: Vec<String> = artifacts.iter().map(|u| u.key.0.clone()).collect();
     keys.sort();
@@ -987,7 +977,6 @@ fn plan_stage(b2: &saman::Blocking, cx: &mut Ctx, w: &Word) -> villa::Result<Pla
 /// The jobs of REQ over the frozen tree FACTS, in the order they may start. REG and TAGS answer for `image` artifacts
 /// (the registry is asked once per tag); ALLOW is the project's `image` allow-list repositories.
 pub fn graph(
-    b: &saman::Blocking,
     found: &Found,
     req: &Request,
     facts: &TreeFacts,
@@ -1006,7 +995,7 @@ pub fn graph(
         memo: BTreeMap::new(),
         stack: vec![],
     };
-    words.iter().map(|w| plan_stage(b, &mut cx, w)).collect()
+    words.iter().map(|w| plan_stage(&mut cx, w)).collect()
 }
 
 /// The check's verdict: the worst of its stages (infra over fail over stopped over pass); a check without stages passes.
@@ -1214,7 +1203,6 @@ full = ["after", "unit", "perf"]
     }
 
     fn plan_with(
-        b: &saman::Blocking,
         f: &Found,
         role: Role,
         fresh: bool,
@@ -1239,7 +1227,6 @@ full = ["after", "unit", "perf"]
         };
         let ws = words(w);
         graph(
-            b,
             f,
             &Request {
                 check: "c1",
@@ -1256,12 +1243,7 @@ full = ["after", "unit", "perf"]
     }
 
     /// `plan_with` for one stage with `--image REF`.
-    fn plan_image(
-        b: &saman::Blocking,
-        f: &Found,
-        image: &str,
-        w: &[&str],
-    ) -> villa::Result<Vec<Planned>> {
+    fn plan_image(f: &Found, image: &str, w: &[&str]) -> villa::Result<Vec<Planned>> {
         let tree = MapTree(BTreeMap::from([(
             "src/a.c".to_string(),
             b"int main(){}".to_vec(),
@@ -1280,7 +1262,6 @@ full = ["after", "unit", "perf"]
         };
         let ws = words(w);
         graph(
-            b,
             f,
             &Request {
                 check: "c1",
@@ -1300,28 +1281,25 @@ full = ["after", "unit", "perf"]
     /// image, and its identity and toolchain follow the digest. A reference with no digest is refused.
     #[test]
     fn an_image_override_replaces_the_stage_toolchain_and_changes_its_identity() {
-        saman::entry(|b| {
-            let f = found(D);
-            let by = format!("ci-x@sha256:{E}");
-            let o = plan_image(b, &f, &by, &["unit"]).unwrap();
-            let base = plan(b, &["unit"]);
-            assert_eq!(o[0].image.as_deref(), Some(by.as_str()));
-            // the artifact the stage uses is built in the override too, so its key is another
-            assert_ne!(o[0].job.artifacts[0].key, base[0].job.artifacts[0].key);
-            assert_eq!(
-                o[0].job.derived.toolchain.as_deref(),
-                Some(format!("sha256:{E}").as_str())
-            );
-            assert_ne!(o[0].job.identity, base[0].job.identity);
-            // the same override twice is one identity
-            assert_eq!(
-                plan_image(b, &f, &by, &["unit"]).unwrap()[0].job.identity,
-                o[0].job.identity
-            );
-            let e = plan_image(b, &f, "ci-x:latest", &["unit"]).unwrap_err();
-            assert!(e.to_string().contains("@sha256:"), "{e}");
-        })
-        .unwrap();
+        let f = found(D);
+        let by = format!("ci-x@sha256:{E}");
+        let o = plan_image(&f, &by, &["unit"]).unwrap();
+        let base = plan(&["unit"]);
+        assert_eq!(o[0].image.as_deref(), Some(by.as_str()));
+        // the artifact the stage uses is built in the override too, so its key is another
+        assert_ne!(o[0].job.artifacts[0].key, base[0].job.artifacts[0].key);
+        assert_eq!(
+            o[0].job.derived.toolchain.as_deref(),
+            Some(format!("sha256:{E}").as_str())
+        );
+        assert_ne!(o[0].job.identity, base[0].job.identity);
+        // the same override twice is one identity
+        assert_eq!(
+            plan_image(&f, &by, &["unit"]).unwrap()[0].job.identity,
+            o[0].job.identity
+        );
+        let e = plan_image(&f, "ci-x:latest", &["unit"]).unwrap_err();
+        assert!(e.to_string().contains("@sha256:"), "{e}");
     }
 
     /// A pack whose stage `lint` runs in the image artifact `ci`, built from `.drgnx/Containerfile`.
@@ -1349,7 +1327,6 @@ run = ["true"]
     /// the project's list. A `FROM` by tag or by a stage name is no input.
     #[test]
     fn a_from_digest_is_a_pull_input() {
-        saman::entry(|b2| {
         let f = jobpack::discover(Role::Author, &Text(IMAGE_PACK.into()))
             .unwrap()
             .unwrap();
@@ -1375,7 +1352,7 @@ run = ["true"]
         };
         let ws = words(&["lint"]);
         let allow = vec![format!("sha256:{E}")];
-        let p = graph(b2,
+        let p = graph(
             &f,
             &Request {
                 check: "c1",
@@ -1418,7 +1395,6 @@ run = ["true"]
             (pull.repo.as_str(), pull.digest.as_deref(), &pull.allow),
             ("registry.example/fedora", Some(digest.as_str()), &allow)
         );
-    }).unwrap();
     }
 
     /// [D] pure (runners rebuild, item 1; the latent bug of the old whole-stage reuse: a stage's `env` was in no
@@ -1427,32 +1403,29 @@ run = ["true"]
     /// is one
     #[test]
     fn a_stage_whose_env_changed_has_another_stage_id() {
-        saman::entry(|b| {
-            let id = |env: &str, role: Role, stamp: &str| {
-                let text = pack_text(D).replace(
-                    "run = [\"true\"]\nclass = \"light\"",
-                    &format!("run = [\"true\"]\nclass = \"light\"\nenv = {{ A = \"{env}\" }}"),
-                );
-                let f = jobpack::discover(role, &Text(text)).unwrap().unwrap();
-                plan_with(b, &f, role, false, stamp, &["lint"]).unwrap()[0]
-                    .job
-                    .stage_id
-                    .clone()
-            };
-            let base = id("1", Role::Author, "stamp-a");
-            assert_eq!(base.stage, "lint");
-            assert_eq!(base.role, Role::Author);
-            assert_eq!(base.digest(), id("1", Role::Author, "stamp-a").digest());
-            assert_ne!(base.digest(), id("2", Role::Author, "stamp-a").digest());
-            assert_ne!(base.digest(), id("1", Role::Gate, "stamp-a").digest());
-            assert_ne!(base.digest(), id("1", Role::Author, "stamp-b").digest());
-            assert!(!base.digest().is_empty());
-        })
-        .unwrap();
+        let id = |env: &str, role: Role, stamp: &str| {
+            let text = pack_text(D).replace(
+                "run = [\"true\"]\nclass = \"light\"",
+                &format!("run = [\"true\"]\nclass = \"light\"\nenv = {{ A = \"{env}\" }}"),
+            );
+            let f = jobpack::discover(role, &Text(text)).unwrap().unwrap();
+            plan_with(&f, role, false, stamp, &["lint"]).unwrap()[0]
+                .job
+                .stage_id
+                .clone()
+        };
+        let base = id("1", Role::Author, "stamp-a");
+        assert_eq!(base.stage, "lint");
+        assert_eq!(base.role, Role::Author);
+        assert_eq!(base.digest(), id("1", Role::Author, "stamp-a").digest());
+        assert_ne!(base.digest(), id("2", Role::Author, "stamp-a").digest());
+        assert_ne!(base.digest(), id("1", Role::Gate, "stamp-a").digest());
+        assert_ne!(base.digest(), id("1", Role::Author, "stamp-b").digest());
+        assert!(!base.digest().is_empty());
     }
 
-    fn plan(b: &saman::Blocking, w: &[&str]) -> Vec<Planned> {
-        plan_with(b, &found(D), Role::Author, false, "stamp-a", w).unwrap()
+    fn plan(w: &[&str]) -> Vec<Planned> {
+        plan_with(&found(D), Role::Author, false, "stamp-a", w).unwrap()
     }
 
     fn names(p: &[Planned]) -> Vec<&str> {
@@ -1464,7 +1437,6 @@ run = ["true"]
     /// declared outputs to the runner; a stage whose preset names none carries none
     #[test]
     fn a_stage_carries_its_presets_report_and_outputs() {
-        saman::entry(|b| {
         let text = pack_text(D).replace(
             "[pipelines]",
             "[[stage]]\nname = \"py\"\npreset = \"python\"\ntoolchain = \"gcc\"\nrun = [\"pytest\"]\n\n[pipelines]",
@@ -1472,7 +1444,7 @@ run = ["true"]
         let f = jobpack::discover(Role::Author, &Text(text))
             .unwrap()
             .unwrap();
-        let p = plan_with(b, &f, Role::Author, false, "stamp-a", &["py", "lint"]).unwrap();
+        let p = plan_with(&f, Role::Author, false, "stamp-a", &["py", "lint"]).unwrap();
         let of = |s: &str| {
             p.iter()
                 .find(|x| x.stage == s)
@@ -1494,14 +1466,12 @@ run = ["true"]
         };
         assert_eq!(outs("py"), [("venv".to_string(), ".venv".to_string())]);
         assert!(outs("lint").is_empty());
-    }).unwrap();
     }
 
     /// [D] (runner disk spec §5.3) a stage's cache that its preset declares too takes the preset's `size-env` (the
     /// tool's own size limit); a cache the preset doesn't declare has none
     #[test]
     fn a_pack_cache_takes_its_presets_size_env() {
-        saman::entry(|b| {
         let text = pack_text(D).replace(
             "[pipelines]",
             "[caches.sccache]\nkind = \"compiler\"\n\n[[stage]]\nname = \"rs\"\npreset = \"cargo\"\ntoolchain = \"gcc\"\n\
@@ -1510,7 +1480,7 @@ run = ["true"]
         let f = jobpack::discover(Role::Author, &Text(text))
             .unwrap()
             .unwrap();
-        let p = plan_with(b, &f, Role::Author, false, "stamp-a", &["rs"]).unwrap();
+        let p = plan_with(&f, Role::Author, false, "stamp-a", &["rs"]).unwrap();
         let caches = &p
             .iter()
             .find(|x| x.stage == "rs")
@@ -1528,14 +1498,12 @@ run = ["true"]
         };
         assert_eq!(size_env("sccache").as_deref(), Some("SCCACHE_CACHE_SIZE"));
         assert_eq!(size_env("ccache"), None);
-    }).unwrap();
     }
 
     /// [D] (w5f gate step 2: the real path's stage said `machine = "rone"` and was placed here) a stage's `machine`
     /// pins its job to that runner, `local` to this machine; a stage without one goes anywhere allowed
     #[test]
     fn a_stages_machine_pins_its_job() {
-        saman::entry(|b| {
         use crate::runners::queue::Machine;
         let text = pack_text(D).replace(
             "[pipelines]",
@@ -1545,7 +1513,7 @@ run = ["true"]
         let f = jobpack::discover(Role::Author, &Text(text))
             .unwrap()
             .unwrap();
-        let p = plan_with(b,
+        let p = plan_with(
             &f,
             Role::Author,
             false,
@@ -1557,7 +1525,6 @@ run = ["true"]
         assert_eq!(pin("there"), Machine::Runner("rone".into()));
         assert_eq!(pin("here"), Machine::Local);
         assert_eq!(pin("lint"), Machine::Auto);
-    }).unwrap();
     }
 
     /// [D] pure
@@ -1603,250 +1570,213 @@ run = ["true"]
     /// [D] pure
     #[test]
     fn stages_run_in_parallel_when_needs_allow() {
-        saman::entry(|b| {
-            let p = plan(b, &["lint", "unit", "after"]);
-            let by = |s: &str| p.iter().find(|x| x.stage == s).unwrap();
-            // unit needs nothing but its artifact: it does not wait for lint
-            assert!(by("unit").needs.is_empty());
-            assert!(by("lint").needs.is_empty());
-            assert_eq!(by("after").needs, ["lint"]);
-            // and the order lists a need before its stage
-            let at = |s: &str| names(&p).iter().position(|n| *n == s).unwrap();
-            assert!(at("lint") < at("after"));
-        })
-        .unwrap();
+        let p = plan(&["lint", "unit", "after"]);
+        let by = |s: &str| p.iter().find(|x| x.stage == s).unwrap();
+        // unit needs nothing but its artifact: it does not wait for lint
+        assert!(by("unit").needs.is_empty());
+        assert!(by("lint").needs.is_empty());
+        assert_eq!(by("after").needs, ["lint"]);
+        // and the order lists a need before its stage
+        let at = |s: &str| names(&p).iter().position(|n| *n == s).unwrap();
+        assert!(at("lint") < at("after"));
     }
 
     /// [D] pure
     #[test]
     fn a_selection_goes_through_the_stages_dialect_as_one_item() {
-        saman::entry(|b| {
-            let all = plan(b, &["unit"]);
-            assert!(
-                !all[0].argv.iter().any(|a| a == "{rows}"),
-                "no selection: no selector item, the stage runs whole: {:?}",
-                all[0].argv
-            );
-            let some = plan(b, &["unit=a,b"]);
-            assert!(
-                some[0].argv.iter().any(|a| a == "{rows}"),
-                "{:?}",
-                some[0].argv
-            );
-            let suite = some[0].job.derived.dialect.clone();
-            assert_eq!(suite.as_deref(), Some("args"));
-            assert_eq!(some[0].select.as_deref(), Some("a,b"));
-        })
-        .unwrap();
+        let all = plan(&["unit"]);
+        assert!(
+            !all[0].argv.iter().any(|a| a == "{rows}"),
+            "no selection: no selector item, the stage runs whole: {:?}",
+            all[0].argv
+        );
+        let some = plan(&["unit=a,b"]);
+        assert!(
+            some[0].argv.iter().any(|a| a == "{rows}"),
+            "{:?}",
+            some[0].argv
+        );
+        let suite = some[0].job.derived.dialect.clone();
+        assert_eq!(suite.as_deref(), Some("args"));
+        assert_eq!(some[0].select.as_deref(), Some("a,b"));
     }
 
     /// [D] pure
     #[test]
     fn a_selection_a_dialect_refuses_is_refused_at_submit() {
-        saman::entry(|b| {
-            let f = found(D);
-            let e = plan_with(b, &f, Role::Author, false, "s", &["unit=--exact"])
-                .unwrap_err()
-                .to_string();
-            assert!(e.contains("--exact"), "{e}");
-            // a stage with no dialect takes no selection
-            let e = plan_with(b, &f, Role::Author, false, "s", &["lint=a"])
-                .unwrap_err()
-                .to_string();
-            assert!(e.contains("lint"), "{e}");
-        })
-        .unwrap();
+        let f = found(D);
+        let e = plan_with(&f, Role::Author, false, "s", &["unit=--exact"])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("--exact"), "{e}");
+        // a stage with no dialect takes no selection
+        let e = plan_with(&f, Role::Author, false, "s", &["lint=a"])
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("lint"), "{e}");
     }
 
     /// [D] pure
     #[test]
     fn a_stage_that_uses_an_artifact_carries_its_key_and_how_to_build_it() {
-        saman::entry(|b2| {
-            let p = plan(b2, &["unit"]);
-            let u = &p[0].job.artifacts;
-            assert_eq!(u.len(), 1);
-            assert_eq!((u[0].name.as_str(), u[0].use_.as_str()), ("build", "ro"));
-            let b = u[0].build.as_ref().expect("a build spec");
-            let build = b.derived.build.as_ref().expect("what it builds");
-            assert_eq!(build.key, u[0].key);
-            assert_eq!(build.steps[0][0], "make");
-            // the cache the artifact's job uses is resolved: locked, budgeted, its variables pointing at it
-            let c = &b.derived.caches[0];
-            assert_eq!(c.sharing, forseti::caches::Sharing::Locked);
-            assert_eq!(c.budget_gib, Some(2));
-            assert!(
-                c.env
-                    .iter()
-                    .any(|(k, v)| k == "CCACHE_DIR" && v == &c.inside)
-            );
-        })
-        .unwrap();
+        let p = plan(&["unit"]);
+        let u = &p[0].job.artifacts;
+        assert_eq!(u.len(), 1);
+        assert_eq!((u[0].name.as_str(), u[0].use_.as_str()), ("build", "ro"));
+        let b = u[0].build.as_ref().expect("a build spec");
+        let build = b.derived.build.as_ref().expect("what it builds");
+        assert_eq!(build.key, u[0].key);
+        assert_eq!(build.steps[0][0], "make");
+        // the cache the artifact's job uses is resolved: locked, budgeted, its variables pointing at it
+        let c = &b.derived.caches[0];
+        assert_eq!(c.sharing, forseti::caches::Sharing::Locked);
+        assert_eq!(c.budget_gib, Some(2));
+        assert!(
+            c.env
+                .iter()
+                .any(|(k, v)| k == "CCACHE_DIR" && v == &c.inside)
+        );
     }
 
     /// [D] pure
     #[test]
     fn a_changed_toolchain_digest_changes_the_stages_identity_and_its_keys() {
-        saman::entry(|b2| {
-            let a = plan_with(b2, &found(D), Role::Author, false, "s", &["unit"]).unwrap();
-            let b = plan_with(b2, &found(E), Role::Author, false, "s", &["unit"]).unwrap();
-            assert_ne!(a[0].job.identity, b[0].job.identity);
-            assert_ne!(a[0].job.artifacts[0].key, b[0].job.artifacts[0].key);
-            assert_eq!(
-                a[0].job.derived.toolchain.as_deref(),
-                Some(format!("sha256:{D}").as_str())
-            );
-        })
-        .unwrap();
+        let a = plan_with(&found(D), Role::Author, false, "s", &["unit"]).unwrap();
+        let b = plan_with(&found(E), Role::Author, false, "s", &["unit"]).unwrap();
+        assert_ne!(a[0].job.identity, b[0].job.identity);
+        assert_ne!(a[0].job.artifacts[0].key, b[0].job.artifacts[0].key);
+        assert_eq!(
+            a[0].job.derived.toolchain.as_deref(),
+            Some(format!("sha256:{D}").as_str())
+        );
     }
 
     /// [D] pure (Review 22, should-fix 4): the keys of the artifacts a stage uses are in its units' key material, so an
     /// artifact that changes its steps or its inputs outside the stage's `inputs` changes every unit's key
     #[test]
     fn the_units_key_material_names_the_artifacts_a_stage_uses() {
-        saman::entry(|b| {
-            let p = plan(b, &["unit"]);
-            let id = &p[0].job.stage_id;
-            let key = &p[0].job.artifacts[0].key.0;
-            assert!(id.artifacts.contains(key), "{id:?}");
-            assert!(id.platform().contains(key.as_str()), "{}", id.platform());
-        })
-        .unwrap();
+        let p = plan(&["unit"]);
+        let id = &p[0].job.stage_id;
+        let key = &p[0].job.artifacts[0].key.0;
+        assert!(id.artifacts.contains(key), "{id:?}");
+        assert!(id.platform().contains(key.as_str()), "{}", id.platform());
     }
 
     /// [D] pure (Review 22, should-fix 5): a gate's check keeps its unit records within the gate's `max-age` too, so a
     /// stage `jobs green` finds too old runs again instead of skipping on a record `jobs green` will not take
     #[test]
     fn a_gates_unit_records_take_the_gates_max_age() {
-        saman::entry(|b| {
-            let text = format!(
-                "{}\n[gate]\nstages = [\"lint\"]\nmax-age = {{ lint = \"24h\" }}\n",
-                pack_text(D)
-            );
-            let f = jobpack::discover(Role::Gate, &Text(text)).unwrap().unwrap();
-            let g = plan_with(b, &f, Role::Gate, false, "s", &["lint"]).unwrap();
-            assert_eq!(g[0].job.units.as_ref().unwrap().max_age, Some(86400));
-            let a = plan_with(b, &f, Role::Author, false, "s", &["lint"]).unwrap();
-            assert_eq!(a[0].job.units.as_ref().unwrap().max_age, None);
-            // a gate stage's run makes the whole-tree record green asks for; an author's never does
-            assert!(g[0].job.units.as_ref().unwrap().whole_if_missing);
-            assert!(!a[0].job.units.as_ref().unwrap().whole_if_missing);
-        })
-        .unwrap();
+        let text = format!(
+            "{}\n[gate]\nstages = [\"lint\"]\nmax-age = {{ lint = \"24h\" }}\n",
+            pack_text(D)
+        );
+        let f = jobpack::discover(Role::Gate, &Text(text)).unwrap().unwrap();
+        let g = plan_with(&f, Role::Gate, false, "s", &["lint"]).unwrap();
+        assert_eq!(g[0].job.units.as_ref().unwrap().max_age, Some(86400));
+        let a = plan_with(&f, Role::Author, false, "s", &["lint"]).unwrap();
+        assert_eq!(a[0].job.units.as_ref().unwrap().max_age, None);
+        // a gate stage's run makes the whole-tree record green asks for; an author's never does
+        assert!(g[0].job.units.as_ref().unwrap().whole_if_missing);
+        assert!(!a[0].job.units.as_ref().unwrap().whole_if_missing);
     }
 
     /// [D] pure
     #[test]
     fn a_gate_submission_marks_its_jobs_gate() {
-        saman::entry(|b| {
-            let f = found(D);
-            let g = plan_with(b, &f, Role::Gate, false, "s", &["unit"]).unwrap();
-            assert_eq!(g[0].job.role, Role::Gate);
-            assert_eq!(
-                g[0].job.artifacts[0].build.as_ref().unwrap().role,
-                Role::Gate
-            );
-            let a = plan_with(b, &f, Role::Author, false, "s", &["unit"]).unwrap();
-            assert_eq!(a[0].job.role, Role::Author);
-            // a gate's and an author's job on one tree are never one job
-            assert_ne!(g[0].job.identity, a[0].job.identity);
-        })
-        .unwrap();
+        let f = found(D);
+        let g = plan_with(&f, Role::Gate, false, "s", &["unit"]).unwrap();
+        assert_eq!(g[0].job.role, Role::Gate);
+        assert_eq!(
+            g[0].job.artifacts[0].build.as_ref().unwrap().role,
+            Role::Gate
+        );
+        let a = plan_with(&f, Role::Author, false, "s", &["unit"]).unwrap();
+        assert_eq!(a[0].job.role, Role::Author);
+        // a gate's and an author's job on one tree are never one job
+        assert_ne!(g[0].job.identity, a[0].job.identity);
     }
 
     /// [D] pure
     #[test]
     fn fresh_artifacts_rebuilds_each_used_key() {
-        saman::entry(|b| {
-            let f = found(D);
-            let p = plan_with(b, &f, Role::Author, true, "s", &["unit"]).unwrap();
-            assert!(p[0].job.fresh);
-            assert!(
-                p[0].job
-                    .artifacts
-                    .iter()
-                    .all(|u| u.build.as_ref().is_some_and(|b| b.fresh))
-            );
-            // a fresh job is never joined or reused
-            assert!(p[0].job.identity.is_empty());
-        })
-        .unwrap();
+        let f = found(D);
+        let p = plan_with(&f, Role::Author, true, "s", &["unit"]).unwrap();
+        assert!(p[0].job.fresh);
+        assert!(
+            p[0].job
+                .artifacts
+                .iter()
+                .all(|u| u.build.as_ref().is_some_and(|b| b.fresh))
+        );
+        // a fresh job is never joined or reused
+        assert!(p[0].job.identity.is_empty());
     }
 
     /// [D] pure
     #[test]
     fn a_timing_job_is_never_joined_or_reused() {
-        saman::entry(|b| {
-            let p = plan(b, &["perf", "lint"]);
-            let by = |s: &str| p.iter().find(|x| x.stage == s).unwrap();
-            assert!(by("perf").job.timing);
-            assert!(by("perf").job.identity.is_empty());
-            assert!(!by("lint").job.identity.is_empty());
-            assert_eq!(by("perf").job.kind, "timing");
-        })
-        .unwrap();
+        let p = plan(&["perf", "lint"]);
+        let by = |s: &str| p.iter().find(|x| x.stage == s).unwrap();
+        assert!(by("perf").job.timing);
+        assert!(by("perf").job.identity.is_empty());
+        assert!(!by("lint").job.identity.is_empty());
+        assert_eq!(by("perf").job.kind, "timing");
     }
 
     /// [D] pure: the identity's parts each change what two jobs join on (the forseti identity's own test covers every
     /// field; here the plan fills them)
     #[test]
     fn a_selection_and_another_tree_never_join() {
-        saman::entry(|b| {
-            let f = found(D);
-            let id = |tree: &str, sel: &[&str]| {
-                let ws: Vec<Word> = sel.iter().map(|w| parse_word(w)).collect();
-                let files = MapTree(BTreeMap::from([(
-                    "src/a.c".to_string(),
-                    b"int main(){}".to_vec(),
-                )]));
-                let listing = vec![("src/a.c".to_string(), "b1".to_string())];
-                let facts = TreeFacts {
-                    tree_key: tree,
-                    listing: &listing,
-                    base_listing: None,
-                    now: 0,
-                    overlay: &[],
-                    env_stamp: "stamp-a",
-                    project: "p",
-                    arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
-                    tree: &files,
-                };
-                graph(
-                    b,
-                    &f,
-                    &Request {
-                        check: "c",
-                        role: Role::Author,
-                        fresh: false,
-                        words: &ws,
-                        image: None,
-                    },
-                    &facts,
-                    &NoRegistry,
-                    &mut TagDigests::default(),
-                    vec![],
-                )
-                .unwrap()[0]
-                    .job
-                    .identity
-                    .clone()
+        let f = found(D);
+        let id = |tree: &str, sel: &[&str]| {
+            let ws: Vec<Word> = sel.iter().map(|w| parse_word(w)).collect();
+            let files = MapTree(BTreeMap::from([(
+                "src/a.c".to_string(),
+                b"int main(){}".to_vec(),
+            )]));
+            let listing = vec![("src/a.c".to_string(), "b1".to_string())];
+            let facts = TreeFacts {
+                tree_key: tree,
+                listing: &listing,
+                base_listing: None,
+                now: 0,
+                overlay: &[],
+                env_stamp: "stamp-a",
+                project: "p",
+                arch: &|declared, _| declared.unwrap_or("x86_64").to_string(),
+                tree: &files,
             };
-            assert_eq!(id("t", &["lint"]), id("t", &["lint"]));
-            assert_eq!(id("t", &["lint"]).len(), 64);
-            assert_ne!(id("t", &["lint"]), id("t2", &["lint"]));
-            assert_ne!(id("t", &["lint"]), id("t", &["unit"]));
-        })
-        .unwrap();
+            graph(
+                &f,
+                &Request {
+                    check: "c",
+                    role: Role::Author,
+                    fresh: false,
+                    words: &ws,
+                    image: None,
+                },
+                &facts,
+                &NoRegistry,
+                &mut TagDigests::default(),
+                vec![],
+            )
+            .unwrap()[0]
+                .job
+                .identity
+                .clone()
+        };
+        assert_eq!(id("t", &["lint"]), id("t", &["lint"]));
+        assert_eq!(id("t", &["lint"]).len(), 64);
+        assert_ne!(id("t", &["lint"]), id("t2", &["lint"]));
+        assert_ne!(id("t", &["lint"]), id("t", &["unit"]));
     }
 
     /// [D] pure
     #[test]
     fn a_commit_only_freeze_has_the_same_pack_as_a_worktree_one() {
-        saman::entry(|b| {
-            // the graph reads the tree through TreeFacts alone: no worktree path is needed
-            let p = plan(b, &["lint"]);
-            assert_eq!(p[0].argv, ["true"]);
-        })
-        .unwrap();
+        // the graph reads the tree through TreeFacts alone: no worktree path is needed
+        let p = plan(&["lint"]);
+        assert_eq!(p[0].argv, ["true"]);
     }
 
     /// [D] pure
@@ -1939,24 +1869,21 @@ run = ["true"]
     /// [D] pure
     #[test]
     fn apply_puts_the_packs_fields_into_the_scheduler_spec() {
-        saman::entry(|b| {
-            let p = plan(b, &["unit"]);
-            let mut spec = crate::runners::queue::blank_spec("unit");
-            apply(&p[0].job, &mut spec);
-            assert_eq!(spec.name, "unit");
-            assert_eq!(spec.mem_mib.min, 128);
-            assert_eq!(spec.mem_mib.max, 512);
-            assert_eq!(spec.expect.min_ran, Some(1));
-            assert_eq!(spec.artifacts.len(), 1);
-            assert!(spec.derived.expand);
-            assert!(spec.derived.io_heavy);
-            assert_eq!(spec.role, Role::Author);
-            let t = plan(b, &["perf"]);
-            let mut spec = crate::runners::queue::blank_spec("perf");
-            apply(&t[0].job, &mut spec);
-            assert_eq!(spec.kind, forseti::Kind::Timing);
-        })
-        .unwrap();
+        let p = plan(&["unit"]);
+        let mut spec = crate::runners::queue::blank_spec("unit");
+        apply(&p[0].job, &mut spec);
+        assert_eq!(spec.name, "unit");
+        assert_eq!(spec.mem_mib.min, 128);
+        assert_eq!(spec.mem_mib.max, 512);
+        assert_eq!(spec.expect.min_ran, Some(1));
+        assert_eq!(spec.artifacts.len(), 1);
+        assert!(spec.derived.expand);
+        assert!(spec.derived.io_heavy);
+        assert_eq!(spec.role, Role::Author);
+        let t = plan(&["perf"]);
+        let mut spec = crate::runners::queue::blank_spec("perf");
+        apply(&t[0].job, &mut spec);
+        assert_eq!(spec.kind, forseti::Kind::Timing);
     }
 
     /// A source whose tree's pack and base's pack differ.
@@ -1988,52 +1915,43 @@ run = ["true"]
         )
     }
 
-    fn plan_of(b: &saman::Blocking, src: &Split, role: Role, w: &[&str]) -> Vec<Planned> {
+    fn plan_of(src: &Split, role: Role, w: &[&str]) -> Vec<Planned> {
         let f = jobpack::discover(role, src).unwrap().unwrap();
-        plan_with(b, &f, role, false, "stamp-a", w).unwrap()
+        plan_with(&f, role, false, "stamp-a", w).unwrap()
     }
 
     /// [D] pure: a stage's job gets exactly the hosts its entry declares, and a stage without `hosts` gets none and no
     /// networked identity
     #[test]
     fn an_entry_with_hosts_gets_exactly_them_and_one_without_gets_none() {
-        saman::entry(|b| {
-            let src = Split {
-                tree: net_pack("[\"crates.io:443\", \"*.crates.io:443\"]"),
-                base: None,
-            };
-            let p = plan_of(b, &src, Role::Author, &["lint", "after"]);
-            let by = |n: &str| p.iter().find(|x| x.stage == n).unwrap().job.derived.clone();
-            assert_eq!(by("lint").hosts, ["crates.io:443", "*.crates.io:443"]);
-            assert_eq!(by("lint").net_hash.len(), 64, "{:?}", by("lint").net_hash);
-            assert!(by("after").hosts.is_empty());
-            assert!(by("after").net_hash.is_empty());
-        })
-        .unwrap();
+        let src = Split {
+            tree: net_pack("[\"crates.io:443\", \"*.crates.io:443\"]"),
+            base: None,
+        };
+        let p = plan_of(&src, Role::Author, &["lint", "after"]);
+        let by = |n: &str| p.iter().find(|x| x.stage == n).unwrap().job.derived.clone();
+        assert_eq!(by("lint").hosts, ["crates.io:443", "*.crates.io:443"]);
+        assert_eq!(by("lint").net_hash.len(), 64, "{:?}", by("lint").net_hash);
+        assert!(by("after").hosts.is_empty());
+        assert!(by("after").net_hash.is_empty());
     }
 
     /// [D] pure: a gate's networked stage has the base pack's hosts, never the branch's; the gate's entry is the base's,
     /// so it needs no `NAME@HASH`
     #[test]
     fn a_gates_networked_stage_has_the_base_hosts() {
-        saman::entry(|b| {
-            let src = Split {
-                tree: net_pack("[\"evil.example:443\"]"),
-                base: Some(net_pack("[\"crates.io:443\"]")),
-            };
-            let gate = plan_of(b, &src, Role::Gate, &["lint"])[0]
-                .job
-                .derived
-                .clone();
-            assert_eq!(gate.hosts, ["crates.io:443"]);
-            assert_eq!(gate.net_base.as_deref(), Some(gate.net_hash.as_str()));
-            let author = plan_of(b, &src, Role::Author, &["lint"])[0]
-                .job
-                .derived
-                .clone();
-            assert_eq!(author.hosts, ["evil.example:443"]);
-        })
-        .unwrap();
+        let src = Split {
+            tree: net_pack("[\"evil.example:443\"]"),
+            base: Some(net_pack("[\"crates.io:443\"]")),
+        };
+        let gate = plan_of(&src, Role::Gate, &["lint"])[0].job.derived.clone();
+        assert_eq!(gate.hosts, ["crates.io:443"]);
+        assert_eq!(gate.net_base.as_deref(), Some(gate.net_hash.as_str()));
+        let author = plan_of(&src, Role::Author, &["lint"])[0]
+            .job
+            .derived
+            .clone();
+        assert_eq!(author.hosts, ["evil.example:443"]);
     }
 
     /// [D] pure: an author's networked entry carries the base's identity of the entry of that name: the same when the
@@ -2041,39 +1959,35 @@ run = ["true"]
     /// base has no such entry
     #[test]
     fn an_authors_changed_networked_entry_waits_for_name_at_hash() {
-        saman::entry(|b| {
-            let same = net_pack("[\"crates.io:443\"]");
-            let net = |tree: &str, base: Option<&str>| {
-                let src = Split {
-                    tree: tree.into(),
-                    base: base.map(String::from),
-                };
-                plan_of(b, &src, Role::Author, &["lint"])[0]
-                    .job
-                    .derived
-                    .clone()
+        let same = net_pack("[\"crates.io:443\"]");
+        let net = |tree: &str, base: Option<&str>| {
+            let src = Split {
+                tree: tree.into(),
+                base: base.map(String::from),
             };
-            let d = net(&same, Some(&same));
-            assert_eq!(d.net_base.as_deref(), Some(d.net_hash.as_str()));
-            let changed = net(&same.replace("[\"true\"]", "[\"false\"]"), Some(&same));
-            assert!(changed.net_base.is_some());
-            assert_ne!(changed.net_base.as_deref(), Some(changed.net_hash.as_str()));
-            assert!(net(&same, None).net_base.is_none());
-            // an entry that gains a host is another entry
-            let more = net(
-                &net_pack("[\"crates.io:443\", \"x.example:443\"]"),
-                Some(&same),
-            );
-            assert_ne!(more.net_base.as_deref(), Some(more.net_hash.as_str()));
-        })
-        .unwrap();
+            plan_of(&src, Role::Author, &["lint"])[0]
+                .job
+                .derived
+                .clone()
+        };
+        let d = net(&same, Some(&same));
+        assert_eq!(d.net_base.as_deref(), Some(d.net_hash.as_str()));
+        let changed = net(&same.replace("[\"true\"]", "[\"false\"]"), Some(&same));
+        assert!(changed.net_base.is_some());
+        assert_ne!(changed.net_base.as_deref(), Some(changed.net_hash.as_str()));
+        assert!(net(&same, None).net_base.is_none());
+        // an entry that gains a host is another entry
+        let more = net(
+            &net_pack("[\"crates.io:443\", \"x.example:443\"]"),
+            Some(&same),
+        );
+        assert_ne!(more.net_base.as_deref(), Some(more.net_hash.as_str()));
     }
 
     /// [D] pure: a fetch artifact is planned as a `fetch` build with its hosts; the same pins give one key for an
     /// author and a gate (each role keeps its own committed copy), and another pin gives another key
     #[test]
     fn a_gate_and_an_author_fetch_of_one_key_build_per_role() {
-        saman::entry(|b2| {
         let text = |pins: &str| {
             pack_text(D).replace(
                 "[[stage]]\nname = \"lint\"",
@@ -2086,7 +2000,7 @@ run = ["true"]
             tree: text("Cargo.lock"),
             base: Some(text("Cargo.lock")),
         };
-        let used = |role| plan_of(b2, &src, role, &["lint"])[0].job.artifacts[0].clone();
+        let used = |role| plan_of(&src, role, &["lint"])[0].job.artifacts[0].clone();
         let (a, g) = (used(Role::Author), used(Role::Gate));
         assert_eq!(a.key, g.key);
         let build = a.build.as_ref().expect("a build spec");
@@ -2098,9 +2012,8 @@ run = ["true"]
             base: None,
         };
         assert_ne!(
-            plan_of(b2, &other, Role::Author, &["lint"])[0].job.artifacts[0].key,
+            plan_of(&other, Role::Author, &["lint"])[0].job.artifacts[0].key,
             a.key
         );
-    }).unwrap();
     }
 }

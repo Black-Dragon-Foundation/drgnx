@@ -205,48 +205,45 @@ mod tests {
     // none of it
     #[test]
     fn health_allow_lists_and_features_are_the_stores_own_rows_not_kv() {
-        saman::entry(|b| {
-            let dir = tempfile::tempdir().unwrap();
-            {
-                let mut s = store(b, dir.path());
-                s.set_health("r1", Some(&Health::Unproven)).unwrap();
-                s.put_allow("p1", "image", &["sha256:aa".into(), "sha256:bb".into()])
-                    .unwrap();
-                s.put_allow("p1", "host", &["h".into()]).unwrap();
-                s.put_allow("p2", "image", &["sha256:cc".into()]).unwrap();
-                s.put_local_features("p1", &["podman".into()]).unwrap();
-                assert_eq!(s.kv_count(), 0, "no kv row of the runners' state");
-            }
-            let mut s = reload(b, dir.path());
-            assert_eq!(s.health("r1"), Health::Unproven);
-            assert_eq!(
-                s.allow_rows(),
-                vec![
-                    ("p1".to_string(), "host".to_string(), vec!["h".to_string()]),
-                    (
-                        "p1".to_string(),
-                        "image".to_string(),
-                        vec!["sha256:aa".to_string(), "sha256:bb".to_string()]
-                    ),
-                    (
-                        "p2".to_string(),
-                        "image".to_string(),
-                        vec!["sha256:cc".to_string()]
-                    ),
-                ]
-            );
-            assert_eq!(
-                s.local_feature_rows(),
-                vec![("p1".to_string(), vec!["podman".to_string()])]
-            );
-            // an emptied list and a runner gone leave no row
-            s.put_allow("p2", "image", &[]).unwrap();
-            s.put_local_features("p1", &[]).unwrap();
-            s.set_health("r1", None).unwrap();
-            assert_eq!(s.allow_rows().len(), 2);
-            assert!(s.local_feature_rows().is_empty());
-            assert_eq!(s.kv_count(), 0);
-        })
-        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let mut s = store(dir.path());
+            s.set_health("r1", Some(&Health::Unproven)).unwrap();
+            s.put_allow("p1", "image", &["sha256:aa".into(), "sha256:bb".into()])
+                .unwrap();
+            s.put_allow("p1", "host", &["h".into()]).unwrap();
+            s.put_allow("p2", "image", &["sha256:cc".into()]).unwrap();
+            s.put_local_features("p1", &["podman".into()]).unwrap();
+            assert_eq!(s.kv_count(), 0, "no kv row of the runners' state");
+        }
+        let mut s = reload(dir.path());
+        assert_eq!(s.health("r1"), Health::Unproven);
+        assert_eq!(
+            s.allow_rows(),
+            vec![
+                ("p1".to_string(), "host".to_string(), vec!["h".to_string()]),
+                (
+                    "p1".to_string(),
+                    "image".to_string(),
+                    vec!["sha256:aa".to_string(), "sha256:bb".to_string()]
+                ),
+                (
+                    "p2".to_string(),
+                    "image".to_string(),
+                    vec!["sha256:cc".to_string()]
+                ),
+            ]
+        );
+        assert_eq!(
+            s.local_feature_rows(),
+            vec![("p1".to_string(), vec!["podman".to_string()])]
+        );
+        // an emptied list and a runner gone leave no row
+        s.put_allow("p2", "image", &[]).unwrap();
+        s.put_local_features("p1", &[]).unwrap();
+        s.set_health("r1", None).unwrap();
+        assert_eq!(s.allow_rows().len(), 2);
+        assert!(s.local_feature_rows().is_empty());
+        assert_eq!(s.kv_count(), 0);
     }
 }

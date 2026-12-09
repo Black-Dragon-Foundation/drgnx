@@ -46,8 +46,9 @@ pub(super) enum Msg {
 /// starts and evicts nothing.
 pub(super) type Effects = Ticked;
 
-/// A closure the owner thread runs over the queue and its state.
-pub(super) type OwnerFn = Box<dyn FnOnce(&Queue, &mut Core) + Send>;
+/// A closure the owner thread runs over the queue and its state, with the owner thread's [`saman::Blocking`] token: the
+/// token never crosses from the asking thread (it is not `Send`), so the owner gives its own.
+pub(super) type OwnerFn = Box<dyn FnOnce(&saman::Blocking, &Queue, &mut Core) + Send>;
 
 pub(crate) struct Core {
     /// Every job's one truth ([`super::job::Store`]): the queue keeps no job of its own, and reads it at every look.

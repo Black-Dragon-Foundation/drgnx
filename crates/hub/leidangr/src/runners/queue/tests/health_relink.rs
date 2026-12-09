@@ -8,7 +8,7 @@ use super::*;
 use sleipnir::proto::{AttemptInfo, AttemptState};
 
 /// Runner NAME's `hello-ok` at NOW, listing ATTEMPTS.
-fn hello_listing(b: &saman::Blocking, q: &Queue, name: &str, attempts: Vec<AttemptInfo>, now: u64) {
+fn hello_listing(q: &Queue, name: &str, attempts: Vec<AttemptInfo>, now: u64) {
     let f = Frame::HelloOk {
         version: PROTO_VERSION,
         bundle: String::new(),
@@ -19,7 +19,7 @@ fn hello_listing(b: &saman::Blocking, q: &Queue, name: &str, attempts: Vec<Attem
         attempts,
         missing: vec![],
     };
-    frame(b, q, name, f, now);
+    frame(q, name, f, now);
 }
 
 // [D] pure: a health check's canary is the hub's own kind of job, never a user's

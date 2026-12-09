@@ -151,25 +151,17 @@ fn variant_of(s: &Submit, kind: &str) -> Variant {
 }
 
 /// Runner NAME linked, said hello and is ready.
-fn up(b: &saman::Blocking, q: &Arc<Queue>, name: &str) {
+fn up(q: &Arc<Queue>, name: &str) {
     add(q, name, 600);
-    hello(b, q, name, true, 100);
-    ready(b, q, name, 8000, &[], &[], 100);
+    hello(q, name, true, 100);
+    ready(q, name, 8000, &[], &[], 100);
 }
 
 /// The build of key C on RUNNER commits and passes at NOW.
-fn build_passes(
-    b2: &saman::Blocking,
-    q: &Queue,
-    runner: &str,
-    c: char,
-    variant: Variant,
-    kind: &str,
-    now: u64,
-) {
+fn build_passes(q: &Queue, runner: &str, c: char, variant: Variant, kind: &str, now: u64) {
     let b = building(q, c, variant, runner);
-    frame(b2, q, runner, committed(P, &key(c), variant, kind), now);
-    finished_on(b2, q, runner, &b, "Pass", now);
+    frame(q, runner, committed(P, &key(c), variant, kind), now);
+    finished_on(q, runner, &b, "Pass", now);
 }
 
 // ---- Task 4: the store, its frames, restart and hello
@@ -941,7 +933,7 @@ fn build_needs(mut s: Submit, mib: u64) -> Submit {
 
 /// Consumer X1 is held on this machine for input C, whose build can't start here: the build runs on r1 (its copy there
 /// is building, none here), and once r1 commits it, the copy comes here from r1; X1 never ends.
-fn built_on_r1_and_copied_here(b: &saman::Blocking, q: &Arc<Queue>, c: char, v: Variant) {
+fn built_on_r1_and_copied_here(q: &Arc<Queue>, c: char, v: Variant) {
     assert!(
         !matches!(copy_on(q, c, v, LOCAL), Some(CopyState::Building { .. })),
         "a build here that can't start: {:?}",
@@ -953,8 +945,8 @@ fn built_on_r1_and_copied_here(b: &saman::Blocking, q: &Arc<Queue>, c: char, v: 
         copies(q, c, v)
     );
     assert_eq!(held_on(q, "x1").map(|(m, _)| m).as_deref(), Some(LOCAL));
-    build_passes(b, q, "r1", c, v, "command", 105);
-    q.tick(b, 106);
+    build_passes(q, "r1", c, v, "command", 105);
+    q.tick(106);
     assert!(
         matches!(
             copy_on(q, c, v, LOCAL),

@@ -191,21 +191,13 @@ pub struct LogFeed {
 
 impl LogFeed {
     /// The log of JOB (attempt ATTEMPT), kept at PATH, now ends at TO; the runner read the new bytes at AT_MS.
-    pub fn wrote(
-        &self,
-        b: &saman::Blocking,
-        job: &str,
-        attempt: u32,
-        path: &Path,
-        to: u64,
-        at_ms: u64,
-    ) {
+    pub fn wrote(&self, job: &str, attempt: u32, path: &Path, to: u64, at_ms: u64) {
         let mut subs = saman::lock(&self.subs);
         let mut gone = Vec::new();
         for (key, sub) in subs.iter_mut().filter(|(k, _)| k.1 == job) {
             let alive = sub.drain();
             sub.attempt = attempt;
-            sub.take(b, job, path, to, at_ms, false);
+            sub.take(job, path, to, at_ms, false);
             if !(alive && sub.drain()) {
                 gone.push(key.clone());
             }
@@ -244,7 +236,7 @@ impl LogFeed {
         };
         // the read of the bytes and the entry in the map are one step under the lock, so no write falls between them
         let mut subs = saman::lock(&self.subs);
-        sub.take(b, job, path, len, 0, ended.is_some());
+        sub.take(job, path, len, 0, ended.is_some());
         if let Some(status) = ended {
             sub.push_end(job, len, status);
             // an end that the client could not take now is not kept: it reads the job's row
@@ -271,7 +263,7 @@ impl LogFeed {
 
     /// Job JOB ended with its log at END bytes (kept at PATH): its subscribers get what is left and the end, and are
     /// done. What a backed-up connection could not take then is lost with the subscription: it reads the job's row.
-    pub fn ended(&self, b: &saman::Blocking, job: &str, path: &Path, end: u64, status: ExecStatus) {
+    pub fn ended(&self, job: &str, path: &Path, end: u64, status: ExecStatus) {
         let mut subs = saman::lock(&self.subs);
         let keys: Vec<(u64, String)> = subs.keys().filter(|k| k.1 == job).cloned().collect();
         for key in keys {
@@ -279,7 +271,7 @@ impl LogFeed {
                 continue;
             };
             if sub.drain() {
-                sub.take(b, job, path, end, 0, true);
+                sub.take(job, path, end, 0, true);
                 sub.push_end(job, end, status);
                 sub.drain();
             }
@@ -388,7 +380,7 @@ mod tests {
             feed.subscribe(b, 1, "j1", &log, 0, None, p.sink()).unwrap();
             let write = lines(2048);
             let to = append(b, &log, &write);
-            feed.wrote(b, "j1", 1, &log, to, 5);
+            feed.wrote("j1", 1, &log, to, 5);
             let chunks = p.chunks();
             assert!(chunks.len() >= 4, "{} chunks", chunks.len());
             for c in &chunks {
@@ -405,7 +397,7 @@ mod tests {
                 .unwrap();
             let line = vec![b'a'; 100 * 1024];
             let to = append(b, &long, &line);
-            feed.wrote(b, "j2", 1, &long, to, 6);
+            feed.wrote("j2", 1, &long, to, 6);
             let chunks = q.chunks();
             assert_eq!(chunks.len(), 2, "{} chunks", chunks.len());
             assert!(chunks.iter().all(|c| c.text.len() <= CHUNK));
@@ -427,7 +419,7 @@ mod tests {
             write.extend_from_slice("é".as_bytes());
             write.extend_from_slice(b"bbbbbbbbbb");
             let to = append(b, &log, &write);
-            feed.wrote(b, "j1", 1, &log, to, 0);
+            feed.wrote("j1", 1, &log, to, 0);
             let chunks = p.chunks();
             assert_eq!(chunks.len(), 2, "{} chunks", chunks.len());
             assert_eq!(chunks[0].to, (CHUNK - 1) as u64, "cut before the é");
@@ -450,7 +442,7 @@ mod tests {
         let mut end = 0;
         for _ in 0..300 {
             end = append(b, &log, b"line\n");
-            feed.wrote(b, "j1", 1, &log, end, 0);
+            feed.wrote("j1", 1, &log, end, 0);
         }
         assert_eq!(end, 1500);
         let queued = feed.queued(1, "j1");
@@ -470,7 +462,7 @@ mod tests {
         // the client reads again: the next chunk starts at the resync's end
         p.backed.store(false, Ordering::SeqCst);
         let end = append(b, &log, b"after\n");
-        feed.wrote(b, "j1", 1, &log, end, 0);
+        feed.wrote("j1", 1, &log, end, 0);
         let got = p.events();
         assert!(
             matches!(got.first(), Some(FeedEvent::Resync(r)) if r.end == 1500),
@@ -531,7 +523,7 @@ mod tests {
             assert_eq!(s.from, 5);
             assert_eq!(p.text(), "one\ntwo\n");
             let end = append(b, &log, b"three\n");
-            feed.wrote(b, "j1", 1, &log, end, 0);
+            feed.wrote("j1", 1, &log, end, 0);
             assert_eq!(p.text(), "one\ntwo\nthree\n");
             let chunks = p.chunks();
             assert_eq!(chunks.last().map(|c| (c.from, c.to)), Some((13, 19)));
@@ -579,7 +571,7 @@ mod tests {
             let p = Probe::new(false);
             feed.subscribe(b, 1, "j1", &log, 0, None, p.sink()).unwrap();
             let end = append(b, &log, b"last\n");
-            feed.ended(b, "j1", &log, end, ExecStatus::Done);
+            feed.ended("j1", &log, end, ExecStatus::Done);
             let got = p.events();
             assert!(
                 matches!(&got[0], FeedEvent::Chunk(c) if c.text == "last\n"),
@@ -613,7 +605,7 @@ mod tests {
             assert_eq!(feed.count(1), 0);
             assert_eq!(feed.count(2), 1, "another connection's subscription stays");
             let end = append(b2, &log, b"later\n");
-            feed.wrote(b2, "j1", 1, &log, end, 0);
+            feed.wrote("j1", 1, &log, end, 0);
             assert!(a.events().is_empty(), "{:?}", a.events());
             assert!(feed.queued(1, "j2").is_empty());
             // an unsubscribe of a job it does not follow says so

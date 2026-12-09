@@ -330,11 +330,7 @@ impl Store {
     /// writer opens only with the end of the one before (`Ended`, given by [`Store::ended`] after the writer's join), so
     /// no code path can open one beside a writer that has not ended; the lease ([`super::writer::Lease`]) stays as the
     /// last guard. Refused (`Conflict`) when ENDED is of another file.
-    pub fn open_writer_after(
-        b2: &saman::Blocking,
-        path: &Path,
-        ended: &Ended,
-    ) -> villa::Result<Store> {
+    pub fn open_writer_after(path: &Path, ended: &Ended) -> villa::Result<Store> {
         let (a, b) = (
             std::path::absolute(path).map_err(villa::Error::from)?,
             std::path::absolute(&ended.path).map_err(villa::Error::from)?,
@@ -349,7 +345,7 @@ impl Store {
                 ),
             ));
         }
-        Store::open_writer(b2, path)
+        Store::open_writer(path)
     }
 
     /// The end of this store's writer: only once its thread has ended and is joined (`Ended` after [`Store::close`] or

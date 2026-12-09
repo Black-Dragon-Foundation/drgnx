@@ -952,7 +952,7 @@ mod tests {
                 .err()
                 .expect("a second writer is refused");
             assert_eq!(second.kind(), villa::Kind::Conflict, "{second:?}");
-            assert!(s.reopen(b).is_err(), "the store's own reopen is refused");
+            assert!(s.reopen().is_err(), "the store's own reopen is refused");
             hold.release();
             assert_eq!(
                 s.join_writer(),
@@ -960,7 +960,7 @@ mod tests {
                     reason: super::WriterEnd::Closed
                 }
             );
-            s.reopen(b).expect("the reopen after the end");
+            s.reopen().expect("the reopen after the end");
             assert!(s.get("xa").is_some(), "the held batch was committed");
         })
         .unwrap();
