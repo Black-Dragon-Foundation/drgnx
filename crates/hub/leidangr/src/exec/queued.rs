@@ -568,7 +568,7 @@ impl Inner {
     /// jobs whose units live as `alive`, so no running job ends. The owner holds every other message until it has run.
     fn rebuilt(self: &Arc<Self>) {
         let me = self.clone();
-        crate::clock::spawn("exec:queue-rebuilt", async move {
+        self.tasks.spawn("exec:queue-rebuilt", async move {
             // the writes the old state decided reach `jobs.db` first: the restart reads rows from there
             me.queue.flush().await;
             // a launch in flight has not stored its process yet: the units that live are read when none is
@@ -586,8 +586,9 @@ impl Inner {
                 Ok(ids) => {
                     for id in ids {
                         let me = me.clone();
-                        crate::clock::spawn("exec:end-recorded", async move {
-                            me.finish(&id).await;
+                        let held = me.clone();
+                        me.tasks.spawn("exec:end-recorded", async move {
+                            held.finish(&id).await;
                         });
                     }
                 }
@@ -648,7 +649,7 @@ impl Inner {
                 continue;
             };
             let me = self.clone();
-            crate::clock::spawn("exec:evict-restart", async move {
+            self.tasks.spawn("exec:evict-restart", async move {
                 if let Err(e) = me.clone().stop(&id).await {
                     tracing::warn!(
                         "job {id}: evicted for a whole-machine run, but not stopped: {}",
@@ -669,18 +670,19 @@ impl Inner {
     fn spawn_queued(self: &Arc<Self>, id: String, pending: Option<serde_json::Value>) {
         let me = self.clone();
         let slot = self.queue.slot(&id);
-        crate::clock::spawn("exec:queued", async move {
+        self.tasks.spawn("exec:queued", async move {
             me.run_queued(id, slot, pending).await
         });
     }
 
     /// The queue's tick every 2 s and its runners' events, for as long as the jobs are open.
     pub(super) fn run_queue(
-        inner: std::sync::Weak<Inner>,
+        owner: &Arc<Inner>,
         mut links: tokio::sync::mpsc::UnboundedReceiver<crate::runners::link::LinkEvent>,
     ) {
+        let inner = Arc::downgrade(owner);
         let ticks = inner.clone();
-        crate::clock::spawn("exec:queue-tick", async move {
+        owner.tasks.spawn("exec:queue-tick", async move {
             let mut every = crate::clock::interval(queue::TICK);
             loop {
                 // an idle queue sets no timer: it waits for a job (or an attempt) to wait for
@@ -699,7 +701,7 @@ impl Inner {
         // the runners' events go to the queue's owner in the order they came; a frame that changes a state causes a tick
         // there (a log position or a clock reading never does)
         let fed = inner.clone();
-        crate::clock::spawn("exec:queue-links", async move {
+        owner.tasks.spawn("exec:queue-links", async move {
             while let Some(ev) = links.recv().await {
                 let Some(q) = fed.upgrade().map(|i| i.queue.clone()) else {
                     return;
@@ -708,7 +710,7 @@ impl Inner {
             }
         });
         // what each batch of the owner gave, carried out in the batch's order
-        crate::clock::spawn("exec:queue-out", async move {
+        owner.tasks.spawn("exec:queue-out", async move {
             let Some(mut out) = inner.upgrade().and_then(|i| i.queue.take_out()) else {
                 return;
             };
@@ -766,7 +768,7 @@ impl Inner {
                 write(PEAKS, &text);
             }
             let me = self.clone();
-            crate::clock::spawn("exec:remote-end", async move {
+            self.tasks.spawn("exec:remote-end", async move {
                 if let Some(back) = back {
                     me.take_back(&id, back).await;
                 }

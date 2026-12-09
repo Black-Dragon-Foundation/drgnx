@@ -297,7 +297,9 @@ mod on {
     /// The runners linked at the hub's start, in the background: a slow or unreachable runner never delays serving.
     pub fn start(f: &Arc<Front>) {
         let f = f.clone();
-        crate::clock::spawn("runners:connect", async move {
+        // an owner of the hub's tree: its stop ends the dials, which hold sessions of the queue
+        let tree = f.tree.clone();
+        crate::clock::spawn_in(&tree, "runners:connect", async move {
             // the registry's first making reads the disk (the link folder made and checked, the boot id, the
             // executable's path): off the hub's workers, before any method asks for it
             let g = f.clone();

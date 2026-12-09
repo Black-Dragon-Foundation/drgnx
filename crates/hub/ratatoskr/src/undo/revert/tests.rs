@@ -58,7 +58,11 @@ impl Fx {
             "tests",
         );
         f.streams
-            .start(&d.path().join("hub").join("streams"), f.bus.bus().clone())
+            .start(
+                &d.path().join("hub").join("streams"),
+                f.bus.bus().clone(),
+                &f.tree,
+            )
             .unwrap();
         let root = d.path().join("hub").join("checkpoints");
         let wt = d.path().join("wt");

@@ -58,6 +58,8 @@ struct Replay {
     roots: String,
     speed: String,
     strict: bool,
+    /// The LLM replayer's process: ended and read by [`stop`].
+    child: Mutex<Option<std::process::Child>>,
 }
 
 static MODE: OnceLock<Mode> = OnceLock::new();
@@ -139,7 +141,7 @@ pub async fn start(env: &Env, commit: &str) -> villa::Result<()> {
             let dir = PathBuf::from(dir);
             rec::read_manifest(&dir)?;
             let (d, e) = (dir.clone(), env.clone());
-            let (port, mock, scratch) = crate::clock::blocking(move || replayer(&d, &e))
+            let (port, mock, scratch, child) = crate::clock::blocking(move || replayer(&d, &e))
                 .await
                 .map_err(|e| villa::Error::invalid(format!("the replayer did not start: {e}")))?
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -153,12 +155,29 @@ pub async fn start(env: &Env, commit: &str) -> villa::Result<()> {
                     roots: Roots::of_env(env).to_json().to_string(),
                     speed: var(env, "DRGNX_REPLAY_SPEED").unwrap_or("0").to_owned(),
                     strict: var(env, "DRGNX_REPLAY_STRICT") == Some("1"),
+                    child: Mutex::new(Some(child)),
                 })),
                 "recording",
             );
             Ok(())
         }
         (None, None) => Ok(()),
+    }
+}
+
+/// The hub's stop (it blocks: off the runtime): a recording's writer thread ends after the lines sent so far, joined, so
+/// the files are whole; a replay's LLM replayer process is killed and its status read. Nothing to do for a plain run,
+/// and a second stop finds nothing.
+pub fn stop() {
+    match MODE.get() {
+        Some(Mode::Record(r)) => r.finish(),
+        Some(Mode::Replay(r)) => {
+            if let Some(mut child) = lock(&r.child).take() {
+                annall::done(child.kill(), "recording");
+                annall::done(child.wait(), "recording");
+            }
+        }
+        None => {}
     }
 }
 
@@ -279,7 +298,7 @@ pub fn replay_dirs() -> Option<ReplayDirs> {
 
 /// Start `ratatoskr-mock llm --replay DIR` and read its port; with it, the mock and the replay's scratch directory
 /// (its connection claims cleared: they are this replay's).
-fn replayer(dir: &Path, env: &Env) -> Result<(u16, PathBuf, PathBuf), String> {
+fn replayer(dir: &Path, env: &Env) -> Result<(u16, PathBuf, PathBuf, std::process::Child), String> {
     let mock = var(env, "RATATOSKR_MOCK")
         .map(PathBuf::from)
         .or_else(|| {
@@ -330,14 +349,8 @@ fn replayer(dir: &Path, env: &Env) -> Result<(u16, PathBuf, PathBuf), String> {
         .and_then(|p| p.parse().ok());
     match port {
         Some(p) => {
-            // it ends with this hub (`--parent`); its status is read when it does, so it leaves no zombie
-            annall::done(
-                saman::spawn_thread("ratatoskr:recording", move || {
-                    annall::done(child.wait(), "recording");
-                }),
-                "thread",
-            );
-            Ok((p, mock, scratch))
+            // the hub's stop ends it and reads its status ([`stop`]); it also ends with this hub (`--parent`)
+            Ok((p, mock, scratch, child))
         }
         None => {
             annall::done(child.kill(), "recording");
@@ -362,7 +375,9 @@ pub struct Recorder {
     worst_stall_us: AtomicU64,
     scrub: Mutex<Scrub>,
     roots: Roots,
-    lines: Mutex<mpsc::Sender<(String, String)>>,
+    lines: Mutex<Option<mpsc::Sender<(String, String)>>>,
+    /// The writer thread, joined by [`Recorder::finish`] (none for a test's own channel).
+    writer: Mutex<Option<std::thread::JoinHandle<()>>>,
     connections: AtomicU64,
     /// Hub session → its latest connection (its MCP calls go into that stream).
     by_sid: Mutex<HashMap<String, u64>>,
@@ -398,9 +413,24 @@ impl Recorder {
             .map_err(|e| format!("cannot write {}/manifest.json: {e}", dir.display()))?;
         let (tx, rx) = mpsc::channel::<(String, String)>();
         let into = dir.to_path_buf();
-        saman::spawn_thread("recording", move || write_lines(&into, &rx))
+        let writer = saman::spawn_thread("recording", move || write_lines(&into, &rx))
             .map_err(|e| format!("no writer thread: {}", e.message()))?;
-        Ok(Recorder::open(dir, roots, manifest, tx))
+        let r = Recorder::open(dir, roots, manifest, tx);
+        *lock(&r.writer) = Some(writer);
+        Ok(r)
+    }
+
+    /// The writer ends after every line sent before this, and is joined: the end marker is the last line it reads, and
+    /// the recorder's sender goes (what writes after it goes nowhere).
+    fn finish(&self) {
+        if let Some(tx) = lock(&self.lines).take() {
+            annall::done(tx.send((END.to_owned(), String::new())), "lines send");
+        }
+        if let Some(writer) = lock(&self.writer).take()
+            && writer.join().is_err()
+        {
+            tracing::error!("the recording's writer thread ended in a panic");
+        }
     }
 
     /// A recorder in DIR whose lines go to TX (the writer thread's channel, or a test's own).
@@ -419,7 +449,8 @@ impl Recorder {
             worst_stall_us: AtomicU64::new(0),
             scrub: Mutex::new(Scrub::default()),
             roots,
-            lines: Mutex::new(tx),
+            lines: Mutex::new(Some(tx)),
+            writer: Mutex::new(None),
             connections: AtomicU64::new(0),
             by_sid: Mutex::new(HashMap::new()),
             acp_sessions: Mutex::new(HashMap::new()),
@@ -444,11 +475,10 @@ impl Recorder {
     /// One `{seq, t_ms, dir, msg}` line of STREAM (`acp/<n>.jsonl`), with SEQ taken already.
     fn write(&self, stream: &str, seq: u64, at: Instant, dir: &str, msg: Value) {
         let line = json!({"seq": seq, "t_ms": self.t_ms(at), "dir": dir, "msg": msg}).to_string();
-        // the receiver gone means the hub is stopping: nothing more is written
-        annall::done(
-            lock(&self.lines).send((stream.to_owned(), line)),
-            "lines send",
-        );
+        // none after the hub's stop ([`stop`]): nothing more is written
+        if let Some(tx) = lock(&self.lines).as_ref() {
+            annall::done(tx.send((stream.to_owned(), line)), "lines send");
+        }
     }
 
     /// A connection's reader thread spent D in the worktree look (git and file reads, on that thread): the worst so
@@ -474,10 +504,18 @@ impl Recorder {
     }
 }
 
+/// The stream name that ends the writer thread (no stream has it: names are file paths).
+const END: &str = "\0end";
+
 /// The writer thread: each line appended to its stream and flushed, so a killed run leaves a usable prefix.
 fn write_lines(dir: &Path, rx: &mpsc::Receiver<(String, String)>) {
     let mut files: HashMap<String, File> = HashMap::new();
     for (stream, line) in rx {
+        // the hub's stop ([`Recorder::finish`]): every line sent before it is written; the exchanges still held (each has
+        // a sender) cannot keep the thread
+        if stream == END {
+            return;
+        }
         if !files.contains_key(&stream) {
             let path = dir.join(&stream);
             if let Some(parent) = path.parent() {
@@ -565,7 +603,8 @@ struct Line {
     begun: stund::Instant,
     last: stund::Instant,
     scrub: Scrub,
-    lines: mpsc::Sender<(String, String)>,
+    /// None when the recorder had stopped before the exchange began.
+    lines: Option<mpsc::Sender<(String, String)>>,
     written: bool,
 }
 
@@ -591,7 +630,9 @@ impl Line {
         self.line.insert("response".into(), Value::Object(response));
         let text = Value::Object(std::mem::take(&mut self.line)).to_string();
         // the receiver gone means the hub is stopping: nothing more is written
-        annall::done(self.lines.send(("llm.jsonl".into(), text)), "lines send");
+        if let Some(tx) = &self.lines {
+            annall::done(tx.send(("llm.jsonl".into(), text)), "lines send");
+        }
     }
 }
 
@@ -1029,6 +1070,7 @@ mod tests {
             roots: "{}".into(),
             speed: "0".into(),
             strict,
+            child: Mutex::new(None),
         }
     }
 

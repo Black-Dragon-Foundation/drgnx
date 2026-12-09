@@ -137,7 +137,12 @@ pub(crate) async fn gate(dir: &Path, providers: Value) -> Gate {
     let gate = Gate::new(CoordDb::spawn(dir.join("gw.db")));
     let table: Vec<ProviderConfig> = serde_json::from_value(providers).unwrap();
     gate.apply(&table).unwrap();
-    gate.listen(None).await.unwrap();
+    gate.listen(
+        None,
+        &saman::tree::Tree::new("test", saman::tree::Mode::InOrder),
+    )
+    .await
+    .unwrap();
     gate
 }
 

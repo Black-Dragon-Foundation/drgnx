@@ -820,9 +820,25 @@ impl Queue {
         self.stopped.load(Ordering::SeqCst)
     }
 
-    /// TASK keeps this machine's runner process; the queue's stop ends it ([`Queue::stop`]).
+    /// TASK keeps this machine's runner process; the queue's stop ends it ([`Queue::end`]).
     pub(crate) fn keep_runner(&self, task: eykt::clock::Spawned<()>) {
         *saman::lock(&self.runner) = Some(task);
+    }
+
+    /// The task of this machine's runner process ended and awaited: its future is dropped, and with it the process's
+    /// pipes and the process (a drop of the child kills its group). The hub's stop does this before [`Queue::end`], which
+    /// only asks for it when it finds the task still there (the queue's tests). A task ended before: nothing to do.
+    pub async fn stop_runner(&self) {
+        let task = saman::lock(&self.runner).take();
+        if let Some(task) = task {
+            // the abort is the end asked for
+            let r = task.stop().await;
+            if r.as_ref()
+                .is_err_and(|e| e.kind() != villa::Kind::Cancelled)
+            {
+                annall::done(r, "the local runner");
+            }
+        }
     }
 
     /// A message that panics on the owner thread: the tests of the rebuild (and of the job layer's restart story after

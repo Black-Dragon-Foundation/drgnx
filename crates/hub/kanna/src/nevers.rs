@@ -28,10 +28,16 @@ pub struct Nevers {
 }
 
 impl Nevers {
-    /// The hub's watches, from now until the hub stops.  Call it inside a tokio runtime.
-    pub fn start(&self) {
-        crate::clock::spawn("browser:host-addrs", self.host_addrs.clone().run());
-        crate::clock::spawn("browser:nevers", self.never.clone().run());
+    /// The hub's watches, from now until the hub stops: owners of TREE (the tasks, and the thread that reads the kernel's
+    /// announcements), ended by its stop.  Call it inside a tokio runtime.
+    pub fn start(&self, tree: &saman::tree::Tree) {
+        let changes = address_changes(tree);
+        eykt::clock::spawn_in(
+            tree,
+            "browser:host-addrs",
+            self.host_addrs.clone().run(changes),
+        );
+        eykt::clock::spawn_in(tree, "browser:nevers", self.never.clone().run());
     }
 }
 
@@ -74,10 +80,9 @@ impl HostAddrsWatch {
     /// [`Self::refresh`] at the start and at each address change the kernel announces (Linux: a netlink route socket on
     /// the address groups). Without that source (not Linux, or the socket cannot be made) it is [`Self::refresh`] every
     /// [`HOST_ADDRS_EVERY`], for good.
-    pub async fn run(self) {
+    pub async fn run(self, changes: Changes) {
         self.refresh();
-        #[cfg(target_os = "linux")]
-        if let Some(mut changed) = address_changes() {
+        if let Some(mut changed) = changes {
             while changed.recv().await.is_some() {
                 // an interface coming up is several messages: one read
                 while changed.try_recv().is_ok() {}
@@ -98,11 +103,22 @@ impl HostAddrsWatch {
     }
 }
 
+/// What the kernel announces: a message for each change of an interface's addresses. None where there is no source.
+pub type Changes = Option<tokio::sync::mpsc::UnboundedReceiver<()>>;
+
+/// Not Linux: no announcements, the addresses are read on a schedule.
+#[cfg(not(target_os = "linux"))]
+fn address_changes(_tree: &saman::tree::Tree) -> Changes {
+    None
+}
+
 /// A message for each change of an interface's addresses (IPv4 and IPv6), from the kernel's route socket; one thread
-/// owns the blocking read. None when the socket cannot be made.
+/// owns the read, and is an owner of TREE: it reads with a short timeout, so the stop's flag ends it within that, and
+/// the stop joins it. None when the socket cannot be made.
 #[cfg(target_os = "linux")]
-fn address_changes() -> Option<tokio::sync::mpsc::UnboundedReceiver<()>> {
-    use rustix::net::{AddressFamily, RecvFlags, SocketType, bind, netlink, recv, socket};
+fn address_changes(tree: &saman::tree::Tree) -> Changes {
+    use rustix::net::{AddressFamily, RecvFlags, SocketType, bind, netlink, recv, socket, sockopt};
+    use std::sync::atomic::{AtomicBool, Ordering};
     let fd = socket(
         AddressFamily::NETLINK,
         SocketType::RAW,
@@ -112,16 +128,38 @@ fn address_changes() -> Option<tokio::sync::mpsc::UnboundedReceiver<()>> {
     .ok()?;
     let groups = (libc::RTMGRP_IPV4_IFADDR | libc::RTMGRP_IPV6_IFADDR) as u32;
     bind(&fd, &netlink::SocketAddrNetlink::new(0, groups)).ok()?;
+    sockopt::set_socket_timeout(
+        &fd,
+        sockopt::Timeout::Recv,
+        Some(Duration::from_millis(200)),
+    )
+    .ok()?;
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    saman::spawn_thread("host-addrs", move || {
+    let stop = Arc::new(AtomicBool::new(false));
+    let ending = stop.clone();
+    let thread = saman::spawn_thread("host-addrs", move || {
         let mut buf = [0u8; 4096];
-        while recv(&fd, &mut buf, RecvFlags::empty()).is_ok() {
-            if tx.send(()).is_err() {
-                return;
+        while !ending.load(Ordering::Relaxed) {
+            match recv(&fd, &mut buf, RecvFlags::empty()) {
+                Ok(_) => {
+                    if tx.send(()).is_err() {
+                        return;
+                    }
+                }
+                // the timeout: look at the stop flag
+                Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
+                Err(_) => return,
             }
         }
     })
     .ok()?;
+    tree.blocking(
+        saman::tree::Spec::new("browser:host-addrs-thread", saman::tree::Kind::Thread),
+        move || {
+            stop.store(true, Ordering::Relaxed);
+            annall::done(thread.join(), "host-addrs");
+        },
+    );
     Some(rx)
 }
 

@@ -694,6 +694,14 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
         "server:embed-backup",
         "hub-control",
         "terminals",
+        "stall-watchdog",
+        "gateway-tcp",
+        "session-sockets",
+        "settings:watch",
+        "streams:note",
+        "search:shots",
+        "browser:nevers",
+        "browser:host-addrs-thread",
     ] {
         assert!(ended(name), "{name} has no end line in the stop: {log}");
     }

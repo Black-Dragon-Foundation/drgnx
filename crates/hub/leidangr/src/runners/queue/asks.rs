@@ -483,6 +483,11 @@ impl Queue {
         self.ask_owner(move |q, st| q.session_in(st, &name)).await
     }
 
+    /// Every runner's session now (the hub's stop ends them all).
+    pub async fn sessions(&self) -> villa::Result<Vec<Session>> {
+        self.ask_owner(move |q, st| q.sessions_in(st)).await
+    }
+
     /// Runner NAME on a new SESSION; false when no runner of that name is known.
     pub async fn set_session(&self, name: &str, session: Session) -> villa::Result<bool> {
         let name = name.to_string();

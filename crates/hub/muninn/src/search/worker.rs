@@ -595,6 +595,10 @@ struct Live {
     stdin: Option<std::process::ChildStdin>,
     pending: Arc<Mutex<Pending>>,
     mode: Mode,
+    /// The worker's process id: the hub's stop ends it ([`WorkerEmbedder::stop`]).
+    pid: u32,
+    /// The reader thread, which ends with the child: joined by the stop.
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Live {
@@ -614,6 +618,8 @@ pub struct WorkerEmbedder {
     live: tokio::sync::Mutex<Option<Live>>,
     facts: Arc<Mutex<WorkerFacts>>,
     next: AtomicU64,
+    /// [`WorkerEmbedder::stop`] ran: no request starts a worker again.
+    stopped: std::sync::atomic::AtomicBool,
     /// The worker's process under the supervisor (transient: an idle exit is no crash). Each crash is one restart; the
     /// retry of a request once stays as it is. Its state is written by [`WorkerEmbedder::spawned`] and
     /// [`WorkerEmbedder::ended`] only.
@@ -627,6 +633,7 @@ impl WorkerEmbedder {
             live: tokio::sync::Mutex::new(None),
             facts: Arc::new(Mutex::new(WorkerFacts::default())),
             next: AtomicU64::new(1),
+            stopped: std::sync::atomic::AtomicBool::new(false),
             sup: Arc::new(Mutex::new(saman::supervise::Supervised::new(
                 "embed-worker",
                 saman::supervise::Policy::Transient,
@@ -705,42 +712,48 @@ impl WorkerEmbedder {
         }
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().expect("piped");
+        let pid = child.id();
         let pending = Arc::new(Mutex::new(Pending::default()));
         let (theirs, facts, sup) = (pending.clone(), self.facts.clone(), self.sup.clone());
         // A thread, not a task: it waits on the child's pipe, outside the hub's clock, and ends with the child.
-        annall::done(
-            saman::spawn_thread("ratatoskr:worker", move || {
-                for line in BufReader::new(stdout).lines() {
-                    let Ok(line) = line else { break };
-                    let Ok(v) = serde_json::from_str::<Value>(&line) else {
-                        continue;
-                    };
-                    answer(&theirs, &facts, v);
+        let thread = match saman::spawn_thread("ratatoskr:worker", move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                answer(&theirs, &facts, v);
+            }
+            // its pipe is closed: it is going or gone. Its status says how: 0 is its own end (the idle time), anything
+            // else (a signal, a code) a crash. The supervisor is told before any waiting request hears of it.
+            let status = child.wait();
+            let clean = status.as_ref().is_ok_and(|s| s.success());
+            annall::done(status, "worker");
+            {
+                let mut p = saman::lock(&theirs);
+                p.dead = true;
+                p.left |= clean;
+            }
+            tell_end(&sup, &theirs);
+            {
+                let mut p = saman::lock(&theirs);
+                for (_, w) in p.waiting.drain() {
+                    annall::done(w.send(Reply::Crashed), "w send");
                 }
-                // its pipe is closed: it is going or gone. Its status says how: 0 is its own end (the idle time), anything
-                // else (a signal, a code) a crash. The supervisor is told before any waiting request hears of it.
-                let status = child.wait();
-                let clean = status.as_ref().is_ok_and(|s| s.success());
-                annall::done(status, "worker");
-                {
-                    let mut p = saman::lock(&theirs);
-                    p.dead = true;
-                    p.left |= clean;
-                }
-                tell_end(&sup, &theirs);
-                {
-                    let mut p = saman::lock(&theirs);
-                    for (_, w) in p.waiting.drain() {
-                        annall::done(w.send(Reply::Crashed), "w send");
-                    }
-                }
-            }),
-            "thread",
-        );
+            }
+        }) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                tracing::warn!("search: the embed worker's reader thread did not start: {e}");
+                None
+            }
+        };
         Ok(Live {
             stdin,
             pending,
             mode,
+            pid,
+            thread,
         })
     }
 
@@ -760,6 +773,9 @@ impl WorkerEmbedder {
         for _ in 0..2 {
             let reply = {
                 let mut live = self.live.lock().await;
+                if self.stopped.load(Ordering::SeqCst) {
+                    return Err(EmbedError("the embed worker has ended with the hub".into()));
+                }
                 if live
                     .as_ref()
                     .is_some_and(|l| l.dead() || mode.is_some_and(|m| m != l.mode))
@@ -845,6 +861,28 @@ impl WorkerEmbedder {
         let mut v = self.call(true, &[q.to_string()], instruction, None).await?;
         v.pop()
             .ok_or_else(|| EmbedError("the worker gave no vector".into()))
+    }
+
+    /// The worker ends for good (the hub's stop): its process is killed (what it embeds now is lost with the hub), and
+    /// its reader thread is joined. No request starts one again that the caller does not ask for. Nothing to do when no
+    /// worker runs.
+    pub async fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let live = self.live.lock().await.take();
+        let Some(mut l) = live else { return };
+        self.ended(&l.pending);
+        if !l.dead() {
+            // SAFETY: SIGKILL to the pid of the worker this handle started, which its reader thread has not reaped (it
+            // sets `dead` after the wait); that thread reaps it.
+            unsafe { libc::kill(l.pid as libc::pid_t, libc::SIGKILL) };
+        }
+        drop(l.stdin.take());
+        if let Some(t) = l.thread.take() {
+            annall::done(
+                crate::clock::blocking(move || annall::done(t.join(), "worker")).await,
+                "worker stop",
+            );
+        }
     }
 
     /// Ends the worker (its stdin closes): a power change, or the project's end.

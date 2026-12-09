@@ -1542,6 +1542,8 @@ pub fn verdict_of(result: &Value) -> Option<forseti::Verdict> {
 impl Queue {
     /// [`Queue::open`] for a test: a queue that does not open fails the test.
     #[cfg(any(test, feature = "test-support"))]
+    /// The owner thread holds the queue itself, so no `Drop` of a last handle ends it: a test ends its queue with
+    /// [`Queue::end`] (a queue it leaves running leaks the owner thread, the file thread and the store's lease).
     pub fn new(cfg: QueueCfg) -> (Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>) {
         match Queue::open(cfg) {
             Ok(q) => q,
@@ -2322,6 +2324,11 @@ impl Queue {
     /// Runner NAME's session now (to end it before a new link is made).
     pub(super) fn session_in(&self, st: &mut Core, name: &str) -> Option<Session> {
         st.runners.get(name).map(|r| r.session.clone())
+    }
+
+    /// Every runner's session now.
+    pub(super) fn sessions_in(&self, st: &mut Core) -> Vec<Session> {
+        st.runners.values().map(|r| r.session.clone()).collect()
     }
 
     /// Runner NAME on a new SESSION (a reconnect, or a changed profile): it says `hello` now and is ready at its

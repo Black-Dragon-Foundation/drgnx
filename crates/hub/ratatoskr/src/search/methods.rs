@@ -99,7 +99,15 @@ async fn close_all(projects: &Projects) -> Vec<PathBuf> {
         .map(|o| o.project.root().to_path_buf())
         .collect();
     for o in ended {
-        o.project.close().await;
+        let Open {
+            project, _watch, ..
+        } = o;
+        project.close().await;
+        // the watcher's last handle: its thread is joined on the blocking pool, never on a worker
+        annall::done(
+            crate::clock::blocking(move || drop(_watch)).await,
+            "search: a project's watcher",
+        );
     }
     roots
 }
@@ -152,6 +160,8 @@ pub struct Hub {
     /// Why the local engine is no source now, while the `embed` chain names it ([`Hub::engine`] sets it): a project's
     /// pause and a query's notice say it.
     engine_wait: Mutex<Option<String>>,
+    /// The owner of the one-shot tasks of search in the hub's stop tree (set by [`Hub::bind`]).
+    shots: OnceLock<clock::Shots>,
 }
 
 /// The end of MODEL's install: done at SHA with ASSETS, or failed with FAILED's words.
@@ -417,12 +427,22 @@ impl Hub {
     /// The front, once it is in its `Arc` (the MCP tool reaches the hub through it).
     pub fn bind(&self, front: &Arc<Front>) {
         annall::done(self.front.set(Arc::downgrade(front)), "methods");
+        // one owner of the hub's tree for the one-shot tasks of search (a recent search's file, the install rows)
+        annall::done(
+            self.shots
+                .set(clock::Shots::new(&front.tree, "search:shots")),
+            "methods",
+        );
     }
 
     /// The hub is stopping: every open project ends and its store is closed and awaited, so no code store's write is
     /// dropped at the exit.
     pub async fn close_projects(&self) {
         end_search(&self.projects, self.dirs.get().map(|d| &*d.caches)).await;
+        // the projects were the engines' users: now the engine's processes, the reranker and the embed worker end
+        if let Some(search) = self.search.get() {
+            search.stop().await;
+        }
     }
 
     /// The front the hub was bound to, while it lives.
@@ -449,11 +469,13 @@ impl Hub {
         // one this run began meanwhile goes on, so its order with an early download does not matter
         if let Some(search) = self.search.get() {
             let installs = search.installs().clone();
-            clock::spawn("search:install-rows", async move {
-                installs
-                    .at_start(&[default_model().id, hrafn_embed::default_gguf().id])
-                    .await;
-            });
+            if let Some(shots) = self.shots.get() {
+                shots.spawn("search:install-rows", async move {
+                    installs
+                        .at_start(&[default_model().id, hrafn_embed::default_gguf().id])
+                        .await;
+                });
+            }
         }
         annall::done(
             self.saved.set(Arc::new(Saved::new(
@@ -611,12 +633,14 @@ impl Hub {
         let Some(s) = self.saved.get() else { return };
         if s.offer(root, view, spec, crate::clock::now()) {
             let (s, root) = (Arc::clone(s), root.to_path_buf());
-            annall::done(
-                saman::spawn_thread("search-recent", move || {
-                    annall::done(s.flush(&root), "methods");
-                }),
-                "search-recent",
-            );
+            if let Some(shots) = self.shots.get() {
+                shots.spawn("search-recent", async move {
+                    annall::done(
+                        clock::blocking(move || annall::done(s.flush(&root), "methods")).await,
+                        "search-recent",
+                    );
+                });
+            }
         }
     }
 
@@ -987,7 +1011,8 @@ impl Hub {
         project.start_tier2();
         let weak = Arc::downgrade(&project);
         let mut arrivals = project.arrivals();
-        clock::spawn("search:driver", async move {
+        // the project's own task: its close ends it
+        project.own_task(clock::spawn("search:driver", async move {
             // tier 1 takes what the file watch noted when the watcher says so (an event), and when the quiet period
             // of a save or a git change that was taken is over (a deadline each new event moves), never by looking again
             loop {
@@ -1012,7 +1037,7 @@ impl Hub {
                     } => {}
                 }
             }
-        });
+        }));
         *open = Some(Open {
             project: project.clone(),
             sig,

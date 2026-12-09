@@ -161,6 +161,8 @@ pub struct Search {
     offer: engine_notice::Offer,
     /// The parser set every project, history and view of the hub parses with: the one owner of it.
     parsers: Arc<hrafn::chunk::Parsers>,
+    /// [`Search::stop`] ran: no engine and no worker is made again.
+    stopped: std::sync::atomic::AtomicBool,
 }
 
 impl Search {
@@ -177,6 +179,23 @@ impl Search {
             machine: std::sync::OnceLock::new(),
             extra: Mutex::new(Vec::new()),
             offer: engine_notice::Offer::new(),
+            stopped: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Every process of the hub's search ends for good (the hub's stop): the engine's members and the reranking lane
+    /// (each process, then its owner), and the built-in model's worker (its process and its reader thread). No request
+    /// after it starts one again. A second stop finds nothing to do.
+    pub async fn stop(&self) {
+        self.stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let held = self.engine.lock().await.take();
+        if let Some(HeldEngine { got: Ok(pool), .. }) = held {
+            pool.stop().await;
+        }
+        let worker = saman::lock(&self.builtin).take();
+        if let Some(w) = worker {
+            w.stop().await;
         }
     }
 
@@ -244,6 +263,9 @@ impl Search {
         let not_installed = || EmbedError("the engine is not installed".into());
         if !consented {
             return Err(not_installed());
+        }
+        if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(EmbedError("the engine has ended with the hub".into()));
         }
         let gguf = hrafn_embed::default_gguf();
         let cache = self
@@ -425,6 +447,9 @@ impl Search {
         let spec = default_model();
         let dir = model_dir(&self.models, spec);
         self.builtin_ready().await?;
+        if self.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
         let mut held = saman::lock(&self.builtin);
         Some(
             held.get_or_insert_with(|| {

@@ -306,6 +306,10 @@ enum Cmd {
     Close {
         reply: oneshot::Sender<()>,
     },
+    /// The hub's stop: a close, then the owner ends.
+    Stop {
+        reply: oneshot::Sender<()>,
+    },
 }
 
 /// Where a job's answer goes.
@@ -392,6 +396,8 @@ pub struct LocalEngine {
     identity: Identity,
     /// The owner's queue; the owner starts with the first request.
     cmds: OnceLock<mpsc::UnboundedSender<Cmd>>,
+    /// The owner's task, joined by [`LocalEngine::stop`].
+    task: Mutex<Option<crate::clock::Spawned<()>>>,
 }
 
 /// How a request failed.
@@ -1013,6 +1019,15 @@ impl Owner {
                     self.close(&mut w).await;
                     annall::done(reply.send(()), "close reply");
                 }
+                // the hub's stop: the same end as a close, and the owner ends too
+                Woke::Cmd(Some(Cmd::Stop { reply })) => {
+                    while let Ok(p) = prx.try_recv() {
+                        self.progressed(p, &w);
+                    }
+                    self.close(&mut w).await;
+                    annall::done(reply.send(()), "stop reply");
+                    return;
+                }
                 Woke::Started(s) => {
                     w.start = None;
                     self.started(s, &mut w);
@@ -1506,6 +1521,7 @@ impl LocalEngine {
             }),
             identity,
             cmds: OnceLock::new(),
+            task: Mutex::new(None),
         }
     }
 
@@ -1530,7 +1546,7 @@ impl LocalEngine {
             };
             // untracked: its start waits on the process in real time, and an advance of the hub's clock must not wait
             // for it (each caller waits on its own answer)
-            drop(crate::clock::spawn_untracked(
+            *saman::lock(&self.task) = Some(crate::clock::spawn_untracked(
                 "search:engine",
                 owner.run(rx),
             ));
@@ -1660,6 +1676,27 @@ impl LocalEngine {
         self.answer(rx).await
     }
 
+    /// The engine ends for good (the hub's stop): its process ends (as [`LocalEngine::close`] does), then its owner's
+    /// task, and every request after it is answered "has ended". A second stop finds nothing to do.
+    pub async fn stop(&self) {
+        if let Some(tx) = self.cmds.get() {
+            let (reply, rx) = oneshot::channel();
+            if tx.send(Cmd::Stop { reply }).is_ok() {
+                annall::done(rx.await, "engine stop");
+            }
+        }
+        let task = saman::lock(&self.task).take();
+        if let Some(t) = task {
+            // the owner returned after its reply; an owner still in its last step is ended here
+            let r = t.stop().await;
+            if r.as_ref()
+                .is_err_and(|e| e.kind() != villa::Kind::Cancelled)
+            {
+                annall::done(r, "engine stop");
+            }
+        }
+    }
+
     /// Ends the process, if one runs, also one that is starting (at once: F3c). A refusal stays: it ends at its
     /// `retry_at`.
     pub async fn close(&self) {
@@ -1725,6 +1762,10 @@ impl super::engine_pool::Lane for LocalEngine {
 
     fn holding(&self) -> Option<String> {
         LocalEngine::holding(self)
+    }
+
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(LocalEngine::stop(self))
     }
 
     fn embed<'a>(

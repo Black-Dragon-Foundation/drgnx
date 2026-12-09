@@ -111,8 +111,13 @@ start order (`Mode::InOrder`) or all at once (`Mode::Together`, for a sub-tree).
 `Panicked`, `Stuck`, `Kept` (an owner that stays on purpose, with its reason in code) or `Abandoned`. A strict tree
 panics at drop with a live owner; an `add` after the stop logs an error and asks the owner to stop at once.
 `eykt::clock::spawn_in(tree, name, fut)` spawns a task into a tree; `eykt::clock::Shots` is the one owner for a kind of
-one-shot tasks. `saman::live_threads()` lists the named threads that still run. No other stop path exists: a new owner
-goes into the tree.
+one-shot tasks; a `Shots` with no tree (`Shots::unowned`) belongs to an owner that is itself in the tree and calls its
+`stop` (the runners' tasks, a socket's connections), and ends its tasks when the last handle drops. A part with its own
+tasks or threads (a search project, the embed worker, the streams watcher) has a `stop` or `close` that the tree's entry
+for the part calls: the part ends them, and joins its threads (a blocking read polls a stop flag with a short timeout).
+`saman::live_threads()` lists the named threads that still run. No other stop path exists: a new owner goes into the
+tree. The runners' queue ends only through `Queue::end` (its owner thread holds the queue, so a last-handle `Drop`
+cannot end it).
 
 **Enforced by:** clippy's `disallowed-methods` on `std::thread::spawn`, `std::thread::Builder::spawn`, `tokio::spawn`,
 `tokio::task::spawn`, `tokio::task::spawn_blocking`, `tokio::runtime::Builder::new_*` and `std::sync::Mutex::lock`, and

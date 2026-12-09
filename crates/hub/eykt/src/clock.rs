@@ -121,32 +121,71 @@ where
 /// refused (its future is dropped), so nothing queues a write behind a store's stop.
 #[derive(Clone)]
 pub struct Shots {
-    open: std::sync::Arc<std::sync::Mutex<Option<Vec<Spawned<()>>>>>,
+    open: std::sync::Arc<Set>,
+}
+
+/// The tasks a [`Shots`] holds, none once it has been stopped. The last handle's drop ends what is left (the set owns
+/// its tasks: they never run on, detached, after it).
+struct Set(std::sync::Mutex<Option<Vec<Spawned<()>>>>);
+
+impl Drop for Set {
+    fn drop(&mut self) {
+        for t in self
+            .0
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .flatten()
+        {
+            t.abort();
+        }
+    }
 }
 
 impl Shots {
     /// The owner NAME of TREE for the one-shot tasks started through the returned handle.
     pub fn new(tree: &saman::tree::Tree, name: &'static str) -> Shots {
-        let open = std::sync::Arc::new(std::sync::Mutex::new(Some(Vec::<Spawned<()>>::new())));
-        let held = open.clone();
+        let shots = Shots::unowned();
+        let held = shots.clone();
         tree.add(
             saman::tree::Spec::new(name, saman::tree::Kind::Task),
             move || {
-                let tasks = saman::lock(&held).take().unwrap_or_default();
-                Box::pin(async move {
-                    let mut end = saman::tree::End::Stopped;
-                    for t in &tasks {
-                        match t.stop().await {
-                            Ok(()) => {}
-                            Err(e) if e.kind() == villa::Kind::Cancelled => {}
-                            Err(e) => end = saman::tree::End::of_error(&e),
-                        }
-                    }
-                    end
-                })
+                // refused from the moment the tree asks, not when its future is first polled
+                let tasks = held.take();
+                Box::pin(Shots::end_all(tasks))
             },
         );
-        Shots { open }
+        shots
+    }
+
+    fn take(&self) -> Vec<Spawned<()>> {
+        saman::lock(&self.open.0).take().unwrap_or_default()
+    }
+
+    async fn end_all(tasks: Vec<Spawned<()>>) -> saman::tree::End {
+        let mut end = saman::tree::End::Stopped;
+        for t in &tasks {
+            match t.stop().await {
+                Ok(()) => {}
+                Err(e) if e.kind() == villa::Kind::Cancelled => {}
+                Err(e) => end = saman::tree::End::of_error(&e),
+            }
+        }
+        end
+    }
+
+    /// A set of tasks with no tree of its own: its holder (an owner that is itself an owner of a tree) calls
+    /// [`Shots::stop`] as part of its own stop.
+    pub fn unowned() -> Shots {
+        Shots {
+            open: std::sync::Arc::new(Set(std::sync::Mutex::new(Some(Vec::<Spawned<()>>::new())))),
+        }
+    }
+
+    /// Every task still running ended (its future dropped, and with it all it holds), and none starts after it: a task
+    /// asked for later is refused. A second stop finds nothing to do.
+    pub async fn stop(&self) -> saman::tree::End {
+        Shots::end_all(self.take()).await
     }
 
     /// FUT as a task NAME; false (the future dropped) when the tree's stop has begun.
@@ -155,7 +194,7 @@ impl Shots {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let mut open = saman::lock(&self.open);
+        let mut open = saman::lock(&self.open.0);
         let Some(tasks) = open.as_mut() else {
             tracing::warn!(
                 task = name,

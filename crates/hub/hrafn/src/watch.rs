@@ -710,6 +710,8 @@ mod inotify_backend {
         rx: Mutex<Option<Receiver<WatchEvent>>>,
         shared: Arc<Shared>,
         stop: Arc<AtomicBool>,
+        /// The reading thread: it looks at `stop` every poll period (100 ms), and the drop joins it.
+        thread: Mutex<Option<std::thread::JoinHandle<()>>>,
     }
 
     impl InotifyWatch {
@@ -728,12 +730,13 @@ mod inotify_backend {
             });
             let stop = Arc::new(AtomicBool::new(false));
             let (s, st) = (shared.clone(), stop.clone());
-            saman::spawn_thread("hrafn:watch", move || read_loop(ino, &s, &st))
+            let thread = saman::spawn_thread("hrafn:watch", move || read_loop(ino, &s, &st))
                 .map_err(std::io::Error::other)?;
             Ok(InotifyWatch {
                 rx: Mutex::new(Some(rx)),
                 shared,
                 stop,
+                thread: Mutex::new(Some(thread)),
             })
         }
 
@@ -745,6 +748,9 @@ mod inotify_backend {
     impl Drop for InotifyWatch {
         fn drop(&mut self) {
             self.stop.store(true, Ordering::Relaxed);
+            if let Some(t) = lock(&self.thread).take() {
+                annall::done(t.join(), "hrafn:watch");
+            }
         }
     }
 

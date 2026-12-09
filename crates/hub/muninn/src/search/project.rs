@@ -432,6 +432,13 @@ struct Inner {
     trees: Mutex<HashMap<hrafn::TreeId, Live>>,
     /// The trees' running work (seeds, checks, re-checks, sweeps).
     jobs: Mutex<Vec<crate::clock::Spawned<()>>>,
+    /// The tasks the project owns for its whole life (its driver, its history feed, the typing hold's timer): ended by
+    /// [`Project::close`], which waits for each.
+    owned: Mutex<Vec<crate::clock::Spawned<()>>>,
+    /// The threads the project owns (the watcher's reader, the edit history's tap): joined by [`Project::close`].
+    threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// [`Project::close`] has begun: a thread that polls for it ends.
+    ending: std::sync::atomic::AtomicBool,
     /// The history feed is attached.
     fed: std::sync::atomic::AtomicBool,
     /// The sequence of the saves the main checkout's watcher gave (it only grows): a save's, and a pass's mark.
@@ -565,6 +572,9 @@ impl Project {
                 taps: Mutex::new(Vec::new()),
                 trees: Mutex::new(HashMap::new()),
                 jobs: Mutex::new(Vec::new()),
+                owned: Mutex::new(Vec::new()),
+                threads: Mutex::new(Vec::new()),
+                ending: false.into(),
                 fed: false.into(),
                 save_seq: last_save.into(),
                 swept: Mutex::new(None),
@@ -641,11 +651,20 @@ impl Project {
             *e = Some(Vec::new());
         }
         // the watcher's stream is read by one thread that owns the blocking read; each event is pushed to the project
-        // and wakes whoever waits on [`Inner::arrived`]. It ends with the stream (the watcher dropped) or the project.
+        // and wakes whoever waits on [`Inner::arrived`]. It ends with the stream (the watcher dropped) or the project:
+        // it looks at the project's end every 100 ms (as the watcher's own thread does), and [`Project::close`] joins it.
         let weak = Arc::downgrade(&self.inner);
-        if let Err(e) = saman::spawn_thread("search:watch", move || {
-            while let Ok(ev) = rx.recv() {
+        match saman::spawn_thread("search:watch", move || {
+            loop {
                 let Some(inner) = weak.upgrade() else { return };
+                if inner.ending.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
+                let ev = match rx.recv_timeout(Duration::from_millis(100)) {
+                    Ok(ev) => ev,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                };
                 {
                     let mut held = saman::lock(&inner.events);
                     events::push_event(held.get_or_insert_with(Vec::new), ev);
@@ -653,10 +672,11 @@ impl Project {
                 inner.arrived.send_modify(|n| *n += 1);
             }
         }) {
-            tracing::warn!(
+            Ok(t) => self.own_thread(t),
+            Err(e) => tracing::warn!(
                 "search: the watcher of {} is not read: {e}",
                 self.inner.root.display()
-            );
+            ),
         }
         self.inner.wake.notify_one();
         {
@@ -670,6 +690,19 @@ impl Project {
                 .and_then(|t| t.trim().parse::<usize>().ok())
                 .map(|n| n / 2);
         }
+    }
+
+    /// TASK is the project's own for its whole life: [`Project::close`] ends it and waits for it.
+    pub fn own_task(&self, task: crate::clock::Spawned<()>) {
+        let mut o = saman::lock(&self.inner.owned);
+        o.retain(|t| !t.is_finished());
+        o.push(task);
+    }
+
+    /// THREAD is the project's own: [`Project::close`] joins it, so it must end when the project closes (a channel it
+    /// reads closes then, or it looks at the project's end).
+    pub fn own_thread(&self, thread: std::thread::JoinHandle<()>) {
+        saman::lock(&self.inner.threads).push(thread);
     }
 
     /// Another tree of this project (a worktree) joins the project's one watcher; its events are tagged with
@@ -890,7 +923,7 @@ impl Project {
         };
         if start_timer {
             let inner = self.inner.clone();
-            clock::spawn("search:typing", async move {
+            self.own_task(clock::spawn("search:typing", async move {
                 loop {
                     let wait = {
                         let mut g = saman::lock(&inner.gate);
@@ -913,7 +946,7 @@ impl Project {
                     }
                 }
                 inner.wake.notify_one();
-            });
+            }));
         }
     }
 
@@ -1042,17 +1075,42 @@ impl Project {
     /// or of its store. When this returns the file is free: a project opened on it next has the only connection. A
     /// second call finds nothing to do.
     pub async fn close(&self) {
+        self.inner
+            .ending
+            .store(true, std::sync::atomic::Ordering::Release);
+        // the edit history's taps end with their channels
+        saman::lock(&self.inner.taps).clear();
         let running = saman::lock(&self.tier2).take();
         let jobs: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.jobs));
-        for h in jobs.iter().chain(running.iter()) {
+        let owned: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.owned));
+        for h in jobs.iter().chain(running.iter()).chain(owned.iter()) {
             h.abort();
         }
         if let Some(h) = running {
             annall::done(h.await, "project");
         }
-        for h in jobs {
-            annall::done(h.await, "project");
+        for h in jobs.into_iter().chain(owned) {
+            // a task ended by its abort is the end asked for
+            let r = h.await;
+            if r.as_ref()
+                .is_err_and(|e| e.kind() != villa::Kind::Cancelled)
+            {
+                annall::done(r, "project");
+            }
         }
+        // the watcher and the threads that read it: joined on the blocking pool
+        let watcher = saman::lock(&self.inner.watcher).take();
+        let threads: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.threads));
+        annall::done(
+            crate::clock::blocking(move || {
+                drop(watcher);
+                for t in threads {
+                    annall::done(t.join(), "project");
+                }
+            })
+            .await,
+            "project",
+        );
         if !self.inner.store.is_closed() {
             self.inner.caches.note_ended();
         }

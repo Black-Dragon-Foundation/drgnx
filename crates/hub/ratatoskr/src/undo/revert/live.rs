@@ -108,6 +108,7 @@ pub(crate) fn streams_on(fx: &Fx) {
         .start(
             &fx.dir.path().join("hub").join("streams"),
             fx.front.bus.bus().clone(),
+            &fx.front.tree,
         )
         .unwrap();
 }
@@ -263,7 +264,7 @@ impl Live {
             "live",
         );
         f.streams
-            .start(&p("hub").join("streams"), f.bus.bus().clone())
+            .start(&p("hub").join("streams"), f.bus.bus().clone(), &f.tree)
             .unwrap();
         f.core.agents.open_store(self.fx.runtime.clone());
         f.refresh_settings().await;

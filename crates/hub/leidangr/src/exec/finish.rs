@@ -688,7 +688,7 @@ impl Inner {
                 if relayed {
                     ending.insert(id.clone());
                     let me = self.clone();
-                    crate::clock::spawn("exec:end-relayed", async move {
+                    self.tasks.spawn("exec:end-relayed", async move {
                         if let (Some(podman), Ok(name)) =
                             (me.hooks.podman.clone(), container::name_of(&id))
                         {
@@ -715,7 +715,7 @@ impl Inner {
                 if m.keyed {
                     ending.insert(id.clone());
                     let me = self.clone();
-                    crate::clock::spawn("exec:end-keyed", async move {
+                    self.tasks.spawn("exec:end-keyed", async move {
                         if let Some(p) = m.pid
                             && m.start_time.is_some()
                             && m.start_time == draugr::start_time(p).ok()
@@ -741,7 +741,7 @@ impl Inner {
                 let me = self.clone();
                 // the store ended it but its end was not recorded here
                 if job.as_ref().is_some_and(|j| j.phase.ended().is_some()) {
-                    crate::clock::spawn("exec:end-recorded", async move {
+                    self.tasks.spawn("exec:end-recorded", async move {
                         me.finish(&id).await;
                     });
                     continue;
@@ -756,14 +756,14 @@ impl Inner {
                     let own = job.map_or(forseti::Priority::P1, |j| j.own);
                     self.queue.adopt(&id, own, now() as u64);
                 }
-                crate::clock::spawn("exec:watch", async move {
+                self.tasks.spawn("exec:watch", async move {
                     crate::clock::real_long(me.watch(&id, None, None, None, None)).await;
                 });
             }
         }
         let me = self.clone();
         let alive: HashSet<String> = running.union(&ending).cloned().collect();
-        crate::clock::spawn("exec:queue-restore", async move {
+        self.tasks.spawn("exec:queue-restore", async move {
             me.clone().restore(alive).await;
             me.restored.send_replace(true);
             me.finish_unrecorded().await;

@@ -518,6 +518,9 @@ pub struct Inner {
     /// Turns true once the queue is put back after a restart ([`Inner::restore`]); a read of the jobs waits for it
     /// ([`Runner::restored`]), so a queued job is never shown before its queue row (its `waiting`) is back.
     restored: tokio::sync::watch::Sender<bool>,
+    /// Every task the open runner starts (the queue's tick, links and output, a job's watch and progress, the ends and
+    /// restores): ended by [`Runner::stop_tasks`], the first step of the hub's stop of the runners; none starts after it.
+    tasks: crate::clock::Shots,
 }
 
 /// A job's project id and, when its tree is in no registered project, why ([`crate::runners::projects::Resolved::for_job`]).
@@ -1060,6 +1063,7 @@ impl Runner {
                 frozen: Mutex::default(),
                 freezing: tokio::sync::Mutex::new(()),
                 restored: tokio::sync::watch::channel(false).0,
+                tasks: crate::clock::Shots::unowned(),
             });
             // a check that ended: its freeze goes, and the editors hear it (`runners/check-ended`)
             let weak = Arc::downgrade(&inner);
@@ -1086,7 +1090,24 @@ impl Runner {
             inner
         };
         inner.reattach();
-        Inner::run_queue(Arc::downgrade(&inner), links);
+        Inner::run_queue(&inner, links);
+    }
+
+    /// The runners' tasks end, then the links to the runners (each session's tasks, awaited), then the local runner's
+    /// task (with its process): the first steps of the hub's stop of the runners, before [`Runner::shutdown_queue`]
+    /// ends the queue's threads. Nothing to do when the runners never opened.
+    pub async fn stop_tasks(&self) {
+        let Some(inner) = self.inner.get() else {
+            return;
+        };
+        let end = inner.tasks.stop().await;
+        if !end.is_clean() {
+            tracing::warn!("runners: a task did not end cleanly: {end}");
+        }
+        for session in inner.queue.sessions().await.unwrap_or_default() {
+            session.close().await;
+        }
+        inner.queue.stop_runner().await;
     }
 
     /// The queue stopped ([`Queue::stop`]): its owner thread, the job store's writer and the file thread ended and joined,

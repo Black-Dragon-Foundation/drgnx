@@ -55,7 +55,17 @@ const RUNTIME_WORKERS: usize = 2;
 // (`muninn`) step at the same pace
 pub use vitni::coord::SCHEMA_TICK;
 
+/// The hub's run. Its stop tree (docs/develop/hub.md, "The stop") is made here, and ended here whatever way `serve`
+/// returns: a start that fails halfway ends the owners it began, the same way a stop does.
 pub async fn run(args: ServeArgs) -> Exit {
+    let tree = Tree::new("hub", Mode::InOrder);
+    let exit = serve(args, tree.clone()).await;
+    // the tree's stop is idempotent: after the stop `serve` made, this answers the same list
+    tree.stop(&saman::Cancel::new()).await;
+    exit
+}
+
+async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // `--test-clock`: every timer of the hub's reads the virtual clock, so it is in place before any task starts
     #[cfg(feature = "test-hooks")]
     if args.test_clock {
@@ -126,8 +136,17 @@ pub async fn run(args: ServeArgs) -> Exit {
             return Exit::CannotStart;
         }
     };
-    // held until the run returns: dropped then, before `main` shuts the runtime down (`stall::Watchdog`)
-    let _watchdog = stall.map(|t| crate::stall::start(t, RUNTIME_WORKERS));
+    // every long-lived owner the hub starts below is started through the tree, and the stop ends them all in the reverse of
+    // their start order. An owner that has no place in it is named as kept, with its reason. The stores' threads are one
+    // sub-tree, started first and so ended last, all at once.
+    // the watchdog is the first owner, so it ends last: it watches the stop itself (`stall::Watchdog`: its thread and its
+    // canary tasks end when it drops, in the stop's thread)
+    if let Some(t) = stall {
+        let watchdog = crate::stall::start(t, RUNTIME_WORKERS);
+        tree.blocking(Spec::new("stall-watchdog", Kind::Thread), move || {
+            drop(watchdog)
+        });
+    }
     let lock_path = paths::lock_path(&socket);
     // a hub a restart re-executed waits up to a second for the lock its predecessor's exec let go of
     let tries = if std::env::var_os(lock::RESTARTED).is_some() {
@@ -152,10 +171,6 @@ pub async fn run(args: ServeArgs) -> Exit {
             return Exit::CannotStart;
         }
     };
-    // the hub's stop tree (docs/develop/hub.md, "The stop"): every long-lived owner the hub starts below is started through
-    // it, and the stop ends them all in the reverse of their start order. An owner that has no place in it is named as
-    // kept, with its reason. The stores' threads are one sub-tree, started first and so ended last, all at once.
-    let tree = Tree::new("hub", Mode::InOrder);
     let stores = tree.sub("stores", Mode::Together);
     tree.kept(
         "hub-control",
@@ -168,10 +183,6 @@ pub async fn run(args: ServeArgs) -> Exit {
     tree.kept(
         "hub-stacks",
         "a thread of the SIGUSR2 handler that holds no state: it ends with the process, and a dump while the hub ends is wanted",
-    );
-    tree.kept(
-        "stall-watchdog",
-        "dropped by `run` when it returns, after this stop (`stall::Watchdog`), and joined there: it must watch the stop itself",
     );
     tree.kept(
         "terminals",
@@ -208,6 +219,11 @@ pub async fn run(args: ServeArgs) -> Exit {
         tracing::error!("cannot start: {e}");
         return Exit::CannotStart;
     }
+    // registered early, so it ends late: the lines the other owners send in their stop are written first
+    tree.blocking(
+        saman::tree::Spec::new("recording", saman::tree::Kind::Thread),
+        crate::recording::stop,
+    );
     let (mut term, mut int) = match (
         signal(SignalKind::terminate()),
         signal(SignalKind::interrupt()),
@@ -450,7 +466,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     }
     // what the browser sessions' web proxies never reach: the host's addresses and the hub's loopback ports, kept
     // live from now on (the gateway's port is added once it listens)
-    front.browser_nevers.start();
+    front.browser_nevers.start(&tree);
     annall::done(
         front.dirs.set(crate::graph::StoreDirs {
             home,
@@ -497,13 +513,15 @@ pub async fn run(args: ServeArgs) -> Exit {
         let weak = Arc::downgrade(&front);
         tree.add(
             Spec::new("runners-queue", Kind::Store).state(|| {
-                "the owner thread ends jobs.db's writer, then its file thread".to_string()
+                "the runners' tasks, links and local runner end; then the owner thread ends jobs.db's writer, then its file thread".to_string()
             }),
             move || {
                 Box::pin(async move {
                     let Some(f) = weak.upgrade() else {
                         return End::Finished;
                     };
+                    // the runners' tasks, their links and the local runner's process end first; then the queue's threads
+                    f.core.exec.stop_tasks().await;
                     match saman::spawn_blocking("tree:queue", move || f.core.exec.shutdown_queue())
                         .await
                     {
@@ -590,7 +608,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     front.settings.open(config_dir, runtime.clone());
     front.settings.keep_overrides(decisions.clone());
     front.refresh_settings().await;
-    crate::settings::watch(&front);
+    crate::settings::watch(&front, &tree);
     // the matrix cards an earlier hub's sessions waited on: nobody waits any more (before any session resumes, so a
     // card a resumed session raises is never taken for one of them)
     {
@@ -657,7 +675,7 @@ pub async fn run(args: ServeArgs) -> Exit {
     // the records' backups and the recordings join the disk register
     crate::records::disk::add_sources(&front, &paths::data_dir(&env));
     // the streams: the editors' journals taken into the store, the edit tools, the worktrees, and their bytes in the register
-    crate::streams::start(&front);
+    crate::streams::start(&front, &tree);
     // the terminals a hub before this one left running are connected to again (in the background)
     crate::term::start(&front);
     crate::work::machines::seed(&front).await;
@@ -697,7 +715,7 @@ pub async fn run(args: ServeArgs) -> Exit {
         );
     }
     front.gate.open_store(runtime.clone());
-    match front.gate.listen(gateway_port).await {
+    match front.gate.listen(gateway_port, &tree).await {
         Ok(events) => {
             if let Some(port) = front.gate.port() {
                 front.browser_nevers.never.hold(port);

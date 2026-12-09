@@ -87,7 +87,12 @@ async fn tei(dir: &Path, port: u16) -> (Gate, ProviderEmbedder) {
          "messages": false, "caps": ["embed"]}]))
     .unwrap();
     gate.apply(&table).unwrap();
-    gate.listen(None).await.unwrap();
+    gate.listen(
+        None,
+        &saman::tree::Tree::new("test", saman::tree::Mode::InOrder),
+    )
+    .await
+    .unwrap();
     let chain = [crate::settings::ChainStep {
         provider: "tei".into(),
         model: None,

@@ -114,6 +114,9 @@ impl Service {
     /// Follows the journal folder of the project at `root` and the worktrees: an event on either asks for an intake or a
     /// check. Stops when the service ends.
     pub fn follow(self: &Arc<Self>, root: &Path) -> villa::Result<()> {
+        if self.is_stopped() {
+            return Err(villa::Error::cancelled("the streams service has ended"));
+        }
         let dir = self.journal_dir(root);
         std::fs::create_dir_all(&dir)?;
         {
@@ -148,8 +151,8 @@ impl Service {
         })
         .map_err(|e| villa::Error::internal(format!("the streams' OS watch: {e}")))?;
         let weak = Arc::downgrade(self);
-        saman::spawn_thread("streams-watch", move || {
-            // the watcher is dropped with the service, which closes the channel and ends this loop
+        let thread = saman::spawn_thread("streams-watch", move || {
+            // the watcher is dropped by the service's stop (or with it), which closes the channel and ends this loop
             while let Some(paths) = rx.next() {
                 let Some(svc) = weak.upgrade() else {
                     break;
@@ -157,6 +160,7 @@ impl Service {
                 svc.on_seen(&paths);
             }
         })?;
+        *saman::lock(&self.watch_thread) = Some(thread);
         Ok(os)
     }
 
