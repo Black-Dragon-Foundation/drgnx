@@ -198,14 +198,24 @@ mod on {
         .unwrap();
     }
 
-    /// The hub's registry, made on first use.
+    /// The hub's registry, made once at the hub's start ([`start`]).
     #[derive(Default)]
     pub struct Hub {
         reg: OnceLock<Arc<Registry>>,
     }
 
     impl Hub {
-        pub(super) fn get(&self, b: &saman::Blocking, f: &Front) -> Result<Arc<Registry>, Error> {
+        /// The registry, once [`start`] has made it; never made here.
+        pub(super) fn get(&self, _f: &Front) -> Result<Arc<Registry>, Error> {
+            self.reg
+                .get()
+                .cloned()
+                .ok_or_else(|| error(ErrorCode::Internal, "runners: the registry is not open yet"))
+        }
+
+        /// Makes the registry (the link folder made and checked, the boot id, the executable's path read); a made one
+        /// is kept.
+        fn open(&self, b: &saman::Blocking, f: &Front) -> Result<Arc<Registry>, Error> {
             if let Some(r) = self.reg.get() {
                 return Ok(r.clone());
             }
@@ -306,7 +316,7 @@ mod on {
             // the registry's first making reads the disk (the link folder made and checked, the boot id, the
             // executable's path): off the hub's workers, before any method asks for it
             let g = f.clone();
-            let Ok(Ok(reg)) = crate::clock::blocking(move |b| g.core.runners.get(b, &g)).await
+            let Ok(Ok(reg)) = crate::clock::blocking(move |b| g.core.runners.open(b, &g)).await
             else {
                 return;
             };
