@@ -44,6 +44,7 @@ impl TagDigests {
 /// The `image` artifact's key and recipe for ENTRY over TREE: the tag rule over the tree, the registry asked for that tag
 /// only, and the plan. `inputs` are the tag-input files' `(path, content hash)`.
 pub fn plan(
+    b: &saman::Blocking,
     entry: &ImageEntry,
     tree: &dyn TreeFiles,
     inputs: &[(String, String)],
@@ -51,7 +52,7 @@ pub fn plan(
     cache: &mut TagDigests,
     allow: Vec<String>,
 ) -> villa::Result<(ArtifactKey, ImageBuild)> {
-    let tag = image::image_tag(tree, &entry.containerfile)?;
+    let tag = image::image_tag(b, tree, &entry.containerfile)?;
     let key = image::image_key(entry, &tag, inputs);
     let digest = match image::plan_image(&key, cache.digest(reg, &entry.registry_repo, &tag)) {
         ImagePlan::Pull { digest } => Some(digest),
@@ -116,55 +117,74 @@ mod tests {
     // [D] pure
     #[test]
     fn the_image_is_pulled_by_digest_when_the_registry_has_its_tag() {
-        let t = tree("fedora:45");
-        let tag = image::image_tag(&t, "Containerfile").unwrap();
-        let reg = Fake {
-            has: [(tag, digest('a'))].into(),
-            asked: RefCell::default(),
-        };
-        let (_, b) = plan(&entry(), &t, &[], &reg, &mut TagDigests::default(), vec![]).unwrap();
-        assert_eq!(b.digest, Some(digest('a')));
+        saman::entry(|b2| {
+            let t = tree("fedora:45");
+            let tag = image::image_tag(b2, &t, "Containerfile").unwrap();
+            let reg = Fake {
+                has: [(tag, digest('a'))].into(),
+                asked: RefCell::default(),
+            };
+            let (_, b) = plan(
+                b2,
+                &entry(),
+                &t,
+                &[],
+                &reg,
+                &mut TagDigests::default(),
+                vec![],
+            )
+            .unwrap();
+            assert_eq!(b.digest, Some(digest('a')));
+        })
+        .unwrap();
     }
 
     // [D] pure: the tree's inputs changed, so its tag is new: the registry has none, the runner builds, and the question
     // is asked once however many jobs name the image
     #[test]
     fn a_tree_whose_image_inputs_changed_builds_locally_once() {
-        let old = tree("fedora:44");
-        let old_tag = image::image_tag(&old, "Containerfile").unwrap();
-        let reg = Fake {
-            has: [(old_tag, digest('b'))].into(),
-            asked: RefCell::default(),
-        };
-        let new = tree("fedora:45");
-        let mut cache = TagDigests::default();
-        let (k1, b1) = plan(&entry(), &new, &[], &reg, &mut cache, vec![]).unwrap();
-        let (k2, b2) = plan(&entry(), &new, &[], &reg, &mut cache, vec![]).unwrap();
-        assert_eq!((b1.digest, b2.digest), (None, None));
-        assert_eq!(k1, k2);
-        assert_eq!(cache.asked(), 1, "{:?}", reg.asked);
+        saman::entry(|b| {
+            let old = tree("fedora:44");
+            let old_tag = image::image_tag(b, &old, "Containerfile").unwrap();
+            let reg = Fake {
+                has: [(old_tag, digest('b'))].into(),
+                asked: RefCell::default(),
+            };
+            let new = tree("fedora:45");
+            let mut cache = TagDigests::default();
+            let (k1, b1) = plan(b, &entry(), &new, &[], &reg, &mut cache, vec![]).unwrap();
+            let (k2, b2) = plan(b, &entry(), &new, &[], &reg, &mut cache, vec![]).unwrap();
+            assert_eq!((b1.digest, b2.digest), (None, None));
+            assert_eq!(k1, k2);
+            assert_eq!(cache.asked(), 1, "{:?}", reg.asked);
+        })
+        .unwrap();
     }
 
     // [D] pure: the registry's older image is under an older tag: it is never the answer for the new tree
     #[test]
     fn a_tree_whose_image_inputs_changed_never_runs_on_the_registrys_older_image() {
-        let old = tree("fedora:44");
-        let old_tag = image::image_tag(&old, "Containerfile").unwrap();
-        let reg = Fake {
-            has: [(old_tag.clone(), digest('b'))].into(),
-            asked: RefCell::default(),
-        };
-        let (_, b) = plan(
-            &entry(),
-            &tree("fedora:45"),
-            &[],
-            &reg,
-            &mut TagDigests::default(),
-            vec![],
-        )
+        saman::entry(|b2| {
+            let old = tree("fedora:44");
+            let old_tag = image::image_tag(b2, &old, "Containerfile").unwrap();
+            let reg = Fake {
+                has: [(old_tag.clone(), digest('b'))].into(),
+                asked: RefCell::default(),
+            };
+            let (_, b) = plan(
+                b2,
+                &entry(),
+                &tree("fedora:45"),
+                &[],
+                &reg,
+                &mut TagDigests::default(),
+                vec![],
+            )
+            .unwrap();
+            assert_ne!(b.digest, Some(digest('b')));
+            assert!(!reg.asked.borrow().contains(&"latest".to_string()));
+            assert!(!reg.asked.borrow().contains(&old_tag), "{:?}", reg.asked);
+        })
         .unwrap();
-        assert_ne!(b.digest, Some(digest('b')));
-        assert!(!reg.asked.borrow().contains(&"latest".to_string()));
-        assert!(!reg.asked.borrow().contains(&old_tag), "{:?}", reg.asked);
     }
 }

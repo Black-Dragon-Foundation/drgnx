@@ -589,7 +589,7 @@ fn gen_sets(b: &saman::Blocking, root: &Path, out: Option<PathBuf>) -> villa::Re
     let rt = runtime()?;
     let state = scratch("gen");
     std::fs::create_dir_all(&state).map_err(|e| villa::Error::io(e.to_string()))?;
-    let store = CodeStore::open_scratch(b, &state, eval_parsers())
+    let store = CodeStore::open_scratch(b, &state, eval_parsers(b))
         .map_err(|e| villa::Error::io(e.to_string()))?;
     let rows = rt.block_on(async {
         index(&store, root, &[]).await?;
@@ -823,7 +823,7 @@ fn dump_chunks(
     let rt = runtime()?;
     let state_dir = state.unwrap_or_else(|| scratch("dump"));
     std::fs::create_dir_all(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
-    let store = CodeStore::open_scratch(b, &state_dir, eval_parsers())
+    let store = CodeStore::open_scratch(b, &state_dir, eval_parsers(b))
         .map_err(|e| villa::Error::io(e.to_string()))?;
     let (fp, record) = eval_fingerprint("dump-chunks", 0);
     let cache = VectorCache::open_writer(b, &state_dir.join("vectors"), &fp, &record)
@@ -931,7 +931,7 @@ fn run_set(
     }
     let state_dir = state.clone().unwrap_or_else(|| scratch("run"));
     std::fs::create_dir_all(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
-    let store = CodeStore::open_scratch(b, &state_dir, eval_parsers())
+    let store = CodeStore::open_scratch(b, &state_dir, eval_parsers(b))
         .map_err(|e| villa::Error::io(e.to_string()))?;
     // the vectors in STATE's cache, the source's own (a second writer, a hub on the same state, is refused)
     let (fp, record) = eval_fingerprint(&model_id, dims);

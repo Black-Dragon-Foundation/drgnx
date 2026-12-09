@@ -404,169 +404,76 @@ mod tests {
     // [D] pure (a file)
     #[test]
     fn a_pass_is_written_in_the_transaction_that_ends_the_job() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        let id = stage(Role::Gate);
-        let f = files("a1", "b1");
-        ran(
-            &mut s,
-            "xj0",
-            &id,
-            "t1",
-            &f,
-            (Verdict::Red, true, false),
-            200,
-        );
-        let keys = id.unit_keys(&units(), &f);
-        let (job, at) = s
-            .pass(&id.digest(), "a", &keys["a"])
-            .expect("the unit that passed");
-        assert_eq!((job.as_str(), at), ("xj0", 200));
-        assert_eq!(
-            s.pass(&id.digest(), "b", &keys["b"]),
-            None,
-            "the red unit has none"
-        );
-        // one transaction: the end and the pass; the job's own row says it ended
-        assert!(s.get("xj0").unwrap().phase.ended().is_some());
-        // a refused end writes no pass
-        let ev = Evidence {
-            units: vec![UnitResult {
-                unit: "b".into(),
-                key: keys["b"].clone(),
-                passed: true,
-                tests: 1,
-            }],
-            ..Evidence::default()
-        };
-        assert!(
-            s.apply_ended("xj0", Verdict::Pass, &ev, None, &ctx(300))
-                .is_err(),
-            "the job has ended"
-        );
-        assert_eq!(s.pass(&id.digest(), "b", &keys["b"]), None);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            let id = stage(Role::Gate);
+            let f = files("a1", "b1");
+            ran(
+                &mut s,
+                "xj0",
+                &id,
+                "t1",
+                &f,
+                (Verdict::Red, true, false),
+                200,
+            );
+            let keys = id.unit_keys(&units(), &f);
+            let (job, at) = s
+                .pass(&id.digest(), "a", &keys["a"])
+                .expect("the unit that passed");
+            assert_eq!((job.as_str(), at), ("xj0", 200));
+            assert_eq!(
+                s.pass(&id.digest(), "b", &keys["b"]),
+                None,
+                "the red unit has none"
+            );
+            // one transaction: the end and the pass; the job's own row says it ended
+            assert!(s.get("xj0").unwrap().phase.ended().is_some());
+            // a refused end writes no pass
+            let ev = Evidence {
+                units: vec![UnitResult {
+                    unit: "b".into(),
+                    key: keys["b"].clone(),
+                    passed: true,
+                    tests: 1,
+                }],
+                ..Evidence::default()
+            };
+            assert!(
+                s.apply_ended("xj0", Verdict::Pass, &ev, None, &ctx(300))
+                    .is_err(),
+                "the job has ended"
+            );
+            assert_eq!(s.pass(&id.digest(), "b", &keys["b"]), None);
+        })
+        .unwrap();
     }
 
     // [D] pure (a file): an infra end, a timeout or a kill says nothing of its units
     #[test]
     fn an_end_that_is_not_a_pass_or_a_red_records_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        let id = stage(Role::Author);
-        let f = files("a1", "b1");
-        let infra = Verdict::Infra("oom".into());
-        ran(&mut s, "xj0", &id, "t1", &f, (infra, true, true), 200);
-        let keys = id.unit_keys(&units(), &f);
-        assert_eq!(s.pass(&id.digest(), "a", &keys["a"]), None);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            let id = stage(Role::Author);
+            let f = files("a1", "b1");
+            let infra = Verdict::Infra("oom".into());
+            ran(&mut s, "xj0", &id, "t1", &f, (infra, true, true), 200);
+            let keys = id.unit_keys(&units(), &f);
+            assert_eq!(s.pass(&id.digest(), "a", &keys["a"]), None);
+        })
+        .unwrap();
     }
 
     // [D] pure (a file): reuse is every unit with a pass at its key, nothing else
     #[test]
     fn a_stage_is_reused_only_when_every_unit_has_a_pass_at_its_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        let id = stage(Role::Author);
-        let f = files("a1", "b1");
-        ran(
-            &mut s,
-            "xj0",
-            &id,
-            "t1",
-            &f,
-            (Verdict::Pass, true, true),
-            200,
-        );
-        assert_eq!(s.reuse(&id, "t1", &f).map(|(j, _)| j), Some("xj0".into()));
-        // b's file changed: its key moved, it has no pass there
-        let g = files("a1", "b2");
-        assert_eq!(s.reuse(&id, "t1", &g), None);
-        // another stage identity never meets this one's passes: a changed env is another stage
-        let other = StageId {
-            entry_hash: "e2".into(),
-            ..stage(Role::Author)
-        };
-        assert_eq!(s.reuse(&other, "t1", &f), None);
-        // and a tree no job ran at has no listing, so it cannot be answered
-        assert_eq!(s.reuse(&id, "t9", &f), None);
-    }
-
-    // [D] pure (a file): a gate asks gate passes only
-    #[test]
-    fn an_authors_pass_is_no_gate_pass() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        let author = stage(Role::Author);
-        let gate = stage(Role::Gate);
-        let f = files("a1", "b1");
-        ran(
-            &mut s,
-            "xj0",
-            &author,
-            "t1",
-            &f,
-            (Verdict::Pass, true, true),
-            200,
-        );
-        assert_eq!(s.green(&author, "t1", &f, 300, None), Some(vec![]));
-        // the gate's stage has no job at the tree: no listing, so it must run
-        assert_eq!(s.green(&gate, "t1", &f, 300, None), None);
-        ran(
-            &mut s,
-            "xj1",
-            &gate,
-            "t1",
-            &f,
-            (Verdict::Pass, true, true),
-            400,
-        );
-        assert_eq!(s.green(&gate, "t1", &f, 500, None), Some(vec![]));
-    }
-
-    // [D] pure (a file)
-    #[test]
-    fn green_names_the_units_without_a_pass_and_counts_max_age() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = store(dir.path());
-        let id = stage(Role::Gate);
-        let f = files("a1", "b1");
-        ran(
-            &mut s,
-            "xj0",
-            &id,
-            "t1",
-            &f,
-            (Verdict::Red, true, false),
-            200,
-        );
-        assert_eq!(
-            s.green(&id, "t1", &f, 250, None),
-            Some(vec!["b".to_string()])
-        );
-        ran(
-            &mut s,
-            "xj1",
-            &id,
-            "t1",
-            &f,
-            (Verdict::Pass, true, true),
-            300,
-        );
-        assert_eq!(s.green(&id, "t1", &f, 350, Some(100)), Some(vec![]));
-        assert_eq!(
-            s.green(&id, "t1", &f, 450, Some(100)),
-            Some(vec!["a".to_string(), "b".to_string()]),
-            "a pass older than max-age is missing"
-        );
-    }
-
-    // [D] pure (a file): a restart reads the passes and the list back; a prune takes them with their job
-    #[test]
-    fn passes_survive_a_restart_and_go_with_their_job() {
-        let dir = tempfile::tempdir().unwrap();
-        let id = stage(Role::Gate);
-        let f = files("a1", "b1");
-        {
-            let mut s = store(dir.path());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            let id = stage(Role::Author);
+            let f = files("a1", "b1");
             ran(
                 &mut s,
                 "xj0",
@@ -576,14 +483,125 @@ mod tests {
                 (Verdict::Pass, true, true),
                 200,
             );
-        }
-        let mut s = reload(dir.path());
-        assert_eq!(s.green(&id, "t1", &f, 300, None), Some(vec![]));
-        assert_eq!(s.unit_list(&id.digest(), "t1").map(|u| u.len()), Some(2));
-        assert_eq!(s.prune(250).unwrap(), 1);
-        assert_eq!(s.green(&id, "t1", &f, 300, None), None);
-        let keys = id.unit_keys(&units(), &f);
-        assert_eq!(s.pass(&id.digest(), "a", &keys["a"]), None);
+            assert_eq!(s.reuse(&id, "t1", &f).map(|(j, _)| j), Some("xj0".into()));
+            // b's file changed: its key moved, it has no pass there
+            let g = files("a1", "b2");
+            assert_eq!(s.reuse(&id, "t1", &g), None);
+            // another stage identity never meets this one's passes: a changed env is another stage
+            let other = StageId {
+                entry_hash: "e2".into(),
+                ..stage(Role::Author)
+            };
+            assert_eq!(s.reuse(&other, "t1", &f), None);
+            // and a tree no job ran at has no listing, so it cannot be answered
+            assert_eq!(s.reuse(&id, "t9", &f), None);
+        })
+        .unwrap();
+    }
+
+    // [D] pure (a file): a gate asks gate passes only
+    #[test]
+    fn an_authors_pass_is_no_gate_pass() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            let author = stage(Role::Author);
+            let gate = stage(Role::Gate);
+            let f = files("a1", "b1");
+            ran(
+                &mut s,
+                "xj0",
+                &author,
+                "t1",
+                &f,
+                (Verdict::Pass, true, true),
+                200,
+            );
+            assert_eq!(s.green(&author, "t1", &f, 300, None), Some(vec![]));
+            // the gate's stage has no job at the tree: no listing, so it must run
+            assert_eq!(s.green(&gate, "t1", &f, 300, None), None);
+            ran(
+                &mut s,
+                "xj1",
+                &gate,
+                "t1",
+                &f,
+                (Verdict::Pass, true, true),
+                400,
+            );
+            assert_eq!(s.green(&gate, "t1", &f, 500, None), Some(vec![]));
+        })
+        .unwrap();
+    }
+
+    // [D] pure (a file)
+    #[test]
+    fn green_names_the_units_without_a_pass_and_counts_max_age() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = store(b, dir.path());
+            let id = stage(Role::Gate);
+            let f = files("a1", "b1");
+            ran(
+                &mut s,
+                "xj0",
+                &id,
+                "t1",
+                &f,
+                (Verdict::Red, true, false),
+                200,
+            );
+            assert_eq!(
+                s.green(&id, "t1", &f, 250, None),
+                Some(vec!["b".to_string()])
+            );
+            ran(
+                &mut s,
+                "xj1",
+                &id,
+                "t1",
+                &f,
+                (Verdict::Pass, true, true),
+                300,
+            );
+            assert_eq!(s.green(&id, "t1", &f, 350, Some(100)), Some(vec![]));
+            assert_eq!(
+                s.green(&id, "t1", &f, 450, Some(100)),
+                Some(vec!["a".to_string(), "b".to_string()]),
+                "a pass older than max-age is missing"
+            );
+        })
+        .unwrap();
+    }
+
+    // [D] pure (a file): a restart reads the passes and the list back; a prune takes them with their job
+    #[test]
+    fn passes_survive_a_restart_and_go_with_their_job() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let id = stage(Role::Gate);
+            let f = files("a1", "b1");
+            {
+                let mut s = store(b, dir.path());
+                ran(
+                    &mut s,
+                    "xj0",
+                    &id,
+                    "t1",
+                    &f,
+                    (Verdict::Pass, true, true),
+                    200,
+                );
+            }
+            let mut s = reload(b, dir.path());
+            assert_eq!(s.green(&id, "t1", &f, 300, None), Some(vec![]));
+            assert_eq!(s.unit_list(&id.digest(), "t1").map(|u| u.len()), Some(2));
+            assert_eq!(s.prune(250).unwrap(), 1);
+            assert_eq!(s.green(&id, "t1", &f, 300, None), None);
+            let keys = id.unit_keys(&units(), &f);
+            assert_eq!(s.pass(&id.digest(), "a", &keys["a"]), None);
+        })
+        .unwrap();
     }
 
     #[derive(Clone, Debug)]

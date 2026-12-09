@@ -154,8 +154,8 @@ fn a_killed_local_runner_comes_back() {
 }
 
 /// Whether process PID runs (a zombie does not: it is dead and waits for its parent's wait).
-fn runs(pid: i32) -> bool {
-    eitri::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+fn runs(b: &saman::Blocking, pid: i32) -> bool {
+    eitri::fs::read_to_string(b, format!("/proc/{pid}/stat")).is_ok_and(|s| {
         s.rsplit_once(')')
             .and_then(|(_, rest)| rest.split_whitespace().next().map(|st| st != "Z"))
             .unwrap_or(false)

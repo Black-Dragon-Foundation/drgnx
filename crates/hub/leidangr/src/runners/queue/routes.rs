@@ -134,7 +134,7 @@ impl Route for QRoute {
             && !route.late
             && a.to > a.from
         {
-            q.feed.wrote(&r.job, r.attempt, &path, a.to, at_ms);
+            q.feed.wrote(b, &r.job, r.attempt, &path, a.to, at_ms);
         }
         Some(appended)
     }

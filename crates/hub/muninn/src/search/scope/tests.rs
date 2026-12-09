@@ -219,7 +219,7 @@ fn an_unborn_branch_lists_every_untracked_file_and_branch_asks() {
             files(b, p, ScopeKind::Branch, None),
             Err(ScopeError::NeedsBase(_))
         ));
-        let added = added_lines(&l, ScopeKind::Changed).unwrap();
+        let added = added_lines(b, &l, ScopeKind::Changed).unwrap();
         assert!(added[&l.top.join("x.txt")].whole);
     })
     .unwrap();
@@ -291,7 +291,7 @@ fn changed_lines_keep_a_match_in_an_added_hunk_and_drop_one_in_a_deleted_only_hu
         write(b, p, "a.txt", "one\nTWO\nthree\nfour\nfive\n");
         write(b, p, "c.txt", "one\ntwo\nfour\n");
         let l = files(b, p, ScopeKind::Changed, None).unwrap();
-        let added = added_lines(&l, ScopeKind::Changed).unwrap();
+        let added = added_lines(b, &l, ScopeKind::Changed).unwrap();
         let a = &added[&l.top.join("a.txt")];
         assert_eq!(a.ranges, vec![(2, 2), (5, 5)]);
         assert!(a.keeps(2, 2) && a.keeps(5, 5) && a.keeps(1, 2) && a.keeps(4, 6));
@@ -313,7 +313,7 @@ fn staged_lines_fall_back_to_the_working_tree_for_a_file_with_unstaged_changes()
         git(b, p, &["add", "a.txt", "c.txt"]);
         write(b, p, "c.txt", "one\ntwo\nTHREE\nFOUR\n"); // unstaged on top
         let l = files(b, p, ScopeKind::Staged, None).unwrap();
-        let added = added_lines(&l, ScopeKind::Staged).unwrap();
+        let added = added_lines(b, &l, ScopeKind::Staged).unwrap();
         let a = &added[&l.top.join("a.txt")];
         assert_eq!((a.ranges.clone(), a.fell_back), (vec![(2, 2)], false));
         let c = &added[&l.top.join("c.txt")];
@@ -332,7 +332,7 @@ fn branch_lines_are_against_the_merge_base() {
         git(b, p, &["commit", "-q", "-am", "on feature"]);
         write(b, p, "a.txt", "ONE\ntwo\nthree\nfour\nfive\n");
         let l = files(b, p, ScopeKind::Branch, None).unwrap();
-        let added = added_lines(&l, ScopeKind::Branch).unwrap();
+        let added = added_lines(b, &l, ScopeKind::Branch).unwrap();
         assert_eq!(added[&l.top.join("a.txt")].ranges, vec![(1, 1), (5, 5)]);
     })
     .unwrap();

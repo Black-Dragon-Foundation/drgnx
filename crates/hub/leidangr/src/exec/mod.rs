@@ -1018,12 +1018,15 @@ impl Runner {
         if self.inner.get().is_some() || self.down.get().is_some() {
             return;
         }
-        let (owner, links) = match Queue::open(QueueCfg {
-            hub_id: "hub".into(),
-            exec_root: root.clone(),
-            local: LocalRunner::new(hooks.admission, &root),
-            store: crate::runners::job::store::file_beside(&root),
-        }) {
+        let (owner, links) = match Queue::open(
+            b,
+            QueueCfg {
+                hub_id: "hub".into(),
+                exec_root: root.clone(),
+                local: LocalRunner::new(hooks.admission, &root),
+                store: crate::runners::job::store::file_beside(&root),
+            },
+        ) {
             Ok(q) => q,
             Err(e) => {
                 tracing::error!("runners: down: {}", e.message());
@@ -1108,7 +1111,7 @@ impl Runner {
             );
             inner
         };
-        inner.reattach();
+        inner.reattach(b);
         Inner::run_queue(&inner, links);
     }
 
@@ -1613,13 +1616,18 @@ impl Runner {
 }
 
 /// What a watch of job ID's log at LOG calls when the file may have grown: the feed hears the log's new end.
-fn log_tell(queue: Arc<Queue>, id: &str, log: PathBuf) -> Box<dyn Fn() + Send + Sync> {
+fn log_tell(
+    b: &saman::Blocking,
+    queue: Arc<Queue>,
+    id: &str,
+    log: PathBuf,
+) -> Box<dyn Fn() + Send + Sync> {
     let job = id.to_string();
     Box::new(move || {
         let len = std::fs::metadata(&log).map_or(0, |m| m.len());
         queue
             .feed()
-            .wrote(&job, 1, &log, len, crate::runners::link::wall_ms());
+            .wrote(b, &job, 1, &log, len, crate::runners::link::wall_ms());
     })
 }
 

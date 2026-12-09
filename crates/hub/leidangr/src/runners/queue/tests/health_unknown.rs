@@ -25,19 +25,19 @@ fn late_probe() -> Frame {
 }
 
 /// Runner `r1`'s check started at NOW (its canary offered), answered with a late probe and a passing canary, and judged.
-fn late_check(q: &Queue, now: u64) {
-    q.tick(now);
-    check_answered_with(q, "r1", late_probe(), "Pass", now);
+fn late_check(b: &saman::Blocking, q: &Queue, now: u64) {
+    q.tick(b, now);
+    check_answered_with(b, q, "r1", late_probe(), "Pass", now);
 }
 
 /// A proven runner `r1`, linked and ready, whose next check is due at 400.
-fn proven_runner() -> (tempfile::TempDir, TestQueue) {
+fn proven_runner(b: &saman::Blocking) -> (tempfile::TempDir, TestQueue) {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(dir.path(), None, true);
+    let (q, _rx) = test_queue(b, dir.path(), None, true);
     add(&q, "r1", 600);
-    hello(&q, "r1", true, 100);
-    ready(&q, "r1", 8000, &[], &[], 100);
-    q.tick(100);
+    hello(b, &q, "r1", true, 100);
+    ready(b, &q, "r1", 8000, &[], &[], 100);
+    q.tick(b, 100);
     (dir, q)
 }
 

@@ -153,7 +153,7 @@ fn the_rules_hold_over_random_intents_on_the_tafl_models() {
     let progress = Arc::new(Mutex::new(String::from("not started")));
     let done = Arc::new((Mutex::new(false), Condvar::new()));
     let (walk_progress, walk_done) = (progress.clone(), done.clone());
-    let walk = saman::spawn_thread("test:walk", move || {
+    let walk = saman::spawn_thread("test:walk", move |_b| {
         let _done = Done(walk_done);
         walk(&walk_progress);
     })
@@ -306,7 +306,7 @@ fn a_notice_posted_from_a_pool_task_shows_at_the_next_frame() {
         "nothing posted: the lists are of this version"
     );
     let posted = n.clone();
-    saman::spawn_thread("test:post", move || {
+    saman::spawn_thread("test:post", move |_b| {
         posted.post(note("hub", "from the pool", None));
     })
     .expect("a thread")

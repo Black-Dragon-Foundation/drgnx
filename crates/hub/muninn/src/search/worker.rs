@@ -382,7 +382,7 @@ impl Work<'_> {
         if !r.query {
             self.crash_hooks(b);
         }
-        let answer = match self.vectors(&r) {
+        let answer = match self.vectors(b, &r) {
             Ok(Some(v)) => json!({"id": r.id, "vectors": v}),
             Ok(None) => return false,
             // "exit": the hub starts the next worker at once, not after this one's pipe closes
@@ -408,7 +408,11 @@ impl Work<'_> {
     }
 
     /// R's vectors, in order; `Ok(None)` when the hub went away in between.
-    fn vectors(&mut self, r: &Request) -> Result<Option<Vec<Vec<f32>>>, String> {
+    fn vectors(
+        &mut self,
+        b: &saman::Blocking,
+        r: &Request,
+    ) -> Result<Option<Vec<Vec<f32>>>, String> {
         let Some(e) = self.embedder.as_ref() else {
             return Err(format!("no device can embed: {}", self.refusal));
         };
@@ -427,7 +431,7 @@ impl Work<'_> {
         let (mut at, mut batch_no) = (0, 0u64);
         while at < lists.len() {
             if !r.query {
-                if batch_no > 0 && !self.between_batches(batch_no) {
+                if batch_no > 0 && !self.between_batches(b, batch_no) {
                     return Ok(None);
                 }
                 if let Some(msg) = self.rss_over_cap() {
@@ -719,7 +723,7 @@ impl WorkerEmbedder {
         let pending = Arc::new(Mutex::new(Pending::default()));
         let (theirs, facts, sup) = (pending.clone(), self.facts.clone(), self.sup.clone());
         // A thread, not a task: it waits on the child's pipe, outside the hub's clock, and ends with the child.
-        let thread = match saman::spawn_thread("ratatoskr:worker", move || {
+        let thread = match saman::spawn_thread("ratatoskr:worker", move |_b| {
             for line in BufReader::new(stdout).lines() {
                 let Ok(line) = line else { break };
                 let Ok(v) = serde_json::from_str::<Value>(&line) else {
@@ -882,7 +886,7 @@ impl WorkerEmbedder {
         drop(l.stdin.take());
         if let Some(t) = l.thread.take() {
             annall::done(
-                crate::clock::blocking(move || annall::done(t.join(), "worker")).await,
+                crate::clock::blocking(move |_b| annall::done(t.join(), "worker")).await,
                 "worker stop",
             );
         }

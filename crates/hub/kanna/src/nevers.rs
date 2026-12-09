@@ -137,7 +137,7 @@ fn address_changes(tree: &saman::tree::Tree) -> Changes {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let stop = Arc::new(AtomicBool::new(false));
     let ending = stop.clone();
-    let thread = saman::spawn_thread("host-addrs", move || {
+    let thread = saman::spawn_thread("host-addrs", move |_b| {
         let mut buf = [0u8; 4096];
         while !ending.load(Ordering::Relaxed) {
             match recv(&fd, &mut buf, RecvFlags::empty()) {

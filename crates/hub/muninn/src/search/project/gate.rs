@@ -33,7 +33,7 @@ impl Project {
         let proved = watched && inner.proof(hrafn::MAIN_TREE).await;
         let base = inner.base.clone();
         let (stamp, locked) =
-            clock::blocking(move || (hrafn::stamp::of_root(&base), index_locked(&base)))
+            clock::blocking(move |b| (hrafn::stamp::of_root(&base), index_locked(b, &base)))
                 .await
                 .map_err(io::Error::other)?;
         let mut lags = Vec::new();
@@ -112,7 +112,7 @@ impl Project {
     /// The listing diffed against the store, a pass when any file differs (or a grammar arrived).
     async fn diff_pass(&self) -> Result<Option<Refresh>, ProjectError> {
         let inner = self.inner.clone();
-        let listed = clock::blocking(move || inner.list())
+        let listed = clock::blocking(move |b| inner.list(b))
             .await
             .map_err(io::Error::other)??;
         let d = hrafn::fresh::diff(&self.inner.store, &listed, DIFF_LIMIT).await?;
@@ -132,7 +132,7 @@ impl Inner {
             return false;
         };
         let k = key.to_string();
-        let id = match clock::blocking(move || w.cookie(&k)).await {
+        let id = match clock::blocking(move |b| w.cookie(b, &k)).await {
             Ok(Some(id)) => id,
             _ => return false,
         };
@@ -192,7 +192,7 @@ impl Inner {
             hrafn::TreeState::Live if watched => {
                 let proved = self.proof(key).await;
                 let r = root.to_path_buf();
-                let stamp = clock::blocking(move || hrafn::stamp::of_root(&r))
+                let stamp = clock::blocking(move |_b| hrafn::stamp::of_root(&r))
                     .await
                     .map_err(io::Error::other)?;
                 let same = row.is_some_and(|r| r.head == stamp.head && r.index_stat == stamp.index);

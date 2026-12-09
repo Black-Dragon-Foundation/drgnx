@@ -14,10 +14,10 @@ use tidindi::Level;
 
 /// An app that reads and writes its files in D, and the pool its jobs run on. The hub link runs on EX, a pool the test
 /// itself is not inside of: `flush_io` waits on the engine's pool, which a thread of a runtime may not do.
-fn app_in(d: &Path, ex: &saman::Executor) -> (App, Arc<saman::Executor>) {
+fn app_in(b: &saman::Blocking, d: &Path, ex: &saman::Executor) -> (App, Arc<saman::Executor>) {
     let pool = ex.handle();
     let hub = erindi::Hub::open_at(d.join("none.sock"), erindi::Opts::default(), &pool);
-    let mut app = App::open(&Files::in_dir(d), hub, pool).expect("the app");
+    let mut app = App::open(b, &Files::in_dir(d), hub, pool).expect("the app");
     let work = app.models().engine.pool();
     (app, work)
 }
@@ -74,54 +74,61 @@ fn link_pool() -> saman::Executor {
 
 #[test]
 fn opening_a_project_does_not_wait_for_the_disk() {
-    let d = tempfile::tempdir().unwrap();
-    let ex = link_pool();
-    let (mut app, work) = app_in(d.path(), &ex);
-    app.add_window(1, (1024, 768), 120);
-    let repo = folder(&d.path().join("repo"));
-    let release = hold(&work);
-    // the worker is held: the open returns, and the recent list has not been written yet
-    assert_eq!(app.open_path(&repo).unwrap(), Changed::Redraw);
-    assert_eq!(app.title(), "repo");
-    assert!(
-        app.recent().unwrap().is_empty(),
-        "the list was written on the caller's thread"
-    );
-    release.open();
-    app.flush_io();
-    assert_eq!(app.recent().unwrap(), vec![repo]);
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = link_pool();
+        let (mut app, work) = app_in(b, d.path(), &ex);
+        app.add_window(1, (1024, 768), 120);
+        let repo = folder(&d.path().join("repo"));
+        let release = hold(&work);
+        // the worker is held: the open returns, and the recent list has not been written yet
+        assert_eq!(app.open_path(&repo).unwrap(), Changed::Redraw);
+        assert_eq!(app.title(), "repo");
+        assert!(
+            app.recent(b).unwrap().is_empty(),
+            "the list was written on the caller's thread"
+        );
+        release.open();
+        app.flush_io();
+        assert_eq!(app.recent(b).unwrap(), vec![repo]);
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_first_render_does_not_wait_for_its_cost_model() {
-    let d = tempfile::tempdir().unwrap();
-    let ex = link_pool();
-    let (mut app, work) = app_in(d.path(), &ex);
-    let release = hold(&work);
-    // the cost model is read or calibrated on its own thread, using the pool: with the pool held, the call still returns
-    let thread = app
-        .start_render_model(d.path().join("state"), work.clone())
-        .expect("the model's thread");
-    assert!(
-        app.take_cost_model().is_none(),
-        "a model before the pool was free"
-    );
-    release.open();
-    thread.join().expect("the model's thread ended");
-    app.poll_hub().unwrap();
-    assert!(
-        app.take_cost_model().is_some(),
-        "the model never arrived as a message"
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = link_pool();
+        let (mut app, work) = app_in(b, d.path(), &ex);
+        let release = hold(&work);
+        // the cost model is read or calibrated on its own thread, using the pool: with the pool held, the call still returns
+        let thread = app
+            .start_render_model(d.path().join("state"), work.clone())
+            .expect("the model's thread");
+        assert!(
+            app.take_cost_model().is_none(),
+            "a model before the pool was free"
+        );
+        release.open();
+        thread.join().expect("the model's thread ended");
+        app.poll_hub().unwrap();
+        assert!(
+            app.take_cost_model().is_some(),
+            "the model never arrived as a message"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_run_start_does_not_wait_for_its_file_read() {
+    saman::entry(|b| {
     let d = tempfile::tempdir().unwrap();
     let ex = link_pool();
-    let (app, work) = app_in(d.path(), &ex);
+    let (app, work) = app_in(b, d.path(), &ex);
     let data = folder(&d.path().join("data"));
-    eitri::fs::write(
+    eitri::fs::write(b,
         data.join("last-update.toml"),
         "schema = 1\nversion = \"abc\"\nresult = \"rolled-back\"\nstep = \"rollback\"\nwhy = \"it failed\"\n",
     )
@@ -142,4 +149,5 @@ fn a_run_start_does_not_wait_for_its_file_read() {
             .any(|e| e.notice.level == Level::Warning && e.notice.text.contains("abc")),
         "the rolled-back update was not said: {said:?}"
     );
+}).unwrap();
 }

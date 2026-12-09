@@ -274,36 +274,40 @@ fn no_owner_thread_leaks() {
 // raced the old writer.
 #[test]
 fn a_queue_whose_last_handle_drops_on_its_owner_thread_frees_the_lease_before_the_next_open() {
-    let rt = saman::Executor::new(2).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let (q, _out) = owned(&rt, dir.path(), false);
-    let gate = q.tick_gate();
-    let base = gate.ticks();
-    gate.hold();
-    q.tick_soon();
-    assert!(
-        reached("the owner's tick holds", || gate.ticks() == base + 1),
-        "the owner took the tick"
-    );
-    let cfg = || QueueCfg {
-        hub_id: "h".into(),
-        exec_root: dir.path().to_path_buf(),
-        local: LocalRunner::new(super::super::super::local::Admission::Fixed(1), dir.path()),
-        store: dir.path().join("jobs.db"),
-    };
-    // every shared handle dropped while the owner is in its batch: the owner thread holds the queue
-    let weak = Arc::downgrade(&q);
-    let refused = Queue::open(cfg());
-    assert!(weak.upgrade().is_some(), "the owner holds the queue");
-    assert_eq!(
-        refused.err().map(|e| e.kind()),
-        Some(villa::Kind::Unavailable),
-        "a second queue on a file whose writer lives is refused (the lease), every time"
-    );
-    gate.release();
-    let ended = q.end().expect("the stop gave the file's end");
-    let (next, _rx) = Queue::open_after(cfg(), &ended).expect("the next queue opens with the end");
-    assert!(next.end().is_some());
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _out) = owned(&rt, dir.path(), false);
+        let gate = q.tick_gate();
+        let base = gate.ticks();
+        gate.hold();
+        q.tick_soon();
+        assert!(
+            reached("the owner's tick holds", || gate.ticks() == base + 1),
+            "the owner took the tick"
+        );
+        let cfg = || QueueCfg {
+            hub_id: "h".into(),
+            exec_root: dir.path().to_path_buf(),
+            local: LocalRunner::new(super::super::super::local::Admission::Fixed(1), dir.path()),
+            store: dir.path().join("jobs.db"),
+        };
+        // every shared handle dropped while the owner is in its batch: the owner thread holds the queue
+        let weak = Arc::downgrade(&q);
+        let refused = Queue::open(b, cfg());
+        assert!(weak.upgrade().is_some(), "the owner holds the queue");
+        assert_eq!(
+            refused.err().map(|e| e.kind()),
+            Some(villa::Kind::Unavailable),
+            "a second queue on a file whose writer lives is refused (the lease), every time"
+        );
+        gate.release();
+        let ended = q.end().expect("the stop gave the file's end");
+        let (next, _rx) =
+            Queue::open_after(b, cfg(), &ended).expect("the next queue opens with the end");
+        assert!(next.end().is_some());
+    })
+    .unwrap();
 }
 
 // a handle dropped without `end` is a leak: it panics in tests with the queue's name, and never blocks (the owner is
@@ -311,28 +315,40 @@ fn a_queue_whose_last_handle_drops_on_its_owner_thread_frees_the_lease_before_th
 #[test]
 #[should_panic(expected = "was dropped without `end()`")]
 fn a_queue_owner_dropped_without_end_panics() {
-    let dir = tempfile::tempdir().unwrap();
-    let (owner, _rx) = Queue::open(QueueCfg {
-        hub_id: "dropped".into(),
-        exec_root: dir.path().to_path_buf(),
-        local: LocalRunner::new(super::super::super::local::Admission::Fixed(1), dir.path()),
-        store: dir.path().join("jobs.db"),
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (owner, _rx) = Queue::open(
+            b,
+            QueueCfg {
+                hub_id: "dropped".into(),
+                exec_root: dir.path().to_path_buf(),
+                local: LocalRunner::new(
+                    super::super::super::local::Admission::Fixed(1),
+                    dir.path(),
+                ),
+                store: dir.path().join("jobs.db"),
+            },
+        )
+        .unwrap();
+        drop(owner);
     })
     .unwrap();
-    drop(owner);
 }
 
 // a store's end is for its own file: `open_after` with the end of another file is refused
 #[test]
 fn an_end_of_another_file_does_not_open_this_one() {
-    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let mut first = jb::Store::open_writer(&a.path().join("jobs.db")).unwrap();
-    assert!(first.ended().is_none(), "a writer that runs has no end");
-    first.close(jb::CLOSE_BOUND);
-    let ended = first.ended().expect("a joined writer has its end");
-    let refused = jb::Store::open_writer_after(&b.path().join("jobs.db"), &ended);
-    assert_eq!(refused.err().map(|e| e.kind()), Some(villa::Kind::Conflict));
-    assert!(jb::Store::open_writer_after(&a.path().join("jobs.db"), &ended).is_ok());
+    saman::entry(|b2| {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut first = jb::Store::open_writer(b2, &a.path().join("jobs.db")).unwrap();
+        assert!(first.ended().is_none(), "a writer that runs has no end");
+        first.close(jb::CLOSE_BOUND);
+        let ended = first.ended().expect("a joined writer has its end");
+        let refused = jb::Store::open_writer_after(b2, &b.path().join("jobs.db"), &ended);
+        assert_eq!(refused.err().map(|e| e.kind()), Some(villa::Kind::Conflict));
+        assert!(jb::Store::open_writer_after(b2, &a.path().join("jobs.db"), &ended).is_ok());
+    })
+    .unwrap();
 }
 
 // the stop joins the file thread too: the queue's `queue-files` thread is not left to end by itself
@@ -457,28 +473,31 @@ fn outcomes_given(out: &mut Option<mpsc::UnboundedReceiver<Out>>) -> Vec<Outcome
 // launches in flight, so the process a launch is starting is found alive
 #[test]
 fn a_launch_in_flight_is_counted_and_awaited() {
-    let rt = saman::Executor::new(2).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let (q, _out) = owned(&rt, dir.path(), false);
-    let slot = match rt.block_on(q.submit_owned(here_job("x1", Priority::P3, 64))) {
-        Ok(Ok(Some(slot))) => slot,
-        _ => panic!("the job takes the machine's one slot"),
-    };
-    assert_eq!(q.launching(), 1, "the slot is a launch in flight");
-    let mut settled = Box::pin(q.launches_settled());
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    assert!(
-        settled.as_mut().poll(&mut cx).is_pending(),
-        "a launch is in flight: the wait goes on"
-    );
-    slot.to_process();
-    assert_eq!(q.launching(), 0, "the process runs: the launch is over");
-    rt.block_on(settled);
-    // a slot dropped (the launch failed) ends its launch too
-    let failed = q.slot("zz");
-    assert_eq!(q.launching(), 1);
-    drop(failed);
-    assert_eq!(q.launching(), 0);
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _out) = owned(&rt, dir.path(), false);
+        let slot = match rt.block_on(q.submit_owned(here_job("x1", Priority::P3, 64))) {
+            Ok(Ok(Some(slot))) => slot,
+            _ => panic!("the job takes the machine's one slot"),
+        };
+        assert_eq!(q.launching(), 1, "the slot is a launch in flight");
+        let mut settled = Box::pin(q.launches_settled());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            settled.as_mut().poll(&mut cx).is_pending(),
+            "a launch is in flight: the wait goes on"
+        );
+        slot.to_process(b);
+        assert_eq!(q.launching(), 0, "the process runs: the launch is over");
+        rt.block_on(settled);
+        // a slot dropped (the launch failed) ends its launch too
+        let failed = q.slot("zz");
+        assert_eq!(q.launching(), 1);
+        drop(failed);
+        assert_eq!(q.launching(), 0);
+    })
+    .unwrap();
 }
 
 // a job that was given its slot and never launched when the panic hit: it is still starting and its unit does not live,
@@ -843,11 +862,11 @@ fn check_of(check: &str, job: &str) -> super::super::checks::CheckRec {
 }
 
 /// Check CHECK over job JOB (adopted, so it runs here): ended, so the check ends in the store.
-fn ended_check(q: &Queue, check: &str, job: &str) {
+fn ended_check(b: &saman::Blocking, q: &Queue, check: &str, job: &str) {
     q.adopt_on_owner(job, Priority::P3, 100);
     q.open_check_on_owner(check_of(check, job), BTreeMap::new());
-    q.ended_on_owner(job, Exited::new(forseti::Verdict::Pass, 1.0), 101);
-    q.release_on_owner(job);
+    q.ended_on_owner(b, job, Exited::new(forseti::Verdict::Pass, 1.0), 101);
+    q.release_on_owner(b, job);
 }
 
 /// The checks the owner gave the job layer so far, added to ALL.
@@ -863,85 +882,88 @@ fn ends_given(out: &mut Option<mpsc::UnboundedReceiver<Out>>, all: &mut Vec<Stri
 // rebuild (B5a); the first parts are the cycle of `untold_ends`, `fire_check_ends` and `Told`.
 #[test]
 fn a_check_end_is_told_once_and_again_after_a_rebuild() {
-    let rt = saman::Executor::new(2).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let (q, mut out) = owned(&rt, dir.path(), false);
-    let heard = Arc::new(AtomicUsize::new(0));
-    let count = heard.clone();
-    q.on_check_ended(Box::new(move |_| {
-        count.fetch_add(1, Ordering::SeqCst);
-    }));
-    ended_check(&q, "c1", "x1");
-    let mut given = vec![];
-    q.tick_soon();
-    assert!(
-        reached("c1's end is given", || {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, mut out) = owned(&rt, dir.path(), false);
+        let heard = Arc::new(AtomicUsize::new(0));
+        let count = heard.clone();
+        q.on_check_ended(Box::new(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        ended_check(b, &q, "c1", "x1");
+        let mut given = vec![];
+        q.tick_soon();
+        assert!(
+            reached("c1's end is given", || {
+                ends_given(&mut out, &mut given);
+                !given.is_empty()
+            }),
+            "the owner gave the end of c1"
+        );
+        // more ticks before the acknowledgement give it no second time
+        for _ in 0..2 {
+            q.tick_soon();
+            let barrier = rt.block_on(q.ask_owner(|_, _| ()));
+            assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
             ends_given(&mut out, &mut given);
-            !given.is_empty()
-        }),
-        "the owner gave the end of c1"
-    );
-    // more ticks before the acknowledgement give it no second time
-    for _ in 0..2 {
+        }
+        assert_eq!(given, vec!["c1".to_string()], "told once, not once a tick");
+        // the job layer: the callbacks, then the acknowledgement
+        let ends = q.core(|st| st.store.untold());
+        assert_eq!(ends.len(), 1, "the store still holds it: not told yet");
+        q.fire_check_ends(&ends);
+        assert_eq!(heard.load(Ordering::SeqCst), 1, "its listeners were told");
+        q.told(vec!["c1".into()]);
         q.tick_soon();
         let barrier = rt.block_on(q.ask_owner(|_, _| ()));
         assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
         ends_given(&mut out, &mut given);
-    }
-    assert_eq!(given, vec!["c1".to_string()], "told once, not once a tick");
-    // the job layer: the callbacks, then the acknowledgement
-    let ends = q.core(|st| st.store.untold());
-    assert_eq!(ends.len(), 1, "the store still holds it: not told yet");
-    q.fire_check_ends(&ends);
-    assert_eq!(heard.load(Ordering::SeqCst), 1, "its listeners were told");
-    q.told(vec!["c1".into()]);
-    q.tick_soon();
-    let barrier = rt.block_on(q.ask_owner(|_, _| ()));
-    assert!(barrier.is_ok(), "the owner is up: {barrier:?}");
-    ends_given(&mut out, &mut given);
-    assert_eq!(given.len(), 1, "an acknowledged end is not given again");
-    assert!(
-        q.core(|st| st.store.untold().is_empty()),
-        "the store holds no untold end"
-    );
-    // a second check ends; its acknowledgement never comes (the owner panics first)
-    ended_check(&q, "c2", "x2");
-    q.tick_soon();
-    assert!(
-        reached("c2's end is given", || {
-            ends_given(&mut out, &mut given);
-            given.len() == 2
-        }),
-        "the owner gave the end of c2"
-    );
-    assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
-    assert!(
-        reached("the owner says it rebuilt", || {
-            let Some(rx) = out.as_mut() else { return false };
-            let mut rebuilt = false;
-            while let Ok(o) = rx.try_recv() {
-                rebuilt |= o.rebuilt;
-                given.extend(o.ends.iter().map(|e| e.check.clone()));
-            }
-            rebuilt
-        }),
-        "the queue was rebuilt"
-    );
-    let restored = rt.block_on(q.restore_owned(Kept::default(), Default::default()));
-    assert!(restored.is_ok(), "the restart story ran: {restored:?}");
-    q.tick_soon();
-    assert!(
-        reached("c2's end is given again", || {
-            ends_given(&mut out, &mut given);
-            given.len() == 3
-        }),
-        "the end that was not acknowledged is told again"
-    );
-    assert_eq!(
-        given,
-        vec!["c1".to_string(), "c2".to_string(), "c2".to_string()],
-        "c1 was acknowledged, c2 was not"
-    );
+        assert_eq!(given.len(), 1, "an acknowledged end is not given again");
+        assert!(
+            q.core(|st| st.store.untold().is_empty()),
+            "the store holds no untold end"
+        );
+        // a second check ends; its acknowledgement never comes (the owner panics first)
+        ended_check(b, &q, "c2", "x2");
+        q.tick_soon();
+        assert!(
+            reached("c2's end is given", || {
+                ends_given(&mut out, &mut given);
+                given.len() == 2
+            }),
+            "the owner gave the end of c2"
+        );
+        assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
+        assert!(
+            reached("the owner says it rebuilt", || {
+                let Some(rx) = out.as_mut() else { return false };
+                let mut rebuilt = false;
+                while let Ok(o) = rx.try_recv() {
+                    rebuilt |= o.rebuilt;
+                    given.extend(o.ends.iter().map(|e| e.check.clone()));
+                }
+                rebuilt
+            }),
+            "the queue was rebuilt"
+        );
+        let restored = rt.block_on(q.restore_owned(Kept::default(), Default::default()));
+        assert!(restored.is_ok(), "the restart story ran: {restored:?}");
+        q.tick_soon();
+        assert!(
+            reached("c2's end is given again", || {
+                ends_given(&mut out, &mut given);
+                given.len() == 3
+            }),
+            "the end that was not acknowledged is told again"
+        );
+        assert_eq!(
+            given,
+            vec!["c1".to_string(), "c2".to_string(), "c2".to_string()],
+            "c1 was acknowledged, c2 was not"
+        );
+    })
+    .unwrap();
 }
 
 // the queue's rules over random sequences of what the hub does to local jobs, restarts and rebuilds included:
@@ -994,9 +1016,9 @@ struct Run {
 }
 
 impl Run {
-    fn new() -> Run {
+    fn new(b: &saman::Blocking) -> Run {
         let dir = tempfile::tempdir().unwrap();
-        let (q, rx) = test_queue(dir.path(), None, false);
+        let (q, rx) = test_queue(b, dir.path(), None, false);
         // the limit on rebuilds is not this property's concern
         q.rebuilds_up_to(1000);
         let out = q.take_out();
@@ -1025,8 +1047,8 @@ impl Run {
     }
 
     /// A tick, and the job layer's acknowledgement of each start (the launch carried out); what it ended.
-    fn tick(&mut self) -> Vec<Outcome> {
-        let t = self.q.tick(self.now);
+    fn tick(&mut self, b: &saman::Blocking) -> Vec<Outcome> {
+        let t = self.q.tick(b, self.now);
         for id in t.starts {
             self.q
                 .core(move |st| Queue::started_ack(st, &id, &jb::Site::Local));
@@ -1035,15 +1057,15 @@ impl Run {
     }
 
     /// The job here ends with its process's exit.
-    fn exit(&mut self, id: &str) {
+    fn exit(&mut self, b: &saman::Blocking, id: &str) {
         if runs_here(&self.q, id) {
             self.q
-                .ended_on_owner(id, Exited::new(forseti::Verdict::Pass, 1.0), self.now);
-            self.q.release_on_owner(id);
+                .ended_on_owner(b, id, Exited::new(forseti::Verdict::Pass, 1.0), self.now);
+            self.q.release_on_owner(b, id);
         }
     }
 
-    fn stop(&mut self, id: &str) {
+    fn stop(&mut self, b: &saman::Blocking, id: &str) {
         // a job that is not here, or has ended, is refused by the queue and not stopped again
         if self
             .q
@@ -1052,7 +1074,7 @@ impl Run {
         {
             return;
         }
-        let phase = self.q.stop_on_owner(id, "t", self.now);
+        let phase = self.q.stop_on_owner(b, id, "t", self.now);
         let phase =
             phase.unwrap_or_else(|e| panic!("a stop works from every state: {}", e.message()));
         assert!(
@@ -1061,27 +1083,27 @@ impl Run {
         );
     }
 
-    fn step(&mut self, op: &Op) {
+    fn step(&mut self, b: &saman::Blocking, op: &Op) {
         match op {
             Op::Submit(i) => {
                 let id = IDS[*i];
                 if self.submitted.insert(id.to_string()) {
                     self.q
-                        .submit_on_owner(here_job(id, Priority::P3, 64), self.now);
+                        .submit_on_owner(b, here_job(id, Priority::P3, 64), self.now);
                 }
             }
             Op::Tick => {
-                self.tick();
+                self.tick(b);
             }
-            Op::Step(i) => self.exit(IDS[*i]),
-            Op::Stop(i) => self.stop(IDS[*i]),
+            Op::Step(i) => self.exit(b, IDS[*i]),
+            Op::Stop(i) => self.stop(b, IDS[*i]),
             Op::Clock(dt) => self.now += dt,
             Op::Restart => {
                 let here = self.here();
                 let alive: std::collections::HashSet<String> = here.iter().cloned().collect();
-                self.q.restart_on_owner(alive.clone(), self.now);
+                self.q.restart_on_owner(b, alive.clone(), self.now);
                 let once = self.snapshot();
-                self.q.restart_on_owner(alive, self.now);
+                self.q.restart_on_owner(b, alive, self.now);
                 assert_eq!(self.snapshot(), once, "a second restart changes nothing");
                 for id in &here {
                     assert!(
@@ -1121,7 +1143,7 @@ impl Run {
                 }
                 // the restore's tick gives the end that waited in the outbox to the job layer, through the output
                 let mut outcomes = outcomes_given(&mut self.out);
-                outcomes.extend(self.tick());
+                outcomes.extend(self.tick(b));
                 assert!(
                     outcomes.contains(&Outcome::Lost { id: lost }),
                     "the end given before the panic reaches the job layer: {outcomes:?}"
@@ -1155,16 +1177,16 @@ impl Run {
     }
 
     /// Everything reaches an end: each job stops, and each process here exits.
-    fn settle(&mut self) {
+    fn settle(&mut self, b: &saman::Blocking) {
         for id in IDS {
-            self.stop(id);
+            self.stop(b, id);
         }
         for _ in 0..IDS.len() * 3 {
             self.now += 3600;
             for id in IDS {
-                self.exit(id);
+                self.exit(b, id);
             }
-            self.tick();
+            self.tick(b);
             self.check();
         }
         let live: Vec<String> = self
@@ -1197,68 +1219,71 @@ proptest! {
 // by the rebuild (B5a).
 #[test]
 fn concurrent_senders_are_each_answered_and_the_state_holds() {
-    let rt = saman::Executor::new(4).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let (q, _out) = owned(&rt, dir.path(), false);
-    let ids: Vec<String> = (0..8).map(|n| format!("c{n}")).collect();
-    let senders: Vec<_> = ids
-        .iter()
-        .map(|id| {
-            let (q, id) = (q.clone(), id.clone());
-            rt.spawn("test:submit", async move {
-                q.submit_owned(here_job(&id, Priority::P3, 64)).await
+    saman::entry(|b| {
+        let rt = saman::Executor::new(4).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _out) = owned(&rt, dir.path(), false);
+        let ids: Vec<String> = (0..8).map(|n| format!("c{n}")).collect();
+        let senders: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let (q, id) = (q.clone(), id.clone());
+                rt.spawn("test:submit", async move {
+                    q.submit_owned(here_job(&id, Priority::P3, 64)).await
+                })
             })
-        })
-        .collect();
-    let answers = rt.block_on(async {
-        let mut got = vec![];
-        for s in senders {
-            got.push(s.await);
-        }
-        got
-    });
-    let (mut slots, mut waits) = (0, 0);
-    for a in answers {
-        match a {
-            // the launch is carried out: the job's process runs
-            Ok(Ok(Ok(Some(slot)))) => {
-                slots += 1;
-                slot.to_process();
+            .collect();
+        let answers = rt.block_on(async {
+            let mut got = vec![];
+            for s in senders {
+                got.push(s.await);
             }
-            Ok(Ok(Ok(None))) => waits += 1,
-            _ => {}
+            got
+        });
+        let (mut slots, mut waits) = (0, 0);
+        for a in answers {
+            match a {
+                // the launch is carried out: the job's process runs
+                Ok(Ok(Ok(Some(slot)))) => {
+                    slots += 1;
+                    slot.to_process(b);
+                }
+                Ok(Ok(Ok(None))) => waits += 1,
+                _ => {}
+            }
         }
-    }
-    assert_eq!((slots, waits), (1, 7), "one job has the slot, seven wait");
-    let stops: Vec<_> = ids
-        .iter()
-        .map(|id| {
-            let (q, id) = (q.clone(), id.clone());
-            rt.spawn("test:stop", async move {
-                q.ask_owner(move |q, st| q.stop_in(st, &id, "t", 200).map(|_| ()))
-                    .await
+        assert_eq!((slots, waits), (1, 7), "one job has the slot, seven wait");
+        let stops: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let (q, id) = (q.clone(), id.clone());
+                rt.spawn("test:stop", async move {
+                    q.ask_owner(move |q, st| q.stop_in(st, &id, "t", 200).map(|_| ()))
+                        .await
+                })
             })
-        })
-        .collect();
-    let stopped = rt.block_on(async {
-        let mut ok = 0;
-        for s in stops {
-            if matches!(s.await, Ok(Ok(Ok(())))) {
-                ok += 1;
+            .collect();
+        let stopped = rt.block_on(async {
+            let mut ok = 0;
+            for s in stops {
+                if matches!(s.await, Ok(Ok(Ok(())))) {
+                    ok += 1;
+                }
             }
-        }
-        ok
-    });
-    assert_eq!(stopped, 8, "every job stops from where it is");
-    // the one that ran here exits, and nothing is left
-    let ended = rt.block_on(q.ask_owner(|q, st| {
-        for id in (0..8).map(|n| format!("c{n}")) {
-            if q.job_in(st, &id).is_some_and(|j| j.phase.here()) {
-                q.ended_in(st, &id, Exited::new(forseti::Verdict::Pass, 1.0), 201);
-                q.release_in(st, &id);
+            ok
+        });
+        assert_eq!(stopped, 8, "every job stops from where it is");
+        // the one that ran here exits, and nothing is left
+        let ended = rt.block_on(q.ask_owner(|q, st| {
+            for id in (0..8).map(|n| format!("c{n}")) {
+                if q.job_in(st, &id).is_some_and(|j| j.phase.here()) {
+                    q.ended_in(b, st, &id, Exited::new(forseti::Verdict::Pass, 1.0), 201);
+                    q.release_in(b, st, &id);
+                }
             }
-        }
-        st.store.live_all().len()
-    }));
-    assert!(matches!(ended, Ok(0)), "no job stays: {ended:?}");
+            st.store.live_all().len()
+        }));
+        assert!(matches!(ended, Ok(0)), "no job stays: {ended:?}");
+    })
+    .unwrap();
 }

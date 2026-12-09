@@ -4,11 +4,12 @@
 use super::*;
 
 /// Job x1 offered to r1, which refuses it for its full probe slots; the offer is not made again at the ticks after.
-fn probe_refused(q: &Queue) {
-    q.submit_on_owner(job("x1", Priority::P3, 64), 100);
-    assert_eq!(placed(q, 100).as_deref(), Some("r1"));
+fn probe_refused(b: &saman::Blocking, q: &Queue) {
+    q.submit_on_owner(b, job("x1", Priority::P3, 64), 100);
+    assert_eq!(placed(b, q, 100).as_deref(), Some("r1"));
     let r = current(q, "x1");
     frame(
+        b,
         q,
         "r1",
         Frame::Refuse {
@@ -19,9 +20,9 @@ fn probe_refused(q: &Queue) {
         101,
     );
     for now in 101..106 {
-        ready(q, "r1", 8000, &[], &[], now);
+        ready(b, q, "r1", 8000, &[], &[], now);
         assert_eq!(
-            placed(q, now),
+            placed(b, q, now),
             None,
             "{now}: no offer while its probes are full"
         );

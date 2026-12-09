@@ -46,7 +46,7 @@ impl Queue {
                 st.on.remove(id);
                 self.drop_rows(st, id);
                 // a build's copies hear its end; every copy it wanted lets it go
-                self.job_ended_copies(st, id, now);
+                self.job_ended_copies(b, st, id, now);
                 // what the job held or needed on each runner may go now
                 Self::send_pins_all(st);
                 if told == Some(id) {
@@ -85,7 +85,7 @@ impl Queue {
     /// running here or offered there ([`jb::Event::Started`]; a launch here usually got there first, with its process),
     /// and the start is acknowledged ([`Queue::started_ack`]). A job no longer starting there (stopped, ended meanwhile)
     /// changes phase no more.
-    pub(super) fn started_in(&self, st: &mut Core, id: &str, site: &jb::Site) {
+    pub(super) fn started_in(&self, b: &saman::Blocking, st: &mut Core, id: &str, site: &jb::Site) {
         let starting = st
             .store
             .get(id)
@@ -94,7 +94,7 @@ impl Queue {
             let now = crate::clock::wall_secs() as u64;
             let fx = st.apply(id, jb::Event::Started, now);
             let mut out = vec![];
-            self.carry(st, fx, None, now, &mut out);
+            self.carry(b, st, fx, None, now, &mut out);
             st.outbox.append(&mut out);
         }
         Self::started_ack(st, id, site);
@@ -165,14 +165,14 @@ impl Queue {
                 "runners: job {job}: its start of attempt {attempt} on {site} may have run: not started again"
             );
         }
-        self.carry(st, replay.effects, None, now, &mut out);
+        self.carry(b, st, replay.effects, None, now, &mut out);
         let ctx = st.ctx(now);
         match st.store.restart(alive, &ctx) {
-            Ok(fx) => self.carry(st, fx, None, now, &mut out),
+            Ok(fx) => self.carry(b, st, fx, None, now, &mut out),
             Err(e) => tracing::warn!("runners: the job store's restart: {}", e.message()),
         }
         // the artifact copies' restart story follows their jobs' (spec §12)
-        self.copies_restart(st, now);
+        self.copies_restart(b, st, now);
         let jobs: BTreeSet<String> = st
             .attempts
             .attempts()
@@ -235,7 +235,13 @@ impl Queue {
     /// The user's server S enters the job store running here at NOW ([`jb::Store::serve`]): it takes no room and is
     /// never placed; a stop, its end and a restart are the store's, as any job's. A container server on a machine
     /// without podman is refused, by placement's rule ([`Self::no_podman_here`]).
-    pub(super) fn serve_in(&self, st: &mut Core, s: Submit, now: u64) -> villa::Result<()> {
+    pub(super) fn serve_in(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        s: Submit,
+        now: u64,
+    ) -> villa::Result<()> {
         if let Some((why, class)) = Self::no_podman_here(st, &s.spec) {
             return Err(villa::Error::invalid(jb::render::refusal(&refusal(
                 LOCAL, why, class, None,
@@ -244,7 +250,7 @@ impl Queue {
         let ctx = st.ctx(now);
         let fx = st.store.serve(new_job(&s, now), &ctx)?;
         let mut out = vec![];
-        self.carry(st, fx, Some(&s.id), now, &mut out);
+        self.carry(b, st, fx, Some(&s.id), now, &mut out);
         st.outbox.extend(out);
         Ok(())
     }
@@ -254,7 +260,14 @@ impl Queue {
     /// passed, its history row (a pass or a red is this machine's history, as a runner's is) and, for the job layer, the
     /// effect that tells it. Call it before [`Queue::release`]. The job's end as the store keeps it, which the job
     /// layer's row says (a stopped job's verdict is its stop's); none for a job the store doesn't hold.
-    pub(super) fn ended_in(&self, st: &mut Core, id: &str, e: Exited, now: u64) -> Option<End> {
+    pub(super) fn ended_in(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        id: &str,
+        e: Exited,
+        now: u64,
+    ) -> Option<End> {
         if let Some(j) = st.job(id).filter(|j| j.phase.here()) {
             let result = e.result();
             st.keep_counts(id, &result);
@@ -264,7 +277,7 @@ impl Queue {
             ev.cache = e.cache;
             let fx = st.apply_ended(id, e.verdict.clone(), &ev, None, now);
             let mut out = vec![];
-            self.carry(st, fx, Some(id), now, &mut out);
+            self.carry(b, st, fx, Some(id), now, &mut out);
             st.outbox.extend(out);
             if j.kind != jb::Kind::Server
                 && matches!(e.verdict, forseti::Verdict::Pass | forseti::Verdict::Red)
@@ -280,6 +293,7 @@ impl Queue {
     #[cfg(test)]
     pub(super) fn ended_on_runner_in(
         &self,
+        b: &saman::Blocking,
         st: &mut Core,
         id: &str,
         runner: &str,
@@ -306,7 +320,7 @@ impl Queue {
             now,
         ));
         let mut out = vec![];
-        self.carry(st, fx, Some(id), now, &mut out);
+        self.carry(b, st, fx, Some(id), now, &mut out);
     }
 
     /// Job ID's process started here (P: what the hub finds it by after a restart, and stops it by): the store's, beside
@@ -320,7 +334,7 @@ impl Queue {
     /// that left without a verdict ([`Queue::ran_here`]: stopped, timed out, never started) ends cancelled for the
     /// jobs that need it; one still queued is stopped. Its reservation file, what other schedulers read of it, goes
     /// too.
-    pub(super) fn release_in(&self, st: &mut Core, id: &str) {
+    pub(super) fn release_in(&self, b: &saman::Blocking, st: &mut Core, id: &str) {
         let now = crate::clock::wall_secs() as u64;
         // a start that went no further (the launch failed) is carried out too: nothing to call lost at a restart
         Self::started_ack(st, id, &jb::Site::Local);
@@ -339,7 +353,7 @@ impl Queue {
             _ => vec![],
         };
         let mut out = vec![];
-        self.carry(st, fx, Some(id), now, &mut out);
+        self.carry(b, st, fx, Some(id), now, &mut out);
         st.outbox.extend(out);
         self.local.release(id);
     }
@@ -349,6 +363,7 @@ impl Queue {
     /// doesn't hold, or that has ended, is refused, saying so. What ended goes to the job layer at the next tick.
     pub(super) fn stop_in(
         &self,
+        b: &saman::Blocking,
         st: &mut Core,
         id: &str,
         by: &str,
@@ -371,7 +386,7 @@ impl Queue {
         let ctx = st.ctx(now);
         let fx = st.store.apply(id, jb::Event::Stop(stop), &ctx)?;
         let mut out = vec![];
-        self.carry(st, fx, Some(id), now, &mut out);
+        self.carry(b, st, fx, Some(id), now, &mut out);
         st.outbox.extend(out);
         let phase = st
             .store

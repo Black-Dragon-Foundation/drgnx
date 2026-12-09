@@ -248,7 +248,7 @@ pub fn files(
         ScopeKind::Branch => {
             let base = match base {
                 Some(b) => b.to_owned(),
-                None => default_base(&top)?,
+                None => default_base(b2, &top)?,
             };
             let mb = git_line(b2, &top, &["merge-base", "HEAD", &base])
                 .ok_or_else(|| ScopeError::Git(format!("HEAD and {base} have no merge base")))?;
@@ -310,7 +310,7 @@ fn default_base(b2: &saman::Blocking, top: &Path) -> Result<String, ScopeError> 
             "the branch has no commits yet".into(),
         ));
     }
-    if let Some(up) = upstream(top) {
+    if let Some(up) = upstream(b2, top) {
         return Ok(up);
     }
     for b in ["main", "master"] {
@@ -511,8 +511,8 @@ pub fn bases(b: &saman::Blocking, dir: &Path) -> Result<ScopeBases, ScopeError> 
         .collect();
     Ok(ScopeBases {
         detached: current.is_none(),
-        upstream: current.as_ref().and_then(|_| upstream(&top)),
-        default: default_base(&top).ok(),
+        upstream: current.as_ref().and_then(|_| upstream(b, &top)),
+        default: default_base(b, &top).ok(),
         current,
         recent,
     })

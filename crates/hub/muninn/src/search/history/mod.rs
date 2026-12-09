@@ -321,7 +321,7 @@ impl History {
         let taken = saman::lock(&self.store).take();
         if let Some(store) = taken {
             annall::done(
-                crate::clock::blocking(move || store.shutdown()).await,
+                crate::clock::blocking(move |_b| store.shutdown()).await,
                 "history",
             );
         }
@@ -386,13 +386,13 @@ impl History {
         for batch in todo.chunks(READ_BATCH) {
             let (repo, batch, f) = (self.repo.clone(), batch.to_vec(), filter.clone());
             let set = self.parsers.current();
-            let rows = joined(clock::blocking(move |_b| rows_of(&set, &repo, &batch, &f)).await)?;
+            let rows = joined(clock::blocking(move |b| rows_of(b, &set, &repo, &batch, &f)).await)?;
             report.read += rows.len();
             self.write(move |c| store::insert(c, &rows)).await?;
         }
         if !more && tips != old {
             let repo = self.repo.clone();
-            let reach = joined(clock::blocking(move |_b| read::reachable(&repo, &new)).await)?;
+            let reach = joined(clock::blocking(move |b| read::reachable(b, &repo, &new)).await)?;
             let t = tips.clone();
             self.write(move |c| {
                 store::mark_gone(c, &reach, now)?;
@@ -566,7 +566,7 @@ impl History {
             return Ok(HashSet::new());
         }
         let (repo, name) = (self.repo.clone(), vec![name.to_string()]);
-        joined(clock::blocking(move |_b| read::reachable(&repo, &name)).await)
+        joined(clock::blocking(move |b| read::reachable(b, &repo, &name)).await)
     }
 
     /// The newest file a definition NAME was in (from its life), for `git log -L`.
@@ -657,7 +657,7 @@ fn rows_of(
                 }
             }
             if c.parents.len() <= 1 {
-                syms.extend(symbols::of_file(set, repo, &c, f));
+                syms.extend(symbols::of_file(b, set, repo, &c, f));
             }
         }
         out.push(store::CommitRows {

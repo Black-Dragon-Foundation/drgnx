@@ -78,7 +78,7 @@ impl FrozenFiles {
     pub async fn open(frozen: &Frozen) -> villa::Result<std::sync::Arc<FrozenFiles>> {
         let frozen = frozen.clone();
         saman::blocking::GIT
-            .run("frozen-open", move |_b| FrozenFiles::new(&frozen))
+            .run("frozen-open", move |b| FrozenFiles::new(b, &frozen))
             .await?
             .map(std::sync::Arc::new)
     }
@@ -90,8 +90,8 @@ impl FrozenFiles {
     ) -> villa::Result<Vec<Option<String>>> {
         let files = self.clone();
         saman::blocking::GIT
-            .run("frozen-texts", move |_b| {
-                paths.iter().map(|p| files.text(p)).collect()
+            .run("frozen-texts", move |b| {
+                paths.iter().map(|p| files.text(b, p)).collect()
             })
             .await
     }
@@ -218,34 +218,34 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let (work, frozen) = frozen_repo(b, t.path());
-            let files = FrozenFiles::new(&frozen).unwrap();
+            let files = FrozenFiles::new(b, &frozen).unwrap();
             assert_eq!(
-                files.text("a").as_deref(),
+                files.text(b, "a").as_deref(),
                 Some("two\n"),
                 "the overlay is laid over the commit"
             );
-            assert_eq!(files.text("new").as_deref(), Some("n\n"));
+            assert_eq!(files.text(b, "new").as_deref(), Some("n\n"));
             assert_eq!(
-                files.text(".drgnx/jobs.toml").as_deref(),
+                files.text(b, ".drgnx/jobs.toml").as_deref(),
                 Some("project = \"p\"\n")
             );
-            let before = files.sha256("a");
+            let before = files.sha256(b, "a");
             let listed = files.listing().to_vec();
             // edits after the freeze: the changed file, the committed project file, a file deleted
             eitri::fs::write(b, work.join("a"), "three\n").unwrap();
             eitri::fs::write(b, work.join(".drgnx/jobs.toml"), "project = \"other\"\n").unwrap();
             std::fs::remove_file(work.join("new")).unwrap();
-            assert_eq!(files.text("a").as_deref(), Some("two\n"));
-            assert_eq!(files.sha256("a"), before);
-            assert_eq!(files.text("new").as_deref(), Some("n\n"));
+            assert_eq!(files.text(b, "a").as_deref(), Some("two\n"));
+            assert_eq!(files.sha256(b, "a"), before);
+            assert_eq!(files.text(b, "new").as_deref(), Some("n\n"));
             assert_eq!(
-                files.text(".drgnx/jobs.toml").as_deref(),
+                files.text(b, ".drgnx/jobs.toml").as_deref(),
                 Some("project = \"p\"\n")
             );
             assert_eq!(files.listing(), listed.as_slice());
             // and a second reader built from the same freeze agrees
-            let again = FrozenFiles::new(&frozen).unwrap();
-            assert_eq!(again.text("a").as_deref(), Some("two\n"));
+            let again = FrozenFiles::new(b, &frozen).unwrap();
+            assert_eq!(again.text(b, "a").as_deref(), Some("two\n"));
         })
         .unwrap();
     }
@@ -268,7 +268,7 @@ mod tests {
                 &t.path().join("blobs"),
             )
             .unwrap();
-            let files = FrozenFiles::new(&after);
+            let files = FrozenFiles::new(b, &after);
             assert!(files.is_ok(), "the tree reads: {:?}", files.err());
             assert_eq!(after.input_key, before.input_key, "the key ignores it");
         })
@@ -328,7 +328,7 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let (_, frozen) = frozen_repo(b, t.path());
-            let files = FrozenFiles::new(&frozen).unwrap();
+            let files = FrozenFiles::new(b, &frozen).unwrap();
             assert!(files.is_dir(".drgnx"));
             assert!(files.is_dir("."));
             assert!(!files.is_dir("a"));

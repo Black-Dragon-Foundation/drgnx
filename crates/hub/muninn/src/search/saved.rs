@@ -217,8 +217,8 @@ impl Saved {
     }
 
     /// ROOT's recent searches at NOW, newest first.
-    pub fn recent(&self, root: &Path, now: Instant) -> Vec<SearchSpec> {
-        self.with(root, |p| {
+    pub fn recent(&self, b: &saman::Blocking, root: &Path, now: Instant) -> Vec<SearchSpec> {
+        self.with(b, root, |p| {
             let changed = p.commit_due(now);
             (p.stored.recent.clone(), changed)
         })
@@ -227,14 +227,14 @@ impl Saved {
 
     /// ROOT's saved searches, the hub's then the project's, and the forms of the project's file that were refused.
     /// A hub search the user shared is listed once, as the hub's (its pin is the user's), marked shared.
-    pub fn list(&self, root: &Path) -> (Vec<SavedSearch>, Vec<String>) {
+    pub fn list(&self, b: &saman::Blocking, root: &Path) -> (Vec<SavedSearch>, Vec<String>) {
         let (project, problems) = match std::fs::read(root.join(PROJECT_FILE)) {
             Ok(bytes) => read_project(&bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), Vec::new()),
             Err(e) => (Vec::new(), vec![format!("{PROJECT_FILE}: {e}")]),
         };
         let mine = self
-            .with(root, |p| (p.stored.saved.clone(), false))
+            .with(b, root, |p| (p.stored.saved.clone(), false))
             .unwrap_or_default();
         let mut out: Vec<SavedSearch> = mine
             .iter()
@@ -264,6 +264,7 @@ impl Saved {
     /// Save SEARCH as NAME in ROOT, replacing one of that name.
     pub fn put(
         &self,
+        b: &saman::Blocking,
         root: &Path,
         name: &str,
         mut search: SearchSpec,
@@ -272,7 +273,7 @@ impl Saved {
         if let Some(scope) = search.scope.as_mut() {
             scope.files = None;
         }
-        self.with(root, |p| {
+        self.with(b, root, |p| {
             let kept = Kept {
                 name: name.to_owned(),
                 search,
@@ -287,8 +288,8 @@ impl Saved {
     }
 
     /// Delete ROOT's saved search NAME; false when there is none.
-    pub fn delete(&self, root: &Path, name: &str) -> std::io::Result<bool> {
-        self.with(root, |p| {
+    pub fn delete(&self, b: &saman::Blocking, root: &Path, name: &str) -> std::io::Result<bool> {
+        self.with(b, root, |p| {
             let before = p.stored.saved.len();
             p.stored.saved.retain(|k| k.name != name);
             let gone = p.stored.saved.len() != before;
@@ -306,7 +307,7 @@ impl Saved {
     ) -> Result<PathBuf, ShareError> {
         let io = |e: std::io::Error| ShareError::Io(e.to_string());
         let kept = self
-            .with(root, |p| {
+            .with(b2, root, |p| {
                 (
                     p.stored.saved.iter().find(|k| k.name == name).cloned(),
                     false,

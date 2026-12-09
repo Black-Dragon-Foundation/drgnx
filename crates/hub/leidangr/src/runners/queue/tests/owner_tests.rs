@@ -131,78 +131,81 @@ pub(super) fn owned(
 // `Pass`, and no phase follows its end. Green with B3 (the owner's batch).
 #[test]
 fn link_frames_apply_in_order_across_a_batch() {
-    let rt = saman::Executor::new(2).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let (q, mut out) = owned(&rt, dir.path(), false);
-    assert!(out.is_some(), "the owner's output is there to take");
-    let t0 = wall();
-    rt.block_on(async { add(&q, "r1", 600) });
-    hello(&q, "r1", true, t0);
-    ready(&q, "r1", 8000, &[], &[], t0);
-    let mut s = job("x1", Priority::P3, 64);
-    s.place.machine = Machine::Runner("r1".into());
-    q.submit_on_owner(s, t0);
-    assert_eq!(placed(&q, t0).as_deref(), Some("r1"), "offered to r1");
-    let r = current(&q, "x1");
-    let gate = q.tick_gate();
-    let base = gate.ticks();
-    // a first tick holds the owner, so that the three frames wait in the mailbox together
-    gate.hold();
-    q.tick_soon();
-    assert!(
-        reached("the owner's tick holds", || gate.ticks() == base + 1),
-        "the owner took the tick"
-    );
-    let grant = forseti::Grant {
-        cores: 1,
-        mem_cap_mib: 256,
-        reserve_mib: 256,
-    };
-    let frames = vec![
-        Frame::Admit {
-            r: r.clone(),
-            grant,
-        },
-        Frame::Started {
-            r: r.clone(),
-            unit: "u".into(),
-            at: t0,
-        },
-        Frame::Finished {
-            r,
-            result: json!({ "verdict": "Pass" }),
-        },
-    ];
-    rt.block_on(async {
-        for f in frames {
-            q.send_link(event("r1", f)).await;
-        }
-    });
-    assert!(
-        // the writer's ack of the batch before may wait beside them
-        reached("the frames wait", || q.owner_depth() >= 3),
-        "three frames in the mailbox"
-    );
-    gate.release();
-    let mut got = Ticked::default();
-    let ended = reached("x1 ends", || {
-        drain(&mut out, &mut got);
-        end_of(&got, "x1").is_some()
-    });
-    assert!(ended, "the job's end reached the job layer");
-    let end = end_of(&got, "x1").unwrap_or_default();
-    assert!(end.contains("Pass"), "the job ends Pass: {end:?}");
-    let history = q.core(|st| st.store.events("x1"));
-    assert_eq!(
-        history.iter().position(|e| e.phase.ended().is_some()),
-        history.len().checked_sub(1),
-        "no phase after the end: {history:?}"
-    );
-    assert_eq!(
-        gate.ticks() - base,
-        2,
-        "the held tick, and one tick for the batch of three frames"
-    );
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, mut out) = owned(&rt, dir.path(), false);
+        assert!(out.is_some(), "the owner's output is there to take");
+        let t0 = wall();
+        rt.block_on(async { add(&q, "r1", 600) });
+        hello(b, &q, "r1", true, t0);
+        ready(b, &q, "r1", 8000, &[], &[], t0);
+        let mut s = job("x1", Priority::P3, 64);
+        s.place.machine = Machine::Runner("r1".into());
+        q.submit_on_owner(b, s, t0);
+        assert_eq!(placed(b, &q, t0).as_deref(), Some("r1"), "offered to r1");
+        let r = current(&q, "x1");
+        let gate = q.tick_gate();
+        let base = gate.ticks();
+        // a first tick holds the owner, so that the three frames wait in the mailbox together
+        gate.hold();
+        q.tick_soon();
+        assert!(
+            reached("the owner's tick holds", || gate.ticks() == base + 1),
+            "the owner took the tick"
+        );
+        let grant = forseti::Grant {
+            cores: 1,
+            mem_cap_mib: 256,
+            reserve_mib: 256,
+        };
+        let frames = vec![
+            Frame::Admit {
+                r: r.clone(),
+                grant,
+            },
+            Frame::Started {
+                r: r.clone(),
+                unit: "u".into(),
+                at: t0,
+            },
+            Frame::Finished {
+                r,
+                result: json!({ "verdict": "Pass" }),
+            },
+        ];
+        rt.block_on(async {
+            for f in frames {
+                q.send_link(event("r1", f)).await;
+            }
+        });
+        assert!(
+            // the writer's ack of the batch before may wait beside them
+            reached("the frames wait", || q.owner_depth() >= 3),
+            "three frames in the mailbox"
+        );
+        gate.release();
+        let mut got = Ticked::default();
+        let ended = reached("x1 ends", || {
+            drain(&mut out, &mut got);
+            end_of(&got, "x1").is_some()
+        });
+        assert!(ended, "the job's end reached the job layer");
+        let end = end_of(&got, "x1").unwrap_or_default();
+        assert!(end.contains("Pass"), "the job ends Pass: {end:?}");
+        let history = q.core(|st| st.store.events("x1"));
+        assert_eq!(
+            history.iter().position(|e| e.phase.ended().is_some()),
+            history.len().checked_sub(1),
+            "no phase after the end: {history:?}"
+        );
+        assert_eq!(
+            gate.ticks() - base,
+            2,
+            "the held tick, and one tick for the batch of three frames"
+        );
+    })
+    .unwrap();
 }
 
 // log frames change no state: 1000 of them cause at most one tick. Green with B3.
@@ -313,49 +316,52 @@ fn one_tick_per_batch() {
 // owner is never asked. Green with B4.
 #[test]
 fn write_log_never_waits_on_the_owner() {
-    let rt = saman::Executor::new(2).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let (q, _out) = owned(&rt, dir.path(), false);
-    let t0 = wall();
-    rt.block_on(async { add(&q, "r1", 600) });
-    hello(&q, "r1", true, t0);
-    ready(&q, "r1", 8000, &[], &[], t0);
-    let mut s = job("x1", Priority::P3, 64);
-    s.place.machine = Machine::Runner("r1".into());
-    q.submit_on_owner(s, t0);
-    assert_eq!(placed(&q, t0).as_deref(), Some("r1"), "offered to r1");
-    let r = current(&q, "x1");
-    let gate = q.tick_gate();
-    let base = gate.ticks();
-    // the owner's tick holds the queue's state
-    gate.hold();
-    q.tick_soon();
-    assert!(
-        reached("the owner's tick holds", || gate.ticks() == base + 1),
-        "the owner took the tick"
-    );
-    // the write comes from a thread of its own, as a runner's read loop does
-    let route = q.route();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let writer = saman::spawn_thread("test:write-log", move |b| {
-        annall::done(
-            tx.send(route.write_log(b, "r1", &r, 0, 0, b"hello")),
-            "written",
+    saman::entry(|b2| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _out) = owned(&rt, dir.path(), false);
+        let t0 = wall();
+        rt.block_on(async { add(&q, "r1", 600) });
+        hello(b2, &q, "r1", true, t0);
+        ready(b2, &q, "r1", 8000, &[], &[], t0);
+        let mut s = job("x1", Priority::P3, 64);
+        s.place.machine = Machine::Runner("r1".into());
+        q.submit_on_owner(b2, s, t0);
+        assert_eq!(placed(b2, &q, t0).as_deref(), Some("r1"), "offered to r1");
+        let r = current(&q, "x1");
+        let gate = q.tick_gate();
+        let base = gate.ticks();
+        // the owner's tick holds the queue's state
+        gate.hold();
+        q.tick_soon();
+        assert!(
+            reached("the owner's tick holds", || gate.ticks() == base + 1),
+            "the owner took the tick"
         );
-    });
-    let wrote = reached("the log frame is written", || {
-        matches!(
-            rx.try_recv(),
-            Ok(Some(Ok(crate::runners::link::Appended { to: 5, .. })))
-        )
-    });
-    gate.release();
-    if let Ok(w) = writer {
-        annall::done(w.join().map_err(|_| "the writer panicked"), "writer ended");
-    }
-    assert!(wrote, "the log frame waited for the owner's tick");
-    let kept = std::fs::read(dir.path().join("x1").join("log")).unwrap_or_default();
-    assert_eq!(kept, b"hello", "the hub's copy holds the bytes");
+        // the write comes from a thread of its own, as a runner's read loop does
+        let route = q.route();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer = saman::spawn_thread("test:write-log", move |b| {
+            annall::done(
+                tx.send(route.write_log(b, "r1", &r, 0, 0, b"hello")),
+                "written",
+            );
+        });
+        let wrote = reached("the log frame is written", || {
+            matches!(
+                rx.try_recv(),
+                Ok(Some(Ok(crate::runners::link::Appended { to: 5, .. })))
+            )
+        });
+        gate.release();
+        if let Ok(w) = writer {
+            annall::done(w.join().map_err(|_| "the writer panicked"), "writer ended");
+        }
+        assert!(wrote, "the log frame waited for the owner's tick");
+        let kept = std::fs::read(dir.path().join("x1").join("log")).unwrap_or_default();
+        assert_eq!(kept, b"hello", "the hub's copy holds the bytes");
+    })
+    .unwrap();
 }
 
 // the log positions of one attempt that wait in the mailbox together are one event for the owner: the last. The

@@ -116,7 +116,7 @@ fn the_ui_thread_never_waits_on_the_raster() {
         .unwrap();
     let watchdog = {
         let (opened, mut gate) = (Arc::clone(&opened), probe.gate.try_clone().unwrap());
-        saman::spawn_thread("raster-watchdog", move || {
+        saman::spawn_thread("raster-watchdog", move |_b| {
             // a closed `done` reads end of file: the normal end, the loop returned
             if watch.read(&mut [0u8; 1]).is_err() {
                 opened.store(true, Ordering::SeqCst);

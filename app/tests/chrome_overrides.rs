@@ -331,27 +331,30 @@ fn default_chrome_ignores_overrides() {
 
 #[test]
 fn chrome_reset_restores_the_shipped_part() {
-    let mut env = env();
-    let base = shipped(&mut env);
-    write(&env, "notices.luau", &part("mine"));
-    let mut docs = ChromeDocs::new(
-        &mut env.e,
-        Mode::Overrides(env.dir.clone()),
-        Arc::new(Notices::new()),
-    )
+    saman::entry(|b| {
+        let mut env = env();
+        let base = shipped(&mut env);
+        write(&env, "notices.luau", &part("mine"));
+        let mut docs = ChromeDocs::new(
+            &mut env.e,
+            Mode::Overrides(env.dir.clone()),
+            Arc::new(Notices::new()),
+        )
+        .unwrap();
+        assert_eq!(shown(&mut env, &mut docs), "mine");
+        let aside = docs.reset(&mut env.e, "notices", "42").expect("reset");
+        assert!(aside.ends_with("notices.luau.bak-42"), "{aside:?}");
+        assert_eq!(shown(&mut env, &mut docs), base);
+        assert!(docs.overridden().is_empty());
+        // the user's file is never deleted: it is the backup
+        let kept = eitri::fs::read_to_string(b, &aside).unwrap();
+        assert_eq!(kept, part("mine"));
+        assert!(!env.dir.join("notices.luau").exists());
+        // a part with no override has nothing to reset, and a name that is no part is not found
+        assert!(docs.reset(&mut env.e, "notices", "43").is_err());
+        assert!(docs.reset(&mut env.e, "nothing", "44").is_err());
+    })
     .unwrap();
-    assert_eq!(shown(&mut env, &mut docs), "mine");
-    let aside = docs.reset(&mut env.e, "notices", "42").expect("reset");
-    assert!(aside.ends_with("notices.luau.bak-42"), "{aside:?}");
-    assert_eq!(shown(&mut env, &mut docs), base);
-    assert!(docs.overridden().is_empty());
-    // the user's file is never deleted: it is the backup
-    let kept = eitri::fs::read_to_string(&aside).unwrap();
-    assert_eq!(kept, part("mine"));
-    assert!(!env.dir.join("notices.luau").exists());
-    // a part with no override has nothing to reset, and a name that is no part is not found
-    assert!(docs.reset(&mut env.e, "notices", "43").is_err());
-    assert!(docs.reset(&mut env.e, "nothing", "44").is_err());
 }
 
 #[test]

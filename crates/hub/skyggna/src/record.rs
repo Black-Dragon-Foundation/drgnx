@@ -712,7 +712,12 @@ impl Records {
 
     /// SESSION's `output` event BODY: its probe hits are recorded; the event as the console should see it (none when
     /// every line was a hit).
-    pub fn output(self: &Arc<Self>, session: &str, body: &Value) -> Option<Value> {
+    pub fn output(
+        self: &Arc<Self>,
+        b2: &saman::Blocking,
+        session: &str,
+        body: &Value,
+    ) -> Option<Value> {
         let text = body
             .get("output")
             .and_then(Value::as_str)
@@ -722,7 +727,7 @@ impl Records {
             return Some(body.clone());
         }
         if let Some(run) = self.run_of(session) {
-            self.later("probe hits", move |r| r.hits(&run, hits));
+            self.later("probe hits", move |r| r.hits(b2, &run, hits));
         }
         if rest.is_empty() {
             return None;

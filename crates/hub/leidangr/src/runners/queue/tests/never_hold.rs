@@ -5,11 +5,12 @@
 use super::*;
 
 /// Job x1 offered to r1, which refuses it with REASON; the ticks after make no offer.
-fn refused(q: &Queue, reason: forseti::WaitReason) {
-    q.submit_on_owner(job("x1", Priority::P3, 64), 100);
-    assert_eq!(placed(q, 100).as_deref(), Some("r1"));
+fn refused(b: &saman::Blocking, q: &Queue, reason: forseti::WaitReason) {
+    q.submit_on_owner(b, job("x1", Priority::P3, 64), 100);
+    assert_eq!(placed(b, q, 100).as_deref(), Some("r1"));
     let r = current(q, "x1");
     frame(
+        b,
         q,
         "r1",
         Frame::Refuse {
@@ -20,8 +21,8 @@ fn refused(q: &Queue, reason: forseti::WaitReason) {
         101,
     );
     for now in 101..106 {
-        ready(q, "r1", 8000, &[], &[], now);
-        assert_eq!(placed(q, now), None, "{now}: no offer after the refusal");
+        ready(b, q, "r1", 8000, &[], &[], now);
+        assert_eq!(placed(b, q, now), None, "{now}: no offer after the refusal");
     }
 }
 

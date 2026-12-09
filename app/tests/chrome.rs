@@ -256,31 +256,34 @@ fn a_preview_tab_is_italic_until_kept() {
 /// and the frame has damage.
 #[test]
 fn theme_switch_redraws_the_chrome_at_once() {
-    let (mut app, dark) = first_frame((1440, 900));
-    app.settings()
-        .set_override("ui.theme", serde_json::json!("light"), None, "test")
-        .unwrap();
-    assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
-    let light = app.commit().expect("a frame for the new theme");
-    let damaged: u64 = light
-        .layers
-        .iter()
-        .flat_map(|l| l.damage.iter())
-        .map(Rect::area)
-        .sum();
-    assert!(damaged > 0, "no damage");
-    let colours = |f: &Frame| {
-        runs(f, 0, 38)
-            .into_iter()
-            .map(|r| r.1)
-            .collect::<BTreeSet<u32>>()
-    };
-    let (d, l) = (colours(&dark), colours(&light));
-    assert!(!d.is_empty() && !l.is_empty(), "the title row has no text");
-    assert!(
-        d.is_disjoint(&l),
-        "the title row kept its colours: {d:?} / {l:?}"
-    );
+    saman::entry(|b| {
+        let (mut app, dark) = first_frame((1440, 900));
+        app.settings()
+            .set_override(b, "ui.theme", serde_json::json!("light"), None, "test")
+            .unwrap();
+        assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+        let light = app.commit().expect("a frame for the new theme");
+        let damaged: u64 = light
+            .layers
+            .iter()
+            .flat_map(|l| l.damage.iter())
+            .map(Rect::area)
+            .sum();
+        assert!(damaged > 0, "no damage");
+        let colours = |f: &Frame| {
+            runs(f, 0, 38)
+                .into_iter()
+                .map(|r| r.1)
+                .collect::<BTreeSet<u32>>()
+        };
+        let (d, l) = (colours(&dark), colours(&light));
+        assert!(!d.is_empty() && !l.is_empty(), "the title row has no text");
+        assert!(
+            d.is_disjoint(&l),
+            "the title row kept its colours: {d:?} / {l:?}"
+        );
+    })
+    .unwrap();
 }
 
 /// A chrome part's blocks keep their ids when the chrome is built again (the display items' ids, which the damage of a

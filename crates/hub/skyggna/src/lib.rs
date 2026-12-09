@@ -488,7 +488,7 @@ impl Debug {
     /// ROOT's breakpoint ID is agent session AGENT's (D4): the editors see it ringed.
     pub fn mark_breakpoint(&self, b: &saman::Blocking, root: &str, id: u64, agent: &str) {
         if let Some(path) = self.store(b, root, |s| s.mark(id, agent)) {
-            self.publish_bps(root, &path);
+            self.publish_bps(b, root, &path);
         }
     }
 
@@ -992,11 +992,11 @@ impl Debug {
     }
 
     /// Session ID's data breakpoints as the view shows them.
-    pub fn data_breakpoints(&self, id: &str) -> villa::Result<Vec<Value>> {
+    pub fn data_breakpoints(&self, b: &saman::Blocking, id: &str) -> villa::Result<Vec<Value>> {
         let root = self
             .root_of(id)
             .ok_or_else(|| villa::Error::invalid(format!("no debug session {id}")))?;
-        Ok(self.data_of(&root, id))
+        Ok(self.data_of(b, &root, id))
     }
 
     fn data_target(&self, id: &str) -> villa::Result<(Handle, String, Value)> {
@@ -1210,6 +1210,7 @@ impl Debug {
         }
         for s in &mut start.breakpoints {
             let extra = self.probe_bps(
+                b,
                 root,
                 &s.path,
                 &start.adapter_id,

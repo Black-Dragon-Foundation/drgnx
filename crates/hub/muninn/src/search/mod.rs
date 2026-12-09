@@ -286,8 +286,9 @@ impl Search {
         }
         let machine = self.machine();
         let (c, st, assets) = (cache.clone(), settings.clone(), ready.assets.clone());
-        let resolved = crate::clock::blocking(move |_b| {
+        let resolved = crate::clock::blocking(move |b| {
             engine_setup::resolve(
+                b,
                 &c,
                 &machine,
                 &engine_pick::Visible::from_env(),

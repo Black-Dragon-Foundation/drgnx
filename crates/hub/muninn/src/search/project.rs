@@ -684,7 +684,7 @@ impl Project {
         // and wakes whoever waits on [`Inner::arrived`]. It ends with the stream (the watcher dropped) or the project:
         // it looks at the project's end every 100 ms (as the watcher's own thread does), and [`Project::close`] joins it.
         let weak = Arc::downgrade(&self.inner);
-        match saman::spawn_thread("search:watch", move || {
+        match saman::spawn_thread("search:watch", move |_b| {
             loop {
                 let Some(inner) = weak.upgrade() else { return };
                 if inner.ending.load(std::sync::atomic::Ordering::Acquire) {
@@ -1131,7 +1131,7 @@ impl Project {
         let watcher = saman::lock(&self.inner.watcher).take();
         let threads: Vec<_> = std::mem::take(&mut *saman::lock(&self.inner.threads));
         annall::done(
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |_b| {
                 drop(watcher);
                 for t in threads {
                     annall::done(t.join(), "project");
