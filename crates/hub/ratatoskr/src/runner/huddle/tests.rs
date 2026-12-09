@@ -227,7 +227,7 @@ fn the_brief_is_facts() {
 fn a_card_settles_its_huddle_after_a_restart() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let d = tempfile::tempdir().unwrap();
-        let f = crate::runner::graph_plan_tests::front(d.path());
+        let f = crate::runner::graph_plan_tests::front(d.path()).await;
         let mut h = huddle();
         h.state = HuddleState::Split;
         // the hub before the restart: the huddle's record and its card

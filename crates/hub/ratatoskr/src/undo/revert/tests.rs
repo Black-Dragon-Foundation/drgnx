@@ -25,6 +25,93 @@ fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// [`sh`] from async code: one blocking hop.
+async fn sh_on(dir: &Path, args: &[&str]) -> String {
+    let dir = dir.to_owned();
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    crate::clock::blocking(move |b| {
+        sh(
+            b,
+            &dir,
+            &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+    })
+    .await
+    .unwrap()
+}
+
+/// The commit WORKTREE's `HEAD` names (one blocking hop: it reads the ref files).
+async fn head_at(worktree: &Path) -> Option<String> {
+    let worktree = worktree.to_owned();
+    crate::clock::blocking(move |b| snapshot::head_of(b, &worktree))
+        .await
+        .unwrap()
+}
+
+/// The work on disk (see the module's doc), before the store knows of it: the hub's front, the checkpoints' root, the
+/// worktree, H0, step 2's and step 3's checkpoints and H3.
+struct Disk {
+    d: tempfile::TempDir,
+    f: Front,
+    root: PathBuf,
+    wt: PathBuf,
+    h0: String,
+    cp2: String,
+    cp3: String,
+    h3: String,
+}
+
+fn disk(b: &saman::Blocking, commit: bool) -> Disk {
+    let d = tempfile::tempdir().unwrap();
+    let f = crate::runner::graph_plan_tests::front_in(b, d.path());
+    for s in ["home", "config", "hub"] {
+        std::fs::create_dir_all(d.path().join(s)).unwrap();
+    }
+    annall::done(
+        f.dirs.set(crate::graph::StoreDirs {
+            home: d.path().join("home"),
+            config: d.path().join("config"),
+            hub: d.path().join("hub"),
+        }),
+        "tests",
+    );
+    f.streams
+        .start(
+            b,
+            &d.path().join("hub").join("streams"),
+            f.bus.bus().clone(),
+            &f.tree,
+        )
+        .unwrap();
+    let root = d.path().join("hub").join("checkpoints");
+    let wt = d.path().join("wt");
+    std::fs::create_dir_all(&wt).unwrap();
+    sh(b, &wt, &["init", "-q", "-b", "main"]);
+    eitri::fs::write(b, wt.join("a.txt"), FIVE).unwrap();
+    sh(b, &wt, &["add", "-A"]);
+    sh(b, &wt, &["commit", "-q", "-m", "base"]);
+    let h0 = sh(b, &wt, &["rev-parse", "HEAD"]);
+    let cp2 = snapshot::take(b, &root, &wt, "s1", 2, &[]).unwrap();
+    eitri::fs::write(b, wt.join("a.txt"), AGENT).unwrap();
+    eitri::fs::write(b, wt.join("b.txt"), "agent's\n").unwrap();
+    if commit {
+        sh(b, &wt, &["add", "-A"]);
+        sh(b, &wt, &["commit", "-q", "-m", "agent"]);
+    }
+    let cp3 = snapshot::take(b, &root, &wt, "s1", 3, &[]).unwrap();
+    let h3 = sh(b, &wt, &["rev-parse", "HEAD"]);
+    Disk {
+        d,
+        f,
+        root,
+        wt,
+        h0,
+        cp2,
+        cp3,
+        h3,
+    }
+}
+
 fn user() -> Caller {
     Caller {
         class: Class::User,
@@ -36,7 +123,7 @@ fn user() -> Caller {
 
 struct Fx {
     _d: tempfile::TempDir,
-    f: Front,
+    f: std::sync::Arc<Front>,
     root: PathBuf,
     wt: PathBuf,
 }
@@ -44,49 +131,18 @@ struct Fx {
 impl Fx {
     /// The work above; COMMIT: the agent commits step 3 (the head moves).  SNAPSHOT: step 2 has its checkpoint.
     async fn new(commit: bool, snapshot: bool) -> Fx {
-        let d = tempfile::tempdir().unwrap();
-        let f = crate::runner::graph_plan_tests::front(d.path());
-        for s in ["home", "config", "hub"] {
-            std::fs::create_dir_all(d.path().join(s)).unwrap();
-        }
-        annall::done(
-            f.dirs.set(crate::graph::StoreDirs {
-                home: d.path().join("home"),
-                config: d.path().join("config"),
-                hub: d.path().join("hub"),
-            }),
-            "tests",
-        );
-        f.streams
-            .start(
-                &d.path().join("hub").join("streams"),
-                f.bus.bus().clone(),
-                &f.tree,
-            )
-            .unwrap();
-        let root = d.path().join("hub").join("checkpoints");
-        let wt = d.path().join("wt");
-        std::fs::create_dir_all(&wt).unwrap();
-        sh(&wt, &["init", "-q", "-b", "main"]);
-        eitri::fs::write_async(wt.join("a.txt"), FIVE)
+        let Disk {
+            d,
+            f,
+            root,
+            wt,
+            h0,
+            cp2,
+            cp3,
+            h3,
+        } = crate::clock::blocking(move |b| disk(b, commit))
             .await
             .unwrap();
-        sh(&wt, &["add", "-A"]);
-        sh(&wt, &["commit", "-q", "-m", "base"]);
-        let h0 = sh(&wt, &["rev-parse", "HEAD"]);
-        let cp2 = snapshot::take(&root, &wt, "s1", 2, &[]).unwrap();
-        eitri::fs::write_async(wt.join("a.txt"), AGENT)
-            .await
-            .unwrap();
-        eitri::fs::write_async(wt.join("b.txt"), "agent's\n")
-            .await
-            .unwrap();
-        if commit {
-            sh(&wt, &["add", "-A"]);
-            sh(&wt, &["commit", "-q", "-m", "agent"]);
-        }
-        let cp3 = snapshot::take(&root, &wt, "s1", 3, &[]).unwrap();
-        let h3 = sh(&wt, &["rev-parse", "HEAD"]);
         let cwd = wt.to_string_lossy().into_owned();
         let cp2 = snapshot.then_some(cp2);
         f.writer
@@ -153,7 +209,12 @@ impl Fx {
             )
             .await
             .unwrap();
-        Fx { _d: d, f, root, wt }
+        Fx {
+            _d: d,
+            f: std::sync::Arc::new(f),
+            root,
+            wt,
+        }
     }
 
     async fn preview(&self) -> Result<w::RevertCard, Error> {
@@ -188,8 +249,10 @@ impl Fx {
         .await
     }
 
-    fn read(&self, b: &saman::Blocking, rel: &str) -> Option<String> {
-        eitri::fs::read_to_string(b, self.wt.join(rel)).ok()
+    async fn read(&self, rel: &str) -> Option<String> {
+        eitri::fs::read_to_string_async(self.wt.join(rel))
+            .await
+            .ok()
     }
 
     async fn status_of(&self, n: i64) -> Option<String> {
@@ -220,9 +283,10 @@ impl Fx {
     }
 
     /// The reverts the streams' store holds as running: their id and what the user chose.
-    fn running(&self) -> Vec<(i64, String)> {
+    async fn running(&self) -> Vec<(i64, String)> {
         let svc = crate::streams::service_of(&self.f).unwrap();
-        svc.call_sync(|b, st| st.reverts_running())
+        svc.call(|_b, st| st.reverts_running())
+            .await
             .unwrap()
             .unwrap()
             .into_iter()
@@ -231,11 +295,29 @@ impl Fx {
     }
 
     /// The row of revert ID: its state and the patches it holds.
-    fn row(&self, id: i64) -> spor::RevertRow {
+    async fn row(&self, id: i64) -> spor::RevertRow {
         let svc = crate::streams::service_of(&self.f).unwrap();
-        svc.call_sync(move |b, st| st.revert_row(id))
+        svc.call(move |_b, st| st.revert_row(id))
+            .await
             .unwrap()
             .unwrap()
+            .unwrap()
+    }
+
+    /// `a.txt` as the record's UNDONE ref keeps it (one blocking hop: git reads the shadow repository).
+    async fn kept(&self, undone: &str) -> Vec<u8> {
+        let (root, wt, undone) = (self.root.clone(), self.wt.clone(), undone.to_owned());
+        crate::clock::blocking(move |b| snapshot::blob(b, &root, &wt, &undone, "a.txt"))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// Whether a runner's patch JOB for session `s1` is kept by the revert that runs (one blocking hop).
+    async fn patch_returned(&self, job: &'static str) -> bool {
+        let f = self.f.clone();
+        crate::clock::blocking(move |b| patch_returned(b, &f, "s1", job))
+            .await
             .unwrap()
     }
 }
@@ -246,10 +328,13 @@ fn a_card_is_a_row_and_is_applied_once() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let fx = Fx::new(false, true).await;
         let card = fx.preview().await.unwrap();
-        assert_eq!(fx.row(card.preview_id).state, spor::RevertState::Planned);
+        assert_eq!(
+            fx.row(card.preview_id).await.state,
+            spor::RevertState::Planned
+        );
         fx.apply(card.preview_id, None, vec![]).await.unwrap();
-        assert_eq!(fx.read("a.txt").as_deref(), Some(FIVE));
-        assert_eq!(fx.row(card.preview_id).state, spor::RevertState::Done);
+        assert_eq!(fx.read("a.txt").await.as_deref(), Some(FIVE));
+        assert_eq!(fx.row(card.preview_id).await.state, spor::RevertState::Done);
         let e = fx.apply(card.preview_id, None, vec![]).await.unwrap_err();
         assert!(e.message.starts_with("stale:"), "{e:?}");
         fx.f.end_now().await;
@@ -291,7 +376,7 @@ fn a_revert_puts_its_files_into_the_streams() {
 fn a_runners_patch_is_held_on_the_running_row() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let fx = Fx::new(false, true).await;
-        assert!(!patch_returned(&fx.f, "s1", "job-0"), "no revert runs");
+        assert!(!fx.patch_returned("job-0").await, "no revert runs");
         let card = fx.preview().await.unwrap();
         let plan = take(&fx.f, card.preview_id).await.unwrap();
         let saved = Saved {
@@ -314,8 +399,8 @@ fn a_runners_patch_is_held_on_the_running_row() {
         )
         .await
         .unwrap();
-        assert!(patch_returned(&fx.f, "s1", "job-1"));
-        assert_eq!(fx.row(saved.id).held, ["job-1"]);
+        assert!(fx.patch_returned("job-1").await);
+        assert_eq!(fx.row(saved.id).await.held, ["job-1"]);
         fx.f.end_now().await;
     })
 }
@@ -335,19 +420,19 @@ fn a_finished_worker_reverts_code_decisions_and_commit() {
         );
         assert!(card.fork && card.blocked.is_empty() && card.overlaps.is_empty());
         assert_eq!(card.files, ["a.txt", "b.txt"]);
-        let head = snapshot::head_of(&fx.wt);
+        let head = head_at(&fx.wt).await;
         let a = fx.apply(card.preview_id, None, vec![]).await.unwrap();
-        assert_eq!(fx.read("a.txt").as_deref(), Some(FIVE));
-        assert_eq!(fx.read("b.txt"), None);
+        assert_eq!(fx.read("a.txt").await.as_deref(), Some(FIVE));
+        assert_eq!(fx.read("b.txt").await, None);
         assert_eq!(fx.status_of(2).await.as_deref(), Some("withdrawn"));
         assert_eq!(fx.status_of(1).await, None);
         assert_eq!(fx.undone().await, [3]);
         assert!(a.commit.is_some() && a.commit != head, "{a:?}");
-        assert_eq!(sh(&fx.wt, &["rev-list", "--count", "HEAD"]), "3");
-        assert_eq!(sh(&fx.wt, &["status", "--porcelain"]), "");
+        assert_eq!(sh_on(&fx.wt, &["rev-list", "--count", "HEAD"]).await, "3");
+        assert_eq!(sh_on(&fx.wt, &["status", "--porcelain"]).await, "");
         assert_eq!(a.conversation, card.conversation);
-        assert!(fx.running().is_empty());
-        assert_eq!(fx.row(card.preview_id).state, spor::RevertState::Done);
+        assert!(fx.running().await.is_empty());
+        assert_eq!(fx.row(card.preview_id).await.state, spor::RevertState::Done);
         fx.f.end_now().await;
     })
 }
@@ -357,12 +442,12 @@ fn a_finished_worker_reverts_code_decisions_and_commit() {
 fn no_commit_when_head_is_unchanged() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let fx = Fx::new(false, true).await;
-        let head = snapshot::head_of(&fx.wt);
+        let head = head_at(&fx.wt).await;
         let card = fx.preview().await.unwrap();
         let a = fx.apply(card.preview_id, None, vec![]).await.unwrap();
         assert_eq!(a.commit, None);
-        assert_eq!(snapshot::head_of(&fx.wt), head);
-        assert_eq!(fx.read("a.txt").as_deref(), Some(FIVE));
+        assert_eq!(head_at(&fx.wt).await, head);
+        assert_eq!(fx.read("a.txt").await.as_deref(), Some(FIVE));
         fx.f.end_now().await;
     })
 }
@@ -375,9 +460,9 @@ fn commits_after_the_step_get_one_forward_commit() {
         let fx = Fx::new(true, true).await;
         let card = fx.preview().await.unwrap();
         let a = fx.apply(card.preview_id, None, vec![]).await.unwrap();
-        let log = sh(&fx.wt, &["log", "--format=%s"]);
+        let log = sh_on(&fx.wt, &["log", "--format=%s"]).await;
         assert_eq!(log, "revert to step 2 of session s1\nagent\nbase");
-        assert_eq!(a.commit, snapshot::head_of(&fx.wt));
+        assert_eq!(a.commit, head_at(&fx.wt).await);
         fx.f.end_now().await;
     })
 }
@@ -395,7 +480,10 @@ fn users_later_edit_is_merged_not_overwritten() {
         assert_eq!(card.non_overlapping_files, ["a.txt"]);
         assert!(card.overlaps.is_empty());
         let a = fx.apply(card.preview_id, None, vec![]).await.unwrap();
-        assert_eq!(fx.read("a.txt").as_deref(), Some("l1\nl2\nl3\nl4\nU5\n"));
+        assert_eq!(
+            fx.read("a.txt").await.as_deref(),
+            Some("l1\nl2\nl3\nl4\nU5\n")
+        );
         assert!(a.skipped.is_empty(), "{:?}", a.skipped);
         fx.f.end_now().await;
     })
@@ -418,7 +506,7 @@ fn users_conflicting_edit_is_kept_unless_chosen() {
         assert_eq!(card.overlaps[0].users.as_deref(), Some(mine));
         assert_eq!(card.overlaps[0].reverted.as_deref(), Some(FIVE));
         let a = fx.apply(card.preview_id, None, vec![]).await.unwrap();
-        assert_eq!(fx.read("a.txt").as_deref(), Some(mine));
+        assert_eq!(fx.read("a.txt").await.as_deref(), Some(mine));
         assert!(
             a.skipped
                 .iter()
@@ -427,7 +515,8 @@ fn users_conflicting_edit_is_kept_unless_chosen() {
             a.skipped
         );
         // the agent's b.txt went all the same
-        assert_eq!(fx.read("b.txt"), None);
+        assert_eq!(fx.read("b.txt").await, None);
+        fx.f.end_now().await;
 
         // again, taking the reverted file: the user's version is kept under undone
         let fx = Fx::new(false, true).await;
@@ -439,10 +528,9 @@ fn users_conflicting_edit_is_kept_unless_chosen() {
             .apply(card.preview_id, None, vec![RevertChoice::TakeReverted])
             .await
             .unwrap();
-        assert_eq!(fx.read("a.txt").as_deref(), Some(FIVE));
-        let kept = snapshot::blob(&fx.root, &fx.wt, &a.undone, "a.txt").unwrap();
+        assert_eq!(fx.read("a.txt").await.as_deref(), Some(FIVE));
+        let kept = fx.kept(&a.undone).await;
         assert_eq!(String::from_utf8(kept).unwrap(), mine);
-        fx.f.end_now().await;
         fx.f.end_now().await;
     })
 }
@@ -465,7 +553,7 @@ fn an_edited_answer_writes_its_text() {
         )
         .await
         .unwrap();
-        assert_eq!(fx.read("a.txt").as_deref(), Some("E1\n"));
+        assert_eq!(fx.read("a.txt").await.as_deref(), Some("E1\n"));
         fx.f.end_now().await;
     })
 }
@@ -484,8 +572,8 @@ fn roll_back_mine_keeps_the_users_version_under_undone() {
             .apply(card.preview_id, Some(RevertMode::RollBackMine), vec![])
             .await
             .unwrap();
-        assert_eq!(fx.read("a.txt").as_deref(), Some(FIVE));
-        let kept = snapshot::blob(&fx.root, &fx.wt, &a.undone, "a.txt").unwrap();
+        assert_eq!(fx.read("a.txt").await.as_deref(), Some(FIVE));
+        let kept = fx.kept(&a.undone).await;
         assert_eq!(String::from_utf8(kept).unwrap(), mine);
         fx.f.end_now().await;
     })
@@ -502,7 +590,7 @@ fn stale_preview_is_refused() {
             .unwrap();
         let e = fx.apply(card.preview_id, None, vec![]).await.unwrap_err();
         assert!(e.message.starts_with("stale:"), "{e:?}");
-        assert_eq!(fx.read("a.txt").as_deref(), Some(AGENT));
+        assert_eq!(fx.read("a.txt").await.as_deref(), Some(AGENT));
         assert_eq!(fx.status_of(2).await, None);
         assert!(fx.undone().await.is_empty());
         // a preview is used once
@@ -540,10 +628,11 @@ fn older_than_the_history_is_refused() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let fx = Fx::new(false, false).await;
         // the snapshots' refs of step 2 go too: nothing holds that step
-        sh(
+        sh_on(
             &snapshot::repo_of(&fx.root, &fx.wt),
             &["update-ref", "-d", "refs/drgnx/s/s1/2"],
-        );
+        )
+        .await;
         let e = fx.preview().await.unwrap_err();
         assert!(e.message.starts_with("not-revertible:"), "{e:?}");
         fx.f.end_now().await;
@@ -599,16 +688,16 @@ fn a_pending_revert_is_finished_at_start_once() {
         )
         .await
         .unwrap();
-        assert_eq!(fx.running().first().map(|(i, _)| *i), Some(saved.id));
-        assert_eq!(fx.read("a.txt").as_deref(), Some(AGENT));
+        assert_eq!(fx.running().await.first().map(|(i, _)| *i), Some(saved.id));
+        assert_eq!(fx.read("a.txt").await.as_deref(), Some(AGENT));
         finish_pending(&fx.f).await;
-        assert!(fx.running().is_empty());
-        assert_eq!(fx.read("a.txt").as_deref(), Some(FIVE));
+        assert!(fx.running().await.is_empty());
+        assert_eq!(fx.read("a.txt").await.as_deref(), Some(FIVE));
         assert_eq!(fx.undone().await, [3]);
-        let head = snapshot::head_of(&fx.wt);
-        assert_eq!(sh(&fx.wt, &["rev-list", "--count", "HEAD"]), "3");
+        let head = head_at(&fx.wt).await;
+        assert_eq!(sh_on(&fx.wt, &["rev-list", "--count", "HEAD"]).await, "3");
         finish_pending(&fx.f).await;
-        assert_eq!(snapshot::head_of(&fx.wt), head);
+        assert_eq!(head_at(&fx.wt).await, head);
         assert_eq!(fx.status_of(2).await.as_deref(), Some("withdrawn"));
         fx.f.end_now().await;
     })
