@@ -186,7 +186,7 @@ async fn fx() -> Fx {
     std::fs::create_dir_all(&plans).unwrap();
     let plan = std::fs::canonicalize(&plans).unwrap().join("p.md");
     put_file(&plan, "# P\n");
-    let db = CoordDb::spawn(dir.path().join("work.db"));
+    let db = crate::store::tests::coord_at(dir.path().join("work.db")).await;
     let writer = db.graph_writer().unwrap().clone();
     writer.tick().await;
     Fx {

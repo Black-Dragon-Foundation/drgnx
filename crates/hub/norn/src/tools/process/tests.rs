@@ -13,7 +13,6 @@ use urdr::graph::{Class, TxMeta};
 
 use super::*;
 use crate::lifecycle::stage::{self, Event, GateName, Stage, WorkKind};
-use crate::store::CoordDb;
 use crate::tools::{Coord, Hub, Identity, SessionRow};
 
 struct NoHub;
@@ -53,10 +52,10 @@ async fn call(ctx: &super::super::Ctx, name: &str, args: Value) -> Result<Value,
     }
 }
 
-fn world(b: &saman::Blocking) -> (tempfile::TempDir, Arc<Coord>) {
+async fn world() -> (tempfile::TempDir, Arc<Coord>) {
     let dir = tempfile::tempdir().unwrap();
     let coord = Coord::new(
-        CoordDb::spawn(b, dir.path().join("work.db")),
+        crate::store::tests::coord_at(dir.path().join("work.db")).await,
         Arc::new(NoHub),
     );
     (dir, Arc::new(coord))
@@ -161,7 +160,7 @@ fn finding(task: &str, at: &str) -> Value {
 #[test]
 fn a_dispatch_without_a_model_tier_is_refused() {
     saman::block_on_current(async {
-        let (_d, coord) = world();
+        let (_d, coord) = world().await;
         feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
         let ctx = (coord.clone(), session("ctl"));
         let e = call(&ctx, "dispatch", dispatch_args("task:t1", "impl1", None, 0))
@@ -182,7 +181,7 @@ fn a_dispatch_without_a_model_tier_is_refused() {
 #[test]
 fn only_done_with_a_green_run_at_head_goes_to_review() {
     saman::block_on_current(async {
-        let (_d, coord) = world();
+        let (_d, coord) = world().await;
         feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
         let ctx = (coord.clone(), session("impl1"));
         // blocked and needs_context never advance
@@ -243,7 +242,7 @@ async fn to_round(coord: &Arc<Coord>, task: &str, round: u8) {
 #[test]
 fn rounds_four_and_five_go_one_tier_up_to_a_fresh_implementer() {
     saman::block_on_current(async {
-        let (_d, coord) = world();
+        let (_d, coord) = world().await;
         feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
         let ctl = (coord.clone(), session("ctl"));
         // the first dispatch makes impl1 the implementer
@@ -320,7 +319,7 @@ fn rounds_four_and_five_go_one_tier_up_to_a_fresh_implementer() {
 #[test]
 fn round_six_is_refused_and_a_ruling_is_asked() {
     saman::block_on_current(async {
-        let (_d, coord) = world();
+        let (_d, coord) = world().await;
         feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
         let ctl = (coord.clone(), session("ctl"));
         call(
@@ -377,7 +376,7 @@ fn round_six_is_refused_and_a_ruling_is_asked() {
 #[test]
 fn a_second_claim_with_overlapping_owned_paths_in_one_wave_is_refused() {
     saman::block_on_current(async {
-        let (_d, coord) = world();
+        let (_d, coord) = world().await;
         feature_in_build(
             &coord,
             "task:t1",
@@ -408,7 +407,7 @@ fn a_second_claim_with_overlapping_owned_paths_in_one_wave_is_refused() {
 #[test]
 fn claims_in_different_waves_or_without_overlap_pass() {
     saman::block_on_current(async {
-        let (_d, coord) = world();
+        let (_d, coord) = world().await;
         feature_in_build(&coord, "task:t1", 2, &["src/a.rs"]).await;
         feature_in_build(&coord, "task:t2", 3, &["src/a.rs"]).await;
         feature_in_build(&coord, "task:t3", 2, &["src/b.rs"]).await;
@@ -424,7 +423,7 @@ fn claims_in_different_waves_or_without_overlap_pass() {
 #[test]
 fn work_next_after_compaction_returns_the_same_task_and_stage() {
     saman::block_on_current(async {
-        let (_d, coord) = world();
+        let (_d, coord) = world().await;
         feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
         let imp = (coord.clone(), session("impl1"));
         let before = call(&imp, "work_next", json!({"task": "task:t1"}))
@@ -448,7 +447,7 @@ fn work_next_after_compaction_returns_the_same_task_and_stage() {
 #[test]
 fn finish_needs_every_finding_closed_or_ruled_and_a_green_head() {
     saman::block_on_current(async {
-        let (_d, coord) = world();
+        let (_d, coord) = world().await;
         feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
         let ctl = (coord.clone(), session("ctl"));
         let imp = (coord.clone(), session("impl1"));
@@ -498,7 +497,7 @@ fn finish_needs_every_finding_closed_or_ruled_and_a_green_head() {
 #[test]
 fn finish_queues_a_merge() {
     saman::block_on_current(async {
-        let (_d, coord) = world();
+        let (_d, coord) = world().await;
         feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
         // the task names its branch: the repo, the branch, the head and the target
         coord
@@ -565,7 +564,7 @@ fn finish_queues_a_merge() {
 #[test]
 fn a_claim_is_refused_when_a_claimed_task_of_the_wave_owns_a_path() {
     saman::block_on_current(async move {
-        let (_dir, coord) = world();
+        let (_dir, coord) = world().await;
         new_task(&coord, "task:a", WorkKind::Feature, 1, &["src/a"]).await;
         new_task(&coord, "task:b", WorkKind::Feature, 1, &["src/a/deep.rs"]).await;
         new_task(&coord, "task:c", WorkKind::Feature, 1, &["src/c"]).await;
@@ -656,7 +655,7 @@ fn work_next_names_only_skills_that_exist() {
         assert_eq!(skill_of(&stage), want, "{stage:?}");
     }
     saman::block_on_current(async {
-        let (_d, coord) = world();
+        let (_d, coord) = world().await;
         feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
         gates(&coord, "task:t1", &BUILD_GATES).await;
         let imp = (coord.clone(), session("impl1"));
@@ -693,7 +692,7 @@ fn a_done_report_into_review_asks_for_the_review_package() {
         let dir = tempfile::tempdir().unwrap();
         let hub = Arc::new(PackHub::default());
         let coord = Arc::new(Coord::new(
-            CoordDb::spawn(dir.path().join("work.db")),
+            crate::store::tests::coord_at(dir.path().join("work.db")).await,
             hub.clone(),
         ));
         feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
@@ -740,7 +739,7 @@ fn a_done_report_into_review_asks_for_the_review_package() {
 #[test]
 fn the_brief_lists_the_open_findings() {
     saman::block_on_current(async {
-        let (_d, coord) = world();
+        let (_d, coord) = world().await;
         feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
         let ctl = (coord.clone(), session("ctl"));
         let imp = (coord.clone(), session("impl1"));
@@ -785,7 +784,7 @@ fn the_brief_lists_the_open_findings() {
 #[test]
 fn a_minor_finding_stays_a_note_and_starts_no_fix_round() {
     saman::block_on_current(async {
-        let (_d, coord) = world();
+        let (_d, coord) = world().await;
         feature_in_build(&coord, "task:t1", 1, &["src/a.rs"]).await;
         let ctl = (coord.clone(), session("ctl"));
         let imp = (coord.clone(), session("impl1"));

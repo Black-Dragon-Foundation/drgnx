@@ -145,7 +145,7 @@ struct Fixture {
     project: Arc<Project>,
 }
 
-async fn project(embedders: Vec<Arc<dyn DocEmbedder>>) -> Fixture {
+async fn project(b: &saman::Blocking, embedders: Vec<Arc<dyn DocEmbedder>>) -> Fixture {
     let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let root = home.path().join("src/proj");
     repo(b, &root);
@@ -267,12 +267,13 @@ fn swapped_server_model_is_a_new_fingerprint_and_old_vectors_stay() {
             let server = Server::start(b, dir.path());
             server.set_model(b, "model-a");
             let g = gate(
+                b,
                 dir.path(),
                 json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
             )
             .await;
             let e = Arc::new(g.embedders(&tei_chain()).unwrap().remove(0));
-            let f = project(vec![e.clone() as Arc<dyn DocEmbedder>]).await;
+            let f = project(b, vec![e.clone() as Arc<dyn DocEmbedder>]).await;
             f.project.start_tier2();
             let keys_a = f.live_keys().await;
             let a = f
@@ -323,12 +324,13 @@ fn sent_text_hashes_to_its_key() {
             let server = Server::start(b, dir.path());
             server.set_model(b, "model-a");
             let g = gate(
+                b,
                 dir.path(),
                 json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
             )
             .await;
             let e = Arc::new(g.embedders(&tei_chain()).unwrap().remove(0));
-            let f = project(vec![e.clone() as Arc<dyn DocEmbedder>]).await;
+            let f = project(b, vec![e.clone() as Arc<dyn DocEmbedder>]).await;
             f.project.start_tier2();
             let chunks = f.live_keys().await;
             f.wait_for_rows("the chunk rows", |r| {
@@ -385,12 +387,13 @@ fn wrong_dims_are_refused_on_write() {
             let server = Server::start(b, dir.path());
             server.set_model(b, "model-a 8 5"); // the probe sees 8, every other text gets 5
             let g = gate(
+                b,
                 dir.path(),
                 json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
             )
             .await;
             let e = Arc::new(g.embedders(&tei_chain()).unwrap().remove(0));
-            let f = project(vec![e as Arc<dyn DocEmbedder>]).await;
+            let f = project(b, vec![e as Arc<dyn DocEmbedder>]).await;
             f.project.start_tier2();
             let mut rx = f.project.status();
             let why = stund::real::timeout(
@@ -429,6 +432,7 @@ fn ollama_requests_set_truncate_false_and_num_ctx() {
             let server = Server::start(b, dir.path());
             server.set_model(b, "qwen3-embedding:0.6b");
             let g = gate(
+                b,
                 dir.path(),
                 json!([ollama(&format!("http://127.0.0.1:{}", server.port))]),
             )
@@ -475,12 +479,13 @@ fn no_label_reaches_the_store() {
             let dir = TempDir::new().unwrap();
             let server = Server::start(b, dir.path());
             let g = gate(
+                b,
                 dir.path(),
                 json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
             )
             .await;
             let e = Arc::new(g.embedders(&tei_chain()).unwrap().remove(0));
-            let f = project(vec![e.clone() as Arc<dyn DocEmbedder>]).await;
+            let f = project(b, vec![e.clone() as Arc<dyn DocEmbedder>]).await;
             f.project.start_tier2();
             let keys = f.live_keys().await;
             let rows = f

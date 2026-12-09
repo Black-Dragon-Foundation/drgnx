@@ -76,6 +76,13 @@ impl Drop for Report {
         if !std::thread::panicking() {
             return;
         }
+        // the drop runs on the test's own thread, so it may hold a token
+        annall::done(saman::entry(|b| self.print(b)), "mac_runner");
+    }
+}
+
+impl Report {
+    fn print(&self, b: &saman::Blocking) {
         annall::err_line("==== the report of a failed wait");
         annall::err_line(&format!(
             "-- the runner: {:?}",

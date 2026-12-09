@@ -35,7 +35,7 @@ fn repo(b: &saman::Blocking, home: &Path) -> PathBuf {
     root
 }
 
-async fn open(home: &Path, state: &Path, root: &Path) -> Project {
+async fn open(b: &saman::Blocking, home: &Path, state: &Path, root: &Path) -> Project {
     Project::open(ProjectSpec {
         door: norn::project::Door::in_dir(b, state),
         root: root.to_path_buf(),
@@ -63,7 +63,7 @@ fn ending_a_project_closes_its_store_under_a_held_clone_before_a_reopen() {
         saman::block_on_current(async move {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let root = repo(b, home.path());
-            let first = Arc::new(open(home.path(), state.path(), &root).await);
+            let first = Arc::new(open(b, home.path(), state.path(), &root).await);
             let held = first.clone();
             assert!(!held.store().is_closed(), "open before the end");
             first.close().await;
@@ -72,7 +72,7 @@ fn ending_a_project_closes_its_store_under_a_held_clone_before_a_reopen() {
                 held.store().meta_get("k").await.is_err(),
                 "the held clone answers nothing"
             );
-            let again = open(home.path(), state.path(), &root).await;
+            let again = open(b, home.path(), state.path(), &root).await;
             assert!(
                 !again.store().is_closed(),
                 "the new project has a live store"
@@ -96,7 +96,7 @@ fn ending_a_project_ends_its_history() {
         saman::block_on_current(async move {
             let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
             let root = repo(b, home.path());
-            let p = open(home.path(), state.path(), &root).await;
+            let p = open(b, home.path(), state.path(), &root).await;
             let h = p.history().await.unwrap();
             assert!(h.counts().await.is_ok(), "open before the end");
             p.close().await;

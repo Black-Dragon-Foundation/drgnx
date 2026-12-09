@@ -154,14 +154,14 @@ fn open(b: &saman::Blocking, path: &Path) -> CodeStore {
 /// The hub ends and opens again: S is shut down (its thread ended, its connections closed, on a blocking thread as a
 /// worker must not wait for it), then the file is opened. A plain drop leaves the old connection open for a moment, and
 /// the open then meets it (`database is locked`) when the machine is loaded.
-async fn reopen(s: CodeStore, path: &Path) -> CodeStore {
+async fn reopen(b: &saman::Blocking, s: CodeStore, path: &Path) -> CodeStore {
     saman::spawn_blocking("search-state-test", move |_b| s.shutdown())
         .await
         .unwrap();
     open(b, path)
 }
 
-async fn run(events: Vec<Ev>) {
+async fn run(b: &saman::Blocking, events: Vec<Ev>) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("a.db");
     let mut s = open(b, &db);
@@ -226,10 +226,10 @@ async fn run(events: Vec<Ev>) {
                     .await;
                     cut = !ended;
                 }
-                s = reopen(s, &db).await;
+                s = reopen(b, s, &db).await;
             }
             Ev::Restart => {
-                s = reopen(s, &db).await;
+                s = reopen(b, s, &db).await;
                 state::catch_up(&s, &m.listed(), m.now).await.unwrap();
                 let again = state::catch_up(&s, &m.listed(), m.now).await.unwrap();
                 assert_eq!(again, 0, "a second catch-up marks nothing");
@@ -241,7 +241,7 @@ async fn run(events: Vec<Ev>) {
         }
     }
     // the events stop: the hub opens again and the clock passes every settle
-    let s = reopen(s, &db).await;
+    let s = reopen(b, s, &db).await;
     state::catch_up(&s, &m.listed(), m.now).await.unwrap();
     for _ in 0..4 {
         m.now += 10_000;
@@ -311,7 +311,7 @@ fn of(snap: &hrafn::Snapshot) -> BTreeMap<String, String> {
         .collect()
 }
 
-async fn run_snapshots(events: Vec<Sev>) {
+async fn run_snapshots(b: &saman::Blocking, events: Vec<Sev>) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("a.db");
     let mut s = open(b, &db);
@@ -337,7 +337,7 @@ async fn run_snapshots(events: Vec<Sev>) {
         match e {
             Sev::Base(Ev::Restart) | Sev::Base(Ev::Cut(_)) => {
                 // a restart of either kind: the trees are reopened (the hub's open does it), the base caught up
-                s = reopen(s, &db).await;
+                s = reopen(b, s, &db).await;
                 s.trees_reopened().await.unwrap();
                 state::catch_up(&s, &m.listed(), m.now).await.unwrap();
             }
@@ -450,7 +450,7 @@ proptest! {
     /// Property: tier 1 ends where the tree is, whatever the order of saves, deletes, git, cuts and restarts.
     #[test]
     fn tier1_ends_where_the_tree_is(events in proptest::collection::vec(ev(), 1..40)) {
-        saman::block_on_current(run(events));
+        saman::entry(|b| saman::block_on_current(run(b, events))).unwrap();
     }
 
     /// Property (h6 T1): whatever the order of base and worktree writes, drops and restarts, each view's snapshot is
@@ -458,6 +458,6 @@ proptest! {
     /// change, and no tree is in a state without its reason.
     #[test]
     fn snapshots_are_the_store_at_its_epoch(events in proptest::collection::vec(sev(), 1..40)) {
-        saman::block_on_current(run_snapshots(events));
+        saman::entry(|b| saman::block_on_current(run_snapshots(b, events))).unwrap();
     }
 }

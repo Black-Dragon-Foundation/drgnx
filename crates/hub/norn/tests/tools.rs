@@ -1221,7 +1221,10 @@ fn a_work_db_made_after_the_start_is_used_by_the_next_tool_call() {
 // ---- work_status: paged, filtered, compact ----
 
 /// A world with plans `p01`.. whose paths and statuses are given: `(id suffix, path or None, status or None)`.
-async fn world_with_plans(plans: &[(&str, Option<&str>, Option<&str>)]) -> World {
+async fn world_with_plans(
+    b: &saman::Blocking,
+    plans: &[(&str, Option<&str>, Option<&str>)],
+) -> World {
     let w = World::new(b, &[]);
     let stmts: Vec<String> = plans
         .iter()
@@ -1247,73 +1250,88 @@ async fn work_status(w: &World, args: Value) -> Value {
 
 #[test]
 fn work_status_defaults_to_plans_not_done() {
-    saman::block_on_current(async {
-        let w = world_with_plans(&[
-            ("a", Some("docs/plans/a.md"), None),
-            ("b", Some("docs/plans/b.md"), Some("done")),
-            ("c", Some("docs/plans/c.md"), Some("open")),
-        ])
-        .await;
-        let got = work_status(&w, json!({})).await;
-        let ids: Vec<&str> = got["plans"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|r| r["id"].as_str().unwrap())
-            .collect();
-        assert_eq!(ids, ["plan:a", "plan:c"]);
-        let all = work_status(&w, json!({"status": "all"})).await;
-        assert_eq!(all["plans"].as_array().unwrap().len(), 3);
-        let done = work_status(&w, json!({"status": "done"})).await;
-        assert_eq!(done["plans"].as_array().unwrap().len(), 1);
-        // the compact row
-        let row = &got["plans"][0];
-        for k in ["id", "title", "path", "status", "counts", "steps"] {
-            assert!(row.get(k).is_some(), "{k}");
-        }
-        for k in ["tasks", "spec", "branch", "merged", "todos", "commits"] {
-            assert!(row.get(k).is_none(), "{k}");
-        }
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = world_with_plans(
+                b,
+                &[
+                    ("a", Some("docs/plans/a.md"), None),
+                    ("b", Some("docs/plans/b.md"), Some("done")),
+                    ("c", Some("docs/plans/c.md"), Some("open")),
+                ],
+            )
+            .await;
+            let got = work_status(&w, json!({})).await;
+            let ids: Vec<&str> = got["plans"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["id"].as_str().unwrap())
+                .collect();
+            assert_eq!(ids, ["plan:a", "plan:c"]);
+            let all = work_status(&w, json!({"status": "all"})).await;
+            assert_eq!(all["plans"].as_array().unwrap().len(), 3);
+            let done = work_status(&w, json!({"status": "done"})).await;
+            assert_eq!(done["plans"].as_array().unwrap().len(), 1);
+            // the compact row
+            let row = &got["plans"][0];
+            for k in ["id", "title", "path", "status", "counts", "steps"] {
+                assert!(row.get(k).is_some(), "{k}");
+            }
+            for k in ["tasks", "spec", "branch", "merged", "todos", "commits"] {
+                assert!(row.get(k).is_none(), "{k}");
+            }
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn work_status_pages_with_a_cursor() {
-    saman::block_on_current(async {
-        let ids: Vec<String> = (0..25).map(|i| format!("p{i:02}")).collect();
-        let paths: Vec<String> = ids.iter().map(|i| format!("docs/plans/{i}.md")).collect();
-        let plans: Vec<(&str, Option<&str>, Option<&str>)> = ids
-            .iter()
-            .zip(&paths)
-            .map(|(i, p)| (i.as_str(), Some(p.as_str()), None))
-            .collect();
-        let w = world_with_plans(&plans).await;
-        let first = work_status(&w, json!({"limit": 10})).await;
-        assert_eq!(first["plans"].as_array().unwrap().len(), 10);
-        assert_eq!(first["next_cursor"], "o:10");
-        let last = work_status(&w, json!({"limit": 10, "cursor": "o:20"})).await;
-        assert_eq!(last["plans"].as_array().unwrap().len(), 5);
-        assert!(last.get("next_cursor").is_none());
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let ids: Vec<String> = (0..25).map(|i| format!("p{i:02}")).collect();
+            let paths: Vec<String> = ids.iter().map(|i| format!("docs/plans/{i}.md")).collect();
+            let plans: Vec<(&str, Option<&str>, Option<&str>)> = ids
+                .iter()
+                .zip(&paths)
+                .map(|(i, p)| (i.as_str(), Some(p.as_str()), None))
+                .collect();
+            let w = world_with_plans(b, &plans).await;
+            let first = work_status(&w, json!({"limit": 10})).await;
+            assert_eq!(first["plans"].as_array().unwrap().len(), 10);
+            assert_eq!(first["next_cursor"], "o:10");
+            let last = work_status(&w, json!({"limit": 10, "cursor": "o:20"})).await;
+            assert_eq!(last["plans"].as_array().unwrap().len(), 5);
+            assert!(last.get("next_cursor").is_none());
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn work_status_path_prefix_filters() {
-    saman::block_on_current(async {
-        let w = world_with_plans(&[
-            ("a", Some("docs/plans/x/a.md"), None),
-            ("b", Some("docs/plans/y/b.md"), None),
-            ("c", None, None),
-        ])
-        .await;
-        let got = work_status(&w, json!({"path_prefix": "docs/plans/x/"})).await;
-        assert_eq!(got["plans"].as_array().unwrap().len(), 1);
-        assert_eq!(got["plans"][0]["id"], "plan:a");
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = world_with_plans(
+                b,
+                &[
+                    ("a", Some("docs/plans/x/a.md"), None),
+                    ("b", Some("docs/plans/y/b.md"), None),
+                    ("c", None, None),
+                ],
+            )
+            .await;
+            let got = work_status(&w, json!({"path_prefix": "docs/plans/x/"})).await;
+            assert_eq!(got["plans"].as_array().unwrap().len(), 1);
+            assert_eq!(got["plans"][0]["id"], "plan:a");
+        })
     })
+    .unwrap()
 }
 
 /// A plan `plan:p` at PATH with STATUS and one task per status in TASKS (`task:p#N`, under the plan).
-async fn world_with_tasks(path: &str, status: &str, tasks: &[&str]) -> World {
+async fn world_with_tasks(b: &saman::Blocking, path: &str, status: &str, tasks: &[&str]) -> World {
     let w = World::new(b, &[]);
     let mut stmts = vec![format!(
         "insert into node values ('plan:p', 'plan', 'Plan p', '{path}', 1, '{status}', null, 0, 'f', null, 1.0)"
@@ -1332,8 +1350,8 @@ async fn world_with_tasks(path: &str, status: &str, tasks: &[&str]) -> World {
 /// status the tracker knows has its count.
 #[test]
 fn work_status_counts_in_review_apart_from_done() {
-    saman::block_on_current(async {
-        let w = world_with_tasks(
+    saman::entry(|b| saman::block_on_current(async {
+        let w = world_with_tasks(b,
             "docs/plans/p.md",
             "running",
             &[
@@ -1356,25 +1374,32 @@ fn work_status_counts_in_review_apart_from_done() {
             json!({"done": 2, "in_review": 3, "blocked": 1, "waiting": 1, "running": 1, "open": 2, "all": 10}),
             "{got}"
         );
-    })
+    })).unwrap()
 }
 
 /// Pattern D. A plan's row names its view file and its own status.
 #[test]
 fn work_status_shows_the_plans_view_path() {
-    saman::block_on_current(async {
-        let w = world_with_tasks("docs/plans/drgnx/p.md", "in-review", &["in-review"]).await;
-        let got = work_status(&w, json!({})).await;
-        let row = &got["plans"][0];
-        assert_eq!(row["path"], "docs/plans/drgnx/p.md");
-        assert_eq!(row["status"], "in-review");
-        assert_eq!(row["counts"]["all"], 1, "{row}");
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = world_with_tasks(b, "docs/plans/drgnx/p.md", "in-review", &["in-review"]).await;
+            let got = work_status(&w, json!({})).await;
+            let row = &got["plans"][0];
+            assert_eq!(row["path"], "docs/plans/drgnx/p.md");
+            assert_eq!(row["status"], "in-review");
+            assert_eq!(row["counts"]["all"], 1, "{row}");
+        })
     })
+    .unwrap()
 }
 
 /// A plan `plan:p` with open tasks `task:/p#N` of the given estimates (days) and `blocks` links (blocker, blocked) by
 /// task index.
-async fn world_with_estimates(estimates: &[f64], blocks: &[(usize, usize)]) -> World {
+async fn world_with_estimates(
+    b: &saman::Blocking,
+    estimates: &[f64],
+    blocks: &[(usize, usize)],
+) -> World {
     let w = World::new(b, &[]);
     let mut stmts = vec![
         "insert into node values ('plan:p', 'plan', 'Plan p', 'docs/plans/p.md', 1, 'open', null, 0, 'f', null, 1.0)"
@@ -1400,8 +1425,8 @@ async fn world_with_estimates(estimates: &[f64], blocks: &[(usize, usize)]) -> W
 /// `working` on task 0 (then idle, which counts nothing) and a quarter-day run for it make 0.75 days.
 #[test]
 fn actual_days_sum_working_time_and_runs() {
-    saman::block_on_current(async {
-        let w = world_with_estimates(&[1.0], &[]).await;
+    saman::entry(|b| saman::block_on_current(async {
+        let w = world_with_estimates(b, &[1.0], &[]).await;
         let system = || urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "test");
         let put = |state: norn::write::lanes::LaneState| norn::write::lanes::LanePut {
             plan: "plan:p".into(),
@@ -1460,36 +1485,42 @@ fn actual_days_sum_working_time_and_runs() {
         let row = &got["plans"][0];
         assert_eq!(row["estimate_days"], 1.0, "{row}");
         assert_eq!(row["actual_days"], 0.75, "{row}");
-    })
+    })).unwrap()
 }
 
 /// [work tracking §5.9] The critical path is the longest chain of open tasks through `blocks`, blocker first, by
 /// forecast: 0 (2 days) blocks 2 (3 days), 1 (1 day) blocks 3 (1 day), so the path is 0 then 2, of 7 days left.
 #[test]
 fn the_critical_path_follows_blocks_by_forecast() {
-    saman::block_on_current(async {
-        let w = world_with_estimates(&[2.0, 1.0, 3.0, 1.0], &[(0, 2), (1, 3)]).await;
-        let got = work_status(&w, json!({})).await;
-        let row = &got["plans"][0];
-        assert_eq!(
-            row["critical_path"],
-            json!(["task:/p#0", "task:/p#2"]),
-            "{row}"
-        );
-        assert_eq!(row["forecast_days"], 7.0, "{row}");
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = world_with_estimates(b, &[2.0, 1.0, 3.0, 1.0], &[(0, 2), (1, 3)]).await;
+            let got = work_status(&w, json!({})).await;
+            let row = &got["plans"][0];
+            assert_eq!(
+                row["critical_path"],
+                json!(["task:/p#0", "task:/p#2"]),
+                "{row}"
+            );
+            assert_eq!(row["forecast_days"], 7.0, "{row}");
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn a_plan_without_a_path_is_null() {
-    saman::block_on_current(async {
-        let w = world_with_plans(&[("a", None, None)]).await;
-        let got = work_status(&w, json!({})).await;
-        let rows = got["plans"].as_array().unwrap();
-        assert_eq!(rows.len(), 1);
-        assert!(rows[0].as_object().unwrap().contains_key("path"));
-        assert_eq!(rows[0]["path"], Value::Null);
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = world_with_plans(b, &[("a", None, None)]).await;
+            let got = work_status(&w, json!({})).await;
+            let rows = got["plans"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert!(rows[0].as_object().unwrap().contains_key("path"));
+            assert_eq!(rows[0]["path"], Value::Null);
+        })
     })
+    .unwrap()
 }
 
 // ---- outside agents the user bound (MP-3) ----
@@ -1873,19 +1904,22 @@ fn the_task_tools_of_a_bound_outside_agent_ask_the_matrix_first() {
 
 #[test]
 fn limit_over_50_is_refused() {
-    saman::block_on_current(async {
-        let w = world_with_plans(&[("a", None, None)]).await;
-        for limit in [51, 0] {
-            let (error, text) = w
-                .call(&Identity::None, "work_status", json!({"limit": limit}))
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = world_with_plans(b, &[("a", None, None)]).await;
+            for limit in [51, 0] {
+                let (error, text) = w
+                    .call(&Identity::None, "work_status", json!({"limit": limit}))
+                    .await;
+                assert!(error && text.contains("limit"), "{limit}: {text}");
+            }
+            let (ok, _) = w
+                .call(&Identity::None, "work_status", json!({"limit": 50}))
                 .await;
-            assert!(error && text.contains("limit"), "{limit}: {text}");
-        }
-        let (ok, _) = w
-            .call(&Identity::None, "work_status", json!({"limit": 50}))
-            .await;
-        assert!(!ok);
+            assert!(!ok);
+        })
     })
+    .unwrap()
 }
 
 /// A git that answers a repository of its own for any folder, and holds every call while the gate is shut; the calls

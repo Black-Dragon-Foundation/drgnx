@@ -133,7 +133,7 @@ fn dead_port() -> u16 {
 }
 
 /// A gateway listening, with these providers.
-pub(crate) async fn gate(dir: &Path, providers: Value) -> Gate {
+pub(crate) async fn gate(b: &saman::Blocking, dir: &Path, providers: Value) -> Gate {
     let gate = Gate::new(CoordDb::spawn(b, dir.join("gw.db")));
     let table: Vec<ProviderConfig> = serde_json::from_value(providers).unwrap();
     gate.apply(&table).unwrap();
@@ -241,6 +241,7 @@ fn server_query_carries_the_instruction() {
             let dir = TempDir::new().unwrap();
             let server = Server::start(b, dir.path());
             let g = gate(
+                b,
                 dir.path(),
                 json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
             )
@@ -274,17 +275,20 @@ fn server_query_carries_the_instruction() {
 /// local engine alone (`llama`) gets none, so a query never lists a server nobody asked for as "did not answer".
 #[test]
 fn a_tei_provider_is_an_embedder_only_when_the_chain_names_it() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let dir = TempDir::new().unwrap();
-        let g = gate(dir.path(), json!([tei("http://127.0.0.1:9")])).await;
-        let llama = [ChainStep {
-            provider: "llama".into(),
-            model: None,
-        }];
-        assert!(g.embedders(&llama).unwrap().is_empty());
-        assert!(g.embedders(&[]).unwrap().is_empty());
-        assert_eq!(g.embedders(&tei_chain()).unwrap().len(), 1);
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let dir = TempDir::new().unwrap();
+            let g = gate(b, dir.path(), json!([tei("http://127.0.0.1:9")])).await;
+            let llama = [ChainStep {
+                provider: "llama".into(),
+                model: None,
+            }];
+            assert!(g.embedders(&llama).unwrap().is_empty());
+            assert!(g.embedders(&[]).unwrap().is_empty());
+            assert_eq!(g.embedders(&tei_chain()).unwrap().len(), 1);
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. An Ollama provider embeds through the gateway (`/api/embed`, the model of the embed role's step), and
@@ -296,6 +300,7 @@ fn ollama_embed_through_gateway_counts_spend() {
             let dir = TempDir::new().unwrap();
             let server = Server::start(b, dir.path());
             let g = gate(
+                b,
                 dir.path(),
                 json!([ollama(&format!("http://127.0.0.1:{}", server.port))]),
             )
@@ -350,7 +355,7 @@ fn localhost_resolves_to_127() {
             let dir = TempDir::new().unwrap();
             let server = Server::start(b, dir.path());
             let base = format!("http://localhost:{}", server.port);
-            let g = gate(dir.path(), json!([tei(&base)])).await;
+            let g = gate(b, dir.path(), json!([tei(&base)])).await;
             let e = g.embedders(&tei_chain()).unwrap().remove(0);
             e.probe().await.unwrap();
             assert_eq!(e.embed(&["x".to_string()]).await.unwrap().len(), 1);
@@ -439,6 +444,7 @@ fn entity_vectors_fill_with_builtin() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = TempDir::new().unwrap();
             let g = gate(
+                b,
                 dir.path(),
                 json!([tei(&format!("http://127.0.0.1:{}", dead_port()))]),
             )
@@ -486,6 +492,7 @@ fn entity_round_writes_fingerprint_hex() {
             let server = Server::start(b, dir.path());
             server.set_model(b, "model-a");
             let g = gate(
+                b,
                 dir.path(),
                 json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
             )
@@ -522,6 +529,7 @@ fn f6_a_denied_entity_is_recorded_and_not_listed_again() {
             let dir = TempDir::new().unwrap();
             let server = Server::start(b, dir.path());
             let g = gate(
+                b,
                 dir.path(),
                 json!([tei(&format!("http://127.0.0.1:{}", server.port))]),
             )

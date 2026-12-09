@@ -225,8 +225,9 @@ impl Drop for Hub {
             unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
             annall::done(self.ended.recv_timeout(FAILED_AFTER), "mod");
         }
-        // a task held a thread of the hub's runtime: the test fails (a test that failed already keeps its own message)
-        if let Some(said) = stalled_in(b, &self.stalls)
+        // a task held a thread of the hub's runtime: the test fails (a test that failed already keeps its own message);
+        // the drop runs on the test's own thread, so it may hold a token
+        if let Some(said) = saman::entry(|b| stalled_in(b, &self.stalls)).unwrap()
             && !self.stalls_expected
             && !std::thread::panicking()
         {

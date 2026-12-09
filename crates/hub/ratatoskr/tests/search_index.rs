@@ -747,122 +747,133 @@ fn denied_root_refused_and_canary_never_embedded() {
 /// tier 2 takes each request on a permit the test gives.
 #[test]
 fn typing_holds_tier2_between_requests() {
-    on_hub_runtime(async {
-        let (cache, ac) = (tempfile::tempdir().unwrap(), power(b, true));
-        let f = fixture(b, &lisp_files(20));
-        let embedder = Arc::new(WorkerEmbedder::new(spec(
-            cache.path(),
-            ac.path(),
-            &["--device", "cpu"],
-        )));
-        let permits = Arc::new(Semaphore::new(0));
-        let mut s = project_spec(b, &f, vec![embedder], ac.path());
-        s.test_permits = Some(permits.clone());
-        let p = Project::open(s).await.unwrap();
-        let total = p.refresh_now().await.unwrap().keys_missing as u64;
-        assert_eq!(total, 20);
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (cache, ac) = (tempfile::tempdir().unwrap(), power(b, true));
+            let f = fixture(b, &lisp_files(20));
+            let embedder = Arc::new(WorkerEmbedder::new(spec(
+                cache.path(),
+                ac.path(),
+                &["--device", "cpu"],
+            )));
+            let permits = Arc::new(Semaphore::new(0));
+            let mut s = project_spec(b, &f, vec![embedder], ac.path());
+            s.test_permits = Some(permits.clone());
+            let p = Project::open(s).await.unwrap();
+            let total = p.refresh_now().await.unwrap().keys_missing as u64;
+            assert_eq!(total, 20);
 
-        p.note_typing();
-        p.start_tier2();
-        permits.add_permits(1);
-        let held = status_until(&p, "typing", |s| s.tier2 == Tier2::Waiting(Wait::Typing)).await;
-        assert_eq!(held.embedded, 0);
-        for _ in 0..11 {
+            p.note_typing();
+            p.start_tier2();
+            permits.add_permits(1);
+            let held =
+                status_until(&p, "typing", |s| s.tier2 == Tier2::Waiting(Wait::Typing)).await;
+            assert_eq!(held.embedded, 0);
+            for _ in 0..11 {
+                clock::advance(Duration::from_millis(250)).await;
+                let now = p.status().borrow().clone();
+                assert_eq!(
+                    (now.tier2, now.embedded),
+                    (Tier2::Waiting(Wait::Typing), 0),
+                    "held for 3 s from the last keystroke"
+                );
+            }
             clock::advance(Duration::from_millis(250)).await;
-            let now = p.status().borrow().clone();
+            // one request of 8 keys (4 one-chunk files: each chunk's key, then its path's), then tier 2 waits for its
+            // next permit
+            let after_one = status_until(&p, "the first request", |s| s.embedded == 4).await;
+            assert_eq!(after_one.tier2, Tier2::Running);
+
+            p.note_typing();
+            permits.add_permits(1);
+            let again = status_until(&p, "typing again", |s| {
+                s.tier2 == Tier2::Waiting(Wait::Typing)
+            })
+            .await;
+            assert_eq!(again.embedded, 4, "held between requests, never inside one");
             assert_eq!(
-                (now.tier2, now.embedded),
-                (Tier2::Waiting(Wait::Typing), 0),
-                "held for 3 s from the last keystroke"
+                p.lag(Some(&model_id())).await.unwrap().chunks_behind as u64,
+                total - 4
             );
-        }
-        clock::advance(Duration::from_millis(250)).await;
-        // one request of 8 keys (4 one-chunk files: each chunk's key, then its path's), then tier 2 waits for its
-        // next permit
-        let after_one = status_until(&p, "the first request", |s| s.embedded == 4).await;
-        assert_eq!(after_one.tier2, Tier2::Running);
 
-        p.note_typing();
-        permits.add_permits(1);
-        let again = status_until(&p, "typing again", |s| {
-            s.tier2 == Tier2::Waiting(Wait::Typing)
+            permits.add_permits(100);
+            for _ in 0..12 {
+                clock::advance(Duration::from_millis(250)).await;
+            }
+            let done = status_until(&p, "idle", |s| s.tier2 == Tier2::Idle).await;
+            assert_eq!(done.embedded, total);
+            assert_eq!(p.lag(Some(&model_id())).await.unwrap().chunks_behind, 0);
         })
-        .await;
-        assert_eq!(again.embedded, 4, "held between requests, never inside one");
-        assert_eq!(
-            p.lag(Some(&model_id())).await.unwrap().chunks_behind as u64,
-            total - 4
-        );
-
-        permits.add_permits(100);
-        for _ in 0..12 {
-            clock::advance(Duration::from_millis(250)).await;
-        }
-        let done = status_until(&p, "idle", |s| s.tier2 == Tier2::Idle).await;
-        assert_eq!(done.embedded, total);
-        assert_eq!(p.lag(Some(&model_id())).await.unwrap().chunks_behind, 0);
     })
+    .unwrap()
 }
 
 /// Pattern B (the gate is the power supply's state). On battery tier 2 waits for AC and no worker starts; tier 1
 /// goes on.
 #[test]
 fn battery_holds_tier2_and_tier1_goes_on() {
-    on_hub_runtime(async {
-        let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
-        let f = fixture(b, &lisp_files(3));
-        let embedder = Arc::new(WorkerEmbedder::new(spec(cache.path(), bat.path(), &[])));
-        let p = Project::open(project_spec(b, &f, vec![embedder.clone()], bat.path()))
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
+            let f = fixture(b, &lisp_files(3));
+            let embedder = Arc::new(WorkerEmbedder::new(spec(cache.path(), bat.path(), &[])));
+            let p = Project::open(project_spec(b, &f, vec![embedder.clone()], bat.path()))
+                .await
+                .unwrap();
+            assert_eq!(p.refresh_now().await.unwrap().files_changed, 3);
+            p.start_tier2();
+            let held =
+                status_until(&p, "battery", |s| s.tier2 == Tier2::Waiting(Wait::Battery)).await;
+            assert_eq!(held.embedded, 0);
+            assert_eq!(embedder.facts().spawns, 0, "no worker on battery");
+
+            eitri::fs::write_async(
+                f.root.join("core/f1.el"),
+                ";;; f1.el\n(defun f1-run () \"Changed.\" 10)\n",
+            )
             .await
             .unwrap();
-        assert_eq!(p.refresh_now().await.unwrap().files_changed, 3);
-        p.start_tier2();
-        let held = status_until(&p, "battery", |s| s.tier2 == Tier2::Waiting(Wait::Battery)).await;
-        assert_eq!(held.embedded, 0);
-        assert_eq!(embedder.facts().spawns, 0, "no worker on battery");
-
-        eitri::fs::write_async(
-            f.root.join("core/f1.el"),
-            ";;; f1.el\n(defun f1-run () \"Changed.\" 10)\n",
-        )
-        .await
-        .unwrap();
-        assert_eq!(p.refresh_now().await.unwrap().files_changed, 1);
-        assert_eq!(p.status().borrow().tier2, Tier2::Waiting(Wait::Battery));
-        assert_eq!(embedder.facts().spawns, 0);
+            assert_eq!(p.refresh_now().await.unwrap().files_changed, 1);
+            assert_eq!(p.status().borrow().tier2, Tier2::Waiting(Wait::Battery));
+            assert_eq!(embedder.facts().spawns, 0);
+        })
     })
+    .unwrap()
 }
 
 /// Pattern B. `index now` overrides the battery wait, in a worker started with `--device auto`; on battery that
 /// worker measures nothing and caches nothing.
 #[test]
 fn index_now_overrides_battery() {
-    on_hub_runtime(async {
-        let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
-        let f = fixture(b, &lisp_files(3));
-        let embedder = Arc::new(WorkerEmbedder::new(spec(cache.path(), bat.path(), &[])));
-        let p = Project::open(project_spec(b, &f, vec![embedder.clone()], bat.path()))
-            .await
-            .unwrap();
-        p.refresh_now().await.unwrap();
-        p.start_tier2();
-        status_until(&p, "battery", |s| s.tier2 == Tier2::Waiting(Wait::Battery)).await;
-        p.index_now().await.unwrap();
-        let done = status_until(&p, "idle", |s| s.tier2 == Tier2::Idle).await;
-        assert_eq!(done.embedded, 3);
-        let facts = embedder.facts();
-        assert_eq!(facts.device_arg.as_deref(), Some("auto"), "{facts:?}");
-        let ready = facts.ready.expect("the worker said its device");
-        assert_eq!(ready["device"], "cpu");
-        assert!(
-            ready["why"].as_str().unwrap().contains("battery"),
-            "{ready}"
-        );
-        assert!(
-            !cache.path().join("device.json").exists(),
-            "nothing measured on battery is kept"
-        );
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
+            let f = fixture(b, &lisp_files(3));
+            let embedder = Arc::new(WorkerEmbedder::new(spec(cache.path(), bat.path(), &[])));
+            let p = Project::open(project_spec(b, &f, vec![embedder.clone()], bat.path()))
+                .await
+                .unwrap();
+            p.refresh_now().await.unwrap();
+            p.start_tier2();
+            status_until(&p, "battery", |s| s.tier2 == Tier2::Waiting(Wait::Battery)).await;
+            p.index_now().await.unwrap();
+            let done = status_until(&p, "idle", |s| s.tier2 == Tier2::Idle).await;
+            assert_eq!(done.embedded, 3);
+            let facts = embedder.facts();
+            assert_eq!(facts.device_arg.as_deref(), Some("auto"), "{facts:?}");
+            let ready = facts.ready.expect("the worker said its device");
+            assert_eq!(ready["device"], "cpu");
+            assert!(
+                ready["why"].as_str().unwrap().contains("battery"),
+                "{ready}"
+            );
+            assert!(
+                !cache.path().join("device.json").exists(),
+                "nothing measured on battery is kept"
+            );
+        })
     })
+    .unwrap()
 }
 
 /// Pattern B. A wake that finds nothing missing leaves tier 2 idle. The refresh before tier 2 starts leaves a wake
@@ -871,38 +882,41 @@ fn index_now_overrides_battery() {
 /// test gives one more than the request and the pass that finds nothing; the hub's barrier is the gate after them.
 #[test]
 fn a_wake_with_nothing_missing_stays_idle() {
-    on_hub_runtime(async {
-        let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
-        let f = fixture(b, &lisp_files(3));
-        let embedder = Arc::new(WorkerEmbedder::new(spec(cache.path(), bat.path(), &[])));
-        let permits = Arc::new(Semaphore::new(0));
-        let mut s = project_spec(b, &f, vec![embedder], bat.path());
-        s.test_permits = Some(permits.clone());
-        let p = Project::open(s).await.unwrap();
-        assert_eq!(p.refresh_now().await.unwrap().keys_missing, 3);
-        p.start_tier2();
-        p.index_now().await.unwrap();
-        permits.add_permits(3);
-        let done = status_until(&p, "the request's end", |s| {
-            s.embedded == 3 && s.tier2 != Tier2::Running
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
+            let f = fixture(b, &lisp_files(3));
+            let embedder = Arc::new(WorkerEmbedder::new(spec(cache.path(), bat.path(), &[])));
+            let permits = Arc::new(Semaphore::new(0));
+            let mut s = project_spec(b, &f, vec![embedder], bat.path());
+            s.test_permits = Some(permits.clone());
+            let p = Project::open(s).await.unwrap();
+            assert_eq!(p.refresh_now().await.unwrap().keys_missing, 3);
+            p.start_tier2();
+            p.index_now().await.unwrap();
+            permits.add_permits(3);
+            let done = status_until(&p, "the request's end", |s| {
+                s.embedded == 3 && s.tier2 != Tier2::Running
+            })
+            .await;
+            assert_eq!(done.tier2, Tier2::Idle);
+            assert_eq!(
+                clock::barrier().await,
+                Vec::<String>::new(),
+                "the barrier held"
+            );
+            assert_eq!(
+                *p.status().borrow(),
+                Status {
+                    tier2: Tier2::Idle,
+                    embedded: 3
+                },
+                "nothing is missing: tier 2 stays idle"
+            );
+            assert_eq!(permits.available_permits(), 1, "no pass after the last");
         })
-        .await;
-        assert_eq!(done.tier2, Tier2::Idle);
-        assert_eq!(
-            clock::barrier().await,
-            Vec::<String>::new(),
-            "the barrier held"
-        );
-        assert_eq!(
-            *p.status().borrow(),
-            Status {
-                tier2: Tier2::Idle,
-                embedded: 3
-            },
-            "nothing is missing: tier 2 stays idle"
-        );
-        assert_eq!(permits.available_permits(), 1, "no pass after the last");
     })
+    .unwrap()
 }
 
 /// Pattern B. A query on battery uses the CPU path, so it doesn't wake a sleeping dGPU.
@@ -929,7 +943,7 @@ fn query_on_battery_uses_the_cpu() {
 // ---- worktree overlays in the hub (H16 overlay design §6, O6) ----
 
 /// A project of three Lisp files, its base built, and N linked worktrees `wt-0`… on branches `b0`….
-async fn with_trees(n: usize) -> (Fixture, Project, Vec<PathBuf>) {
+async fn with_trees(b: &saman::Blocking, n: usize) -> (Fixture, Project, Vec<PathBuf>) {
     let f = fixture(b, &lisp_files(3));
     let trees: Vec<PathBuf> = (0..n)
         .map(|i| {
@@ -1004,7 +1018,7 @@ fn edit(b: &saman::Blocking, root: &Path, rel: &str, name: &str) {
 fn view_for_names_the_tree() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (f, p, trees) = with_trees(1).await;
+            let (f, p, trees) = with_trees(b, 1).await;
             let v = p.view_for(&f.root, false).await.unwrap();
             assert_eq!(v.view, hrafn::View::Base);
             assert_eq!(v.worktree, None);
@@ -1024,7 +1038,7 @@ fn view_for_names_the_tree() {
 fn f7_an_unwatched_tree_is_checked_at_every_query() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(1).await;
+            let (_f, p, trees) = with_trees(b, 1).await;
             let key = seeded(&p, &trees[0]).await;
             edit(b, &trees[0], "core/f1.el", "first-edit");
             p.view_for(&trees[0], false).await.unwrap();
@@ -1049,7 +1063,7 @@ fn f7_an_unwatched_tree_is_checked_at_every_query() {
 fn a_worktree_named_through_a_link_is_seeded() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (f, p, trees) = with_trees(1).await;
+            let (f, p, trees) = with_trees(b, 1).await;
             let link = f.home.path().join("link");
             std::os::unix::fs::symlink(f.home.path().join("src"), &link).unwrap();
             let via = link.join(trees[0].file_name().unwrap());
@@ -1070,7 +1084,7 @@ fn a_worktree_named_through_a_link_is_seeded() {
 fn lagged_feed_rediffs() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(1).await;
+            let (_f, p, trees) = with_trees(b, 1).await;
             let key = seeded(&p, &trees[0]).await;
             assert!(tree_rows(&p, &key).await.is_empty());
             edit(b, &trees[0], "core/f1.el", "missed-fn");
@@ -1126,7 +1140,7 @@ impl hrafn::Watch for Quiet {
         saman::lock(&self.rx).take().unwrap_or_else(|| channel().1)
     }
 
-    fn add_tree(&self, spec: hrafn::TreeSpec) -> Result<(), hrafn::AddError> {
+    fn add_tree(&self, _b: &saman::Blocking, spec: hrafn::TreeSpec) -> Result<(), hrafn::AddError> {
         if spec.key != hrafn::MAIN_TREE && self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(hrafn::AddError::NoSpace("the double's budget".into()));
         }
@@ -1162,7 +1176,7 @@ async fn row_paths(p: &Project, key: &str) -> Vec<String> {
 fn a_commit_no_event_told_of_is_in_the_next_answer() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(1).await;
+            let (_f, p, trees) = with_trees(b, 1).await;
             let _tx = quiet_watch(b, &p);
             let key = seeded(&p, &trees[0]).await;
             assert!(tree_live(&p, &key).await.watched);
@@ -1184,7 +1198,7 @@ fn a_commit_no_event_told_of_is_in_the_next_answer() {
 fn files_in_new_directories_are_in_the_next_answer() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(1).await;
+            let (_f, p, trees) = with_trees(b, 1).await;
             let _tx = quiet_watch(b, &p);
             let key = seeded(&p, &trees[0]).await;
             edit_new(
@@ -1220,7 +1234,7 @@ fn edit_new(b: &saman::Blocking, root: &Path, rel: &str, name: &str) {
 fn a_dropped_edit_event_is_in_the_next_answer() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(1).await;
+            let (_f, p, trees) = with_trees(b, 1).await;
             let _tx = quiet_watch(b, &p);
             let key = seeded(&p, &trees[0]).await;
             edit(b, &trees[0], "core/f2.el", "dropped-fn");
@@ -1238,7 +1252,7 @@ fn a_dropped_edit_event_is_in_the_next_answer() {
 fn a_base_moved_inside_the_quiet_period_answers_at_the_new_commit() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (f, p, _trees) = with_trees(0).await;
+            let (f, p, _trees) = with_trees(b, 0).await;
             let _tx = quiet_watch(b, &p);
             edit(b, &f.root, "core/f0.el", "new-base-fn");
             git(b, &f.root, &["add", "-A"]);
@@ -1258,7 +1272,7 @@ fn a_base_moved_inside_the_quiet_period_answers_at_the_new_commit() {
 fn a_stale_trees_first_answer_has_the_edit() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (f, p, trees) = with_trees(1).await;
+            let (f, p, trees) = with_trees(b, 1).await;
             let key = seeded(&p, &trees[0]).await;
             drop(p);
             edit(b, &trees[0], "core/f2.el", "while-down-fn");
@@ -1279,7 +1293,7 @@ fn a_stale_trees_first_answer_has_the_edit() {
 fn a_lost_tree_is_unwatched_and_checked_at_the_next_query() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(1).await;
+            let (_f, p, trees) = with_trees(b, 1).await;
             let q = quiet_watch(b, &p);
             let key = seeded(&p, &trees[0]).await;
             assert!(tree_live(&p, &key).await.watched);
@@ -1317,7 +1331,7 @@ fn a_lost_tree_is_unwatched_and_checked_at_the_next_query() {
 fn an_evicted_tree_never_answers_as_exact_from_base_data() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(2).await;
+            let (_f, p, trees) = with_trees(b, 2).await;
             p.set_resident_cap(1);
             edit(b, &trees[0], "core/f0.el", "first-tree-fn");
             edit(b, &trees[1], "core/f1.el", "second-tree-fn");
@@ -1383,7 +1397,7 @@ fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
     for seed in 1..=6u64 {
         saman::entry(|b| {
             saman::Executor::new(2).unwrap().block_on(async move {
-                let (f, mut p, trees) = with_trees(2).await;
+                let (f, mut p, trees) = with_trees(b, 2).await;
                 // held so that the double's channel stays open
                 let mut _tx = (seed % 2 == 0).then(|| quiet_watch(b, &p));
                 let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
@@ -1499,7 +1513,7 @@ impl hrafn::Watch for OneTree {
 fn watch_budget_unwatches_lru_tree() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(2).await;
+            let (_f, p, trees) = with_trees(b, 2).await;
             let w = Arc::new(hrafn::ProjectWatch::new(|| {
                 Ok(Arc::new(OneTree {
                     trees: Mutex::new(vec![]),
@@ -1509,8 +1523,11 @@ fn watch_budget_unwatches_lru_tree() {
             p.watch(b, w);
             let a = seeded(&p, &trees[0]).await;
             assert!(tree_live(&p, &a).await.watched);
-            let b = seeded(&p, &trees[1]).await;
-            assert!(tree_live(&p, &b).await.watched, "the new tree is watched");
+            let newer = seeded(&p, &trees[1]).await;
+            assert!(
+                tree_live(&p, &newer).await.watched,
+                "the new tree is watched"
+            );
             let la = tree_live(&p, &a).await;
             assert!(!la.watched);
             assert_eq!(
@@ -1539,7 +1556,7 @@ fn watch_budget_unwatches_lru_tree() {
 fn query_check_is_stat_bound_and_coalesced() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (_f, p, trees) = with_trees(1).await;
+            let (_f, p, trees) = with_trees(b, 1).await;
             let key = seeded(&p, &trees[0]).await;
             let not_watched = hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::NotWatched);
             assert_eq!(tree_live(&p, &key).await.state, not_watched);
@@ -1581,7 +1598,7 @@ fn resident_cap_evicts_lru() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
             use ratatoskr::search::project::RESIDENT_CAP;
-            let (_f, p, trees) = with_trees(RESIDENT_CAP + 1).await;
+            let (_f, p, trees) = with_trees(b, RESIDENT_CAP + 1).await;
             let mut keys = Vec::new();
             for (i, t) in trees.iter().enumerate().take(RESIDENT_CAP) {
                 edit(b, t, "core/f0.el", &format!("tree-{i}-fn"));
@@ -1615,10 +1632,10 @@ fn resident_cap_evicts_lru() {
 fn removed_worktree_drops_its_overlay() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (f, p, trees) = with_trees(2).await;
+            let (f, p, trees) = with_trees(b, 2).await;
             edit(b, &trees[0], "core/f0.el", "gone-fn");
             edit(b, &trees[1], "core/f0.el", "locked-fn");
-            let (a, b) = (seeded(&p, &trees[0]).await, seeded(&p, &trees[1]).await);
+            let (gone, locked) = (seeded(&p, &trees[0]).await, seeded(&p, &trees[1]).await);
             git(
                 b,
                 &f.root,
@@ -1640,9 +1657,9 @@ fn removed_worktree_drops_its_overlay() {
                 .into_iter()
                 .map(|t| t.key)
                 .collect();
-            assert_eq!(held, std::slice::from_ref(&b));
-            assert!(tree_rows(&p, &a).await.is_empty());
-            assert_eq!(tree_rows(&p, &b).await.len(), 1);
+            assert_eq!(held, std::slice::from_ref(&locked));
+            assert!(tree_rows(&p, &gone).await.is_empty());
+            assert_eq!(tree_rows(&p, &locked).await.len(), 1);
         })
     })
     .unwrap()
@@ -1654,7 +1671,7 @@ fn removed_worktree_drops_its_overlay() {
 fn restart_rechecks_stale_tree() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async move {
-            let (f, p, trees) = with_trees(1).await;
+            let (f, p, trees) = with_trees(b, 1).await;
             edit(b, &trees[0], "core/f0.el", "before-down-fn");
             let key = seeded(&p, &trees[0]).await;
             drop(p);
