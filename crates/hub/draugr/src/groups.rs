@@ -28,7 +28,7 @@ fn changes() -> &'static watch::Sender<u64> {
 }
 
 fn bump() {
-    // stub
+    changes().send_modify(|n| *n = n.wrapping_add(1));
 }
 
 /// A receiver of the table's change count: `changed()` returns once a child was registered or forgotten since the

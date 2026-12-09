@@ -17,8 +17,9 @@ use stund::real::{sleep, timeout};
 use tokio::sync::{Notify, oneshot, watch};
 use vitni::runtime_db;
 
-/// No wait of these tests is longer.
-const LIMIT: Duration = Duration::from_secs(20);
+/// No wait of these tests is longer: each ends on its event (a sync, a file, an exit), and this only fails a wait whose
+/// event never comes.
+const LIMIT: Duration = Duration::from_secs(10);
 
 fn sleeper() -> Spec {
     Spec {
@@ -287,17 +288,33 @@ fn drill_hub() {
     })
 }
 
-async fn wait_for_file(p: &Path) -> String {
-    timeout(LIMIT, async {
+/// The pid file the drill's hub writes once its child has a row. The wait ends on that file or on the hub's own end (a
+/// hub that failed says so at once, with its stderr), and never lasts past [`LIMIT`].
+async fn child_pid_file(hub: &mut Child, p: &Path) -> String {
+    let stderr = hub.stderr();
+    let file = async {
         loop {
             if let Ok(s) = eitri::fs::read_to_string(p) {
                 return s;
             }
             sleep(Duration::from_millis(50)).await;
         }
+    };
+    let ended = async {
+        let status = hub.wait().await;
+        panic!(
+            "the drill's hub ended before it wrote its child's pid: {status:?}\n{}",
+            stderr.get()
+        );
+    };
+    timeout(LIMIT, async {
+        tokio::select! {
+            s = file => s,
+            () = ended => unreachable!("the branch panics"),
+        }
     })
     .await
-    .expect("the drill's hub did not write its child's pid")
+    .expect("the drill's hub did not write its child's pid in time")
 }
 
 #[test]
@@ -321,7 +338,7 @@ fn a_hub_killed_with_sigkill_leaves_a_group_that_the_next_start_reaps_once() {
         .await
         .unwrap();
         let hub_group = Group(hub.id());
-        let pid: i32 = wait_for_file(&dir.path().join("child.pid"))
+        let pid: i32 = child_pid_file(&mut hub, &dir.path().join("child.pid"))
             .await
             .parse()
             .unwrap();

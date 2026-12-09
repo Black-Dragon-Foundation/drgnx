@@ -345,8 +345,21 @@ dump (the other parts still work). The tokio version in use (1.54) names only `t
   the last `)` of the command name) and `proc_pidinfo`'s start in microseconds on macOS (asked with arg 1, so a zombie
   is found and reads as one, as `/proc` shows it on Linux; with 0 it is ESRCH). `boot_id()` is Linux's
   `/proc/sys/kernel/random/boot_id` and macOS's `kern.bootsessionuuid` (the pid of a job is checked against the boot it started in).
+- **The process rows:** `runtime.db`'s `proc` table is the record of the process groups of the hub's children, kept by one
+  writer (`ratatoskr::proc_record`). `draugr::groups` is the one place that knows the live groups (`register` at a
+  spawn, `forget` when `Child::wait` saw the end) and raises a change count on each move. The writer task takes the count
+  at start (after the reap below, before the hub spawns a child of its own), reads `groups::live()` once, and from then
+  on writes the difference in one transaction per change: `insert` for a group with no row, `delete` for a row whose
+  group is gone (the key is the pair pid and start time, never the pid alone). The count is a counter, not a queue: a
+  spawn never waits for the writer and no change is lost, and a held write shows as the writer's beat (`proc-record`,
+  `Busy`, label `write`) for the control thread. A failed write is logged and tried again at the next change. The
+  writer is owned by the hub's `run` (`Recorder`): the stop path ends it (one last diff, awaited) just before
+  `runtime.db`'s thread stops, after every child of the hub has ended, so a clean stop leaves no row of an ended child;
+  a start that ends early drops it, which ends it too. At a forced end the rows stay, and the next start reaps them. The
+  terminal worker (`spawn_std`) is not recorded: it outlives the hub by design. **The window left open:** a hub killed
+  between a child's spawn and its row's commit leaves that one child unrecorded.
 - **The orphan reaper:** at start Ratatoskr reaps the process rows (pid, start time, pgid, boot id) a crashed run
-  left in `runtime.db`. For each row, in this order:
+  left in `runtime.db` (written as above, or by an older hub's Lisp backend). For each row, in this order:
   1. any of the four is NULL → skipped, nothing signalled (a crash between a row's insert and its update leaves
      one, and `kill(-0)` would be our own group);
   2. pgid ≤ 1, our own group, our session leader's group, or our own pid → refused;

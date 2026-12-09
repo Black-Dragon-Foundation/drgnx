@@ -27,12 +27,25 @@ pub struct Delta {
     pub remove: Vec<(i32, u64)>,
 }
 
+/// The key of a record: the pair that names one process, never the pid alone.
+fn key(r: &draugr::Record) -> Option<(i32, u64)> {
+    Some((r.pid?, r.start_time?))
+}
+
 /// What turns the rows WRITTEN into the rows LIVE says.
 pub fn diff(written: &BTreeSet<(i32, u64)>, live: &[draugr::Record]) -> Delta {
-    // stub: every live group is new, every written row is gone
+    let live_keys: BTreeSet<(i32, u64)> = live.iter().filter_map(key).collect();
     Delta {
-        add: live.to_vec(),
-        remove: written.iter().copied().collect(),
+        add: live
+            .iter()
+            .filter(|r| key(r).is_some_and(|k| !written.contains(&k)))
+            .cloned()
+            .collect(),
+        remove: written
+            .iter()
+            .filter(|k| !live_keys.contains(k))
+            .copied()
+            .collect(),
     }
 }
 
@@ -49,33 +62,118 @@ pub struct Recorder {
 impl Recorder {
     /// The writer makes the rows equal to the groups one last time and ends; returns once it has.
     pub async fn stop(self) {
-        drop((self.stop, self.done));
+        // a writer that ended already has nobody to tell, and nothing left to wait for
+        saman::delivered(self.stop.send(()), "the process rows' writer");
+        if self.done.await.is_err() {
+            tracing::debug!("the process rows' writer ended before its stop");
+        }
     }
 }
 
 /// The writer task, over WRITE (one transaction for a [`Delta`]): it ends after one last diff when STOP fires or is
 /// dropped.
 pub async fn run<W, F>(
-    changes: watch::Receiver<u64>,
+    mut changes: watch::Receiver<u64>,
     beat: Arc<Beat>,
     synced: watch::Sender<u64>,
-    stop: oneshot::Receiver<()>,
-    write: W,
+    mut stop: oneshot::Receiver<()>,
+    mut write: W,
 ) where
     W: FnMut(Delta) -> F,
     F: Future<Output = villa::Result<()>>,
 {
-    drop((changes, beat, synced, stop, write));
+    let _guard = beat.guard();
+    let mut written = BTreeSet::new();
+    let mut round = 0u64;
+    loop {
+        sync(&mut written, &beat, &mut write).await;
+        round += 1;
+        synced.send_replace(round);
+        // `changed` marks the count seen before the next read of the groups, so a change in between wakes the next turn
+        tokio::select! {
+            c = changes.changed() => {
+                if c.is_err() {
+                    return;
+                }
+            }
+            // the owner's stop, or its end: one last diff, then the task ends
+            _ = &mut stop => {
+                sync(&mut written, &beat, &mut write).await;
+                synced.send_replace(round + 1);
+                return;
+            }
+        }
+    }
+}
+
+/// One diff of the live groups against the rows written, and its write. A write that failed is logged and left for
+/// the next turn: WRITTEN holds only what was committed.
+async fn sync<W, F>(written: &mut BTreeSet<(i32, u64)>, beat: &Beat, write: &mut W)
+where
+    W: FnMut(Delta) -> F,
+    F: Future<Output = villa::Result<()>>,
+{
+    let delta = diff(written, &draugr::groups::live());
+    if delta.add.is_empty() && delta.remove.is_empty() {
+        return;
+    }
+    beat.busy(0);
+    match write(delta.clone()).await {
+        Ok(()) => {
+            written.extend(delta.add.iter().filter_map(key));
+            for k in &delta.remove {
+                written.remove(k);
+            }
+        }
+        Err(e) => tracing::warn!("the process rows were not written: {e}"),
+    }
+    beat.idle();
+}
+
+/// One transaction: the rows of DELTA.
+async fn write_rows(db: urdr::Handle, delta: Delta) -> villa::Result<()> {
+    let at = crate::clock::wall_secs();
+    db.write(move |c| {
+        for r in &delta.add {
+            c.execute(
+                "insert into proc (purpose, pid, start_time, pgid, boot_id, at) values ('child', ?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    r.pid,
+                    r.start_time.and_then(|t| i64::try_from(t).ok()),
+                    r.pgid,
+                    r.boot_id,
+                    at
+                ],
+            )?;
+        }
+        for (pid, start) in &delta.remove {
+            c.execute(
+                "delete from proc where pid = ?1 and start_time = ?2",
+                rusqlite::params![pid, i64::try_from(*start).ok()],
+            )?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| villa::Error::invalid(format!("cannot write runtime.db's processes: {e}")))
 }
 
 /// Start the writer on DB: it takes the change count first, then reads the table, so a child registered before this call
 /// has its row too. Call it after [`reap_recorded`] and before the first child of the hub's own is spawned.
 pub fn start(db: urdr::Handle) -> Recorder {
-    drop(db);
+    let changes = draugr::groups::subscribe();
     let beat = Beat::new("proc-record", &["write"], Duration::from_secs(10), false);
-    let (_tx, synced) = watch::channel(0);
-    let (stop, _stop_rx) = oneshot::channel();
-    let (_done_tx, done) = oneshot::channel();
+    let (tx, synced) = watch::channel(0);
+    let (stop, stop_rx) = oneshot::channel();
+    let (done_tx, done) = oneshot::channel();
+    let task_beat = beat.clone();
+    crate::clock::spawn("proc:record", async move {
+        run(changes, task_beat, tx, stop_rx, move |d| {
+            write_rows(db.clone(), d)
+        })
+        .await;
+        saman::delivered(done_tx.send(()), "the process rows' owner");
+    });
     Recorder {
         beat,
         synced,
