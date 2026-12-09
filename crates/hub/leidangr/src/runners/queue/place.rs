@@ -940,7 +940,14 @@ impl Queue {
                 t.starts.push(id);
             }
             Placed::There(name, e, warm) => {
-                self.offer(b, st, (job, eff), (&name, e, warm), now, &mut t.outcomes)
+                let to = Offer {
+                    job,
+                    eff,
+                    name: &name,
+                    expected_s: e,
+                    warm,
+                };
+                self.offer(b, st, to, now, &mut t.outcomes)
             }
             Placed::Wait(r) => {
                 let each = Self::refusals(st, job, &q, &all, &off, &seen, &r);
@@ -1008,18 +1015,23 @@ impl Queue {
         busy.then(|| Why::Drain(on.clone()))
     }
 
-    /// Offers JOB (at its effective priority EFF) to runner NAME, where it is expected to take EXPECTED_S (from a WARM
-    /// start or not): a new attempt with a nonce. Until the runner's next `ready`, its budget counts the job's need as
-    /// taken.
+    /// Offers the job of offer O to its runner: a new attempt with a nonce. Until the runner's next `ready`, its budget
+    /// counts the job's need as taken.
     fn offer(
         &self,
         b: &saman::Blocking,
         st: &mut Core,
-        (job, eff): (&Job, Priority),
-        (name, expected_s, warm): (&str, f64, bool),
+        o: Offer<'_>,
         now: u64,
         out: &mut Vec<Outcome>,
     ) {
+        let Offer {
+            job,
+            eff,
+            name,
+            expected_s,
+            warm,
+        } = o;
         let id = job.id.0.clone();
         let Some(q) = st.job(&id) else { return };
         if !st.runners.contains_key(name) {
@@ -1116,6 +1128,16 @@ impl Queue {
             .push(Box::new(move |b, q, st| q.started_in(b, st, &started, &on)));
         self.carry(b, st, fx, None, now, out);
     }
+}
+
+/// An offer of JOB (at its effective priority EFF) to runner NAME, where it is expected to take EXPECTED_S (from a WARM
+/// start or not): what [`Queue::offer`] sends.
+struct Offer<'a> {
+    job: &'a Job,
+    eff: Priority,
+    name: &'a str,
+    expected_s: f64,
+    warm: bool,
 }
 
 /// Where a placement put a job: here with its grant, or on a runner, each with the time it is expected to take there

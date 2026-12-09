@@ -144,7 +144,11 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
                 &r2,
                 &r2.join("journals"),
                 "main",
-                (op, Path::new("b.txt"), index),
+                HunkAt {
+                    op,
+                    rel: Path::new("b.txt"),
+                    index,
+                },
             )
             .map(|_| ())
         })
@@ -164,7 +168,11 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
                 &r3,
                 &r3.join("journals"),
                 "main",
-                (op, Path::new("b.txt"), index),
+                HunkAt {
+                    op,
+                    rel: Path::new("b.txt"),
+                    index,
+                },
             )
         })
         .await
@@ -184,7 +192,11 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
                 &r4,
                 &r4.join("journals"),
                 "main",
-                (op, Path::new("b.txt"), index),
+                HunkAt {
+                    op,
+                    rel: Path::new("b.txt"),
+                    index,
+                },
             )
         })
         .await
@@ -220,7 +232,18 @@ fn a_file_an_editor_holds_is_reverted_in_the_stream_and_not_on_disk() {
             .unwrap();
         let (r, j) = (f.root.clone(), journals.clone());
         let out = on(&f.svc, move |b, st| {
-            revert_in(b, st, &r, &j, "main", (op, Path::new("b.txt"), index))
+            revert_in(
+                b,
+                st,
+                &r,
+                &j,
+                "main",
+                HunkAt {
+                    op,
+                    rel: Path::new("b.txt"),
+                    index,
+                },
+            )
         })
         .await
         .unwrap();

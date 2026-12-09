@@ -1,5 +1,18 @@
 use super::*;
 
+/// One effect of one job, as the store's outbox holds it: what [`Queue::carry_one`] carries out.
+struct JobEffect<'a> {
+    id: &'a str,
+    e: jb::Effect,
+}
+
+/// How a job ended on a runner, as its `finished` frame says: the test input of [`Queue::ended_on_runner_in`].
+#[cfg(test)]
+pub(super) struct Ending {
+    pub(super) verdict: forseti::Verdict,
+    pub(super) failure: Option<jb::Failure>,
+}
+
 impl Queue {
     /// Carries out what the store's transitions caused (FX): an end goes to the artifact index and the checks, the
     /// maps of its attempts go, and the job layer hears it (OUT), unless its caller tells it itself (TOLD: a job here
@@ -17,7 +30,7 @@ impl Queue {
         for (id, e) in fx {
             // the effect is in the store's outbox since the commit that caused it: carried out, it is acknowledged
             let carried = e.clone();
-            self.carry_one(b, st, (&id, e), told, now, out);
+            self.carry_one(b, st, JobEffect { id: &id, e }, told, now, out);
             if let Err(err) = st.store.settle(&id, &carried) {
                 tracing::warn!(
                     "runners: job {id}: its effect is not acknowledged: {}",
@@ -32,11 +45,12 @@ impl Queue {
         &self,
         b: &saman::Blocking,
         st: &mut Core,
-        (id, e): (&str, jb::Effect),
+        je: JobEffect<'_>,
         told: Option<&str>,
         now: u64,
         out: &mut Vec<Outcome>,
     ) {
+        let JobEffect { id, e } = je;
         match e {
             jb::Effect::Ended(v) => {
                 st.attempts.forget(id);
@@ -296,9 +310,10 @@ impl Queue {
         st: &mut Core,
         id: &str,
         runner: &str,
-        (verdict, failure): (forseti::Verdict, Option<jb::Failure>),
+        end: Ending,
         now: u64,
     ) {
+        let Ending { verdict, failure } = end;
         let mut fx = st.apply(
             id,
             jb::Event::Placed {

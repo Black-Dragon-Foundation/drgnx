@@ -124,7 +124,17 @@ impl Route for QRoute {
         let route = q.routes.find(runner, r)?;
         let path = path_of(&q, r, route.late)?;
         let appended = if route.keyed {
-            self.write_keyed(b, runner, r, (&path, offset), at_ms, bytes)?
+            self.write_keyed(
+                b,
+                runner,
+                r,
+                Chunk {
+                    path: &path,
+                    offset,
+                    at_ms,
+                    bytes,
+                },
+            )?
         } else {
             append_timed(b, &path, offset, at_ms, bytes)
         };
@@ -140,17 +150,29 @@ impl Route for QRoute {
     }
 }
 
+/// One log chunk for the copy at PATH: its BYTES at the runner's OFFSET, sent at AT_MS.
+struct Chunk<'a> {
+    path: &'a std::path::Path,
+    offset: u64,
+    at_ms: u64,
+    bytes: &'a [u8],
+}
+
 impl QRoute {
-    /// A keyed attempt's chunk through its redactor into the copy at PATH, at OFFSET; its time is noted as any chunk's.
+    /// A keyed attempt's chunk C through its redactor into the copy; its time is noted as any chunk's.
     fn write_keyed(
         &self,
         b: &saman::Blocking,
         runner: &str,
         r: &JobRef,
-        (path, offset): (&std::path::Path, u64),
-        at_ms: u64,
-        bytes: &[u8],
+        c: Chunk<'_>,
     ) -> Option<std::io::Result<Appended>> {
+        let Chunk {
+            path,
+            offset,
+            at_ms,
+            bytes,
+        } = c;
         let q = self.0.upgrade()?;
         let key = (r.job.clone(), r.attempt);
         let mut red = saman::lock(&q.redact);

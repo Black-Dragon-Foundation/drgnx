@@ -564,7 +564,14 @@ impl Queue {
     ) {
         let (id, runner) = (id.to_string(), runner.to_string());
         self.hand(move |b, q, st| {
-            q.ended_on_runner_in(b, st, &id, &runner, (verdict, failure), now)
+            q.ended_on_runner_in(
+                b,
+                st,
+                &id,
+                &runner,
+                super::jobs::Ending { verdict, failure },
+                now,
+            )
         })
     }
 }

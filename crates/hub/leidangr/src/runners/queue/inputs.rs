@@ -514,7 +514,7 @@ impl Queue {
                     return vec![];
                 }
                 Cost::Never(_) => {}
-                Cost::Way(w, _) => self.start_way(b, st, q, i, (&k, w), now),
+                Cost::Way(w, _) => self.start_way(b, st, q, i, Making { k: &k, w }, now),
             }
             waits.push(i.view.name.clone());
         }
@@ -562,9 +562,10 @@ impl Queue {
         st: &mut Core,
         q: &QJob,
         i: &Input,
-        (k, w): (&CopyId, Way),
+        m: Making<'_>,
         now: u64,
     ) {
+        let Making { k, w } = m;
         if !self.want(b, st, q, k, now) {
             return;
         }
@@ -1111,6 +1112,13 @@ impl Queue {
             }
         }
     }
+}
+
+/// Copy K and the way W that makes it (a build, a copy from another machine, a wait on a source): what
+/// [`Queue::start_way`] starts.
+struct Making<'a> {
+    k: &'a CopyId,
+    w: Way,
 }
 
 /// The copy on RUNNER that register item ID names (`artifact:<variant>:<project>:<key>`); none for any other item.

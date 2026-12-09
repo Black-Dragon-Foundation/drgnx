@@ -1259,11 +1259,10 @@ impl Queue {
         &self,
         b: &saman::Blocking,
         st: &mut Core,
-        (job, n): (&str, u32),
-        suite: &Suite,
-        why: jb::Requeue,
+        r: RowsRequeue<'_>,
         log: &[u8],
     ) -> Vec<Outcome> {
+        let RowsRequeue { job, n, suite, why } = r;
         let now = crate::clock::wall_secs() as u64;
         let Some(j) = st
             .job(job)
@@ -2063,7 +2062,13 @@ impl Queue {
                         },
                         Some(Box::new(
                             move |b: &saman::Blocking, q: &Queue, st: &mut Core, log: Vec<u8>| {
-                                q.requeued_with_rows(b, st, (&job, n), &suite, why, &log)
+                                let r = RowsRequeue {
+                                    job: &job,
+                                    n,
+                                    suite: &suite,
+                                    why,
+                                };
+                                q.requeued_with_rows(b, st, r, &log)
                             },
                         )),
                     );
@@ -2157,6 +2162,14 @@ impl Queue {
             }
         }
     }
+}
+
+/// A requeue of JOB's attempt N, whose SUITE reads rows, for WHY: what [`Queue::requeued_with_rows`] records.
+struct RowsRequeue<'a> {
+    job: &'a str,
+    n: u32,
+    suite: &'a Suite,
+    why: jb::Requeue,
 }
 
 /// How an attempt on a runner ended: its number, verdict and result, the runner when it is a `shared` one, the runner

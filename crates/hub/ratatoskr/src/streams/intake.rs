@@ -77,16 +77,23 @@ pub(super) fn docs_in(root: &Path) -> villa::Result<Vec<DocId>> {
     Ok(docs)
 }
 
-/// One document's journal (of the project `(root, branch)`) into the store.
+/// One project of the intake: its journal folder ROOT and its BRANCH.
+struct Project<'a> {
+    root: &'a Path,
+    branch: &'a str,
+}
+
+/// One document's journal (of project P) into the store.
 fn intake_doc(
     b2: &saman::Blocking,
     st: &mut Store,
-    (root, branch): (&Path, &str),
+    p: Project<'_>,
     doc: DocId,
     cause: &Cause,
     waits: &Waits,
     told: &(dyn Fn(&Quarantined) + Send + Sync),
 ) -> villa::Result<Taken> {
+    let Project { root, branch } = p;
     let from = st.journal_pos(root, doc)?.unwrap_or_default();
     let Intake {
         events,
@@ -216,15 +223,7 @@ pub(super) fn intake_all(
             }
         };
         for doc in docs {
-            match intake_doc(
-                b,
-                st,
-                (root.as_path(), branch.as_str()),
-                doc,
-                &cause,
-                waits,
-                told,
-            ) {
+            match intake_doc(b, st, Project { root, branch }, doc, &cause, waits, told) {
                 Ok(t) => {
                     if t.added > 0 {
                         saman::lock(noted).remove(root);
