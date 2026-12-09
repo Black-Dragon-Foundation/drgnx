@@ -7,11 +7,11 @@ use std::path::Path;
 
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{Expr, ImplItemFn, ItemFn, Signature, TraitItemFn};
+use syn::{Expr, GenericArgument, ImplItemFn, ItemFn, PathArguments, Signature, TraitItemFn, Type};
 
 use super::super::super::Tree;
 use super::super::super::span::Lines;
-use super::sig_token;
+use super::{FnInfo, sig_token};
 
 /// What an async caller does with the call.
 pub(super) enum Choice {
@@ -81,6 +81,112 @@ pub(super) fn choose(tree: &Tree<'_>, caller: &Path, name: &str, async_form: &st
             classes.iter().copied().collect::<Vec<_>>().join(", ")
         )),
     }
+}
+
+/// Why the class call cannot be written for CALL (its text) in the async function F of a file whose text is TEXT, or
+/// None when it can. The call becomes `CLASS.run("NAME", move |b| CALL).await??`: the first `?` passes a
+/// `villa::Error` on, so F's error must convert from it; the closure is `move` and `'static`, so it must capture no
+/// borrow.
+pub(super) fn wrap_refusal(tree: &Tree<'_>, text: &str, f: &FnInfo, call: &str) -> Option<String> {
+    if let Err(why) = error_converts(tree, text, f.ret.as_deref()) {
+        return Some(why);
+    }
+    let Ok(expr) = syn::parse_str::<Expr>(call) else {
+        return Some("the call does not parse alone".into());
+    };
+    let mut used = Used(Vec::new());
+    used.visit_expr(&expr);
+    f.borrowed.iter().find(|n| used.0.contains(n)).map(|n| {
+        format!("the class call would capture `{n}`, a borrow, in a closure that must be `'static`")
+    })
+}
+
+/// The plain names (`x`, `self`) an expression uses.
+struct Used(Vec<String>);
+
+impl<'ast> Visit<'ast> for Used {
+    fn visit_expr_path(&mut self, p: &'ast syn::ExprPath) {
+        if p.qself.is_none()
+            && let Some(i) = p.path.get_ident()
+        {
+            self.0.push(i.to_string());
+        }
+        visit::visit_expr_path(self, p);
+    }
+}
+
+/// Whether the error of RET (a return type's text, in a file whose text is TEXT) converts from `villa::Error`:
+/// `villa::Result<T>`, `Result<T>` with `use villa::Result`, `Result<T, villa::Error>`, or `Result<T, E>` where TREE
+/// holds `impl From<villa::Error> for E`. Else why not.
+fn error_converts(tree: &Tree<'_>, text: &str, ret: Option<&str>) -> Result<(), String> {
+    let Some(ret) = ret else {
+        return Err(
+            "the caller returns `()`, so `?` cannot pass the class call's `villa::Error` on".into(),
+        );
+    };
+    let not_result = || {
+        format!(
+            "the caller returns `{ret}`, not a `Result` whose error converts from `villa::Error`"
+        )
+    };
+    let Ok(Type::Path(p)) = syn::parse_str::<Type>(ret) else {
+        return Err(not_result());
+    };
+    let names = |path: &syn::Path| -> Vec<String> {
+        path.segments.iter().map(|s| s.ident.to_string()).collect()
+    };
+    let path = names(&p.path);
+    let Some(last) = p.path.segments.last().filter(|s| s.ident == "Result") else {
+        return Err(not_result());
+    };
+    let args: Vec<&Type> = match &last.arguments {
+        PathArguments::AngleBracketed(a) => a
+            .args
+            .iter()
+            .filter_map(|g| match g {
+                GenericArgument::Type(t) => Some(t),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    match args.as_slice() {
+        [_] if path == ["villa", "Result"] => Ok(()),
+        [_] if path == ["Result"] && imports_villa_result(text) => Ok(()),
+        [_] => Err(format!(
+            "the caller returns `{ret}`, whose error is not known to convert from `villa::Error`"
+        )),
+        [_, Type::Path(e)] => {
+            let err = names(&e.path);
+            if err == ["villa", "Error"] {
+                return Ok(());
+            }
+            let name = err.last().cloned().unwrap_or_default();
+            let from = format!("From<villa::Error> for {name}");
+            if tree
+                .files()
+                .iter()
+                .any(|f| tree.source(f).is_ok_and(|s| s.text.contains(&from)))
+            {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the caller's error `{name}` does not convert from `villa::Error`"
+                ))
+            }
+        }
+        _ => Err(not_result()),
+    }
+}
+
+/// Whether TEXT imports `villa::Result` (`use villa::Result;` or `use villa::{…, Result, …};`).
+fn imports_villa_result(text: &str) -> bool {
+    text.contains("use villa::Result;")
+        || text.match_indices("use villa::{").any(|(at, _)| {
+            text[at..]
+                .split_once('}')
+                .is_some_and(|(list, _)| list.split([',', '{', ' ', '\n']).any(|w| w == "Result"))
+        })
 }
 
 /// Whether the workspace defines a function NAME.

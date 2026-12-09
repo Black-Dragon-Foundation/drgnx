@@ -384,6 +384,50 @@ fn an_async_caller_of_our_own_function_runs_it_on_the_class_it_reaches_or_is_rep
 }
 
 #[test]
+fn a_class_call_is_written_only_where_its_error_passes_on_and_nothing_borrowed_is_captured() {
+    let (text, report) = run_blocking("blocking/async_guard");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/async_guard")),
+        "{text}"
+    );
+    assert!(!text.contains("saman::blocking::FS.run"), "{text}");
+    let why = |line: usize| {
+        report
+            .left
+            .iter()
+            .find(|(_, _, l, _)| *l == line)
+            .map(|(_, _, _, w)| w.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(report.left.len(), 3, "{report:?}");
+    assert!(
+        why(47).contains("`StoreError`") && why(47).contains("villa::Error"),
+        "{report:?}"
+    );
+    assert!(
+        why(57).contains("`ctx`") && why(57).contains("borrow"),
+        "{report:?}"
+    );
+    assert!(why(64).contains("async block"), "{report:?}");
+    assert_eq!(report.errors.len(), 3, "{report:?}");
+}
+
+#[test]
+fn rounds_go_on_while_a_round_applies_an_edit() {
+    let (text, report) = run_blocking("blocking/deep_chain");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/deep_chain")),
+        "{text}"
+    );
+    assert!(report.rounds > 8, "{report:?}");
+    assert_eq!(report.ended, super::NO_SITE_LEFT, "{report:?}");
+    assert!(report.left.is_empty(), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+}
+
+#[test]
 fn a_path_form_method_call_takes_the_token_after_its_receiver() {
     let (text, report) = run_blocking("blocking/path_call");
     assert_eq!(

@@ -4,7 +4,8 @@
 //!   - in `async` code the call becomes the callee's async form, awaited (`write(p, t)` becomes
 //!     `write_async(p, t).await`), when the workspace defines that form; else a function of our own runs on the
 //!     blocking class of the helpers it reaches (`saman::blocking::FS.run("load", move |b| load(b, p)).await?`, for a
-//!     call followed by `?`); else the site is reported ([`class`]). The fixer never writes a name that does not exist;
+//!     call followed by `?`, in an async function whose error converts from `villa::Error`, capturing no borrow);
+//!     else the site is reported ([`class`]). The fixer never writes a name that does not exist;
 //!   - in sync code with a token in scope (a parameter or a closure's parameter) the token is passed: `write(b, p, t)`;
 //!   - in a sync function with no token the function gets the parameter `b: &saman::Blocking` and passes it; its own
 //!     callers then report E0061 in the next round, so the token goes up the call graph to a root;
@@ -183,6 +184,11 @@ struct FnInfo {
     body: Option<(usize, usize)>,
     /// The names its parameters and bindings use: the token takes a free one.
     taken: Vec<String>,
+    /// The text of its return type (none: it returns `()`).
+    ret: Option<String>,
+    /// Its parameters that are borrows (a reference, a type with a lifetime, `impl` or `dyn`), `self` among them for
+    /// `&self`: a `'static` closure cannot capture them.
+    borrowed: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -260,6 +266,31 @@ fn sig_token(sig: &Signature, lines: &Lines<'_>) -> Option<(String, Range<usize>
     })
 }
 
+/// The parameters of SIG that are borrows: `self` for `&self` or `&mut self`, and each named parameter whose type is a
+/// reference, holds a lifetime, or is `impl` or `dyn`.
+fn borrowed_params(sig: &Signature, lines: &Lines<'_>) -> Vec<String> {
+    let text = |at: Range<usize>| lines.text().get(at).unwrap_or_default();
+    sig.inputs
+        .iter()
+        .filter_map(|a| match a {
+            FnArg::Receiver(r) => text(lines.range(r.span()))
+                .contains('&')
+                .then(|| "self".to_string()),
+            FnArg::Typed(t) => {
+                let ty = text(lines.range(t.ty.span()));
+                let borrow = ty.contains('&')
+                    || ty.contains('\'')
+                    || ty.starts_with("impl ")
+                    || ty.contains("dyn ");
+                match &*t.pat {
+                    Pat::Ident(i) if borrow => Some(i.ident.to_string()),
+                    _ => None,
+                }
+            }
+        })
+        .collect()
+}
+
 /// Where a parameter list takes a new first parameter: where `(` ends, where the receiver ends (if any), and whether
 /// it has any parameters.
 type Place = (usize, Option<usize>, bool);
@@ -312,6 +343,15 @@ impl Locator<'_> {
                 )
             }),
             taken: bound_names(sig, body),
+            ret: match &sig.output {
+                ReturnType::Type(_, t) => self
+                    .lines
+                    .text()
+                    .get(self.lines.range(t.span()))
+                    .map(str::to_string),
+                ReturnType::Default => None,
+            },
+            borrowed: borrowed_params(sig, self.lines),
         }
     }
 
@@ -709,15 +749,31 @@ fn async_call(
             call.name
         ));
     }
-    let taken = frames
-        .iter()
-        .rev()
-        .find_map(|f| match f {
-            Frame::Fn(f) => Some(f.taken.as_slice()),
-            _ => None,
-        })
-        .unwrap_or_default();
-    let token = free_name(taken);
+    // the `?` after the class call passes a `villa::Error` on: only an async function's return type says where to
+    let f = match frames.last() {
+        Some(Frame::Fn(f)) => f,
+        Some(Frame::Async) => {
+            return Outcome::Report(format!(
+                "an async block calls `{}`: the error type of its `?` is not known: run it on the `{class}` class by \
+                 hand",
+                call.name
+            ));
+        }
+        _ => {
+            return Outcome::Report(format!(
+                "an async closure calls `{}`: the error type of its `?` is not known: run it on the `{class}` class \
+                 by hand",
+                call.name
+            ));
+        }
+    };
+    let Some(call_text) = text.get(call.start..call.end) else {
+        return Outcome::Report("the call is not in the file's text".into());
+    };
+    if let Some(why) = class::wrap_refusal(tree, text, f, call_text) {
+        return Outcome::Report(format!("{why}: run it on the `{class}` class by hand"));
+    }
+    let token = free_name(&f.taken);
     let (at, put) = insert(&token);
     let (Some(head), Some(tail)) = (text.get(call.start..at), text.get(at..call.end)) else {
         return Outcome::Report("the call is not in the file's text".into());

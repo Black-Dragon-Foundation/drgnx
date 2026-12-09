@@ -13,7 +13,9 @@
 //!    arguments of a call that lacks one as shifted): it neither stops the run nor counts as broken while its file has
 //!    a rule error; once that file has none, an error still there is judged as any other (3): the group that makes it
 //!    is reverted; when no group makes it (it is there with every group left out), the edits stay and it is reported;
-//! 5. rounds go on until one applies nothing, at most [`MAX_ROUNDS`]; then `cargo fmt` runs on the changed packages.
+//! 5. rounds go on while a round applies at least one new edit: they end when a check has no site left that a rule
+//!    edits, or at the first round whose edits were all reverted, or at the safety cap [`SAFETY_ROUNDS`]; the report
+//!    says which ([`Report::ended`]). Then `cargo fmt` runs on the changed packages.
 //!
 //! The report is `target/fix-report.json` under the root, and text on stdout: each follow-on with its verdict, and every
 //! error the last check still has. The command exits 1 when such an error is left (never with `--dry-run`, which makes
@@ -37,8 +39,17 @@ use stofn::proc::Command;
 pub use diag::Diag;
 pub use edit::Edit;
 
-/// The most rounds a run makes.
-const MAX_ROUNDS: u8 = 8;
+/// The most rounds a run makes: a safety cap. A run ends first, at the first round that applies no new edit.
+const SAFETY_ROUNDS: u8 = 30;
+
+/// Why the rounds ended ([`Report::ended`]): a check had no site that a rule edits.
+const NO_SITE_LEFT: &str = "no site left that a rule edits";
+/// Why the rounds ended: every edit of a round broke the build and was reverted.
+const NO_PROGRESS: &str = "a round applied no new edit";
+/// Why the rounds ended: the safety cap.
+const SAFETY_CAP: &str = "the safety cap of 30 rounds";
+/// Why the rounds ended: `--dry-run` makes one round.
+const DRY_RUN: &str = "a dry run makes one round";
 
 /// What a rule makes of one diagnostic.
 pub enum Outcome {
@@ -92,6 +103,9 @@ pub struct Report {
     pub errors: Vec<(PathBuf, usize, String)>,
     /// The rounds made.
     pub rounds: u8,
+    /// What ended the rounds: no site left, a round with no new edit, the safety cap, or a dry run.
+    #[serde(default)]
+    pub ended: String,
 }
 
 /// The verdict of a follow-on that the last check no longer has.
@@ -107,10 +121,11 @@ impl Report {
             *per_rule.entry(rule).or_default() += 1;
         }
         let mut out = format!(
-            "fix: {} sites rewritten, {} left, {} rounds\n",
+            "fix: {} sites rewritten, {} left, {} rounds (ended: {})\n",
             self.applied.len(),
             self.left.len(),
-            self.rounds
+            self.rounds,
+            self.ended
         );
         for (rule, n) in per_rule {
             out.push_str(&format!("  {rule}: {n} rewritten\n"));
@@ -614,8 +629,8 @@ pub fn run_with(
     let mut changed: BTreeSet<PathBuf> = BTreeSet::new();
     let pkgs = workspace_packages(b, root)?;
     let files = tree_files(&pkgs, packages);
-    for round in 1..=MAX_ROUNDS + 1 {
-        report.rounds = round.min(MAX_ROUNDS);
+    for round in 1..=SAFETY_ROUNDS + 1 {
+        report.rounds = round.min(SAFETY_ROUNDS);
         let mut left = Vec::new();
         let tree = Tree::new(
             b,
@@ -633,15 +648,25 @@ pub fn run_with(
                 .map(|g| (g.rule.into(), relative(root, &g.file), g.line))
                 .collect();
         }
-        if groups.is_empty() || dry_run || round > MAX_ROUNDS {
-            for g in groups.iter().filter(|_| !dry_run) {
+        let ended = if dry_run {
+            Some(DRY_RUN)
+        } else if groups.is_empty() {
+            Some(NO_SITE_LEFT)
+        } else if round > SAFETY_ROUNDS {
+            for g in &groups {
                 left.push((
                     g.rule.into(),
                     relative(root, &g.file),
                     g.line,
-                    "the round limit came before this edit".into(),
+                    "the safety cap of 30 rounds came before this edit".into(),
                 ));
             }
+            Some(SAFETY_CAP)
+        } else {
+            None
+        };
+        if let Some(why) = ended {
+            report.ended = why.into();
             report.left.extend(left);
             break;
         }
@@ -730,6 +755,12 @@ pub fn run_with(
                 }
             }
             kept = next;
+        }
+        if kept.is_empty() {
+            // every edit of the round was reverted: the next round would find the same sites
+            report.ended = NO_PROGRESS.into();
+            report.left.extend(left);
+            break;
         }
         for g in &kept {
             changed.extend(g.edits.iter().map(|e| e.file.clone()));

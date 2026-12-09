@@ -57,8 +57,10 @@ finds, so that a rule that has thousands of sites is not fixed by hand. The comp
 `warn`) finds each site; the rule turns each diagnostic into text edits, with `syn` for the context; the engine applies
 the edits that do not overlap and checks the tree again.
 
-- **Rounds.** One round: check, edit, check. The run ends when a round applies nothing, or after 8 rounds (run it again
-  when a rule's fix goes up a call graph deeper than that). A rule that has a clippy fix of its own gets
+- **Rounds.** One round: check, edit, check. Rounds go on while a round applies at least one new edit, so a fix that
+  goes up a call graph goes as deep as the graph. They end when a check has no site left that a rule edits, or at the
+  first round whose edits were all reverted (the next round would find the same sites), or at a safety cap of 30
+  rounds; the report says which (`ended`). A rule that has a clippy fix of its own gets
   `cargo clippy --fix` before the first round. `cargo fmt` runs on the changed packages at the end.
 - **The tree always compiles.** An edit that makes a new compile error is reverted, and goes into the report. A run on a
   tree that does not compile (apart from the errors a rule is made for) stops. The revert is per group, never the
@@ -99,6 +101,13 @@ the edits that do not overlap and checks the tree again.
     bodies of the functions it gives its token to, three calls deep): `eitri` is `FS`; git (`draugr::git`,
     `git_program`, a `git` or `git_at` call, `gix`) is `GIT`; a store open (`urdr::open_store`, `Store::spawn`,
     `rusqlite`) is `SQLITE`. No class, more than one class, or a call not followed by `?`: the site is reported.
+    The class call is written only where it compiles by construction; else the site is reported with the reason:
+    - the first `?` passes a `villa::Error` on, so the caller is an async function whose error converts from it:
+      `villa::Result<T>`, `Result<T>` with `use villa::Result`, `Result<T, villa::Error>`, or `Result<T, E>` where the
+      workspace has `impl From<villa::Error> for E`. A call in an async block or an async closure is reported (the
+      error type of its `?` is not written down);
+    - the closure is `move` and `'static`, so the call captures no borrow: no parameter of the caller that is a
+      reference, has a lifetime, or is `impl` or `dyn`, and not `self` of a `&self` method.
   - **A path-form call of a method** (`Trait::m(self, …)`, `Type::m(x, …)`). The token goes after the receiver, as in
     the method's signature: `Git::blobs(self, b, root, paths)`.
   - **A name that is taken.** The token's name is `b`, or the first of `b2`, `b3`, … that no parameter or binding of
