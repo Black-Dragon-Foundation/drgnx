@@ -1596,6 +1596,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "trybuild",
  "villa",
 ]
 
@@ -9744,6 +9745,7 @@ dependencies = [
  "annall",
  "eitri",
  "proc-macro2",
+ "saman",
  "serde",
  "serde_json",
  "stig",
