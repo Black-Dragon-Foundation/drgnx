@@ -28,11 +28,11 @@ fn io(e: std::io::Error) -> villa::Error {
     villa::Error::from(e)
 }
 
-fn put(path: &Path, text: &str) -> villa::Result<()> {
+fn put(b: &saman::Blocking, path: &Path, text: &str) -> villa::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(io)?;
     }
-    eitri::fs::write(path, text).map_err(io)
+    eitri::fs::write(b, path, text).map_err(io)
 }
 
 /// TEXT padded with prose to about BYTES.
@@ -102,7 +102,7 @@ fn deferred() -> String {
 }
 
 /// The tree under ROOT; its size in bytes.
-fn generate(root: &Path) -> villa::Result<u64> {
+fn generate(b: &saman::Blocking, root: &Path) -> villa::Result<u64> {
     let mut files: Vec<(PathBuf, String)> = Vec::new();
     for i in 0..PLANS {
         let dir = root.join(format!("docs/plans/p{:02}", i / 100));
@@ -123,7 +123,7 @@ fn generate(root: &Path) -> villa::Result<u64> {
     files.push((root.join("DEFERRED.md"), deferred()));
     let mut bytes = 0;
     for (p, t) in &files {
-        put(p, t)?;
+        put(b, p, t)?;
         bytes += t.len() as u64;
     }
     Ok(bytes)
@@ -139,8 +139,8 @@ fn median(mut v: Vec<f64>) -> f64 {
 }
 
 /// The process's peak resident set, KiB (`VmHWM`).
-fn peak_rss_kib() -> f64 {
-    eitri::fs::read_to_string("/proc/self/status")
+fn peak_rss_kib(b: &saman::Blocking) -> f64 {
+    eitri::fs::read_to_string(b, "/proc/self/status")
         .ok()
         .and_then(|s| {
             s.lines()

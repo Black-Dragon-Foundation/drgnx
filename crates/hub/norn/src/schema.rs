@@ -446,41 +446,44 @@ mod tests {
     /// (the doctor names `ratatoskr store reset work.db`); a file of this schema is kept.
     #[test]
     fn a_work_db_that_fails_at_hub_start_is_refused_and_not_ready() {
-        for found in [19_u32, 99] {
+        saman::entry(|b| {
+            for found in [19_u32, 99] {
+                let dir = tempfile::tempdir().unwrap();
+                let file = dir.path().join("work.db");
+                make_file(&file).unwrap();
+                let c = Connection::open(&file).unwrap();
+                c.execute("update kv set value = ?1 where key = 'schema'", [found])
+                    .unwrap();
+                c.execute("insert into event (at, kind) values (1.0, 'old')", [])
+                    .unwrap();
+                drop(c);
+                let before = std::fs::read(&file).unwrap();
+                let rule = open_rule(b, &file);
+                let mut conn = Connection::open(&file).unwrap();
+                let OpenOutcome::NotReady(text) = rule(&mut conn, &file) else {
+                    panic!("schema {found}: the store must not be ready");
+                };
+                assert!(text.contains("ratatoskr store reset work.db"), "{text}");
+                drop(conn);
+                assert_eq!(
+                    std::fs::read(&file).unwrap(),
+                    before,
+                    "schema {found}: untouched"
+                );
+            }
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
             make_file(&file).unwrap();
-            let c = Connection::open(&file).unwrap();
-            c.execute("update kv set value = ?1 where key = 'schema'", [found])
-                .unwrap();
-            c.execute("insert into event (at, kind) values (1.0, 'old')", [])
-                .unwrap();
-            drop(c);
-            let before = std::fs::read(&file).unwrap();
-            let rule = open_rule(&file);
+            let before = urdr::meta(&Connection::open(&file).unwrap(), "instance").unwrap();
+            let rule = open_rule(b, &file);
             let mut conn = Connection::open(&file).unwrap();
-            let OpenOutcome::NotReady(text) = rule(&mut conn, &file) else {
-                panic!("schema {found}: the store must not be ready");
-            };
-            assert!(text.contains("ratatoskr store reset work.db"), "{text}");
-            drop(conn);
             assert_eq!(
-                std::fs::read(&file).unwrap(),
-                before,
-                "schema {found}: untouched"
+                rule(&mut conn, &file),
+                OpenOutcome::Ready { schema: SCHEMA }
             );
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("work.db");
-        make_file(&file).unwrap();
-        let before = urdr::meta(&Connection::open(&file).unwrap(), "instance").unwrap();
-        let rule = open_rule(&file);
-        let mut conn = Connection::open(&file).unwrap();
-        assert_eq!(
-            rule(&mut conn, &file),
-            OpenOutcome::Ready { schema: SCHEMA }
-        );
-        assert_eq!(urdr::meta(&conn, "instance").unwrap(), before);
-        assert_eq!(urdr::meta(&conn, "rebuilt").unwrap(), None);
+            assert_eq!(urdr::meta(&conn, "instance").unwrap(), before);
+            assert_eq!(urdr::meta(&conn, "rebuilt").unwrap(), None);
+        })
+        .unwrap();
     }
 }

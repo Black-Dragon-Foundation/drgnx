@@ -1079,7 +1079,7 @@ pub(crate) mod tests {
     use urdr::graph::{Class, TxMeta};
 
     /// A git command for the fixtures: no global or system config, fixed names, dates from DATE (unix seconds).
-    fn sh(dir: &Path, args: &[&str], date: Option<i64>) {
+    fn sh(b: &saman::Blocking, dir: &Path, args: &[&str], date: Option<i64>) {
         let stamp = date.map(|d| std::ffi::OsString::from(format!("@{d} +0000")));
         let mut set: Vec<(&str, &OsStr)> = vec![
             ("GIT_CONFIG_NOSYSTEM", OsStr::new("1")),
@@ -1104,8 +1104,9 @@ pub(crate) mod tests {
         .collect();
         argv.extend(args.iter().map(OsString::from));
         let out = run_blocking(
+            b,
             draugr::Spec {
-                program: draugr::git::git_program().expect("a trusted git").path,
+                program: draugr::git::git_program(b).expect("a trusted git").path,
                 args: argv,
                 env: draugr::env::build(&["PATH"], &[], &set),
                 cwd: Some(dir.to_path_buf()),
@@ -1120,13 +1121,14 @@ pub(crate) mod tests {
     }
 
     /// A repository NAME under BASE with one commit at DATE.
-    pub(crate) fn repo(base: &Path, name: &str, date: Option<i64>) -> PathBuf {
+    pub(crate) fn repo(b: &saman::Blocking, base: &Path, name: &str, date: Option<i64>) -> PathBuf {
         let dir = base.join(name);
         std::fs::create_dir_all(&dir).unwrap();
-        sh(&dir, &["init", "-q"], None);
-        eitri::fs::write(dir.join("f"), name).unwrap();
+        sh(b, &dir, &["init", "-q"], None);
+        eitri::fs::write(b, dir.join("f"), name).unwrap();
         if let Some(d) = date {
             sh(
+                b,
                 &dir,
                 &["commit", "-q", "--allow-empty", "-m", "first"],
                 Some(d),
@@ -1149,283 +1151,333 @@ pub(crate) mod tests {
             .unwrap()
     }
 
-    fn repo_of_ref(dir: &Path) -> ProjectRef {
-        resolve(dir).unwrap().expect("a repository")
+    fn repo_of_ref(b: &saman::Blocking, dir: &Path) -> ProjectRef {
+        resolve(b, dir).unwrap().expect("a repository")
     }
 
     #[test]
     fn a_moved_checkout_keeps_its_project_and_its_slug_becomes_an_alias() {
-        let base = tempfile::tempdir().unwrap();
-        let alpha = repo(base.path(), "alpha", Some(1_600_000_000));
-        let before = repo_of_ref(&alpha);
-        assert_eq!(before.slug, "alpha");
-        let beta = base.path().join("beta");
-        eitri::rename_dir(&alpha, &beta).unwrap();
-        let after = repo_of_ref(&beta);
-        assert_eq!(after.slug, "beta");
-        assert_eq!(after.look.roots, before.look.roots);
+        saman::entry(|b| {
+            let base = tempfile::tempdir().unwrap();
+            let alpha = repo(b, base.path(), "alpha", Some(1_600_000_000));
+            let before = repo_of_ref(b, &alpha);
+            assert_eq!(before.slug, "alpha");
+            let beta = base.path().join("beta");
+            eitri::rename_dir(&alpha, &beta).unwrap();
+            let after = repo_of_ref(b, &beta);
+            assert_eq!(after.slug, "beta");
+            assert_eq!(after.look.roots, before.look.roots);
 
-        let (_d, _p, mut conn) = testkit::db();
-        let n1 = testkit::write(&mut conn, hub(), |tx| register(tx, &before)).unwrap();
-        let n2 = testkit::write(&mut conn, hub(), |tx| register(tx, &after)).unwrap();
-        assert_eq!(n1, n2, "the same project at its new place");
-        assert_eq!(
-            aliases(&conn),
-            [("alpha".to_string(), n1), ("beta".to_string(), n1)]
-        );
-        let e = entity::by_n(&conn, n1).unwrap().unwrap();
-        assert!(
-            e.id.starts_with("project:p") && e.id.len() == "project:p".len() + 12,
-            "{}",
-            e.id
-        );
-        assert_eq!(e.project, Some(n1));
+            let (_d, _p, mut conn) = testkit::db();
+            let n1 = testkit::write(&mut conn, hub(), |tx| register(tx, &before)).unwrap();
+            let n2 = testkit::write(&mut conn, hub(), |tx| register(tx, &after)).unwrap();
+            assert_eq!(n1, n2, "the same project at its new place");
+            assert_eq!(
+                aliases(&conn),
+                [("alpha".to_string(), n1), ("beta".to_string(), n1)]
+            );
+            let e = entity::by_n(&conn, n1).unwrap().unwrap();
+            assert!(
+                e.id.starts_with("project:p") && e.id.len() == "project:p".len() + 12,
+                "{}",
+                e.id
+            );
+            assert_eq!(e.project, Some(n1));
+        })
+        .unwrap();
     }
 
     #[test]
     fn two_clones_share_a_project_and_a_fork_with_another_origin_is_another() {
-        let base = tempfile::tempdir().unwrap();
-        let one = repo(base.path(), "one", Some(1_600_000_000));
-        sh(
-            &one,
-            &[
-                "remote",
-                "add",
-                "origin",
-                "https://example.invalid/team/app.git",
-            ],
-            None,
-        );
-        let two = base.path().join("two");
-        sh(
-            base.path(),
-            &["clone", "-q", one.to_str().unwrap(), "two"],
-            None,
-        );
-        sh(
-            &two,
-            &[
-                "remote",
-                "set-url",
-                "origin",
-                "git@Example.invalid:team/app",
-            ],
-            None,
-        );
-        let fork = base.path().join("fork");
-        sh(
-            base.path(),
-            &["clone", "-q", one.to_str().unwrap(), "fork"],
-            None,
-        );
-        sh(
-            &fork,
-            &[
-                "remote",
-                "set-url",
-                "origin",
-                "https://example.invalid/me/app.git",
-            ],
-            None,
-        );
-        let (a, b, f) = (repo_of_ref(&one), repo_of_ref(&two), repo_of_ref(&fork));
-        assert_eq!(
-            a.look.origin, b.look.origin,
-            "the same origin spelled two ways"
-        );
-        let (_d, _p, mut conn) = testkit::db();
-        let na = testkit::write(&mut conn, hub(), |tx| register(tx, &a)).unwrap();
-        let nb = testkit::write(&mut conn, hub(), |tx| register(tx, &b)).unwrap();
-        let nf = testkit::write(&mut conn, hub(), |tx| register(tx, &f)).unwrap();
-        assert_eq!(na, nb, "two clones share one project");
-        assert_ne!(na, nf, "a fork with another origin is another project");
+        saman::entry(|b2| {
+            let base = tempfile::tempdir().unwrap();
+            let one = repo(b2, base.path(), "one", Some(1_600_000_000));
+            sh(
+                b2,
+                &one,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://example.invalid/team/app.git",
+                ],
+                None,
+            );
+            let two = base.path().join("two");
+            sh(
+                b2,
+                base.path(),
+                &["clone", "-q", one.to_str().unwrap(), "two"],
+                None,
+            );
+            sh(
+                b2,
+                &two,
+                &[
+                    "remote",
+                    "set-url",
+                    "origin",
+                    "git@Example.invalid:team/app",
+                ],
+                None,
+            );
+            let fork = base.path().join("fork");
+            sh(
+                b2,
+                base.path(),
+                &["clone", "-q", one.to_str().unwrap(), "fork"],
+                None,
+            );
+            sh(
+                b2,
+                &fork,
+                &[
+                    "remote",
+                    "set-url",
+                    "origin",
+                    "https://example.invalid/me/app.git",
+                ],
+                None,
+            );
+            let (a, b, f) = (
+                repo_of_ref(b2, &one),
+                repo_of_ref(b2, &two),
+                repo_of_ref(b2, &fork),
+            );
+            assert_eq!(
+                a.look.origin, b.look.origin,
+                "the same origin spelled two ways"
+            );
+            let (_d, _p, mut conn) = testkit::db();
+            let na = testkit::write(&mut conn, hub(), |tx| register(tx, &a)).unwrap();
+            let nb = testkit::write(&mut conn, hub(), |tx| register(tx, &b)).unwrap();
+            let nf = testkit::write(&mut conn, hub(), |tx| register(tx, &f)).unwrap();
+            assert_eq!(na, nb, "two clones share one project");
+            assert_ne!(na, nf, "a fork with another origin is another project");
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_worktree_shares_its_repositorys_project_and_a_folder_inside_it() {
-        let base = tempfile::tempdir().unwrap();
-        let main = repo(base.path(), "main-repo", Some(1_600_000_000));
-        sh(
-            &main,
-            &["worktree", "add", "-q", "-b", "side", "../side-wt"],
-            None,
-        );
-        let wt = base.path().join("side-wt");
-        let a = repo_of_ref(&main);
-        let b = repo_of_ref(&wt);
-        assert_eq!(a.look.key, b.look.key);
-        assert_eq!(a.look.roots, b.look.roots);
-        assert_eq!(b.slug, "main-repo");
-        std::fs::create_dir(wt.join("sub")).unwrap();
-        assert_eq!(repo_of_ref(&wt.join("sub")).look.key, a.look.key);
-        let (_d, _p, mut conn) = testkit::db();
-        let na = testkit::write(&mut conn, hub(), |tx| register(tx, &a)).unwrap();
-        let nb = testkit::write(&mut conn, hub(), |tx| register(tx, &b)).unwrap();
-        assert_eq!(na, nb);
+        saman::entry(|b2| {
+            let base = tempfile::tempdir().unwrap();
+            let main = repo(b2, base.path(), "main-repo", Some(1_600_000_000));
+            sh(
+                b2,
+                &main,
+                &["worktree", "add", "-q", "-b", "side", "../side-wt"],
+                None,
+            );
+            let wt = base.path().join("side-wt");
+            let a = repo_of_ref(b2, &main);
+            let b = repo_of_ref(b2, &wt);
+            assert_eq!(a.look.key, b.look.key);
+            assert_eq!(a.look.roots, b.look.roots);
+            assert_eq!(b.slug, "main-repo");
+            std::fs::create_dir(wt.join("sub")).unwrap();
+            assert_eq!(repo_of_ref(b2, &wt.join("sub")).look.key, a.look.key);
+            let (_d, _p, mut conn) = testkit::db();
+            let na = testkit::write(&mut conn, hub(), |tx| register(tx, &a)).unwrap();
+            let nb = testkit::write(&mut conn, hub(), |tx| register(tx, &b)).unwrap();
+            assert_eq!(na, nb);
+        })
+        .unwrap();
     }
 
     #[test]
     fn an_orphan_branch_switch_keeps_the_id_and_learns_the_root() {
-        let base = tempfile::tempdir().unwrap();
-        let dir = repo(base.path(), "many", Some(1_700_000_000));
-        let first = repo_of_ref(&dir);
-        let (_d, _p, mut conn) = testkit::db();
-        let n = testkit::write(&mut conn, hub(), |tx| register(tx, &first)).unwrap();
-        // An unrelated history with an earlier root, merged in.
-        sh(&dir, &["checkout", "-q", "--orphan", "old"], None);
-        sh(
-            &dir,
-            &["commit", "-q", "--allow-empty", "-m", "old"],
-            Some(1_500_000_000),
-        );
-        // on the orphan branch HEAD is another history, and the roots are those of the heads: both
-        let on_orphan = repo_of_ref(&dir);
-        assert_eq!(on_orphan.look.roots.len(), 2);
-        assert_eq!(
-            testkit::write(&mut conn, hub(), |tx| register(tx, &on_orphan)).unwrap(),
-            n,
-            "the id does not change on a branch switch"
-        );
-        sh(&dir, &["checkout", "-q", "main"], None);
-        let back = repo_of_ref(&dir);
-        assert_eq!(
-            testkit::write(&mut conn, hub(), |tx| register(tx, &back)).unwrap(),
-            n
-        );
-        let e = entity::by_n(&conn, n).unwrap().unwrap();
-        let row = Row::from_data(e.id.strip_prefix("project:").unwrap(), &e.data).unwrap();
-        let Binding::Bound { roots, .. } = row.binding else {
-            panic!("bound")
-        };
-        assert_eq!(roots.len(), 2, "the root set grew, the id did not change");
+        saman::entry(|b| {
+            let base = tempfile::tempdir().unwrap();
+            let dir = repo(b, base.path(), "many", Some(1_700_000_000));
+            let first = repo_of_ref(b, &dir);
+            let (_d, _p, mut conn) = testkit::db();
+            let n = testkit::write(&mut conn, hub(), |tx| register(tx, &first)).unwrap();
+            // An unrelated history with an earlier root, merged in.
+            sh(b, &dir, &["checkout", "-q", "--orphan", "old"], None);
+            sh(
+                b,
+                &dir,
+                &["commit", "-q", "--allow-empty", "-m", "old"],
+                Some(1_500_000_000),
+            );
+            // on the orphan branch HEAD is another history, and the roots are those of the heads: both
+            let on_orphan = repo_of_ref(b, &dir);
+            assert_eq!(on_orphan.look.roots.len(), 2);
+            assert_eq!(
+                testkit::write(&mut conn, hub(), |tx| register(tx, &on_orphan)).unwrap(),
+                n,
+                "the id does not change on a branch switch"
+            );
+            sh(b, &dir, &["checkout", "-q", "main"], None);
+            let back = repo_of_ref(b, &dir);
+            assert_eq!(
+                testkit::write(&mut conn, hub(), |tx| register(tx, &back)).unwrap(),
+                n
+            );
+            let e = entity::by_n(&conn, n).unwrap().unwrap();
+            let row = Row::from_data(e.id.strip_prefix("project:").unwrap(), &e.data).unwrap();
+            let Binding::Bound { roots, .. } = row.binding else {
+                panic!("bound")
+            };
+            assert_eq!(roots.len(), 2, "the root set grew, the id did not change");
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_shallow_clone_is_provisional_with_its_reason() {
-        let base = tempfile::tempdir().unwrap();
-        let dir = repo(base.path(), "deep", Some(1_600_000_000));
-        sh(
-            &dir,
-            &["commit", "-q", "--allow-empty", "-m", "second"],
-            Some(1_600_000_100),
-        );
-        let shallow = base.path().join("shallow");
-        sh(
-            base.path(),
-            &[
-                "clone",
-                "-q",
-                "--depth",
-                "1",
-                &format!("file://{}", dir.display()),
-                "shallow",
-            ],
-            None,
-        );
-        let s = repo_of_ref(&shallow);
-        assert!(s.look.shallow);
-        let (_d, _p, mut conn) = testkit::db();
-        let full = testkit::write(&mut conn, hub(), |tx| register(tx, &repo_of_ref(&dir))).unwrap();
-        let ns = testkit::write(&mut conn, hub(), |tx| register(tx, &s)).unwrap();
-        assert_ne!(ns, full, "a graft point is never matched to a project");
-        let e = entity::by_n(&conn, ns).unwrap().unwrap();
-        let row = Row::from_data(e.id.strip_prefix("project:").unwrap(), &e.data).unwrap();
-        assert!(matches!(
-            row.binding,
-            Binding::Provisional {
-                why: Why::Shallow,
-                ..
-            }
-        ));
+        saman::entry(|b| {
+            let base = tempfile::tempdir().unwrap();
+            let dir = repo(b, base.path(), "deep", Some(1_600_000_000));
+            sh(
+                b,
+                &dir,
+                &["commit", "-q", "--allow-empty", "-m", "second"],
+                Some(1_600_000_100),
+            );
+            let shallow = base.path().join("shallow");
+            sh(
+                b,
+                base.path(),
+                &[
+                    "clone",
+                    "-q",
+                    "--depth",
+                    "1",
+                    &format!("file://{}", dir.display()),
+                    "shallow",
+                ],
+                None,
+            );
+            let s = repo_of_ref(b, &shallow);
+            assert!(s.look.shallow);
+            let (_d, _p, mut conn) = testkit::db();
+            let full =
+                testkit::write(&mut conn, hub(), |tx| register(tx, &repo_of_ref(b, &dir))).unwrap();
+            let ns = testkit::write(&mut conn, hub(), |tx| register(tx, &s)).unwrap();
+            assert_ne!(ns, full, "a graft point is never matched to a project");
+            let e = entity::by_n(&conn, ns).unwrap().unwrap();
+            let row = Row::from_data(e.id.strip_prefix("project:").unwrap(), &e.data).unwrap();
+            assert!(matches!(
+                row.binding,
+                Binding::Provisional {
+                    why: Why::Shallow,
+                    ..
+                }
+            ));
+        })
+        .unwrap();
     }
 
     #[test]
     fn no_commits_is_provisional_and_binds_in_place_at_the_first() {
-        let base = tempfile::tempdir().unwrap();
-        let dir = repo(base.path(), "fresh", None);
-        let x = repo_of_ref(&dir);
-        assert!(x.look.roots.is_empty());
-        let (_d, _p, mut conn) = testkit::db();
-        let nx = testkit::write(&mut conn, hub(), |tx| register(tx, &x)).unwrap();
-        let id = entity::by_n(&conn, nx).unwrap().unwrap().id;
-        sh(
-            &dir,
-            &["commit", "-q", "--allow-empty", "-m", "first"],
-            Some(1_600_000_000),
-        );
-        let real = repo_of_ref(&dir);
-        let n = testkit::write(&mut conn, hub(), |tx| register(tx, &real)).unwrap();
-        assert_eq!(n, nx, "its first commit binds it in place");
-        let e = entity::by_n(&conn, n).unwrap().unwrap();
-        assert_eq!(e.id, id, "the id is kept");
-        let row = Row::from_data(e.id.strip_prefix("project:").unwrap(), &e.data).unwrap();
-        assert!(matches!(row.binding, Binding::Bound { .. }));
-        assert_eq!(aliases(&conn), [("fresh".to_string(), n)]);
+        saman::entry(|b| {
+            let base = tempfile::tempdir().unwrap();
+            let dir = repo(b, base.path(), "fresh", None);
+            let x = repo_of_ref(b, &dir);
+            assert!(x.look.roots.is_empty());
+            let (_d, _p, mut conn) = testkit::db();
+            let nx = testkit::write(&mut conn, hub(), |tx| register(tx, &x)).unwrap();
+            let id = entity::by_n(&conn, nx).unwrap().unwrap().id;
+            sh(
+                b,
+                &dir,
+                &["commit", "-q", "--allow-empty", "-m", "first"],
+                Some(1_600_000_000),
+            );
+            let real = repo_of_ref(b, &dir);
+            let n = testkit::write(&mut conn, hub(), |tx| register(tx, &real)).unwrap();
+            assert_eq!(n, nx, "its first commit binds it in place");
+            let e = entity::by_n(&conn, n).unwrap().unwrap();
+            assert_eq!(e.id, id, "the id is kept");
+            let row = Row::from_data(e.id.strip_prefix("project:").unwrap(), &e.data).unwrap();
+            assert!(matches!(row.binding, Binding::Bound { .. }));
+            assert_eq!(aliases(&conn), [("fresh".to_string(), n)]);
+        })
+        .unwrap();
     }
 
     /// A git that does not answer in time is no answer about the project: `resolve` says git failed, naming it, and
     /// never reads it as "no project" (whose callers then use the global settings).
     #[test]
     fn a_git_that_hangs_is_an_error_not_no_project() {
-        let d = tempfile::tempdir().unwrap();
-        let dir = repo(d.path(), "r", Some(1_000_000_000));
-        let slow = d.path().join("slow-git");
-        hlaup::write(&slow, "#!/bin/sh\nsleep 5\n").unwrap();
-        // the error names the 300 ms bound it gave up at: the first call, not the sleep's 5 s
-        let r = resolve_by(&dir, |d, a| git_at(&slow, d, a, Duration::from_millis(300)));
-        let e = r
-            .expect_err("a git that does not answer is an error")
-            .to_string();
-        assert!(
-            e.contains("git rev-parse --show-toplevel") && e.contains("no answer within 300 ms"),
-            "{e}"
-        );
-        // a git that answers "no" is a folder that is not a repository: no project here, a path-keyed one for the door
-        let no = d.path().join("no-git");
-        hlaup::write(&no, "#!/bin/sh\nexit 128\n").unwrap();
-        assert!(
-            resolve_by(&dir, |d, a| git_at(&no, d, a, Duration::from_secs(5)))
-                .unwrap()
-                .is_none()
-        );
-        assert!(matches!(
-            observe_by(&dir, |d, a| git_at(&no, d, a, Duration::from_secs(5))).unwrap(),
-            Observed::Folder(_)
-        ));
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let dir = repo(b, d.path(), "r", Some(1_000_000_000));
+            let slow = d.path().join("slow-git");
+            hlaup::write(&slow, "#!/bin/sh\nsleep 5\n").unwrap();
+            // the error names the 300 ms bound it gave up at: the first call, not the sleep's 5 s
+            let r = resolve_by(&dir, |d, a| {
+                git_at(b, &slow, d, a, Duration::from_millis(300))
+            });
+            let e = r
+                .expect_err("a git that does not answer is an error")
+                .to_string();
+            assert!(
+                e.contains("git rev-parse --show-toplevel")
+                    && e.contains("no answer within 300 ms"),
+                "{e}"
+            );
+            // a git that answers "no" is a folder that is not a repository: no project here, a path-keyed one for the door
+            let no = d.path().join("no-git");
+            hlaup::write(&no, "#!/bin/sh\nexit 128\n").unwrap();
+            assert!(
+                resolve_by(&dir, |d, a| git_at(b, &no, d, a, Duration::from_secs(5)))
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(matches!(
+                observe_by(&dir, |d, a| git_at(b, &no, d, a, Duration::from_secs(5))).unwrap(),
+                Observed::Folder(_)
+            ));
+        })
+        .unwrap();
     }
 
     #[test]
     fn outside_a_repo_is_none() {
-        let base = tempfile::tempdir().unwrap();
-        // Unless the temp folder itself lies in a repository (then there is nothing to show here).
-        if git(base.path(), &["rev-parse", "--show-toplevel"]).is_ok_and(|a| a.is_none()) {
-            assert!(resolve(base.path()).unwrap().is_none());
-        }
-        assert!(resolve(&base.path().join("missing")).unwrap().is_none());
-        let mut cache = ProjectCache::default();
-        assert!(cache.fill(&base.path().join("missing")).unwrap().is_none());
-        assert_eq!(cache.project_n(&base.path().join("missing")), None);
+        saman::entry(|b| {
+            let base = tempfile::tempdir().unwrap();
+            // Unless the temp folder itself lies in a repository (then there is nothing to show here).
+            if git(b, base.path(), &["rev-parse", "--show-toplevel"]).is_ok_and(|a| a.is_none()) {
+                assert!(resolve(b, base.path()).unwrap().is_none());
+            }
+            assert!(resolve(b, &base.path().join("missing")).unwrap().is_none());
+            let mut cache = ProjectCache::default();
+            assert!(
+                cache
+                    .fill(b, &base.path().join("missing"))
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(cache.project_n(&base.path().join("missing")), None);
+        })
+        .unwrap();
     }
 
     #[test]
     fn the_cache_hands_out_registered_projects_only() {
-        let base = tempfile::tempdir().unwrap();
-        let dir = repo(base.path(), "cached", Some(1_600_000_000));
-        let mut cache = ProjectCache::default();
-        let p = cache.fill(&dir).unwrap().cloned().unwrap();
-        assert_eq!(cache.project_n(&dir), None);
-        assert_eq!(cache.unregistered(), std::slice::from_ref(&p));
-        cache.set_registered(&p.look.key, 7);
-        assert_eq!(cache.project_n(&dir), Some(7));
-        assert!(cache.unregistered().is_empty());
-        cache.fill(&dir).unwrap();
-        assert_eq!(
-            cache.project_n(&dir),
-            Some(7),
-            "the same repository keeps its n"
-        );
-        cache.forget(&dir);
-        assert_eq!(cache.get(&dir), None);
+        saman::entry(|b| {
+            let base = tempfile::tempdir().unwrap();
+            let dir = repo(b, base.path(), "cached", Some(1_600_000_000));
+            let mut cache = ProjectCache::default();
+            let p = cache.fill(b, &dir).unwrap().cloned().unwrap();
+            assert_eq!(cache.project_n(&dir), None);
+            assert_eq!(cache.unregistered(), std::slice::from_ref(&p));
+            cache.set_registered(&p.look.key, 7);
+            assert_eq!(cache.project_n(&dir), Some(7));
+            assert!(cache.unregistered().is_empty());
+            cache.fill(b, &dir).unwrap();
+            assert_eq!(
+                cache.project_n(&dir),
+                Some(7),
+                "the same repository keeps its n"
+            );
+            cache.forget(&dir);
+            assert_eq!(cache.get(&dir), None);
+        })
+        .unwrap();
     }
 
     #[test]

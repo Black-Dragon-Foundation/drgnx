@@ -41,14 +41,14 @@ impl HostIo for NoIo {
     fn log(&self, _: &str, _: Level, _: &str) {}
 }
 
-fn load(host: &Host, name: &str) -> Arc<Plugin> {
+fn load(b: &saman::Blocking, host: &Host, name: &str) -> Arc<Plugin> {
     let root = fixture(name).parent().unwrap().to_path_buf();
-    let i = scan(&root)
+    let i = scan(b, &root)
         .into_iter()
         .filter_map(Result::ok)
         .find(|i| i.manifest.name.as_str() == name)
         .unwrap();
-    Arc::new(host.load(&i, i.hash).unwrap())
+    Arc::new(host.load(b, &i, i.hash).unwrap())
 }
 
 fn step(point: Point, detail: serde_json::Value) -> HookInput {

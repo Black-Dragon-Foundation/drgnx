@@ -210,7 +210,7 @@ impl Host for RealHost<'_> {
         Ok(())
     }
 
-    fn hub(&self) -> Option<HubNow> {
+    fn hub(&self, _b: &saman::Blocking) -> Option<HubNow> {
         hub_from(self.status(), self.lock_free())
     }
 
@@ -248,7 +248,12 @@ impl Host for RealHost<'_> {
         }
     }
 
-    fn check(&self, _layout: &Layout, plan: &StorePlan) -> villa::Result<Checked> {
+    fn check(
+        &self,
+        _b: &saman::Blocking,
+        _layout: &Layout,
+        plan: &StorePlan,
+    ) -> villa::Result<Checked> {
         let st = self
             .status()
             .ok_or_else(|| villa::Error::not_found("the hub does not answer"))?;

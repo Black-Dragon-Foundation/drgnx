@@ -49,9 +49,12 @@ async fn call(ctx: &super::super::Ctx, name: &str, args: Value) -> Result<Value,
     }
 }
 
-fn world() -> (tempfile::TempDir, super::super::Ctx) {
+fn world(b: &saman::Blocking) -> (tempfile::TempDir, super::super::Ctx) {
     let dir = tempfile::tempdir().unwrap();
-    let coord = Coord::new(CoordDb::spawn(dir.path().join("work.db")), Arc::new(NoHub));
+    let coord = Coord::new(
+        CoordDb::spawn(b, dir.path().join("work.db")),
+        Arc::new(NoHub),
+    );
     (dir, (Arc::new(coord), me()))
 }
 

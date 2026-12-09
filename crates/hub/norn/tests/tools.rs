@@ -42,11 +42,11 @@ struct World {
 }
 
 impl World {
-    fn new(setup: &[&str]) -> World {
+    fn new(b: &saman::Blocking, setup: &[&str]) -> World {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("work.db");
         crate::seeded_work_db(&file, setup);
-        let db = CoordDb::spawn(&file);
+        let db = CoordDb::spawn(b, &file);
         let hub = Arc::new(CountingHub::default());
         let time = Arc::new(AtomicU64::new(1_000.5f64.to_bits()));
         let coord = Arc::new(World::coord_on(&db, &hub, &time));

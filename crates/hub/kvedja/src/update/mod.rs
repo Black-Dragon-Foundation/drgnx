@@ -210,7 +210,7 @@ pub trait Host {
         accept_loss: bool,
     ) -> villa::Result<Vec<plan::Applied>>;
     /// The running hub; none when no hub runs.
-    fn hub(&self) -> Option<HubNow>;
+    fn hub(&self, b: &saman::Blocking) -> Option<HubNow>;
     /// Whether the hub's lock stands free (no hub process holds it).
     fn lock_free(&self) -> bool;
     /// Take the hub's lock, once [`Host::lock_free`] saw it free, and keep it until the next [`Host::start`]: the update is
@@ -222,7 +222,12 @@ pub trait Host {
     /// `ratatoskr ensure` through the stable path.
     fn start(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()>;
     /// The new hub's `status` and `doctor`, against the PLAN.
-    fn check(&self, layout: &Layout, plan: &StorePlan) -> villa::Result<Checked>;
+    fn check(
+        &self,
+        b: &saman::Blocking,
+        layout: &Layout,
+        plan: &StorePlan,
+    ) -> villa::Result<Checked>;
     /// `drgnx --self-check` of the new version's editor, when it has one ([`editor::check`]): the error names what failed.
     fn editor_check(&self, b: &saman::Blocking, layout: &Layout) -> villa::Result<()>;
     /// The names of the registered runners.
@@ -595,12 +600,12 @@ fn forward(
     if let Some(end) = early(host, Step::WaitIdle) {
         return end;
     }
-    if let Some(end) = wait_idle(host, args.wait) {
+    if let Some(end) = wait_idle(b, host, args.wait) {
         return end;
     }
     // from here the install changes: no more interrupts are taken
     // step 8: stop
-    let was_running = host.hub().is_some();
+    let was_running = host.hub(b).is_some();
     if was_running && let Err(e) = host.stop() {
         return refused(Step::Stop, 1, format!("the hub did not stop: {e}"));
     }
@@ -661,7 +666,7 @@ fn forward(
         );
     }
     // step 12: check
-    match judged(host.check(layout, &plan), &commit, &staged.id) {
+    match judged(host.check(b, layout, &plan), &commit, &staged.id) {
         Ok(line) => host.say(&line),
         Err(why) => return after.roll_back(b, old_id.as_deref(), &why),
     }
@@ -705,12 +710,12 @@ fn build_ok(c: &Checked, id: &str) -> bool {
 }
 
 /// Wait until no session is in a turn, at most WAIT of the update's own pauses. Some(end) when the wait ran out.
-fn wait_idle(host: &dyn Host, wait: Duration) -> Option<UpdateEnd> {
+fn wait_idle(b: &saman::Blocking, host: &dyn Host, wait: Duration) -> Option<UpdateEnd> {
     let mut waited = Duration::ZERO;
     let mut told = false;
     loop {
         // no hub, or none in a turn: nothing to wait for
-        let hub = host.hub()?;
+        let hub = host.hub(b)?;
         if hub.busy.is_empty() {
             return None;
         }
@@ -797,7 +802,7 @@ impl After<'_> {
         host.say(&format!(
             "update: the new build failed ({why}); rolling back"
         ));
-        if host.hub().is_some()
+        if host.hub(b).is_some()
             && let Err(e) = host.stop()
         {
             host.say(&format!("WARNING: the new hub did not stop: {e}"));
@@ -979,10 +984,10 @@ fn back(
     if let Some(end) = early(host, Step::WaitIdle) {
         return end;
     }
-    if let Some(end) = wait_idle(host, args.wait) {
+    if let Some(end) = wait_idle(b, host, args.wait) {
         return end;
     }
-    let was_running = host.hub().is_some();
+    let was_running = host.hub(b).is_some();
     if was_running && let Err(e) = host.stop() {
         return refused(Step::Stop, 1, format!("the hub did not stop: {e}"));
     }
@@ -1004,7 +1009,7 @@ fn back(
     if let Err(e) = host.start(b, layout) {
         return refused(Step::Start, 1, format!("the old hub did not start: {e}"));
     }
-    match host.check(layout, &plan) {
+    match host.check(b, layout, &plan) {
         Ok(c) if c.commit == prev_m.commit => {
             host.say(&format!("  hub restarted: {}", c.commit));
         }

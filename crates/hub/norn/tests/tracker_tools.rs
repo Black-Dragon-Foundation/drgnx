@@ -448,7 +448,7 @@ mod tools {
                     let seam = saman::lock(&held).take();
                     if let Some((asked_tx, released)) = seam {
                         saman::delivered(asked_tx.send(()), "test: the setting was asked");
-                        saman::spawn_blocking("test-close-held", move || {
+                        saman::spawn_blocking("test-close-held", move |_b| {
                             saman::delivered(
                                 released.recv_timeout(Duration::from_secs(30)),
                                 "test: the release",
@@ -477,7 +477,7 @@ mod tools {
                     .await
                 }
             });
-            let was_asked = saman::spawn_blocking("test-close-asked", move || {
+            let was_asked = saman::spawn_blocking("test-close-asked", move |_b| {
                 asked.recv_timeout(Duration::from_secs(10)).is_ok()
             })
             .await
@@ -492,7 +492,7 @@ mod tools {
                     saman::delivered(done_tx.send(()), "test: the other write ended");
                 }
             });
-            let answered = saman::spawn_blocking("test-close-other-done", move || {
+            let answered = saman::spawn_blocking("test-close-other-done", move |_b| {
                 done.recv_timeout(Duration::from_secs(10)).is_ok()
             })
             .await

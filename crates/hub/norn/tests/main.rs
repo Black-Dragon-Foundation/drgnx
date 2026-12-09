@@ -98,8 +98,8 @@ pub(crate) fn run_child(
         pass_fds: Vec::new(),
         new_session: false,
     };
-    saman::spawn_thread("test-child", move || {
-        draugr::run(spec, std::time::Duration::from_secs(60))
+    saman::spawn_thread("test-child", move |b| {
+        draugr::run(b, spec, std::time::Duration::from_secs(60))
     })
     .unwrap()
     .join()
