@@ -536,7 +536,7 @@ pub async fn before_merge(
     // stamp's first read runs the tools, off the worker
     let here = vordr::gates::current(
         &evidence,
-        crate::exec::env_stamp_ready().await,
+        &crate::exec::env_stamp_ready().await,
         &crate::exec::local_platform(),
     );
     for c in checks(&pack) {
