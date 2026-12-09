@@ -380,11 +380,11 @@ impl Drill {
     }
 
     /// The hub's session ends (as before every new link); returns once the runner's `serve` of it is gone.
-    async fn unlink(&mut self) {
+    async fn unlink(&mut self, b: &saman::Blocking) {
         if let Some(s) = self.q.session_on_owner(&self.runner) {
             s.close().await;
         }
-        self.serve_gone().await;
+        self.serve_gone(b).await;
     }
 
     /// A new link on the runner the queue knows (a redial): it says `hello`, and the runner lists its attempts.
@@ -582,15 +582,15 @@ impl Drill {
 
     /// The runner's own log of ID's attempt ATTEMPT, read once its result is written and before the hub has it (the
     /// queue's `done` lets the runner remove the folder, and the queue is not pumped meanwhile).
-    async fn runner_log(&self, id: &str, attempt: u32) -> Vec<u8> {
+    async fn runner_log(&self, b: &saman::Blocking, id: &str, attempt: u32) -> Vec<u8> {
         let dir = format!("{}/jobs/{id}.{attempt}", self.root);
         let runner = self.runner.clone();
         let test = format!("test -e {dir}/result.json");
         skuld::wait_until_async(&format!("{id}'s result on the runner"), WAIT, || {
-            std::future::ready(ssh(&runner, &test).status.success().then_some(()))
+            std::future::ready(ssh(b, &runner, &test).status.success().then_some(()))
         })
         .await;
-        sh_bytes(&self.runner, &format!("cat {dir}/log"))
+        sh_bytes(b, &self.runner, &format!("cat {dir}/log"))
     }
 
     /// The runner's own record of ID's attempt ATTEMPT: its nonce.
@@ -622,13 +622,13 @@ impl Drill {
     }
 
     /// Job ID's attempts as `runtime.db` holds them now.
-    async fn kept(&self, id: &str) -> Vec<Kept> {
+    async fn kept(&self, b: &saman::Blocking, id: &str) -> Vec<Kept> {
         self.q.flush().await;
-        kept(self.dir.path(), id)
+        kept(b, self.dir.path(), id)
     }
 
     /// Pumps the queue until `runtime.db` says ID has exactly one attempt and it is in STATE.
-    async fn kept_as(&mut self, id: &str, state: &str) -> Kept {
+    async fn kept_as(&mut self, b: &saman::Blocking, id: &str, state: &str) -> Kept {
         let what = format!("{id}'s one attempt {state} in runtime.db");
         skuld::wait_until_async(&what, WAIT, || {
             self.pump();
@@ -640,7 +640,7 @@ impl Drill {
             );
             async move {
                 q.flush().await;
-                let k = kept(&dir, &id);
+                let k = kept(b, &dir, &id);
                 (k.len() == 1 && k[0].state == state).then(|| k[0].clone())
             }
         })
@@ -682,9 +682,9 @@ impl Drill {
     }
 
     /// Returns once no `serve` of this row's root runs on the runner.
-    async fn serve_gone(&self) {
+    async fn serve_gone(&self, b: &saman::Blocking) {
         skuld::wait_until_async("the old serve gone", WAIT, || {
-            std::future::ready(self.serve_pids().is_empty().then_some(()))
+            std::future::ready(self.serve_pids(b).is_empty().then_some(()))
         })
         .await;
     }
@@ -775,8 +775,8 @@ impl Drill {
     }
 
     /// The row's end: the link closed, the master stopped, the queue (and its store) shut.
-    async fn end(mut self) {
-        self.unlink().await;
+    async fn end(mut self, b: &saman::Blocking) {
+        self.unlink(b).await;
         self.t.stop(&self.runner).await;
         self.q.end_off_runtime().await;
     }
@@ -830,59 +830,62 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn o_stop_on_the_master() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            let mut d = Drill::new("ostop", "r1", "dedicated");
-            d.link().await;
-            d.submit(d.job("xostop", PARK, &[]));
-            d.parked("xostop").await;
-            d.sessions();
-            let before = d.masters();
-            assert_eq!(before.len(), 1, "{before:?}");
-            let config = generated::path(&d.dir.path().join("run"), "r1");
-            let stop = ratatoskr::proc::Command::new("ssh")
-                .arg("-F")
-                .arg(&config)
-                .arg("-o")
-                .arg(format!(
-                    "ControlPath={}",
-                    before[0].join("master").display()
-                ))
-                .args(["-O", "stop", "r1"])
-                .output_async()
-                .await
-                .unwrap();
-            assert!(stop.status.success(), "-O stop: {stop:?}");
-            // the old master's sessions still carry the link: the runner's next ping comes through it
-            let target = d.clocks + 1;
-            skuld::wait_until_async("a ping after -O stop", WAIT, || {
-                d.pump();
-                std::future::ready((d.clocks >= target).then_some(()))
+        saman::entry(|b| {
+            saman::Executor::new(2).unwrap().block_on(async move {
+                let mut d = Drill::new(b, "ostop", "r1", "dedicated");
+                d.link().await;
+                d.submit(d.job("xostop", PARK, &[]));
+                d.parked("xostop").await;
+                d.sessions(b);
+                let before = d.masters();
+                assert_eq!(before.len(), 1, "{before:?}");
+                let config = generated::path(&d.dir.path().join("run"), "r1");
+                let stop = ratatoskr::proc::Command::new("ssh")
+                    .arg("-F")
+                    .arg(&config)
+                    .arg("-o")
+                    .arg(format!(
+                        "ControlPath={}",
+                        before[0].join("master").display()
+                    ))
+                    .args(["-O", "stop", "r1"])
+                    .output_async()
+                    .await
+                    .unwrap();
+                assert!(stop.status.success(), "-O stop: {stop:?}");
+                // the old master's sessions still carry the link: the runner's next ping comes through it
+                let target = d.clocks + 1;
+                skuld::wait_until_async("a ping after -O stop", WAIT, || {
+                    d.pump();
+                    std::future::ready((d.clocks >= target).then_some(()))
+                })
+                .await;
+                assert!(d.lost.is_empty(), "the link was lost: {:?}", d.lost);
+                assert!(d.q.runner_on_owner("r1").unwrap().state.is_ready());
+                d.sessions(b);
+                // the hub's next link: the stopped master answers no `-O check`, so a new one is dialed
+                d.unlink(b).await;
+                d.relink().await;
+                let after = d.masters();
+                assert_eq!(after.len(), 1, "{after:?}");
+                assert_ne!(before, after, "a new master");
+                let k = d.kept_as(b, "xostop", "running").await;
+                assert_eq!(k.attempt, 1);
+                assert_eq!(
+                    k.nonce,
+                    d.runner_nonce(b, "xostop", 1),
+                    "reattached by its nonce"
+                );
+                d.sessions(b);
+                d.release(b, "xostop");
+                let theirs = d.runner_log(b, "xostop", 1).await;
+                let (attempt, result) = d.done("xostop").await;
+                d.the_jobs_own_verdict(b, "xostop", attempt, &result, &theirs);
+                assert!(d.lost.is_empty(), "{:?}", d.lost);
+                d.end(b).await;
             })
-            .await;
-            assert!(d.lost.is_empty(), "the link was lost: {:?}", d.lost);
-            assert!(d.q.runner_on_owner("r1").unwrap().state.is_ready());
-            d.sessions();
-            // the hub's next link: the stopped master answers no `-O check`, so a new one is dialed
-            d.unlink().await;
-            d.relink().await;
-            let after = d.masters();
-            assert_eq!(after.len(), 1, "{after:?}");
-            assert_ne!(before, after, "a new master");
-            let k = d.kept_as("xostop", "running").await;
-            assert_eq!(k.attempt, 1);
-            assert_eq!(
-                k.nonce,
-                d.runner_nonce("xostop", 1),
-                "reattached by its nonce"
-            );
-            d.sessions();
-            d.release("xostop");
-            let theirs = d.runner_log("xostop", 1).await;
-            let (attempt, result) = d.done("xostop").await;
-            d.the_jobs_own_verdict("xostop", attempt, &result, &theirs);
-            assert!(d.lost.is_empty(), "{:?}", d.lost);
-            d.end().await;
         })
+        .unwrap()
     }
 
     /// [C] The network cut for 3 minutes under a keyed job with a network grant: the hub's connection to the runner
@@ -894,77 +897,81 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn network_cut_3_minutes_with_a_keyed_job() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            let mut d = Drill::new("cut", "r1", "dedicated");
-            let v = throwaway();
-            d.link().await;
-            d.hold(&v);
-            let probes = format!("{NET_PROBE}probe {UNLISTED}; probe {LISTED}");
-            let script = format!("test -n \"${KEY}\" && echo keyed; {probes}; {PARK}; {probes}");
-            let mut job = d.job("xcut", &script, &[KEY]);
-            job.place.net_hosts = vec![LISTED.into()];
-            d.submit(job);
-            d.parked("xcut").await;
-            assert_eq!(sent(&d.q, "xcut"), 1);
-            d.sessions();
-            let (_, sshd) = d.the_serve();
-            sh("r1", &format!("kill -STOP {sshd}"));
-            let why = d
-                .drive("the link lost", |_, _, lost| lost.first().cloned())
-                .await;
-            assert!(why.contains("no frame for 45 s"), "{why}");
-            // 3 minutes of the cut on the queue's clock
-            d.jump += 180;
-            d.pump();
-            let k = d.kept("xcut").await;
-            assert_eq!(k.len(), 1, "{k:?}");
-            assert_eq!((k[0].attempt, k[0].state.as_str()), (1, "detached"));
-            let row = d.q.row_on_owner("xcut").unwrap();
-            assert_eq!((row.machine.as_deref(), row.attempt), (Some("r1"), Some(1)));
-            assert!(d.outcomes.is_empty(), "{:?}", d.outcomes);
-            // the cut ends: the frozen connection is dead by now (ssh's keep-alive gave up on it), the hub dials again
-            if let Some(s) = d.q.session_on_owner("r1") {
-                s.close().await;
-            }
-            sh("r1", &format!("kill -KILL {sshd}"));
-            d.serve_gone().await;
-            d.relink().await;
-            let k = d.kept_as("xcut", "running").await;
-            assert_eq!(
-                k.nonce,
-                d.runner_nonce("xcut", 1),
-                "reattached by its nonce"
-            );
-            d.sessions();
-            d.release("xcut");
-            let theirs = d.runner_log("xcut", 1).await;
-            let (attempt, result) = d.done("xcut").await;
-            d.the_jobs_own_verdict("xcut", attempt, &result, &theirs);
-            assert!(theirs.starts_with(b"keyed\n"), "the job had its key");
-            // the proxy's answers, before the cut and after it
-            let log = String::from_utf8_lossy(&theirs);
-            let answers = |target: &str| -> Vec<String> {
-                let line = format!("net {target} ");
-                log.lines()
-                    .filter_map(|l| l.strip_prefix(line.as_str()).map(String::from))
-                    .collect()
-            };
-            assert_eq!(
-                answers(UNLISTED),
-                ["403", "403"],
-                "an unlisted host is refused"
-            );
-            let listed = answers(LISTED);
-            assert_eq!(listed.len(), 2, "{listed:?}");
-            assert!(
-                listed.iter().all(|c| !c.is_empty() && c != "403"),
-                "a listed host passes the allow-list: {listed:?}"
-            );
-            assert_eq!(sent(&d.q, "xcut"), 1, "its key was sent once");
-            assert_eq!(d.lost.len(), 1, "{:?}", d.lost);
-            d.no_key_bytes(&v);
-            d.end().await;
+        saman::entry(|b| {
+            saman::Executor::new(2).unwrap().block_on(async move {
+                let mut d = Drill::new(b, "cut", "r1", "dedicated");
+                let v = throwaway();
+                d.link().await;
+                d.hold(&v);
+                let probes = format!("{NET_PROBE}probe {UNLISTED}; probe {LISTED}");
+                let script =
+                    format!("test -n \"${KEY}\" && echo keyed; {probes}; {PARK}; {probes}");
+                let mut job = d.job("xcut", &script, &[KEY]);
+                job.place.net_hosts = vec![LISTED.into()];
+                d.submit(job);
+                d.parked("xcut").await;
+                assert_eq!(sent(&d.q, "xcut"), 1);
+                d.sessions(b);
+                let (_, sshd) = d.the_serve(b);
+                sh(b, "r1", &format!("kill -STOP {sshd}"));
+                let why = d
+                    .drive("the link lost", |_, _, lost| lost.first().cloned())
+                    .await;
+                assert!(why.contains("no frame for 45 s"), "{why}");
+                // 3 minutes of the cut on the queue's clock
+                d.jump += 180;
+                d.pump();
+                let k = d.kept(b, "xcut").await;
+                assert_eq!(k.len(), 1, "{k:?}");
+                assert_eq!((k[0].attempt, k[0].state.as_str()), (1, "detached"));
+                let row = d.q.row_on_owner("xcut").unwrap();
+                assert_eq!((row.machine.as_deref(), row.attempt), (Some("r1"), Some(1)));
+                assert!(d.outcomes.is_empty(), "{:?}", d.outcomes);
+                // the cut ends: the frozen connection is dead by now (ssh's keep-alive gave up on it), the hub dials again
+                if let Some(s) = d.q.session_on_owner("r1") {
+                    s.close().await;
+                }
+                sh(b, "r1", &format!("kill -KILL {sshd}"));
+                d.serve_gone(b).await;
+                d.relink().await;
+                let k = d.kept_as(b, "xcut", "running").await;
+                assert_eq!(
+                    k.nonce,
+                    d.runner_nonce(b, "xcut", 1),
+                    "reattached by its nonce"
+                );
+                d.sessions(b);
+                d.release(b, "xcut");
+                let theirs = d.runner_log(b, "xcut", 1).await;
+                let (attempt, result) = d.done("xcut").await;
+                d.the_jobs_own_verdict(b, "xcut", attempt, &result, &theirs);
+                assert!(theirs.starts_with(b"keyed\n"), "the job had its key");
+                // the proxy's answers, before the cut and after it
+                let log = String::from_utf8_lossy(&theirs);
+                let answers = |target: &str| -> Vec<String> {
+                    let line = format!("net {target} ");
+                    log.lines()
+                        .filter_map(|l| l.strip_prefix(line.as_str()).map(String::from))
+                        .collect()
+                };
+                assert_eq!(
+                    answers(UNLISTED),
+                    ["403", "403"],
+                    "an unlisted host is refused"
+                );
+                let listed = answers(LISTED);
+                assert_eq!(listed.len(), 2, "{listed:?}");
+                assert!(
+                    listed.iter().all(|c| !c.is_empty() && c != "403"),
+                    "a listed host passes the allow-list: {listed:?}"
+                );
+                assert_eq!(sent(&d.q, "xcut"), 1, "its key was sent once");
+                assert_eq!(d.lost.len(), 1, "{:?}", d.lost);
+                d.no_key_bytes(b, &v);
+                d.end(b).await;
+            })
         })
+        .unwrap()
     }
 
     /// [C] `serve` stopped for 5 minutes (a suspend): the hub calls the link lost after 45 s without a frame; 5
@@ -973,53 +980,56 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn serve_sigstopped_5_minutes() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            let mut d = Drill::new("suspend", "r1", "dedicated");
-            d.link().await;
-            d.submit(d.job("xsusp", PARK, &[]));
-            d.parked("xsusp").await;
-            d.sessions();
-            let (serve, _) = d.the_serve();
-            sh("r1", &format!("kill -STOP {serve}"));
-            let why = d
-                .drive("the link lost", |_, _, lost| lost.first().cloned())
-                .await;
-            assert!(why.contains("no frame for 45 s"), "{why}");
-            d.jump += 300;
-            d.pump();
-            let k = d.kept("xsusp").await;
-            assert_eq!(k.len(), 1, "{k:?}");
-            assert_eq!((k[0].attempt, k[0].state.as_str()), (1, "detached"));
-            assert!(d.outcomes.is_empty(), "{:?}", d.outcomes);
-            // the machine wakes: the hub has closed the old link, so `serve` finds its channel ended
-            if let Some(s) = d.q.session_on_owner("r1") {
-                s.close().await;
-            }
-            sh("r1", &format!("kill -CONT {serve}"));
-            d.serve_gone().await;
-            d.relink().await;
-            let k = d.kept_as("xsusp", "running").await;
-            assert_eq!(
-                k.nonce,
-                d.runner_nonce("xsusp", 1),
-                "reattached by its nonce"
-            );
-            d.sessions();
-            d.release("xsusp");
-            let theirs = d.runner_log("xsusp", 1).await;
-            let (attempt, result) = d.done("xsusp").await;
-            d.the_jobs_own_verdict("xsusp", attempt, &result, &theirs);
-            assert_eq!(d.lost.len(), 1, "{:?}", d.lost);
-            d.end().await;
+        saman::entry(|b| {
+            saman::Executor::new(2).unwrap().block_on(async move {
+                let mut d = Drill::new(b, "suspend", "r1", "dedicated");
+                d.link().await;
+                d.submit(d.job("xsusp", PARK, &[]));
+                d.parked("xsusp").await;
+                d.sessions(b);
+                let (serve, _) = d.the_serve(b);
+                sh(b, "r1", &format!("kill -STOP {serve}"));
+                let why = d
+                    .drive("the link lost", |_, _, lost| lost.first().cloned())
+                    .await;
+                assert!(why.contains("no frame for 45 s"), "{why}");
+                d.jump += 300;
+                d.pump();
+                let k = d.kept(b, "xsusp").await;
+                assert_eq!(k.len(), 1, "{k:?}");
+                assert_eq!((k[0].attempt, k[0].state.as_str()), (1, "detached"));
+                assert!(d.outcomes.is_empty(), "{:?}", d.outcomes);
+                // the machine wakes: the hub has closed the old link, so `serve` finds its channel ended
+                if let Some(s) = d.q.session_on_owner("r1") {
+                    s.close().await;
+                }
+                sh(b, "r1", &format!("kill -CONT {serve}"));
+                d.serve_gone(b).await;
+                d.relink().await;
+                let k = d.kept_as(b, "xsusp", "running").await;
+                assert_eq!(
+                    k.nonce,
+                    d.runner_nonce(b, "xsusp", 1),
+                    "reattached by its nonce"
+                );
+                d.sessions(b);
+                d.release(b, "xsusp");
+                let theirs = d.runner_log(b, "xsusp", 1).await;
+                let (attempt, result) = d.done("xsusp").await;
+                d.the_jobs_own_verdict(b, "xsusp", attempt, &result, &theirs);
+                assert_eq!(d.lost.len(), 1, "{:?}", d.lost);
+                d.end(b).await;
+            })
         })
+        .unwrap()
     }
 
     /// The hub stops (its queue, links and store) with a keyed job running, and starts again: a new transport resumes
     /// the master the old one left, the queue comes back from `runtime.db`, the runner lists the attempt at its
     /// `hello`. With EDITOR, the editor gives the keys back as it connects; without it, the hub asks for them
     /// (`runners/need-keys`) and the job's log and result wait, then come once the keys are given.
-    async fn restart(name: &str, editor: bool) {
-        let mut d = Drill::new(name, "r1", "dedicated");
+    async fn restart(b: &saman::Blocking, name: &str, editor: bool) {
+        let mut d = Drill::new(b, name, "r1", "dedicated");
         let v = throwaway();
         let id = format!("x{name}");
         d.link().await;
@@ -1028,13 +1038,13 @@ mod drill {
         d.submit(d.job(&id, &script, &[KEY]));
         d.parked(&id).await;
         assert_eq!(sent(&d.q, &id), 1);
-        let k = d.kept(&id).await;
+        let k = d.kept(b, &id).await;
         // started: `runtime.db` says so before the hub stops
         assert_eq!(k.len(), 1, "{k:?}");
         assert_eq!(k[0].state, "running", "{k:?}");
-        d.sessions();
+        d.sessions(b);
         // the hub stops: its link ends, its queue goes, its store shuts; the transport leaves the master for the next
-        d.unlink().await;
+        d.unlink(b).await;
         d.q.flush().await;
         d.q.end_off_runtime().await;
         let masters = d.masters();
@@ -1059,12 +1069,16 @@ mod drill {
         }
         d.link().await;
         assert_eq!(d.masters(), masters, "the master the old hub left");
-        let k = d.kept_as(&id, "running").await;
-        assert_eq!(k.nonce, d.runner_nonce(&id, 1), "reattached by its nonce");
-        d.sessions();
+        let k = d.kept_as(b, &id, "running").await;
+        assert_eq!(
+            k.nonce,
+            d.runner_nonce(b, &id, 1),
+            "reattached by its nonce"
+        );
+        d.sessions(b);
         let held = d.hub_log(&id);
-        d.release(&id);
-        let theirs = d.runner_log(&id, 1).await;
+        d.release(b, &id);
+        let theirs = d.runner_log(b, &id, 1).await;
         if !editor {
             // the job's log and result wait for its keys, and the user is asked for them
             let told = d.told.clone();
@@ -1080,20 +1094,23 @@ mod drill {
             d.hold(&v);
         }
         let (attempt, result) = d.done(&id).await;
-        d.the_jobs_own_verdict(&id, attempt, &result, &theirs);
+        d.the_jobs_own_verdict(b, &id, attempt, &result, &theirs);
         assert_eq!(sent(&d.q, &id), 0, "no key was sent again");
         assert!(d.lost.is_empty(), "{:?}", d.lost);
-        d.no_key_bytes(&v);
-        d.end().await;
+        d.no_key_bytes(b, &v);
+        d.end(b).await;
     }
 
     /// [C] A dev-hub restart while a keyed job runs, the editor connected: it gives the keys back at once.
     #[test]
     #[ignore = "fleet"]
     fn dev_hub_restart() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            restart("restart", true).await;
+        saman::entry(|b| {
+            saman::Executor::new(2).unwrap().block_on(async move {
+                restart(b, "restart", true).await;
+            })
         })
+        .unwrap()
     }
 
     /// [C] A dev-hub restart while a keyed job runs, with no editor: "needs your keys", and the job's log and verdict
@@ -1101,9 +1118,12 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn dev_hub_restart_without_the_editor() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            restart("restartne", false).await;
+        saman::entry(|b| {
+            saman::Executor::new(2).unwrap().block_on(async move {
+                restart(b, "restartne", false).await;
+            })
         })
+        .unwrap()
     }
 
     /// [C] Four jobs at once on one runner (`fleet.sh up --max-sessions 3`, the cap Tailscale SSH sets): they all run
@@ -1112,33 +1132,36 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn max_sessions_3() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            let mut d = Drill::new("maxs", "r1", "dedicated");
-            d.link().await;
-            let ids = ["xmax1", "xmax2", "xmax3", "xmax4"];
-            for id in ids {
-                d.submit(d.job(id, PARK, &[]));
-            }
-            for id in ids {
-                d.parked(id).await;
-            }
-            assert_eq!(d.q.runner_jobs_on_owner("r1"), 4);
-            assert_eq!(d.sessions(), 3, "the link's three sessions");
-            d.t.round_trip("r1")
-                .await
-                .expect("a round trip with the three sessions taken");
-            let mut theirs = vec![];
-            for id in ids {
-                d.release(id);
-                theirs.push(d.runner_log(id, 1).await);
-            }
-            for (id, log) in ids.iter().zip(theirs) {
-                let (attempt, result) = d.done(id).await;
-                d.the_jobs_own_verdict(id, attempt, &result, &log);
-            }
-            assert!(d.lost.is_empty(), "{:?}", d.lost);
-            d.end().await;
+        saman::entry(|b| {
+            saman::Executor::new(2).unwrap().block_on(async move {
+                let mut d = Drill::new(b, "maxs", "r1", "dedicated");
+                d.link().await;
+                let ids = ["xmax1", "xmax2", "xmax3", "xmax4"];
+                for id in ids {
+                    d.submit(d.job(id, PARK, &[]));
+                }
+                for id in ids {
+                    d.parked(id).await;
+                }
+                assert_eq!(d.q.runner_jobs_on_owner("r1"), 4);
+                assert_eq!(d.sessions(b), 3, "the link's three sessions");
+                d.t.round_trip("r1")
+                    .await
+                    .expect("a round trip with the three sessions taken");
+                let mut theirs = vec![];
+                for id in ids {
+                    d.release(b, id);
+                    theirs.push(d.runner_log(b, id, 1).await);
+                }
+                for (id, log) in ids.iter().zip(theirs) {
+                    let (attempt, result) = d.done(id).await;
+                    d.the_jobs_own_verdict(b, id, attempt, &result, &log);
+                }
+                assert!(d.lost.is_empty(), "{:?}", d.lost);
+                d.end(b).await;
+            })
         })
+        .unwrap()
     }
 
     /// [C] The runner's disk falls below its floor during a job (its folder's figures, as a test build reads them):
@@ -1146,31 +1169,35 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn disk_full_during_a_job() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            let mut d = Drill::new("disk", "r1", "dedicated");
-            d.link().await;
-            d.submit(d.job(
-                "xdisk",
-                "echo parked; while :; do echo grows; sleep 1; done",
-                &[],
-            ));
-            d.parked("xdisk").await;
-            let full = QUIET_MACHINE.replace("\"disk_free_gb\": 100", "\"disk_free_gb\": 5");
-            sh(
-                "r1",
-                &format!("printf %s '{full}' > {}/test-machine.json", d.root),
-            );
-            let (attempt, result) = d.done("xdisk").await;
-            assert_eq!(
-                (attempt, &result["verdict"]),
-                (1, &json!({"Infra": forseti::classify::infra::DISK})),
-                "{result}"
-            );
-            assert!(d.lost.is_empty(), "{:?}", d.lost);
-            d.sessions();
-            assert!(d.sessions_max <= 3);
-            d.end().await;
+        saman::entry(|b| {
+            saman::Executor::new(2).unwrap().block_on(async move {
+                let mut d = Drill::new(b, "disk", "r1", "dedicated");
+                d.link().await;
+                d.submit(d.job(
+                    "xdisk",
+                    "echo parked; while :; do echo grows; sleep 1; done",
+                    &[],
+                ));
+                d.parked("xdisk").await;
+                let full = QUIET_MACHINE.replace("\"disk_free_gb\": 100", "\"disk_free_gb\": 5");
+                sh(
+                    b,
+                    "r1",
+                    &format!("printf %s '{full}' > {}/test-machine.json", d.root),
+                );
+                let (attempt, result) = d.done("xdisk").await;
+                assert_eq!(
+                    (attempt, &result["verdict"]),
+                    (1, &json!({"Infra": forseti::classify::infra::DISK})),
+                    "{result}"
+                );
+                assert!(d.lost.is_empty(), "{:?}", d.lost);
+                d.sessions(b);
+                assert!(d.sessions_max <= 3);
+                d.end(b).await;
+            })
         })
+        .unwrap()
     }
 
     /// [C] §4.8 on a real runner: two idle build dirs past their age in the runner's register, reported at hello. On
@@ -1179,8 +1206,8 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn fleet_guard_evicts_an_idle_build_dir_on_order() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            let mut d = Drill::new("guard", "r1", "dedicated");
+        saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+            let mut d = Drill::new(b, "guard", "r1", "dedicated");
             let item = |sid: &str| {
                 format!(
                     r#"{{"item": {{"id": "build:{sid}", "kind": "build-dir", "owner": "p", "machine": "", "bytes": 1000000, "last_used": 1, "created": 1, "name": null, "budget_bytes": null, "trust": "Private"}}, "rel": "slots-target/{sid}", "measured": 0}}"#
@@ -1192,6 +1219,7 @@ mod drill {
                 item("sy")
             );
             sh(
+                b,
                 "r1",
                 &format!(
                     "mkdir -p {r}/slots-target/sx {r}/slots-target/sy {r}/stray && echo x > {r}/slots-target/sx/f \
@@ -1219,6 +1247,7 @@ mod drill {
             })
             .await;
             let left = sh(
+                b,
                 "r1",
                 &format!(
                     "ls {r}/slots-target; test -d {r}/stray && echo stray",
@@ -1230,8 +1259,9 @@ mod drill {
                 vec!["sy", "stray"]
             );
             assert!(d.lost.is_empty(), "{:?}", d.lost);
-            d.end().await;
-        })
+            d.end(b).await;
+        }))
+        .unwrap()
     }
 
     /// [C] The runner's memory falls into danger during a job on a `workstation` runner (its folder's figures): its
@@ -1239,41 +1269,47 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn ladder_kill_is_infra_not_red() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            let mut d = Drill::new("ladder", "r1", "workstation");
-            d.link().await;
-            d.submit(d.job(
-                "xladder",
-                "echo parked; mkfifo /tmp/gate; read x < /tmp/gate",
-                &[],
-            ));
-            d.parked("xladder").await;
-            let danger =
-                QUIET_MACHINE.replace("\"mem_available_mib\": 8192", "\"mem_available_mib\": 512");
-            sh(
-                "r1",
-                &format!("printf %s '{danger}' > {}/test-machine.json", d.root),
-            );
-            let (attempt, result) = d.done("xladder").await;
-            assert_eq!(
-                (attempt, &result["verdict"]),
-                (1, &json!({"Infra": forseti::classify::infra::KILLED})),
-                "{result}"
-            );
-            assert!(d.lost.is_empty(), "{:?}", d.lost);
-            d.sessions();
-            assert!(d.sessions_max <= 3);
-            d.end().await;
+        saman::entry(|b| {
+            saman::Executor::new(2).unwrap().block_on(async move {
+                let mut d = Drill::new(b, "ladder", "r1", "workstation");
+                d.link().await;
+                d.submit(d.job(
+                    "xladder",
+                    "echo parked; mkfifo /tmp/gate; read x < /tmp/gate",
+                    &[],
+                ));
+                d.parked("xladder").await;
+                let danger = QUIET_MACHINE
+                    .replace("\"mem_available_mib\": 8192", "\"mem_available_mib\": 512");
+                sh(
+                    b,
+                    "r1",
+                    &format!("printf %s '{danger}' > {}/test-machine.json", d.root),
+                );
+                let (attempt, result) = d.done("xladder").await;
+                assert_eq!(
+                    (attempt, &result["verdict"]),
+                    (1, &json!({"Infra": forseti::classify::infra::KILLED})),
+                    "{result}"
+                );
+                assert!(d.lost.is_empty(), "{:?}", d.lost);
+                d.sessions(b);
+                assert!(d.sessions_max <= 3);
+                d.end(b).await;
+            })
         })
+        .unwrap()
     }
 
     /// The other hub's job and its reservation on r1 go at the end of the row, failed or not: a live one would stand
-    /// in the next rows' ladders.
-    struct OtherHubGoes;
+    /// in the next rows' ladders. It is made on the row's entry thread, outside its runtime, and holds its token: its drop
+    /// runs there, after the runtime ended (or as the row's panic leaves it).
+    struct OtherHubGoes<'a>(&'a saman::Blocking);
 
-    impl Drop for OtherHubGoes {
+    impl Drop for OtherHubGoes<'_> {
         fn drop(&mut self) {
             ssh(
+                self.0,
                 "r1",
                 "systemctl --user stop dr-other-hub; \
                  rm -f $XDG_RUNTIME_DIR/forseti/reservations/drgnx-hub-other.xother-1.json",
@@ -1288,8 +1324,10 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn ladder_beside_another_hub_acts_by_the_counting_rule() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-        let mut d = Drill::new("ladder2", "r1", "workstation");
+        saman::entry(|b| {
+        let _gone = OtherHubGoes(b);
+            saman::Executor::new(2).unwrap().block_on(async move {
+        let mut d = Drill::new(b, "ladder2", "r1", "workstation");
         d.link().await;
         d.submit(d.job(
             "xladder2",
@@ -1299,29 +1337,32 @@ mod drill {
         d.parked("xladder2").await;
         let dir = "$XDG_RUNTIME_DIR/forseti/reservations";
         let ours: Value = serde_json::from_str(&sh(
+            b,
             "r1",
             &format!("cat {dir}/drgnx-hub-ladder2.xladder2-1.json"),
         ))
         .unwrap();
         let reserve = ours["reserve_mib"].as_u64().unwrap() - 1;
-        let _gone = OtherHubGoes;
         let other = sh(
+            b,
             "r1",
             "systemd-run --user --quiet --collect --unit=dr-other-hub sleep 600 && \
              systemctl --user show -p MainPID --value dr-other-hub",
         );
-        let start = sh("r1", &format!("cut -d' ' -f22 /proc/{other}/stat"));
-        let boot = sh("r1", "cat /proc/sys/kernel/random/boot_id");
+        let start = sh(b, "r1",&format!("cut -d' ' -f22 /proc/{other}/stat"));
+        let boot = sh(b, "r1","cat /proc/sys/kernel/random/boot_id");
         let r = json!({"scheduler": "drgnx-hub-other", "pid": other.parse::<u32>().unwrap(), "boot_id": boot,
                        "start_time": start.parse::<u64>().unwrap(), "job": "xother-1", "reserve_mib": reserve,
                        "current_mib": 0, "expires": now() + 3600});
         sh(
+            b,
             "r1",
             &format!("printf %s '{r}' > {dir}/drgnx-hub-other.xother-1.json"),
         );
         let danger =
             QUIET_MACHINE.replace("\"mem_available_mib\": 8192", "\"mem_available_mib\": 512");
         sh(
+            b,
             "r1",
             &format!("printf %s '{danger}' > {}/test-machine.json", d.root),
         );
@@ -1331,8 +1372,10 @@ mod drill {
             (1, &json!({"Infra": forseti::classify::infra::KILLED})),
             "{result}"
         );
-        d.end().await;
-})
+        d.end(b).await;
+        })
+        })
+        .unwrap()
     }
 
     /// [C] The runner's host key changes while a job runs there: its connection ends (the hub hears the channel end),
@@ -1342,88 +1385,93 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn host_key_change_needs_login() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            let mut d = Drill::new("hostkey", "r1", "dedicated");
-            d.link().await;
-            d.submit(d.job("xhost", PARK, &[]));
-            d.parked("xhost").await;
-            d.sessions();
-            let known = d.dir.path().join("known_hosts");
-            let good = eitri::fs::read_to_string_async(&known).await.unwrap();
-            let other = d.dir.path().join("other");
-            let made = ratatoskr::proc::Command::new("ssh-keygen")
-                .args(["-q", "-t", "ed25519", "-N", ""])
-                .arg("-f")
-                .arg(&other)
-                .status_async()
-                .await
-                .unwrap();
-            assert!(made.success());
-            let key = eitri::fs::read_to_string_async(other.with_extension("pub"))
-                .await
-                .unwrap();
-            let key: Vec<&str> = key.split_whitespace().take(2).collect();
-            let changed: String = good
-                .lines()
-                .map(|l| match l.split_whitespace().next() {
-                    Some(h) if h.split(',').any(|h| h == "r1") => format!("r1 {}\n", key.join(" ")),
-                    _ => format!("{l}\n"),
-                })
-                .collect();
-            // the runner's connection ends under the link
-            let (_, sshd) = d.the_serve();
-            sh("r1", &format!("kill -KILL {sshd}"));
-            let why = d
-                .drive("the link lost", |_, _, lost| lost.first().cloned())
-                .await;
-            assert!(why.contains("without bye"), "{why}");
-            d.serve_gone().await;
-            if let Some(s) = d.q.session_on_owner("r1") {
-                s.close().await;
-            }
-            // the runner comes back with another host key (here: the hub's known key no longer matches it; this row's own
-            // ssh, which shares the known hosts, waits until the key is accepted again)
-            eitri::fs::write_async(&known, &changed).await.unwrap();
-            // the hub's dial, as the registry's: refused, and the runner waits for the user
-            match d.q.dial(&*d.t, &d.cfg(), d.remote()).await {
-                Err(LinkError::HostKeyChanged) => {}
-                Err(e) => panic!("{e}"),
-                Ok(()) => panic!("a changed host key was accepted"),
-            }
-            assert_eq!(
-                eitri::fs::read_to_string_async(&known).await.unwrap(),
-                changed,
-                "never accepted"
-            );
-            d.pump();
-            assert_eq!(
-                d.q.runner_on_owner("r1").unwrap().state.text(),
-                "needs a login: ssh r1 true"
-            );
-            let k = d.kept("xhost").await;
-            assert_eq!((k.len(), k[0].state.as_str()), (1, "detached"), "{k:?}");
-            // the user logs in and accepts the runner's key
-            eitri::fs::write_async(&known, &good).await.unwrap();
-            d.relink().await;
-            let k = d.kept_as("xhost", "running").await;
-            assert_eq!(
-                k.nonce,
-                d.runner_nonce("xhost", 1),
-                "reattached by its nonce"
-            );
-            d.release("xhost");
-            let theirs = d.runner_log("xhost", 1).await;
-            let (attempt, result) = d.done("xhost").await;
-            d.the_jobs_own_verdict("xhost", attempt, &result, &theirs);
-            assert_eq!(d.lost.len(), 1, "{:?}", d.lost);
-            d.end().await;
+        saman::entry(|b| {
+            saman::Executor::new(2).unwrap().block_on(async move {
+                let mut d = Drill::new(b, "hostkey", "r1", "dedicated");
+                d.link().await;
+                d.submit(d.job("xhost", PARK, &[]));
+                d.parked("xhost").await;
+                d.sessions(b);
+                let known = d.dir.path().join("known_hosts");
+                let good = eitri::fs::read_to_string_async(&known).await.unwrap();
+                let other = d.dir.path().join("other");
+                let made = ratatoskr::proc::Command::new("ssh-keygen")
+                    .args(["-q", "-t", "ed25519", "-N", ""])
+                    .arg("-f")
+                    .arg(&other)
+                    .status_async()
+                    .await
+                    .unwrap();
+                assert!(made.success());
+                let key = eitri::fs::read_to_string_async(other.with_extension("pub"))
+                    .await
+                    .unwrap();
+                let key: Vec<&str> = key.split_whitespace().take(2).collect();
+                let changed: String = good
+                    .lines()
+                    .map(|l| match l.split_whitespace().next() {
+                        Some(h) if h.split(',').any(|h| h == "r1") => {
+                            format!("r1 {}\n", key.join(" "))
+                        }
+                        _ => format!("{l}\n"),
+                    })
+                    .collect();
+                // the runner's connection ends under the link
+                let (_, sshd) = d.the_serve(b);
+                sh(b, "r1", &format!("kill -KILL {sshd}"));
+                let why = d
+                    .drive("the link lost", |_, _, lost| lost.first().cloned())
+                    .await;
+                assert!(why.contains("without bye"), "{why}");
+                d.serve_gone(b).await;
+                if let Some(s) = d.q.session_on_owner("r1") {
+                    s.close().await;
+                }
+                // the runner comes back with another host key (here: the hub's known key no longer matches it; this row's own
+                // ssh, which shares the known hosts, waits until the key is accepted again)
+                eitri::fs::write_async(&known, &changed).await.unwrap();
+                // the hub's dial, as the registry's: refused, and the runner waits for the user
+                match d.q.dial(&*d.t, &d.cfg(), d.remote()).await {
+                    Err(LinkError::HostKeyChanged) => {}
+                    Err(e) => panic!("{e}"),
+                    Ok(()) => panic!("a changed host key was accepted"),
+                }
+                assert_eq!(
+                    eitri::fs::read_to_string_async(&known).await.unwrap(),
+                    changed,
+                    "never accepted"
+                );
+                d.pump();
+                assert_eq!(
+                    d.q.runner_on_owner("r1").unwrap().state.text(),
+                    "needs a login: ssh r1 true"
+                );
+                let k = d.kept(b, "xhost").await;
+                assert_eq!((k.len(), k[0].state.as_str()), (1, "detached"), "{k:?}");
+                // the user logs in and accepts the runner's key
+                eitri::fs::write_async(&known, &good).await.unwrap();
+                d.relink().await;
+                let k = d.kept_as(b, "xhost", "running").await;
+                assert_eq!(
+                    k.nonce,
+                    d.runner_nonce(b, "xhost", 1),
+                    "reattached by its nonce"
+                );
+                d.release(b, "xhost");
+                let theirs = d.runner_log(b, "xhost", 1).await;
+                let (attempt, result) = d.done("xhost").await;
+                d.the_jobs_own_verdict(b, "xhost", attempt, &result, &theirs);
+                assert_eq!(d.lost.len(), 1, "{:?}", d.lost);
+                d.end(b).await;
+            })
         })
+        .unwrap()
     }
 
     /// The runners' linger turned on or off (WORD `enable` or `disable`) through the fleet's share, as the image's
     /// `fleet-linger` and `fleet-nolinger` units read it (the rows run as `runner` and can't be root there); returns once
     /// runner 1 says so, with the file gone again.
-    async fn set_linger(word: &str) {
+    async fn set_linger(b: &saman::Blocking, word: &str) {
         let share = PathBuf::from(std::env::var("DRGNX_FLEET_SHARE").unwrap());
         for w in ["enable", "disable"] {
             annall::done(
@@ -1436,6 +1484,7 @@ mod drill {
         let want = if word == "enable" { "yes" } else { "no" };
         skuld::wait_until_async(&format!("linger {want} on r1"), WAIT, || {
             let said = sh(
+                b,
                 "r1",
                 "loginctl show-user $(id -u) --property=Linger --value",
             );
@@ -1445,10 +1494,11 @@ mod drill {
         std::fs::remove_file(&file).unwrap();
     }
 
-    /// Puts linger back on when a row that turned it off fails before it did so itself.
-    struct LingerBack;
+    /// Puts linger back on when a row that turned it off fails before it did so itself. Made on the row's entry thread
+    /// with its token, as [`OtherHubGoes`].
+    struct LingerBack<'a>(&'a saman::Blocking);
 
-    impl Drop for LingerBack {
+    impl Drop for LingerBack<'_> {
         fn drop(&mut self) {
             if !std::thread::panicking() {
                 return;
@@ -1459,7 +1509,7 @@ mod drill {
                 "std::fs::remove_file",
             );
             annall::done(
-                eitri::fs::write(share.join("enable-linger"), b""),
+                eitri::fs::write(self.0, share.join("enable-linger"), b""),
                 "eitri::fs::write",
             );
         }
@@ -1472,39 +1522,43 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn linger_removed_between_two_hellos() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            let mut d = Drill::new("nolinger", "r1", "dedicated");
-            let _back = LingerBack;
-            d.link().await;
-            d.submit(d.job("xnolinger", PARK, &[]));
-            d.parked("xnolinger").await;
-            let k = d.kept("xnolinger").await;
-            assert_eq!((k.len(), k[0].state.as_str()), (1, "running"), "{k:?}");
-            // linger goes; the hub's next link (on the same master: the login stays) says so at its hello
-            set_linger("disable").await;
-            d.unlink().await;
-            d.relink().await;
-            // the login ends: the link is lost, and the attempt goes back to the queue at once
-            let (_, sshd) = d.the_serve();
-            sh("r1", &format!("kill -KILL {sshd}"));
-            let why = d
-                .drive("the link lost", |_, _, lost| lost.first().cloned())
-                .await;
-            assert!(why.contains("without bye"), "{why}");
-            let k = d.kept_as("xnolinger", "requeued").await;
-            assert_eq!(k.attempt, 1);
-            assert_eq!(d.jump, 0, "no time passed on the queue's clock");
-            assert!(d.outcomes.is_empty(), "no verdict: {:?}", d.outcomes);
-            set_linger("enable").await;
-            sh(
-                "r1",
-                &format!(
-                    "podman rm -f -t 0 {}-xnolinger >/dev/null 2>&1; true",
-                    d.prefix
-                ),
-            );
-            d.end().await;
+        saman::entry(|b| {
+            let _back = LingerBack(b);
+            saman::Executor::new(2).unwrap().block_on(async move {
+                let mut d = Drill::new(b, "nolinger", "r1", "dedicated");
+                d.link().await;
+                d.submit(d.job("xnolinger", PARK, &[]));
+                d.parked("xnolinger").await;
+                let k = d.kept(b, "xnolinger").await;
+                assert_eq!((k.len(), k[0].state.as_str()), (1, "running"), "{k:?}");
+                // linger goes; the hub's next link (on the same master: the login stays) says so at its hello
+                set_linger(b, "disable").await;
+                d.unlink(b).await;
+                d.relink().await;
+                // the login ends: the link is lost, and the attempt goes back to the queue at once
+                let (_, sshd) = d.the_serve(b);
+                sh(b, "r1", &format!("kill -KILL {sshd}"));
+                let why = d
+                    .drive("the link lost", |_, _, lost| lost.first().cloned())
+                    .await;
+                assert!(why.contains("without bye"), "{why}");
+                let k = d.kept_as(b, "xnolinger", "requeued").await;
+                assert_eq!(k.attempt, 1);
+                assert_eq!(d.jump, 0, "no time passed on the queue's clock");
+                assert!(d.outcomes.is_empty(), "no verdict: {:?}", d.outcomes);
+                set_linger(b, "enable").await;
+                sh(
+                    b,
+                    "r1",
+                    &format!(
+                        "podman rm -f -t 0 {}-xnolinger >/dev/null 2>&1; true",
+                        d.prefix
+                    ),
+                );
+                d.end(b).await;
+            })
         })
+        .unwrap()
     }
 
     /// The wall time of SET jobs (each a few seconds of the shell's own work) over RUNNERS, from the first submit to
@@ -1512,17 +1566,18 @@ mod drill {
     /// the fake runners share their host's cores, and a job of one core would let one runner run the whole set at
     /// once, leaving a second runner nothing to add.
     async fn set_wall(
+        b: &saman::Blocking,
         name: &str,
         runners: &[&str],
         set: usize,
         clock: &dyn Fn() -> stund::real::Instant,
     ) -> std::time::Duration {
-        let mut d = Drill::new(name, runners[0], "dedicated");
+        let mut d = Drill::new(b, name, runners[0], "dedicated");
         d.a_set = true;
         d.link().await;
         let mut more = vec![];
         for r in &runners[1..] {
-            let root = root(r, &format!("dr-{name}"));
+            let root = root(b, r, &format!("dr-{name}"));
             let mut c = d.cfg();
             c.name = r.to_string();
             c.host = r.to_string();
@@ -1554,7 +1609,7 @@ mod drill {
         })
         .await;
         let work = "i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; echo done";
-        let cores: u32 = sh(runners[0], "nproc").parse().unwrap();
+        let cores: u32 = sh(b, runners[0], "nproc").parse().unwrap();
         let start = clock();
         for i in 0..set {
             // each job its own command, so none has history: a small job with history skips the gap, and the set
@@ -1583,7 +1638,7 @@ mod drill {
             }
             d.t.stop(r).await;
         }
-        d.end().await;
+        d.end(b).await;
         wall
     }
 
@@ -1594,19 +1649,22 @@ mod drill {
     #[test]
     #[ignore = "timing: fleet throughput"]
     fn a_set_spreads_over_two_runners_within_its_bound() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            const SET: usize = (WAIT / 2 / forseti::admit::START_GAP_S) as usize + 1;
-            let clock = stund::real::instant;
-            let one = set_wall("set1", &["r1"], SET, &clock).await;
-            let two = set_wall("set2", &["r1", "r2"], SET, &clock).await;
-            annall::out_line(&format!(
-                "the set of {SET}: one runner {one:?}, two {two:?}"
-            ));
-            assert!(
-                two.as_secs_f64() <= 0.6 * one.as_secs_f64(),
-                "two runners took {two:?}, one took {one:?}"
-            );
+        saman::entry(|b| {
+            saman::Executor::new(2).unwrap().block_on(async move {
+                const SET: usize = (WAIT / 2 / forseti::admit::START_GAP_S) as usize + 1;
+                let clock = stund::real::instant;
+                let one = set_wall(b, "set1", &["r1"], SET, &clock).await;
+                let two = set_wall(b, "set2", &["r1", "r2"], SET, &clock).await;
+                annall::out_line(&format!(
+                    "the set of {SET}: one runner {one:?}, two {two:?}"
+                ));
+                assert!(
+                    two.as_secs_f64() <= 0.6 * one.as_secs_f64(),
+                    "two runners took {two:?}, one took {one:?}"
+                );
+            })
         })
+        .unwrap()
     }
 
     /// [C] (design §5.2 item 2, the repin deadlock of 2026-11-17): a runner with room for two, an image job and four
@@ -1615,44 +1673,47 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn the_repin_deadlock_cannot_happen() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            let mut d = Drill::new("needs", "r1", "dedicated");
-            d.link().await;
-            let cores: u32 = sh("r1", "nproc").parse().unwrap();
-            let half = Range {
-                min: (cores / 2).max(1),
-                max: (cores / 2).max(1),
-            };
-            for i in 0..4 {
-                let mut consumer = d.job(&format!("use{i}"), "echo used", &[]);
-                consumer.spec.cores = half;
-                consumer.spec.needs = vec![forseti::JobId("img".into())];
-                d.submit(consumer);
-            }
-            let mut img = d.job("img", "sleep 20; echo built", &[]);
-            img.spec.cores = half;
-            d.submit(img);
-            let ended: Vec<String> = d
-                .drive("every verdict", |_, o, _| {
-                    let ended: Vec<String> = o
-                        .iter()
-                        .filter_map(|o| match o {
-                            Outcome::Done { id, result, .. } => {
-                                assert_eq!(result["verdict"], "Pass", "{id}: {result}");
-                                Some(id.clone())
-                            }
-                            _ => None,
-                        })
-                        .collect();
-                    (ended.len() == 5).then_some(ended)
-                })
-                .await;
-            assert_eq!(
-                ended[0], "img",
-                "a consumer ended before the job it needs: {ended:?}"
-            );
-            d.end().await;
+        saman::entry(|b| {
+            saman::Executor::new(2).unwrap().block_on(async move {
+                let mut d = Drill::new(b, "needs", "r1", "dedicated");
+                d.link().await;
+                let cores: u32 = sh(b, "r1", "nproc").parse().unwrap();
+                let half = Range {
+                    min: (cores / 2).max(1),
+                    max: (cores / 2).max(1),
+                };
+                for i in 0..4 {
+                    let mut consumer = d.job(&format!("use{i}"), "echo used", &[]);
+                    consumer.spec.cores = half;
+                    consumer.spec.needs = vec![forseti::JobId("img".into())];
+                    d.submit(consumer);
+                }
+                let mut img = d.job("img", "sleep 20; echo built", &[]);
+                img.spec.cores = half;
+                d.submit(img);
+                let ended: Vec<String> = d
+                    .drive("every verdict", |_, o, _| {
+                        let ended: Vec<String> = o
+                            .iter()
+                            .filter_map(|o| match o {
+                                Outcome::Done { id, result, .. } => {
+                                    assert_eq!(result["verdict"], "Pass", "{id}: {result}");
+                                    Some(id.clone())
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        (ended.len() == 5).then_some(ended)
+                    })
+                    .await;
+                assert_eq!(
+                    ended[0], "img",
+                    "a consumer ended before the job it needs: {ended:?}"
+                );
+                d.end(b).await;
+            })
         })
+        .unwrap()
     }
 }
 
@@ -1663,16 +1724,21 @@ mod net {
 
     /// Job ID on R1 with a grant listing [`LISTED`], whose script SCRIPT parks: what the runner holds while it
     /// runs (its podman containers' names), then its log after release, once it ended with its own verdict.
-    async fn run_parked(d: &mut Drill, id: &str, script: &str) -> (Vec<String>, String) {
+    async fn run_parked(
+        b: &saman::Blocking,
+        d: &mut Drill,
+        id: &str,
+        script: &str,
+    ) -> (Vec<String>, String) {
         let mut job = d.job(id, &format!("{script}; {PARK}"), &[]);
         job.place.net_hosts = vec![LISTED.into()];
         d.submit(job);
         d.parked(id).await;
-        let during = names(&d.runner);
-        d.release(id);
-        let theirs = d.runner_log(id, 1).await;
+        let during = names(b, &d.runner);
+        d.release(b, id);
+        let theirs = d.runner_log(b, id, 1).await;
         let (attempt, result) = d.done(id).await;
-        d.the_jobs_own_verdict(id, attempt, &result, &theirs);
+        d.the_jobs_own_verdict(b, id, attempt, &result, &theirs);
         (during, String::from_utf8_lossy(&theirs).into_owned())
     }
 
@@ -1698,14 +1764,14 @@ mod net {
     #[test]
     #[ignore = "fleet"]
     fn a_networked_runner_job_reaches_only_its_list() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-        let mut d = Drill::new("netl", "r1", "dedicated");
+        saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+        let mut d = Drill::new(b, "netl", "r1", "dedicated");
         d.link().await;
         let script = format!(
             "{NET_PROBE}probe {UNLISTED}; probe {LISTED}; echo \"ifaces $(sed -n '3,$s/:.*//p' /proc/net/dev | tr -d ' ' | tr '\\n' ' ')\"; \
              if (exec 3<>/dev/tcp/1.1.1.1/80) 2>/dev/null; then echo direct open; else echo direct refused; fi"
         );
-        let (_, log) = run_parked(&mut d, "xnetl", &script).await;
+        let (_, log) = run_parked(b, &mut d,"xnetl", &script).await;
         assert_eq!(answers(&log, UNLISTED), ["403"], "{log}");
         let listed = answers(&log, LISTED);
         assert!(
@@ -1714,8 +1780,9 @@ mod net {
         );
         assert!(log.lines().any(|l| l.trim_end() == "ifaces lo"), "{log}");
         assert!(log.lines().any(|l| l == "direct refused"), "{log}");
-        d.end().await;
-})
+        d.end(b).await;
+        }))
+        .unwrap()
     }
 
     /// [C] While a networked runner job runs, its sidecar runs beside it; once it ended, neither the job's
@@ -1723,24 +1790,27 @@ mod net {
     #[test]
     #[ignore = "fleet"]
     fn the_runner_job_leaves_no_sidecar() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            let mut d = Drill::new("nets", "r1", "dedicated");
-            d.link().await;
-            let (during, _) = run_parked(&mut d, "xnets", "true").await;
-            let job = format!("{}-xnets", d.prefix);
-            assert!(during.contains(&job), "{during:?}");
-            assert!(
-                during
-                    .iter()
-                    .any(|n| n.contains("-px-") && n.ends_with("xnets")),
-                "the sidecar ran beside the job: {during:?}"
-            );
-            let mine = |n: &String| n.ends_with("xnets");
-            skuld::wait_until("the job's containers are gone", 60, || {
-                (!names(&d.runner).iter().any(mine)).then_some(())
-            });
-            d.end().await;
+        saman::entry(|b| {
+            saman::Executor::new(2).unwrap().block_on(async move {
+                let mut d = Drill::new(b, "nets", "r1", "dedicated");
+                d.link().await;
+                let (during, _) = run_parked(b, &mut d, "xnets", "true").await;
+                let job = format!("{}-xnets", d.prefix);
+                assert!(during.contains(&job), "{during:?}");
+                assert!(
+                    during
+                        .iter()
+                        .any(|n| n.contains("-px-") && n.ends_with("xnets")),
+                    "the sidecar ran beside the job: {during:?}"
+                );
+                let mine = |n: &String| n.ends_with("xnets");
+                skuld::wait_until("the job's containers are gone", 60, || {
+                    (!names(b, &d.runner).iter().any(mine)).then_some(())
+                });
+                d.end(b).await;
+            })
         })
+        .unwrap()
     }
 
     /// [C] A runner job never reaches the reserved host: its proxy refuses `host.drgnx.internal` (a runner has no
@@ -1748,21 +1818,25 @@ mod net {
     #[test]
     #[ignore = "fleet"]
     fn reserved_host_is_refused_on_a_runner() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            let mut d = Drill::new("netr", "r1", "dedicated");
-            d.link().await;
-            let script =
-                format!("{NET_PROBE}probe host.drgnx.internal:22; probe host.drgnx.internal:8080");
-            let (_, log) = run_parked(&mut d, "xnetr", &script).await;
-            for p in ["22", "8080"] {
-                assert_eq!(
-                    answers(&log, &format!("host.drgnx.internal:{p}")),
-                    ["403"],
-                    "{log}"
+        saman::entry(|b| {
+            saman::Executor::new(2).unwrap().block_on(async move {
+                let mut d = Drill::new(b, "netr", "r1", "dedicated");
+                d.link().await;
+                let script = format!(
+                    "{NET_PROBE}probe host.drgnx.internal:22; probe host.drgnx.internal:8080"
                 );
-            }
-            d.end().await;
+                let (_, log) = run_parked(b, &mut d, "xnetr", &script).await;
+                for p in ["22", "8080"] {
+                    assert_eq!(
+                        answers(&log, &format!("host.drgnx.internal:{p}")),
+                        ["403"],
+                        "{log}"
+                    );
+                }
+                d.end(b).await;
+            })
         })
+        .unwrap()
     }
 }
 
@@ -1897,8 +1971,8 @@ mod artifact_rows {
     #[test]
     #[ignore = "fleet"]
     fn a_command_artifact_mounts_read_only_at_its_placeholder() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            let mut d = Drill::new("artc", "r1", "dedicated");
+        saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+            let mut d = Drill::new(b, "artc", "r1", "dedicated");
             d.link().await;
             let k = key('c');
             let build = command_build(&d, &k, "gen", "echo hello > {out}/f");
@@ -1914,8 +1988,9 @@ mod artifact_rows {
             assert!(log.lines().any(|l| l == "hello"), "{log}");
             assert!(log.lines().any(|l| l == "readonly"), "{log}");
             assert!(!log.contains("wrote"), "{log}");
-            d.end().await;
-        })
+            d.end(b).await;
+        }))
+        .unwrap()
     }
 
     /// A job of ROLE using the cache `cc` (shared), running SCRIPT.
@@ -1942,8 +2017,8 @@ mod artifact_rows {
     #[test]
     #[ignore = "fleet"]
     fn an_authors_planted_ccache_entry_never_reaches_a_gate() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            let mut d = Drill::new("artk", "r1", "dedicated");
+        saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+            let mut d = Drill::new(b, "artk", "r1", "dedicated");
             d.link().await;
             let g1 = cache_job(&d, "xg1", Role::Gate, "echo gate > {cache:cc}/g");
             let (r, log) = run(&mut d, g1).await;
@@ -1963,8 +2038,9 @@ mod artifact_rows {
             let (r, log) = run(&mut d, g2).await;
             passed(&r, &log);
             assert!(log.lines().any(|l| l == "has g"), "{log}");
-            d.end().await;
-        })
+            d.end(b).await;
+        }))
+        .unwrap()
     }
 
     /// [C] An `image` artifact is built from the tree once for two consumers, who run in it by its id: the one image
@@ -1972,22 +2048,22 @@ mod artifact_rows {
     #[test]
     #[ignore = "fleet"]
     fn an_image_artifact_is_built_once_and_used_by_id() {
-        saman::entry(|b2| {
+        saman::entry(|b| {
         // frozen outside the runtime: the freeze runs its own
         let base = "registry.fedoraproject.org/fedora:45";
         let dir = tempfile::tempdir().unwrap();
         let containerfile = format!("FROM {base}\nRUN echo built-here > /marker\n");
-        let frozen = tree(b2, dir.path(), &[("Containerfile", &containerfile)]);
+        let frozen = tree(b, dir.path(),&[("Containerfile", &containerfile)]);
         saman::block_on_current(async move {
-            let mut d = Drill::new("arti", "r1", "dedicated");
+            let mut d = Drill::new(b, "arti", "r1", "dedicated");
             d.sends_trees = true;
             d.link().await;
             let k = key('1');
             let art = |d: &Drill| {
-                let mut b = d.job("xbuild", "true", &[]).spec;
-                b.derived.build = Some(image_build(&k, None));
-                b.tree = frozen.0.worktree.clone();
-                uses("ci", "image", "image", &k, b)
+                let mut spec = d.job("xbuild", "true", &[]).spec;
+                spec.derived.build = Some(image_build(&k, None));
+                spec.tree = frozen.0.worktree.clone();
+                uses("ci", "image", "image", &k, spec)
             };
             let mut c1 = on_tree(&d, "xi1", "cat /marker", frozen.clone());
             c1.spec.artifacts = vec![art(&d)];
@@ -2002,6 +2078,7 @@ mod artifact_rows {
                 assert!(log.lines().any(|l| l == "built-here"), "{log}");
             }
             let labelled = sh(
+                b,
                 "r1",
                 &format!(
                     "podman images --filter label=org.drgnx.artifact={} --format '{{{{.ID}}}}' | sort -u | wc -l",
@@ -2009,7 +2086,7 @@ mod artifact_rows {
                 ),
             );
             assert_eq!(labelled, "1", "one image built for two consumers");
-            d.end().await;
+            d.end(b).await;
         })
     }).unwrap();
     }
@@ -2020,7 +2097,7 @@ mod artifact_rows {
     #[test]
     #[ignore = "fleet"]
     fn a_tree_whose_image_inputs_changed_never_runs_on_the_registrys_older_image() {
-        saman::entry(|b2| {
+        saman::entry(|b| {
         // both trees frozen outside the runtime: the freeze runs its own
         let base = "registry.fedoraproject.org/fedora:45";
         let dir = tempfile::tempdir().unwrap();
@@ -2028,21 +2105,21 @@ mod artifact_rows {
             .into_iter()
             .map(|(marker, k)| {
                 let containerfile = format!("FROM {base}\nRUN echo {marker} > /marker\n");
-                (k, tree(b2, dir.path(), &[("Containerfile", &containerfile)]))
+                (k, tree(b, dir.path(),&[("Containerfile", &containerfile)]))
             })
             .collect();
         saman::block_on_current(async move {
-            let mut d = Drill::new("artr", "r1", "dedicated");
+            let mut d = Drill::new(b, "artr", "r1", "dedicated");
             d.sends_trees = true;
             d.link().await;
             let mut seen = vec![];
             for (n, (k, frozen)) in trees.into_iter().enumerate() {
-                let mut b = d.job("xbuild", "true", &[]).spec;
-                b.derived.build = Some(image_build(&k, None));
-                b.tree = frozen.0.worktree.clone();
+                let mut spec = d.job("xbuild", "true", &[]).spec;
+                spec.derived.build = Some(image_build(&k, None));
+                spec.tree = frozen.0.worktree.clone();
                 let id = format!("xr{n}");
                 let mut c = on_tree(&d, &id, &format!("cat /marker; echo run{n}"), frozen);
-                c.spec.artifacts = vec![uses("ci", "image", "image", &k, b)];
+                c.spec.artifacts = vec![uses("ci", "image", "image", &k, spec)];
                 let (r, log) = run(&mut d, c).await;
                 passed(&r, &log);
                 seen.push(
@@ -2057,6 +2134,7 @@ mod artifact_rows {
                 .iter()
                 .map(|k| {
                     sh(
+                        b,
                         "r1",
                         &format!(
                             "podman images --filter label=org.drgnx.artifact={} --format '{{{{.ID}}}}' | sort -u",
@@ -2069,7 +2147,7 @@ mod artifact_rows {
                 ids.iter().all(|i| !i.is_empty() && !i.contains('\n')) && ids[0] != ids[1],
                 "each key has its own image: {ids:?}"
             );
-            d.end().await;
+            d.end(b).await;
         })
     }).unwrap();
     }
@@ -2080,39 +2158,42 @@ mod artifact_rows {
     #[test]
     #[ignore = "fleet"]
     fn an_image_digest_waits_not_allowed_until_the_user_allows_it() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            let mut d = Drill::new("arta", "r1", "dedicated");
-            d.link().await;
-            let digest = format!("sha256:{}", "d".repeat(64));
-            let k = key('4');
-            let mut b = d.job("xbuild", "true", &[]).spec;
-            b.derived.build = Some(image_build(&k, Some(&digest)));
-            let mut c = d.job("xal1", "true", &[]);
-            c.spec.artifacts = vec![uses("ci", "image", "image", &k, b)];
-            let project = c.spec.project.clone();
-            d.submit(c);
-            // the consumer is held on r1, the one runner, and its image is made there
-            let build = ratatoskr::runners::queue::artifact_build_id(
-                &project.0,
-                &k.0,
-                forseti::artifact::variant_of("image", Role::Author),
-                "r1",
-            );
-            let why = d
-                .drive("the build job waits not allowed", |q, _, _| {
-                    q.row_on_owner(&build)
-                        .and_then(|r| r.waiting)
-                        .filter(|w| w.contains("jobs allow p image"))
-                })
-                .await;
-            assert!(why.contains(&digest), "{why}");
-            assert_eq!(d.q.row_on_owner(&build).unwrap().machine, None);
-            d.q.set_allow_on_owner(&"p".into(), "image", &digest, true)
-                .unwrap();
-            let (_, result) = d.done("xal1").await;
-            assert!(result["verdict"].get("Infra").is_some(), "{result}");
-            d.end().await;
+        saman::entry(|b| {
+            saman::Executor::new(2).unwrap().block_on(async move {
+                let mut d = Drill::new(b, "arta", "r1", "dedicated");
+                d.link().await;
+                let digest = format!("sha256:{}", "d".repeat(64));
+                let k = key('4');
+                let mut spec = d.job("xbuild", "true", &[]).spec;
+                spec.derived.build = Some(image_build(&k, Some(&digest)));
+                let mut c = d.job("xal1", "true", &[]);
+                c.spec.artifacts = vec![uses("ci", "image", "image", &k, spec)];
+                let project = c.spec.project.clone();
+                d.submit(c);
+                // the consumer is held on r1, the one runner, and its image is made there
+                let build = ratatoskr::runners::queue::artifact_build_id(
+                    &project.0,
+                    &k.0,
+                    forseti::artifact::variant_of("image", Role::Author),
+                    "r1",
+                );
+                let why = d
+                    .drive("the build job waits not allowed", |q, _, _| {
+                        q.row_on_owner(&build)
+                            .and_then(|r| r.waiting)
+                            .filter(|w| w.contains("jobs allow p image"))
+                    })
+                    .await;
+                assert!(why.contains(&digest), "{why}");
+                assert_eq!(d.q.row_on_owner(&build).unwrap().machine, None);
+                d.q.set_allow_on_owner(&"p".into(), "image", &digest, true)
+                    .unwrap();
+                let (_, result) = d.done("xal1").await;
+                assert!(result["verdict"].get("Infra").is_some(), "{result}");
+                d.end(b).await;
+            })
         })
+        .unwrap()
     }
 
     /// [C] `ptrace` gives a job `CAP_SYS_PTRACE` only on a runner whose user enabled it for the project: the job that
@@ -2120,8 +2201,8 @@ mod artifact_rows {
     #[test]
     #[ignore = "fleet"]
     fn ptrace_adds_only_the_ptrace_capability_on_a_runner() {
-        saman::Executor::new(2).unwrap().block_on(async move {
-            let mut d = Drill::new("artp", "r1", "dedicated");
+        saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+            let mut d = Drill::new(b, "artp", "r1", "dedicated");
             d.features = vec!["p:ptrace".into()];
             d.link().await;
             d.q.set_enabled_on_owner("r1", BTreeSet::from([(Feature::Ptrace, "p".into())]));
@@ -2136,7 +2217,8 @@ mod artifact_rows {
             let (r, log) = run(&mut d, without).await;
             passed(&r, &log);
             assert!(log.lines().any(|l| l == "ptrace 0"), "{log}");
-            d.end().await;
-        })
+            d.end(b).await;
+        }))
+        .unwrap()
     }
 }

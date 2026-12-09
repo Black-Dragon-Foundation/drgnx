@@ -387,32 +387,35 @@ mod health {
     #[test]
     #[ignore = "fleet"]
     fn a_broken_image_twice_benches_and_jobs_run_elsewhere() {
-        saman::block_on_current(async move {
-            let (prefix, hub) = ("flbench", "hubbench");
-            let root = root("r1", "fl-bench");
-            let img = image("r1");
-            let dir = tempfile::tempdir().unwrap();
-            let (q, mut events, _child) = queue_with_r1(dir.path(), &root, prefix, hub, &img);
-            let mut outcomes = vec![];
-            bench_r1(&q, &mut events, &mut outcomes).await;
-            let r1 = q.runner_on_owner("r1").expect("r1");
-            assert!(
-                r1.state.text().starts_with("benched: infra: setup ("),
-                "{r1:?}"
-            );
-            assert_eq!(r1.strikes, 2);
-            q.release_on_owner("xbusy");
-            q.submit_on_owner(heavy_job("xgood", Some(&img)), now());
-            let row = drive(
-                &q,
-                &mut events,
-                &mut outcomes,
-                "the next job placed",
-                |q, _| q.row_on_owner("xgood").filter(|r| r.machine.is_some()),
-            )
-            .await;
-            assert_eq!(row.machine.as_deref(), Some("local"), "{row:?}");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (prefix, hub) = ("flbench", "hubbench");
+                let root = root(b, "r1", "fl-bench");
+                let img = image(b, "r1");
+                let dir = tempfile::tempdir().unwrap();
+                let (q, mut events, _child) = queue_with_r1(dir.path(), &root, prefix, hub, &img);
+                let mut outcomes = vec![];
+                bench_r1(&q, &mut events, &mut outcomes).await;
+                let r1 = q.runner_on_owner("r1").expect("r1");
+                assert!(
+                    r1.state.text().starts_with("benched: infra: setup ("),
+                    "{r1:?}"
+                );
+                assert_eq!(r1.strikes, 2);
+                q.release_on_owner("xbusy");
+                q.submit_on_owner(heavy_job("xgood", Some(&img)), now());
+                let row = drive(
+                    &q,
+                    &mut events,
+                    &mut outcomes,
+                    "the next job placed",
+                    |q, _| q.row_on_owner("xgood").filter(|r| r.machine.is_some()),
+                )
+                .await;
+                assert_eq!(row.machine.as_deref(), Some("local"), "{row:?}");
+            })
         })
+        .unwrap()
     }
 
     /// [C] A benched runner whose health check passes (the probe and the contract, the canary `true` in its image under
@@ -420,65 +423,71 @@ mod health {
     #[test]
     #[ignore = "fleet"]
     fn a_passing_check_returns_with_zero_strikes() {
-        saman::block_on_current(async move {
-            let (prefix, hub) = ("flcheck", "hubcheck");
-            let root = root("r1", "fl-check");
-            let img = image("r1");
-            let dir = tempfile::tempdir().unwrap();
-            let (q, mut events, _child) = queue_with_r1(dir.path(), &root, prefix, hub, &img);
-            let mut outcomes = vec![];
-            bench_r1(&q, &mut events, &mut outcomes).await;
-            assert!(
-                q.runner_on_owner("r1")
-                    .unwrap()
-                    .state
-                    .text()
-                    .starts_with("benched")
-            );
-            q.check_now_on_owner("r1");
-            // judged: back in rotation, or a third strike naming what failed
-            let r1 = drive(
-                &q,
-                &mut events,
-                &mut outcomes,
-                "r1's check judged",
-                |q, _| {
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (prefix, hub) = ("flcheck", "hubcheck");
+                let root = root(b, "r1", "fl-check");
+                let img = image(b, "r1");
+                let dir = tempfile::tempdir().unwrap();
+                let (q, mut events, _child) = queue_with_r1(dir.path(), &root, prefix, hub, &img);
+                let mut outcomes = vec![];
+                bench_r1(&q, &mut events, &mut outcomes).await;
+                assert!(
                     q.runner_on_owner("r1")
-                        .filter(|r| r.state.is_ready() || r.strikes > 2)
-                },
-            )
-            .await;
-            assert!(r1.state.is_ready(), "{r1:?}");
-            assert_eq!((r1.strikes, r1.last.as_deref()), (0, None), "{r1:?}");
+                        .unwrap()
+                        .state
+                        .text()
+                        .starts_with("benched")
+                );
+                q.check_now_on_owner("r1");
+                // judged: back in rotation, or a third strike naming what failed
+                let r1 = drive(
+                    &q,
+                    &mut events,
+                    &mut outcomes,
+                    "r1's check judged",
+                    |q, _| {
+                        q.runner_on_owner("r1")
+                            .filter(|r| r.state.is_ready() || r.strikes > 2)
+                    },
+                )
+                .await;
+                assert!(r1.state.is_ready(), "{r1:?}");
+                assert_eq!((r1.strikes, r1.last.as_deref()), (0, None), "{r1:?}");
+            })
         })
+        .unwrap()
     }
 
     /// [C] A runner whose clock is more than 2 s off the hub's fails its health check: a strike, saying so.
     #[test]
     #[ignore = "fleet"]
     fn clock_skew_over_2s_fails_the_check() {
-        saman::block_on_current(async move {
-            let (prefix, hub) = ("flskew", "hubskew");
-            let root = root("r1", "fl-skew");
-            let img = image("r1");
-            let dir = tempfile::tempdir().unwrap();
-            let (q, mut events, _child) = queue_with_r1(dir.path(), &root, prefix, hub, &img);
-            let mut outcomes = vec![];
-            q.check_now_on_owner("r1");
-            // the hub's clock 5 s ahead of the runner's
-            let r1 = drive_at(
-                &q,
-                &mut events,
-                &mut outcomes,
-                "r1's check judged",
-                5,
-                |q, _| q.runner_on_owner("r1").filter(|r| r.strikes > 0),
-            )
-            .await;
-            assert_eq!(r1.strikes, 1, "{r1:?}");
-            let last = r1.last.unwrap_or_default();
-            assert!(last.contains("clock is -5.0 s off the hub's"), "{last}");
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (prefix, hub) = ("flskew", "hubskew");
+                let root = root(b, "r1", "fl-skew");
+                let img = image(b, "r1");
+                let dir = tempfile::tempdir().unwrap();
+                let (q, mut events, _child) = queue_with_r1(dir.path(), &root, prefix, hub, &img);
+                let mut outcomes = vec![];
+                q.check_now_on_owner("r1");
+                // the hub's clock 5 s ahead of the runner's
+                let r1 = drive_at(
+                    &q,
+                    &mut events,
+                    &mut outcomes,
+                    "r1's check judged",
+                    5,
+                    |q, _| q.runner_on_owner("r1").filter(|r| r.strikes > 0),
+                )
+                .await;
+                assert_eq!(r1.strikes, 1, "{r1:?}");
+                let last = r1.last.unwrap_or_default();
+                assert!(last.contains("clock is -5.0 s off the hub's"), "{last}");
+            })
         })
+        .unwrap()
     }
 }
 
@@ -499,104 +508,107 @@ mod queue {
     #[test]
     #[ignore = "fleet"]
     fn a_job_marked_heavy_goes_to_the_runner_with_send_heavy() {
-        saman::block_on_current(async move {
-            let (r1, prefix, hub) = ("r1", "flheavy", "hubheavy");
-            let root = root(r1, "fl-heavy");
-            let img = image(r1);
-            let dir = tempfile::tempdir().unwrap();
-            let (q, mut events) = Queue::for_test(QueueCfg {
-                hub_id: hub.into(),
-                exec_root: dir.path().to_path_buf(),
-                local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-                store: dir.path().join("runtime.db"),
-            });
-            q.adopt_on_owner("xbusy", Priority::P1, now());
-            let (channels, _child) = serve(r1, &root, prefix, hub);
-            let session = Session::start(r1, channels, q.route(), q.link_events());
-            q.add_runner_on_owner(
-                RemoteRunner {
-                    os: Default::default(),
-                    name: r1.into(),
-                    trust: forseti::RunnerTrust::Mine,
-                    arch: std::env::consts::ARCH.into(),
-                    accept: forseti::Accept::All,
-                    grace_s: 600,
-                    image: Some(img.clone()),
-                },
-                session,
-            );
-            let place = |heavy: bool| Placement {
-                heavy,
-                send: SendMode::Heavy,
-                image: Some(img.clone()),
-                ..Placement::default()
-            };
-            let mut heavy = spec("echo heavy");
-            heavy.weight = Weight::Heavy;
-            for (id, spec, heavy) in [
-                ("xheavy", heavy, true),
-                ("xlight", spec("echo light"), false),
-            ] {
-                q.submit_on_owner(
-                    Submit {
-                        id: id.into(),
-                        session: Some("s1".into()),
-                        own: Priority::P3,
-                        spec,
-                        place: place(heavy),
-                        pending: serde_json::Value::Null,
-                        inputs: None,
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (r1, prefix, hub) = ("r1", "flheavy", "hubheavy");
+                let root = root(b, r1, "fl-heavy");
+                let img = image(b, r1);
+                let dir = tempfile::tempdir().unwrap();
+                let (q, mut events) = Queue::for_test(QueueCfg {
+                    hub_id: hub.into(),
+                    exec_root: dir.path().to_path_buf(),
+                    local: LocalRunner::new(Admission::Fixed(1), dir.path()),
+                    store: dir.path().join("runtime.db"),
+                });
+                q.adopt_on_owner("xbusy", Priority::P1, now());
+                let (channels, _child) = serve(r1, &root, prefix, hub);
+                let session = Session::start(r1, channels, q.route(), q.link_events());
+                q.add_runner_on_owner(
+                    RemoteRunner {
+                        os: Default::default(),
+                        name: r1.into(),
+                        trust: forseti::RunnerTrust::Mine,
+                        arch: std::env::consts::ARCH.into(),
+                        accept: forseti::Accept::All,
+                        grace_s: 600,
+                        image: Some(img.clone()),
                     },
-                    now(),
+                    session,
                 );
-            }
-            let mut outcomes = vec![];
-            let heavy = drive(
-                &q,
-                &mut events,
-                &mut outcomes,
-                "the heavy job offered to r1",
-                |q, _| q.row_on_owner("xheavy").filter(|r| r.machine.is_some()),
-            )
-            .await;
-            assert_eq!(
-                (heavy.machine.as_deref(), heavy.attempt),
-                (Some("r1"), Some(1))
-            );
-            let (attempt, result) = drive(
-                &q,
-                &mut events,
-                &mut outcomes,
-                "the heavy job's result",
-                |_, o| {
-                    o.iter().find_map(|o| match o {
-                        Outcome::Done {
-                            id,
-                            attempt,
-                            result,
-                            ..
-                        } if id == "xheavy" => Some((*attempt, result.clone())),
-                        _ => None,
-                    })
-                },
-            )
-            .await;
-            assert_eq!(
-                (attempt, &result["verdict"]),
-                (1, &json!("Pass")),
-                "{result}"
-            );
-            let light = q.row_on_owner("xlight").expect("the light job's row");
-            assert_eq!(light.machine, None, "the light job left this machine");
-            assert!(
-                light.waiting.as_deref().is_some_and(|w| !w.is_empty()),
-                "{light:?}"
-            );
-            let log = eitri::fs::read_to_string_async(dir.path().join("xheavy/log"))
-                .await
-                .unwrap_or_default();
-            assert!(log.contains("heavy"), "{log}");
+                let place = |heavy: bool| Placement {
+                    heavy,
+                    send: SendMode::Heavy,
+                    image: Some(img.clone()),
+                    ..Placement::default()
+                };
+                let mut heavy = spec("echo heavy");
+                heavy.weight = Weight::Heavy;
+                for (id, spec, heavy) in [
+                    ("xheavy", heavy, true),
+                    ("xlight", spec("echo light"), false),
+                ] {
+                    q.submit_on_owner(
+                        Submit {
+                            id: id.into(),
+                            session: Some("s1".into()),
+                            own: Priority::P3,
+                            spec,
+                            place: place(heavy),
+                            pending: serde_json::Value::Null,
+                            inputs: None,
+                        },
+                        now(),
+                    );
+                }
+                let mut outcomes = vec![];
+                let heavy = drive(
+                    &q,
+                    &mut events,
+                    &mut outcomes,
+                    "the heavy job offered to r1",
+                    |q, _| q.row_on_owner("xheavy").filter(|r| r.machine.is_some()),
+                )
+                .await;
+                assert_eq!(
+                    (heavy.machine.as_deref(), heavy.attempt),
+                    (Some("r1"), Some(1))
+                );
+                let (attempt, result) = drive(
+                    &q,
+                    &mut events,
+                    &mut outcomes,
+                    "the heavy job's result",
+                    |_, o| {
+                        o.iter().find_map(|o| match o {
+                            Outcome::Done {
+                                id,
+                                attempt,
+                                result,
+                                ..
+                            } if id == "xheavy" => Some((*attempt, result.clone())),
+                            _ => None,
+                        })
+                    },
+                )
+                .await;
+                assert_eq!(
+                    (attempt, &result["verdict"]),
+                    (1, &json!("Pass")),
+                    "{result}"
+                );
+                let light = q.row_on_owner("xlight").expect("the light job's row");
+                assert_eq!(light.machine, None, "the light job left this machine");
+                assert!(
+                    light.waiting.as_deref().is_some_and(|w| !w.is_empty()),
+                    "{light:?}"
+                );
+                let log = eitri::fs::read_to_string_async(dir.path().join("xheavy/log"))
+                    .await
+                    .unwrap_or_default();
+                assert!(log.contains("heavy"), "{log}");
+            })
         })
+        .unwrap()
     }
 }
 
@@ -630,156 +642,164 @@ mod drill {
     #[test]
     #[ignore = "fleet"]
     fn a_dropped_link_at_row_150_of_240_reruns_only_the_rest() {
-        saman::block_on_current(async move {
-            let (prefix, hub) = ("fldrill", "hubdrill");
-            let (root1, root2) = (root("r1", "fl-drill"), root("r2", "fl-drill"));
-            let img = image("r1");
-            assert_eq!(image("r2"), img, "both runners hold the same base image");
-            let dir = tempfile::tempdir().unwrap();
-            let (q, mut events) = Queue::for_test(QueueCfg {
-                hub_id: hub.into(),
-                exec_root: dir.path().to_path_buf(),
-                local: LocalRunner::new(Admission::Fixed(1), dir.path()),
-                store: dir.path().join("runtime.db"),
-            });
-            q.adopt_on_owner("xbusy", Priority::P1, now());
-            let runner = |name: &str, grace_s: u64| RemoteRunner {
-                os: Default::default(),
-                name: name.into(),
-                trust: forseti::RunnerTrust::Mine,
-                arch: std::env::consts::ARCH.into(),
-                accept: forseti::Accept::All,
-                grace_s,
-                image: Some(img.clone()),
-            };
-            let (channels, mut child1) = serve("r1", &root1, prefix, hub);
-            q.add_runner_on_owner(
-                runner("r1", 0),
-                Session::start("r1", channels, q.route(), q.link_events()),
-            );
-            // the selector's items follow the script as its arguments: `t1 t2 …`; each row is a TAP line
-            let script = "for n in \"$@\"; do echo \"ok 1 - $n\"; \
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (prefix, hub) = ("fldrill", "hubdrill");
+                let (root1, root2) = (root(b, "r1", "fl-drill"), root(b, "r2", "fl-drill"));
+                let img = image(b, "r1");
+                assert_eq!(image(b, "r2"), img, "both runners hold the same base image");
+                let dir = tempfile::tempdir().unwrap();
+                let (q, mut events) = Queue::for_test(QueueCfg {
+                    hub_id: hub.into(),
+                    exec_root: dir.path().to_path_buf(),
+                    local: LocalRunner::new(Admission::Fixed(1), dir.path()),
+                    store: dir.path().join("runtime.db"),
+                });
+                q.adopt_on_owner("xbusy", Priority::P1, now());
+                let runner = |name: &str, grace_s: u64| RemoteRunner {
+                    os: Default::default(),
+                    name: name.into(),
+                    trust: forseti::RunnerTrust::Mine,
+                    arch: std::env::consts::ARCH.into(),
+                    accept: forseti::Accept::All,
+                    grace_s,
+                    image: Some(img.clone()),
+                };
+                let (channels, mut child1) = serve("r1", &root1, prefix, hub);
+                q.add_runner_on_owner(
+                    runner("r1", 0),
+                    Session::start("r1", channels, q.route(), q.link_events()),
+                );
+                // the selector's items follow the script as its arguments: `t1 t2 …`; each row is a TAP line
+                let script = "for n in \"$@\"; do echo \"ok 1 - $n\"; \
              if [ $n = t150 ]; then mkfifo /tmp/gate; read x < /tmp/gate; fi; done";
-            let mut s = spec(script);
-            s.command.extend(["sh".into(), ROWS.into()]);
-            s.weight = Weight::Heavy;
-            q.submit_on_owner(
-                Submit {
-                    id: "xdrill".into(),
-                    session: Some("s1".into()),
-                    own: Priority::P3,
-                    spec: s,
-                    place: Placement {
-                        heavy: true,
-                        send: SendMode::Heavy,
-                        image: Some(img.clone()),
-                        suite: Some(Suite {
-                            parser: "tap".into(),
-                            dialect: Some("args:{name}".into()),
-                            listed: (1..=240).map(|i| format!("t{i}")).collect(),
-                            classes: Default::default(),
-                        }),
-                        ..Placement::default()
+                let mut s = spec(script);
+                s.command.extend(["sh".into(), ROWS.into()]);
+                s.weight = Weight::Heavy;
+                q.submit_on_owner(
+                    Submit {
+                        id: "xdrill".into(),
+                        session: Some("s1".into()),
+                        own: Priority::P3,
+                        spec: s,
+                        place: Placement {
+                            heavy: true,
+                            send: SendMode::Heavy,
+                            image: Some(img.clone()),
+                            suite: Some(Suite {
+                                parser: "tap".into(),
+                                dialect: Some("args:{name}".into()),
+                                listed: (1..=240).map(|i| format!("t{i}")).collect(),
+                                classes: Default::default(),
+                            }),
+                            ..Placement::default()
+                        },
+                        pending: serde_json::Value::Null,
+                        inputs: None,
                     },
-                    pending: serde_json::Value::Null,
-                    inputs: None,
-                },
-                now(),
-            );
-            let mut outcomes = vec![];
-            let log = dir.path().join("xdrill/log");
-            drive(
-                &q,
-                &mut events,
-                &mut outcomes,
-                "row 150 in the hub's copy of the log",
-                |_, _| {
-                    eitri::fs::read_to_string(&log)
-                        .ok()
-                        .filter(|l| l.contains("ok 1 - t150"))
-                        .map(|_| ())
-                },
-            )
-            .await;
-            let (channels, _child2) = serve("r2", &root2, prefix, hub);
-            q.add_runner_on_owner(
-                runner("r2", 600),
-                Session::start("r2", channels, q.route(), q.link_events()),
-            );
-            // the cut: r1's link is lost, and with no grace attempt 1 ends at once
-            annall::done(child1.kill().await, "fleet_runners");
-            let (attempt, result) =
-                drive_through_losses(&q, &mut events, &mut outcomes, "attempt 2's result", |o| {
-                    o.iter().find_map(|o| match o {
-                        Outcome::Done {
-                            id,
-                            attempt,
-                            result,
-                            ..
-                        } if id == "xdrill" => Some((*attempt, result.clone())),
-                        _ => None,
-                    })
-                })
+                    now(),
+                );
+                let mut outcomes = vec![];
+                let log = dir.path().join("xdrill/log");
+                drive(
+                    &q,
+                    &mut events,
+                    &mut outcomes,
+                    "row 150 in the hub's copy of the log",
+                    |_, _| {
+                        eitri::fs::read_to_string(b, &log)
+                            .ok()
+                            .filter(|l| l.contains("ok 1 - t150"))
+                            .map(|_| ())
+                    },
+                )
                 .await;
-            assert_eq!(
-                (attempt, &result["verdict"]),
-                (2, &json!("Pass")),
-                "{result}"
-            );
-            assert_eq!(
-                result["counts"],
-                json!({"ran": 240, "passed": 240, "failed": 0, "skipped": 0, "crashed": 0})
-            );
-            assert_eq!(
-                result["split"],
-                "rows 1–150 on r1 (attempt 1), 151–240 on r2 (attempt 2)"
-            );
-            let rows = |text: &str| -> Vec<String> {
-                text.lines()
-                    .filter(|l| l.starts_with("ok 1 - t"))
-                    .map(String::from)
-                    .collect()
-            };
-            let first = rows(
-                &eitri::fs::read_to_string_async(dir.path().join("xdrill/log.1"))
-                    .await
-                    .unwrap(),
-            );
-            let second = rows(&eitri::fs::read_to_string_async(&log).await.unwrap());
-            assert_eq!(first.len(), 150, "{first:?}");
-            assert_eq!(
-                second.len(),
-                90,
-                "attempt 2 reran only the rest: {second:?}"
-            );
-            assert!(second[0].ends_with(" - t151") && second[89].ends_with(" - t240"));
-            // r1 is back: its attempt 1, late, is stopped where it parked
-            let (channels, _child1) = serve("r1", &root1, prefix, hub);
-            assert!(q.set_session_on_owner(
-                "r1",
-                Session::start("r1", channels, q.route(), q.link_events())
-            ));
-            let late = drive_through_losses(
-                &q,
-                &mut events,
-                &mut outcomes,
-                "attempt 1's late result",
-                |o| {
-                    o.iter().find_map(|o| match o {
-                        Outcome::Late {
-                            id,
-                            attempt: 1,
-                            result,
-                        } if id == "xdrill" => Some(result.clone()),
-                        _ => None,
-                    })
-                },
-            )
-            .await;
-            assert_eq!(late["verdict"], "Cancelled", "{late}");
-            let late_rows = late["rows"].as_array().map_or(0, Vec::len);
-            assert!(late_rows <= 150, "attempt 1 ran on past row 150: {late}");
+                let (channels, _child2) = serve("r2", &root2, prefix, hub);
+                q.add_runner_on_owner(
+                    runner("r2", 600),
+                    Session::start("r2", channels, q.route(), q.link_events()),
+                );
+                // the cut: r1's link is lost, and with no grace attempt 1 ends at once
+                annall::done(child1.kill().await, "fleet_runners");
+                let (attempt, result) = drive_through_losses(
+                    &q,
+                    &mut events,
+                    &mut outcomes,
+                    "attempt 2's result",
+                    |o| {
+                        o.iter().find_map(|o| match o {
+                            Outcome::Done {
+                                id,
+                                attempt,
+                                result,
+                                ..
+                            } if id == "xdrill" => Some((*attempt, result.clone())),
+                            _ => None,
+                        })
+                    },
+                )
+                .await;
+                assert_eq!(
+                    (attempt, &result["verdict"]),
+                    (2, &json!("Pass")),
+                    "{result}"
+                );
+                assert_eq!(
+                    result["counts"],
+                    json!({"ran": 240, "passed": 240, "failed": 0, "skipped": 0, "crashed": 0})
+                );
+                assert_eq!(
+                    result["split"],
+                    "rows 1–150 on r1 (attempt 1), 151–240 on r2 (attempt 2)"
+                );
+                let rows = |text: &str| -> Vec<String> {
+                    text.lines()
+                        .filter(|l| l.starts_with("ok 1 - t"))
+                        .map(String::from)
+                        .collect()
+                };
+                let first = rows(
+                    &eitri::fs::read_to_string_async(dir.path().join("xdrill/log.1"))
+                        .await
+                        .unwrap(),
+                );
+                let second = rows(&eitri::fs::read_to_string_async(&log).await.unwrap());
+                assert_eq!(first.len(), 150, "{first:?}");
+                assert_eq!(
+                    second.len(),
+                    90,
+                    "attempt 2 reran only the rest: {second:?}"
+                );
+                assert!(second[0].ends_with(" - t151") && second[89].ends_with(" - t240"));
+                // r1 is back: its attempt 1, late, is stopped where it parked
+                let (channels, _child1) = serve("r1", &root1, prefix, hub);
+                assert!(q.set_session_on_owner(
+                    "r1",
+                    Session::start("r1", channels, q.route(), q.link_events())
+                ));
+                let late = drive_through_losses(
+                    &q,
+                    &mut events,
+                    &mut outcomes,
+                    "attempt 1's late result",
+                    |o| {
+                        o.iter().find_map(|o| match o {
+                            Outcome::Late {
+                                id,
+                                attempt: 1,
+                                result,
+                            } if id == "xdrill" => Some(result.clone()),
+                            _ => None,
+                        })
+                    },
+                )
+                .await;
+                assert_eq!(late["verdict"], "Cancelled", "{late}");
+                let late_rows = late["rows"].as_array().map_or(0, Vec::len);
+                assert!(late_rows <= 150, "attempt 1 ran on past row 150: {late}");
+            })
         })
+        .unwrap()
     }
 }
 
@@ -791,10 +811,10 @@ mod link {
     #[test]
     #[ignore = "fleet"]
     fn the_hubs_log_equals_the_runners_byte_for_byte_after_a_cut() {
-        saman::block_on_current(async move {
+        saman::entry(|b| saman::block_on_current(async move {
             let (r1, prefix, hub) = ("r1", "flcut", "hubcut");
-            let root = root(r1, "fl-cut");
-            let img = image(r1);
+            let root = root(b, r1,"fl-cut");
+            let img = image(b, r1);
             let dir = tempfile::tempdir().unwrap();
             let r = JobRef {
                 job: "j1".into(),
@@ -849,16 +869,16 @@ mod link {
             .await;
             a.cut().await;
             let held = std::fs::metadata(&path).map_or(0, |m| m.len());
-            let mut b = Link::open(r1, &root, prefix, hub, route);
-            let listed = b.hello(hub).await;
+            let mut again = Link::open(r1, &root, prefix, hub, route);
+            let listed = again.hello(hub).await;
             assert_eq!(listed.len(), 1, "{listed:?}");
             assert_eq!((&listed[0].r, listed[0].state), (&r, AttemptState::Running));
-            b.send(Frame::Attach {
+            again.send(Frame::Attach {
                 r: r.clone(),
                 log_offset: held,
             });
             // the job parks after `started`: release it once the hub's copy shows it
-            b.next("the log to show `started`", |e| match e {
+            again.next("the log to show `started`", |e| match e {
                 LinkEvent::Logged { .. } => std::fs::read(&path)
                     .ok()
                     .filter(|l| l.ends_with(b"started\n"))
@@ -867,17 +887,18 @@ mod link {
             })
             .await;
             sh(
+                b,
                 r1,
                 &format!("podman exec {prefix}-j1 sh -c 'echo go > /tmp/gate'"),
             );
-            let result = b
+            let result = again
                 .frame("finished", |f| match f {
                     Frame::Finished { r: x, result } if *x == r => Some(result.clone()),
                     _ => None,
                 })
                 .await;
             assert_eq!(result["verdict"], "Pass", "{result}");
-            let theirs = sh_bytes(r1, &format!("cat {root}/jobs/j1.1/log"));
+            let theirs = sh_bytes(b, r1, &format!("cat {root}/jobs/j1.1/log"));
             let ours = std::fs::read(&path).unwrap();
             assert!(theirs.len() > 3_500_000, "{}", theirs.len());
             assert!(
@@ -886,11 +907,13 @@ mod link {
                 ours.len(),
                 theirs.len()
             );
-            b.send(Frame::Done { r });
-            b.send(Frame::Bye { why: "test".into() });
-            b.next("bye", |e| matches!(e, LinkEvent::Bye { .. }).then_some(()))
+            again.send(Frame::Done { r });
+            again.send(Frame::Bye { why: "test".into() });
+            again
+                .next("bye", |e| matches!(e, LinkEvent::Bye { .. }).then_some(()))
                 .await;
-        })
+        }))
+        .unwrap()
     }
 }
 
@@ -922,16 +945,17 @@ mod watchdog {
     #[test]
     #[ignore = "fleet"]
     fn a_spot_notice_requeues_at_once_with_no_strike() {
-        saman::block_on_current(async move {
+        saman::entry(|b| saman::block_on_current(async move {
             let (r1, prefix, hub) = ("r1", "flspot", "hubspot");
-            let root = root(r1, "fl-spot");
-            let img = image(r1);
+            let root = root(b, r1,"fl-spot");
+            let img = image(b, r1);
             let endpoint = std::env::var("DRGNX_TEST_CLOUD_ENDPOINT_AWS")
                 .expect("a fleet up with --cloud: fleet.sh test passes the mock's endpoint");
             let id = format!("i-spot{}", std::process::id());
             knob("seed", &format!(r#"{{"provider": "aws", "id": "{id}"}}"#));
             let wd = format!("{root}/watchdog");
             sh(
+                b,
                 r1,
                 &format!(
                     "mkdir -p {wd} && printf 1000 > {wd}/clock && systemd-run --user --collect --unit={prefix}-watchdog \
@@ -1035,20 +1059,23 @@ mod watchdog {
             );
             // the job itself still ran: the requeue came from the notice, not from its end
             let running = sh(
+                b,
                 r1,
                 &format!("podman ps --filter label=drgnx.runner={hub} --format '{{{{.Names}}}}'"),
             );
             assert!(!running.is_empty(), "the job's container ended");
-            let seen = sh(r1, &format!("cat {wd}/preempting"));
+            let seen = sh(b, r1,&format!("cat {wd}/preempting"));
             assert!(!seen.is_empty(), "the watchdog's notice");
             sh(
+                b,
                 r1,
                 &format!(
                     "systemctl --user stop {prefix}-watchdog; podman rm -f $(podman ps -q --filter label=drgnx.runner={hub}) \
                  >/dev/null 2>&1; true"
                 ),
             );
-        })
+        }))
+        .unwrap()
     }
 }
 
@@ -1060,10 +1087,10 @@ mod cache_stats {
     #[test]
     #[ignore = "fleet"]
     fn a_cached_stage_reports_its_hits_on_the_hub() {
-        saman::block_on_current(async move {
+        saman::entry(|b| saman::block_on_current(async move {
             let (r1, prefix, hub) = ("r1", "flcache", "hubcache");
-            let root = root(r1, "fl-cache");
-            let img = image(r1);
+            let root = root(b, r1,"fl-cache");
+            let img = image(b, r1);
             let dir = tempfile::tempdir().unwrap();
             let r = JobRef {
                 job: "j1".into(),
@@ -1134,7 +1161,8 @@ mod cache_stats {
             a.send(Frame::Bye { why: "test".into() });
             a.next("bye", |e| matches!(e, LinkEvent::Bye { .. }).then_some(()))
                 .await;
-        })
+        }))
+        .unwrap()
     }
 }
 
@@ -1146,82 +1174,86 @@ mod progress {
     #[test]
     #[ignore = "fleet"]
     fn a_nextest_stage_shows_progress_on_the_hub() {
-        saman::block_on_current(async move {
-            let (r1, prefix, hub) = ("r1", "flprog", "hubprog");
-            let root = root(r1, "fl-prog");
-            let img = image(r1);
-            let dir = tempfile::tempdir().unwrap();
-            let r = JobRef {
-                job: "j1".into(),
-                attempt: 1,
-                nonce: Nonce([5; 16]),
-            };
-            let route = Arc::new(OneLog {
-                r: r.clone(),
-                path: dir.path().join("log"),
-            });
-            let mut a = Link::open(r1, &root, prefix, hub, route);
-            assert_eq!(a.hello(hub).await, []);
-            let script = "echo '    Starting 4 tests across 1 binary'; \
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                let (r1, prefix, hub) = ("r1", "flprog", "hubprog");
+                let root = root(b, r1, "fl-prog");
+                let img = image(b, r1);
+                let dir = tempfile::tempdir().unwrap();
+                let r = JobRef {
+                    job: "j1".into(),
+                    attempt: 1,
+                    nonce: Nonce([5; 16]),
+                };
+                let route = Arc::new(OneLog {
+                    r: r.clone(),
+                    path: dir.path().join("log"),
+                });
+                let mut a = Link::open(r1, &root, prefix, hub, route);
+                assert_eq!(a.hello(hub).await, []);
+                let script = "echo '    Starting 4 tests across 1 binary'; \
                 echo '        PASS [   0.006s] (1/4) b t::one'; \
                 echo '        PASS [   0.007s] (2/4) b t::two'; \
                 echo '        SLOW [> 60.000s] (─────────) b t::three'; \
                 mkfifo /tmp/gate; read x < /tmp/gate; \
                 echo '        PASS [  61.002s] (3/4) b t::three'; \
                 echo '        PASS [   0.119s] (4/4) b t::four'";
-            let mut s = spec(script);
-            s.derived.progress = Some("nextest".into());
-            a.send(Frame::Offer {
-                r: r.clone(),
-                spec: Box::new(s),
-                priority: Priority::P3,
-                input_key: String::new(),
-                grant_hint: None,
-                expected: None,
-                sizing: None,
-            });
-            a.frame("admit", |f| {
-                matches!(f, Frame::Admit { r: x, .. } if *x == r).then_some(())
+                let mut s = spec(script);
+                s.derived.progress = Some("nextest".into());
+                a.send(Frame::Offer {
+                    r: r.clone(),
+                    spec: Box::new(s),
+                    priority: Priority::P3,
+                    input_key: String::new(),
+                    grant_hint: None,
+                    expected: None,
+                    sizing: None,
+                });
+                a.frame("admit", |f| {
+                    matches!(f, Frame::Admit { r: x, .. } if *x == r).then_some(())
+                })
+                .await;
+                a.send(Frame::Start {
+                    r: r.clone(),
+                    image: Some(img),
+                    env: vec![],
+                    net_hosts: vec![],
+                    net: vec![],
+                    pins: vec![],
+                    parser: "exit".into(),
+                });
+                let seen = a
+                    .frame("the slow test in a tests frame", |f| match f {
+                        Frame::Tests { r: x, progress }
+                            if *x == r && progress.running.iter().any(|t| t.slow) =>
+                        {
+                            Some(progress.clone())
+                        }
+                        _ => None,
+                    })
+                    .await;
+                assert_eq!((seen.ran, seen.total), (2, Some(4)), "{seen:?}");
+                assert!(seen.running[0].name.contains("three"), "{seen:?}");
+                sh(
+                    b,
+                    r1,
+                    &format!("podman exec {prefix}-j1 sh -c 'echo go > /tmp/gate'"),
+                );
+                let last = a
+                    .frame("the last tests frame", |f| match f {
+                        Frame::Tests { r: x, progress } if *x == r && progress.ran == 4 => {
+                            Some(progress.clone())
+                        }
+                        _ => None,
+                    })
+                    .await;
+                assert!(last.running.is_empty(), "{last:?}");
+                a.send(Frame::Done { r });
+                a.send(Frame::Bye { why: "test".into() });
+                a.next("bye", |e| matches!(e, LinkEvent::Bye { .. }).then_some(()))
+                    .await;
             })
-            .await;
-            a.send(Frame::Start {
-                r: r.clone(),
-                image: Some(img),
-                env: vec![],
-                net_hosts: vec![],
-                net: vec![],
-                pins: vec![],
-                parser: "exit".into(),
-            });
-            let seen = a
-                .frame("the slow test in a tests frame", |f| match f {
-                    Frame::Tests { r: x, progress }
-                        if *x == r && progress.running.iter().any(|t| t.slow) =>
-                    {
-                        Some(progress.clone())
-                    }
-                    _ => None,
-                })
-                .await;
-            assert_eq!((seen.ran, seen.total), (2, Some(4)), "{seen:?}");
-            assert!(seen.running[0].name.contains("three"), "{seen:?}");
-            sh(
-                r1,
-                &format!("podman exec {prefix}-j1 sh -c 'echo go > /tmp/gate'"),
-            );
-            let last = a
-                .frame("the last tests frame", |f| match f {
-                    Frame::Tests { r: x, progress } if *x == r && progress.ran == 4 => {
-                        Some(progress.clone())
-                    }
-                    _ => None,
-                })
-                .await;
-            assert!(last.running.is_empty(), "{last:?}");
-            a.send(Frame::Done { r });
-            a.send(Frame::Bye { why: "test".into() });
-            a.next("bye", |e| matches!(e, LinkEvent::Bye { .. }).then_some(()))
-                .await;
         })
+        .unwrap()
     }
 }
