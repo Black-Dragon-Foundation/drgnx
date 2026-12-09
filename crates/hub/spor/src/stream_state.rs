@@ -1,10 +1,12 @@
 //! A stream's life as one state type and one writer: [`transition`] is the only code that changes `streams`, `seals`,
-//! `causes`, `journal_pos`, `doc_index`, `seq_floor`, `stream_setting`, `stream_worktree` and `reverts`, in the transaction the caller
+//! `causes`, `journal_pos`, `quarantine`, `doc_index`, `seq_floor`, `stream_setting`, `stream_worktree` and `reverts`, in the transaction the caller
 //! gives it. It bumps
 //! the store's version and writes the effects to the outbox in that same transaction.
 
 use serde_json::{Value, json};
-use skra::{DocId, EventId, JournalPos, Seal, StreamId, TaskId, Version, WriterId};
+use skra::{
+    BadRecord, BadWhy, DocId, EventId, JournalPos, Seal, StreamId, TaskId, Version, WriterId,
+};
 use urdr::outbox::Delivery;
 use urdr::{Connection, Transaction};
 
@@ -29,6 +31,25 @@ pub struct TakeWrite {
     pub committed: (u32, u64),
     /// Notices the batch causes: `(dedup key, text)`.
     pub notices: Vec<(String, String)>,
+    /// The records of the journal (`journal`'s root and document) that the read skipped: a row each, in this transaction.
+    pub quarantined: Vec<BadRecord>,
+}
+
+/// A skipped record's reason, as the `quarantine` table holds it.
+pub(crate) fn why_text(why: &BadWhy) -> String {
+    match why {
+        BadWhy::Undecodable(m) => format!("undecodable:{m}"),
+        BadWhy::MissingParent(id) => format!("missing-parent:{}", id_str(id)),
+    }
+}
+
+/// The reason that [`why_text`] wrote.
+pub(crate) fn parse_why(s: &str) -> Option<BadWhy> {
+    match s.split_once(':')? {
+        ("undecodable", m) => Some(BadWhy::Undecodable(m.to_owned())),
+        ("missing-parent", id) => parse_id(id).map(BadWhy::MissingParent),
+        _ => None,
+    }
 }
 
 /// What compaction or redaction rewrote: the stream's new seals, sequence floors and index.
@@ -301,6 +322,21 @@ fn write_take(tx: &Transaction<'_>, s: StreamId, tw: &TakeWrite) -> villa::Resul
             (root, doc.0 as i64, pos.segment, pos.offset as i64),
         )
         .map_err(db)?;
+        // a record the read skipped: kept with the position that moves past it (a repeat of the take writes the same row)
+        for bad in &tw.quarantined {
+            tx.execute(
+                "insert or ignore into quarantine(root, doc, segment, offset, why, at) values (?1, ?2, ?3, ?4, ?5, ?6)",
+                (
+                    root,
+                    doc.0 as i64,
+                    bad.segment,
+                    bad.offset as i64,
+                    why_text(&bad.why),
+                    now_ms() as i64,
+                ),
+            )
+            .map_err(db)?;
+        }
     }
     for (doc, n, seg, off) in &tw.docs {
         tx.execute(

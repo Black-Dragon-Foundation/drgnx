@@ -76,10 +76,16 @@ The answer also gives `next_seq`: the user's writer's next event number in the t
 editor's one counter for that writer, shared by all its documents (`skjal::SeqSpace`), starts at or above it, so a second
 document or a restart never draws a number the stream already has (the hub drops an event whose `(writer, seq)` it holds).
 
-**Intake skips what it cannot read.** `Journal::read_checked` skips a record that is whole but does not decode, with a
-typed reason; the position moves past it and the hub tells it once (`Hooks::quarantined`). A position that is past the
-end of its segment, or inside a frame (a power cut cut the file), restarts that segment at 0, and the store drops the
-events it has by id. A job that panics on the store's thread fails its own caller; the thread goes on.
+**Intake skips what it cannot take, and says so.** A record that is whole but does not decode (`Journal::read_checked`)
+is skipped with a typed reason (`BadWhy::Undecodable`). An event whose parent the stream lacks waits (the parent can come
+later from another writer) while the other events are taken; the position stays before it, so the next pass reads it
+again, and past the wait's bound (events for each document, and a time limit on `stund`'s wall clock; `Service::set_hold`)
+it is skipped as `BadWhy::MissingParent`. A skipped record is a row of the `quarantine` table (`streams.db` step 4:
+journal folder, document, segment, offset, reason, time), written by the take that moves the position past it; the same
+commit puts one notice for the document in the outbox (`quarantine:<folder>:<doc>`) and names the document in its change
+on the bus. `Store::quarantined(root, doc)` reads the rows, and `Hooks::quarantined` is called once for each new row. A
+position that is past the end of its segment, or inside a frame (a power cut cut the file), restarts that segment at 0, and
+the store drops the events it has by id. A job that panics on the store's thread fails its own caller; the thread goes on.
 
 **One writer per journal.** `Journal::open` holds `flock` on `<doc dir>/lock`: a second process that opens the same
 journal gets `Conflict`.

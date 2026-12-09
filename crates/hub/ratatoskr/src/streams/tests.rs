@@ -215,6 +215,234 @@ fn a_bad_record_is_quarantined_and_the_other_events_are_taken() {
     })
 }
 
+/// A frame with a sound length and CRC whose record kind nobody knows, appended to the document's journal.
+fn append_bad_frame(root: &Path, doc: u64) {
+    let dir = root.join(format!("{doc:016x}"));
+    let mut bytes = Vec::new();
+    skra::frame(&[1, 99, 0], &mut bytes);
+    let mut f = eitri::open_append(&dir.join("0000.seg"), None).unwrap();
+    std::io::Write::write_all(&mut f, &bytes).unwrap();
+}
+
+/// An event of the test's own, for a journal: `w`'s number `seq`, after `parents`.
+fn event(w: WriterId, seq: u64, parents: &[EventId], op: Op) -> Event {
+    Event {
+        id: EventId { writer: w, seq },
+        parents: Version::of(parents.to_vec()),
+        task: None,
+        time_ms: seq,
+        op,
+    }
+}
+
+fn create(doc: u64, path: &str) -> Op {
+    Op::Create {
+        doc: DocId(doc),
+        path: PathBuf::from(path),
+        bytes: false,
+    }
+}
+
+/// Appends `evs` to the journal of `doc` under `root` and waits until they are on disk.
+fn journal_events(root: &Path, doc: u64, evs: &[Event]) {
+    let j = Journal::open(root, DocId(doc)).unwrap();
+    for e in evs {
+        j.append(e).unwrap();
+    }
+    j.sync().unwrap();
+}
+
+/// What the test needs of the held-event scenes: a trunk, its journal folder, two writers and the parent `p` (a create of
+/// a document in journal 1 that the stream does not have until the test writes it).
+struct Held {
+    svc: Service,
+    trunk: StreamId,
+    root: PathBuf,
+    p: Event,
+    child_of_p: Vec<Event>,
+    _d: tempfile::TempDir,
+}
+
+async fn held_scene(children: u64) -> Held {
+    let d = tempfile::tempdir().unwrap();
+    let svc = open_service(d.path());
+    let trunk = trunk_of(&svc, d.path()).await;
+    let root = journal_root(&svc, d.path());
+    let (w1, w2) = (person(&svc, "one").await, person(&svc, "two").await);
+    let p = event(w2, 0, &[], create(1, "a.txt"));
+    // journal 2: events that name `p` as their parent, then a create with no parent at all
+    let mut j2 = Vec::new();
+    for i in 0..children {
+        j2.push(event(
+            w1,
+            i,
+            &[p.id],
+            Op::Insert {
+                doc: DocId(1),
+                pos: 0,
+                text: "x".into(),
+            },
+        ));
+    }
+    j2.push(event(w1, children, &[], create(3, "c.txt")));
+    journal_events(&root, 2, &j2);
+    let child_of_p = j2[..children as usize].to_vec();
+    Held {
+        svc,
+        trunk,
+        root,
+        p,
+        child_of_p,
+        _d: d,
+    }
+}
+
+async fn count_events(svc: &Service, s: StreamId) -> usize {
+    svc.call(move |st| st.events(s, None, &Version::default()).map(|e| e.len()))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn quarantined_of(svc: &Service, root: &Path, doc: u64) -> Vec<skra::BadRecord> {
+    let r = root.to_path_buf();
+    svc.call(move |st| st.quarantined(&r, DocId(doc)))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// A bad record is a row of the quarantine table, a change on the bus that names its document, and the position moves past it.
+#[test]
+fn a_bad_record_gives_a_row_a_bus_change_and_a_moved_position() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let bus = Bus::new(straumr::Limits::default());
+        let svc = Service::open(&d.path().join("streams"), bus.clone()).unwrap();
+        trunk_of(&svc, d.path()).await;
+        let root = journal_root(&svc, d.path());
+        let w = editor_writer(&svc).await;
+        let mut e = Editor::new(&root, w, 1, "a.txt", None);
+        e.type_text("one\n");
+        drop(e);
+        append_bad_frame(&root, 1);
+        let (instance, version) = svc
+            .call(|st| (st.instance().to_owned(), st.version().unwrap()))
+            .await
+            .unwrap();
+        let mut sub = bus.subscribe([straumr::Cursor {
+            store: straumr::StoreId::from("streams"),
+            instance_id: instance,
+            version,
+        }]);
+        svc.intake_once().await.unwrap();
+        let rows = quarantined_of(&svc, &root, 1).await;
+        assert_eq!(rows.len(), 1, "a row for the bad record: {rows:?}");
+        assert!(matches!(rows[0].why, skra::BadWhy::Undecodable(_)));
+        let heard: Vec<String> = std::iter::from_fn(|| sub.try_next())
+            .filter_map(|d| match d {
+                straumr::Delivery::Change(c) => match c.delta {
+                    straumr::Delta::Streams { docs, .. } => Some(docs),
+                    _ => None,
+                },
+                straumr::Delivery::Resync(_) => None,
+            })
+            .flatten()
+            .collect();
+        assert!(
+            heard.contains(&"1".to_string()),
+            "the change names document 1: {heard:?}"
+        );
+        let r = root.clone();
+        let pos = svc
+            .call(move |st| st.journal_pos(&r, DocId(1)))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let end = std::fs::metadata(root.join(format!("{:016x}", 1)).join("0000.seg"))
+            .unwrap()
+            .len();
+        assert_eq!(pos.offset, end, "the position is past the bad record");
+        svc.intake_once().await.unwrap();
+        assert_eq!(quarantined_of(&svc, &root, 1).await.len(), 1, "one row");
+    })
+}
+
+/// An event whose parent the stream lacks waits for it, and the events around it are taken at once; when the parent lands,
+/// the event follows.
+#[test]
+fn an_event_waits_for_its_parent_and_does_not_block_the_others() {
+    run(async {
+        let h = held_scene(1).await;
+        h.svc.set_hold(100, std::time::Duration::from_secs(3600));
+        let first = h.svc.intake_once().await.unwrap();
+        assert_eq!(first.added, 1, "the create with no parent: {first:?}");
+        assert_eq!(count_events(&h.svc, h.trunk).await, 1);
+        assert!(quarantined_of(&h.svc, &h.root, 2).await.is_empty());
+        journal_events(&h.root, 1, std::slice::from_ref(&h.p));
+        let second = h.svc.intake_once().await.unwrap();
+        assert_eq!(second.added, 2, "the parent, then its child: {second:?}");
+        assert_eq!(count_events(&h.svc, h.trunk).await, 3);
+        assert!(
+            quarantined_of(&h.svc, &h.root, 2).await.is_empty(),
+            "nothing was quarantined"
+        );
+    })
+}
+
+/// An event that waited past the time limit is quarantined as a missing parent, and the position moves on.
+#[test]
+fn an_event_that_waited_too_long_is_quarantined_as_a_missing_parent() {
+    run(async {
+        let h = held_scene(1).await;
+        h.svc.set_hold(100, std::time::Duration::ZERO);
+        let got = h.svc.intake_once().await.unwrap();
+        assert_eq!(got.added, 1, "the create with no parent: {got:?}");
+        let rows = quarantined_of(&h.svc, &h.root, 2).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].why, skra::BadWhy::MissingParent(h.p.id));
+        let r = h.root.clone();
+        let pos = h
+            .svc
+            .call(move |st| st.journal_pos(&r, DocId(2)))
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let end = std::fs::metadata(h.root.join(format!("{:016x}", 2)).join("0000.seg"))
+            .unwrap()
+            .len();
+        assert_eq!(
+            pos.offset, end,
+            "the position is past the quarantined event"
+        );
+        h.svc.intake_once().await.unwrap();
+        assert_eq!(quarantined_of(&h.svc, &h.root, 2).await.len(), 1, "once");
+    })
+}
+
+/// A document waits for at most `max` events: the ones past the bound are quarantined, the others wait.
+#[test]
+fn the_wait_is_bounded_by_the_number_of_events() {
+    run(async {
+        let h = held_scene(2).await;
+        assert_eq!(h.child_of_p.len(), 2);
+        h.svc.set_hold(1, std::time::Duration::from_secs(3600));
+        let got = h.svc.intake_once().await.unwrap();
+        assert_eq!(got.added, 1, "only the create with no parent: {got:?}");
+        let rows = quarantined_of(&h.svc, &h.root, 2).await;
+        assert_eq!(rows.len(), 1, "one over the bound: {rows:?}");
+        assert_eq!(rows[0].why, skra::BadWhy::MissingParent(h.p.id));
+        journal_events(&h.root, 1, std::slice::from_ref(&h.p));
+        let next = h.svc.intake_once().await.unwrap();
+        assert_eq!(
+            next.added, 2,
+            "the parent and the child that waited: {next:?}"
+        );
+    })
+}
+
 /// A job that panics fails its own caller; the owner thread goes on and the next job runs.
 #[test]
 fn a_panic_in_a_job_fails_that_job_and_the_owner_goes_on() {

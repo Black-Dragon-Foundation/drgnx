@@ -136,6 +136,8 @@ pub struct Service {
     /// The cause the next batch of a project's editor journal carries (by journal folder): set by a session that is about
     /// to write through an open buffer, dropped when a batch of that journal is taken.
     noted: Arc<Mutex<BTreeMap<PathBuf, Cause>>>,
+    /// The events of the editor journals that wait for a parent the stream lacks (see `intake`).
+    waits: Arc<intake::Waits>,
     hooks: Mutex<Hooks>,
     /// The OS watch on the journal folders and the agents' worktrees; made by [`Service::follow`].
     watcher: Mutex<Option<notify::RecommendedWatcher>>,
@@ -151,6 +153,7 @@ impl Service {
             dir: dir.to_path_buf(),
             opened: Mutex::new(BTreeMap::new()),
             noted: Arc::default(),
+            waits: Arc::default(),
             hooks: Mutex::new(Hooks::default()),
             watcher: Mutex::new(None),
         })
@@ -159,6 +162,12 @@ impl Service {
     /// The service's folder.
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// How long, and for how many events of a document, intake holds an event whose parent the stream lacks before it
+    /// quarantines it.
+    pub fn set_hold(&self, max: usize, limit: std::time::Duration) {
+        self.waits.set(max, limit);
     }
 
     pub fn set_hooks(&self, hooks: Hooks) {

@@ -83,7 +83,7 @@ extern "C" fn on_sigbus(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut 
             slot.end.load(Ordering::Acquire),
         );
         if s != 0 && addr >= s && addr < e {
-            let page = addr & !(page_size() - 1);
+            let page = page_of(addr, page_size());
             let p = unsafe {
                 libc::mmap(
                     page as *mut libc::c_void,
@@ -118,6 +118,11 @@ extern "C" fn on_sigbus(sig: libc::c_int, info: *mut libc::siginfo_t, ctx: *mut 
             f(sig);
         }
     }
+}
+
+/// The start of the page of size `page` (a power of two) that holds `addr`.
+fn page_of(addr: usize, page: usize) -> usize {
+    addr & !(page - 1)
 }
 
 /// The system's page size: read once by [`install_guard`] before the handler is installed (4 KiB on x86-64, 16 KiB on
@@ -351,5 +356,20 @@ mod tests {
             usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a page size");
         assert_eq!(page_size(), os);
         assert!(page_size().is_power_of_two());
+    }
+
+    /// The page the handler remaps is worked out from the page size as a value, so a 16 KiB (Apple silicon) and a 64 KiB
+    /// (arm64 Linux) page are proven on any host.
+    #[test]
+    fn the_page_of_an_address_follows_the_page_size() {
+        assert_eq!(page_of(0x1_2345, 4096), 0x1_2000);
+        assert_eq!(page_of(0x1_2345, 16 * 1024), 0x1_0000);
+        assert_eq!(page_of(0x2_7fff, 16 * 1024), 0x2_4000);
+        assert_eq!(page_of(0x2_7fff, 64 * 1024), 0x2_0000);
+        assert_eq!(
+            page_of(0x3_0000, 64 * 1024),
+            0x3_0000,
+            "an address at a page start"
+        );
     }
 }

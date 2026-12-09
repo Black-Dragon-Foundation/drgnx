@@ -167,8 +167,12 @@ fn read_inner(root: &Path, doc: DocId, from: JournalPos, tolerant: bool) -> vill
         }
         let mut ended = false;
         for item in it.by_ref() {
-            match item?.1 {
-                Record::Event(ev) => out.events.push(ev),
+            let (off, record) = item?;
+            match record {
+                Record::Event(ev) => {
+                    out.events.push(ev);
+                    out.at.push((num, off));
+                }
                 Record::End => ended = true,
                 _ => {}
             }
@@ -460,6 +464,8 @@ impl Journal {
 #[derive(Debug, Default)]
 pub struct Intake {
     pub events: Vec<Event>,
+    /// Where each event of `events` is: its segment and the offset of its record.
+    pub at: Vec<(u32, u64)>,
     pub pos: JournalPos,
     pub bad: Vec<BadRecord>,
 }
@@ -477,6 +483,8 @@ pub struct BadRecord {
 pub enum BadWhy {
     /// The payload does not decode (an unknown kind or format, or damaged fields); the detail is the decoder's.
     Undecodable(String),
+    /// An event whose parent the stream did not get within the hub's wait (the bound or the time limit): the missing parent.
+    MissingParent(EventId),
 }
 
 /// What a restart replays: the events the file does not hold, in order, and each writer's next event number.
