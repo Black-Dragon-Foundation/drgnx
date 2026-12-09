@@ -2345,6 +2345,8 @@ fn a_sessions_machine_comes_back_after_a_restart() {
             .unwrap();
         }
         q.flush().await;
+        // one writer per file: the last hub's queue ends before the next one opens, as a hub's stop does
+        q.shutdown();
         let (again, _rx2) = test_queue(dir.path(), None, true);
         again.restore_kept_on_owner(kept(&again, Some(&db)).await);
         two_runners(&again, 200);

@@ -372,18 +372,22 @@ fn exec_survives_a_hub_restart() {
     let go = d.path().join("go");
     fifo(&go);
     let first = tokio::runtime::Runtime::new().unwrap();
-    let id = first.block_on(async {
+    let (last, id) = first.block_on(async {
         let r = open(d.path());
-        r.start(spec(
-            Starter::User,
-            d.path(),
-            &format!("read x < {}; echo survived", go.display()),
-            Duration::from_secs(60),
-        ))
-        .await
-        .unwrap()
+        let id = r
+            .start(spec(
+                Starter::User,
+                d.path(),
+                &format!("read x < {}; echo survived", go.display()),
+                Duration::from_secs(60),
+            ))
+            .await
+            .unwrap();
+        (r, id)
     });
-    // The hub goes away: its monitor tasks end, the job's process does not.
+    // The hub goes away: its queue ends (one writer per file, as a hub's stop does), its monitor tasks end, the job's
+    // process does not.
+    last.shutdown_queue();
     first.shutdown_background();
     let second = tokio::runtime::Runtime::new().unwrap();
     second.block_on(async {
@@ -1464,6 +1468,8 @@ fn a_queued_job_can_be_stopped_and_survives_a_restart() {
         let late = gone.start(agents(e.path(), "echo late")).await.unwrap();
         assert_eq!(gone.get(&late).await.unwrap().status, ExecStatus::Queued);
         assert_eq!(gone.get(&late).await.unwrap().priority, Some(3));
+        // one writer per file: the last hub's queue ends before the next one opens, as a hub's stop does
+        gone.shutdown_queue();
         drop(gone);
         let next = one_slot(e.path());
         let row = ended(&next, &late).await;
@@ -1949,9 +1955,10 @@ fn a_restart_finds_a_starting_jobs_unit_by_its_name() {
         );
         let gone = ended(&r, "xgone").await;
         assert_eq!(gone.status, ExecStatus::Infra, "{gone:?}");
+        let text = end_text(&r, "xgone").await;
         assert!(
-            end_text(&r, "xgone").await.contains("never started"),
-            "no unit: the server never started"
+            text.contains("never started"),
+            "no unit: the server never started: {text}"
         );
     });
     annall::done(unit.kill(), "tests");

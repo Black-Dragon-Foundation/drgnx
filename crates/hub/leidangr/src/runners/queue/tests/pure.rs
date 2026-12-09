@@ -207,7 +207,13 @@ fn a_requeue_with_every_row_done_finishes_from_the_rows() {
             },
         ] = &out[..]
         else {
-            panic!("the job didn't end from its rows: {out:?}");
+            let job = q.core(|st| st.job("x1").map(|j| (j.attempt, j.phase)));
+            let files: Vec<_> = std::fs::read_dir(dir.path().join("x1"))
+                .map(|d| d.filter_map(Result::ok).map(|e| e.file_name()).collect())
+                .unwrap_or_default();
+            panic!(
+                "the job didn't end from its rows: {out:?}; the job: {job:?}; its folder: {files:?}"
+            );
         };
         assert_eq!(id, "x1");
         assert_eq!(result["verdict"], "Pass", "{result}");
@@ -239,6 +245,8 @@ fn learned_placement_comes_back_after_a_restart() {
         fresh.restore_kept_on_owner(kept(&fresh, None).await);
         assert_eq!(fresh.core(|st| st.learned.clone()), Learned::default());
         assert!(fresh.core(|st| st.history.is_empty()));
+        // one writer per file: each hub's queue ends before the next one opens, as a hub's stop does
+        fresh.shutdown();
         let mut spec = blank_spec("x1");
         spec.command = vec!["make".into(), "check".into()];
         let ran = |verdict: &str, wall: f64, disturbed: bool| json!({"verdict": verdict, "wall_s": wall, "cpu_s": wall, "mem_peak_mib": 100, "io_mib": 1200, "disturbed": disturbed});
@@ -259,6 +267,7 @@ fn learned_placement_comes_back_after_a_restart() {
         q.flush().await;
         let live = q.core(|st| st.learned.clone());
         assert_eq!(live.ratio("laptop", "desktop"), Some(1.5));
+        q.shutdown();
         let again = queue();
         again.restore_kept_on_owner(kept(&again, None).await);
         let key = forseti::history_key(&spec);
