@@ -184,6 +184,18 @@ impl Lua {
             .map_err(|e| lua_err("The proxies' sweep", &e))
     }
 
+    /// What went wrong in the builds of this state that could not raise it (an icon button with no name, a presentation
+    /// that failed or ran past its budget), since the last call.
+    pub fn take_problems(&self) -> Vec<String> {
+        self.ctx.take_problems()
+    }
+
+    /// F with every build of this state held to LIMIT of CPU time: a build past it is stopped and noted as a problem
+    /// ([`Lua::take_problems`]).
+    pub fn bounded<T>(&self, limit: std::time::Duration, f: impl FnOnce() -> T) -> T {
+        self.ctx.bounded(limit, f)
+    }
+
     /// Run the module at PATH: its documents and presentations are registered. A module loaded again is a reload: every
     /// instance is rebuilt, its states kept by name. A load error keeps the old definitions, and is kept beside the
     /// source ([`Lua::errors`]).

@@ -16,11 +16,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use kvardi::Lp;
 use mynd::lua::{Lua, Trust, Watch};
 use mynd::{Args, Documents, InstanceId, List, LpRect, Obj, Placement};
-use tafl::Engine;
+use tafl::{Engine, Model, Origin};
 use tidindi::{DedupTag, Level, Notice, Notices};
 
 use crate::models::chrome::{Crumbs, DockHeader, StatusBar, TitleRow};
@@ -86,19 +87,64 @@ fn key(part: &str) -> DedupTag {
     DedupTag(format!("chrome:{part}"))
 }
 
+/// What a probe of a part's first presentation may take (CPU time of the UI thread): a part that takes longer is a load
+/// error, as a formula past its budget is.
+const PROBE_BUDGET: Duration = Duration::from_millis(250);
+
+/// The model types the parts read.
+fn expose_all(docs: &mut Documents) {
+    docs.expose::<TitleRow>();
+    docs.expose::<StatusBar>();
+    docs.expose::<Crumbs>();
+    docs.expose::<DockHeader>();
+    docs.expose::<Tab>();
+    docs.expose::<Group>();
+    docs.expose::<Slot>();
+    docs.expose::<WindowView>();
+    docs.expose::<NoticeRow>();
+}
+
+/// The first presentation of a T with no data, in a document of its own in DOCS: what it has no name for. A problem the
+/// state noted while it built counts too.
+fn first_presentation<T: Model + Default>(
+    e: &mut Engine,
+    docs: &mut Documents,
+    lua: &Lua,
+) -> Vec<String> {
+    docs.register("chrome-probe", |ui, args| {
+        ui.show(args.obj::<T>(0)?);
+        Ok(())
+    });
+    let obj = e.write(Origin::Model, |w| w.insert(T::default()));
+    let at = Placement {
+        window: 0,
+        rect: whole((1000.0, 600.0)),
+    };
+    let mut said = Vec::new();
+    let opened = lua.bounded(PROBE_BUDGET, || {
+        let i = docs.open(e, "chrome-probe", Args::new().with_obj(obj), at)?;
+        docs.sync(e);
+        Ok::<_, villa::Error>(i)
+    });
+    match opened {
+        Ok(i) => {
+            said.extend(lua.take_problems());
+            if said.is_empty() && !docs.unnamed_controls(e, i).is_empty() {
+                said.push("A control of the part has no name.".to_owned());
+            }
+            docs.close(e, i);
+        }
+        Err(err) => said.push(err.to_string()),
+    }
+    said.extend(lua.take_problems());
+    said
+}
+
 impl ChromeDocs {
     /// The documents for MODE: every shipped part is loaded, then every override that is there.
     pub fn new(e: &mut Engine, mode: Mode, notices: Arc<Notices>) -> villa::Result<ChromeDocs> {
         let mut docs = Documents::new();
-        docs.expose::<TitleRow>();
-        docs.expose::<StatusBar>();
-        docs.expose::<Crumbs>();
-        docs.expose::<DockHeader>();
-        docs.expose::<Tab>();
-        docs.expose::<Group>();
-        docs.expose::<Slot>();
-        docs.expose::<WindowView>();
-        docs.expose::<NoticeRow>();
+        expose_all(&mut docs);
         let mut builtin = Lua::new(e, &mut docs, Trust::Builtin)?;
         for (part, src) in PARTS {
             builtin.load_source(e, &mut docs, &source_name(part), src)?;
@@ -237,11 +283,47 @@ impl ChromeDocs {
         self.load_part(e, &part)
     }
 
+    /// Why the part PART at PATH may not run, or none. The file loads in a scratch state (its own documents, its own
+    /// Luau), and the part's first presentation runs there on a model with no data, through the code a window runs: a
+    /// control with no name, a build that fails or runs past [`PROBE_BUDGET`] is the answer. The running state is never
+    /// touched. A file that does not load at all is the real load's to report. A part with no model of its own to show
+    /// (the window, the tabs, the notices) has no first presentation to run.
+    fn probe(e: &mut Engine, part: &str, path: &Path) -> Option<String> {
+        let mut docs = Documents::new();
+        expose_all(&mut docs);
+        let mut lua = Lua::new(e, &mut docs, Trust::User).ok()?;
+        lua.load(e, &mut docs, path).ok()?;
+        let said = match part {
+            "title_row" => first_presentation::<TitleRow>(e, &mut docs, &lua),
+            "status_bar" => first_presentation::<StatusBar>(e, &mut docs, &lua),
+            "breadcrumb" => first_presentation::<Crumbs>(e, &mut docs, &lua),
+            "dock_header" => first_presentation::<DockHeader>(e, &mut docs, &lua),
+            _ => return None,
+        };
+        said.into_iter().next()
+    }
+
     /// Part PART's override is loaded again from its file, or taken out when the file is gone.
     fn load_part(&mut self, e: &mut Engine, part: &str) -> bool {
         let Some(path) = self.path_of(part) else {
             return false;
         };
+        if self.user.is_none() {
+            return false;
+        }
+        if path.is_file()
+            && let Some(why) = Self::probe(e, part, &path)
+        {
+            // the part never reached the running state: the last good part keeps running
+            self.failed.insert(part.to_owned());
+            self.say(
+                &key(part),
+                Level::Warning,
+                format!("{part}.luau did not load"),
+                format!("{why} The last good {part} part stays."),
+            );
+            return false;
+        }
         let Some(user) = self.user.as_mut() else {
             return false;
         };
@@ -315,6 +397,24 @@ impl ChromeDocs {
         eitri::rename_file(&path, &aside)?;
         self.drop_override(e, part, &path);
         Ok(aside)
+    }
+
+    /// What the builds since the last call could not raise (a control that came out with no name, a presentation that
+    /// failed): one notice each, which names the control. A control with no name is built with its command's id as its
+    /// name, so no control is ever nameless.
+    pub fn report_problems(&mut self) {
+        let mut all = self.builtin.take_problems();
+        if let Some(u) = &self.user {
+            all.extend(u.take_problems());
+        }
+        for p in all {
+            self.say(
+                &DedupTag(format!("chrome:build:{p}")),
+                Level::Warning,
+                "A chrome part has a problem".to_owned(),
+                p,
+            );
+        }
     }
 
     fn say(&self, k: &DedupTag, level: Level, title: String, text: String) {

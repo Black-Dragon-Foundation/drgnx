@@ -702,6 +702,8 @@ impl App {
     /// draws too): the content layer, one floating layer per notice card, each with its scene and exact damage when it
     /// changed. A change that draws the same scene is no frame, unless a configure waits for its ack.
     pub fn commit(&mut self) -> Option<Frame> {
+        // a chrome build's problem since the last frame is a notice, which shows in this one
+        self.docs.report_problems();
         // a notice posted since the last frame (from any thread) shows in this one
         if self.rows.sync(&mut self.engine, &self.notices) {
             self.all_dirty();

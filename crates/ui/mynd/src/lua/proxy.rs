@@ -77,6 +77,11 @@ pub(crate) struct Ctx {
     next_sweep: Cell<usize>,
     /// The thread CPU time at which the running formula's budget ends (none outside a formula).
     deadline: Rc<Cell<Option<Duration>>>,
+    /// The length of the budget now armed (the stop's message names it).
+    limit: Rc<Cell<Duration>>,
+    /// What went wrong in builds that have nowhere to report it (a list's item, a presentation, an empty name): the
+    /// owner of the state takes them ([`Ctx::take_problems`]).
+    problems: RefCell<Vec<String>>,
     /// The proxies' metamethods: made once.
     index: Function,
     newindex: Function,
@@ -87,10 +92,12 @@ impl Ctx {
     pub fn new(vm: Vm, types: Rc<RefCell<Types>>) -> mlua::Result<Rc<Ctx>> {
         let deadline: Rc<Cell<Option<Duration>>> = Rc::new(Cell::new(None));
         let d = deadline.clone();
+        let limit: Rc<Cell<Duration>> = Rc::new(Cell::new(BUDGET));
+        let l = limit.clone();
         vm.set_interrupt(move |_| match d.get() {
             Some(at) if thread_cpu() >= at => Err(mlua::Error::runtime(format!(
                 "the function ran past its {} ms budget and was stopped",
-                BUDGET.as_millis()
+                l.get().as_millis()
             ))),
             _ => Ok(VmState::Continue),
         });
@@ -134,10 +141,38 @@ impl Ctx {
             made: Cell::new(0),
             next_sweep: Cell::new(SWEEP_FROM),
             deadline,
+            limit,
+            problems: RefCell::new(Vec::new()),
             index,
             newindex,
             len,
         }))
+    }
+
+    /// A problem of a build that cannot raise it (kept once).
+    pub fn note(&self, what: String) {
+        let mut p = self.problems.borrow_mut();
+        if !p.contains(&what) {
+            p.push(what);
+        }
+    }
+
+    /// The problems noted since the last call.
+    pub fn take_problems(&self) -> Vec<String> {
+        std::mem::take(&mut *self.problems.borrow_mut())
+    }
+
+    /// F under a budget of LIMIT of the thread's CPU time (a build that runs past it is stopped, and says so as a
+    /// problem); the old budget is back after.
+    pub fn bounded<T>(&self, limit: Duration, f: impl FnOnce() -> T) -> T {
+        let (old, old_limit) = (
+            self.deadline.replace(thread_cpu().checked_add(limit)),
+            self.limit.replace(limit),
+        );
+        let out = f();
+        self.deadline.set(old);
+        self.limit.set(old_limit);
+        out
     }
 
     /// The slot of handle H (one per object, collection or state).

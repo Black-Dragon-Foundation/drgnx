@@ -141,6 +141,95 @@ fn a_broken_override_keeps_the_last_good_chrome() {
     assert_ne!(base, "mine-2");
 }
 
+/// A `title_row` override whose button has the name NAME, and (when LATER) a second button that shows only while something
+/// needs the user, with the name LATER.
+fn title_row(name: &str, later: Option<&str>) -> String {
+    let second = later.map_or(String::new(), |l| {
+        format!(
+            "ui.when(function() return t.needs_you > 0 end, function(ui) ui.icon_button(\"bell\", \"{l}\", \"window.maximise\", t) end)\n"
+        )
+    });
+    format!(
+        "local ui = require \"drgnx.ui\"\nui.present(\"TitleRow\", function(ui, t)\n  ui.row({{}}, function(ui)\n    ui.icon_button(\"x\", \"{name}\", \"window.close\", t)\n{second}  end)\nend)\n"
+    )
+}
+
+/// A document of the test that shows one title row (the part's first presentation, as a window runs it) for a title row
+/// that has N things needing the user; its blocks are built, and the controls with no name are counted.
+fn show_title_row(env: &mut Env, docs: &mut ChromeDocs, needs_you: u64) -> usize {
+    use drgnx::models::chrome::TitleRow;
+    let d = docs.documents();
+    d.register("title-probe", |ui, args| {
+        ui.show(args.obj::<TitleRow>(0)?);
+        Ok(())
+    });
+    let obj = env.e.write(tafl::Origin::Model, |w| {
+        w.insert(TitleRow {
+            needs_you,
+            ..TitleRow::default()
+        })
+    });
+    let at = Placement {
+        window: 1,
+        rect: LpRect::new(Lp(0.0), Lp(0.0), Lp(800.0), Lp(38.0)),
+    };
+    let i = d
+        .open(&mut env.e, "title-probe", Args::new().with_obj(obj), at)
+        .expect("open the title row");
+    d.sync(&mut env.e);
+    let unnamed = d.unnamed_controls(&mut env.e, i).len();
+    d.close(&mut env.e, i);
+    unnamed
+}
+
+#[test]
+fn an_unnamed_window_button_is_a_load_error() {
+    let mut env = env();
+    write(&env, "title_row.luau", &title_row("", None));
+    let notices = Arc::new(Notices::new());
+    let mut docs = ChromeDocs::new(
+        &mut env.e,
+        Mode::Overrides(env.dir.clone()),
+        notices.clone(),
+    )
+    .unwrap();
+    // the part with a nameless button never runs: the shipped part stays, and one notice names the button
+    assert!(docs.overridden().is_empty(), "{:?}", docs.overridden());
+    let said = load_notices(&notices);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].0.contains("window.close"), "{said:?}");
+    assert!(said[0].0.contains("last good"), "{said:?}");
+    assert_eq!(show_title_row(&mut env, &mut docs, 0), 0);
+    // a named button loads, and takes the notice away
+    write(&env, "title_row.luau", &title_row("Close", None));
+    wait_readable(docs.watch_fd().expect("the watch"));
+    assert!(docs.reload(&mut env.e));
+    assert_eq!(docs.overridden(), vec!["title_row".to_string()]);
+    assert!(load_notices(&notices)[0].2, "the notice was not taken away");
+}
+
+#[test]
+fn a_name_that_is_empty_later_is_a_notice_and_never_a_nameless_button() {
+    let mut env = env();
+    // the second button shows only while something needs the user: the first presentation (no data) is clean
+    write(&env, "title_row.luau", &title_row("Close", Some("")));
+    let notices = Arc::new(Notices::new());
+    let mut docs = ChromeDocs::new(
+        &mut env.e,
+        Mode::Overrides(env.dir.clone()),
+        notices.clone(),
+    )
+    .unwrap();
+    assert_eq!(docs.overridden(), vec!["title_row".to_string()]);
+    assert!(load_notices(&notices).is_empty());
+    // the empty name shows up at the next build: the control has its command's id for a name, and a notice names it
+    assert_eq!(show_title_row(&mut env, &mut docs, 3), 0);
+    docs.report_problems();
+    let said = load_notices(&notices);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].0.contains("window.maximise"), "{said:?}");
+}
+
 #[test]
 fn default_chrome_ignores_overrides() {
     let mut env = env();

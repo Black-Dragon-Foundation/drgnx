@@ -66,7 +66,9 @@ pub(crate) fn build(
 /// A build whose error has nowhere to go but the log (a list's item, a branch, a presentation, built later).
 pub(crate) fn build_later(ctx: &Rc<Ctx>, ui: &mut Ui, f: &Function, args: Vec<Value>) {
     if let Err(e) = build(ctx, ui, f, args) {
-        tracing::warn!("a Luau build failed: {}", message(&e));
+        let m = message(&e);
+        tracing::warn!("a Luau build failed: {m}");
+        ctx.note(format!("A build failed: {m}"));
     }
 }
 
@@ -511,6 +513,16 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
                     _ => return Err(err("`ui.icon_button`'s argument is not an object")),
                 },
                 _ => None,
+            };
+            // a control with no name is never built nameless: the command's id names it, and the problem is kept for the
+            // caller (a load of the part refuses it; a later build says it in a notice)
+            let label = if label.trim().is_empty() {
+                ctx.note(format!(
+                    "The icon button for `{cmd}` has no name: give `ui.icon_button` a label."
+                ));
+                cmd.clone()
+            } else {
+                label
             };
             let mut b = ui.icon_button_any(Icon(icon), &label, &cmd, arg);
             apply(ctx, &mut b, opts(&args, 3))?;
