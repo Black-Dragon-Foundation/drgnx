@@ -32,7 +32,7 @@ fn a_hub_that_stalled_fails_its_test_at_its_end() {
         let mut hub = Hub::start(&root, 1);
         hub.wait_ready(b, &root.socket());
         eitri::fs::write(b, root.stall_file(), LINE).unwrap();
-        let ended = catch_unwind(AssertUnwindSafe(|| drop(hub)));
+        let ended = catch_unwind(AssertUnwindSafe(|| hub.end(b)));
         assert!(ended.is_err(), "the hub's end passed a stall");
     })
     .unwrap();

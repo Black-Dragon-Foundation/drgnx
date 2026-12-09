@@ -113,6 +113,8 @@ pub struct Hub {
     /// The root's stall file: the hub's end fails the test when it holds a stall.
     stalls: PathBuf,
     stalls_expected: bool,
+    /// [`Hub::end`] ran: the drop has nothing left to do.
+    done: bool,
 }
 
 impl Hub {
@@ -157,6 +159,24 @@ impl Hub {
             status: None,
             stalls: root.stall_file(),
             stalls_expected: false,
+            done: false,
+        }
+    }
+
+    /// The hub's end, which every test that starts a hub calls: SIGTERM, its exit waited for (SIGKILL when it ignores
+    /// the signal: a failure of its own, and no process is left behind), and the stall check: a task that held a thread
+    /// of the hub's runtime fails the test (unless [`Hub::stall_expected`]).
+    pub fn end(mut self, b: &saman::Blocking) {
+        self.done = true;
+        self.term();
+        if self.status.is_none() && self.ended.recv_timeout(FAILED_AFTER).is_err() {
+            unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
+            annall::done(self.ended.recv_timeout(FAILED_AFTER), "mod");
+        }
+        if let Some(said) = stalled_in(b, &self.stalls)
+            && !self.stalls_expected
+        {
+            panic!("the hub stalled: {said}");
         }
     }
 
@@ -218,20 +238,17 @@ impl Hub {
 }
 
 impl Drop for Hub {
+    /// A hub not ended ([`Hub::end`]): no process is left behind, and a test that did not fail already fails for it.
+    /// No wait and no read here: the end does those.
     fn drop(&mut self) {
-        self.term();
-        if self.status.is_none() && self.ended.recv_timeout(FAILED_AFTER).is_err() {
-            // it ignored SIGTERM: a failure of its own, and no process is left behind
-            unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
-            annall::done(self.ended.recv_timeout(FAILED_AFTER), "mod");
+        if self.done {
+            return;
         }
-        // a task held a thread of the hub's runtime: the test fails (a test that failed already keeps its own message);
-        // the drop runs on the test's own thread, so it may hold a token
-        if let Some(said) = saman::entry(|b| stalled_in(b, &self.stalls)).unwrap()
-            && !self.stalls_expected
-            && !std::thread::panicking()
-        {
-            panic!("the hub stalled: {said}");
+        if self.exited().is_none() {
+            unsafe { libc::kill(self.pid() as i32, libc::SIGKILL) };
+        }
+        if !std::thread::panicking() {
+            panic!("a test hub was dropped without `Hub::end`");
         }
     }
 }

@@ -72,6 +72,7 @@ fn barrier_marks_every_connection_after_what_was_sent() {
         let kinds: Vec<String> = on_b.iter().map(kind).collect();
         assert_eq!(kinds, ["answer 1", "answer 2", "__test_marker"], "{on_b:?}");
         assert_eq!(on_b[2]["data"], json!({"marker": 1}));
+        hub.end(b);
     })
     .unwrap();
 }
@@ -145,6 +146,7 @@ fn subscribe_and_keys_answers_come_in_seq_order() {
                 "run {run}: {on_b:?}"
             );
         }
+        hub.end(b);
     })
     .unwrap();
 }
@@ -173,6 +175,7 @@ fn a_bare_hub_parks_every_timer_it_wakes() {
                 "{a}"
             );
         }
+        hub.end(b);
     })
     .unwrap();
 }
@@ -205,4 +208,5 @@ fn release_has_no_test_hooks() {
             .unwrap();
         assert_eq!(out.status.code(), Some(2), "{flag}: {out:?}");
     }
+    hub.end(b);
 }

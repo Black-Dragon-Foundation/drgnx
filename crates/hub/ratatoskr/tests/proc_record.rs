@@ -453,6 +453,7 @@ fn a_running_hub_has_a_row_for_a_child_it_owns_and_none_after_its_end() {
             Vec::<i32>::new(),
             "a clean end leaves no row"
         );
+        hub.end(b);
     })
     .unwrap();
 }

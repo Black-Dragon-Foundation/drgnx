@@ -115,5 +115,7 @@ fn restart_while_held_stays_held() {
     c.send(json!({"id": 6, "method": "agents/get", "params": {"id": sid}}));
     let (a, _) = c.answer(6);
     assert!(a["result"]["session"].get("held_by").is_none(), "{a}");
+    hub.end(b);
+    hub2.end(b);
 }).unwrap();
 }

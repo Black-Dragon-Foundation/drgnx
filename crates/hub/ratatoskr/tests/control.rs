@@ -67,6 +67,7 @@ fn status_answers_while_every_worker_is_blocked() {
         assert_eq!(pong["pong"], json!(true));
         let health = ask(&ctl, "health", Duration::from_secs(5)).unwrap();
         assert_eq!(health["ok"], json!(false), "{health}");
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -122,6 +123,8 @@ fn forced_restart_drains_stores_and_reaps_groups() {
         // the stores' files are whole: the hub that ends starts again on them
         let mut again = Hub::start(&root, 2);
         again.wait_ready(b, &root.socket());
+        again.end(b);
+        hub.end(b);
     })
     .unwrap();
 }
@@ -148,6 +151,7 @@ fn control_socket_accepts_at_the_fd_limit() {
         let status = ask(&ctl, "status", Duration::from_secs(5)).unwrap();
         assert_eq!(status["fd_limit"], json!(limit), "{status}");
         assert_eq!(status["ready"], json!(true), "{status}");
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -158,6 +162,7 @@ fn a_control_thread_panic_ends_the_process_with_70() {
         let root = Root::new(b);
         let mut hub = Hub::start_with(&root, 1, &["--test-control-panic"]);
         assert_eq!(hub.wait_exit().code(), Some(70));
+        hub.end(b);
     })
     .unwrap();
 }
@@ -269,6 +274,7 @@ fn hub_status_answers_while_every_worker_is_blocked() {
         let status: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
         assert_eq!(status["stalled"], json!(true), "{text}");
         assert!(text.contains("canary-0"), "{text}");
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -298,6 +304,7 @@ fn hub_stacks_returns_a_dump_path_during_a_stall() {
         if cfg!(target_os = "linux") {
             assert!(text.contains("ratatoskr stacks dump"), "{text}");
         }
+        _hub.end(b);
     })
     .unwrap();
 }

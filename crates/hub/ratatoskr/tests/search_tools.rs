@@ -219,6 +219,7 @@ fn why_names_layer_and_rule() {
             json!({"root": proj, "path": "../x"}),
         );
         assert_eq!(a["error"]["path"], "path", "{a}");
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -243,6 +244,7 @@ fn user_rules_are_per_project() {
         // and a rule the editor takes back is gone at the next question
         user_rules(&mut c, 4, "proj", json!({}));
         assert_eq!(why(&mut c, 5, &proj, "core/hub.el")["verdict"], "index");
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -324,6 +326,7 @@ fn symbols_and_outline_answer_from_the_index() {
             ]
         );
         assert_eq!(a["result"]["lang"], "rust");
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -390,6 +393,7 @@ fn map_and_usages_answer_from_the_index() {
             ],
             "{a}"
         );
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -502,6 +506,7 @@ fn bad_arguments_are_refused() {
             let a = call(&mut c, id, method, params);
             assert_eq!(a["error"]["path"], field, "{id}: {a}");
         }
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -570,6 +575,7 @@ fn a_worktree_root_answers_from_its_view() {
         assert!(!usages(&u).contains(&"src/branch.rs".to_string()), "{u}");
         let m = call(&mut c, 6, "search/map", json!({"root": wt}));
         assert!(m["result"]["fresh"]["view"]["worktree"].is_string(), "{m}");
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -676,6 +682,7 @@ fn symbols_takes_a_list_of_names() {
             "{text}"
         );
         client.cancel().await.unwrap();
+        _hub.end(b);
     })).unwrap()
 }
 
@@ -734,6 +741,7 @@ fn a_names_list_and_a_name_are_refused_together() {
             assert_eq!(e.path, "names", "{}", tool.name());
             assert!(tool.check(&json!({"names": ["a", "b"]})).is_ok());
         }
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -886,6 +894,7 @@ fn the_session_socket_serves_symbols_and_outline() {
         assert!(refused, "{tool} {bad}");
     }
     client.cancel().await.unwrap();
+    _hub.end(b);
 })).unwrap()
 }
 
@@ -948,6 +957,7 @@ fn the_wave_b_tools_answer_through_the_hub() {
         assert!(!err && t.contains("src/widget.rs:"), "{t}");
         assert!(!t.contains("src/user.rs") && !t.contains("tests/"), "{t}");
         client.cancel().await.unwrap();
+        _hub.end(b);
     })).unwrap()
 }
 
@@ -1040,6 +1050,7 @@ fn a_git_scope_narrows_a_worktree_query() {
         json!({"root": wt, "text": "x", "git_base": "main"}),
     );
     assert_eq!(stray["error"]["path"], "git_base", "{stray}");
+    _hub.end(b);
 }).unwrap();
 }
 
@@ -1086,6 +1097,7 @@ fn stdio_serves_the_same_tools() {
             client.cancel().await.unwrap();
             annall::done(child.kill(), "search_tools");
             annall::done(child.wait(), "search_tools");
+            _hub.end(b);
         })
     })
     .unwrap()

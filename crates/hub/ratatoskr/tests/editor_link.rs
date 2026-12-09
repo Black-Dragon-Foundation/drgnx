@@ -76,7 +76,7 @@ async fn status(link: &Link, proj: &Path) -> StatusAnswer {
 fn erindi_follows_a_bus_change_of_the_real_hub() {
     saman::entry(|b| {
         saman::Executor::new(2).unwrap().block_on(async {
-            let (root, proj, _hub) = machine(b);
+            let (root, proj, hub) = machine(b);
             let link = Link::open_at(
                 root.socket(),
                 Opts::default(),
@@ -119,6 +119,7 @@ fn erindi_follows_a_bus_change_of_the_real_hub() {
                 "{:?}",
                 after.state
             );
+            hub.end(b);
         })
     })
     .unwrap()
@@ -152,6 +153,8 @@ fn the_link_waits_in_backoff_while_the_real_hub_is_down_and_dials_it_again() {
                 id,
                 "the same index, after the restart"
             );
+            second.end(b);
+            hub.end(b);
         })
     })
     .unwrap()

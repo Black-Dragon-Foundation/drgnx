@@ -264,6 +264,7 @@ fn mcp_search_answers_with_lag_line() {
             assert!(!last.contains("results are current"), "{last}");
             assert!(text.contains("; exact\n"), "the view line: {text}");
             client.cancel().await.unwrap();
+            _hub.end(b);
         })
     })
     .unwrap()
@@ -339,6 +340,7 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
         text_of(&refused)
     );
     client.cancel().await.unwrap();
+    _hub.end(b);
 })).unwrap()
 }
 
@@ -376,6 +378,8 @@ fn session_gets_the_search_server_and_keeps_it_over_a_restart() {
                 .unwrap();
             assert!(text_of(&r).starts_with("core/json.el:"), "{}", text_of(&r));
             client.cancel().await.unwrap();
+            second.end(b);
+            hub.end(b);
         })
     })
     .unwrap()
@@ -393,6 +397,7 @@ fn agents_mcp_without_search_leaves_it_out() {
             let (_sid, sock) = session(&mut c, 1, &proj);
             assert!(sock.exists(), "the coordination tools are there");
             assert!(!sock.with_file_name("search.sock").exists());
+            _hub.end(b);
         })
     })
     .unwrap()
@@ -436,6 +441,7 @@ fn typing_method_holds_tier2() {
         if s["tier2"] == "typing" {
             assert!(s["lag"]["chunks_behind"].as_u64().unwrap() > 0, "{s}");
         }
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -470,6 +476,7 @@ fn a_full_stand_in_disk_holds_tier2_at_the_disk_floor() {
                 (s["result"]["tier2"] == "disk-floor").then_some(())
             },
         );
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -530,6 +537,7 @@ fn a_query_names_the_edits_it_could_not_embed_in_time() {
             },
         );
         assert!(a["result"]["model"].is_string(), "{a}");
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -560,6 +568,7 @@ fn tier2_is_idle_when_the_default_server_does_not_answer() {
             },
         );
         assert_eq!(s["tier2"], "idle", "{s}");
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -637,6 +646,7 @@ fn engine_not_started_without_consent() {
             "the engine never ran: {:?}",
             eitri::fs::read_to_string(b, &ran)
         );
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -655,6 +665,7 @@ fn server_methods_are_gone() {
             let a = call(&mut c, id, m, json!({"kind": "tei"}));
             assert_eq!(a["error"]["code"], "no-method", "{m}: {a}");
         }
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -720,6 +731,7 @@ fn end_to_end_builtin_top5() {
                 .collect();
             assert!(paths.contains(&want), "{q}: {want} not in {paths:?}");
         }
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -808,6 +820,7 @@ fn query_in_a_worktree_answers_from_its_view() {
                 "{id}: {b}"
             );
         }
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -839,6 +852,7 @@ fn status_lists_the_trees() {
         for k in ["used", "unwatched"] {
             assert!(w[k].is_u64(), "{k}: {s}");
         }
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -913,6 +927,7 @@ fn an_mcp_query_with_a_worktree_answers_from_its_view() {
             assert!(!failed, "{text}");
             assert!(text.contains("worktree: 2 files differ"), "{text}");
             client.cancel().await.unwrap();
+            _hub.end(b);
         })
     })
     .unwrap()
@@ -967,6 +982,7 @@ fn an_mcp_worktree_outside_the_repository_is_refused() {
         );
         assert!(failed && text.contains("git worktree list"), "{text}");
         client.cancel().await.unwrap();
+        _hub.end(b);
     })).unwrap()
 }
 
@@ -995,6 +1011,7 @@ fn an_mcp_query_without_a_worktree_answers_as_before() {
             assert!(!failed, "{text}");
             assert!(text.starts_with("core/hub.el:"), "{text}");
             client.cancel().await.unwrap();
+            _hub.end(b);
         })
     })
     .unwrap()
@@ -1029,6 +1046,7 @@ fn a_path_query_answers_that_file_first() {
             Some("docs/index.md"),
             "{a}"
         );
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -1056,6 +1074,7 @@ fn an_answer_over_a_pending_tree_diff_is_incomplete() {
             b["result"]["epoch"].as_u64() >= first["result"]["epoch"].as_u64(),
             "{b}"
         );
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -1120,6 +1139,7 @@ fn usages_page_by_an_epoch_cursor() {
         let old = page(&mut c, id + 1, Some(&cur));
         assert_eq!(old["error"]["code"], "invalid-params", "{old}");
         assert_eq!(old["error"]["path"], "cursor", "{old}");
+        _hub.end(b);
     })
     .unwrap();
 }
@@ -1183,6 +1203,7 @@ fn an_ignored_file_on_the_deny_list_never_answers() {
                 "{text}"
             );
             client.cancel().await.unwrap();
+            _hub.end(b);
         })
     })
     .unwrap()
@@ -1216,6 +1237,7 @@ fn the_mcp_search_tool_takes_a_mode() {
                 "{text}"
             );
             client.cancel().await.unwrap();
+            _hub.end(b);
         })
     })
     .unwrap()
