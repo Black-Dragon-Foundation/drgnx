@@ -688,14 +688,22 @@ pub fn run_with(
     let mut seen: BTreeMap<(PathBuf, String), usize> = BTreeMap::new();
     let (follow, broken) = unwanted(&diags, &wanted);
     note_follow_ons(&mut seen, &follow);
-    if let Some(d) = broken.first() {
+    if !broken.is_empty() {
+        // every such error, so that one run shows all of them
+        let all: Vec<String> = broken
+            .iter()
+            .map(|d| {
+                format!(
+                    "{}:{}: {}",
+                    relative(root, &d.file).display(),
+                    d.line,
+                    d.message
+                )
+            })
+            .collect();
         return Err(
-            villa::Error::invalid("the tree does not compile before the fix").with_detail(format!(
-                "{}:{}: {}",
-                d.file.display(),
-                d.line,
-                d.message
-            )),
+            villa::Error::invalid("the tree does not compile before the fix")
+                .with_detail(all.join("\n")),
         );
     }
     let mut report = Report::default();
