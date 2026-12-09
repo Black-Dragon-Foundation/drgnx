@@ -417,7 +417,9 @@ fn busy(e: villa::Error) -> Error {
 
 /// F, the simulation's work, on a thread of the CPU class: the task awaits it and its worker runs others meanwhile.
 async fn off_worker<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> villa::Result<T> {
-    saman::blocking::CPU.run("forecast-simulate", f).await
+    saman::blocking::CPU
+        .run("forecast-simulate", move |_b| f())
+        .await
 }
 
 /// One more run like these WANTS: the forecast, and the `forecast_made` rows of it (the plan's `JOB#N`, and the
