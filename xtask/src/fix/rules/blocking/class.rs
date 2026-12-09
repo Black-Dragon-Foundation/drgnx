@@ -1,5 +1,5 @@
 //! What an async caller does with a sync call that lacks the token (docs/develop/standards/README.md, "The fixer"):
-//! the callee's async form when one is defined beside it (same module, impl or trait), else the blocking class of the helpers the callee reaches,
+//! the callee's async form when [`super::form`] proves it, else the blocking class of the helpers the callee reaches,
 //! else a report. The fixer never writes a name that does not exist.
 
 use std::collections::BTreeSet;
@@ -39,16 +39,11 @@ const CLASSES: [(&str, &[&str]); 3] = [
 /// How many calls deep the search follows the token from the callee.
 const DEPTH: usize = 3;
 
-/// The choice for a call of NAME in CALLER (a file), whose async form would be ASYNC_FORM; METHOD_CALL for `x.NAME(…)`.
-pub(super) fn choose(
-    tree: &Tree<'_>,
-    caller: &Path,
-    name: &str,
-    async_form: &str,
-    method_call: bool,
-) -> Choice {
-    if beside(tree, name, async_form, method_call) {
-        return Choice::AsyncForm(async_form.to_string());
+/// The choice for a call of NAME in CALLER (a file): PROVEN, the async form that [`super::form::proven`] showed is the
+/// callee's own and reachable from the call, else a class, else a report.
+pub(super) fn choose(tree: &Tree<'_>, caller: &Path, name: &str, proven: Option<String>) -> Choice {
+    if let Some(form) = proven {
+        return Choice::AsyncForm(form);
     }
     let mut classes: BTreeSet<&'static str> = BTreeSet::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -193,97 +188,6 @@ fn imports_villa_result(text: &str) -> bool {
                 .split_once('}')
                 .is_some_and(|(list, _)| list.split([',', '{', ' ', '\n']).any(|w| w == "Result"))
         })
-}
-
-/// Whether the async form ASYNC_FORM is defined beside a definition of NAME: in the same module (free functions), or
-/// in the same impl or trait with the same kind (both methods, or both without a receiver). A method call
-/// (METHOD_CALL) takes only a method beside a method. The fixer never writes a name that is not the callee's own form:
-/// a function of that name elsewhere (eitri's free `open_path_async` for an `App::open_path`) does not count.
-fn beside(tree: &Tree<'_>, name: &str, async_form: &str, method_call: bool) -> bool {
-    struct Pairs<'a> {
-        name: &'a str,
-        async_form: &'a str,
-        method_call: bool,
-        found: bool,
-    }
-    fn has_receiver(sig: &Signature) -> bool {
-        matches!(sig.inputs.first(), Some(syn::FnArg::Receiver(_)))
-    }
-    impl Pairs<'_> {
-        /// SIGS (one scope's functions): a pair of NAME and its form of one kind (both with a receiver or both
-        /// without); for a method call, both methods.
-        fn scope<'s>(&mut self, sigs: impl Iterator<Item = &'s Signature> + Clone) {
-            let kind = |want: &str| {
-                sigs.clone()
-                    .filter(|s| s.ident == want)
-                    .map(has_receiver)
-                    .collect::<Vec<bool>>()
-            };
-            let (sync, forms) = (kind(self.name), kind(self.async_form));
-            if sync
-                .iter()
-                .filter(|r| !self.method_call || **r)
-                .any(|r| forms.contains(r))
-            {
-                self.found = true;
-            }
-        }
-    }
-    impl<'ast> Visit<'ast> for Pairs<'_> {
-        fn visit_file(&mut self, f: &'ast syn::File) {
-            self.scope(f.items.iter().filter_map(|i| match i {
-                syn::Item::Fn(f) => Some(&f.sig),
-                _ => None,
-            }));
-            visit::visit_file(self, f);
-        }
-
-        fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
-            if let Some((_, items)) = &m.content {
-                self.scope(items.iter().filter_map(|i| match i {
-                    syn::Item::Fn(f) => Some(&f.sig),
-                    _ => None,
-                }));
-            }
-            visit::visit_item_mod(self, m);
-        }
-
-        fn visit_item_impl(&mut self, i: &'ast syn::ItemImpl) {
-            self.scope(i.items.iter().filter_map(|it| match it {
-                syn::ImplItem::Fn(f) => Some(&f.sig),
-                _ => None,
-            }));
-            visit::visit_item_impl(self, i);
-        }
-
-        fn visit_item_trait(&mut self, t: &'ast syn::ItemTrait) {
-            self.scope(t.items.iter().filter_map(|it| match it {
-                syn::TraitItem::Fn(f) => Some(&f.sig),
-                _ => None,
-            }));
-            visit::visit_item_trait(self, t);
-        }
-    }
-    let (sync, form) = (format!("fn {name}"), format!("fn {async_form}"));
-    tree.files().iter().any(|f| {
-        let Ok(src) = tree.source(f) else {
-            return false;
-        };
-        if !(src.text.contains(&sync) && src.text.contains(&form)) {
-            return false;
-        }
-        let Some(parsed) = &src.parsed else {
-            return false;
-        };
-        let mut v = Pairs {
-            name,
-            async_form,
-            method_call,
-            found: false,
-        };
-        v.visit_file(parsed);
-        v.found
-    })
 }
 
 /// A function's body as the search reads it.

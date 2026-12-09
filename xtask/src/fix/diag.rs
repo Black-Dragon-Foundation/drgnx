@@ -27,6 +27,9 @@ pub struct Diag {
     /// What the compiler says the callee is, from its note "… defined here" (`method`, `associated function`,
     /// `function`): a callee of our own, with its signature in the tree. None when the note is not there.
     pub defined: Option<String>,
+    /// Where that note points: the callee's definition (its file under the root, and the byte where the note's span
+    /// starts). None when there is no note, or its span is not in a file of the tree (the toolchain, a registry crate).
+    pub defined_at: Option<(PathBuf, usize)>,
 }
 
 impl Diag {
@@ -55,6 +58,8 @@ struct Msg {
 #[derive(Deserialize)]
 struct Child {
     message: String,
+    #[serde(default)]
+    spans: Vec<Span>,
 }
 
 #[derive(Deserialize)]
@@ -77,6 +82,15 @@ struct Span {
 struct Expansion {
     /// Where the macro is called.
     span: Option<Span>,
+}
+
+/// FILE_NAME (as rustc writes it: relative to the root, or absolute) as a path.
+fn joined(file_name: &str, root: &Path) -> PathBuf {
+    if Path::new(file_name).is_absolute() {
+        PathBuf::from(file_name)
+    } else {
+        root.join(file_name)
+    }
 }
 
 /// SPAN when it lies in a file of the tree at ROOT, else the macro call it comes from, outward, that does: an error in
@@ -121,11 +135,15 @@ pub fn parse(out: &str, root: &Path) -> Vec<Diag> {
             continue;
         };
         let code = m.code.map(|c| c.code).unwrap_or_default();
-        let file = if Path::new(&s.file_name).is_absolute() {
-            PathBuf::from(&s.file_name)
-        } else {
-            root.join(&s.file_name)
-        };
+        let file = joined(&s.file_name, root);
+        let note = m
+            .children
+            .iter()
+            .find(|c| c.message.ends_with(" defined here"));
+        let defined_at = note
+            .and_then(|c| c.spans.iter().find(|s| s.is_primary).or(c.spans.first()))
+            .filter(|s| s.expansion.is_none() && in_tree(s, root).is_some())
+            .map(|s| (joined(&s.file_name, root), s.byte_start));
         let d = Diag {
             file,
             byte_start: s.byte_start,
@@ -140,10 +158,8 @@ pub fn parse(out: &str, root: &Path) -> Vec<Diag> {
             message: m.message,
             level: m.level,
             from_macro,
-            defined: m
-                .children
-                .iter()
-                .find_map(|c| c.message.strip_suffix(" defined here").map(str::to_string)),
+            defined: note.and_then(|c| c.message.strip_suffix(" defined here").map(str::to_string)),
+            defined_at,
         };
         // the same span comes once for each target of the package (library and test build)
         let key = (

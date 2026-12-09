@@ -576,6 +576,35 @@ fn a_call_is_never_given_a_form_that_is_not_defined_beside_its_callee() {
 }
 
 #[test]
+fn a_pair_of_the_same_names_in_another_module_is_not_the_callees_form() {
+    let (text, report) = run_blocking("blocking/cross_module");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/cross_module")),
+        "{text}"
+    );
+    assert!(!text.contains("write_async(\"p\")"), "{text}");
+    assert_eq!(report.left.len(), 1, "{report:?}");
+    let why = &report.left[0].3;
+    assert!(
+        why.contains("`write`") && why.contains("no async form"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_form_is_written_only_where_the_call_reaches_it() {
+    let (text, report) = run_blocking("blocking/form_in_scope");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/form_in_scope")),
+        "{text}"
+    );
+    assert_eq!(report.left.len(), 1, "{report:?}");
+    assert_eq!(report.applied.len(), 1, "{report:?}");
+}
+
+#[test]
 fn an_associated_function_takes_the_token_first() {
     let (text, report) = run_blocking("blocking/assoc_call");
     assert_eq!(

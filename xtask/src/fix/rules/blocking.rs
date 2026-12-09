@@ -2,9 +2,9 @@
 //! concurrency.md, "The `&Blocking` token"). The compiler drives it, after a helper's signature gained the token:
 //! - E0061 ("this function takes N arguments but N-1 were supplied") at a call of a helper:
 //!   - in `async` code the call becomes the callee's async form, awaited (`write(p, t)` becomes
-//!     `write_async(p, t).await`), when that form is defined beside the callee (in the same module, impl or trait, a
-//!     method beside a method); a name defined elsewhere (a free `open_path_async` for a method `open_path`) is not
-//!     its form. Else a function of our own runs on the
+//!     `write_async(p, t).await`), only when the form is proven ([`form`]): beside the callee's own definition (the
+//!     one rustc's note "defined here" points at), and reachable from the call as written. It never guesses by name.
+//!     Else a function of our own runs on the
 //!     blocking class of the helpers it reaches (`saman::blocking::FS.run("load", move |b| load(b, p)).await?`, for a
 //!     call followed by `?`, in an async function whose error converts from `villa::Error`, capturing no borrow);
 //!     else the site is reported ([`class`]). The fixer never writes a name that does not exist;
@@ -45,6 +45,7 @@ use super::super::span::Lines;
 use super::super::{Diag, Edit, Outcome, Rule, Tree};
 
 mod class;
+mod form;
 
 /// Where the token type lives for the code that the rule writes.
 const TOKEN_TYPE: &str = "saman::Blocking";
@@ -225,6 +226,9 @@ struct Call {
     path_form: Option<(String, usize, bool)>,
     /// A method call (`x.name(…)`): its async form must be a method beside it.
     method_call: bool,
+    /// How a plain call names its callee: the segment before the name (`fs` in `eitri::fs::write`), or none for a
+    /// bare name (`write`, which must find its form in scope). Empty for a method call.
+    qualifier: Option<String>,
 }
 
 struct Found {
@@ -536,6 +540,7 @@ impl<'ast> Visit<'ast> for Locator<'_> {
                         end: self.lines.range(c.span()).end,
                         path_form,
                         method_call: false,
+                        qualifier: segs.len().checked_sub(2).map(|i| segs[i].ident.to_string()),
                     },
                     frames: self.stack.clone(),
                 });
@@ -559,6 +564,7 @@ impl<'ast> Visit<'ast> for Locator<'_> {
                     end: self.lines.range(m.span()).end,
                     path_form: None,
                     method_call: true,
+                    qualifier: None,
                 },
                 frames: self.stack.clone(),
             });
@@ -768,13 +774,17 @@ fn async_call(
     tree: &Tree<'_>,
     insert: &dyn Fn(&str) -> (usize, String),
 ) -> Outcome {
-    let class = match class::choose(
-        tree,
-        &d.file,
-        &call.name,
-        &async_name(&call.name),
-        call.method_call,
-    ) {
+    let site = form::Site {
+        caller: &d.file,
+        at: call.start,
+        name: &call.name,
+        form: async_name(&call.name),
+        method_call: call.method_call,
+        qualifier: call.qualifier.as_deref(),
+        defined_at: d.defined_at.as_ref().map(|(f, at)| (f.as_path(), *at)),
+    };
+    let proven = form::proven(tree, &site);
+    let class = match class::choose(tree, &d.file, &call.name, proven) {
         class::Choice::AsyncForm(name) => {
             return Outcome::Edit(vec![
                 edit(d, call.name_range.clone(), name),

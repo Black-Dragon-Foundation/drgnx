@@ -99,9 +99,17 @@ the edits that do not overlap and checks the tree again.
   takes a parameter (a trait method as one unit, above), and its callers follow in the next round. Three cases are
   decided as follows:
   - **An async caller.** A helper that has an async form (`NAME_async`, or the form the concurrency page names)
-    defined beside it becomes that form, awaited. Beside it means in the same module, impl or trait, and of the same
-    kind: a method's form is a method. A function of that name elsewhere is not its form (eitri's free
-    `open_path_async` is not the form of a method `App::open_path`). The fixer never writes a name that does not exist.
+    becomes that form, awaited, only when the fixer proves two things; it never guesses by name:
+    - the form is the callee's own: it is in the same module, impl or trait as the definition that rustc's note
+      "defined here" points at, with the same receiver kind (a method's form is a method). A pair of the same names
+      elsewhere in the tree (eitri's free `open_path_async` for a method `App::open_path`) proves nothing;
+    - the call reaches it as written: a method call reaches a method of the same impl or trait; a path call
+      (`eitri::fs::write`, `Type::open`) reaches it when the segment before the name is that module, type or trait
+      (or `Self`); a bare call (`write(…)`) reaches it when the call is in the same module, or when one `use` in scope
+      imports both names from one path that ends in that module (`use eitri::fs::{write, write_async}`). A glob, a
+      rename, `self` or `super` proves nothing.
+
+    Without the proof the site goes on to the blocking class below, or is reported.
     A function of our own with no async form runs on a blocking class:
     `saman::blocking::CLASS.run("NAME", move |b| NAME(b, …)).await?`, where the call was followed by `?` (the class
     call adds one more `Result`). The class is taken from the helpers that the callee reaches (its body, and the
