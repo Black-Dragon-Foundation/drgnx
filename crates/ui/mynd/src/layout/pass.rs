@@ -234,12 +234,26 @@ impl<'a> Pass<'a> {
 
     fn sizing(&self, b: BlockId) -> Sizing {
         let n = self.tree.get(b);
-        Sizing {
+        let own = Sizing {
             width: n.and_then(|n| n.mods.width),
             height: n.and_then(|n| n.mods.height),
             drop: n.and_then(|n| n.mods.drop_order),
             spacer: n.is_some_and(|n| matches!(n.kind, Kind::Spacer)),
+        };
+        // a branch (a `when`, a `switch`) with one block takes that block's sizes: a fill inside it fills the parent's room
+        if n.is_some_and(|n| matches!(n.kind, Kind::Branch { .. }))
+            && own.width.is_none()
+            && own.height.is_none()
+            && let [only] = self.tree.children(b).as_slice()
+        {
+            let inner = self.sizing(*only);
+            return Sizing {
+                drop: own.drop,
+                spacer: false,
+                ..inner
+            };
         }
+        own
     }
 
     /// The line height of ROLE, logical px.
@@ -385,7 +399,10 @@ impl<'a> Pass<'a> {
             };
             size[i] = self.lay(*k, Cons { w, h: cross(&s) });
         }
-        let mut hidden = vec![false; n];
+        // a block that is empty (a `when` with its condition false, a `switch` with nothing to show) takes no gap
+        let mut hidden: Vec<bool> = (0..n)
+            .map(|i| fill[i].is_none() && size[i] == (0.0, 0.0))
+            .collect();
         let used = |hidden: &[bool], size: &[(f32, f32)]| {
             let shown: Vec<usize> = (0..n).filter(|i| !hidden[*i]).collect();
             shown.iter().map(|i| size[*i].0).sum::<f32>()
@@ -572,7 +589,11 @@ impl<'a> Pass<'a> {
             };
             size[i] = self.lay(*k, Cons { w: width(&s), h });
         }
-        let gaps = gap * n.saturating_sub(1) as f32;
+        // a block that is empty (a `when` with its condition false, a `switch` with nothing to show) takes no gap
+        let empty: Vec<bool> = (0..n)
+            .map(|i| fill[i].is_none() && size[i] == (0.0, 0.0))
+            .collect();
+        let gaps = gap * (empty.iter().filter(|e| !**e).count()).saturating_sub(1) as f32;
         let used: f32 = size.iter().map(|s| s.1).sum::<f32>() + gaps;
         let free = c.h.map(|h| (h - used).max(0.0));
         let weights: f32 = fill.iter().flatten().sum();
@@ -596,9 +617,13 @@ impl<'a> Pass<'a> {
         let mut y = 0.0f32;
         let mut wide = 0.0f32;
         let mut out = Vec::with_capacity(n);
+        let mut shown = 0;
         for (i, k) in kids.iter().enumerate() {
-            if i > 0 {
-                y += gap;
+            if !empty[i] {
+                if shown > 0 {
+                    y += gap;
+                }
+                shown += 1;
             }
             out.push((*k, Some((p.left, p.top + y))));
             y += size[i].1;

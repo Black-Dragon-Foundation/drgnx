@@ -12,9 +12,10 @@ use drgnx::frame::{App, Changed};
 use drgnx::settings::Files;
 use tidindi::Level;
 
-/// An app that reads and writes its files in D, and the pool its jobs run on.
-fn app_in(d: &Path) -> (App, Arc<saman::Executor>) {
-    let pool = saman::Handle::current().expect("the test's runtime");
+/// An app that reads and writes its files in D, and the pool its jobs run on. The hub link runs on EX, a pool the test
+/// itself is not inside of: `flush_io` waits on the engine's pool, which a thread of a runtime may not do.
+fn app_in(d: &Path, ex: &saman::Executor) -> (App, Arc<saman::Executor>) {
+    let pool = ex.handle();
     let hub = erindi::Hub::open_at(d.join("none.sock"), erindi::Opts::default(), &pool);
     let mut app = App::open(&Files::in_dir(d), hub, pool).expect("the app");
     let work = app.models().engine.pool();
@@ -54,7 +55,7 @@ fn hold(work: &saman::Executor) -> Arc<Latch> {
     work.spawn("test:hold", async move {
         job_started.open();
         // the worker's thread stays here until the test lets it go
-        job_release.open();
+        job_release.wait();
     })
     .detach("the test's hold ends when it is released");
     started.wait();
@@ -66,54 +67,59 @@ fn folder(p: &Path) -> PathBuf {
     std::fs::canonicalize(p).unwrap()
 }
 
-/// Each test is an async body run to its end on a current-thread runtime; the app is handed back and dropped after it.
-macro_rules! tests {
-    ($(async fn $name:ident() $body:block)*) => {
-        $(
-            #[test]
-            fn $name() {
-                let _app = saman::block_on_current(async $body);
-            }
-        )*
-    };
+/// The pool of the hub link: one worker, outside the test's thread.
+fn link_pool() -> saman::Executor {
+    saman::Executor::new(1).expect("the link's pool")
 }
 
-tests! {
-async fn opening_a_project_does_not_wait_for_the_disk() {
+#[test]
+fn opening_a_project_does_not_wait_for_the_disk() {
     let d = tempfile::tempdir().unwrap();
-    let (mut app, work) = app_in(d.path());
+    let ex = link_pool();
+    let (mut app, work) = app_in(d.path(), &ex);
     app.add_window(1, (1024, 768), 120);
     let repo = folder(&d.path().join("repo"));
     let release = hold(&work);
     // the worker is held: the open returns, and the recent list has not been written yet
     assert_eq!(app.open_path(&repo).unwrap(), Changed::Redraw);
     assert_eq!(app.title(), "repo");
-    assert!(app.recent().unwrap().is_empty(), "the list was written on the caller's thread");
+    assert!(
+        app.recent().unwrap().is_empty(),
+        "the list was written on the caller's thread"
+    );
     release.open();
     app.flush_io();
     assert_eq!(app.recent().unwrap(), vec![repo]);
-    app
 }
 
-async fn the_first_render_does_not_wait_for_its_cost_model() {
+#[test]
+fn the_first_render_does_not_wait_for_its_cost_model() {
     let d = tempfile::tempdir().unwrap();
-    let (mut app, work) = app_in(d.path());
+    let ex = link_pool();
+    let (mut app, work) = app_in(d.path(), &ex);
     let release = hold(&work);
     // the cost model is read or calibrated on its own thread, using the pool: with the pool held, the call still returns
     let thread = app
         .start_render_model(d.path().join("state"), work.clone())
         .expect("the model's thread");
-    assert!(app.take_cost_model().is_none(), "a model before the pool was free");
+    assert!(
+        app.take_cost_model().is_none(),
+        "a model before the pool was free"
+    );
     release.open();
     thread.join().expect("the model's thread ended");
     app.poll_hub().unwrap();
-    assert!(app.take_cost_model().is_some(), "the model never arrived as a message");
-    app
+    assert!(
+        app.take_cost_model().is_some(),
+        "the model never arrived as a message"
+    );
 }
 
-async fn a_run_start_does_not_wait_for_its_file_read() {
+#[test]
+fn a_run_start_does_not_wait_for_its_file_read() {
     let d = tempfile::tempdir().unwrap();
-    let (app, work) = app_in(d.path());
+    let ex = link_pool();
+    let (app, work) = app_in(d.path(), &ex);
     let data = folder(&d.path().join("data"));
     eitri::fs::write(
         data.join("last-update.toml"),
@@ -123,14 +129,17 @@ async fn a_run_start_does_not_wait_for_its_file_read() {
     let release = hold(&work);
     let before = app.notices().len();
     app.say_last_update(data);
-    assert_eq!(app.notices().len(), before, "the file was read on the caller's thread");
+    assert_eq!(
+        app.notices().len(),
+        before,
+        "the file was read on the caller's thread"
+    );
     release.open();
     app.flush_io();
     let said = app.notices().window(0, 10).entries;
     assert!(
-        said.iter().any(|e| e.notice.level == Level::Warning && e.notice.text.contains("abc")),
+        said.iter()
+            .any(|e| e.notice.level == Level::Warning && e.notice.text.contains("abc")),
         "the rolled-back update was not said: {said:?}"
     );
-    app
-}
 }

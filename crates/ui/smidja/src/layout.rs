@@ -655,7 +655,7 @@ impl Draft {
         };
         let lone = grp.tabs.len() == 1;
         if lone && !self.tabs[&a].r.is_text() {
-            return refuse("a page or a conversation is shown in one place");
+            return refuse("a tab that is not text is shown in one place");
         }
         self.check_split(wi, g, side)?;
         self.push_undo(wi);

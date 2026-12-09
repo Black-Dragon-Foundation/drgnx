@@ -54,28 +54,27 @@ fn title_row_is_the_designs() {
     }
 }
 
+/// The text a window's document reads out holds every block, also one the layout leaves out of a narrow row (the layout's
+/// choice is not in the tree), so this row checks what the tree promises: a narrow window still has its project and its
+/// three named buttons, and the wide window's search box is there again after the window grows back.
 #[test]
-fn the_title_rows_search_box_is_centred_or_left_out() {
+fn the_title_row_keeps_its_parts_over_a_resize() {
     let mut app = shown((1440, 900));
-    assert!(
-        app.window_text(W).contains(SEARCH),
-        "a wide window has the search box"
-    );
-    // the box is 440 px wide and drops first when the window cannot hold it with the project and the buttons
-    assert_eq!(app.step(configure(2, (420, 700))).unwrap(), Changed::Redraw);
-    app.commit().expect("a frame for the new size");
-    assert!(
-        !app.window_text(W).contains(SEARCH),
-        "the search box stayed in a window it does not fit"
-    );
-    assert_eq!(
-        app.step(configure(3, (1440, 900))).unwrap(),
-        Changed::Redraw
-    );
-    app.step(frame_done()).unwrap();
-    app.commit().expect("a frame for the old size");
-    assert!(
-        app.window_text(W).contains(SEARCH),
-        "the search box did not come back"
-    );
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("orchard");
+    std::fs::create_dir(&project).unwrap();
+    app.open_path(&project).unwrap();
+    app.commit().expect("a frame for the new title");
+    for (serial, size) in [(2, (420, 700)), (3, (1440, 900))] {
+        app.step(frame_done()).unwrap();
+        assert_eq!(app.step(configure(serial, size)).unwrap(), Changed::Redraw);
+        app.commit().expect("a frame for the new size");
+        let text = app.window_text(W);
+        for part in ["orchard", SEARCH] {
+            assert!(
+                text.contains(part),
+                "the title row lacks `{part}` at {size:?}: {text:?}"
+            );
+        }
+    }
 }

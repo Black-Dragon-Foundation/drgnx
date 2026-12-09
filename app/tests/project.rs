@@ -107,39 +107,6 @@ async fn a_file_opens_its_project_and_itself() {
     assert!(Project::open(&d.path().join("nothing")).is_err());
 }
 
-async fn opening_never_waits_for_the_hub() {
-    let d = tempfile::tempdir().unwrap();
-    let pool = saman::Handle::current().unwrap();
-    // nobody listens on the socket: the hub link is dialling and never ready
-    let hub = erindi::Hub::open_at(d.path().join("none.sock"), erindi::Opts::default(), &pool);
-    let mut app = App::open(&Files::in_dir(d.path()), hub, pool).unwrap();
-    app.add_window(1, (1024, 768), 120);
-    let repo = folder(&d.path().join("repo"));
-    folder(&repo.join(".git"));
-    let f = repo.join("a.md");
-    eitri::fs::write(&f, "# a\n").unwrap();
-    assert_eq!(app.title(), "drgnx");
-    // the commands run at once, with no hub
-    assert_eq!(
-        app.open_command("file.open", json!({"path": f.to_string_lossy()})).unwrap(),
-        Changed::Redraw
-    );
-    assert_eq!(app.title(), "repo");
-    assert_eq!(app.project().unwrap().file(), Some(f.as_path()));
-    let other = folder(&d.path().join("other"));
-    app.open_command("project.open", json!({"path": other.to_string_lossy()})).unwrap();
-    assert_eq!(app.title(), "other");
-    // the list is written on the work pool: it is there once the jobs sent so far ran
-    app.flush_io();
-    assert_eq!(app.recent().unwrap(), vec![other, repo.clone()]);
-    // the recent project at 1 is the repo again
-    app.open_command("project.open-recent", json!({"index": 1})).unwrap();
-    assert_eq!(app.project().unwrap().root(), repo);
-    assert!(app.open_command("project.open-recent", json!({"index": 9})).is_err());
-    assert!(app.open_command("project.open", json!({})).is_err());
-    app
-}
-
 async fn a_recent_file_of_another_schema_is_refused_with_its_line() {
     let d = tempfile::tempdir().unwrap();
     let file = d.path().join("recent.toml");
@@ -152,4 +119,49 @@ async fn a_recent_file_of_another_schema_is_refused_with_its_line() {
     assert!(recent.remember(&folder(&d.path().join("p"))).is_err());
     assert_eq!(eitri::fs::read_to_string(&file).unwrap(), text);
 }
+}
+
+/// The hub link runs on a pool of its own, so the test thread is in no runtime: `flush_io` waits on the engine's pool,
+/// which a thread of a runtime may not do.
+#[test]
+fn opening_never_waits_for_the_hub() {
+    let d = tempfile::tempdir().unwrap();
+    let ex = saman::Executor::new(1).expect("the link's pool");
+    // nobody listens on the socket: the hub link is dialling and never ready
+    let hub = erindi::Hub::open_at(
+        d.path().join("none.sock"),
+        erindi::Opts::default(),
+        &ex.handle(),
+    );
+    let mut app = App::open(&Files::in_dir(d.path()), hub, ex.handle()).unwrap();
+    app.add_window(1, (1024, 768), 120);
+    let repo = folder(&d.path().join("repo"));
+    folder(&repo.join(".git"));
+    let f = repo.join("a.md");
+    eitri::fs::write(&f, "# a\n").unwrap();
+    assert_eq!(app.title(), "drgnx");
+    // the commands run at once, with no hub
+    assert_eq!(
+        app.open_command("file.open", json!({"path": f.to_string_lossy()}))
+            .unwrap(),
+        Changed::Redraw
+    );
+    assert_eq!(app.title(), "repo");
+    assert_eq!(app.project().unwrap().file(), Some(f.as_path()));
+    let other = folder(&d.path().join("other"));
+    app.open_command("project.open", json!({"path": other.to_string_lossy()}))
+        .unwrap();
+    assert_eq!(app.title(), "other");
+    // the list is written on the work pool: it is there once the jobs sent so far ran
+    app.flush_io();
+    assert_eq!(app.recent().unwrap(), vec![other, repo.clone()]);
+    // the recent project at 1 is the repo again
+    app.open_command("project.open-recent", json!({"index": 1}))
+        .unwrap();
+    assert_eq!(app.project().unwrap().root(), repo);
+    assert!(
+        app.open_command("project.open-recent", json!({"index": 9}))
+            .is_err()
+    );
+    assert!(app.open_command("project.open", json!({})).is_err());
 }

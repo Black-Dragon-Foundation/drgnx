@@ -84,6 +84,20 @@ fn wait_readable(fd: BorrowedFd<'_>) {
     s.set_nonblocking(true).expect("non-blocking again");
 }
 
+/// Read the watch and reload each time it says something, until DONE holds (one wait is bound to 10 s, and a watch that
+/// never shows the edit fails the test). True when a part loaded on the way.
+fn reload_until(env: &mut Env, docs: &mut ChromeDocs, done: impl Fn(&ChromeDocs) -> bool) -> bool {
+    let mut loaded = false;
+    for _ in 0..8 {
+        wait_readable(docs.watch_fd().expect("the watch"));
+        loaded |= docs.reload(&mut env.e);
+        if done(docs) {
+            return loaded;
+        }
+    }
+    panic!("the watch never showed the edit");
+}
+
 /// The text of the shipped `notices` document with no toast.
 fn shipped(env: &mut Env) -> String {
     let mut docs = ChromeDocs::new(&mut env.e, Mode::Shipped, Arc::new(Notices::new())).unwrap();
@@ -116,8 +130,9 @@ fn a_broken_override_keeps_the_last_good_chrome() {
     assert_eq!(docs.overridden(), vec!["notices".to_string()]);
     // a broken edit: the good part stays, and one notice says why, with the Luau error
     write(&env, "notices.luau", BROKEN);
-    wait_readable(docs.watch_fd().expect("the watch"));
-    assert!(!docs.reload(&mut env.e), "a broken part counted as loaded");
+    // a file replaced by a rename says more than once: the watch is read until the broken file's load shows
+    let loaded = reload_until(&mut env, &mut docs, |d| !d.errors().is_empty());
+    assert!(!loaded, "a broken part counted as loaded");
     assert_eq!(shown(&mut env, &mut docs), "mine-1");
     assert!(
         docs.errors()
@@ -202,8 +217,9 @@ fn an_unnamed_window_button_is_a_load_error() {
     assert_eq!(show_title_row(&mut env, &mut docs, 0), 0);
     // a named button loads, and takes the notice away
     write(&env, "title_row.luau", &title_row("Close", None));
-    wait_readable(docs.watch_fd().expect("the watch"));
-    assert!(docs.reload(&mut env.e));
+    assert!(reload_until(&mut env, &mut docs, |d| !d
+        .overridden()
+        .is_empty()));
     assert_eq!(docs.overridden(), vec!["title_row".to_string()]);
     assert!(load_notices(&notices)[0].2, "the notice was not taken away");
 }

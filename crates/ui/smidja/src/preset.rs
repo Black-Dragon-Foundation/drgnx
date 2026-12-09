@@ -213,6 +213,9 @@ impl Draft {
             .layout_name
             .as_ref()
             .and_then(|n| names.iter().position(|x| x == n));
+        if names.is_empty() {
+            return refuse("there is no layout to go to");
+        }
         let next = cur.map_or(0, |i| (i + 1) % names.len());
         let name = names[next].clone();
         if next < declared {

@@ -46,6 +46,22 @@ async fn woken(app: &App) {
         .unwrap();
 }
 
+/// Polls the hub link until WHAT holds. Each round waits for the link to say something: a message that is no settings
+/// change (the hub's state) wakes the poll first, so one wake is not one change. A link that never says it fails the test
+/// in seconds.
+async fn polled(app: &mut App, what: impl Fn(&App) -> bool) {
+    for _ in 0..8 {
+        stund::timeout(std::time::Duration::from_secs(10), woken(app))
+            .await
+            .expect("the hub link said nothing in 10 s");
+        app.poll_hub().unwrap();
+        if what(app) {
+            return;
+        }
+    }
+    panic!("the hub link never said what the test waits for");
+}
+
 fn change(version: u64) -> serde_json::Value {
     json!({"event": "bus/change", "data": {
         "store": "settings", "instance_id": "i1", "version": version,
@@ -103,8 +119,7 @@ async fn a_settings_bus_change_reloads_at_once() {
     // the hub wrote the user's file, and says so on the bus: one change, one layout
     eitri::fs::write(dir.path().join("settings.toml"), "font.code.size = 15.0\n").unwrap();
     stub.push(&change(1));
-    woken(&app).await;
-    assert_eq!(app.poll_hub().unwrap(), Changed::Redraw);
+    polled(&mut app, |a| a.fonts().generation() > 0).await;
     assert_eq!(app.fonts().generation(), 1, "one announcement, one new generation");
     assert_eq!(app.fonts().settings().get(Role::Code).size.0, 15.0);
     // nothing more is waiting
@@ -131,8 +146,7 @@ async fn a_zoom_change_goes_through_settings_set() {
     // the hub wrote it and announced it: the zoom shows
     eitri::fs::write(dir.path().join("settings.toml"), format!("ui.zoom = {asked}\n")).unwrap();
     stub.push(&change(1));
-    woken(&app).await;
-    assert_eq!(app.poll_hub().unwrap(), Changed::Redraw);
+    polled(&mut app, |a| a.displays().scale(W).unwrap().app > 1.0).await;
     assert_eq!(f64::from(app.displays().scale(W).unwrap().app), asked);
     app
 }

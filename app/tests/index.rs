@@ -48,6 +48,21 @@ async fn woken(app: &App) {
         .unwrap();
 }
 
+/// Polls the hub link until WHAT holds. Each round waits for the link to say something: a message that is no read (the
+/// hub's state) wakes the poll first, so one wake is not one read. A link that never says it fails the test in seconds.
+async fn polled(app: &mut App, what: impl Fn(&App) -> bool) {
+    for _ in 0..8 {
+        stund::timeout(std::time::Duration::from_secs(10), woken(app))
+            .await
+            .expect("the hub link said nothing in 10 s");
+        app.poll_hub().unwrap();
+        if what(app) {
+            return;
+        }
+    }
+    panic!("the hub link never said what the test waits for");
+}
+
 /// The next request of METHOD (the ones before it are dropped).
 async fn until(stub: &mut Stub, method: &str) -> Value {
     loop {
@@ -113,8 +128,7 @@ async fn opened(stub: &mut Stub, dir: &Path, state: Value) -> (App, PathBuf) {
     let mut app = app_at(dir, stub.socket());
     assert_eq!(app.open_path(&root).unwrap(), Changed::Redraw);
     // the first read answered: the state shows, and the store is followed after the list
-    woken(&app).await;
-    assert_eq!(app.poll_hub().unwrap(), Changed::Redraw);
+    polled(&mut app, |a| a.index_state().is_ok()).await;
     assert_eq!(
         until(stub, "search/status").await["params"]["root"],
         root.to_string_lossy().as_ref()
@@ -192,8 +206,11 @@ async fn a_bus_change_of_the_root_rereads_the_status_once() {
     // the hub says the root is running now: one change, one read
     stub.answer("search/status", status(json!({"kind": "running"}), 4));
     stub.push(&change(1));
-    woken(&app).await;
-    assert_eq!(app.poll_hub().unwrap(), Changed::Redraw);
+    polled(&mut app, |a| {
+        a.index_state()
+            .is_ok_and(|v| v.state == IndexState::Running)
+    })
+    .await;
     assert_eq!(stub.next().await["method"], "search/status");
     assert!(stub.try_next().is_none(), "one change is one read");
     let v = app.index_state().unwrap();
@@ -225,8 +242,11 @@ async fn a_resync_rereads_the_status_and_an_older_answer_is_dropped() {
     let (mut app, _root) = opened(&mut stub, dir.path(), json!({"kind": "idle"})).await;
     stub.answer("search/status", status(json!({"kind": "stopped"}), 7));
     stub.push(&resync(9));
-    woken(&app).await;
-    assert_eq!(app.poll_hub().unwrap(), Changed::Redraw);
+    polled(&mut app, |a| {
+        a.index_state()
+            .is_ok_and(|v| v.state == IndexState::Stopped)
+    })
+    .await;
     assert_eq!(stub.next().await["method"], "search/status");
     assert!(stub.try_next().is_none());
     let v = app.index_state().unwrap();

@@ -530,7 +530,7 @@ end)
     );
 }
 
-/// A formula that touches 2,000 objects one after the other leaves no slot behind for the ones no proxy names: the
+/// A formula that touches 600 objects one after the other leaves no slot behind for the ones no proxy names: the
 /// slots stay flat as the proxies come and go (a sweep after a full collection), and a sweep asked for leaves the one
 /// list the document holds.
 #[test]
@@ -553,7 +553,8 @@ end)
 "#,
     );
     l.load(&mut e, &mut docs, &p).expect("load");
-    let (all, _) = files(&mut e, 2_000);
+    // 600 touches: more than two sweeps' worth, and few enough to run inside the formula's 8 ms of Luau
+    let (all, _) = files(&mut e, 600);
     let i = docs
         .open(
             &mut e,
@@ -562,11 +563,11 @@ end)
             at(400.0, 100.0),
         )
         .expect("open");
-    let want: usize = (0..2_000).map(|n| format!("file-{n}.rs").len()).sum();
+    let want: usize = (0..600).map(|n| format!("file-{n}.rs").len()).sum();
     assert_eq!(text(&docs, &mut e, i), want.to_string());
     assert!(
-        l.live_handles() < 1_000,
-        "{} slots after 2,000 touches",
+        l.live_handles() < 400,
+        "{} slots after 600 touches",
         l.live_handles()
     );
     l.sweep_handles().expect("the sweep");
