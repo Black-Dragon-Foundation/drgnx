@@ -429,8 +429,8 @@ impl Running {
     }
 
     /// A new token, shown once: the old one is refused from the next request.
-    pub fn new_token(&self) -> std::io::Result<String> {
-        let (token, sha) = mint_token(&self.dir)?;
+    pub fn new_token(&self, b: &saman::Blocking) -> std::io::Result<String> {
+        let (token, sha) = mint_token(b, &self.dir)?;
         *saman::lock(&self.token_sha) = sha;
         Ok(token)
     }
@@ -457,7 +457,7 @@ fn write_private(b: &saman::Blocking, dir: &Path, name: &str, bytes: &[u8]) -> s
 }
 
 /// A new token (32 random bytes, hex), its sha256 kept in DIR.
-fn mint_token(dir: &Path) -> std::io::Result<(String, [u8; 32])> {
+fn mint_token(b: &saman::Blocking, dir: &Path) -> std::io::Result<(String, [u8; 32])> {
     use ring::rand::SecureRandom as _;
     let mut raw = [0u8; 32];
     ring::rand::SystemRandom::new()
@@ -465,12 +465,18 @@ fn mint_token(dir: &Path) -> std::io::Result<(String, [u8; 32])> {
         .map_err(|_| std::io::Error::other("no random bytes"))?;
     let token = key_hex(&raw);
     let sha = sha256(token.as_bytes());
-    write_private(dir, TOKEN_FILE, format!("{}\n", key_hex(&sha)).as_bytes())?;
+    write_private(
+        b,
+        dir,
+        TOKEN_FILE,
+        format!("{}\n", key_hex(&sha)).as_bytes(),
+    )?;
     Ok((token, sha))
 }
 
 /// The certificate and key in DIR, made once (self-signed, for the names `localhost` and the address served).
 fn certificate(
+    b: &saman::Blocking,
     dir: &Path,
     ip: IpAddr,
 ) -> Result<
@@ -485,8 +491,8 @@ fn certificate(
     if !(cert.exists() && key.exists()) {
         let made = rcgen::generate_simple_self_signed(vec!["localhost".to_owned(), ip.to_string()])
             .map_err(|e| format!("the certificate: {e}"))?;
-        write_private(dir, "key.der", &made.signing_key.serialize_der())
-            .and_then(|()| write_private(dir, "cert.der", made.cert.der()))
+        write_private(b, dir, "key.der", &made.signing_key.serialize_der())
+            .and_then(|()| write_private(b, dir, "cert.der", made.cert.der()))
             .map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));

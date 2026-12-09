@@ -125,18 +125,19 @@ impl Queue {
         self.hand(move |q, st| q.stop_in(st, &id, &by, now))
     }
 
-    pub fn cloud_gone_on_owner(&self, runner: &str, now: u64) -> Vec<Outcome> {
+    pub fn cloud_gone_on_owner(&self, b: &saman::Blocking, runner: &str, now: u64) -> Vec<Outcome> {
         let runner = runner.to_string();
-        self.hand(move |q, st| q.cloud_gone_in(st, &runner, now))
+        self.hand(move |q, st| q.cloud_gone_in(b, st, &runner, now))
     }
 
     /// The store's restart at NOW over the jobs ALIVE says still run here.
     pub fn restart_on_owner(
         &self,
+        b: &saman::Blocking,
         alive: std::collections::HashSet<String>,
         now: u64,
     ) -> Vec<Outcome> {
-        self.hand(move |q, st| q.restart_in(st, &|id| alive.contains(id), now))
+        self.hand(move |q, st| q.restart_in(b, st, &|id| alive.contains(id), now))
     }
 
     pub fn restore_kept_on_owner(&self, k: Kept) {
@@ -184,12 +185,13 @@ impl Queue {
 
     pub fn restart_on_on_owner(
         &self,
+        b: &saman::Blocking,
         id: &str,
         to: Machine,
         now: u64,
     ) -> villa::Result<Vec<Outcome>> {
         let id = id.to_string();
-        self.hand(move |q, st| q.restart_on_in(st, &id, to, now))
+        self.hand(move |q, st| q.restart_on_in(b, st, &id, to, now))
     }
 
     pub fn runner_on_owner(&self, name: &str) -> Option<RunnerRow> {

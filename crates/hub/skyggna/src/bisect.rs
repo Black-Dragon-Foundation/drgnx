@@ -550,7 +550,7 @@ impl Bisect {
             self.states[i].tree.clone(),
         );
         Box::pin(async move {
-            let dir = crate::clock::blocking(move |_b| stage.restore(slot, &tree)).await;
+            let dir = crate::clock::blocking(move |b| stage.restore(b, slot, &tree)).await;
             let o = match dir {
                 Ok(Ok(d)) => prober.run(&d).await,
                 Ok(Err(e)) => Outcome::Skip(format!("could not set it up: {e}")),
@@ -639,7 +639,7 @@ impl Bisect {
             self.states[last_good].tree.clone(),
             self.states[bad].tree.clone(),
         );
-        let diff = crate::clock::blocking(move |_b| st.diff(&g, &b))
+        let diff = crate::clock::blocking(move |b| st.diff(b, &g, &b))
             .await
             .ok()
             .and_then(Result::ok)

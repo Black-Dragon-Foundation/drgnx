@@ -39,7 +39,7 @@ pub fn on_battery(b: &saman::Blocking, root: &Path) -> bool {
     {
         // the sysfs rule reads files: the token is shown for it, though its reads take none yet
         _ = b;
-        sysfs_on_battery(root)
+        sysfs_on_battery(b, root)
     }
 }
 
@@ -84,16 +84,19 @@ mod tests {
     /// Pattern D.
     #[test]
     fn reads_mains_online() {
-        let root = tempfile::tempdir().unwrap();
-        supply(root.path(), "BAT0", "Battery", None);
-        supply(root.path(), "AC", "Mains", Some("0"));
-        assert!(sysfs_on_battery(root.path()));
-        supply(root.path(), "AC", "Mains", Some("1"));
-        assert!(!sysfs_on_battery(root.path()));
-        // two mains supplies: one online is enough
-        supply(root.path(), "AC", "Mains", Some("0"));
-        supply(root.path(), "ADP1", "Mains", Some("1"));
-        assert!(!sysfs_on_battery(root.path()));
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            supply(b, root.path(), "BAT0", "Battery", None);
+            supply(b, root.path(), "AC", "Mains", Some("0"));
+            assert!(sysfs_on_battery(b, root.path()));
+            supply(b, root.path(), "AC", "Mains", Some("1"));
+            assert!(!sysfs_on_battery(b, root.path()));
+            // two mains supplies: one online is enough
+            supply(b, root.path(), "AC", "Mains", Some("0"));
+            supply(b, root.path(), "ADP1", "Mains", Some("1"));
+            assert!(!sysfs_on_battery(b, root.path()));
+        })
+        .unwrap();
     }
 
     /// Pattern D. The kernel's `class/power_supply/NAME` entries are links into the device tree.
@@ -107,7 +110,7 @@ mod tests {
             eitri::fs::write(b, real.join("online"), "0\n").unwrap();
             std::fs::create_dir_all(root.path().join("class/power_supply")).unwrap();
             std::os::unix::fs::symlink(&real, root.path().join("class/power_supply/AC")).unwrap();
-            assert!(sysfs_on_battery(root.path()));
+            assert!(sysfs_on_battery(b, root.path()));
         })
         .unwrap();
     }
@@ -115,12 +118,15 @@ mod tests {
     /// Pattern D.
     #[test]
     fn no_mains_supply_counts_as_ac() {
-        let root = tempfile::tempdir().unwrap();
-        assert!(!sysfs_on_battery(root.path()), "no power_supply at all");
-        supply(root.path(), "BAT0", "Battery", None);
-        supply(root.path(), "hidpp_battery_0", "Battery", None);
-        assert!(!sysfs_on_battery(root.path()), "batteries but no mains");
-        assert!(!sysfs_on_battery(Path::new("/nonexistent")));
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            assert!(!sysfs_on_battery(b, root.path()), "no power_supply at all");
+            supply(b, root.path(), "BAT0", "Battery", None);
+            supply(b, root.path(), "hidpp_battery_0", "Battery", None);
+            assert!(!sysfs_on_battery(b, root.path()), "batteries but no mains");
+            assert!(!sysfs_on_battery(b, Path::new("/nonexistent")));
+        })
+        .unwrap();
     }
 
     /// Pattern D.

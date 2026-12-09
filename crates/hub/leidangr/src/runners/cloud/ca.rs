@@ -613,39 +613,43 @@ mod tests {
     // [D] pure (a real ssh-agent, waited on through its own announcement)
     #[test]
     fn the_ca_never_reaches_a_file() {
-        let runtime = tempfile::tempdir().unwrap();
-        let (ca, _) = Ca::new();
-        let seed = ca.key.seed.to_vec();
-        let pem = ca.to_secret();
-        let user = UserKey::generate();
-        let cert = ca.sign(&user.public(), "drgnx-c1", Duration::from_secs(3600));
-        let agent = Agent::start(runtime.path()).unwrap();
-        agent.add(&user, Duration::from_secs(60)).unwrap();
-        let d = crate::runners::ssh_config::dir(runtime.path(), "c1");
-        crate::runners::ssh_config::write_in(
-            runtime.path(),
-            "c1",
-            "id-cert.pub",
-            &cert.to_openssh(),
-        )
+        saman::entry(|b| {
+            let runtime = tempfile::tempdir().unwrap();
+            let (ca, _) = Ca::new();
+            let seed = ca.key.seed.to_vec();
+            let pem = ca.to_secret();
+            let user = UserKey::generate();
+            let cert = ca.sign(&user.public(), "drgnx-c1", Duration::from_secs(3600));
+            let agent = Agent::start(runtime.path()).unwrap();
+            agent.add(&user, Duration::from_secs(60)).unwrap();
+            let d = crate::runners::ssh_config::dir(runtime.path(), "c1");
+            crate::runners::ssh_config::write_in(
+                b,
+                runtime.path(),
+                "c1",
+                "id-cert.pub",
+                &cert.to_openssh(),
+            )
+            .unwrap();
+            assert!(d.join("id-cert.pub").exists());
+            let body: String = pem
+                .expose_secret()
+                .lines()
+                .filter(|l| !l.starts_with("-----"))
+                .collect();
+            for needle in [
+                &seed[..],
+                body.as_bytes(),
+                &body.as_bytes()[..40],
+                b64(&seed).as_bytes(),
+            ] {
+                let mut hits = Vec::new();
+                files_holding(runtime.path(), needle, 4, &mut hits);
+                files_holding(&std::env::temp_dir(), needle, 2, &mut hits);
+                assert!(hits.is_empty(), "the CA's bytes are in {hits:?}");
+            }
+        })
         .unwrap();
-        assert!(d.join("id-cert.pub").exists());
-        let body: String = pem
-            .expose_secret()
-            .lines()
-            .filter(|l| !l.starts_with("-----"))
-            .collect();
-        for needle in [
-            &seed[..],
-            body.as_bytes(),
-            &body.as_bytes()[..40],
-            b64(&seed).as_bytes(),
-        ] {
-            let mut hits = Vec::new();
-            files_holding(runtime.path(), needle, 4, &mut hits);
-            files_holding(&std::env::temp_dir(), needle, 2, &mut hits);
-            assert!(hits.is_empty(), "the CA's bytes are in {hits:?}");
-        }
     }
 
     // [D] pure (a real ssh-agent; the user's agent is a listener that records any connection)

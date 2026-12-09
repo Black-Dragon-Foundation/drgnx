@@ -58,9 +58,9 @@ pub fn digest_ok(d: &str) -> bool {
 /// The files of a tree, as the tag rule reads them: by path, from the tree's root.
 pub trait TreeFiles {
     /// The sha256 (hex) of the file at PATH; none when there is no such file.
-    fn sha256(&self, path: &str) -> Option<String>;
+    fn sha256(&self, b: &saman::Blocking, path: &str) -> Option<String>;
     /// The text of the file at PATH.
-    fn text(&self, path: &str) -> Option<String>;
+    fn text(&self, b: &saman::Blocking, path: &str) -> Option<String>;
     /// Whether PATH is a folder.
     fn is_dir(&self, path: &str) -> bool;
     /// Every file under the folder DIR, as paths from DIR (`a/b.txt`), in byte order.
@@ -143,12 +143,17 @@ pub fn image_tag(tree: &dyn TreeFiles, containerfile: &str) -> villa::Result<Str
     tag_at(tree, containerfile, 0).map_err(villa::Error::invalid)
 }
 
-fn tag_at(tree: &dyn TreeFiles, containerfile: &str, depth: u8) -> Result<String, String> {
+fn tag_at(
+    b: &saman::Blocking,
+    tree: &dyn TreeFiles,
+    containerfile: &str,
+    depth: u8,
+) -> Result<String, String> {
     if depth > 8 {
         return Err(format!("{containerfile}: bases nest too deep"));
     }
     let text = tree
-        .text(containerfile)
+        .text(b, containerfile)
         .ok_or_else(|| format!("{containerfile} is not in the tree"))?;
     let ctx = dirname(containerfile);
     let mut manifest = String::new();
@@ -156,12 +161,12 @@ fn tag_at(tree: &dyn TreeFiles, containerfile: &str, depth: u8) -> Result<String
     manifest.push('\n');
     if let Some(base) = base_file(&text) {
         let path = join(ctx, &base);
-        if tree.text(&path).is_none() {
+        if tree.text(b, &path).is_none() {
             return Err(format!(
                 "{containerfile} names the base {base}, which is not in {ctx}"
             ));
         }
-        manifest.push_str(&format!("base {}\n", tag_at(tree, &path, depth + 1)?));
+        manifest.push_str(&format!("base {}\n", tag_at(b, tree, &path, depth + 1)?));
     }
     for src in sources(&text) {
         // `find base/` and `find base` print the same names
@@ -171,11 +176,11 @@ fn tag_at(tree: &dyn TreeFiles, containerfile: &str, depth: u8) -> Result<String
             for f in tree.files_under(&path) {
                 let full = join(&path, &f);
                 let sha = tree
-                    .sha256(&full)
+                    .sha256(b, &full)
                     .ok_or_else(|| format!("{full} is not in the tree"))?;
                 manifest.push_str(&format!("{sha}  {}\n", join(named, &f)));
             }
-        } else if let Some(sha) = tree.sha256(&path) {
+        } else if let Some(sha) = tree.sha256(b, &path) {
             manifest.push_str(&format!("{sha}  {src}\n"));
         } else {
             return Err(format!(
@@ -211,10 +216,10 @@ pub fn image_key(e: &ImageEntry, tag: &str, inputs: &[(String, String)]) -> Arti
 pub struct MapTree(pub BTreeMap<String, Vec<u8>>);
 
 impl TreeFiles for MapTree {
-    fn sha256(&self, path: &str) -> Option<String> {
+    fn sha256(&self, _b2: &saman::Blocking, path: &str) -> Option<String> {
         self.0.get(path).map(|b| sha_hex(b))
     }
-    fn text(&self, path: &str) -> Option<String> {
+    fn text(&self, _b2: &saman::Blocking, path: &str) -> Option<String> {
         self.0
             .get(path)
             .map(|b| String::from_utf8_lossy(b).into_owned())

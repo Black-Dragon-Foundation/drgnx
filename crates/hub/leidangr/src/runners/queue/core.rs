@@ -156,16 +156,16 @@ pub(crate) struct Core {
 impl Core {
     /// MSG at NOW changes the state (Q is the queue that holds it, for what it does beside the state): the effects
     /// for the job layer.
-    pub(super) fn handle(&mut self, q: &Queue, msg: Msg, now: u64) -> Effects {
+    pub(super) fn handle(&mut self, b: &saman::Blocking, q: &Queue, msg: Msg, now: u64) -> Effects {
         match msg {
             // one look at the live jobs for the whole tick, and for the graph's look after it; dropped at its end
             Msg::Tick => {
-                let t = q.tick_in(self, now);
+                let t = q.tick_in(b, self, now);
                 q.graph_in(self, now);
                 t
             }
             Msg::Link(ev) => Effects {
-                outcomes: q.link_in(self, *ev, now),
+                outcomes: q.link_in(b, self, *ev, now),
                 ..Effects::default()
             },
             // the owner thread takes these itself

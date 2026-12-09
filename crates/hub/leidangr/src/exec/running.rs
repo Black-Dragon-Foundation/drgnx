@@ -5,13 +5,13 @@ impl Inner {
     /// the hub pulls the image first, the job never does.
     /// The cgroup folder of local job ID's slice, for the progress guard: the test hook's, else its
     /// `drgnx-job-<id>.slice` when systemd runs the jobs; none: no slice to read.
-    pub(super) fn guard_slice_dir(&self, id: &str) -> Option<PathBuf> {
+    pub(super) fn guard_slice_dir(&self, b: &saman::Blocking, id: &str) -> Option<PathBuf> {
         if let Some(f) = &self.hooks.guard_slice {
             return f(id);
         }
         #[cfg(target_os = "linux")]
         if self.hooks.systemd {
-            return Some(crate::runners::local::job_slice_dir(id));
+            return Some(crate::runners::local::job_slice_dir(b, id));
         }
         None
     }
@@ -177,9 +177,9 @@ impl Inner {
             relay = Some(jn);
         } else {
             // caps podman cannot enforce refuse the job: a container without its limits is never run
-            crate::clock::blocking(move |_b| {
-                container::check_limits(&shell, &p, Duration::from_secs(30))?;
-                container::ensure_image(&shell, &p, &reference, container::PULL_TIMEOUT)
+            crate::clock::blocking(move |b| {
+                container::check_limits(b, &shell, &p, Duration::from_secs(30))?;
+                container::ensure_image(b, &shell, &p, &reference, container::PULL_TIMEOUT)
             })
             .await
             .map_err(|e| setup(format!("pulling the image: {e}")))??;
@@ -210,7 +210,13 @@ impl Inner {
     }
 
     /// Job ID's key socket (in DIR, or its session's folder), answered from the hub's keys, and `drgnx-key`.
-    fn key_socket(&self, id: &str, dir: &Path, spec: &ExecSpec) -> Result<KeySocket, Refusal> {
+    fn key_socket(
+        &self,
+        b2: &saman::Blocking,
+        id: &str,
+        dir: &Path,
+        spec: &ExecSpec,
+    ) -> Result<KeySocket, Refusal> {
         let bin = self
             .hooks
             .key_bin
@@ -238,7 +244,7 @@ impl Inner {
             dir,
             sleipnir::keyline::KEY_WAIT,
         );
-        let socket = keys::serve(&path, jk.clone())
+        let socket = keys::serve(b2, &path, jk.clone())
             .map_err(|e| setup(format!("the job's key socket {}: {e}", path.display())))?;
         Ok(KeySocket {
             socket: Some(socket),
@@ -437,8 +443,8 @@ impl Inner {
         #[cfg(target_os = "linux")]
         if name.is_some() {
             let (s, m) = (slice.clone(), memory.to_string());
-            let set = crate::clock::blocking(move |_b| {
-                sleipnir::linux::slices::set(&s, &[("MemoryMax", m)])
+            let set = crate::clock::blocking(move |b| {
+                sleipnir::linux::slices::set(b, &s, &[("MemoryMax", m)])
             })
             .await
             .map_err(|e| e.to_string())
@@ -488,11 +494,11 @@ impl Inner {
         // The sandbox helper reports on a pipe; a launch whose status is not read hangs (Task 10).
         if let Some(fd) = status {
             let log = dir.join("log");
-            let read = crate::clock::blocking(move |_b| {
+            let read = crate::clock::blocking(move |b| {
                 gleipnir::read_status(
                     fd,
                     &|| {
-                        eitri::fs::read_to_string(&log)
+                        eitri::fs::read_to_string(b, &log)
                             .map(|t| t.lines().next().unwrap_or("").to_string())
                             .unwrap_or_default()
                     },

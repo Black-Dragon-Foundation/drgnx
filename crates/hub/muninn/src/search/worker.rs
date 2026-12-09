@@ -216,7 +216,7 @@ fn device_name(d: &Device) -> (&'static str, String) {
 }
 
 /// The worker: what `main` runs for `embed-worker`, before any tokio runtime. Its exit code.
-pub fn run(args: WorkerArgs) -> i32 {
+pub fn run(b2: &saman::Blocking, args: WorkerArgs) -> i32 {
     lower_priority();
     let Some(spec) = super::model(&args.model) else {
         annall::err_line(&format!("embed-worker: no model {:?}", args.model));
@@ -247,7 +247,7 @@ pub fn run(args: WorkerArgs) -> i32 {
             },
             true,
         ),
-        DeviceArg::Auto => (auto(spec, &args), false),
+        DeviceArg::Auto => (auto(b2, spec, &args), false),
     };
     let mut embedder = if choice.usable {
         match LocalEmbedder::load(spec, &args.dir, &choice.device) {
@@ -333,7 +333,7 @@ pub fn run(args: WorkerArgs) -> i32 {
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return 0,
             },
         };
-        if !w.serve(r) {
+        if !w.serve(b2, r) {
             return 0;
         }
     }
@@ -378,9 +378,9 @@ impl Work<'_> {
     }
 
     /// Serves one request; false when the hub is gone.
-    fn serve(&mut self, r: Request) -> bool {
+    fn serve(&mut self, b: &saman::Blocking, r: Request) -> bool {
         if !r.query {
-            self.crash_hooks();
+            self.crash_hooks(b);
         }
         let answer = match self.vectors(&r) {
             Ok(Some(v)) => json!({"id": r.id, "vectors": v}),
@@ -469,7 +469,7 @@ impl Work<'_> {
 
     /// Between two batches of a doc request: the queries that arrived meanwhile are answered first. False when the hub
     /// went away.
-    fn between_batches(&mut self, batch_no: u64) -> bool {
+    fn between_batches(&mut self, b: &saman::Blocking, batch_no: u64) -> bool {
         if self.test.park {
             if !self.out.line(&json!({ "parked": batch_no })) {
                 return false;
@@ -490,7 +490,7 @@ impl Work<'_> {
         }
         while let Some(i) = self.queue.iter().position(|q| q.query) {
             let q = self.queue.remove(i).expect("found");
-            if !self.serve(q) {
+            if !self.serve(b, q) {
                 return false;
             }
         }

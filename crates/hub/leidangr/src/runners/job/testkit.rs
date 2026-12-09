@@ -115,11 +115,11 @@ pub fn tried(s: &mut Store, id: &str, ev: super::transition::Event, ctx: &Ctx) -
 }
 
 /// The store on a new `jobs.db` in DIR, every migration run.
-pub fn store(dir: &Path) -> Store {
-    Store::open(&dir.join("jobs.db")).unwrap()
+pub fn store(b: &saman::Blocking, dir: &Path) -> Store {
+    Store::open(b, &dir.join("jobs.db")).unwrap()
 }
 
 /// The store on DIR's `jobs.db` opened again: what a restarted hub reads.
-pub fn reload(dir: &Path) -> Store {
-    Store::open(&dir.join("jobs.db")).unwrap()
+pub fn reload(b: &saman::Blocking, dir: &Path) -> Store {
+    Store::open(b, &dir.join("jobs.db")).unwrap()
 }

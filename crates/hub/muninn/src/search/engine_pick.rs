@@ -279,8 +279,8 @@ fn amd_asset(m: &Machine, gpus: &[&HostGpu]) -> (Option<&'static EngineAsset>, O
 impl Machine {
     /// This machine: the GPUs sysfs lists (vendor ids), their memory, `nvidia-smi` for NVIDIA, `/sys/class/kfd` for the
     /// AMD cards' gfx targets.
-    pub fn read() -> Machine {
-        Machine::read_from(Path::new("/sys"))
+    pub fn read(b: &saman::Blocking) -> Machine {
+        Machine::read_from(b, Path::new("/sys"))
     }
 
     /// [`Machine::read`] with SYS as the sysfs root (a test's stand-in tree).
@@ -319,11 +319,11 @@ impl Machine {
                 .ok()
                 .map(|s| s.trim().to_owned())
         };
-        let (smi, smi_error) = nvidia_smi();
+        let (smi, smi_error) = nvidia_smi(b2);
         m.nvidia_driver = smi.first().and_then(|r| r.driver);
         m.nvidia_error = smi_error;
         let (mut nv, mut amd) = (0, 0);
-        let gfx = kfd_gfx(sys);
+        let gfx = kfd_gfx(b2, sys);
         for c in cards {
             let id = read(&c.join("device/vendor")).unwrap_or_default();
             let vram = read(&c.join("device/mem_info_vram_total"))
@@ -994,12 +994,15 @@ mod sysfs_tests {
     /// Pattern D. Every `class/drm/cardN` and its `device` are links: the GPUs are found through them.
     #[test]
     fn gpus_are_found_through_the_kernels_links() {
-        let sys = tempfile::tempdir().unwrap();
-        card(sys.path(), 0, "0x10de");
-        card(sys.path(), 1, "0x1002");
-        let m = Machine::read_from(sys.path());
-        let vendors: Vec<_> = m.gpus.iter().map(|g| g.vendor).collect();
-        assert_eq!(vendors, [Vendor::Nvidia, Vendor::Amd]);
+        saman::entry(|b| {
+            let sys = tempfile::tempdir().unwrap();
+            card(b, sys.path(), 0, "0x10de");
+            card(b, sys.path(), 1, "0x1002");
+            let m = Machine::read_from(b, sys.path());
+            let vendors: Vec<_> = m.gpus.iter().map(|g| g.vendor).collect();
+            assert_eq!(vendors, [Vendor::Nvidia, Vendor::Amd]);
+        })
+        .unwrap();
     }
 
     /// Pattern D. A kfd node's `properties` is read through the `class/kfd/kfd` link.
@@ -1016,7 +1019,7 @@ mod sysfs_tests {
                 sys.path().join("class/kfd/kfd"),
             )
             .unwrap();
-            assert_eq!(kfd_gfx(sys.path()), ["gfx1100"]);
+            assert_eq!(kfd_gfx(b, sys.path()), ["gfx1100"]);
         })
         .unwrap();
     }

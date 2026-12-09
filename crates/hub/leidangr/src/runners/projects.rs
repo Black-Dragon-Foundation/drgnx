@@ -321,20 +321,20 @@ mod tests {
     ) -> PathBuf {
         let r = dir.join(name);
         std::fs::create_dir_all(&r).unwrap();
-        git(&r, &["init", "-q"]);
+        git(b, &r, &["init", "-q"]);
         eitri::fs::write(b, r.join(seed), seed).unwrap();
-        git(&r, &["add", seed]);
-        git(&r, &["commit", "-qm", seed]);
+        git(b, &r, &["add", seed]);
+        git(b, &r, &["commit", "-qm", seed]);
         if let Some(o) = origin {
-            git(&r, &["remote", "add", "origin", o]);
+            git(b, &r, &["remote", "add", "origin", o]);
         }
         r
     }
 
     /// A registry over a project table of its own, in TEMP, that reads git through a git with no time bound: the hub's
     /// own gives up after 3 s, and a row about what the registry maps must not depend on how busy the machine is.
-    fn registry(temp: &Path) -> Projects {
-        registry_silenced(temp, Arc::new(AtomicBool::new(false)))
+    fn registry(b: &saman::Blocking, temp: &Path) -> Projects {
+        registry_silenced(b, temp, Arc::new(AtomicBool::new(false)))
     }
 
     /// [`registry`] whose git answers nothing in time (as the hub's does at its bound) while SILENT is set.

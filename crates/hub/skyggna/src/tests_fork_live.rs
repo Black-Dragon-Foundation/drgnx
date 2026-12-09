@@ -44,7 +44,7 @@ impl Events {
 struct OneRun(RunInfo);
 
 impl Runs for OneRun {
-    fn run(&self, id: &str) -> Option<RunInfo> {
+    fn run(&self, _b: &saman::Blocking, id: &str) -> Option<RunInfo> {
         (id == self.0.id).then(|| self.0.clone())
     }
 }
@@ -131,13 +131,14 @@ const AT: u64 = 100_000;
 /// A project of FILE with TEXT (and a `.env`), a run of CONFIG recorded as if: the probe `shortfall` on PROBE_LINE
 /// printing VALUE(i) for i in 0..N, a breakpoint stop at the POINT-th pass of POINT_LINE, one at END_LINE.
 fn fixture(
+    b: &saman::Blocking,
     file: &str,
     text: &str,
     config: impl Fn(&Path) -> Value,
     lines: (u32, u32, u32),
     value: impl Fn(u32) -> String,
 ) -> Fixture {
-    fixture_at(file, text, config, lines, value, (N, POINT))
+    fixture_at(b, file, text, config, lines, value, (N, POINT))
 }
 
 /// [`fixture`] with N passes of the probe and the point's stop at pass POINT of its line.
@@ -240,7 +241,7 @@ fn fixture_at(
         Arc::new(Sealed {
             env,
             path: std::env::split_paths(&path_env).collect(),
-            tools: tools(base.as_path()),
+            tools: tools(b, base.as_path()),
             groups: Some(groups.clone()),
         }),
         true,

@@ -9,7 +9,7 @@ impl Queue {
 
     /// The tick of [`Msg::Tick`] over ST: graces that ended, then every queued job in the queue's order, placed or
     /// told why it waits.
-    pub(super) fn tick_in(&self, st: &mut Core, now: u64) -> Ticked {
+    pub(super) fn tick_in(&self, b: &saman::Blocking, st: &mut Core, now: u64) -> Ticked {
         #[cfg(any(test, feature = "test-support"))]
         self.watch.gate.enter();
         let mut t = Ticked::default();
@@ -24,7 +24,7 @@ impl Queue {
                     attempt,
                 },
             );
-            self.apply(st, effects, now, &mut t.outcomes);
+            self.apply(b, st, effects, now, &mut t.outcomes);
             Self::put_attempts(st, &job);
         }
         // what ended outside a tick (a release, a stop, a need's cascade at entry) is told now
@@ -92,7 +92,7 @@ impl Queue {
         let all: Vec<Job> = st.store.live().iter().map(Self::forseti_job).collect();
         let eff = forseti::effective_priorities(&all, &[], &[]);
         Self::drains(st, &eff, now);
-        t.evict = self.drain_evict(st, &eff, now, &mut t.outcomes);
+        t.evict = self.drain_evict(b, st, &eff, now, &mut t.outcomes);
         // this machine's ladder: in danger our newest job here stops and is requeued (the user's own load)
         let running = st.local_running(&eff);
         for id in self.local.ladder(&running, st.last_local_start, now) {
@@ -104,7 +104,7 @@ impl Queue {
         if now >= st.local_disk_next {
             st.local_disk_next = now + LOCAL_DISK_EVERY_S;
             let pins = Self::disk_pins(st, LOCAL);
-            if let Some((report, done)) = self.local.disk_pass(&pins, now) {
+            if let Some((report, done)) = self.local.disk_pass(b, &pins, now) {
                 st.disk.report(LOCAL, &report, now);
                 self.tell_disk_notices(st);
                 if !done.is_empty() {
@@ -253,6 +253,7 @@ impl Queue {
     /// attempt cancelled there and goes back to the queue ([`attempts::EVICTED`]), what ended into OUT.
     fn drain_evict(
         &self,
+        b: &saman::Blocking,
         st: &mut Core,
         eff: &HashMap<JobId, Priority>,
         now: u64,
@@ -299,7 +300,7 @@ impl Queue {
                         reason: attempts::EVICTED,
                     },
                 );
-                self.apply(st, effects, now, out);
+                self.apply(b, st, effects, now, out);
                 Self::put_attempts(st, &id);
             }
         }

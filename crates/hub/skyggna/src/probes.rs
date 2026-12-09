@@ -318,11 +318,11 @@ impl Probes {
         };
         let text = serde_json::to_string(&self.data).unwrap_or_default();
         let f = f.clone();
-        disk.push(format!("probes {}", f.display()), move |_b| {
+        disk.push(format!("probes {}", f.display()), move |b| {
             if let Some(dir) = f.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            eitri::fs::write_atomic(&f, &text)
+            eitri::fs::write_atomic(b, &f, &text)
         });
     }
 

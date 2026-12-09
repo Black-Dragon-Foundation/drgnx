@@ -752,97 +752,60 @@ mod tests {
     // and nothing else of the machine's items
     #[test]
     fn the_output_pool_lists_each_output_with_its_idle_time() {
-        let d = tempfile::tempdir().unwrap();
-        let (mut reg, _c) = on_db(d.path());
-        let mut out = item(
-            "pool/p/private/author/tc/target/o1",
-            ItemKind::Output,
-            3 * DAY,
-        );
-        out.bytes = 5120 << 20;
-        let build = item("build:x", ItemKind::BuildDir, 3600);
-        let mut second = item("pool/p/q/r/s/t/o2", ItemKind::Output, 7200);
-        second.bytes = 1024 << 20;
-        reg.report("desk", &report(500, vec![out, build, second], vec![]), NOW);
-        let view = reg.view(Some("desk"), NOW).remove(0);
-        assert_eq!(
-            pool_lines(&view, NOW),
-            [
-                "output pool/p/private/author/tc/target/o1: 5120 MiB, idle 3d",
-                "output pool/p/q/r/s/t/o2: 1024 MiB, idle 2h",
-            ]
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut reg, _c) = on_db(b, d.path());
+            let mut out = item(
+                "pool/p/private/author/tc/target/o1",
+                ItemKind::Output,
+                3 * DAY,
+            );
+            out.bytes = 5120 << 20;
+            let build = item("build:x", ItemKind::BuildDir, 3600);
+            let mut second = item("pool/p/q/r/s/t/o2", ItemKind::Output, 7200);
+            second.bytes = 1024 << 20;
+            reg.report("desk", &report(500, vec![out, build, second], vec![]), NOW);
+            let view = reg.view(Some("desk"), NOW).remove(0);
+            assert_eq!(
+                pool_lines(&view, NOW),
+                [
+                    "output pool/p/private/author/tc/target/o1: 5120 MiB, idle 3d",
+                    "output pool/p/q/r/s/t/o2: 1024 MiB, idle 2h",
+                ]
+            );
+        })
+        .unwrap();
     }
 
     // [D] a fresh runtime.db (Task 39): an order not yet answered names the items it would evict, and ends with its answer
     #[test]
     fn an_open_order_names_the_items_it_evicts_until_it_is_answered() {
-        let d = tempfile::tempdir().unwrap();
-        let (mut reg, _c) = on_db(d.path());
-        let old = item("build:old", ItemKind::BuildDir, 3 * DAY);
-        reg.report("desk", &report(500, vec![old], vec![]), NOW);
-        assert!(reg.open_orders().is_empty());
-        let (n, _) = reg.reclaim("desk", false, NOW).unwrap();
-        assert_eq!(
-            reg.open_orders(),
-            vec![(format!("order:{n}"), "build:old".to_string())]
-        );
-        reg.evicted("desk", Some(n), &[]);
-        assert!(reg.open_orders().is_empty(), "answered: nothing is open");
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut reg, _c) = on_db(b, d.path());
+            let old = item("build:old", ItemKind::BuildDir, 3 * DAY);
+            reg.report("desk", &report(500, vec![old], vec![]), NOW);
+            assert!(reg.open_orders().is_empty());
+            let (n, _) = reg.reclaim("desk", false, NOW).unwrap();
+            assert_eq!(
+                reg.open_orders(),
+                vec![(format!("order:{n}"), "build:old".to_string())]
+            );
+            reg.evicted("desk", Some(n), &[]);
+            assert!(reg.open_orders().is_empty(), "answered: nothing is open");
+        })
+        .unwrap();
     }
 
     // [D] an item the runner refused to remove: the view says why it stays, until the runner reports it changed
     #[test]
     fn a_refused_item_shows_why_it_stays_until_it_changes() {
-        let d = tempfile::tempdir().unwrap();
-        let (mut reg, _c) = on_db(d.path());
-        let old = item("jobs/a.1", ItemKind::JobFolder, 9 * DAY);
-        reg.report("desk", &report(50, vec![old.clone()], vec![]), NOW);
-        let refused = Evicted {
-            id: "jobs/a.1".into(),
-            kind: ItemKind::JobFolder,
-            bytes: GB,
-            why: Why::Floor,
-            at: NOW,
-            refused: Some("Permission denied (os error 13)".into()),
-            freed: None,
-        };
-        reg.evicted("desk", None, &[refused]);
-        let view = reg.view(Some("desk"), NOW);
-        assert_eq!(
-            view[0].refused.get("jobs/a.1").map(String::as_str),
-            Some("Permission denied (os error 13)")
-        );
-        // the same item sent again, its size alone moving: still refused
-        let mut again = old.clone();
-        again.bytes += 1;
-        reg.report("desk", &report(50, vec![again], vec![]), NOW);
-        assert!(
-            reg.view(Some("desk"), NOW)[0]
-                .refused
-                .contains_key("jobs/a.1")
-        );
-        // the runner reports the item used again: no longer refused
-        let mut changed = old;
-        changed.last_used += 1;
-        reg.report("desk", &report(50, vec![changed], vec![]), NOW);
-        assert!(reg.view(Some("desk"), NOW)[0].refused.is_empty());
-    }
-
-    // [D] a fresh runtime.db: a runner that reports the same refused job folder again and again (its size alone moving, as a
-    // tree it cannot remove shrinks as far as it can) and refuses it at each of its own passes costs no new row: after
-    // 1,000 rounds, one `disk_evictions` row, where it was one per round
-    #[test]
-    fn a_refused_item_sent_again_unchanged_costs_one_row() {
-        let d = tempfile::tempdir().unwrap();
-        let (mut reg, c) = on_db(d.path());
-        let old = item("jobs/a.1", ItemKind::JobFolder, 9 * DAY);
-        reg.report("desk", &report(500, vec![old.clone()], vec![]), NOW);
-        for round in 0..1_000u64 {
-            let mut again = old.clone();
-            again.bytes += round;
-            reg.report("desk", &report(50, vec![again], vec![]), NOW);
-            let done = [Evicted {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut reg, _c) = on_db(b, d.path());
+            let old = item("jobs/a.1", ItemKind::JobFolder, 9 * DAY);
+            reg.report("desk", &report(50, vec![old.clone()], vec![]), NOW);
+            let refused = Evicted {
                 id: "jobs/a.1".into(),
                 kind: ItemKind::JobFolder,
                 bytes: GB,
@@ -850,43 +813,95 @@ mod tests {
                 at: NOW,
                 refused: Some("Permission denied (os error 13)".into()),
                 freed: None,
-            }];
-            reg.evicted("desk", None, &done);
-        }
-        assert_eq!(count(&c, "select count(*) from disk_evictions"), 1);
-        // the same refusal again (an old order's late answer) is no new row either
-        let again = Evicted {
-            id: "jobs/a.1".into(),
-            kind: ItemKind::JobFolder,
-            bytes: GB,
-            why: Why::Floor,
-            at: NOW,
-            refused: Some("Permission denied (os error 13)".into()),
-            freed: None,
-        };
-        reg.evicted("desk", None, &[again]);
-        assert_eq!(count(&c, "select count(*) from disk_evictions"), 1);
+            };
+            reg.evicted("desk", None, &[refused]);
+            let view = reg.view(Some("desk"), NOW);
+            assert_eq!(
+                view[0].refused.get("jobs/a.1").map(String::as_str),
+                Some("Permission denied (os error 13)")
+            );
+            // the same item sent again, its size alone moving: still refused
+            let mut again = old.clone();
+            again.bytes += 1;
+            reg.report("desk", &report(50, vec![again], vec![]), NOW);
+            assert!(
+                reg.view(Some("desk"), NOW)[0]
+                    .refused
+                    .contains_key("jobs/a.1")
+            );
+            // the runner reports the item used again: no longer refused
+            let mut changed = old;
+            changed.last_used += 1;
+            reg.report("desk", &report(50, vec![changed], vec![]), NOW);
+            assert!(reg.view(Some("desk"), NOW)[0].refused.is_empty());
+        })
+        .unwrap();
+    }
+
+    // [D] a fresh runtime.db: a runner that reports the same refused job folder again and again (its size alone moving, as a
+    // tree it cannot remove shrinks as far as it can) and refuses it at each of its own passes costs no new row: after
+    // 1,000 rounds, one `disk_evictions` row, where it was one per round
+    #[test]
+    fn a_refused_item_sent_again_unchanged_costs_one_row() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut reg, c) = on_db(b, d.path());
+            let old = item("jobs/a.1", ItemKind::JobFolder, 9 * DAY);
+            reg.report("desk", &report(500, vec![old.clone()], vec![]), NOW);
+            for round in 0..1_000u64 {
+                let mut again = old.clone();
+                again.bytes += round;
+                reg.report("desk", &report(50, vec![again], vec![]), NOW);
+                let done = [Evicted {
+                    id: "jobs/a.1".into(),
+                    kind: ItemKind::JobFolder,
+                    bytes: GB,
+                    why: Why::Floor,
+                    at: NOW,
+                    refused: Some("Permission denied (os error 13)".into()),
+                    freed: None,
+                }];
+                reg.evicted("desk", None, &done);
+            }
+            assert_eq!(count(&c, "select count(*) from disk_evictions"), 1);
+            // the same refusal again (an old order's late answer) is no new row either
+            let again = Evicted {
+                id: "jobs/a.1".into(),
+                kind: ItemKind::JobFolder,
+                bytes: GB,
+                why: Why::Floor,
+                at: NOW,
+                refused: Some("Permission denied (os error 13)".into()),
+                freed: None,
+            };
+            reg.evicted("desk", None, &[again]);
+            assert_eq!(count(&c, "select count(*) from disk_evictions"), 1);
+        })
+        .unwrap();
     }
 
     // [D] a fresh runtime.db (placement spec §7.1: the runner plans, the hub keeps the view): a report's changed items
     // join the register and `disk_items`, its gone ones leave both
     #[test]
     fn a_report_updates_the_register() {
-        let d = tempfile::tempdir().unwrap();
-        let (mut reg, c) = on_db(d.path());
-        let items = vec![
-            item("build:old", ItemKind::BuildDir, 3 * DAY),
-            item("build:young", ItemKind::BuildDir, 3600),
-            item("jobs/a.1", ItemKind::JobFolder, 9 * DAY),
-        ];
-        reg.report("desk", &report(500, items, vec![]), NOW);
-        assert_eq!(count(&c, "select count(*) from disk_items"), 3);
-        reg.report("desk", &report(50, vec![], vec!["jobs/a.1".into()]), NOW);
-        assert_eq!(count(&c, "select count(*) from disk_items"), 2);
-        let m = reg.machine("desk").unwrap();
-        assert!(m.items.contains_key("build:old") && !m.items.contains_key("jobs/a.1"));
-        assert_eq!(m.report.as_ref().map(|r| r.free), Some(50 * GB));
-        assert!(reg.open_orders().is_empty(), "a report orders nothing");
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut reg, c) = on_db(b, d.path());
+            let items = vec![
+                item("build:old", ItemKind::BuildDir, 3 * DAY),
+                item("build:young", ItemKind::BuildDir, 3600),
+                item("jobs/a.1", ItemKind::JobFolder, 9 * DAY),
+            ];
+            reg.report("desk", &report(500, items, vec![]), NOW);
+            assert_eq!(count(&c, "select count(*) from disk_items"), 3);
+            reg.report("desk", &report(50, vec![], vec!["jobs/a.1".into()]), NOW);
+            assert_eq!(count(&c, "select count(*) from disk_items"), 2);
+            let m = reg.machine("desk").unwrap();
+            assert!(m.items.contains_key("build:old") && !m.items.contains_key("jobs/a.1"));
+            assert_eq!(m.report.as_ref().map(|r| r.free), Some(50 * GB));
+            assert!(reg.open_orders().is_empty(), "a report orders nothing");
+        })
+        .unwrap();
     }
 
     // [D] pure
@@ -1064,141 +1079,150 @@ mod tests {
     // [D] a fresh runtime.db
     #[test]
     fn a_report_with_filesystems_keeps_the_btrfs_history_in_disk_fs() {
-        let d = tempfile::tempdir().unwrap();
-        let (mut reg, c) = on_db(d.path());
-        reg.report("desk", &btrfs_report(12, 7, true), NOW);
-        reg.report("desk", &btrfs_report(30, 9, false), NOW + 600);
-        assert_eq!(
-            count(&c, "select count(*) from disk_fs where machine = 'desk'"),
-            2
-        );
-        let g = i64::from(1u32 << 30);
-        assert_eq!(
-            count(
-                &c,
-                &format!("select unallocated from disk_fs where at = {NOW}")
-            ),
-            12 * g
-        );
-        assert_eq!(
-            count(
-                &c,
-                &format!("select reclaim_count from disk_fs where at = {}", NOW + 600)
-            ),
-            9
-        );
-        assert_eq!(
-            count(
-                &c,
-                &format!(
-                    "select dynamic_reclaim from disk_fs where at = {}",
-                    NOW + 600
-                )
-            ),
-            0
-        );
-        // a machine with no btrfs adds no row
-        reg.report("plain", &report(500, vec![], vec![]), NOW);
-        assert_eq!(
-            count(&c, "select count(*) from disk_fs where machine = 'plain'"),
-            0
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut reg, c) = on_db(b, d.path());
+            reg.report("desk", &btrfs_report(12, 7, true), NOW);
+            reg.report("desk", &btrfs_report(30, 9, false), NOW + 600);
+            assert_eq!(
+                count(&c, "select count(*) from disk_fs where machine = 'desk'"),
+                2
+            );
+            let g = i64::from(1u32 << 30);
+            assert_eq!(
+                count(
+                    &c,
+                    &format!("select unallocated from disk_fs where at = {NOW}")
+                ),
+                12 * g
+            );
+            assert_eq!(
+                count(
+                    &c,
+                    &format!("select reclaim_count from disk_fs where at = {}", NOW + 600)
+                ),
+                9
+            );
+            assert_eq!(
+                count(
+                    &c,
+                    &format!(
+                        "select dynamic_reclaim from disk_fs where at = {}",
+                        NOW + 600
+                    )
+                ),
+                0
+            );
+            // a machine with no btrfs adds no row
+            reg.report("plain", &report(500, vec![], vec![]), NOW);
+            assert_eq!(
+                count(&c, "select count(*) from disk_fs where machine = 'plain'"),
+                0
+            );
+        })
+        .unwrap();
     }
 
     // [D] a fresh runtime.db
     #[test]
     fn an_eviction_keeps_what_the_filesystem_gave_back() {
-        let d = tempfile::tempdir().unwrap();
-        let (mut reg, c) = on_db(d.path());
-        reg.evicted(
-            "desk",
-            None,
-            &[Evicted {
-                id: "build:a".into(),
-                kind: ItemKind::BuildDir,
-                bytes: GB,
-                why: Why::Floor,
-                at: NOW,
-                refused: None,
-                freed: Some(4 * GB),
-            }],
-        );
-        assert_eq!(
-            count(&c, "select freed from disk_evictions"),
-            (4 * GB) as i64
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut reg, c) = on_db(b, d.path());
+            reg.evicted(
+                "desk",
+                None,
+                &[Evicted {
+                    id: "build:a".into(),
+                    kind: ItemKind::BuildDir,
+                    bytes: GB,
+                    why: Why::Floor,
+                    at: NOW,
+                    refused: None,
+                    freed: Some(4 * GB),
+                }],
+            );
+            assert_eq!(
+                count(&c, "select freed from disk_evictions"),
+                (4 * GB) as i64
+            );
+        })
+        .unwrap();
     }
 
     // [D] a fresh runtime.db
     #[test]
     fn every_eviction_is_recorded_with_its_reason() {
-        let d = tempfile::tempdir().unwrap();
-        let (mut reg, c) = on_db(d.path());
-        reg.report(
-            "desk",
-            &report(
-                50,
-                vec![
-                    item("build:a", ItemKind::BuildDir, 9 * DAY),
-                    item("slot:b", ItemKind::Slot, 9 * DAY),
-                ],
-                vec![],
-            ),
-            NOW,
-        );
-        let (n, _) = reg.reclaim("desk", false, NOW).unwrap();
-        let done = [
-            Evicted {
-                id: "build:a".into(),
-                kind: ItemKind::BuildDir,
-                bytes: GB,
-                why: Why::Floor,
-                at: NOW,
-                refused: None,
-                freed: None,
-            },
-            Evicted {
-                id: "slot:b".into(),
-                kind: ItemKind::Slot,
-                bytes: GB,
-                why: Why::Ordered("reclaim".into()),
-                at: NOW,
-                refused: Some("in use".into()),
-                freed: None,
-            },
-        ];
-        reg.evicted("desk", Some(n), &done);
-        let rows: Vec<(String, String, Option<String>)> = {
-            let c = saman::lock(&c);
-            let mut st = c
-                .prepare("select id, why, refused from disk_evictions order by id")
-                .unwrap();
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .unwrap()
-                .map(Result::unwrap)
-                .collect()
-        };
-        assert_eq!(
-            rows,
-            [
-                ("build:a".to_string(), "floor".to_string(), None),
-                (
-                    "slot:b".to_string(),
-                    "ordered: reclaim".to_string(),
-                    Some("in use".to_string())
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (mut reg, c) = on_db(b, d.path());
+            reg.report(
+                "desk",
+                &report(
+                    50,
+                    vec![
+                        item("build:a", ItemKind::BuildDir, 9 * DAY),
+                        item("slot:b", ItemKind::Slot, 9 * DAY),
+                    ],
+                    vec![],
                 ),
-            ]
-        );
-        assert_eq!(
-            count(&c, "select count(*) from disk_items where id = 'build:a'"),
-            0
-        );
-        assert_eq!(
-            count(&c, "select count(*) from disk_items where id = 'slot:b'"),
-            1
-        );
-        assert!(reg.machine("desk").unwrap().items.contains_key("slot:b"));
-        assert!(!reg.machine("desk").unwrap().items.contains_key("build:a"));
+                NOW,
+            );
+            let (n, _) = reg.reclaim("desk", false, NOW).unwrap();
+            let done = [
+                Evicted {
+                    id: "build:a".into(),
+                    kind: ItemKind::BuildDir,
+                    bytes: GB,
+                    why: Why::Floor,
+                    at: NOW,
+                    refused: None,
+                    freed: None,
+                },
+                Evicted {
+                    id: "slot:b".into(),
+                    kind: ItemKind::Slot,
+                    bytes: GB,
+                    why: Why::Ordered("reclaim".into()),
+                    at: NOW,
+                    refused: Some("in use".into()),
+                    freed: None,
+                },
+            ];
+            reg.evicted("desk", Some(n), &done);
+            let rows: Vec<(String, String, Option<String>)> = {
+                let c = saman::lock(&c);
+                let mut st = c
+                    .prepare("select id, why, refused from disk_evictions order by id")
+                    .unwrap();
+                st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect()
+            };
+            assert_eq!(
+                rows,
+                [
+                    ("build:a".to_string(), "floor".to_string(), None),
+                    (
+                        "slot:b".to_string(),
+                        "ordered: reclaim".to_string(),
+                        Some("in use".to_string())
+                    ),
+                ]
+            );
+            assert_eq!(
+                count(&c, "select count(*) from disk_items where id = 'build:a'"),
+                0
+            );
+            assert_eq!(
+                count(&c, "select count(*) from disk_items where id = 'slot:b'"),
+                1
+            );
+            assert!(reg.machine("desk").unwrap().items.contains_key("slot:b"));
+            assert!(!reg.machine("desk").unwrap().items.contains_key("build:a"));
+        })
+        .unwrap();
     }
 
     /// A source with two old backups: it keeps one live; removals are counted.

@@ -183,7 +183,7 @@ impl RunFile {
             full: false,
             key: Arc::new(FileKey::new(key, &salt)),
         };
-        f.write_index();
+        f.write_index(b);
         Ok(f)
     }
 
@@ -201,7 +201,7 @@ impl RunFile {
     }
 
     /// Append FRAME; a full block is written. False: a hit dropped (the file is full of stops).
-    pub fn append(&mut self, frame: Frame) -> bool {
+    pub fn append(&mut self, b: &saman::Blocking, frame: Frame) -> bool {
         match &frame {
             Frame::Hit(h) => {
                 if self.full {
@@ -216,7 +216,7 @@ impl RunFile {
         self.pending_raw += serde_json::to_vec(&frame).map(|v| v.len() + 1).unwrap_or(0);
         self.pending.push(frame);
         if self.pending_raw >= BLOCK {
-            self.flush();
+            self.flush(b);
         }
         true
     }
@@ -230,7 +230,7 @@ impl RunFile {
         self.pending_raw = 0;
         let (meta, bytes) = block(&self.key, &frames, 0);
         if self.size + bytes.len() as u64 > self.cap {
-            self.make_room(bytes.len() as u64);
+            self.make_room(b, bytes.len() as u64);
         }
         let mut meta = meta;
         meta.off = self.size;
@@ -248,13 +248,13 @@ impl RunFile {
         }
         self.size += bytes.len() as u64;
         self.index.blocks.push(meta);
-        self.write_index();
+        self.write_index(b);
     }
 
-    fn write_index(&self) {
+    fn write_index(&self, b: &saman::Blocking) {
         let text = serde_json::to_vec(&self.index).unwrap_or_default();
         let sealed = self.key.seal(INDEX_AAD, &text);
-        if let Err(e) = write_atomic(&idx_path(&self.path), &sealed) {
+        if let Err(e) = write_atomic(b, &idx_path(&self.path), &sealed) {
             tracing::warn!(target: "drgnx::debug", "run index {}: {e}", self.path.display());
         }
     }
@@ -326,8 +326,8 @@ impl RunFile {
     }
 
     /// Every frame, written or pending, in order.
-    pub fn frames(&mut self) -> Vec<Frame> {
-        self.flush();
+    pub fn frames(&mut self, b: &saman::Blocking) -> Vec<Frame> {
+        self.flush(b);
         Reader::with(&self.path, self.key.clone())
             .map(|r| r.frames())
             .unwrap_or_default()

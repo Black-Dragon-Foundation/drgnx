@@ -201,7 +201,7 @@ fn a_post_debug_task_comes_from_the_same_file() {
     )
     .unwrap();
     let config = json!({"preLaunchTask": "nope", "postDebugTask": "clean"});
-    let steps = tasks::after_debug(d.path(), &config, Os::Linux, &|s| Ok(s.into())).unwrap();
+    let steps = tasks::after_debug(b, d.path(), &config, Os::Linux, &|s| Ok(s.into())).unwrap();
     assert_eq!(steps[0].argv, ["rm", "-f", "out"]);
     // a background postDebugTask would be ended at once: refused
     eitri::fs::write(b,
@@ -210,7 +210,7 @@ fn a_post_debug_task_comes_from_the_same_file() {
                        "problemMatcher": {"background": {"beginsPattern": "a", "endsPattern": "b"}}}]}"#,
     )
     .unwrap();
-    let e = tasks::after_debug(d.path(), &config, Os::Linux, &|s| Ok(s.into())).unwrap_err();
+    let e = tasks::after_debug(b, d.path(), &config, Os::Linux, &|s| Ok(s.into())).unwrap_err();
     assert!(
         e.message().contains("postDebugTask") && e.message().contains("isBackground"),
         "{e}"

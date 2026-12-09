@@ -650,7 +650,7 @@ pub fn take_back(
         let applied = if held {
             Err((0, vec!["its session's revert was running".to_string()]))
         } else {
-            apply(back, &bytes, &dir.join("apply"), record)
+            apply(b, back, &bytes, &dir.join("apply"), record)
         };
         match applied {
             Ok(n) => lines.push(format!(
@@ -1345,7 +1345,7 @@ mod tests {
                 told.borrow_mut().push(w.to_vec());
                 Ok(())
             };
-            let lines = take_back(&job, &back(&tree), false, &record);
+            let lines = take_back(b, &job, &back(&tree), false, &record);
             assert_eq!(lines, vec!["runner desk's changes were applied to 3 files"]);
             assert_eq!(
                 eitri::fs::read_to_string(b, tree.join("README")).unwrap(),
@@ -1381,7 +1381,7 @@ mod tests {
             eitri::fs::write(b, tree.join("README"), "mine\n").unwrap();
             let record =
                 |_: &Path, _: &Writes| -> Result<(), String> { panic!("nothing is applied") };
-            let lines = take_back(&job, &back(&tree), false, &record);
+            let lines = take_back(b, &job, &back(&tree), false, &record);
             assert!(
                 lines[0].starts_with("desk returned changes to 1 file; review it (kept in "),
                 "{lines:?}"
@@ -1400,7 +1400,7 @@ mod tests {
                 trust: RunnerTrust::Shared,
                 ..back(&tree)
             };
-            let lines = take_back(&job, &shared, false, &record);
+            let lines = take_back(b, &job, &shared, false, &record);
             assert!(
                 lines.iter().any(|l| l.contains("shared runner")),
                 "{lines:?}"
@@ -1417,7 +1417,7 @@ mod tests {
     #[test]
     fn the_outputs_are_unpacked_and_whats_left_is_said() {
         saman::entry(|b| {
-            let (_t, tree, job) = returned(|_| {});
+            let (_t, tree, job) = returned(b, |_| {});
             let t = tempfile::tempdir().unwrap();
             fs::create_dir_all(t.path().join("dist")).unwrap();
             eitri::fs::write(b, t.path().join("dist/app.txt"), "built\n").unwrap();
@@ -1435,7 +1435,7 @@ mod tests {
             )
             .unwrap();
             let record = |_: &Path, _: &Writes| Ok(());
-            let lines = take_back(&job, &back(&tree), false, &record);
+            let lines = take_back(b, &job, &back(&tree), false, &record);
             assert_eq!(
                 lines,
                 vec![

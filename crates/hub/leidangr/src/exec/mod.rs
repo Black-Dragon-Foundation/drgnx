@@ -853,10 +853,10 @@ async fn facts_of(spec: &ExecSpec) -> Option<(vordr::facts::Facts, Snap)> {
     let argv = spec.argv.clone();
     let env = spec.user.env.clone();
     let image = spec.container.as_ref().map(|c| c.image.clone());
-    crate::clock::blocking(move |_b| {
-        let (top, tree_key, snap) = tree_key_at(&cwd)?;
+    crate::clock::blocking(move |b| {
+        let (top, tree_key, snap) = tree_key_at(b, &cwd)?;
         let rel = cwd.strip_prefix(&top).ok()?.to_string_lossy().into_owned();
-        let mut stamp = env_stamp();
+        let mut stamp = env_stamp(b);
         if let Some(i) = image {
             stamp.push_str("\nimage ");
             stamp.push_str(&i);
@@ -995,7 +995,7 @@ impl Runner {
     /// Open the runner on ROOT (`<state>/hub/exec`) and re-attach the jobs a hub before this one left running.  Runs
     /// inside a tokio runtime.  A second call changes nothing. A queue that does not open (its store or its owner
     /// thread) leaves the runners down with the reason ([`Runner::down`]); every call that needs them is refused with it.
-    pub fn open(&self, root: PathBuf, hooks: Hooks) {
+    pub fn open(&self, b: &saman::Blocking, root: PathBuf, hooks: Hooks) {
         // one open at a time: the second caller finds the first's result
         let _opening = saman::lock(&self.opening);
         if self.inner.get().is_some() || self.down.get().is_some() {
@@ -1022,7 +1022,7 @@ impl Runner {
             // jobs in slices (systemd) count what their slices use; admitting by count reads nothing
             #[cfg(target_os = "linux")]
             if hooks.systemd && hooks.admission == crate::runners::local::Admission::Live {
-                queue.read_local_use(crate::runners::local::local_use());
+                queue.read_local_use(crate::runners::local::local_use(b));
             }
             if let Some(read) = hooks.wait_limit.clone() {
                 queue.read_wait_limit(read);
@@ -1088,7 +1088,7 @@ impl Runner {
             );
             inner
         };
-        inner.reattach();
+        inner.reattach(b);
         Inner::run_queue(Arc::downgrade(&inner), links);
     }
 
@@ -1173,9 +1173,13 @@ impl Runner {
     }
 
     /// Job ID's tree moved while it ran: the files that changed (maybe none known) and the facts it had at submit.
-    pub fn moved(&self, id: &str) -> Option<(Vec<String>, vordr::facts::Facts)> {
+    pub fn moved(
+        &self,
+        b: &saman::Blocking,
+        id: &str,
+    ) -> Option<(Vec<String>, vordr::facts::Facts)> {
         let i = self.inner.get()?;
-        let files = i.moved(id)?;
+        let files = i.moved(b, id)?;
         let text = std::fs::read(i.dir(id).join(FACTS_MOVED)).ok()?;
         Some((files, serde_json::from_slice(&text).ok()?))
     }
@@ -1491,9 +1495,15 @@ impl Runner {
     }
 
     /// At most MAX bytes of the job's log from byte AT, with the time of each line start ([`logbytes::read`]).
-    pub fn log_bytes(&self, id: &str, at: u64, max: u64) -> logbytes::LogBytes {
+    pub fn log_bytes(
+        &self,
+        b: &saman::Blocking,
+        id: &str,
+        at: u64,
+        max: u64,
+    ) -> logbytes::LogBytes {
         match self.inner.get() {
-            Some(i) => logbytes::read(&i.dir(id).join("log"), at, max),
+            Some(i) => logbytes::read(b, &i.dir(id).join("log"), at, max),
             None => logbytes::LogBytes {
                 at,
                 next_at: at,

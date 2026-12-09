@@ -528,96 +528,105 @@ fn rows_of(b: &saman::Blocking, dir: &std::path::Path, table: &str) -> i64 {
 #[cfg(target_os = "linux")]
 #[test]
 fn jobs_db_has_one_writing_connection() {
-    let rt = saman::Executor::new(2).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("jobs.db");
-    let (q, mut out) = busy_queue(&rt, dir.path());
-    assert_eq!(writers_of(&file), 1, "the job store's connection only");
-    // a run the queue learns from is kept in `rq_history`, through that connection
-    let mut spec = blank_spec("x1");
-    spec.command = vec!["make".into(), "check".into()];
-    let ran = json!({"verdict": "Pass", "wall_s": 600.0, "cpu_s": 600.0, "mem_peak_mib": 100,
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("jobs.db");
+        let (q, mut out) = busy_queue(&rt, dir.path());
+        assert_eq!(writers_of(&file), 1, "the job store's connection only");
+        // a run the queue learns from is kept in `rq_history`, through that connection
+        let mut spec = blank_spec("x1");
+        spec.command = vec!["make".into(), "check".into()];
+        let ran = json!({"verdict": "Pass", "wall_s": 600.0, "cpu_s": 600.0, "mem_peak_mib": 100,
                      "io_mib": 1200, "disturbed": false});
-    q.hand(move |q, st| q.record_run(st, &spec, "desktop", &ran, 10));
-    rt.block_on(q.flush());
-    assert_eq!(rows_of(dir.path(), "rq_history"), 1, "the run is kept");
-    assert_eq!(
-        writers_of(&file),
-        1,
-        "after a write of the queue's own rows"
-    );
-    // a panic builds the state again: the old connection ends first, then the fresh one opens
-    assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
-    assert!(
-        reached("the owner says it rebuilt", || rebuilt_told(&mut out)),
-        "the owner rebuilt"
-    );
-    assert_eq!(writers_of(&file), 1, "after a rebuild");
-    assert_eq!(
-        rows_of(dir.path(), "rq_history"),
-        1,
-        "the rows are the file's"
-    );
+        q.hand(move |q, st| q.record_run(st, &spec, "desktop", &ran, 10));
+        rt.block_on(q.flush());
+        assert_eq!(rows_of(b, dir.path(), "rq_history"), 1, "the run is kept");
+        assert_eq!(
+            writers_of(&file),
+            1,
+            "after a write of the queue's own rows"
+        );
+        // a panic builds the state again: the old connection ends first, then the fresh one opens
+        assert!(rt.block_on(panic_in_owner(&q)).is_err(), "the owner panics");
+        assert!(
+            reached("the owner says it rebuilt", || rebuilt_told(&mut out)),
+            "the owner rebuilt"
+        );
+        assert_eq!(writers_of(&file), 1, "after a rebuild");
+        assert_eq!(
+            rows_of(b, dir.path(), "rq_history"),
+            1,
+            "the rows are the file's"
+        );
+    })
+    .unwrap();
 }
 
 // the disk register's decided rows reach `jobs.db` through the job store's connection when the queue flushes
 #[cfg(target_os = "linux")]
 #[test]
 fn the_disk_registers_rows_reach_jobs_db_on_a_flush() {
-    use forseti::disk::{DiskItem, DiskReport, ItemKind};
-    let rt = saman::Executor::new(2).unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let (q, _out) = busy_queue(&rt, dir.path());
-    let item = DiskItem {
-        id: "i1".into(),
-        kind: ItemKind::Output,
-        owner: "p".into(),
-        machine: String::new(),
-        bytes: 1 << 30,
-        last_used: 900,
-        created: 900,
-        name: None,
-        budget_bytes: None,
-        trust: forseti::JobTrust::Private,
-    };
-    let report = DiskReport {
-        free: 500 << 30,
-        total: 1000 << 30,
-        ours: 1 << 30,
-        quota: None,
-        btrfs_unallocated: None,
-        classes: vec![],
-        changed: vec![item],
-        gone: vec![],
-        fs: vec![],
-        ephemeral: false,
-        hosted: false,
-    };
-    q.hand(move |_, st| st.disk.report("desktop", &report, 1000));
-    rt.block_on(q.flush());
-    assert_eq!(
-        rows_of(dir.path(), "disk_items"),
-        1,
-        "the report's item is kept"
-    );
+    saman::entry(|b| {
+        use forseti::disk::{DiskItem, DiskReport, ItemKind};
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _out) = busy_queue(&rt, dir.path());
+        let item = DiskItem {
+            id: "i1".into(),
+            kind: ItemKind::Output,
+            owner: "p".into(),
+            machine: String::new(),
+            bytes: 1 << 30,
+            last_used: 900,
+            created: 900,
+            name: None,
+            budget_bytes: None,
+            trust: forseti::JobTrust::Private,
+        };
+        let report = DiskReport {
+            free: 500 << 30,
+            total: 1000 << 30,
+            ours: 1 << 30,
+            quota: None,
+            btrfs_unallocated: None,
+            classes: vec![],
+            changed: vec![item],
+            gone: vec![],
+            fs: vec![],
+            ephemeral: false,
+            hosted: false,
+        };
+        q.hand(move |_, st| st.disk.report("desktop", &report, 1000));
+        rt.block_on(q.flush());
+        assert_eq!(
+            rows_of(b, dir.path(), "disk_items"),
+            1,
+            "the report's item is kept"
+        );
+    })
+    .unwrap();
 }
 
 // a store whose writer ended holds no connection to its file: the rebuild closes it before it opens the fresh store
 #[cfg(target_os = "linux")]
 #[test]
 fn a_closed_store_holds_no_connection_to_its_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("jobs.db");
-    let mut store = jb::Store::open_writer(&file).unwrap();
-    assert_eq!(writers_of(&file), 1, "open");
-    assert_eq!(
-        store.close(jb::CLOSE_BOUND),
-        jb::WriterState::Ended {
-            reason: jb::WriterEnd::Closed
-        },
-        "the writer ended in time"
-    );
-    assert_eq!(writers_of(&file), 0, "closed");
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("jobs.db");
+        let mut store = jb::Store::open_writer(b, &file).unwrap();
+        assert_eq!(writers_of(&file), 1, "open");
+        assert_eq!(
+            store.close(jb::CLOSE_BOUND),
+            jb::WriterState::Ended {
+                reason: jb::WriterEnd::Closed
+            },
+            "the writer ended in time"
+        );
+        assert_eq!(writers_of(&file), 0, "closed");
+    })
+    .unwrap();
 }
 
 // the rebuild's own panic is caught: the owner stays up with its old state

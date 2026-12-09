@@ -230,7 +230,9 @@ pub async fn install(
         }
         Plan::Archive { into, .. } | Plan::File { into, .. } => {
             let staged = stage(plan, tools, source).await?;
-            commit(&staged)?;
+            saman::blocking::FS
+                .run("commit", move |b| commit(b, &staged))
+                .await??;
             Ok(format!("{into} installed in {}", staged.dest.display()))
         }
         Plan::Parts(parts) => {

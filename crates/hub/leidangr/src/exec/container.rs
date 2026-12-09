@@ -129,18 +129,19 @@ fn run_limited(
 /// Make sure REF (an image pinned by digest) is in the local store: the hub pulls it, a job never does.  A pull that
 /// takes longer than LIMIT ([`PULL_TIMEOUT`]) refuses the job.
 pub fn ensure_image(
+    b: &saman::Blocking,
     shell: &ShellEnv,
     podman: &Path,
     reference: &str,
     limit: Duration,
 ) -> Result<(), Refusal> {
-    if run_limited(shell, podman, &["image", "exists", reference], limit)?
+    if run_limited(b, shell, podman, &["image", "exists", reference], limit)?
         .status
         .success()
     {
         return Ok(());
     }
-    let pull = run_limited(shell, podman, &["pull", "--quiet", reference], limit)?;
+    let pull = run_limited(b, shell, podman, &["pull", "--quiet", reference], limit)?;
     if pull.status.success() {
         return Ok(());
     }
@@ -156,12 +157,18 @@ pub fn ensure_image(
 
 /// The artifact label of image ID ([`sleipnir::artifact::LABEL`]: the key it was built for), read with this hub's
 /// podman and its environment; none: it has none.
-pub fn label_of(shell: &ShellEnv, podman: &Path, id: &str) -> Result<Option<String>, Refusal> {
+pub fn label_of(
+    b: &saman::Blocking,
+    shell: &ShellEnv,
+    podman: &Path,
+    id: &str,
+) -> Result<Option<String>, Refusal> {
     let format = format!(
         "{{{{ index .Config.Labels \"{}\" }}}}",
         sleipnir::artifact::LABEL
     );
     let out = run_limited(
+        b,
         shell,
         podman,
         &["image", "inspect", "--format", &format, id],
@@ -194,6 +201,7 @@ pub fn check_limits(
 /// sibling hub's containers carry another tag and are never touched; ones made before the labels are left (they are
 /// `--rm`).  Answers how many containers it removed.
 pub fn remove_leftovers(
+    b: &saman::Blocking,
     shell: &ShellEnv,
     podman: &Path,
     owner: &str,
@@ -203,7 +211,7 @@ pub fn remove_leftovers(
     let limit = Duration::from_secs(30);
     let label = format!("label=drgnx.owner={owner}");
     let json = |args: &[&str]| {
-        run_limited(shell, podman, args, limit)
+        run_limited(b, shell, podman, args, limit)
             .ok()
             .filter(|o| o.status.success())
             .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
@@ -212,7 +220,7 @@ pub fn remove_leftovers(
     if let Some(ps) = json(&["ps", "-a", "--filter", &label, "--format", "json"]) {
         let left = podman::leftovers(&ps, None, ("drgnx.owner", owner), running);
         for name in left.jobs.iter().chain(&left.sidecars) {
-            if run_limited(shell, podman, &["rm", "-f", name], limit)
+            if run_limited(b, shell, podman, &["rm", "-f", name], limit)
                 .is_ok_and(|o| o.status.success())
             {
                 n += 1;
@@ -231,7 +239,7 @@ pub fn remove_leftovers(
         for tag in podman::old_px_tags(&images, current) {
             // an image a sibling hub's sidecar still runs from stays: `rmi` without force refuses it
             annall::done(
-                run_limited(shell, podman, &["rmi", &tag], limit),
+                run_limited(b, shell, podman, &["rmi", &tag], limit),
                 "run_limited",
             );
         }
@@ -429,10 +437,10 @@ mod name_and_pull_tests {
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let forks = {
                 let stop = stop.clone();
-                saman::spawn_thread("ratatoskr:container", move |_b| {
+                saman::spawn_thread("ratatoskr:container", move |b| {
                     while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                         annall::done(
-                            crate::proc::Command::new("true").status(),
+                            crate::proc::Command::new("true").status(b),
                             "std::process::Command::new",
                         );
                     }
@@ -462,11 +470,14 @@ mod name_and_pull_tests {
 
     #[test]
     fn podman_info_that_fails_refuses_the_job() {
-        let d = tempfile::tempdir().unwrap();
-        let p = script(d.path(), "echo 'no session' >&2; exit 125");
-        let e = check_limits(&ShellEnv::default(), &p, Duration::from_secs(10)).unwrap_err();
-        assert_eq!(e.rule, Rule::Setup);
-        assert!(e.message.contains("no session"), "{}", e.message);
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let p = script(d.path(), "echo 'no session' >&2; exit 125");
+            let e = check_limits(b, &ShellEnv::default(), &p, Duration::from_secs(10)).unwrap_err();
+            assert_eq!(e.rule, Rule::Setup);
+            assert!(e.message.contains("no session"), "{}", e.message);
+        })
+        .unwrap();
     }
 
     #[test]
@@ -479,19 +490,23 @@ mod name_and_pull_tests {
 
     #[test]
     fn a_pull_past_the_timeout_refuses_the_job() {
-        let d = tempfile::tempdir().unwrap();
-        let p = script(
-            d.path(),
-            "if [ \"$1\" = image ]; then exit 1; fi\nexec sleep 30",
-        );
-        let e = ensure_image(
-            &ShellEnv::default(),
-            &p,
-            "r@sha256:0",
-            Duration::from_millis(300),
-        )
-        .unwrap_err();
-        assert!(e.message.contains("longer than"), "{}", e.message);
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let p = script(
+                d.path(),
+                "if [ \"$1\" = image ]; then exit 1; fi\nexec sleep 30",
+            );
+            let e = ensure_image(
+                b,
+                &ShellEnv::default(),
+                &p,
+                "r@sha256:0",
+                Duration::from_millis(300),
+            )
+            .unwrap_err();
+            assert!(e.message.contains("longer than"), "{}", e.message);
+        })
+        .unwrap();
     }
 
     #[test]
@@ -514,7 +529,7 @@ mod name_and_pull_tests {
             ),
         );
         let running = ["live".to_string()].into_iter().collect();
-        let n = remove_leftovers(
+        let n = remove_leftovers(b,
             &ShellEnv::default(),
             &p,
             "aaaa1111",

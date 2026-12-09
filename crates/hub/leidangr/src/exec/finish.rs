@@ -191,7 +191,7 @@ impl Inner {
         if self.hooks.systemd && here {
             let slice = unit::job_slice_name(id);
             annall::done(
-                crate::clock::blocking(move |_b| sleipnir::linux::slices::forget(&slice)).await,
+                crate::clock::blocking(move |b| sleipnir::linux::slices::forget(b, &slice)).await,
                 "crate::clock::blocking",
             );
         }
@@ -205,9 +205,9 @@ impl Inner {
                 .ok()
                 .and_then(|t| serde_json::from_slice(&t).ok());
             // the files that changed: what a user adds to .gitignore when a run writes them
-            let moved = crate::clock::blocking(move |_b| {
-                let (top, now, snap) = tree_key_at(&cwd)?;
-                (now != key).then(|| before.map(|b| b.moved(&snap, &top)).unwrap_or_default())
+            let moved = crate::clock::blocking(move |b| {
+                let (top, now, snap) = tree_key_at(b, &cwd)?;
+                (now != key).then(|| before.map(|b| b.moved(b, &snap, &top)).unwrap_or_default())
             })
             .await
             .ok()
@@ -565,7 +565,7 @@ impl Inner {
     /// reads the job store as its last acknowledged batch left it ([`Queue::read_jobs_acked`]: it acts outside on what it
     /// reads), as [`Inner::reattach`] does: no ask, so it never waits for the owner, which holds every ask until its
     /// restore has run.
-    pub(super) fn live_units(&self) -> HashSet<String> {
+    pub(super) fn live_units(&self, b: &saman::Blocking) -> HashSet<String> {
         let mut alive = HashSet::new();
         let jobs: std::collections::HashMap<String, crate::runners::job::Job> = self
             .queue
@@ -580,7 +580,7 @@ impl Inner {
         {
             let id = e.file_name().to_string_lossy().to_string();
             if let Some(j) = jobs.get(&id)
-                && self.end_from(j).is_none()
+                && self.end_from(b, j).is_none()
                 && let Some(m) = Self::meta_from(j)
                 && matches!((m.pid, m.start_time), (Some(p), Some(t)) if unit::same_process(p, t))
             {
@@ -593,7 +593,7 @@ impl Inner {
     /// The jobs the store ended whose end no folder records: the queue's state was built again, and an end its old state
     /// gave out (to the job layer's ends of the batch that panicked) may not have been carried out. Blocking (it reads
     /// the job folders); the store as acknowledged, as [`Inner::live_units`] reads it.
-    pub(super) fn unrecorded_ends(&self) -> Vec<String> {
+    pub(super) fn unrecorded_ends(&self, b: &saman::Blocking) -> Vec<String> {
         self.queue
             .read_jobs_acked()
             .into_iter()
@@ -601,7 +601,7 @@ impl Inner {
                 j.phase.ended().is_some()
                     && self.dir(&j.id).is_dir()
                     && Self::meta_from(j).is_some()
-                    && self.end_from(j).is_none()
+                    && self.end_from(b, j).is_none()
             })
             .map(|j| j.id)
             .collect()
@@ -625,7 +625,7 @@ impl Inner {
     /// store says where each is and what its process is (`Job.proc`): one queued or on a runner is the store's restart's
     /// (below); one that runs here is adopted while its process lives (the store's restart ends it when not, and its end
     /// comes back); one the store ended has its end recorded now.
-    pub(super) fn reattach(self: &Arc<Self>) {
+    pub(super) fn reattach(self: &Arc<Self>, b2: &saman::Blocking) {
         let mut running = HashSet::new();
         // ended by this hub itself (a networked or keyed job): the store's restart leaves them to it
         let mut ending = HashSet::new();
@@ -645,7 +645,7 @@ impl Inner {
             let job = jobs.get(&id).cloned();
             if let Some(j) = &job
                 && let Some(mut m) = Self::meta_from(j)
-                && self.end_from(j).is_none()
+                && self.end_from(b2, j).is_none()
             {
                 if job
                     .as_ref()
@@ -698,8 +698,9 @@ impl Inner {
                         {
                             let shell = me.hooks.shell_env.clone();
                             annall::done(
-                                crate::clock::blocking(move |_b| {
+                                crate::clock::blocking(move |b| {
                                     sleipnir::linux::podman::run_limited(
+                                        b,
                                         &podman,
                                         &["rm", "-f", "-t", "0", &name],
                                         &container::podman_env(&shell),
@@ -779,9 +780,10 @@ impl Inner {
         if let Some(podman) = self.hooks.podman.clone() {
             let shell = self.hooks.shell_env.clone();
             let px_dir = self.hooks.px_dir.clone();
-            crate::clock::blocking(move |_b| {
+            crate::clock::blocking(move |b| {
                 let current = px_dir.and_then(|d| net::px_image_ref(&d));
                 container::remove_leftovers(
+                    b,
                     &shell,
                     &podman,
                     &container::owner_tag(),

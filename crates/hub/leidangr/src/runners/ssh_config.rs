@@ -117,8 +117,13 @@ pub fn path(runtime_dir: &Path, name: &str) -> PathBuf {
 /// Writes TEXT as the runner NAME's ssh config and returns its path, `RUNTIME_DIR/drgnx-runners/NAME/ssh_config`. The
 /// file is mode 0600 and its folders 0700, owned by the hub's user; a folder that is a link, or someone else's, is
 /// refused. The text replaces the old file in one rename.
-pub fn write(runtime_dir: &Path, name: &str, text: &str) -> io::Result<PathBuf> {
-    write_in(runtime_dir, name, "ssh_config", text)
+pub fn write(
+    b: &saman::Blocking,
+    runtime_dir: &Path,
+    name: &str,
+    text: &str,
+) -> io::Result<PathBuf> {
+    write_in(b, runtime_dir, name, "ssh_config", text)
 }
 
 /// TEXT as the file FILE in the runner NAME's folder, as [`write`] writes the config: 0600 in 0700 folders, replaced in
@@ -182,41 +187,46 @@ mod tests {
     /// short run dir it stays the runner's folder. A root that is a link is refused.
     #[test]
     fn a_long_runner_name_gets_a_short_control_folder() {
-        let t = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
-        let root = t.path().join("s");
-        let long_run = Path::new("/var/folders/6m/g3m822tx5754yy400ffqz8km0000gp/T/.tmpAbCdEf/run");
-        // the long run dir has to exist for the runner's own folder to be made; the short folder doesn't need it
-        let name = "a-runner-with-a-name-as-long-as-a-host-label-may-be-0123456789ab";
-        let socket_len =
-            |d: &Path| d.as_os_str().len() + "/.ssh-connectionXXXXXX/master.XXXXXXXXXXXXXXXX".len();
-        let d = control_dir_at(long_run, name, &root).unwrap();
-        assert!(
-            socket_len(&d) <= 103,
-            "{} ({} bytes)",
-            d.display(),
-            socket_len(&d)
-        );
-        assert!(d.starts_with(&root), "{}", d.display());
-        for p in [&root, &d] {
-            assert_eq!(
-                std::fs::metadata(p).unwrap().permissions().mode() & 0o777,
-                0o700
+        saman::entry(|b| {
+            let t = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+            let root = t.path().join("s");
+            let long_run =
+                Path::new("/var/folders/6m/g3m822tx5754yy400ffqz8km0000gp/T/.tmpAbCdEf/run");
+            // the long run dir has to exist for the runner's own folder to be made; the short folder doesn't need it
+            let name = "a-runner-with-a-name-as-long-as-a-host-label-may-be-0123456789ab";
+            let socket_len = |d: &Path| {
+                d.as_os_str().len() + "/.ssh-connectionXXXXXX/master.XXXXXXXXXXXXXXXX".len()
+            };
+            let d = control_dir_at(long_run, name, &root).unwrap();
+            assert!(
+                socket_len(&d) <= 103,
+                "{} ({} bytes)",
+                d.display(),
+                socket_len(&d)
             );
-        }
-        assert_eq!(control_dir_at(long_run, name, &root).unwrap(), d);
-        assert_ne!(control_dir_at(long_run, "other", &root).unwrap(), d);
-        // a short run dir keeps the runner's own folder
-        let short_run = t.path().join("r");
-        std::fs::create_dir(&short_run).unwrap();
-        write(&short_run, "mini", "x").unwrap();
-        assert_eq!(
-            control_dir_at(&short_run, "mini", &root).unwrap(),
-            dir(&short_run, "mini")
-        );
-        // a root that is a link is never followed
-        let linked = t.path().join("l");
-        std::os::unix::fs::symlink(t.path().join("elsewhere"), &linked).unwrap();
-        assert!(control_dir_at(long_run, name, &linked).is_err());
+            assert!(d.starts_with(&root), "{}", d.display());
+            for p in [&root, &d] {
+                assert_eq!(
+                    std::fs::metadata(p).unwrap().permissions().mode() & 0o777,
+                    0o700
+                );
+            }
+            assert_eq!(control_dir_at(long_run, name, &root).unwrap(), d);
+            assert_ne!(control_dir_at(long_run, "other", &root).unwrap(), d);
+            // a short run dir keeps the runner's own folder
+            let short_run = t.path().join("r");
+            std::fs::create_dir(&short_run).unwrap();
+            write(b, &short_run, "mini", "x").unwrap();
+            assert_eq!(
+                control_dir_at(&short_run, "mini", &root).unwrap(),
+                dir(&short_run, "mini")
+            );
+            // a root that is a link is never followed
+            let linked = t.path().join("l");
+            std::os::unix::fs::symlink(t.path().join("elsewhere"), &linked).unwrap();
+            assert!(control_dir_at(long_run, name, &linked).is_err());
+        })
+        .unwrap();
     }
 
     // [D] pure
@@ -260,7 +270,7 @@ mod tests {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
             let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
-            let p = write(t.path(), "desktop", "ForwardAgent no\n").unwrap();
+            let p = write(b, t.path(), "desktop", "ForwardAgent no\n").unwrap();
             assert_eq!(p, t.path().join("drgnx-runners/desktop/ssh_config"));
             assert_eq!(
                 eitri::fs::read_to_string(b, &p).unwrap(),
@@ -274,7 +284,7 @@ mod tests {
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
             let d = t.path().join("drgnx-runners/desktop");
             std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
-            write(t.path(), "desktop", "BatchMode yes\n").unwrap();
+            write(b, t.path(), "desktop", "BatchMode yes\n").unwrap();
             assert_eq!(eitri::fs::read_to_string(b, &p).unwrap(), "BatchMode yes\n");
             assert_eq!(mode(&p), 0o600);
             assert_eq!(mode(&d), 0o700);
@@ -283,7 +293,7 @@ mod tests {
             let elsewhere = t.path().join("elsewhere");
             std::fs::create_dir(&elsewhere).unwrap();
             std::os::unix::fs::symlink(&elsewhere, t.path().join("drgnx-runners/linked")).unwrap();
-            assert!(write(t.path(), "linked", "x\n").is_err());
+            assert!(write(b, t.path(), "linked", "x\n").is_err());
             assert!(!elsewhere.join("ssh_config").exists());
         })
         .unwrap();

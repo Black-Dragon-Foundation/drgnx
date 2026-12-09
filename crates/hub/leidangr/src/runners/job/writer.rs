@@ -649,120 +649,132 @@ mod tests {
     // after the turn is that one, and the next turn takes the next.
     #[test]
     fn one_batch_has_one_version() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = Store::open_writer(&dir.path().join("jobs.db")).unwrap();
-        let c = ctx(100);
-        s.enter(job("xa", &[]), None, &c).unwrap();
-        s.enter(job("xb", &[]), None, &c).unwrap();
-        s.seal();
-        s.flush();
-        let before = s.version();
-        let a = s
-            .apply_as(&cmd("t", "1"), "xa", None, placed_event(), &c)
-            .unwrap();
-        let b = s
-            .apply_as(&cmd("t", "2"), "xb", None, placed_event(), &c)
-            .unwrap();
-        assert_eq!(a.version, b.version, "one turn, one version");
-        assert_eq!(a.version, before + 1);
-        s.seal();
-        s.flush();
-        assert_eq!(s.version(), before + 1, "the file holds the same version");
+        saman::entry(|b2| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = Store::open_writer(b2, &dir.path().join("jobs.db")).unwrap();
+            let c = ctx(100);
+            s.enter(job("xa", &[]), None, &c).unwrap();
+            s.enter(job("xb", &[]), None, &c).unwrap();
+            s.seal();
+            s.flush();
+            let before = s.version();
+            let a = s
+                .apply_as(&cmd("t", "1"), "xa", None, placed_event(), &c)
+                .unwrap();
+            let b = s
+                .apply_as(&cmd("t", "2"), "xb", None, placed_event(), &c)
+                .unwrap();
+            assert_eq!(a.version, b.version, "one turn, one version");
+            assert_eq!(a.version, before + 1);
+            s.seal();
+            s.flush();
+            assert_eq!(s.version(), before + 1, "the file holds the same version");
+        })
+        .unwrap();
     }
 
     // [D] pure (finding 7): a duplicate command names the batch of the original, so its answer can wait for that ack.
     #[test]
     fn a_duplicate_names_the_batch_of_the_original() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = Store::open_writer(&dir.path().join("jobs.db")).unwrap();
-        let c = ctx(100);
-        s.enter(job("xa", &[]), None, &c).unwrap();
-        s.seal();
-        s.flush();
-        let hold = s.pause_writer();
-        let first = s
-            .apply_as(&cmd("t", "1"), "xa", None, placed_event(), &c)
-            .unwrap();
-        s.seal();
-        let batch = s.outcome_batch(&cmd("t", "1"));
-        assert_eq!(batch, Some(s.seq()), "the original's batch is the one sent");
-        let again = s
-            .apply_as(&cmd("t", "1"), "xa", None, placed_event(), &c)
-            .unwrap();
-        assert_eq!(again, first, "the first outcome again");
-        assert_eq!(
-            s.outcome_batch(&cmd("t", "1")),
-            batch,
-            "still the original's"
-        );
-        assert!(s.acked() < s.seq(), "the writer is held");
-        hold.release();
-        s.flush();
-        assert_eq!(s.acked(), s.seq());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = Store::open_writer(b, &dir.path().join("jobs.db")).unwrap();
+            let c = ctx(100);
+            s.enter(job("xa", &[]), None, &c).unwrap();
+            s.seal();
+            s.flush();
+            let hold = s.pause_writer();
+            let first = s
+                .apply_as(&cmd("t", "1"), "xa", None, placed_event(), &c)
+                .unwrap();
+            s.seal();
+            let batch = s.outcome_batch(&cmd("t", "1"));
+            assert_eq!(batch, Some(s.seq()), "the original's batch is the one sent");
+            let again = s
+                .apply_as(&cmd("t", "1"), "xa", None, placed_event(), &c)
+                .unwrap();
+            assert_eq!(again, first, "the first outcome again");
+            assert_eq!(
+                s.outcome_batch(&cmd("t", "1")),
+                batch,
+                "still the original's"
+            );
+            assert!(s.acked() < s.seq(), "the writer is held");
+            hold.release();
+            s.flush();
+            assert_eq!(s.acked(), s.seq());
+        })
+        .unwrap();
     }
 
     // [D] pure (finding 8): one bad batch in a group: nothing of the group is acknowledged or kept, the writer ends and says
     // why, and the file holds what it held before the group.
     #[test]
     fn a_bad_batch_in_the_middle_of_a_group_acks_none_of_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("jobs.db");
-        let mut s = Store::open_writer(&file).unwrap();
-        let c = ctx(100);
-        let hold = s.pause_writer();
-        s.enter(job("xa", &[]), None, &c).unwrap();
-        s.seal();
-        s.fail_next_batch();
-        s.enter(job("xb", &[]), None, &c).unwrap();
-        s.seal();
-        s.enter(job("xc", &[]), None, &c).unwrap();
-        s.seal();
-        assert_eq!(s.seq(), 3, "three batches wait");
-        hold.release();
-        s.flush();
-        assert_eq!(s.acked(), 0, "none of the group is acknowledged");
-        assert!(s.failure().is_some(), "the writer says why it ended");
-        drop(s);
-        let read = Store::open(&file).unwrap();
-        assert!(read.jobs().is_empty(), "none of the group is in the file");
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("jobs.db");
+            let mut s = Store::open_writer(b, &file).unwrap();
+            let c = ctx(100);
+            let hold = s.pause_writer();
+            s.enter(job("xa", &[]), None, &c).unwrap();
+            s.seal();
+            s.fail_next_batch();
+            s.enter(job("xb", &[]), None, &c).unwrap();
+            s.seal();
+            s.enter(job("xc", &[]), None, &c).unwrap();
+            s.seal();
+            assert_eq!(s.seq(), 3, "three batches wait");
+            hold.release();
+            s.flush();
+            assert_eq!(s.acked(), 0, "none of the group is acknowledged");
+            assert!(s.failure().is_some(), "the writer says why it ended");
+            drop(s);
+            let read = Store::open(b, &file).unwrap();
+            assert!(read.jobs().is_empty(), "none of the group is in the file");
+        })
+        .unwrap();
     }
 
     // [D] pure (finding 12): every derived field is read again from the file at the next start: the jobs with their revs,
     // the version, the outcomes kept for duplicates; the epoch is one more.
     #[test]
     fn every_derived_field_is_rebuilt_from_the_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("jobs.db");
-        let mut s = Store::open_writer(&file).unwrap();
-        let c = ctx(100);
-        s.enter(job("xa", &[]), None, &c).unwrap();
-        s.enter(job("xb", &["xa"]), None, &c).unwrap();
-        s.seal();
-        s.apply_as(&cmd("t", "1"), "xa", None, placed_event(), &c)
-            .unwrap();
-        s.seal();
-        s.flush();
-        let (jobs, version, rev, epoch) = (s.jobs(), s.version(), s.rev("xa"), s.epoch());
-        drop(s);
-        let mut again = Store::open_writer(&file).unwrap();
-        assert_eq!(again.jobs(), jobs, "the jobs");
-        assert_eq!(again.version(), version, "the version");
-        // the shown rev carries the epoch in its high half: the count is the same, the epoch is one more
-        let low = |r: Option<u64>| r.map(|r| r & 0xFFFF_FFFF);
-        assert_eq!(low(again.rev("xa")), low(rev), "the rev");
-        assert!(again.epoch() > epoch, "the epoch is one more");
-        assert!(
-            again.outcome_batch(&cmd("t", "1")).is_some(),
-            "the outcome kept for a duplicate"
-        );
-        let dup = again
-            .apply_as(&cmd("t", "1"), "xa", None, placed_event(), &c)
-            .unwrap();
-        assert_eq!(
-            dup.version, version,
-            "a duplicate answers with the first version"
-        );
-        again.flush();
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("jobs.db");
+            let mut s = Store::open_writer(b, &file).unwrap();
+            let c = ctx(100);
+            s.enter(job("xa", &[]), None, &c).unwrap();
+            s.enter(job("xb", &["xa"]), None, &c).unwrap();
+            s.seal();
+            s.apply_as(&cmd("t", "1"), "xa", None, placed_event(), &c)
+                .unwrap();
+            s.seal();
+            s.flush();
+            let (jobs, version, rev, epoch) = (s.jobs(), s.version(), s.rev("xa"), s.epoch());
+            drop(s);
+            let mut again = Store::open_writer(b, &file).unwrap();
+            assert_eq!(again.jobs(), jobs, "the jobs");
+            assert_eq!(again.version(), version, "the version");
+            // the shown rev carries the epoch in its high half: the count is the same, the epoch is one more
+            let low = |r: Option<u64>| r.map(|r| r & 0xFFFF_FFFF);
+            assert_eq!(low(again.rev("xa")), low(rev), "the rev");
+            assert!(again.epoch() > epoch, "the epoch is one more");
+            assert!(
+                again.outcome_batch(&cmd("t", "1")).is_some(),
+                "the outcome kept for a duplicate"
+            );
+            let dup = again
+                .apply_as(&cmd("t", "1"), "xa", None, placed_event(), &c)
+                .unwrap();
+            assert_eq!(
+                dup.version, version,
+                "a duplicate answers with the first version"
+            );
+            again.flush();
+        })
+        .unwrap();
     }
 
     /// A `stund::Manual` as this thread's clock: the writer thread a store opens after it inherits it.
@@ -776,180 +788,195 @@ mod tests {
     // hub's clock. Past the stall bound it stalls, past the age bound it holds new starts, and the ack ends both.
     #[test]
     fn the_writer_behind_ages_on_the_hub_clock_and_ends_at_the_ack() {
-        use super::super::store::{Behind, WRITER_ACK_BOUND, WRITER_AGE_MAX};
-        let (clock, _on) = manual();
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = Store::open_writer(&dir.path().join("jobs.db")).unwrap();
-        let c = ctx(100);
-        let hold = s.pause_writer();
-        s.enter(job("xa", &[]), None, &c).unwrap();
-        s.seal();
-        s.enter(job("xb", &[]), None, &c).unwrap();
-        s.seal();
-        let b = s.behind();
-        assert_eq!(
-            (b.depth, b.age_ms),
-            (2, 0),
-            "two batches wait, none for long"
-        );
-        assert!(!b.stalled());
-        clock.advance(WRITER_ACK_BOUND + std::time::Duration::from_millis(500));
-        let b = s.behind();
-        assert_eq!(b.age_ms, 2500, "the oldest's age on the hub's clock");
-        assert!(b.stalled(), "no ack past the stall bound");
-        assert!(!b.holds_starts(), "not yet past the age bound");
-        clock.advance(WRITER_AGE_MAX);
-        assert!(s.behind().holds_starts(), "past the age bound");
-        hold.release();
-        s.flush();
-        assert_eq!(s.behind(), Behind::default(), "the ack ends it");
+        saman::entry(|b2| {
+            use super::super::store::{Behind, WRITER_ACK_BOUND, WRITER_AGE_MAX};
+            let (clock, _on) = manual();
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = Store::open_writer(b2, &dir.path().join("jobs.db")).unwrap();
+            let c = ctx(100);
+            let hold = s.pause_writer();
+            s.enter(job("xa", &[]), None, &c).unwrap();
+            s.seal();
+            s.enter(job("xb", &[]), None, &c).unwrap();
+            s.seal();
+            let b = s.behind();
+            assert_eq!(
+                (b.depth, b.age_ms),
+                (2, 0),
+                "two batches wait, none for long"
+            );
+            assert!(!b.stalled());
+            clock.advance(WRITER_ACK_BOUND + std::time::Duration::from_millis(500));
+            let b = s.behind();
+            assert_eq!(b.age_ms, 2500, "the oldest's age on the hub's clock");
+            assert!(b.stalled(), "no ack past the stall bound");
+            assert!(!b.holds_starts(), "not yet past the age bound");
+            clock.advance(WRITER_AGE_MAX);
+            assert!(s.behind().holds_starts(), "past the age bound");
+            hold.release();
+            s.flush();
+            assert_eq!(s.behind(), Behind::default(), "the ack ends it");
+        })
+        .unwrap();
     }
 
     // [D] pure (M12, test 16): a close with a held writer ends at its bound on the hub's clock, not after real time: a
     // thread moves the test's clock while the close waits.
     #[test]
     fn a_close_with_a_held_writer_ends_at_its_bound_on_the_hub_clock() {
-        let (clock, _on) = manual();
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = Store::open_writer(&dir.path().join("jobs.db")).unwrap();
-        let hold = s.pause_writer();
-        s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
-        s.seal();
-        let (stop, stopped) = std::sync::mpsc::channel::<()>();
-        let mover = saman::spawn_thread("clock-mover", move |_b| {
-            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-                stopped.recv_timeout(std::time::Duration::from_millis(5))
-            {
-                clock.advance(std::time::Duration::from_secs(1));
-            }
+        saman::entry(|b2| {
+            let (clock, _on) = manual();
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = Store::open_writer(b2, &dir.path().join("jobs.db")).unwrap();
+            let hold = s.pause_writer();
+            s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
+            s.seal();
+            let (stop, stopped) = std::sync::mpsc::channel::<()>();
+            let mover = saman::spawn_thread("clock-mover", move |_b| {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    stopped.recv_timeout(std::time::Duration::from_millis(5))
+                {
+                    clock.advance(std::time::Duration::from_secs(1));
+                }
+            })
+            .unwrap();
+            let began = stund::real::instant();
+            let closed = s.close(super::super::store::CLOSE_BOUND);
+            drop(stop);
+            mover.join().unwrap();
+            assert!(
+                matches!(
+                    closed,
+                    super::WriterState::Stuck {
+                        call: super::WriterCall::Held,
+                        ..
+                    }
+                ),
+                "the held writer did not end within the bound: {closed:?}"
+            );
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(10),
+                "the bound is on the hub's clock, not on real time"
+            );
+            hold.release();
+            assert_eq!(
+                s.join_writer(),
+                super::WriterState::Ended {
+                    reason: super::WriterEnd::Closed
+                }
+            );
         })
         .unwrap();
-        let began = stund::real::instant();
-        let closed = s.close(super::super::store::CLOSE_BOUND);
-        drop(stop);
-        mover.join().unwrap();
-        assert!(
-            matches!(
-                closed,
-                super::WriterState::Stuck {
-                    call: super::WriterCall::Held,
-                    ..
-                }
-            ),
-            "the held writer did not end within the bound: {closed:?}"
-        );
-        assert!(
-            began.elapsed() < std::time::Duration::from_secs(10),
-            "the bound is on the hub's clock, not on real time"
-        );
-        hold.release();
-        assert_eq!(
-            s.join_writer(),
-            super::WriterState::Ended {
-                reason: super::WriterEnd::Closed
-            }
-        );
     }
 
     // [D] pure (red 2 of `hs2-r1`): a writer that ended at a crash before it read the close (its answer's sender went with
     // it) is `Ended` with the crash as its reason, at once: never read as a writer past its bound.
     #[test]
     fn a_writer_that_ended_at_a_crash_closes_as_ended() {
-        let (_clock, _on) = manual();
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = Store::open_writer(&dir.path().join("jobs.db")).unwrap();
-        let hold = s.pause_writer();
-        s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
-        s.seal();
-        hold.crash();
-        // the clock stands still: only an answer or the thread's end ends this wait
-        assert_eq!(
-            s.close(super::super::store::CLOSE_BOUND),
-            super::WriterState::Ended {
-                reason: super::WriterEnd::Crashed
-            }
-        );
-        assert!(
-            Store::open_writer(&dir.path().join("jobs.db")).is_ok(),
-            "its file is free"
-        );
+        saman::entry(|b| {
+            let (_clock, _on) = manual();
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = Store::open_writer(b, &dir.path().join("jobs.db")).unwrap();
+            let hold = s.pause_writer();
+            s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
+            s.seal();
+            hold.crash();
+            // the clock stands still: only an answer or the thread's end ends this wait
+            assert_eq!(
+                s.close(super::super::store::CLOSE_BOUND),
+                super::WriterState::Ended {
+                    reason: super::WriterEnd::Crashed
+                }
+            );
+            assert!(
+                Store::open_writer(b, &dir.path().join("jobs.db")).is_ok(),
+                "its file is free"
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure: one writer per file, by type. A stuck writer keeps its file's lease: neither a second store nor the
     // store's own reopen opens a writer beside it; once it ended, both open.
     #[test]
     fn a_stuck_writer_keeps_its_file_and_no_second_writer_opens() {
-        let (_clock, _on) = manual();
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("jobs.db");
-        let mut s = Store::open_writer(&file).unwrap();
-        let hold = s.pause_writer();
-        s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
-        s.seal();
-        let state = s.close(std::time::Duration::ZERO);
-        assert!(
-            matches!(
-                state,
-                super::WriterState::Stuck {
-                    call: super::WriterCall::Held,
-                    ..
+        saman::entry(|b| {
+            let (_clock, _on) = manual();
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("jobs.db");
+            let mut s = Store::open_writer(b, &file).unwrap();
+            let hold = s.pause_writer();
+            s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
+            s.seal();
+            let state = s.close(std::time::Duration::ZERO);
+            assert!(
+                matches!(
+                    state,
+                    super::WriterState::Stuck {
+                        call: super::WriterCall::Held,
+                        ..
+                    }
+                ),
+                "{state:?}"
+            );
+            let second = Store::open_writer(b, &file)
+                .err()
+                .expect("a second writer is refused");
+            assert_eq!(second.kind(), villa::Kind::Conflict, "{second:?}");
+            assert!(s.reopen().is_err(), "the store's own reopen is refused");
+            hold.release();
+            assert_eq!(
+                s.join_writer(),
+                super::WriterState::Ended {
+                    reason: super::WriterEnd::Closed
                 }
-            ),
-            "{state:?}"
-        );
-        let second = Store::open_writer(&file)
-            .err()
-            .expect("a second writer is refused");
-        assert_eq!(second.kind(), villa::Kind::Conflict, "{second:?}");
-        assert!(s.reopen().is_err(), "the store's own reopen is refused");
-        hold.release();
-        assert_eq!(
-            s.join_writer(),
-            super::WriterState::Ended {
-                reason: super::WriterEnd::Closed
-            }
-        );
-        s.reopen().expect("the reopen after the end");
-        assert!(s.get("xa").is_some(), "the held batch was committed");
+            );
+            s.reopen().expect("the reopen after the end");
+            assert!(s.get("xa").is_some(), "the held batch was committed");
+        })
+        .unwrap();
     }
 
     // [D] pure: the prune drops the outcomes kept for duplicates that are old and on the file; one whose batch waits for
     // the writer stays, old or not, so its duplicate still waits for that ack.
     #[test]
     fn the_prune_keeps_the_outcomes_whose_batch_waits() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = Store::open_writer(&dir.path().join("jobs.db")).unwrap();
-        s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
-        s.enter(job("xb", &[]), None, &ctx(100)).unwrap();
-        s.apply_as(&cmd("t", "old"), "xa", None, placed_event(), &ctx(100))
-            .unwrap();
-        s.seal();
-        s.flush();
-        let hold = s.pause_writer();
-        s.apply_as(&cmd("t", "held"), "xb", None, placed_event(), &ctx(100))
-            .unwrap();
-        s.seal();
-        s.prune(1000).unwrap();
-        s.seal();
-        assert_eq!(
-            s.outcome_batch(&cmd("t", "old")),
-            None,
-            "old and on the file"
-        );
-        assert!(
-            s.outcome_batch(&cmd("t", "held")).is_some(),
-            "its batch waits: kept"
-        );
-        hold.release();
-        s.flush();
-        s.prune(1000).unwrap();
-        s.seal();
-        s.flush();
-        assert_eq!(
-            s.outcome_batch(&cmd("t", "held")),
-            None,
-            "acknowledged now: pruned"
-        );
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = Store::open_writer(b, &dir.path().join("jobs.db")).unwrap();
+            s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
+            s.enter(job("xb", &[]), None, &ctx(100)).unwrap();
+            s.apply_as(&cmd("t", "old"), "xa", None, placed_event(), &ctx(100))
+                .unwrap();
+            s.seal();
+            s.flush();
+            let hold = s.pause_writer();
+            s.apply_as(&cmd("t", "held"), "xb", None, placed_event(), &ctx(100))
+                .unwrap();
+            s.seal();
+            s.prune(1000).unwrap();
+            s.seal();
+            assert_eq!(
+                s.outcome_batch(&cmd("t", "old")),
+                None,
+                "old and on the file"
+            );
+            assert!(
+                s.outcome_batch(&cmd("t", "held")).is_some(),
+                "its batch waits: kept"
+            );
+            hold.release();
+            s.flush();
+            s.prune(1000).unwrap();
+            s.seal();
+            s.flush();
+            assert_eq!(
+                s.outcome_batch(&cmd("t", "held")),
+                None,
+                "acknowledged now: pruned"
+            );
+        })
+        .unwrap();
     }
 
     use proptest::prelude::*;

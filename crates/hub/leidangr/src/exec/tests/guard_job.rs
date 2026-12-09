@@ -62,9 +62,9 @@ fn a_printing_local_job_is_not_stopped_and_ends() {
                         let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
                         let at = len(&log);
                         annall::done(
-                            crate::clock::blocking(move |_b| {
+                            crate::clock::blocking(move |b| {
                                 annall::done(
-                                    eitri::fs::write_pipe(&go, "go\n"),
+                                    eitri::fs::write_pipe(b, &go, "go\n"),
                                     "the job reads the pipe",
                                 );
                                 // the last dot ends the job: its end is what the last reading waits for. The guard is

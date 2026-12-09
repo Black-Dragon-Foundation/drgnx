@@ -309,9 +309,9 @@ impl Store {
     /// The store on the `jobs.db` at PATH (made and migrated when needed), committed by the writer thread. Every commit is
     /// WAL with `synchronous = FULL`: what the writer acknowledged is on the disk. The epoch is one more, written at once.
     /// Refused while another writer of the file lives (its lease, [`super::writer::Lease`]): one writer per file.
-    pub fn open_writer(path: &Path) -> villa::Result<Store> {
+    pub fn open_writer(b: &saman::Blocking, path: &Path) -> villa::Result<Store> {
         let lease = super::writer::Lease::take(path)?;
-        let Opened { c, found } = open_connection(path)?;
+        let Opened { c, found } = open_connection(b, path)?;
         let (mem, epoch) = Self::start_from(&c)?;
         let writer = Writer::start(c, lease)?;
         let mut s = Store::from_parts(Sink::Thread(writer), mem, epoch, found, false);
@@ -321,7 +321,7 @@ impl Store {
 
     /// The store opened again on its file, with a new writer: what a restart reads. Refused while this store's writer
     /// has not ended ([`WriterState::Ended`]): the old and the new writer never live side by side.
-    pub fn reopen(&mut self) -> villa::Result<()> {
+    pub fn reopen(&mut self, b: &saman::Blocking) -> villa::Result<()> {
         let path = self.path.clone().ok_or_else(|| {
             villa::Error::invalid("a store with no writer thread does not open again")
         })?;
@@ -334,7 +334,7 @@ impl Store {
                 ),
             ));
         }
-        *self = Store::open_writer(&path)?;
+        *self = Store::open_writer(b, &path)?;
         Ok(())
     }
 
@@ -1410,8 +1410,8 @@ impl Store {
 impl Store {
     /// The store on a new or existing `jobs.db` at PATH that commits each call at once, on this thread (the tests of the
     /// store itself).
-    pub fn open(path: &Path) -> villa::Result<Store> {
-        let Opened { c, found } = open_connection(path)?;
+    pub fn open(b: &saman::Blocking, path: &Path) -> villa::Result<Store> {
+        let Opened { c, found } = open_connection(b, path)?;
         let (mem, epoch) = Self::start_from(&c)?;
         let shared = Arc::new(Shared::default());
         let sink = Sink::Inline {

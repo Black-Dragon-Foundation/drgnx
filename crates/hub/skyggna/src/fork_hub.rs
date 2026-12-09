@@ -187,16 +187,16 @@ impl Forks {
     }
 
     /// Recorded run ID.
-    pub fn recorded(&self, id: &str) -> Option<RunInfo> {
-        self.inner.runs.run(id)
+    pub fn recorded(&self, b: &saman::Blocking, id: &str) -> Option<RunInfo> {
+        self.inner.runs.run(b, id)
     }
 
     /// The fork ASK makes: checked, its tree made and run in the background (`debug-fork` says how it goes).
-    pub fn fork(&self, ask: Ask) -> villa::Result<Made> {
+    pub fn fork(&self, b: &saman::Blocking, ask: Ask) -> villa::Result<Made> {
         let run = self
             .inner
             .runs
-            .run(&ask.run)
+            .run(b, &ask.run)
             .ok_or_else(|| villa::Error::invalid(format!("no recorded run {}", ask.run)))?;
         match fork::check(&run, &ask.at, self.inner.sealed, ask.confirm) {
             Ok(_) => {}

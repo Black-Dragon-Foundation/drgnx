@@ -313,12 +313,17 @@ fn grammar_paths(env: &runstav::paths::Env) -> (PathBuf, PathBuf) {
 /// fetched packs' workers under LAUNCH (started on first use). Nothing is held process-wide: the hub's owner keeps the
 /// result in its `Parsers` (the doctor and the eval build their own).
 pub fn load_with(
+    b: &saman::Blocking,
     env: &runstav::paths::Env,
     launch: Arc<dyn Launch>,
 ) -> villa::Result<hrafn::chunk::ParserSet> {
     let (lock, grammars) = grammar_paths(env);
     let loaded = skald::registry::Grammars::load_lock(&lock, &grammars)?;
-    Ok(hrafn::chunk::ParserSet::build(loaded, fetched(env), launch))
+    Ok(hrafn::chunk::ParserSet::build(
+        loaded,
+        fetched(b, env),
+        launch,
+    ))
 }
 
 /// The set of the grammars `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS` name (a test run's libraries, built beforehand by
@@ -339,13 +344,13 @@ pub fn test_parsers() -> Arc<hrafn::chunk::Parsers> {
 
 /// [`load_with`] with the hub's own launcher: the workers under the sandbox where it is usable (it is looked for only
 /// when a fetched pack exists). A lock that cannot be read gives the text-only set, logged: every file reads as text.
-pub fn load(env: &runstav::paths::Env) -> hrafn::chunk::ParserSet {
-    let launch: Arc<dyn Launch> = if fetched(env).is_empty() {
+pub fn load(b: &saman::Blocking, env: &runstav::paths::Env) -> hrafn::chunk::ParserSet {
+    let launch: Arc<dyn Launch> = if fetched(b, env).is_empty() {
         Arc::new(Unavailable("no fetched pack".into()))
     } else {
         launcher(env)
     };
-    match load_with(env, launch) {
+    match load_with(b, env, launch) {
         Ok(set) => set,
         Err(e) => {
             tracing::warn!("no grammars ({e}): every file reads as text");

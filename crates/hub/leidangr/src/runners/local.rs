@@ -622,8 +622,8 @@ pub fn slice_used_mib(manager: &Path, slice: &str) -> Option<u64> {
 /// The reader of the hub's own jobs' use the queue counts ([`crate::runners::queue::Queue::read_local_use`]): each
 /// job's slice under this process's user manager.
 #[cfg(target_os = "linux")]
-pub fn local_use() -> crate::runners::queue::LocalUse {
-    let manager = own_manager();
+pub fn local_use(b: &saman::Blocking) -> crate::runners::queue::LocalUse {
+    let manager = own_manager(b);
     Box::new(move |id| slice_used_mib(&manager, &crate::exec::unit::job_slice_name(id)))
 }
 
@@ -637,8 +637,8 @@ fn own_manager(b: &saman::Blocking) -> PathBuf {
 
 /// The cgroup folder of local job ID's slice (`drgnx-job-<id>.slice`) under this process's user manager.
 #[cfg(target_os = "linux")]
-pub fn job_slice_dir(id: &str) -> PathBuf {
-    own_manager().join(sleipnir::linux::probe::slice_path(
+pub fn job_slice_dir(b: &saman::Blocking, id: &str) -> PathBuf {
+    own_manager(b).join(sleipnir::linux::probe::slice_path(
         &crate::exec::unit::job_slice_name(id),
     ))
 }

@@ -516,17 +516,20 @@ fn symbols_finds_a_heading_by_its_text() {
 /// A setext heading (a line underlined with `===` or `---`) counts too; a `---` after a blank line is a rule.
 #[test]
 fn a_setext_heading_counts_too() {
-    let text = "Title\n=====\n\nPara.\n\nPart\n----\n\ntext\n\n---\n\nafter the rule\n";
-    let (lang, entries) =
-        outline_text(crate::set(), "notes.md", text).expect("markdown has headings");
-    assert_eq!(lang.as_str(), "markdown");
-    assert_eq!(
-        shape(&entries),
-        vec![
-            ("Title", "heading", 1, 13, 0),
-            ("Part", "heading", 6, 13, 1),
-        ]
-    );
+    saman::entry(|b| {
+        let text = "Title\n=====\n\nPara.\n\nPart\n----\n\ntext\n\n---\n\nafter the rule\n";
+        let (lang, entries) =
+            outline_text(b, crate::set(), "notes.md", text).expect("markdown has headings");
+        assert_eq!(lang.as_str(), "markdown");
+        assert_eq!(
+            shape(&entries),
+            vec![
+                ("Title", "heading", 1, 13, 0),
+                ("Part", "heading", 6, 13, 1),
+            ]
+        );
+    })
+    .unwrap();
 }
 
 #[cfg(feature = "host")]

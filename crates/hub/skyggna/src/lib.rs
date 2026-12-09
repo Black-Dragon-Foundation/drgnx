@@ -414,14 +414,14 @@ impl Debug {
     }
 
     /// The roots that debug: a live session's, or a recorded run's.
-    pub fn debugged_roots(&self) -> Vec<String> {
+    pub fn debugged_roots(&self, b: &saman::Blocking) -> Vec<String> {
         let mut roots: Vec<String> = lock(&self.inner.state)
             .sessions
             .values()
             .map(|e| e.root.clone())
             .collect();
         if let Some(rec) = self.records() {
-            roots.extend(rec.list("").into_iter().map(|m| m.root));
+            roots.extend(rec.list(b, "").into_iter().map(|m| m.root));
         }
         roots.sort();
         roots.dedup();
@@ -455,6 +455,7 @@ impl Debug {
     /// adapter is taken to have logpoints and `breakpoints::fit` drops them if not), past the lines BPS take.
     fn probe_bps(
         &self,
+        b2: &saman::Blocking,
         root: &str,
         path: &str,
         adapter_id: &str,
@@ -474,7 +475,7 @@ impl Debug {
         } else {
             caps.clone()
         };
-        rec.probes(root, |p| p.source_bps(path, adapter_id, &caps, &taken))
+        rec.probes(b2, root, |p| p.source_bps(path, adapter_id, &caps, &taken))
     }
 
     /// ROOT's probes on PATH changed: its sessions get PATH's breakpoints again.
@@ -485,19 +486,19 @@ impl Debug {
     }
 
     /// ROOT's breakpoint ID is agent session AGENT's (D4): the editors see it ringed.
-    pub fn mark_breakpoint(&self, root: &str, id: u64, agent: &str) {
-        if let Some(path) = self.store(root, |s| s.mark(id, agent)) {
+    pub fn mark_breakpoint(&self, b: &saman::Blocking, root: &str, id: u64, agent: &str) {
+        if let Some(path) = self.store(b, root, |s| s.mark(id, agent)) {
             self.publish_bps(root, &path);
         }
     }
 
     /// The agent session ROOT's breakpoint ID is of (none: the user's, or no such breakpoint).
-    pub fn breakpoint_owner(&self, root: &str, id: u64) -> Option<String> {
-        self.store(root, |s| s.owner(id))
+    pub fn breakpoint_owner(&self, b: &saman::Blocking, root: &str, id: u64) -> Option<String> {
+        self.store(b, root, |s| s.owner(id))
     }
 
     /// F on ROOT's breakpoint store.
-    pub fn store<R>(&self, root: &str, f: impl FnOnce(&mut Store) -> R) -> R {
+    pub fn store<R>(&self, b: &saman::Blocking, root: &str, f: impl FnOnce(&mut Store) -> R) -> R {
         let mut stores = saman::lock(&self.inner.stores);
         let s = stores.entry(root.to_owned()).or_insert_with(|| {
             let file = self.inner.store_dir.as_ref().map(|d| {
@@ -506,7 +507,7 @@ impl Debug {
                     xxhash_rust::xxh3::xxh3_64(root.as_bytes())
                 ))
             });
-            Store::open(file)
+            Store::open(b, file)
         });
         f(s)
     }
@@ -531,8 +532,8 @@ impl Debug {
     }
 
     /// Tell the editors PATH's breakpoints in ROOT.
-    fn publish_bps(&self, root: &str, path: &str) {
-        let mut v = self.store(root, |s| s.view(path));
+    fn publish_bps(&self, b: &saman::Blocking, root: &str, path: &str) {
+        let mut v = self.store(b, root, |s| s.view(path));
         v["root"] = json!(root);
         self.place_bps(path, &mut v);
         self.inner.sink.broadcast("debug-breakpoints", v, None);
@@ -626,8 +627,12 @@ impl Debug {
     }
 
     /// ROOT's function breakpoints, and each file's breakpoints as the gutter has them (files in path order).
-    pub fn bp_lists(&self, root: &str) -> (Vec<Value>, Vec<(String, Vec<Value>)>) {
-        self.store(root, |s| {
+    pub fn bp_lists(
+        &self,
+        b: &saman::Blocking,
+        root: &str,
+    ) -> (Vec<Value>, Vec<(String, Vec<Value>)>) {
+        self.store(b, root, |s| {
             let files = s
                 .paths()
                 .into_iter()
@@ -642,23 +647,29 @@ impl Debug {
     }
 
     /// ROOT's sessions' data breakpoints: (session, the store's view of one).
-    pub fn data_lists(&self, root: &str) -> Vec<(String, Value)> {
-        self.store(root, |s| s.data_view())
+    pub fn data_lists(&self, b: &saman::Blocking, root: &str) -> Vec<(String, Value)> {
+        self.store(b, root, |s| s.data_view())
     }
 
     /// The exception filters on for adapters of type ADAPTER with CAPS in ROOT.
-    pub fn filters_on(&self, root: &str, adapter: &str, caps: &Value) -> Vec<String> {
-        self.store(root, |s| s.filters(adapter, caps))
+    pub fn filters_on(
+        &self,
+        b: &saman::Blocking,
+        root: &str,
+        adapter: &str,
+        caps: &Value,
+    ) -> Vec<String> {
+        self.store(b, root, |s| s.filters(adapter, caps))
     }
 
     /// ROOT's watch expressions, in order.
-    pub fn watches(&self, root: &str) -> Vec<String> {
-        self.store(root, |s| s.watches())
+    pub fn watches(&self, b: &saman::Blocking, root: &str) -> Vec<String> {
+        self.store(b, root, |s| s.watches())
     }
 
     /// ROOT's watch expressions are now LIST (kept with its breakpoints).
-    pub fn set_watches(&self, root: &str, list: Vec<String>) {
-        self.store(root, |s| s.set_watches(list));
+    pub fn set_watches(&self, b: &saman::Blocking, root: &str, list: Vec<String>) {
+        self.store(b, root, |s| s.set_watches(list));
         self.changed();
     }
 
@@ -974,8 +985,8 @@ impl Debug {
         Ok(v)
     }
 
-    fn instr_view(&self, root: &str, id: &str) -> Value {
-        let mut v = self.store(root, |s| s.instr_view(id));
+    fn instr_view(&self, b: &saman::Blocking, root: &str, id: &str) -> Value {
+        let mut v = self.store(b, root, |s| s.instr_view(id));
         v["root"] = json!(root);
         v
     }
@@ -1017,8 +1028,8 @@ impl Debug {
         self.changed();
     }
 
-    fn data_of(&self, root: &str, id: &str) -> Vec<Value> {
-        self.store(root, |s| s.data_view())
+    fn data_of(&self, b: &saman::Blocking, root: &str, id: &str) -> Vec<Value> {
+        self.store(b, root, |s| s.data_view())
             .into_iter()
             .filter(|(s, _)| s == id)
             .map(|(_, v)| v)
@@ -1171,8 +1182,8 @@ impl Debug {
     }
 
     /// START's breakpoints, functions and exception filters for session ID: ROOT's, as the store has them now.
-    fn fill(&self, root: &str, id: &str, start: &mut Start) {
-        self.store(root, |s| {
+    fn fill(&self, b: &saman::Blocking, root: &str, id: &str, start: &mut Start) {
+        self.store(b, root, |s| {
             start.breakpoints = s
                 .paths_for(id)
                 .into_iter()
@@ -1187,9 +1198,9 @@ impl Debug {
     }
 
     /// START's breakpoints with ROOT's probes added (a path with only probes gets its own entry).
-    fn add_probes(&self, root: &str, start: &mut Start) {
+    fn add_probes(&self, b: &saman::Blocking, root: &str, start: &mut Start) {
         let Some(rec) = self.records() else { return };
-        for path in rec.probes(root, |p| p.paths()) {
+        for path in rec.probes(b, root, |p| p.paths()) {
             if !start.breakpoints.iter().any(|s| s.path == path) {
                 start.breakpoints.push(session::SourceBps {
                     path: path.clone(),

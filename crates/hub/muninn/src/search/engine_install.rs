@@ -62,11 +62,11 @@ pub async fn import(
         });
     }
     let (asset, from, dir) = (*asset, from.to_path_buf(), dir.to_path_buf());
-    crate::clock::blocking(move |_b| {
+    crate::clock::blocking(move |b| {
         for f in &files {
             super::install::place(&from, &dir, f)?;
         }
-        unpack(&asset, &dir).map_err(|e| super::install::ImportError::Io(format!("{e:?}")))
+        unpack(b, &asset, &dir).map_err(|e| super::install::ImportError::Io(format!("{e:?}")))
     })
     .await
     .map_err(|e| super::install::ImportError::Io(e.to_string()))?
@@ -113,7 +113,7 @@ pub async fn install_with(
         fetch_one(url, dir, &file, true, &|have| progress(base + have)).await?;
     }
     let (asset, dir) = (*asset, dir.to_path_buf());
-    crate::clock::blocking(move |_b| unpack(&asset, &dir))
+    crate::clock::blocking(move |b| unpack(b, &asset, &dir))
         .await
         .map_err(|e| DownloadError::Archive(e.to_string()))?
 }

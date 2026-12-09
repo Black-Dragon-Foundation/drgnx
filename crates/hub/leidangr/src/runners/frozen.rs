@@ -36,9 +36,9 @@ fn path_of(raw: &[u8]) -> String {
 
 impl FrozenFiles {
     /// FROZEN's tree: its commit's listing read from git, the overlay's files read from the store.
-    pub fn new(frozen: &Frozen) -> villa::Result<FrozenFiles> {
+    pub fn new(b: &saman::Blocking, frozen: &Frozen) -> villa::Result<FrozenFiles> {
         let top = frozen.worktree.clone();
-        let committed = sync::tree_listing(&top, &frozen.tree)?;
+        let committed = sync::tree_listing(b, &top, &frozen.tree)?;
         let mut changed = BTreeMap::new();
         for e in &frozen.manifest {
             match e {
@@ -101,7 +101,7 @@ impl FrozenFiles {
         &self.listing
     }
 
-    fn bytes(&self, path: &str) -> Option<Vec<u8>> {
+    fn bytes(&self, b: &saman::Blocking, path: &str) -> Option<Vec<u8>> {
         match self.changed.get(path) {
             Some(Change::Deleted) => None,
             Some(Change::Put(sha)) => std::fs::read(sync::blob_path(&self.frozen, sha)).ok(),
@@ -109,7 +109,7 @@ impl FrozenFiles {
                 .paths
                 .contains(path)
                 .then(|| {
-                    sync::show_file(&self.top, &self.commit, path)
+                    sync::show_file(b, &self.top, &self.commit, path)
                         .ok()
                         .flatten()
                 })
@@ -120,8 +120,8 @@ impl FrozenFiles {
 }
 
 impl TreeFiles for FrozenFiles {
-    fn sha256(&self, path: &str) -> Option<String> {
-        let bytes = self.bytes(path)?;
+    fn sha256(&self, b2: &saman::Blocking, path: &str) -> Option<String> {
+        let bytes = self.bytes(b2, path)?;
         Some(
             Sha::digest(&bytes)
                 .iter()
@@ -130,8 +130,8 @@ impl TreeFiles for FrozenFiles {
         )
     }
 
-    fn text(&self, path: &str) -> Option<String> {
-        String::from_utf8(self.bytes(path)?).ok()
+    fn text(&self, b: &saman::Blocking, path: &str) -> Option<String> {
+        String::from_utf8(self.bytes(b, path)?).ok()
     }
 
     fn is_dir(&self, path: &str) -> bool {
@@ -192,15 +192,16 @@ mod tests {
     fn frozen_repo(b: &saman::Blocking, t: &Path) -> (PathBuf, Frozen) {
         let work = t.join("work");
         std::fs::create_dir_all(work.join(".drgnx")).unwrap();
-        git(t, &["init", "-q", work.to_str().unwrap()]);
+        git(b, t, &["init", "-q", work.to_str().unwrap()]);
         eitri::fs::write(b, work.join(".drgnx/jobs.toml"), "project = \"p\"\n").unwrap();
         eitri::fs::write(b, work.join("a"), "one\n").unwrap();
-        git(&work, &["add", "-A"]);
-        git(&work, &["commit", "-qm", "first"]);
+        git(b, &work, &["add", "-A"]);
+        git(b, &work, &["commit", "-qm", "first"]);
         // an uncommitted edit and a new file: the overlay
         eitri::fs::write(b, work.join("a"), "two\n").unwrap();
         eitri::fs::write(b, work.join("new"), "n\n").unwrap();
         let f = sync::freeze(
+            b,
             &work,
             &[],
             sync::Visibility::Private,
@@ -216,7 +217,7 @@ mod tests {
     fn an_edit_after_submit_never_reaches_the_job() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
-            let (work, frozen) = frozen_repo(t.path());
+            let (work, frozen) = frozen_repo(b, t.path());
             let files = FrozenFiles::new(&frozen).unwrap();
             assert_eq!(
                 files.text("a").as_deref(),
@@ -255,10 +256,11 @@ mod tests {
     fn a_protected_untracked_file_is_no_input() {
         saman::entry(|b| {
             let t = tempfile::tempdir().unwrap();
-            let (work, before) = frozen_repo(t.path());
+            let (work, before) = frozen_repo(b, t.path());
             std::fs::create_dir_all(work.join(".claude/tmp/check/fx1")).unwrap();
             eitri::fs::write(b, work.join(".claude/tmp/check/fx1/summary.txt"), "x\n").unwrap();
             let after = sync::freeze(
+                b,
                 &work,
                 &[],
                 sync::Visibility::Private,
@@ -277,57 +279,63 @@ mod tests {
     /// git thread as tasks. The class counts each as waiting while the pool's only worker runs another task.
     #[test]
     fn check_inputs_run_git_in_the_git_class() {
-        use saman::blocking::GIT;
-        use std::time::Duration;
-        let t = tempfile::tempdir().unwrap();
-        let (_, frozen) = frozen_repo(t.path());
-        let rt = saman::Executor::new(1).unwrap();
-        let held = raun::hold(&rt.handle(), &GIT);
-        let opening = {
-            let frozen = frozen.clone();
-            rt.spawn("test:open", async move { FrozenFiles::open(&frozen).await })
-        };
-        assert!(
-            raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1),
-            "opening waits for a git thread: {:?}",
-            GIT.now()
-        );
-        let probe = rt.spawn("test:probe", async { 1 });
-        assert!(
-            raun::wait_for(Duration::from_secs(10), || probe.is_finished()),
-            "another task ran on the pool's only worker"
-        );
-        assert!(!opening.is_finished(), "opening went on without git");
-        held.release();
-        let files = rt.block_on(opening).unwrap().unwrap();
-        let held = raun::hold(&rt.handle(), &GIT);
-        let reading = {
-            let files = files.clone();
-            rt.spawn("test:texts", async move {
-                files.texts(vec!["a".into(), "missing".into()]).await
-            })
-        };
-        assert!(
-            raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1),
-            "reading waits for a git thread: {:?}",
-            GIT.now()
-        );
-        held.release();
-        let got = rt.block_on(reading).unwrap().unwrap();
-        assert_eq!(got, vec![Some("two\n".to_string()), None]);
+        saman::entry(|b| {
+            use saman::blocking::GIT;
+            use std::time::Duration;
+            let t = tempfile::tempdir().unwrap();
+            let (_, frozen) = frozen_repo(b, t.path());
+            let rt = saman::Executor::new(1).unwrap();
+            let held = raun::hold(&rt.handle(), &GIT);
+            let opening = {
+                let frozen = frozen.clone();
+                rt.spawn("test:open", async move { FrozenFiles::open(&frozen).await })
+            };
+            assert!(
+                raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1),
+                "opening waits for a git thread: {:?}",
+                GIT.now()
+            );
+            let probe = rt.spawn("test:probe", async { 1 });
+            assert!(
+                raun::wait_for(Duration::from_secs(10), || probe.is_finished()),
+                "another task ran on the pool's only worker"
+            );
+            assert!(!opening.is_finished(), "opening went on without git");
+            held.release();
+            let files = rt.block_on(opening).unwrap().unwrap();
+            let held = raun::hold(&rt.handle(), &GIT);
+            let reading = {
+                let files = files.clone();
+                rt.spawn("test:texts", async move {
+                    files.texts(vec!["a".into(), "missing".into()]).await
+                })
+            };
+            assert!(
+                raun::wait_for(Duration::from_secs(10), || GIT.now().waiting >= 1),
+                "reading waits for a git thread: {:?}",
+                GIT.now()
+            );
+            held.release();
+            let got = rt.block_on(reading).unwrap().unwrap();
+            assert_eq!(got, vec![Some("two\n".to_string()), None]);
+        })
+        .unwrap();
     }
 
     /// [D] pure (temp repo, real git): folders and listings as `TreeFiles` has them
     #[test]
     fn folders_and_files_under_a_folder() {
-        let t = tempfile::tempdir().unwrap();
-        let (_, frozen) = frozen_repo(t.path());
-        let files = FrozenFiles::new(&frozen).unwrap();
-        assert!(files.is_dir(".drgnx"));
-        assert!(files.is_dir("."));
-        assert!(!files.is_dir("a"));
-        assert!(!files.is_dir("missing"));
-        assert_eq!(files.files_under(".drgnx"), vec!["jobs.toml".to_string()]);
-        assert_eq!(files.files_under(".").len(), 3);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (_, frozen) = frozen_repo(b, t.path());
+            let files = FrozenFiles::new(&frozen).unwrap();
+            assert!(files.is_dir(".drgnx"));
+            assert!(files.is_dir("."));
+            assert!(!files.is_dir("a"));
+            assert!(!files.is_dir("missing"));
+            assert_eq!(files.files_under(".drgnx"), vec!["jobs.toml".to_string()]);
+            assert_eq!(files.files_under(".").len(), 3);
+        })
+        .unwrap();
     }
 }

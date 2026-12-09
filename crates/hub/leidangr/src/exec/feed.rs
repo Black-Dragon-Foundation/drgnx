@@ -106,7 +106,15 @@ impl Sub {
 
     /// The bytes from `next` to END of the log at PATH, as chunks queued (each at its time AT_MS, or the log's own note
     /// of it when AT_MS is 0); `last`: the job ended, so a character cut at the end is sent as it is.
-    fn take(&mut self, id: &str, path: &Path, end: u64, at_ms: u64, last: bool) {
+    fn take(
+        &mut self,
+        b: &saman::Blocking,
+        id: &str,
+        path: &Path,
+        end: u64,
+        at_ms: u64,
+        last: bool,
+    ) {
         if self.next >= end {
             return;
         }
@@ -127,7 +135,7 @@ impl Sub {
                 from: at,
                 to: at + len as u64,
                 at_ms: if at_ms == 0 {
-                    super::logbytes::time_of(path, at)
+                    super::logbytes::time_of(b, path, at)
                 } else {
                     at_ms
                 },
@@ -204,6 +212,7 @@ impl LogFeed {
     /// subscription is kept. A start below the first byte the hub holds starts there and says so.
     pub fn subscribe(
         &self,
+        b: &saman::Blocking,
         conn: u64,
         job: &str,
         path: &Path,
@@ -212,7 +221,7 @@ impl LogFeed {
         sink: Sink,
     ) -> Result<Subscribed, villa::Error> {
         let len = std::fs::metadata(path).map_or(0, |m| m.len());
-        let first = super::logbytes::first_of(path);
+        let first = super::logbytes::first_of(b, path);
         let (from, pruned) = if at < first {
             (first, Some(first))
         } else {
@@ -363,68 +372,76 @@ mod tests {
     // end and join to the write; one line of 100 KiB is two chunks that join to the line
     #[test]
     fn a_chunk_is_at_most_64_kib_and_cut_at_a_line_end() {
-        let dir = tempfile::tempdir().unwrap();
-        let feed = LogFeed::default();
-        let log = dir.path().join("log");
-        let p = Probe::new(false);
-        feed.subscribe(1, "j1", &log, 0, None, p.sink()).unwrap();
-        let write = lines(2048);
-        let to = append(&log, &write);
-        feed.wrote("j1", 1, &log, to, 5);
-        let chunks = p.chunks();
-        assert!(chunks.len() >= 4, "{} chunks", chunks.len());
-        for c in &chunks {
-            assert!(c.text.len() <= CHUNK, "a chunk of {} bytes", c.text.len());
-            assert!(c.text.ends_with('\n'), "a chunk not cut at a line end");
-            assert_eq!((c.to - c.from) as usize, c.text.len());
-            assert_eq!(c.at_ms, 5);
-        }
-        assert_eq!(p.text().as_bytes(), &write[..]);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let feed = LogFeed::default();
+            let log = dir.path().join("log");
+            let p = Probe::new(false);
+            feed.subscribe(b, 1, "j1", &log, 0, None, p.sink()).unwrap();
+            let write = lines(2048);
+            let to = append(b, &log, &write);
+            feed.wrote("j1", 1, &log, to, 5);
+            let chunks = p.chunks();
+            assert!(chunks.len() >= 4, "{} chunks", chunks.len());
+            for c in &chunks {
+                assert!(c.text.len() <= CHUNK, "a chunk of {} bytes", c.text.len());
+                assert!(c.text.ends_with('\n'), "a chunk not cut at a line end");
+                assert_eq!((c.to - c.from) as usize, c.text.len());
+                assert_eq!(c.at_ms, 5);
+            }
+            assert_eq!(p.text().as_bytes(), &write[..]);
 
-        let long = dir.path().join("long");
-        let q = Probe::new(false);
-        feed.subscribe(1, "j2", &long, 0, None, q.sink()).unwrap();
-        let line = vec![b'a'; 100 * 1024];
-        let to = append(&long, &line);
-        feed.wrote("j2", 1, &long, to, 6);
-        let chunks = q.chunks();
-        assert_eq!(chunks.len(), 2, "{} chunks", chunks.len());
-        assert!(chunks.iter().all(|c| c.text.len() <= CHUNK));
-        assert_eq!(q.text().as_bytes(), &line[..]);
+            let long = dir.path().join("long");
+            let q = Probe::new(false);
+            feed.subscribe(b, 1, "j2", &long, 0, None, q.sink())
+                .unwrap();
+            let line = vec![b'a'; 100 * 1024];
+            let to = append(b, &long, &line);
+            feed.wrote("j2", 1, &long, to, 6);
+            let chunks = q.chunks();
+            assert_eq!(chunks.len(), 2, "{} chunks", chunks.len());
+            assert!(chunks.iter().all(|c| c.text.len() <= CHUNK));
+            assert_eq!(q.text().as_bytes(), &line[..]);
+        })
+        .unwrap();
     }
 
     // [D] Review focus 1: a write whose 65,536th byte is inside `é` is cut before the character, never inside it
     #[test]
     fn a_cut_inside_a_character_is_whole_on_the_client() {
-        let dir = tempfile::tempdir().unwrap();
-        let feed = LogFeed::default();
-        let log = dir.path().join("log");
-        let p = Probe::new(false);
-        feed.subscribe(1, "j1", &log, 0, None, p.sink()).unwrap();
-        let mut write = vec![b'a'; CHUNK - 1];
-        write.extend_from_slice("é".as_bytes());
-        write.extend_from_slice(b"bbbbbbbbbb");
-        let to = append(&log, &write);
-        feed.wrote("j1", 1, &log, to, 0);
-        let chunks = p.chunks();
-        assert_eq!(chunks.len(), 2, "{} chunks", chunks.len());
-        assert_eq!(chunks[0].to, (CHUNK - 1) as u64, "cut before the é");
-        assert!(chunks[1].text.starts_with('é'));
-        assert_eq!(p.text().as_bytes(), &write[..]);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let feed = LogFeed::default();
+            let log = dir.path().join("log");
+            let p = Probe::new(false);
+            feed.subscribe(b, 1, "j1", &log, 0, None, p.sink()).unwrap();
+            let mut write = vec![b'a'; CHUNK - 1];
+            write.extend_from_slice("é".as_bytes());
+            write.extend_from_slice(b"bbbbbbbbbb");
+            let to = append(b, &log, &write);
+            feed.wrote("j1", 1, &log, to, 0);
+            let chunks = p.chunks();
+            assert_eq!(chunks.len(), 2, "{} chunks", chunks.len());
+            assert_eq!(chunks[0].to, (CHUNK - 1) as u64, "cut before the é");
+            assert!(chunks[1].text.starts_with('é'));
+            assert_eq!(p.text().as_bytes(), &write[..]);
+        })
+        .unwrap();
     }
 
     // [D] a client that does not read: 300 writes with nothing taken leave at most 256 events, the last a resync to the
     // log's end, and no chunk after it
     #[test]
     fn a_full_queue_drops_its_chunks_and_sends_one_resync() {
+        saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let feed = LogFeed::default();
         let log = dir.path().join("log");
         let p = Probe::new(true);
-        feed.subscribe(1, "j1", &log, 0, None, p.sink()).unwrap();
+        feed.subscribe(b, 1, "j1", &log, 0, None, p.sink()).unwrap();
         let mut end = 0;
         for _ in 0..300 {
-            end = append(&log, b"line\n");
+            end = append(b, &log, b"line\n");
             feed.wrote("j1", 1, &log, end, 0);
         }
         assert_eq!(end, 1500);
@@ -444,7 +461,7 @@ mod tests {
         assert_eq!(feed.next_of(1, "j1"), Some(1500));
         // the client reads again: the next chunk starts at the resync's end
         p.backed.store(false, Ordering::SeqCst);
-        let end = append(&log, b"after\n");
+        let end = append(b, &log, b"after\n");
         feed.wrote("j1", 1, &log, end, 0);
         let got = p.events();
         assert!(
@@ -455,128 +472,146 @@ mod tests {
             matches!(got.last(), Some(FeedEvent::Chunk(c)) if c.from == 1500 && c.text == "after\n"),
             "{got:?}"
         );
+    }).unwrap();
     }
 
     // [D] a subscribe below `log.first` starts at it and says so
     #[test]
     fn a_subscribe_below_the_first_byte_answers_pruned() {
-        let dir = tempfile::tempdir().unwrap();
-        let feed = LogFeed::default();
-        let log = dir.path().join("log");
-        append(&log, &lines(82));
-        hlaup::write(&dir.path().join("log.first"), "4096").unwrap();
-        let p = Probe::new(false);
-        let s = feed.subscribe(1, "j1", &log, 0, None, p.sink()).unwrap();
-        assert_eq!(
-            s,
-            Subscribed {
-                from: 4096,
-                pruned: Some(4096)
-            }
-        );
-        let first = p.chunks().into_iter().next().expect("a chunk");
-        assert_eq!(first.from, 4096);
-        // at the first byte or above: nothing pruned
-        let s = feed
-            .subscribe(2, "j1", &log, 5000, None, Probe::new(false).sink())
-            .unwrap();
-        assert_eq!(
-            s,
-            Subscribed {
-                from: 5000,
-                pruned: None
-            }
-        );
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let feed = LogFeed::default();
+            let log = dir.path().join("log");
+            append(b, &log, &lines(82));
+            hlaup::write(&dir.path().join("log.first"), "4096").unwrap();
+            let p = Probe::new(false);
+            let s = feed.subscribe(b, 1, "j1", &log, 0, None, p.sink()).unwrap();
+            assert_eq!(
+                s,
+                Subscribed {
+                    from: 4096,
+                    pruned: Some(4096)
+                }
+            );
+            let first = p.chunks().into_iter().next().expect("a chunk");
+            assert_eq!(first.from, 4096);
+            // at the first byte or above: nothing pruned
+            let s = feed
+                .subscribe(b, 2, "j1", &log, 5000, None, Probe::new(false).sink())
+                .unwrap();
+            assert_eq!(
+                s,
+                Subscribed {
+                    from: 5000,
+                    pruned: None
+                }
+            );
+        })
+        .unwrap();
     }
 
     // [D] a subscribe from the middle sends the rest of the log, then each new write from where the rest ended
     #[test]
     fn subscribe_from_the_middle_sends_the_rest_then_follows() {
-        let dir = tempfile::tempdir().unwrap();
-        let feed = LogFeed::default();
-        let log = dir.path().join("log");
-        append(&log, b"zero\none\ntwo\n");
-        let p = Probe::new(false);
-        let s = feed.subscribe(1, "j1", &log, 5, None, p.sink()).unwrap();
-        assert_eq!(s.from, 5);
-        assert_eq!(p.text(), "one\ntwo\n");
-        let end = append(&log, b"three\n");
-        feed.wrote("j1", 1, &log, end, 0);
-        assert_eq!(p.text(), "one\ntwo\nthree\n");
-        let chunks = p.chunks();
-        assert_eq!(chunks.last().map(|c| (c.from, c.to)), Some((13, 19)));
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let feed = LogFeed::default();
+            let log = dir.path().join("log");
+            append(b, &log, b"zero\none\ntwo\n");
+            let p = Probe::new(false);
+            let s = feed.subscribe(b, 1, "j1", &log, 5, None, p.sink()).unwrap();
+            assert_eq!(s.from, 5);
+            assert_eq!(p.text(), "one\ntwo\n");
+            let end = append(b, &log, b"three\n");
+            feed.wrote("j1", 1, &log, end, 0);
+            assert_eq!(p.text(), "one\ntwo\nthree\n");
+            let chunks = p.chunks();
+            assert_eq!(chunks.last().map(|c| (c.from, c.to)), Some((13, 19)));
+        })
+        .unwrap();
     }
 
     // [D] Review focus 3: a job that ended gets the rest of its log and its end at once, and no subscription stays
     #[test]
     fn subscribe_after_the_end_sends_the_rest_and_the_end() {
-        let dir = tempfile::tempdir().unwrap();
-        let feed = LogFeed::default();
-        let log = dir.path().join("log");
-        append(&log, b"one\ntwo\n");
-        let p = Probe::new(false);
-        feed.subscribe(1, "j1", &log, 4, Some(ExecStatus::Done), p.sink())
-            .unwrap();
-        let got = p.events();
-        assert!(
-            matches!(&got[0], FeedEvent::Chunk(c) if c.text == "two\n"),
-            "{got:?}"
-        );
-        assert_eq!(
-            got.last(),
-            Some(&FeedEvent::End(LogEnd {
-                id: "j1".into(),
-                end: 8,
-                status: ExecStatus::Done
-            }))
-        );
-        assert_eq!(got.len(), 2, "{got:?}");
-        assert_eq!(feed.count(1), 0, "no subscription stays");
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let feed = LogFeed::default();
+            let log = dir.path().join("log");
+            append(b, &log, b"one\ntwo\n");
+            let p = Probe::new(false);
+            feed.subscribe(b, 1, "j1", &log, 4, Some(ExecStatus::Done), p.sink())
+                .unwrap();
+            let got = p.events();
+            assert!(
+                matches!(&got[0], FeedEvent::Chunk(c) if c.text == "two\n"),
+                "{got:?}"
+            );
+            assert_eq!(
+                got.last(),
+                Some(&FeedEvent::End(LogEnd {
+                    id: "j1".into(),
+                    end: 8,
+                    status: ExecStatus::Done
+                }))
+            );
+            assert_eq!(got.len(), 2, "{got:?}");
+            assert_eq!(feed.count(1), 0, "no subscription stays");
+        })
+        .unwrap();
     }
 
     // [D] a running job's end: the subscribers get the end after the last chunk and are done
     #[test]
     fn a_running_jobs_end_reaches_its_subscribers_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let feed = LogFeed::default();
-        let log = dir.path().join("log");
-        let p = Probe::new(false);
-        feed.subscribe(1, "j1", &log, 0, None, p.sink()).unwrap();
-        let end = append(&log, b"last\n");
-        feed.ended("j1", &log, end, ExecStatus::Done);
-        let got = p.events();
-        assert!(
-            matches!(&got[0], FeedEvent::Chunk(c) if c.text == "last\n"),
-            "{got:?}"
-        );
-        assert!(
-            matches!(&got[1], FeedEvent::End(e) if e.end == 5),
-            "{got:?}"
-        );
-        assert_eq!(feed.count(1), 0);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let feed = LogFeed::default();
+            let log = dir.path().join("log");
+            let p = Probe::new(false);
+            feed.subscribe(b, 1, "j1", &log, 0, None, p.sink()).unwrap();
+            let end = append(b, &log, b"last\n");
+            feed.ended("j1", &log, end, ExecStatus::Done);
+            let got = p.events();
+            assert!(
+                matches!(&got[0], FeedEvent::Chunk(c) if c.text == "last\n"),
+                "{got:?}"
+            );
+            assert!(
+                matches!(&got[1], FeedEvent::End(e) if e.end == 5),
+                "{got:?}"
+            );
+            assert_eq!(feed.count(1), 0);
+        })
+        .unwrap();
     }
 
     // [D] Review focus 5: a connection that closed has no subscription, and a later write queues nothing for it
     #[test]
     fn a_closed_connection_drops_its_log_subscriptions() {
-        let dir = tempfile::tempdir().unwrap();
-        let feed = LogFeed::default();
-        let log = dir.path().join("log");
-        let (a, b) = (Probe::new(false), Probe::new(true));
-        feed.subscribe(1, "j1", &log, 0, None, a.sink()).unwrap();
-        feed.subscribe(1, "j2", &log, 0, None, b.sink()).unwrap();
-        feed.subscribe(2, "j1", &log, 0, None, Probe::new(false).sink())
-            .unwrap();
-        assert_eq!(feed.count(1), 2);
-        feed.closed(1);
-        assert_eq!(feed.count(1), 0);
-        assert_eq!(feed.count(2), 1, "another connection's subscription stays");
-        let end = append(&log, b"later\n");
-        feed.wrote("j1", 1, &log, end, 0);
-        assert!(a.events().is_empty(), "{:?}", a.events());
-        assert!(feed.queued(1, "j2").is_empty());
-        // an unsubscribe of a job it does not follow says so
-        assert!(!feed.unsubscribe(1, "j1"));
-        assert!(feed.unsubscribe(2, "j1"));
+        saman::entry(|b2| {
+            let dir = tempfile::tempdir().unwrap();
+            let feed = LogFeed::default();
+            let log = dir.path().join("log");
+            let (a, b) = (Probe::new(false), Probe::new(true));
+            feed.subscribe(b2, 1, "j1", &log, 0, None, a.sink())
+                .unwrap();
+            feed.subscribe(b2, 1, "j2", &log, 0, None, b.sink())
+                .unwrap();
+            feed.subscribe(b2, 2, "j1", &log, 0, None, Probe::new(false).sink())
+                .unwrap();
+            assert_eq!(feed.count(1), 2);
+            feed.closed(1);
+            assert_eq!(feed.count(1), 0);
+            assert_eq!(feed.count(2), 1, "another connection's subscription stays");
+            let end = append(b2, &log, b"later\n");
+            feed.wrote("j1", 1, &log, end, 0);
+            assert!(a.events().is_empty(), "{:?}", a.events());
+            assert!(feed.queued(1, "j2").is_empty());
+            // an unsubscribe of a job it does not follow says so
+            assert!(!feed.unsubscribe(1, "j1"));
+            assert!(feed.unsubscribe(2, "j1"));
+        })
+        .unwrap();
     }
 }

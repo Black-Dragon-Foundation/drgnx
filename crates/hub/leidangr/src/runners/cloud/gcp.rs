@@ -1235,46 +1235,49 @@ mod tests {
     // [D] pure (a real ssh-keygen makes the key; no timing)
     #[test]
     fn jwt_fallback_signs_with_ring() {
-        let (sa, der) = test_service_account();
-        assert_eq!(sa.client_email, "drgnx@p1.iam.gserviceaccount.com");
-        assert_eq!(sa.key_id, "k1");
-        assert!(sa.private_key.expose_secret().contains("PRIVATE KEY"));
-        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(T0);
-        let jwt = jwt_assertion(&sa, now).unwrap();
-        let parts: Vec<&str> = jwt.split('.').collect();
-        assert_eq!(parts.len(), 3, "{jwt}");
-        assert!(
-            !jwt.contains('=') && !jwt.contains('+') && !jwt.contains('/'),
-            "base64url, no padding"
-        );
-        let header: Value = serde_json::from_slice(&b64url_decode(parts[0])).unwrap();
-        assert_eq!(header, json!({"alg": "RS256", "typ": "JWT", "kid": "k1"}));
-        let claims: Value = serde_json::from_slice(&b64url_decode(parts[1])).unwrap();
-        assert_eq!(claims["iss"], "drgnx@p1.iam.gserviceaccount.com");
-        assert_eq!(claims["aud"], "https://oauth2.googleapis.com/token");
-        assert_eq!(
-            claims["scope"],
-            "https://www.googleapis.com/auth/cloud-platform"
-        );
-        assert_eq!(claims["iat"], T0);
-        assert_eq!(claims["exp"], T0 + 3600);
-        // the signature is RS256 by the key's own public half (ring verifies it), over exactly header.claims
-        let kp = ring::signature::RsaKeyPair::from_pkcs8(&der).unwrap();
-        let public = ring::signature::UnparsedPublicKey::new(
-            &ring::signature::RSA_PKCS1_2048_8192_SHA256,
-            kp.public().as_ref(),
-        );
-        let input = format!("{}.{}", parts[0], parts[1]);
-        let sig = b64url_decode(parts[2]);
-        assert!(public.verify(input.as_bytes(), &sig).is_ok());
-        assert!(public.verify(b"another.input", &sig).is_err());
-        // a key that is not a service account's is refused without quoting it
-        let bad = parse_service_account(
-            br#"{"type": "authorized_user", "refresh_token": "leaked-value"}"#,
-        )
-        .err()
+        saman::entry(|b| {
+            let (sa, der) = test_service_account(b);
+            assert_eq!(sa.client_email, "drgnx@p1.iam.gserviceaccount.com");
+            assert_eq!(sa.key_id, "k1");
+            assert!(sa.private_key.expose_secret().contains("PRIVATE KEY"));
+            let now = SystemTime::UNIX_EPOCH + Duration::from_secs(T0);
+            let jwt = jwt_assertion(&sa, now).unwrap();
+            let parts: Vec<&str> = jwt.split('.').collect();
+            assert_eq!(parts.len(), 3, "{jwt}");
+            assert!(
+                !jwt.contains('=') && !jwt.contains('+') && !jwt.contains('/'),
+                "base64url, no padding"
+            );
+            let header: Value = serde_json::from_slice(&b64url_decode(parts[0])).unwrap();
+            assert_eq!(header, json!({"alg": "RS256", "typ": "JWT", "kid": "k1"}));
+            let claims: Value = serde_json::from_slice(&b64url_decode(parts[1])).unwrap();
+            assert_eq!(claims["iss"], "drgnx@p1.iam.gserviceaccount.com");
+            assert_eq!(claims["aud"], "https://oauth2.googleapis.com/token");
+            assert_eq!(
+                claims["scope"],
+                "https://www.googleapis.com/auth/cloud-platform"
+            );
+            assert_eq!(claims["iat"], T0);
+            assert_eq!(claims["exp"], T0 + 3600);
+            // the signature is RS256 by the key's own public half (ring verifies it), over exactly header.claims
+            let kp = ring::signature::RsaKeyPair::from_pkcs8(&der).unwrap();
+            let public = ring::signature::UnparsedPublicKey::new(
+                &ring::signature::RSA_PKCS1_2048_8192_SHA256,
+                kp.public().as_ref(),
+            );
+            let input = format!("{}.{}", parts[0], parts[1]);
+            let sig = b64url_decode(parts[2]);
+            assert!(public.verify(input.as_bytes(), &sig).is_ok());
+            assert!(public.verify(b"another.input", &sig).is_err());
+            // a key that is not a service account's is refused without quoting it
+            let bad = parse_service_account(
+                br#"{"type": "authorized_user", "refresh_token": "leaked-value"}"#,
+            )
+            .err()
+            .unwrap();
+            assert!(!bad.to_string().contains("leaked-value"), "{bad}");
+        })
         .unwrap();
-        assert!(!bad.to_string().contains("leaked-value"), "{bad}");
     }
 
     /// The mock's GCE instance id (a number) for NAME: what its knobs take.

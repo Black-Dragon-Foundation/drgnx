@@ -2044,46 +2044,49 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
 /// its container removed; the one without is adopted.
 #[test]
 fn reattach_ends_a_networked_job() {
-    let d = tempfile::tempdir().unwrap();
-    let hooks = net_hooks(d.path(), &info_net("5.4.2", true));
-    let mut adopted = crate::proc::Command::new("sleep")
-        .arg("30")
-        .spawn(
-            crate::proc::Io::Inherit,
-            crate::proc::Io::Inherit,
-            crate::proc::Io::Inherit,
-        )
-        .unwrap();
-    let pid = adopted.id() as i32;
-    let start = draugr::start_time(pid).unwrap();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    rt.block_on(async {
-        left_running(
-            d.path(),
-            "xnet",
-            Some("drgnx-px-00000000-xnet"),
-            false,
-            pid,
-            start,
-        );
-        left_running(d.path(), "xplain", None, false, pid, start);
-        let r = Runner::default();
-        r.open(d.path().join("exec"), hooks);
-        let row = ended(&r, "xnet").await;
-        assert_eq!(row.status, ExecStatus::Infra);
-        let log = eitri::fs::read_to_string_async(d.path().join("exec/xnet/log"))
-            .await
-            .unwrap_or_default();
-        assert!(log.contains(net::HUB_RESTARTED), "{log}");
-        assert!(
-            ran(d.path()).contains(&"rm drgnx-job-xnet".to_string()),
-            "{:?}",
-            ran(d.path())
-        );
-        assert_eq!(r.get("xplain").await.unwrap().status, ExecStatus::Running);
-    });
-    annall::done(adopted.kill(), "tests");
-    annall::done(adopted.wait(), "tests");
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let hooks = net_hooks(b, d.path(), &info_net("5.4.2", true));
+        let mut adopted = crate::proc::Command::new("sleep")
+            .arg("30")
+            .spawn(
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+            )
+            .unwrap();
+        let pid = adopted.id() as i32;
+        let start = draugr::start_time(pid).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            left_running(
+                d.path(),
+                "xnet",
+                Some("drgnx-px-00000000-xnet"),
+                false,
+                pid,
+                start,
+            );
+            left_running(d.path(), "xplain", None, false, pid, start);
+            let r = Runner::default();
+            r.open(d.path().join("exec"), hooks);
+            let row = ended(&r, "xnet").await;
+            assert_eq!(row.status, ExecStatus::Infra);
+            let log = eitri::fs::read_to_string_async(d.path().join("exec/xnet/log"))
+                .await
+                .unwrap_or_default();
+            assert!(log.contains(net::HUB_RESTARTED), "{log}");
+            assert!(
+                ran(d.path()).contains(&"rm drgnx-job-xnet".to_string()),
+                "{:?}",
+                ran(d.path())
+            );
+            assert_eq!(r.get("xplain").await.unwrap().status, ExecStatus::Running);
+        });
+        annall::done(adopted.kill(), "tests");
+        annall::done(adopted.wait(), "tests");
+    })
+    .unwrap();
 }
 
 /// After a restart the queue is put back in the background ([`Runner::restored`]); a job queued under the last hub is
@@ -2893,9 +2896,9 @@ fn progress_local_busy_job_stops_at_silent() {
 /// A guard whose readings the test paces.  With MORE_OUTPUT, after each reading the guard waits until the job's log has
 /// grown beyond what it was at that reading (the test's event, not a clock); without, it reads again at once.  The order of
 /// a job's output against the readings is the test's.
-fn paced_guard(root: &Path, more_output: bool) -> Runner {
+fn paced_guard(b2: &saman::Blocking, root: &Path, more_output: bool) -> Runner {
     let r = Runner::default();
-    let slice = idle_slice(root);
+    let slice = idle_slice(b2, root);
     let exec = root.join("exec");
     r.open(
         exec.clone(),

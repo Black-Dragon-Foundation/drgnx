@@ -270,25 +270,32 @@ fn a_printed_form_reads_back_the_same() {
 
 #[test]
 fn project_searches_are_listed_after_the_hubs_and_marked() {
-    let f = fx();
-    project_file(&f, "(:name \"Shared\" :query \"x\")\n(:name 7)\n");
-    f.saved.put(f.root(), "Mine", text("y"), false).unwrap();
-    let (list, problems) = f.saved.list(f.root());
-    let names: Vec<_> = list.iter().map(|s| (s.name.as_str(), s.project)).collect();
-    assert_eq!(names, vec![("Mine", false), ("Shared", true)]);
-    assert_eq!(problems.len(), 1);
+    saman::entry(|b| {
+        let f = fx();
+        project_file(b, &f, "(:name \"Shared\" :query \"x\")\n(:name 7)\n");
+        f.saved.put(f.root(), "Mine", text("y"), false).unwrap();
+        let (list, problems) = f.saved.list(f.root());
+        let names: Vec<_> = list.iter().map(|s| (s.name.as_str(), s.project)).collect();
+        assert_eq!(names, vec![("Mine", false), ("Shared", true)]);
+        assert_eq!(problems.len(), 1);
+    })
+    .unwrap();
 }
 
 #[test]
 fn share_writes_the_project_file_atomically_and_keeps_the_rest() {
     saman::entry(|b| {
         let f = fx();
-        project_file(&f, ";; keep this comment\n(:name \"Other\" :query \"o\")\n");
+        project_file(
+            b,
+            &f,
+            ";; keep this comment\n(:name \"Other\" :query \"o\")\n",
+        );
         f.saved.put(f.root(), "Mine", text("first"), true).unwrap();
-        let path = f.saved.share(f.root(), "Mine").unwrap();
+        let path = f.saved.share(b, f.root(), "Mine").unwrap();
         assert_eq!(path, f.root().join(PROJECT_FILE));
         f.saved.put(f.root(), "Mine", text("second"), true).unwrap();
-        f.saved.share(f.root(), "Mine").unwrap();
+        f.saved.share(b, f.root(), "Mine").unwrap();
         let body = eitri::fs::read_to_string(b, &path).unwrap();
         assert!(
             body.starts_with(";; keep this comment\n(:name \"Other\" :query \"o\")\n"),
@@ -325,12 +332,12 @@ fn share_creates_the_folder_and_refuses_a_file_it_cannot_read() {
     saman::entry(|b| {
         let f = fx();
         f.saved.put(f.root(), "Mine", text("x"), false).unwrap();
-        assert_eq!(f.saved.share(f.root(), "Nope"), Err(ShareError::NoSuch));
-        f.saved.share(f.root(), "Mine").unwrap();
+        assert_eq!(f.saved.share(b, f.root(), "Nope"), Err(ShareError::NoSuch));
+        f.saved.share(b, f.root(), "Mine").unwrap();
         assert!(f.root().join(PROJECT_FILE).is_file());
-        project_file(&f, "(:name \"broken\" :query \"x\"");
+        project_file(b, &f, "(:name \"broken\" :query \"x\"");
         assert!(matches!(
-            f.saved.share(f.root(), "Mine"),
+            f.saved.share(b, f.root(), "Mine"),
             Err(ShareError::Refused(_))
         ));
         assert_eq!(

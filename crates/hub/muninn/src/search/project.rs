@@ -511,7 +511,11 @@ impl Project {
             }
             None => root.clone(),
         };
-        let store = spec.caches.open_store(&id, spec.parsers)?;
+        let store = saman::blocking::SQLITE
+            .run("open_store", move |b3| {
+                spec.caches.open_store(b3, &id, spec.parsers)
+            })
+            .await??;
         // another base: the base is built again from it, and every tree re-seeds against it
         let named = base.to_string_lossy().into_owned();
         if store.meta_get(META_BASE_ROOT).await?.as_deref() != Some(named.as_str()) {
@@ -581,7 +585,7 @@ impl Project {
         // what changed while the hub was down is dirty now; a listing that fails leaves it to the first pass, which
         // says why
         let inner = p.inner.clone();
-        match clock::blocking(move |_b| inner.list())
+        match clock::blocking(move |b| inner.list(b))
             .await
             .map_err(io::Error::other)?
         {
@@ -874,7 +878,7 @@ impl Project {
             return self.tick().await;
         }
         let inner = self.inner.clone();
-        let listed = crate::clock::blocking(move |_b| inner.list())
+        let listed = crate::clock::blocking(move |b| inner.list(b))
             .await
             .map_err(io::Error::other)??;
         let d = hrafn::fresh::diff(&self.inner.store, &listed, DIFF_LIMIT).await?;
@@ -1122,7 +1126,7 @@ impl Project {
     /// runs, which answers for it). TOUCHED: an agent's sandbox worked in the tree, so its git door is gix, never the CLI.
     pub async fn view_for(&self, root: &Path, touched: bool) -> Result<ViewOf, ProjectError> {
         let (given, main) = (root.to_path_buf(), self.inner.base.clone());
-        let found = clock::blocking(move |_b| tree_of(&given, &main))
+        let found = clock::blocking(move |b| tree_of(b, &given, &main))
             .await
             .map_err(io::Error::other)??;
         let Some((given_root, given_git)) = found else {
@@ -1305,14 +1309,14 @@ impl Project {
 
     /// The file REL as it is now (read through the root's descriptor, at most [`hrafn::files::MAX_FILE_BYTES`]); none
     /// when it cannot be read or is not text.
-    pub fn read_now(&self, rel: &str) -> Option<String> {
-        self.read_now_in(&self.inner.base, rel)
+    pub fn read_now(&self, b: &saman::Blocking, rel: &str) -> Option<String> {
+        self.read_now_in(b, &self.inner.base, rel)
     }
 
     /// What is wrong with the index's coverage of the listed files (storage design §12A.3 item 9), one line each.
     pub async fn coverage_errors(&self) -> Result<Vec<String>, ProjectError> {
         let inner = self.inner.clone();
-        let listed = crate::clock::blocking(move |_b| inner.list())
+        let listed = crate::clock::blocking(move |b| inner.list(b))
             .await
             .map_err(io::Error::other)??;
         let per_file: std::collections::HashMap<String, u32> = self
@@ -1366,7 +1370,7 @@ impl Project {
         let allow: Arc<dyn Fn(&str) -> bool + Send + Sync> =
             Arc::new(move |p: &str| inner.allowed(p));
         let (base, user) = (self.inner.base.clone(), self.inner.config.user.clone());
-        let filter = clock::blocking(move |_b| Filter::read(&base, &user, allow))
+        let filter = clock::blocking(move |b| Filter::read(b, &base, &user, allow))
             .await
             .map_err(io::Error::other)??;
         let report = h.sync(&filter, clock::wall_secs() as i64, None).await?;
@@ -1547,7 +1551,7 @@ impl Inner {
             gitdir: git_dir.to_path_buf(),
         };
         let add = |w: Arc<hrafn::ProjectWatch>, spec: hrafn::TreeSpec| async move {
-            clock::blocking(move |_b| w.add_tree(spec))
+            clock::blocking(move |b| w.add_tree(b, spec))
                 .await
                 .unwrap_or_else(|e| Err(hrafn::AddError::Other(e.to_string())))
         };
@@ -1771,7 +1775,7 @@ impl Inner {
 
     async fn sweep(self: &Arc<Self>) -> Result<u32, ProjectError> {
         let main = self.root.clone();
-        let listed = clock::blocking(move |_b| worktree_list(&main))
+        let listed = clock::blocking(move |b| worktree_list(b, &main))
             .await
             .map_err(io::Error::other)??;
         let now = (clock::wall_secs() * 1000.0) as i64;
@@ -1834,7 +1838,7 @@ impl Inner {
     /// by time alone).
     async fn quiet_in(&self) -> Result<Option<Duration>, ProjectError> {
         let base = self.base.clone();
-        let locked = clock::blocking(move |_b| index_locked(&base))
+        let locked = clock::blocking(move |b| index_locked(b, &base))
             .await
             .map_err(io::Error::other)?;
         // never sooner than one quiet period: a pass that failed to clear what is due is not tried again at once
@@ -1924,7 +1928,7 @@ impl Inner {
         }
         self.hints(hints, gits, overflow).await?;
         let base = self.base.clone();
-        let locked = clock::blocking(move |_b| index_locked(&base))
+        let locked = clock::blocking(move |b| index_locked(b, &base))
             .await
             .map_err(io::Error::other)?;
         Ok(hrafn::state::due(&self.store, now, &SETTLE, locked).await?)
@@ -2122,7 +2126,7 @@ impl Inner {
                 let path = super::history::history_path(&self.state_dir, &self.id);
                 let root = self.root.clone();
                 let parsers = self.store.parsers().clone();
-                let h = clock::blocking(move |_b| History::open(&path, &root, parsers))
+                let h = clock::blocking(move |b| History::open(b, &path, &root, parsers))
                     .await
                     .map_err(io::Error::other)??;
                 Ok::<_, ProjectError>(Arc::new(h))
@@ -2336,7 +2340,7 @@ impl Inner {
             Some(r) => r,
             None => {
                 let base = self.base.clone();
-                let r = clock::blocking(move |_b| git_recency(&base))
+                let r = clock::blocking(move |b| git_recency(b, &base))
                     .await
                     .ok()
                     .and_then(Result::ok)

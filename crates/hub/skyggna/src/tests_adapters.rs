@@ -96,10 +96,10 @@ fn an_adapter_is_found_on_path_in_the_tools_folder_or_as_a_python_module() {
         let d = tempfile::tempdir().unwrap();
         let bin = d.path().join("bin");
         let tools = d.path().join("tools");
-        exe(&bin.join("dlv"));
+        exe(b, &bin.join("dlv"));
         std::fs::create_dir_all(tools.join("js-debug/src")).unwrap();
         eitri::fs::write(b, tools.join("js-debug/src/dapDebugServer.js"), "").unwrap();
-        exe(&tools.join("venv/bin/python3"));
+        exe(b, &tools.join("venv/bin/python3"));
         std::fs::create_dir_all(tools.join("venv/lib/python3.15/site-packages/debugpy")).unwrap();
         let env = Env {
             path: vec![bin.clone()],

@@ -521,48 +521,52 @@ fn forced_end_heard(q: &Queue) -> std::sync::mpsc::Receiver<jb::WriterState> {
 // hub's lock go): no second writer opens while it lives, and the next one opens once it ended, with the job written.
 #[test]
 fn a_stop_with_a_stuck_writer_takes_the_forced_end() {
-    let (clock, _on) = clock();
-    let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(dir.path(), None, false);
-    let forced = forced_end_heard(&q);
-    q.submit_on_owner(job("xs", Priority::P4, T0), T0);
-    let hold = q.pause_writer();
-    let (stop, moving) = moving_clock(&clock);
-    let (tx, done) = std::sync::mpsc::channel::<()>();
-    let q2 = q.clone();
-    let stopper = saman::spawn_thread("test-stop", move |_b| {
-        q2.shutdown();
-        saman::delivered(tx.send(()), "test stop");
+    saman::entry(|b2| {
+        let (clock, _on) = clock();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        let forced = forced_end_heard(&q);
+        q.submit_on_owner(job("xs", Priority::P4, T0), T0);
+        let hold = q.pause_writer();
+        let (stop, moving) = moving_clock(&clock);
+        let (tx, done) = std::sync::mpsc::channel::<()>();
+        let q2 = q.clone();
+        let stopper = saman::spawn_thread("test-stop", move |_b| {
+            q2.shutdown();
+            saman::delivered(tx.send(()), "test stop");
+        })
+        .unwrap();
+        let state = forced
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the forced end is asked for");
+        assert!(
+            matches!(
+                state,
+                jb::WriterState::Stuck {
+                    call: jb::WriterCall::Held,
+                    ..
+                }
+            ),
+            "{state:?}"
+        );
+        assert!(done.try_recv().is_err(), "the owner waits for its writer");
+        assert!(
+            jb::Store::open_writer(b2, &dir.path().join("jobs.db")).is_err(),
+            "no second writer while the stuck one lives"
+        );
+        hold.release();
+        assert!(
+            done.recv_timeout(std::time::Duration::from_secs(10))
+                .is_ok(),
+            "the owner ends once its writer ended"
+        );
+        drop(stop);
+        assert!(moving.join().is_ok() && stopper.join().is_ok());
+        let next =
+            jb::Store::open_writer(b2, &dir.path().join("jobs.db")).expect("the next writer opens");
+        assert!(next.get("xs").is_some(), "the job is on the file");
     })
     .unwrap();
-    let state = forced
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .expect("the forced end is asked for");
-    assert!(
-        matches!(
-            state,
-            jb::WriterState::Stuck {
-                call: jb::WriterCall::Held,
-                ..
-            }
-        ),
-        "{state:?}"
-    );
-    assert!(done.try_recv().is_err(), "the owner waits for its writer");
-    assert!(
-        jb::Store::open_writer(&dir.path().join("jobs.db")).is_err(),
-        "no second writer while the stuck one lives"
-    );
-    hold.release();
-    assert!(
-        done.recv_timeout(std::time::Duration::from_secs(10))
-            .is_ok(),
-        "the owner ends once its writer ended"
-    );
-    drop(stop);
-    assert!(moving.join().is_ok() && stopper.join().is_ok());
-    let next = jb::Store::open_writer(&dir.path().join("jobs.db")).expect("the next writer opens");
-    assert!(next.get("xs").is_some(), "the job is on the file");
 }
 
 // [D] pure: a panic in a message with the job store's writer stuck past the close's bound: no rebuild in this process.

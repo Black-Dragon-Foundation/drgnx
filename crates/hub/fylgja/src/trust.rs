@@ -261,47 +261,50 @@ mod tests {
 
     #[test]
     fn a_file_the_hub_cannot_use_trusts_nothing_and_says_so_once() {
-        let (d, home, proj) = dirs();
-        let hub = Trust::default();
-        for (text, why) in [
-            ("(:version 2 :folders", "does not read"),
-            ("(:version 9 :folders (\"/x/\"))", "newer"),
-            ("(:version 2 :folders \"/x/\")", "mistake"),
-            ("(:version 2)", "mistake"),
-            ("(:version 2 :folders ()) (:version 2)", "more than one"),
-        ] {
-            let f = file(d.path(), text);
-            let a = hub.trusts(&f, &home, &proj);
-            assert!(!a.trusted, "{text}");
-            assert!(
-                a.problem.as_deref().is_some_and(|p| p.contains(why)),
-                "{text}: {a:?}"
-            );
-            // told once for this state of the file
+        saman::entry(|b| {
+            let (d, home, proj) = dirs();
+            let hub = Trust::default();
+            for (text, why) in [
+                ("(:version 2 :folders", "does not read"),
+                ("(:version 9 :folders (\"/x/\"))", "newer"),
+                ("(:version 2 :folders \"/x/\")", "mistake"),
+                ("(:version 2)", "mistake"),
+                ("(:version 2 :folders ()) (:version 2)", "more than one"),
+            ] {
+                let f = file(b, d.path(), text);
+                let a = hub.trusts(&f, &home, &proj);
+                assert!(!a.trusted, "{text}");
+                assert!(
+                    a.problem.as_deref().is_some_and(|p| p.contains(why)),
+                    "{text}: {a:?}"
+                );
+                // told once for this state of the file
+                assert_eq!(
+                    hub.trusts(&f, &home, &proj),
+                    Answer {
+                        trusted: false,
+                        problem: None
+                    }
+                );
+            }
+            // no file: nothing trusted, nothing said
+            let none = d.path().join("none.eld");
             assert_eq!(
-                hub.trusts(&f, &home, &proj),
+                hub.trusts(&none, &home, &proj),
                 Answer {
                     trusted: false,
                     problem: None
                 }
             );
-        }
-        // no file: nothing trusted, nothing said
-        let none = d.path().join("none.eld");
-        assert_eq!(
-            hub.trusts(&none, &home, &proj),
-            Answer {
-                trusted: false,
-                problem: None
-            }
-        );
+        })
+        .unwrap();
     }
 
     #[test]
     fn the_file_is_read_again_when_it_changes() {
         saman::entry(|b| {
             let (d, home, proj) = dirs();
-            let f = file(d.path(), "(:version 2 :folders ())");
+            let f = file(b, d.path(), "(:version 2 :folders ())");
             let hub = Trust::default();
             assert!(!hub.trusts(&f, &home, &proj).trusted);
             eitri::fs::write(

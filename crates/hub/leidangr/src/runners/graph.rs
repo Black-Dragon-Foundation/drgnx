@@ -722,46 +722,49 @@ mod tests {
     /// any kept time stays right.
     #[test]
     fn graph_events_are_pruned_at_14_days() {
-        let d = tempfile::tempdir().unwrap();
-        let c = db(d.path());
-        let t0 = build(&Facts::default());
-        let t1 = build(&facts());
-        let mut t2f = facts();
-        t2f.waiting.clear();
-        let t2 = build(&t2f);
-        let day = 24 * 3600;
-        let mut events = diff(&t0, &t1, day);
-        events.extend(diff(&t1, &t2, 20 * day));
-        save(&c, &events).unwrap();
-        assert_eq!(rows(&c), events.len() as i64);
-        let now = 16 * day;
-        let dropped = prune(&c, now).unwrap();
-        assert_eq!(dropped, events.iter().filter(|e| e.at == day).count());
-        let oldest: i64 = c
-            .query_row("select min(at) from graph_event", [], |r| r.get(0))
-            .unwrap();
-        assert!(oldest as u64 >= now - KEEP_S - 1, "{oldest}");
-        // the running job's edges were true at the cut and stay true: the replay still has them
-        let later = at_db(&c, 18 * day, None).unwrap();
-        assert!(
-            later.edges.iter().any(|e| e.rel == Rel::RunsIn),
-            "{later:?}"
-        );
-        // the waiting job's edges ended at day 20, after the cut: gone only after it
-        assert!(
-            at_db(&c, 19 * day, None)
-                .unwrap()
-                .edges
-                .iter()
-                .any(|e| e.rel == Rel::WaitsFor)
-        );
-        assert!(
-            !at_db(&c, 21 * day, None)
-                .unwrap()
-                .edges
-                .iter()
-                .any(|e| e.rel == Rel::WaitsFor)
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let c = db(b, d.path());
+            let t0 = build(&Facts::default());
+            let t1 = build(&facts());
+            let mut t2f = facts();
+            t2f.waiting.clear();
+            let t2 = build(&t2f);
+            let day = 24 * 3600;
+            let mut events = diff(&t0, &t1, day);
+            events.extend(diff(&t1, &t2, 20 * day));
+            save(&c, &events).unwrap();
+            assert_eq!(rows(&c), events.len() as i64);
+            let now = 16 * day;
+            let dropped = prune(&c, now).unwrap();
+            assert_eq!(dropped, events.iter().filter(|e| e.at == day).count());
+            let oldest: i64 = c
+                .query_row("select min(at) from graph_event", [], |r| r.get(0))
+                .unwrap();
+            assert!(oldest as u64 >= now - KEEP_S - 1, "{oldest}");
+            // the running job's edges were true at the cut and stay true: the replay still has them
+            let later = at_db(&c, 18 * day, None).unwrap();
+            assert!(
+                later.edges.iter().any(|e| e.rel == Rel::RunsIn),
+                "{later:?}"
+            );
+            // the waiting job's edges ended at day 20, after the cut: gone only after it
+            assert!(
+                at_db(&c, 19 * day, None)
+                    .unwrap()
+                    .edges
+                    .iter()
+                    .any(|e| e.rel == Rel::WaitsFor)
+            );
+            assert!(
+                !at_db(&c, 21 * day, None)
+                    .unwrap()
+                    .edges
+                    .iter()
+                    .any(|e| e.rel == Rel::WaitsFor)
+            );
+        })
+        .unwrap();
     }
 
     fn rows(c: &urdr::Connection) -> i64 {
@@ -774,45 +777,48 @@ mod tests {
     /// naming the limit.
     #[test]
     fn a_replay_holds_the_live_edges_never_the_events() {
-        let d = tempfile::tempdir().unwrap();
-        let c = db(d.path());
-        let edge = |from: &str, to: &str| Edge {
-            from: from.into(),
-            to: to.into(),
-            rel: Rel::Evicts,
-            note: String::new(),
-        };
-        let mut events = vec![];
-        for n in 0..100_000u64 {
-            let e = edge(&format!("waiter:order:{n}"), "disk:build:old");
-            events.push(Event {
-                at: 10 + n,
-                add: true,
-                edge: e.clone(),
-            });
-            events.push(Event {
-                at: 10 + n,
-                add: false,
-                edge: e,
-            });
-        }
-        for to in ["disk:a", "disk:b"] {
-            events.push(Event {
-                at: 200_000,
-                add: true,
-                edge: edge("waiter:order:last", to),
-            });
-        }
-        save(&c, &events).unwrap();
-        assert_eq!(rows(&c), 200_002);
-        let g = at_db(&c, u64::MAX, None).unwrap();
-        assert_eq!(g.edges.len(), 2, "only the live edges are held");
-        assert_eq!(g.nodes.len(), 3, "and the nodes they name: {:?}", g.nodes);
-        // a time in the middle: the replay stops at it
-        assert!(at_db(&c, 5, None).unwrap().edges.is_empty());
-        let refused = at_db(&c, u64::MAX, Some(1_000)).unwrap_err();
-        assert!(refused.to_string().contains("1000 rows"), "{refused}");
-        assert!(at_db(&c, u64::MAX, Some(200_002)).is_ok());
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let c = db(b, d.path());
+            let edge = |from: &str, to: &str| Edge {
+                from: from.into(),
+                to: to.into(),
+                rel: Rel::Evicts,
+                note: String::new(),
+            };
+            let mut events = vec![];
+            for n in 0..100_000u64 {
+                let e = edge(&format!("waiter:order:{n}"), "disk:build:old");
+                events.push(Event {
+                    at: 10 + n,
+                    add: true,
+                    edge: e.clone(),
+                });
+                events.push(Event {
+                    at: 10 + n,
+                    add: false,
+                    edge: e,
+                });
+            }
+            for to in ["disk:a", "disk:b"] {
+                events.push(Event {
+                    at: 200_000,
+                    add: true,
+                    edge: edge("waiter:order:last", to),
+                });
+            }
+            save(&c, &events).unwrap();
+            assert_eq!(rows(&c), 200_002);
+            let g = at_db(&c, u64::MAX, None).unwrap();
+            assert_eq!(g.edges.len(), 2, "only the live edges are held");
+            assert_eq!(g.nodes.len(), 3, "and the nodes they name: {:?}", g.nodes);
+            // a time in the middle: the replay stops at it
+            assert!(at_db(&c, 5, None).unwrap().edges.is_empty());
+            let refused = at_db(&c, u64::MAX, Some(1_000)).unwrap_err();
+            assert!(refused.to_string().contains("1000 rows"), "{refused}");
+            assert!(at_db(&c, u64::MAX, Some(200_002)).is_ok());
+        })
+        .unwrap();
     }
 
     /// [D] pure: a subgraph around a node reaches only as far as the depth.

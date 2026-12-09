@@ -60,7 +60,7 @@ impl Records {
             .map_err(|e| villa::Error::invalid(e.to_string()))?
             .frames();
         let to = to.to_owned();
-        crate::clock::blocking(move |_b| export(&meta, &frames, &to))
+        crate::clock::blocking(move |b| export(b, &meta, &frames, &to))
             .await
             .map_err(|e| villa::Error::invalid(e.to_string()))?
     }
@@ -97,9 +97,9 @@ impl Records {
                 let source = PathBuf::from(root);
                 let held = self.snap.clone();
                 let (c, src) = (checkpoints.clone(), source.clone());
-                crate::clock::blocking(move |_b| {
+                crate::clock::blocking(move |b| {
                     let _one = lock(&held);
-                    unpack(&c, &src, &pack, &tree, &name)
+                    unpack(b, &c, &src, &pack, &tree, &name)
                 })
                 .await
                 .map_err(|e| villa::Error::invalid(e.to_string()))??;
@@ -145,8 +145,8 @@ impl Records {
         };
         let path = self.file(&id, "drun");
         let cap = self.opts.file_cap;
-        let written = crate::clock::blocking(move |_b| -> villa::Result<u64> {
-            let mut f = super::RunFile::create(&path, cap, &mine)
+        let written = crate::clock::blocking(move |b| -> villa::Result<u64> {
+            let mut f = super::RunFile::create(b, &path, cap, &mine)
                 .map_err(|e| villa::Error::io(e.to_string()))?;
             for fr in frames {
                 let mut v =
@@ -154,9 +154,9 @@ impl Records {
                 rebase(&mut v, &from_root, &to_root);
                 let fr: Frame =
                     serde_json::from_value(v).map_err(|e| villa::Error::invalid(e.to_string()))?;
-                f.append(fr);
+                f.append(b, fr);
             }
-            f.flush();
+            f.flush(b);
             Ok(f.size())
         })
         .await

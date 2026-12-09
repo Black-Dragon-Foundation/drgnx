@@ -252,14 +252,14 @@ pub async fn prepare_net(
     let env = container::podman_env(shell);
     let binary = ferja::image::binary_for(px_dir, podman_arch());
     let (p, e) = (podman.to_path_buf(), env.clone());
-    let image = crate::clock::blocking(move |_b| {
+    let image = crate::clock::blocking(move |b| {
         let px = std::fs::read(&binary).map_err(|err| {
             format!(
                 "drgnx could not build its proxy image: {}: {err}",
                 binary.display()
             )
         })?;
-        ferja::image::ensure_image(&p, &e, &ferja::image::image_tar(&px), IMAGE_LIMIT)
+        ferja::image::ensure_image(b, &p, &e, &ferja::image::image_tar(&px), IMAGE_LIMIT)
             .map_err(|err| format!("drgnx could not build its proxy image: {err}"))
     })
     .await

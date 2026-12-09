@@ -52,8 +52,8 @@ fn time_in(notes: &[(u64, u64)], offset: u64) -> u64 {
 
 /// The time of the chunk that held byte OFFSET of the log at PATH (the runner's clock; the hub's for a job that ran
 /// here); 0 when none is noted.
-pub fn time_of(path: &Path, offset: u64) -> u64 {
-    time_in(&notes_of(path), offset)
+pub fn time_of(b: &saman::Blocking, path: &Path, offset: u64) -> u64 {
+    time_in(&notes_of(b, path), offset)
 }
 
 /// The bytes from FROM to TO of the file at PATH (fewer when it is shorter; none when it cannot be read).
@@ -73,8 +73,8 @@ pub fn read_range(path: &Path, from: u64, to: u64) -> Vec<u8> {
 
 /// At most MAX bytes of the log at PATH from byte AT, cut before a character that would be split; a read below the
 /// first byte starts there.
-pub fn read(path: &Path, at: u64, max: u64) -> LogBytes {
-    let first = first_of(path);
+pub fn read(b2: &saman::Blocking, path: &Path, at: u64, max: u64) -> LogBytes {
+    let first = first_of(b2, path);
     let len = std::fs::metadata(path).map_or(0, |m| m.len());
     let at = at.max(first).min(len);
     let bytes = read_range(path, at, at.saturating_add(max).min(len));
@@ -84,7 +84,7 @@ pub fn read(path: &Path, at: u64, max: u64) -> LogBytes {
         _ => bytes.len(),
     };
     let text = String::from_utf8_lossy(&bytes[..keep]).into_owned();
-    let notes = notes_of(path);
+    let notes = notes_of(b2, path);
     let mut times = Vec::new();
     if !notes.is_empty() {
         let at_line_start = at == 0 || read_range(path, at - 1, at).first() == Some(&b'\n');
@@ -137,66 +137,75 @@ mod tests {
     // chunk it came in)
     #[test]
     fn exec_log_by_bytes_returns_times() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = log_with(
-            dir.path(),
-            "one\ntwo\nthree\n",
-            &[(4, 1000), (8, 2000), (14, 3000)],
-        );
-        let all = read(&log, 0, 1 << 20);
-        assert_eq!(all.text, "one\ntwo\nthree\n");
-        assert_eq!((all.at, all.next_at, all.first), (0, 14, 0));
-        assert_eq!(
-            all.times,
-            vec![
-                LineTime {
-                    offset: 0,
-                    at_ms: 1000
-                },
-                LineTime {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let log = log_with(
+                dir.path(),
+                "one\ntwo\nthree\n",
+                &[(4, 1000), (8, 2000), (14, 3000)],
+            );
+            let all = read(b, &log, 0, 1 << 20);
+            assert_eq!(all.text, "one\ntwo\nthree\n");
+            assert_eq!((all.at, all.next_at, all.first), (0, 14, 0));
+            assert_eq!(
+                all.times,
+                vec![
+                    LineTime {
+                        offset: 0,
+                        at_ms: 1000
+                    },
+                    LineTime {
+                        offset: 4,
+                        at_ms: 2000
+                    },
+                    LineTime {
+                        offset: 8,
+                        at_ms: 3000
+                    },
+                ]
+            );
+            // from the middle of the log: the lines that start in the text only
+            let rest = read(b, &log, 4, 1 << 20);
+            assert_eq!(rest.text, "two\nthree\n");
+            assert_eq!(
+                rest.times.first(),
+                Some(&LineTime {
                     offset: 4,
                     at_ms: 2000
-                },
-                LineTime {
-                    offset: 8,
-                    at_ms: 3000
-                },
-            ]
-        );
-        // from the middle of the log: the lines that start in the text only
-        let rest = read(&log, 4, 1 << 20);
-        assert_eq!(rest.text, "two\nthree\n");
-        assert_eq!(
-            rest.times.first(),
-            Some(&LineTime {
-                offset: 4,
-                at_ms: 2000
-            })
-        );
-        assert_eq!(rest.times.len(), 2);
-        // a log with no notes (a job that ran here and wrote its file itself): no times
-        std::fs::remove_file(dir.path().join("log.at")).unwrap();
-        assert!(read(&log, 0, 1 << 20).times.is_empty());
+                })
+            );
+            assert_eq!(rest.times.len(), 2);
+            // a log with no notes (a job that ran here and wrote its file itself): no times
+            std::fs::remove_file(dir.path().join("log.at")).unwrap();
+            assert!(read(b, &log, 0, 1 << 20).times.is_empty());
+        })
+        .unwrap();
     }
 
     // [D] a cut inside a character moves `next_at` back to the character's start
     #[test]
     fn a_byte_read_never_cuts_a_character() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = log_with(dir.path(), "aé", &[(3, 1)]);
-        let r = read(&log, 0, 2);
-        assert_eq!((r.text.as_str(), r.next_at), ("a", 1));
-        let r = read(&log, 1, 2);
-        assert_eq!((r.text.as_str(), r.next_at), ("é", 3));
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let log = log_with(dir.path(), "aé", &[(3, 1)]);
+            let r = read(b, &log, 0, 2);
+            assert_eq!((r.text.as_str(), r.next_at), ("a", 1));
+            let r = read(b, &log, 1, 2);
+            assert_eq!((r.text.as_str(), r.next_at), ("é", 3));
+        })
+        .unwrap();
     }
 
     // [D] a read below `log.first` starts at it
     #[test]
     fn a_byte_read_below_the_first_byte_starts_there() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = log_with(dir.path(), "0123456789", &[]);
-        hlaup::write(&dir.path().join("log.first"), "4").unwrap();
-        let r = read(&log, 0, 100);
-        assert_eq!((r.at, r.first, r.text.as_str()), (4, 4, "456789"));
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let log = log_with(dir.path(), "0123456789", &[]);
+            hlaup::write(&dir.path().join("log.first"), "4").unwrap();
+            let r = read(b, &log, 0, 100);
+            assert_eq!((r.at, r.first, r.text.as_str()), (4, 4, "456789"));
+        })
+        .unwrap();
     }
 }

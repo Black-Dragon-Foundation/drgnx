@@ -384,8 +384,8 @@ async fn hold_all(
         // a store that is open already is that one handle, never a second thread on its file
         let opener = caches.clone();
         let store = joined(
-            crate::clock::blocking(move |_b| {
-                opener.open_store(&id, Arc::new(hrafn::chunk::Parsers::text_only()))
+            crate::clock::blocking(move |b| {
+                opener.open_store(b, &id, Arc::new(hrafn::chunk::Parsers::text_only()))
             })
             .await,
         )??;

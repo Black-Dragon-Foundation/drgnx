@@ -144,6 +144,7 @@ impl Inline {
     /// previous stop (none: nothing is marked changed).
     pub fn lines(
         &self,
+        b2: &saman::Blocking,
         set: &Arc<ParserSet>,
         path: &str,
         text: &str,
@@ -157,7 +158,7 @@ impl Inline {
             && let Some(pack) = set.claims(path)
         {
             // a fetched pack's grammar is not loaded here: its worker walks the tree
-            match pack.scan(text, row) {
+            match pack.scan(b2, text, row) {
                 Ok(found) => found,
                 Err(_) => return vec![],
             }
@@ -306,7 +307,7 @@ impl Inline {
         drop(last);
         let shown = match path.map(|p| (p, eitri::fs::read_to_string(b, p))) {
             Some((p, Ok(text))) if line > 0 => {
-                self.lines(set, p, &text, line, &vars, before.as_ref())
+                self.lines(b, set, p, &text, line, &vars, before.as_ref())
             }
             _ => vec![],
         };

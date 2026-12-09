@@ -23,8 +23,8 @@ pub fn busy(b: &saman::Blocking, root: &Path) -> bool {
 }
 
 /// The free space under STATE is below the floor, by ROOT.
-pub fn below_floor(root: &Path, state: &Path) -> bool {
-    space(root, state).is_some_and(|(avail, total)| avail < floor(total))
+pub fn below_floor(b: &saman::Blocking, root: &Path, state: &Path) -> bool {
+    space(b, root, state).is_some_and(|(avail, total)| avail < floor(total))
 }
 
 /// The floor of a filesystem of TOTAL bytes.

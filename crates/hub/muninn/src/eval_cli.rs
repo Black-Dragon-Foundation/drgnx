@@ -573,8 +573,9 @@ fn eval_fingerprint(model_id: &str, dims: usize) -> (String, String) {
 }
 
 /// The parser set an evaluation chunks with: the machine's lock and grammars, as the hub's start would load them.
-fn eval_parsers() -> std::sync::Arc<hrafn::chunk::Parsers> {
+fn eval_parsers(b: &saman::Blocking) -> std::sync::Arc<hrafn::chunk::Parsers> {
     std::sync::Arc::new(hrafn::chunk::Parsers::new(crate::parse_worker::load(
+        b,
         &runstav::paths::Env::process(),
     )))
 }
@@ -1199,7 +1200,7 @@ fn compare_files(
     Ok((s, v.pass))
 }
 
-pub fn run(env: &runstav::paths::Env, cmd: EvalCommand) -> i32 {
+pub fn run(b2: &saman::Blocking, env: &runstav::paths::Env, cmd: EvalCommand) -> i32 {
     let done = |r: villa::Result<String>| match r {
         Ok(text) => {
             annall::out_text(&text);
@@ -1214,14 +1215,14 @@ pub fn run(env: &runstav::paths::Env, cmd: EvalCommand) -> i32 {
         }
     };
     match cmd {
-        EvalCommand::Gen { root, out } => done(gen_sets(&root, out)),
+        EvalCommand::Gen { root, out } => done(gen_sets(b2, &root, out)),
         EvalCommand::Run {
             root,
             state,
             out,
             dump_chunks: Some(n),
             ..
-        } => done(dump_chunks(&root, n, state, out)),
+        } => done(dump_chunks(b2, &root, n, state, out)),
         EvalCommand::Run {
             root,
             model,
@@ -1240,6 +1241,7 @@ pub fn run(env: &runstav::paths::Env, cmd: EvalCommand) -> i32 {
         } => {
             let models = models.unwrap_or_else(|| crate::search::models_root(env));
             done(run_set(
+                b2,
                 &root,
                 model,
                 &set,
@@ -1257,7 +1259,7 @@ pub fn run(env: &runstav::paths::Env, cmd: EvalCommand) -> i32 {
                 },
             ))
         }
-        EvalCommand::Compare { a, b, by } => match compare_files(&a, &b, by) {
+        EvalCommand::Compare { a, b, by } => match compare_files(b2, &a, &b, by) {
             Ok((text, pass)) => {
                 annall::out_text(&text);
                 i32::from(!pass)

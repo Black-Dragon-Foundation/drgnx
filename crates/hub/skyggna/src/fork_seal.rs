@@ -143,7 +143,7 @@ impl Trees for DirTrees {
                     .map_err(|e| villa::Error::invalid(e.to_string()))?;
             }
             let target = w.clone();
-            let r = crate::clock::blocking(move |_b| {
+            let r = crate::clock::blocking(move |b| {
                 let what = crate::timeline::snapshot::Restore {
                     to: &snap.tree,
                     only: None,
@@ -151,6 +151,7 @@ impl Trees for DirTrees {
                     restorable: &|p| las::restorable(p, &[]),
                 };
                 crate::timeline::snapshot::restore_into(
+                    b,
                     &snap.checkpoints,
                     &snap.source,
                     &target,
@@ -525,7 +526,7 @@ impl Sealer for Sealed {
                 path,
                 cwd,
             };
-            return self.in_block(a, &found, config, &shape);
+            return self.in_block(b, a, &found, config, &shape);
         }
         // empty files for the binds to land on (the tree never holds their text)
         for (_, dst) in &env_files {

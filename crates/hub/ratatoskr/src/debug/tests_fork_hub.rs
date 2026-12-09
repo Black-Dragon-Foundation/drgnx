@@ -45,7 +45,7 @@ impl Events {
 struct OneRun(RunInfo);
 
 impl Runs for OneRun {
-    fn run(&self, id: &str) -> Option<RunInfo> {
+    fn run(&self, _b: &saman::Blocking, id: &str) -> Option<RunInfo> {
         (id == self.0.id).then(|| self.0.clone())
     }
 }

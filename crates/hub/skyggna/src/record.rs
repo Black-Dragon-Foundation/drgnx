@@ -127,9 +127,9 @@ pub struct RunInfo {
 
 /// The runs, by id.
 pub trait Runs: Send + Sync {
-    fn run(&self, id: &str) -> Option<RunInfo>;
+    fn run(&self, b: &saman::Blocking, id: &str) -> Option<RunInfo>;
     /// What run ID recorded at its stop INDEX (the capture: frames, scopes), when it has that stop.
-    fn capture(&self, _id: &str, _index: u64) -> Option<Value> {
+    fn capture(&self, _b: &saman::Blocking, _id: &str, _index: u64) -> Option<Value> {
         None
     }
 }
@@ -447,15 +447,23 @@ impl Records {
     }
 
     /// F on ROOT's probes.
-    pub fn probes<R>(&self, root: &str, f: impl FnOnce(&mut Probes) -> R) -> R {
+    pub fn probes<R>(
+        &self,
+        b: &saman::Blocking,
+        root: &str,
+        f: impl FnOnce(&mut Probes) -> R,
+    ) -> R {
         let mut all = lock(&self.probes);
         let p = all.entry(root.to_owned()).or_insert_with(|| {
-            Probes::open(self.opts.probes.as_ref().map(|d| {
-                d.join(format!(
-                    "{:016x}.json",
-                    xxhash_rust::xxh3::xxh3_64(root.as_bytes())
-                ))
-            }))
+            Probes::open(
+                b,
+                self.opts.probes.as_ref().map(|d| {
+                    d.join(format!(
+                        "{:016x}.json",
+                        xxhash_rust::xxh3::xxh3_64(root.as_bytes())
+                    ))
+                }),
+            )
         });
         f(p)
     }
@@ -569,9 +577,9 @@ impl Records {
             format!("refs/drgnx/debug/{id}"),
         );
         let held = self.snap.clone();
-        let r = crate::clock::blocking(move |_b| {
+        let r = crate::clock::blocking(move |b| {
             let _one = lock(&held);
-            crate::timeline::snapshot::take_kept(&c, &s, "debug", &name)
+            crate::timeline::snapshot::take_kept(b, &c, &s, "debug", &name)
         })
         .await;
         match r {
@@ -620,7 +628,7 @@ impl Records {
     }
 
     /// SESSION stopped (STOP): recorded once per stop.
-    pub fn stop(&self, session: &str, stop: &Stop) {
+    pub fn stop(&self, b: &saman::Blocking, session: &str, stop: &Stop) {
         let Some(run) = self.run_of(session) else {
             return;
         };
@@ -660,19 +668,22 @@ impl Records {
             }
             l.meta.stops += 1;
             l.last_stop.insert(session.to_owned(), (stop.epoch, l.seq));
-            l.file.append(Frame::Stop {
-                stop: rs.clone(),
-                capture: capture(stop),
-            });
+            l.file.append(
+                b,
+                Frame::Stop {
+                    stop: rs.clone(),
+                    capture: capture(stop),
+                },
+            );
             // a stop is read back at once (the strip's newest): its block is written now
-            l.file.flush();
+            l.file.flush(b);
             rs
         };
         self.publish(&run, Some(&rs));
     }
 
     /// A heap graph (`debug/heap`'s answer) read at SESSION's stop EPOCH: kept with that stop, so a past stop shows it.
-    pub fn heap(self: &Arc<Self>, session: &str, epoch: u64, graph: Value) {
+    pub fn heap(self: &Arc<Self>, b: &saman::Blocking, session: &str, epoch: u64, graph: Value) {
         let Some(run) = self.run_of(session) else {
             return;
         };
@@ -687,12 +698,15 @@ impl Records {
             if e != epoch {
                 return;
             }
-            l.file.append(Frame::Heap {
-                seq: l.seq,
-                stop,
-                graph,
-            });
-            l.file.flush();
+            l.file.append(
+                b,
+                Frame::Heap {
+                    seq: l.seq,
+                    stop,
+                    graph,
+                },
+            );
+            l.file.flush(b);
         });
     }
 
@@ -718,7 +732,7 @@ impl Records {
         Some(b)
     }
 
-    fn hits(self: &Arc<Self>, run: &str, hits: Vec<(String, String, String)>) {
+    fn hits(self: &Arc<Self>, b: &saman::Blocking, run: &str, hits: Vec<(String, String, String)>) {
         let mut sent = vec![];
         {
             let mut live = lock(&self.live);
@@ -737,7 +751,7 @@ impl Records {
                     seq: l.seq,
                     t_ms,
                 };
-                if l.file.append(Frame::Hit(h.clone())) {
+                if l.file.append(b, Frame::Hit(h.clone())) {
                     l.meta.hits += 1;
                     sent.push(json!({"probe": h.probe, "thread": h.thread, "value": h.value, "seq": h.seq, "t": h.t_ms}));
                 } else {
@@ -778,7 +792,7 @@ impl Records {
     }
 
     /// SESSION ended (END): a run's own session ends the run (and the runs past their time go).
-    pub fn end(self: &Arc<Self>, session: &str, end: &End) {
+    pub fn end(self: &Arc<Self>, b: &saman::Blocking, session: &str, end: &End) {
         let Some(run) = lock(&self.sessions).remove(session) else {
             return;
         };
@@ -794,13 +808,13 @@ impl Records {
         };
         lock(&self.sessions).retain(|_, r| *r != run);
         self.send_hits();
-        l.file.flush();
+        l.file.flush(b);
         l.meta.ended = Some(crate::clock::wall_secs());
         l.meta.outcome = Some(end.reason.clone());
         l.meta.exit_code = end.exit_code;
         l.meta.dropped += l.file.index().dropped;
         l.meta.size = l.file.size();
-        self.write_meta(&l.meta);
+        self.write_meta(b, &l.meta);
         self.put(&l.meta);
         self.sink
             .broadcast("debug-run", run_event(&l.meta, "ended", None), None);
@@ -907,12 +921,12 @@ impl Records {
     }
 
     /// Run ID's file read back (a live run's pending frames written first).
-    fn reader(&self, id: &str) -> villa::Result<Reader> {
+    fn reader(&self, b: &saman::Blocking, id: &str) -> villa::Result<Reader> {
         if !safe(id) {
             return Err(villa::Error::not_found(format!("no run {id}")));
         }
         if let Some(l) = lock(&self.live).get_mut(id) {
-            l.file.flush();
+            l.file.flush(b);
         }
         let Some(key) = lock(&self.key).clone() else {
             return Err(villa::Error::unavailable(format!(
@@ -926,9 +940,9 @@ impl Records {
     }
 
     /// Pin or unpin run ID (a pinned run is kept past the retention).
-    pub fn pin(&self, id: &str, pinned: bool) -> villa::Result<()> {
+    pub fn pin(&self, b: &saman::Blocking, id: &str, pinned: bool) -> villa::Result<()> {
         let mut meta = self
-            .read_meta(id)
+            .read_meta(b, id)
             .ok_or_else(|| villa::Error::invalid(format!("no run {id}")))?;
         if lock(&self.key).is_none() {
             return Err(villa::Error::invalid(format!(
@@ -939,7 +953,7 @@ impl Records {
         if let Some(l) = lock(&self.live).get_mut(id) {
             l.meta.pinned = pinned;
         }
-        self.write_meta(&meta);
+        self.write_meta(b, &meta);
         self.put(&meta);
         Ok(())
     }
@@ -947,13 +961,19 @@ impl Records {
     /// Run ID for the strip: its record, its stops FROM (0-based) up to COUNT, and the probes' lanes with the hits
     /// between the first and the last of those stops (all of them when the page reaches the run's end), at most
     /// LANE_MAX a probe (the newest).
-    pub fn get(&self, id: &str, from: usize, count: usize) -> villa::Result<Value> {
+    pub fn get(
+        &self,
+        b2: &saman::Blocking,
+        id: &str,
+        from: usize,
+        count: usize,
+    ) -> villa::Result<Value> {
         const LANE_MAX: usize = 2000;
         let meta = self
-            .read_meta(id)
+            .read_meta(b2, id)
             .ok_or_else(|| villa::Error::invalid(format!("no run {id}")))?;
         let r = self
-            .reader(id)
+            .reader(b2, id)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         let all = &r.index.stops;
         let page: Vec<&RunStop> = all.iter().skip(from).take(count).collect();
@@ -1015,10 +1035,10 @@ impl Records {
         file: Option<&str>,
     ) -> villa::Result<Value> {
         let meta = self
-            .read_meta(id)
+            .read_meta(b, id)
             .ok_or_else(|| villa::Error::invalid(format!("no run {id}")))?;
         let r = self
-            .reader(id)
+            .reader(b, id)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         let (stop, capture) = r
             .stop(index)
@@ -1122,13 +1142,13 @@ impl Records {
 }
 
 impl Runs for Records {
-    fn capture(&self, id: &str, index: u64) -> Option<Value> {
-        self.reader(id).ok()?.stop(index).map(|(_, c)| c)
+    fn capture(&self, b: &saman::Blocking, id: &str, index: u64) -> Option<Value> {
+        self.reader(b, id).ok()?.stop(index).map(|(_, c)| c)
     }
 
-    fn run(&self, id: &str) -> Option<RunInfo> {
-        let r = self.reader(id).ok()?;
-        let meta = self.read_meta(id)?;
+    fn run(&self, b: &saman::Blocking, id: &str) -> Option<RunInfo> {
+        let r = self.reader(b, id).ok()?;
+        let meta = self.read_meta(b, id)?;
         let hits = r
             .frames()
             .into_iter()

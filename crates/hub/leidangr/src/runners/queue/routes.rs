@@ -113,6 +113,7 @@ impl Route for QRoute {
     /// it. One with no redactor (a hub restarted before its keys came back) keeps none of it.
     fn write_log(
         &self,
+        b: &saman::Blocking,
         runner: &str,
         r: &JobRef,
         offset: u64,
@@ -123,9 +124,9 @@ impl Route for QRoute {
         let route = q.routes.find(runner, r)?;
         let path = path_of(&q, r, route.late)?;
         let appended = if route.keyed {
-            self.write_keyed(runner, r, &path, offset, at_ms, bytes)?
+            self.write_keyed(b, runner, r, &path, offset, at_ms, bytes)?
         } else {
-            append_timed(&path, offset, at_ms, bytes)
+            append_timed(b, &path, offset, at_ms, bytes)
         };
         // the connections that follow the job's current attempt hear what the copy gained (a late attempt's log is
         // another file nobody follows)
@@ -143,6 +144,7 @@ impl QRoute {
     /// A keyed attempt's chunk through its redactor into the copy at PATH; its time is noted as any chunk's.
     fn write_keyed(
         &self,
+        b: &saman::Blocking,
         runner: &str,
         r: &JobRef,
         path: &std::path::Path,
@@ -175,8 +177,8 @@ impl QRoute {
         if skip < bytes.len() {
             let out = rd.r.redact(&bytes[skip..]);
             rd.consumed += (bytes.len() - skip) as u64;
-            if let Err(e) = append_end(path, &out)
-                .and_then(|()| note_time(path, before + out.len() as u64, at_ms))
+            if let Err(e) = append_end(b, path, &out)
+                .and_then(|()| note_time(b, path, before + out.len() as u64, at_ms))
             {
                 return Some(Err(e));
             }

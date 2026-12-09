@@ -29,8 +29,8 @@ pub(crate) fn link(cfg: &Config, platform: &Platforms) -> villa::Result<Link> {
         .map_err(|e| villa::Error::io(e.to_string()))?;
     let (done, ended) = tokio::sync::oneshot::channel();
     let (cfg, platform) = (cfg.clone(), platform.clone());
-    saman::spawn_thread("local-runner", move |_b| {
-        let rc = serve::run_on(cfg, input, there, |c| platform(c));
+    saman::spawn_thread("local-runner", move |b| {
+        let rc = serve::run_on(b, cfg, input, there, |c| platform(c));
         annall::done(done.send(rc).map_err(|_| "ended"), "the local runner");
     })?;
     let (r, w) = hub.into_split();

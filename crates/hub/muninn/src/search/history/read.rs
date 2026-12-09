@@ -65,8 +65,9 @@ fn text(b: &[u8]) -> String {
 }
 
 /// The refs the history holds: `(name, commit)` of every local branch and tag.
-pub(super) fn refs(repo: &Path) -> villa::Result<Vec<(String, String)>> {
+pub(super) fn refs(b2: &saman::Blocking, repo: &Path) -> villa::Result<Vec<(String, String)>> {
     let out = git(
+        b2,
         repo,
         &[
             "for-each-ref",
@@ -90,7 +91,12 @@ pub(super) fn refs(repo: &Path) -> villa::Result<Vec<(String, String)>> {
 }
 
 /// The commits reachable from NEW and from none of OLD, newest first (a sha of OLD the repository lost is passed over).
-pub(super) fn rev_list(repo: &Path, new: &[String], old: &[String]) -> villa::Result<Vec<String>> {
+pub(super) fn rev_list(
+    b: &saman::Blocking,
+    repo: &Path,
+    new: &[String],
+    old: &[String],
+) -> villa::Result<Vec<String>> {
     if new.is_empty() {
         return Ok(Vec::new());
     }
@@ -100,7 +106,7 @@ pub(super) fn rev_list(repo: &Path, new: &[String], old: &[String]) -> villa::Re
         args.push("--not");
         args.extend(old.iter().map(String::as_str));
     }
-    let out = git(repo, &args).map_err(fail)?;
+    let out = git(b, repo, &args).map_err(fail)?;
     Ok(text(&out)
         .lines()
         .filter(|l| !l.is_empty())
@@ -109,8 +115,12 @@ pub(super) fn rev_list(repo: &Path, new: &[String], old: &[String]) -> villa::Re
 }
 
 /// Every commit TIPS reach.
-pub(super) fn reachable(repo: &Path, tips: &[String]) -> villa::Result<HashSet<String>> {
-    Ok(rev_list(repo, tips, &[])?.into_iter().collect())
+pub(super) fn reachable(
+    b: &saman::Blocking,
+    repo: &Path,
+    tips: &[String],
+) -> villa::Result<HashSet<String>> {
+    Ok(rev_list(b, repo, tips, &[])?.into_iter().collect())
 }
 
 /// A file's name from a header (`--- a/x`, `rename to x`): the prefix taken off, git's quoting undone.
@@ -251,10 +261,11 @@ fn parse_patch(patch: &[u8], combined: bool) -> Vec<RawFile> {
 }
 
 /// A merge's file list: its diff against its first parent, renames found.
-fn first_parent_files(repo: &Path, sha: &str) -> villa::Result<Vec<RawFile>> {
+fn first_parent_files(b2: &saman::Blocking, repo: &Path, sha: &str) -> villa::Result<Vec<RawFile>> {
     let parent = format!("{sha}^1");
     let limit = format!("-l{RENAME_LIMIT}");
     let out = git(
+        b2,
         repo,
         &[
             "diff-tree",
@@ -304,7 +315,11 @@ fn first_parent_files(repo: &Path, sha: &str) -> villa::Result<Vec<RawFile>> {
 }
 
 /// The commits SHAS (full shas), in that order, each with its files and hunks.
-pub(super) fn commits(repo: &Path, shas: &[String]) -> villa::Result<Vec<RawCommit>> {
+pub(super) fn commits(
+    b2: &saman::Blocking,
+    repo: &Path,
+    shas: &[String],
+) -> villa::Result<Vec<RawCommit>> {
     if shas.is_empty() {
         return Ok(Vec::new());
     }
@@ -323,7 +338,7 @@ pub(super) fn commits(repo: &Path, shas: &[String]) -> villa::Result<Vec<RawComm
         "--format=%x00%x01%H%x00%P%x00%at%x00%an%x00%s%x00%b%x00",
     ];
     args.extend(shas.iter().map(String::as_str));
-    let out = git(repo, &args).map_err(fail)?;
+    let out = git(b2, repo, &args).map_err(fail)?;
     let mut commits = Vec::new();
     for rec in split_on(&out, b"\x00\x01")
         .into_iter()
@@ -339,7 +354,7 @@ pub(super) fn commits(repo: &Path, shas: &[String]) -> villa::Result<Vec<RawComm
         let mut files = parse_patch(patch, merge);
         if merge {
             // the file list against the first parent; the hunks are the resolution's
-            let mut list = first_parent_files(repo, &sha)?;
+            let mut list = first_parent_files(b2, repo, &sha)?;
             for f in &mut list {
                 if let Some(h) = files.iter_mut().find(|x| x.path == f.path) {
                     f.hunks = std::mem::take(&mut h.hunks);
@@ -361,14 +376,15 @@ pub(super) fn commits(repo: &Path, shas: &[String]) -> villa::Result<Vec<RawComm
 }
 
 /// The text of PATH at REV, or none (no such file, a file too large, a read that failed).
-pub(super) fn show(repo: &Path, rev: &str, path: &str) -> Option<String> {
+pub(super) fn show(b: &saman::Blocking, repo: &Path, rev: &str, path: &str) -> Option<String> {
     let spec = format!("{rev}:{path}");
-    let out = git(repo, &["cat-file", "blob", spec.as_str()]).ok()?;
+    let out = git(b, repo, &["cat-file", "blob", spec.as_str()]).ok()?;
     (out.len() <= SYMBOL_FILE_MAX).then(|| text(&out))
 }
 
 /// `git log -L :NAME:FILE`: the commits that changed NAME's lines, newest first, at most CAP.
 pub(super) fn line_log(
+    b: &saman::Blocking,
     repo: &Path,
     name: &str,
     file: &str,
@@ -377,6 +393,7 @@ pub(super) fn line_log(
     let range = format!(":{name}:{file}");
     let max = format!("--max-count={cap}");
     let out = git(
+        b,
         repo,
         &[
             "log",

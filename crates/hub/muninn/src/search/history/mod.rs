@@ -342,7 +342,7 @@ impl History {
         limit: Option<usize>,
     ) -> villa::Result<SyncReport> {
         let repo = self.repo.clone();
-        let refs = joined(clock::blocking(move |_b| read::refs(&repo)).await)?;
+        let refs = joined(clock::blocking(move |b| read::refs(b, &repo)).await)?;
         let tips: BTreeMap<String, String> = refs.into_iter().collect();
         let old = self.read(store::tips).await?;
         let shas = |m: &BTreeMap<String, String>| -> Vec<String> {
@@ -353,7 +353,7 @@ impl History {
         let repo = self.repo.clone();
         let listed = {
             let (n, o) = (new.clone(), was.clone());
-            joined(clock::blocking(move |_b| read::rev_list(&repo, &n, &o)).await)?
+            joined(clock::blocking(move |b| read::rev_list(b, &repo, &n, &o)).await)?
         };
         let probe = listed.clone();
         let known = self.read(move |c| store::known(c, &probe)).await?;
@@ -543,7 +543,7 @@ impl History {
     /// [`EXACT_CAP`].
     pub async fn exact_symbol(&self, name: &str, file: &str) -> villa::Result<Vec<String>> {
         let (repo, name, file) = (self.repo.clone(), name.to_string(), file.to_string());
-        joined(clock::blocking(move |_b| read::line_log(&repo, &name, &file, EXACT_CAP)).await)
+        joined(clock::blocking(move |b| read::line_log(b, &repo, &name, &file, EXACT_CAP)).await)
     }
 
     /// The commits the branch or tag NAME reaches (none for a name the repository lacks, or one that reads as an
@@ -604,12 +604,13 @@ pub fn history_path(state: &Path, id: &str) -> PathBuf {
 
 /// The rows of the commits SHAS of REPO (blocking: runs git).
 fn rows_of(
+    b: &saman::Blocking,
     set: &hrafn::chunk::ParserSet,
     repo: &Path,
     shas: &[String],
     filter: &Filter,
 ) -> villa::Result<Vec<store::CommitRows>> {
-    let raws = read::commits(repo, shas)?;
+    let raws = read::commits(b, repo, shas)?;
     let mut out = Vec::with_capacity(raws.len());
     for c in raws {
         let treats: Vec<Treat> = c.files.iter().map(|f| filter.treat(&f.path)).collect();

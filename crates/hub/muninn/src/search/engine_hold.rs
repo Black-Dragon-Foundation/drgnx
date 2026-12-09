@@ -325,7 +325,7 @@ impl Probe {
 
     /// The processes other than OWN that work on DEVICE (a llama.cpp device id: `CUDA0`, `ROCm0`, `Vulkan1`), as a
     /// reason; none when none does or when this machine cannot tell. Blocking.
-    pub fn foreign(&self, device: &str, own: &[i32]) -> Option<String> {
+    pub fn foreign(&self, b: &saman::Blocking, device: &str, own: &[i32]) -> Option<String> {
         let asked = saman::lock(&self.said).0;
         let _one = saman::lock(&self.looking);
         {
@@ -344,7 +344,7 @@ impl Probe {
             said.0 += 1;
             said.0
         };
-        let r = self.look(device, own);
+        let r = self.look(b, device, own);
         saman::lock(&self.said).1 = Some((n, device.to_owned(), own.to_vec(), r.clone()));
         r
     }
@@ -367,7 +367,7 @@ impl Probe {
         }
         let pdev = drm_pdev(index)?;
         let now = crate::clock::real_now();
-        let after = read_clients();
+        let after = read_clients(b);
         let mut last = saman::lock(&self.last);
         let reason = match last.as_ref() {
             Some(before) => busy_reason(&busy_clients(

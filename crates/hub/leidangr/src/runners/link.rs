@@ -30,6 +30,7 @@ pub trait Route: Send + Sync {
     /// `None` when the frame is ignored. The queue's own redacts a keyed job's log first.
     fn write_log(
         &self,
+        b: &saman::Blocking,
         runner: &str,
         r: &JobRef,
         offset: u64,
@@ -37,7 +38,7 @@ pub trait Route: Send + Sync {
         bytes: &[u8],
     ) -> Option<std::io::Result<Appended>> {
         let path = self.log_path(runner, r)?;
-        Some(append_timed(&path, offset, at_ms, bytes))
+        Some(append_timed(b, &path, offset, at_ms, bytes))
     }
 }
 
@@ -300,8 +301,8 @@ async fn pump_loop(
             } => {
                 let (route, who, at) = (route.clone(), runner.clone(), r.clone());
                 let written = saman::blocking::FS
-                    .run("link-log", move |_b| {
-                        route.write_log(&who, &at, offset, at_ms, &bytes)
+                    .run("link-log", move |b| {
+                        route.write_log(b, &who, &at, offset, at_ms, &bytes)
                     })
                     .await
                     .unwrap_or_else(|e| Some(Err(std::io::Error::other(e.to_string()))));
@@ -485,7 +486,7 @@ pub fn append_timed(
     let to = len.max(offset + bytes.len() as u64);
     if skip < bytes.len() {
         f.write_all(&bytes[skip..])?;
-        note_time(path, to, at_ms)?;
+        note_time(b, path, to, at_ms)?;
     }
     Ok(Appended {
         from: len,
@@ -796,14 +797,17 @@ pub(super) mod tests {
     // [D] pure (a file): a chunk sent again is not doubled, a gap is refused, the rest is appended
     #[test]
     fn append_at_writes_only_what_the_copy_lacks() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("log");
-        let end = |a: Appended| a.to;
-        assert_eq!(end(append_timed(&log, 0, 5, b"hello ").unwrap()), 6);
-        assert_eq!(end(append_timed(&log, 0, 5, b"hello ").unwrap()), 6);
-        assert_eq!(end(append_timed(&log, 3, 5, b"lo world").unwrap()), 11);
-        assert!(append_timed(&log, 20, 5, b"gap").is_err());
-        assert_eq!(std::fs::read(&log).unwrap(), b"hello world");
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("log");
+            let end = |a: Appended| a.to;
+            assert_eq!(end(append_timed(b, &log, 0, 5, b"hello ").unwrap()), 6);
+            assert_eq!(end(append_timed(b, &log, 0, 5, b"hello ").unwrap()), 6);
+            assert_eq!(end(append_timed(b, &log, 3, 5, b"lo world").unwrap()), 11);
+            assert!(append_timed(b, &log, 20, 5, b"gap").is_err());
+            assert_eq!(std::fs::read(&log).unwrap(), b"hello world");
+        })
+        .unwrap();
     }
 
     /// The `log.at` records of the log at LOG, as `(to, at_ms)`.
@@ -824,39 +828,42 @@ pub(super) mod tests {
     // again gains nothing and notes nothing; an `at_ms` of 0 is the hub's clock
     #[test]
     fn the_hubs_copy_keeps_a_time_for_each_chunk() {
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("log");
-        let before = wall_ms();
-        assert_eq!(
-            append_timed(&log, 0, 1_000, b"one\n").unwrap(),
-            Appended {
-                from: 0,
-                to: 4,
-                upto: 4
-            }
-        );
-        assert_eq!(
-            append_timed(&log, 4, 2_000, b"two\n").unwrap(),
-            Appended {
-                from: 4,
-                to: 8,
-                upto: 8
-            }
-        );
-        assert_eq!(
-            append_timed(&log, 4, 2_500, b"two\n").unwrap(),
-            Appended {
-                from: 8,
-                to: 8,
-                upto: 8
-            }
-        );
-        append_timed(&log, 8, 0, b"three\n").unwrap();
-        let t = times_of(&log);
-        assert_eq!(t.len(), 3, "{t:?}");
-        assert_eq!(&t[..2], &[(4, 1_000), (8, 2_000)]);
-        assert_eq!(t[2].0, 14);
-        assert!(t[2].1 >= before && t[2].1 <= wall_ms(), "{t:?}");
-        assert_eq!(std::fs::read(&log).unwrap(), b"one\ntwo\nthree\n");
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("log");
+            let before = wall_ms();
+            assert_eq!(
+                append_timed(b, &log, 0, 1_000, b"one\n").unwrap(),
+                Appended {
+                    from: 0,
+                    to: 4,
+                    upto: 4
+                }
+            );
+            assert_eq!(
+                append_timed(b, &log, 4, 2_000, b"two\n").unwrap(),
+                Appended {
+                    from: 4,
+                    to: 8,
+                    upto: 8
+                }
+            );
+            assert_eq!(
+                append_timed(b, &log, 4, 2_500, b"two\n").unwrap(),
+                Appended {
+                    from: 8,
+                    to: 8,
+                    upto: 8
+                }
+            );
+            append_timed(b, &log, 8, 0, b"three\n").unwrap();
+            let t = times_of(&log);
+            assert_eq!(t.len(), 3, "{t:?}");
+            assert_eq!(&t[..2], &[(4, 1_000), (8, 2_000)]);
+            assert_eq!(t[2].0, 14);
+            assert!(t[2].1 >= before && t[2].1 <= wall_ms(), "{t:?}");
+            assert_eq!(std::fs::read(&log).unwrap(), b"one\ntwo\nthree\n");
+        })
+        .unwrap();
     }
 }
