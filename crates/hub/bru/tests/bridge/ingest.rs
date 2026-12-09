@@ -28,7 +28,12 @@ fn ingest_dir_takes_the_given_cause() {
         task: Some("7".into()),
         ..spor::Cause::default()
     };
-    let got = bru::ingest_dir(&mut st, s, &root, &[p("a.rs")], agent, &w.at, &cause).unwrap();
+    let by = bru::By {
+        writer: agent,
+        seen: &w.at,
+        cause: &cause,
+    };
+    let got = bru::ingest_dir(&mut st, s, &root, &[p("a.rs")], by).unwrap();
     assert_eq!(got.files, 1);
     let new = st.events(s, None, &w.at).unwrap();
     let first = new.first().expect("an event").id;
@@ -61,9 +66,11 @@ fn ingest_formatter_then_snapshot_roundtrips() {
         s,
         &root,
         &[p("a.rs"), p("src/b.rs")],
-        fmt,
-        &w.at,
-        &spor::Cause::default(),
+        bru::By {
+            writer: fmt,
+            seen: &w.at,
+            cause: &spor::Cause::default(),
+        },
     )
     .expect("an ingest");
     assert_eq!(got.files, 2);
@@ -149,9 +156,11 @@ fn a_utf8_file_rewritten_as_latin1_becomes_bytes_without_loss() {
         s,
         &root,
         &[p("c.txt")],
-        tool,
-        &w.at,
-        &spor::Cause::default(),
+        bru::By {
+            writer: tool,
+            seen: &w.at,
+            cause: &spor::Cause::default(),
+        },
     )
     .unwrap();
     assert_eq!(got.became_bytes, vec![p("c.txt")]);
@@ -245,9 +254,11 @@ fn ingest_during_typing_loses_no_keystroke() {
         s,
         &root,
         &[p("code.rs")],
-        fmt,
-        &v,
-        &spor::Cause::default(),
+        bru::By {
+            writer: fmt,
+            seen: &v,
+            cause: &spor::Cause::default(),
+        },
     )
     .unwrap();
     assert_eq!(got.files, 1);

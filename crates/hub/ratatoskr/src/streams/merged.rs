@@ -71,7 +71,12 @@ pub(crate) fn record_merge(
         step: Some(STEP.to_owned()),
         ..Cause::default()
     };
-    Ok(bru::ingest_dir(st, s, root, &paths, writer, &seen, &cause)?.events)
+    let by = bru::By {
+        writer,
+        seen: &seen,
+        cause: &cause,
+    };
+    Ok(bru::ingest_dir(st, s, root, &paths, by)?.events)
 }
 
 #[cfg(test)]

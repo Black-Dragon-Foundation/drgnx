@@ -34,7 +34,12 @@ pub(crate) fn record_returned(
         let disk = bru::outside_writer(st, super::sessions::DISK_BASE)?;
         let seen = st.stream_version(s)?;
         let files = BTreeMap::from([(PathBuf::from(rel), Some(old))]);
-        bru::ingest_files(st, s, files, disk, &seen, &Cause::default())?;
+        let by = bru::By {
+            writer: disk,
+            seen: &seen,
+            cause: &Cause::default(),
+        };
+        bru::ingest_files(st, s, files, by)?;
     }
     let writer = match session {
         Some(sid) => agent_writer(
@@ -55,5 +60,10 @@ pub(crate) fn record_returned(
         step: Some(STEP.to_owned()),
         ..Cause::default()
     };
-    Ok(bru::ingest_files(st, s, files, writer, &seen, &cause)?.events)
+    let by = bru::By {
+        writer,
+        seen: &seen,
+        cause: &cause,
+    };
+    Ok(bru::ingest_files(st, s, files, by)?.events)
 }
