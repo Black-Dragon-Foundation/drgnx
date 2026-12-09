@@ -13,6 +13,7 @@ struct Rig {
     dir: tempfile::TempDir,
     db: urdr::Handle,
     _store: urdr::Store,
+    _decisions: urdr::Store,
     settings: Arc<Settings>,
     plugins: Plugins,
 }
@@ -50,18 +51,21 @@ impl Rig {
 async fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
+    let (decisions, kept) = vitni::decisions_db::open(dir.path()).unwrap();
     let settings = Arc::new(Settings::new());
     settings.open(dir.path().to_path_buf(), db.clone());
+    settings.keep_overrides(kept.clone());
     settings.refresh().await;
     let plugins = Plugins::default();
     let r = Rig {
         dir,
         db: db.clone(),
         _store: store,
+        _decisions: decisions,
         settings: settings.clone(),
         plugins,
     };
-    r.plugins.open(r.root(), db, settings);
+    r.plugins.open(r.root(), db, kept, settings);
     r
 }
 
@@ -116,6 +120,134 @@ fn install_then_list_unapproved() {
         assert!(r.plugins.sync().await.unwrap().changes.is_empty());
         r.global(SETTING_PLUGINS, json!(["alpha"])).await;
         assert!(r.plugins.enabled_for(None).is_empty());
+    })
+}
+
+/// The hub's start of the stores and the plugins over them, in DIR (the plugins' folder is `DIR/plugins`).
+async fn start(dir: &Path) -> (urdr::Store, urdr::Store, urdr::Handle, Plugins) {
+    let (runtime_store, db) = crate::runtime_db::open(dir).unwrap();
+    let (kept_store, kept) = vitni::decisions_db::open(dir).unwrap();
+    let settings = Arc::new(Settings::new());
+    settings.open(dir.to_path_buf(), db.clone());
+    settings.keep_overrides(kept.clone());
+    settings.refresh().await;
+    let plugins = Plugins::default();
+    plugins.open(dir.join("plugins"), db.clone(), kept, settings);
+    (runtime_store, kept_store, db, plugins)
+}
+
+fn install_alpha(dir: &Path) {
+    let d = dir.join("plugins").join("alpha");
+    std::fs::create_dir_all(&d).unwrap();
+    eitri::fs::write(d.join("plugin.json"), manifest("alpha", ECHO)).unwrap();
+    eitri::fs::write(d.join("plugin.wasm"), b"one").unwrap();
+}
+
+// [D] pure: the approval is the user's decision, kept in decisions.db: an update that makes runtime.db again (it holds
+// the hashes of the files on disk and the plugins' stores, and no decision) leaves a plugin approved, or disabled
+#[test]
+fn an_approval_and_a_disable_survive_a_rebuild_of_runtime_db() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        install_alpha(dir.path());
+        {
+            let (runtime_store, kept_store, _, plugins) = start(dir.path()).await;
+            let rows = plugins.sync().await.unwrap().rows;
+            let (row, _) = plugins
+                .approve("alpha", &hash_of(&rows, "alpha"))
+                .await
+                .unwrap();
+            assert_eq!(row.state, PluginState::Approved);
+            drop(plugins);
+            vitni::decisions_db::end(runtime_store).await;
+            vitni::decisions_db::end(kept_store).await;
+        }
+        let rebuild = || {
+            let c = urdr::Connection::open(dir.path().join("runtime.db")).unwrap();
+            c.execute("update meta set value = '6' where key = 'schema'", [])
+                .unwrap();
+        };
+        rebuild();
+        {
+            let (runtime_store, kept_store, _, plugins) = start(dir.path()).await;
+            let rows = plugins.sync().await.unwrap().rows;
+            assert_eq!(state(&rows, "alpha"), PluginState::Approved, "approved");
+            let (row, _) = plugins.disable("alpha").await.unwrap();
+            assert_eq!(row.state, PluginState::Disabled);
+            drop(plugins);
+            vitni::decisions_db::end(runtime_store).await;
+            vitni::decisions_db::end(kept_store).await;
+        }
+        rebuild();
+        let (_runtime_store, _kept_store, _, plugins) = start(dir.path()).await;
+        let rows = plugins.sync().await.unwrap().rows;
+        assert_eq!(state(&rows, "alpha"), PluginState::Disabled, "disabled");
+    })
+}
+
+// [D] pure: the first start of a hub with decisions.db takes over the approvals runtime.db's `plugin` table kept: they
+// move in one write and the table's columns are cleared. A later start takes nothing: the file has approvals by then.
+#[test]
+fn the_carry_over_moves_the_old_approvals_once() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        install_alpha(dir.path());
+        let (runtime_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+        let (kept_store, kept) = vitni::decisions_db::open(dir.path()).unwrap();
+        let hash = hex(&brokkr::plugin_hash(
+            manifest("alpha", ECHO).as_bytes(),
+            b"one",
+        ));
+        let old = hash.clone();
+        db.write(move |c| {
+            c.execute(
+                "insert into plugin(name, hash, approved_hash, approved_at, enabled, approved_reach) \
+                 values ('alpha', ?1, ?1, 5.0, 1, '{\"abilities\":[\"echo\"],\"hooks\":[],\"hosts\":[]}')",
+                [&old],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let settings = Arc::new(Settings::new());
+        settings.open(dir.path().to_path_buf(), db.clone());
+        settings.refresh().await;
+        let plugins = Plugins::default();
+        plugins.open(
+            dir.path().join("plugins"),
+            db.clone(),
+            kept.clone(),
+            settings.clone(),
+        );
+        let rows = plugins.sync().await.unwrap().rows;
+        assert_eq!(state(&rows, "alpha"), PluginState::Approved, "taken over");
+        let left: i64 = db
+            .read(|c| {
+                Ok(c.query_row(
+                    "select count(*) from plugin where approved_hash is not null",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(left, 0, "moved, not copied");
+        // the table's columns set again are not taken a second time
+        let again = Plugins::default();
+        again.open(dir.path().join("plugins"), db.clone(), kept, settings);
+        db.write(move |c| {
+            c.execute(
+                "update plugin set approved_hash = 'bogus', enabled = 0 where name = 'alpha'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let rows = again.sync().await.unwrap().rows;
+        assert_eq!(state(&rows, "alpha"), PluginState::Approved, "not again");
+        vitni::decisions_db::end(runtime_store).await;
+        vitni::decisions_db::end(kept_store).await;
     })
 }
 

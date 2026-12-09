@@ -2,7 +2,8 @@
 
 drgnx keeps its data in a few SQLite files: your records and notes (`work.db`), your edit histories, the hub's runtime
 state (`runtime.db`), the jobs and the runners' data (`jobs.db`, split from `runtime.db` at its step 12; the update backs
-it up like `runtime.db`), and indexes that drgnx can make again (the code index, the vector cache, the commit and session histories). One
+it up like `runtime.db`), what you decided (`decisions.db`: your settings sets, your budgets and your plugin approvals,
+and `search.db`: your search consents), which an update moves forward and never makes again, and indexes that drgnx can make again (the code index, the vector cache, the commit and session histories). One
 part of the hub, the schema manager, opens every one of them. It never changes a file without a backup first, and it
 never deletes your only copy of anything.
 

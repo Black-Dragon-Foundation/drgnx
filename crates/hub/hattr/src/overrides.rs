@@ -1,7 +1,8 @@
 //! The editor's values of the runtime settings (`config/settings`, unified settings Task 21; docs/develop/hub.md,
 //! "Settings"): the Lisp the editor runs and the workspaces it opened hold values `settings.el` does not have.  The
-//! editor sends each set, global or for one project; the hub keeps it as the last good one in `runtime.db`'s `kv`
-//! (`settings-override:global`, `settings-override:<project>`), so it works without an editor after a restart.
+//! editor sends each set, global or for one project; the hub keeps it as the last good one in `decisions.db`
+//! (`vitni::decisions_db`, kind `override`, named `global` or the project), so it works without an editor after a
+//! restart, and after an update that makes `runtime.db` again.
 //!
 //! A value is JSON of the setting's runtime type ([`to_json`] and [`from_json`] are the two directions): the alists
 //! (`agents.profiles`, `agents.routes`, `ai.providers`) are objects (keys come back sorted, JSON
@@ -19,8 +20,9 @@ use serde_json::{Map, Value, json};
 use super::profiles::{self, AgentProfile, Alist, OpenRouterRestrictions};
 use super::providers::{ProviderEntry, RoleChain};
 use super::{RUNTIME_NAMES, RuntimeValues};
+use vitni::decisions_db;
 
-/// The `kv` keys' prefix; the rest is `global` or the project.
+/// The `kv` keys' prefix of an older hub; the rest is `global` or the project.
 pub const KV_PREFIX: &str = "settings-override:";
 
 /// One runtime setting's value as the editor sent it.
@@ -610,41 +612,75 @@ impl Overrides {
         }
     }
 
-    /// The sets `runtime.db` keeps.
-    pub async fn load(db: &urdr::Handle) -> Overrides {
-        let rows = db
-            .read(|c| {
-                let mut s =
-                    c.prepare("select key, value from kv where key like 'settings-override:%'")?;
-                let rows = s
-                    .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(rows)
-            })
-            .await;
+    /// The sets `decisions.db` keeps, after the ones an older hub kept in RUNTIME's `kv` moved there ([`adopt`]).
+    pub async fn load(runtime: &urdr::Handle, kept: &urdr::Handle) -> Overrides {
+        adopt(runtime, kept).await;
         let mut out = Overrides::default();
-        match rows {
-            Err(e) => tracing::warn!("runtime.db's kept settings do not read: {e}"),
-            Ok(rows) => {
-                for (key, text) in rows {
-                    let scope = key.trim_start_matches(KV_PREFIX);
-                    match serde_json::from_str::<Vec<Override>>(&text) {
-                        Ok(list) => out.set((scope != "global").then_some(scope), list),
-                        Err(e) => tracing::warn!("the kept settings of {scope} do not read: {e}"),
-                    }
-                }
+        for (scope, text) in decisions_db::all(kept, decisions_db::OVERRIDE).await {
+            match serde_json::from_str::<Vec<Override>>(&text) {
+                Ok(list) => out.set((scope != GLOBAL).then_some(scope.as_str()), list),
+                Err(e) => tracing::warn!("the kept settings of {scope} do not read: {e}"),
             }
         }
         out
     }
 }
 
-/// PROJECT's `kv` key.
-pub fn kv_key(project: Option<&str>) -> String {
-    format!("{KV_PREFIX}{}", project.unwrap_or("global"))
+/// The row name of the global set.
+const GLOBAL: &str = "global";
+
+/// LIST is the set of PROJECT (none: the global one), kept in `decisions.db`: the one writer of the sets. Whether it was
+/// written: a set that was not written is not put in effect.
+pub async fn keep(kept: &urdr::Handle, project: Option<&str>, list: &[Override]) -> bool {
+    decisions_db::put(
+        kept,
+        decisions_db::OVERRIDE,
+        project.unwrap_or(GLOBAL),
+        &to_text(list),
+    )
+    .await
 }
 
-/// LIST as the text `runtime.db` keeps.
+/// The first start of a hub with `decisions.db`: the sets an older hub kept in RUNTIME's `kv` (`settings-override:*`)
+/// move to it, in one transaction and only when it holds no set yet, then leave `kv`. A crash between the two leaves the
+/// old rows unread: the file has sets by then, so they are never taken a second time.
+async fn adopt(runtime: &urdr::Handle, kept: &urdr::Handle) {
+    if decisions_db::holds(kept, decisions_db::OVERRIDE).await {
+        return;
+    }
+    let old = runtime
+        .read(|c| {
+            let mut s =
+                c.prepare("select key, value from kv where key like 'settings-override:%'")?;
+            let rows = s
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await;
+    let old = match old {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!("runtime.db's kept settings do not read: {e}");
+            return;
+        }
+    };
+    if old.is_empty() {
+        return;
+    }
+    let rows: Vec<(String, String)> = old
+        .iter()
+        .map(|(k, v)| (k.trim_start_matches(KV_PREFIX).to_owned(), v.clone()))
+        .collect();
+    if !decisions_db::put_many(kept, decisions_db::OVERRIDE, rows).await {
+        return;
+    }
+    for (key, _) in &old {
+        vitni::kv::kv_del(runtime, key).await;
+    }
+}
+
+/// LIST as the text `decisions.db` keeps.
 pub fn to_text(list: &[Override]) -> String {
     serde_json::to_string(list).expect("overrides serialize")
 }
@@ -655,11 +691,13 @@ mod tests {
     use crate::Settings;
     use std::os::unix::fs::PermissionsExt;
 
-    /// A config folder (settings.toml with TEXT, mode 0600) and `runtime.db`, both in one temp dir.
+    /// A config folder (settings.toml with TEXT, mode 0600), `runtime.db` and `decisions.db`, all in one temp dir.
     struct Rig {
         dir: tempfile::TempDir,
         db: urdr::Handle,
+        kept: urdr::Handle,
         _store: urdr::Store,
+        _decisions: urdr::Store,
     }
 
     fn rig(text: &str) -> Rig {
@@ -668,12 +706,20 @@ mod tests {
         eitri::fs::write(&file, text).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let (_store, db) = vitni::runtime_db::open(dir.path()).unwrap();
-        Rig { dir, db, _store }
+        let (_decisions, kept) = vitni::decisions_db::open(dir.path()).unwrap();
+        Rig {
+            dir,
+            db,
+            kept,
+            _store,
+            _decisions,
+        }
     }
 
     async fn settings(r: &Rig) -> Settings {
         let s = Settings::new();
         s.open(r.dir.path().to_path_buf(), r.db.clone());
+        s.keep_overrides(r.kept.clone());
         s.refresh().await;
         s
     }
@@ -786,6 +832,94 @@ mod tests {
             );
             assert_eq!(roles(&s2, Some("p")), (chain("proj"), true));
             assert!(!default(&s2, Some("q")).1);
+        })
+    }
+
+    /// An update that changes runtime.db's schema makes the file again, empty: the editor's sets are not in that file.
+    #[test]
+    fn the_sets_survive_a_rebuild_of_runtime_db() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let start = |dir: &std::path::Path| {
+                let (runtime_store, db) = vitni::runtime_db::open(dir).unwrap();
+                let (kept_store, kept) = vitni::decisions_db::open(dir).unwrap();
+                let s = Settings::new();
+                s.open(dir.to_path_buf(), db);
+                s.keep_overrides(kept);
+                (runtime_store, kept_store, s)
+            };
+            let (runtime_store, kept_store, s) = start(dir.path());
+            s.refresh().await;
+            s.set_overrides(None, vec![o("agents.default", json!("g"))])
+                .await
+                .unwrap();
+            s.set_overrides(Some("p"), vec![o("ai.roles", chain("proj"))])
+                .await
+                .unwrap();
+            drop(s);
+            decisions_db::end(runtime_store).await;
+            decisions_db::end(kept_store).await;
+            // runtime.db left at a number below its chain's base: the next open makes it again, empty
+            let c = urdr::Connection::open(dir.path().join("runtime.db")).unwrap();
+            c.execute("update meta set value = '6' where key = 'schema'", [])
+                .unwrap();
+            drop(c);
+            let (_runtime_store, _kept_store, again) = start(dir.path());
+            again.refresh().await;
+            assert_eq!(default(&again, None), (json!("g"), true));
+            assert_eq!(roles(&again, Some("p")), (chain("proj"), true));
+        })
+    }
+
+    /// The first start of a hub with `decisions.db`: the sets an older hub kept in runtime.db's `kv` move to it, in one
+    /// transaction, and leave `kv` (the other keys stay). A later start takes nothing: the file holds sets by then.
+    #[test]
+    fn the_carry_over_moves_the_old_kv_sets_once() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (runtime_store, db) = vitni::runtime_db::open(dir.path()).unwrap();
+            let (kept_store, kept) = vitni::decisions_db::open(dir.path()).unwrap();
+            let global = to_text(&[o("agents.default", json!("old"))]);
+            let project = to_text(&[o("ai.roles", chain("proj"))]);
+            vitni::kv::kv_set(&db, "settings-override:global", &global).await;
+            vitni::kv::kv_set(&db, "settings-override:p", &project).await;
+            vitni::kv::kv_set(&db, "gateway_port", "7").await;
+            let first = Overrides::load(&db, &kept).await;
+            assert_eq!(
+                first.scope(None),
+                Some(&[o("agents.default", json!("old"))][..])
+            );
+            assert_eq!(
+                first.scope(Some("p")),
+                Some(&[o("ai.roles", chain("proj"))][..])
+            );
+            for key in ["settings-override:global", "settings-override:p"] {
+                assert_eq!(vitni::kv::kv_get(&db, key).await, None, "{key} moved");
+            }
+            assert_eq!(
+                vitni::kv::kv_get(&db, "gateway_port").await.as_deref(),
+                Some("7"),
+                "the other keys stay"
+            );
+            // a row that appears in `kv` later is left where it is
+            vitni::kv::kv_set(
+                &db,
+                "settings-override:global",
+                &to_text(&[o("agents.default", json!("new"))]),
+            )
+            .await;
+            let second = Overrides::load(&db, &kept).await;
+            assert_eq!(
+                second.scope(None),
+                Some(&[o("agents.default", json!("old"))][..])
+            );
+            assert!(
+                vitni::kv::kv_get(&db, "settings-override:global")
+                    .await
+                    .is_some()
+            );
+            decisions_db::end(runtime_store).await;
+            decisions_db::end(kept_store).await;
         })
     }
 
@@ -922,7 +1056,7 @@ mod tests {
             }
             s.refresh().await;
             let mem = saman::lock(&s.overrides).scope(None).unwrap().to_vec();
-            let kept = Overrides::load(&r.db).await;
+            let kept = Overrides::load(&r.db, &r.kept).await;
             assert_eq!(kept.scope(None), Some(mem.as_slice()), "kv and memory");
             let cur = s.current();
             assert_eq!(

@@ -44,17 +44,20 @@ pub(super) struct Rig {
     pub(super) dir: tempfile::TempDir,
     pub(super) plugins: Plugins,
     _store: urdr::Store,
+    _decisions: urdr::Store,
 }
 
 pub(super) async fn rig(approved: &[&str]) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
+    let (decisions, kept) = vitni::decisions_db::open(dir.path()).unwrap();
     let settings = Arc::new(Settings::new());
     settings.open(dir.path().to_path_buf(), db.clone());
+    settings.keep_overrides(kept.clone());
     settings.refresh().await;
     let plugins = Plugins::default();
     let root = dir.path().join("data").join("plugins");
-    plugins.open(root.clone(), db, settings.clone());
+    plugins.open(root.clone(), db, kept, settings.clone());
     for name in approved {
         let from = fixture(name);
         let to = root.join(name);
@@ -83,6 +86,7 @@ pub(super) async fn rig(approved: &[&str]) -> Rig {
         dir,
         plugins,
         _store: store,
+        _decisions: decisions,
     }
 }
 

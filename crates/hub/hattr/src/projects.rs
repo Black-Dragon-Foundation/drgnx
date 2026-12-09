@@ -40,6 +40,9 @@ struct Hub {
     dir: tempfile::TempDir,
     s: Settings,
     _store: urdr::Store,
+    /// `decisions.db`, where the editor's sets are kept.
+    kept: urdr::Handle,
+    _decisions: urdr::Store,
     /// work.db's store, which holds the project table the settings ask through their door.
     work: norn::store::CoordDb,
 }
@@ -47,15 +50,19 @@ struct Hub {
 fn hub() -> Hub {
     let dir = tempfile::tempdir().unwrap();
     let (_store, db) = vitni::runtime_db::open(dir.path()).unwrap();
+    let (_decisions, kept) = vitni::decisions_db::open(dir.path()).unwrap();
     let s = Settings::new();
     let work = norn::store::CoordDb::spawn(dir.path().join(norn::schema::FILE));
     s.bind_projects(norn::project::Door::new(work.clone()));
     s.open(dir.path().to_path_buf(), db);
+    s.keep_overrides(kept.clone());
     saman::block_on_current(s.refresh());
     Hub {
         dir,
         s,
         _store,
+        kept,
+        _decisions,
         work,
     }
 }
@@ -386,6 +393,7 @@ fn a_held_value_is_not_kept_and_an_applied_one_is() {
     let (_store, db) = vitni::runtime_db::open(h.dir.path()).unwrap();
     let s2 = Settings::new();
     s2.open(h.dir.path().to_path_buf(), db);
+    s2.keep_overrides(h.kept.clone());
     saman::block_on_current(s2.refresh());
     assert!(s2.values_for(None).search_off);
     assert_eq!(default_profile(&s2), None);

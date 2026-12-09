@@ -15,4 +15,4 @@
 {"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params", "path": "name"}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "plugins/list", "params": {}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"plugins": [{"name": "alpha", "state": "unapproved"}]}}, "within_ms": 10000}
-{"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select count(*) from plugin where approved_hash is not null", "rows": [[0]]}
+{"do": "sql_expect", "path": "$STATE/hub/decisions.db", "sql": "select count(*) from decision where kind = 'approval'", "rows": [[0]]}

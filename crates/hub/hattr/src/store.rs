@@ -205,6 +205,9 @@ pub struct Settings {
     reading: tokio::sync::Mutex<()>,
     /// The config folder and `runtime.db`, once the server opened it.
     store: OnceLock<(PathBuf, urdr::Handle)>,
+    /// `decisions.db`, where the editor's sets are kept ([`Settings::keep_overrides`]); none in a test front that keeps
+    /// them in memory only.
+    decided: OnceLock<urdr::Handle>,
     /// Norn's door to the project table: the one definition of which project a folder is in
     /// ([`Settings::bind_projects`]). The levels are keyed by the id it mints; these settings keep no definition of their
     /// own.
@@ -259,6 +262,7 @@ impl Settings {
             read_once: AtomicBool::new(false),
             reading: tokio::sync::Mutex::new(()),
             store: OnceLock::new(),
+            decided: OnceLock::new(),
             door: OnceLock::new(),
             bus: OnceLock::new(),
             version: AtomicU64::new(0),
@@ -315,6 +319,12 @@ impl Settings {
     pub fn open(&self, config_dir: PathBuf, runtime: urdr::Handle) {
         load::attach_config(&self.stack, &config_dir);
         annall::done(self.store.set((config_dir, runtime)), "mod");
+    }
+
+    /// The editor's sets are kept in KEPT (`decisions.db`) from now on, and read from it at the first
+    /// [`Settings::refresh`]: call it before that. A front without it keeps them in memory only.
+    pub fn keep_overrides(&self, kept: urdr::Handle) {
+        annall::done(self.decided.set(kept), "settings");
     }
 
     pub fn current(&self) -> Arc<Current> {
@@ -943,19 +953,21 @@ impl Settings {
         self.store_set(project, list).await
     }
 
-    /// LIST as PROJECT's whole set: kept in `kv`, put on the stack as the `override` level, in effect at once. The write
-    /// comes first: when it fails, the call fails, and nothing is put in effect or published.
+    /// LIST as PROJECT's whole set: kept in `decisions.db`, put on the stack as the `override` level, in effect at once. The
+    /// write comes first: when it fails, the call fails, and nothing is put in effect or published.
     async fn store_set(
         &self,
         project: Option<&str>,
         list: Vec<Override>,
     ) -> Result<u64, runstav::wire::Error> {
-        // one at a time with refresh and each other: the kv row and memory hold the same last set
+        // one at a time with refresh and each other: the kept row and memory hold the same last set
         let _one = self.reading.lock().await;
-        if let Some((_, db)) = self.store.get() {
-            vitni::kv::kv_try_set(db, &overrides::kv_key(project), &overrides::to_text(&list))
-                .await
-                .map_err(|e| stofn::errors::internal(format!("the overrides are not kept: {e}")))?;
+        if let Some(kept) = self.decided.get()
+            && !overrides::keep(kept, project, &list).await
+        {
+            return Err(stofn::errors::internal(
+                "the overrides are not kept: decisions.db did not take the write",
+            ));
         }
         let n = list.len() as u64;
         self.mirror(project, &list);
@@ -1112,8 +1124,10 @@ impl Settings {
             return Vec::new();
         };
         let _one = self.reading.lock().await;
-        if !self.overrides_loaded.swap(true, Ordering::Relaxed) {
-            let kept = overrides::Overrides::load(db).await;
+        if !self.overrides_loaded.swap(true, Ordering::Relaxed)
+            && let Some(decided) = self.decided.get()
+        {
+            let kept = overrides::Overrides::load(db, decided).await;
             let scopes: Vec<Option<&str>> = std::iter::once(None)
                 .chain(kept.projects().map(Some))
                 .collect();

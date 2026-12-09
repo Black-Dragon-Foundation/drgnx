@@ -323,17 +323,19 @@ It runs nothing; it hands the host the plugins it would run.
   `--replace`, which puts the new files in the folder's place whole. `list` asks the hub; `remove NAME` deletes the
   folder. A running hub is told afterwards (`plugins/list`), so its card appears at once.
 - **`Plugins::sync`** runs at hub start and at every `plugins/list`: `brokkr::scan` of the folder, the rows of
-  `runtime.db`'s `plugin` table (migration 10: `name`, `hash`, `approved_hash`, `approved_at`, `enabled`,
-  `approved_reach`), and the five states: `unapproved` (no `approved_hash`), `changed` (`approved_hash` is not the hash
-  on disk), `disabled` (`enabled` is 0), `approved`, and `broken` (the manifest does not read; `problem` says why). The
-  hash on disk is stored at each look; a row is dropped, with the plugin's `plugin_kv` rows, when its folder is gone.
+  the approvals (`decisions.db`, kind `approval`, one JSON row for each plugin: `approved_hash`, `approved_at`, `enabled`,
+  `approved_reach`: a source store, so an update that makes `runtime.db` again keeps them; an older hub kept them in
+  `runtime.db`'s `plugin` table, and the first start moves them), and the five states: `unapproved` (no `approved_hash`),
+  `changed` (`approved_hash` is not the hash on disk), `disabled` (`enabled` is false), `approved`, and `broken` (the
+  manifest does not read; `problem` says why). The hash on disk is stored at each look in `runtime.db`'s `plugin` table;
+  when a plugin's folder is gone, its approval, its row there and its `plugin_kv` rows are dropped.
   It returns the rows and what changed since the last look; the methods turn changes into one `bus/change` of `plugins` and cards.
 - **`plugins/approve {name, hash}`** (user class only) reads the folder again and refuses a hash that is not the files'
   now (`invalid-params` at `hash`; a name not installed or broken at `name`). It stores the hash and the manifest's
   whole reach as JSON (`approved_reach`), so that a `changed` plugin's `plugins/list` entry carries
   `approved_reach: {abilities, hosts, hooks: [{point, verdicts, tool_kinds, tools, paths, advisory}], kv_bytes}` beside
   the reach it asks for now (`kv_bytes`, the store's size, is absent from a reach stored before the hub kept it; the page's
-  diff says a hook that stopped being advisory and a bigger store). `plugins/disable {name}` sets `enabled` to 0. Neither is reachable by an agent connection (the class
+  diff says a hook that stopped being advisory and a bigger store). `plugins/disable {name}` sets `enabled` to false. Neither is reachable by an agent connection (the class
   matrix) or by a tool.
 - **Cards:** one card of kind `plugin` for each plugin that is `unapproved` or `changed`, with
   `data: {plugin, hash, why: "unapproved" | "changed", choices: ["review"]}`. A card is raised when the state is entered
