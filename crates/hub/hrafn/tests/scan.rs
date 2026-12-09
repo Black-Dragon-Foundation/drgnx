@@ -76,7 +76,7 @@ fn a_streamed_first_hit_reads_only_the_files_it_needs() {
 }
 
 /// A row whose file's status is the row's is trusted: no hash. A racy row is hashed, and a restamp after the window
-/// makes it clean. A file changed under the row is found by the status and the hash, and `moved`.
+/// makes it clean. A file changed under the row is found by the status and the hash, and searched in its newer bytes (`newer`).
 #[test]
 fn a_clean_row_is_not_hashed_and_a_racy_one_is_until_it_is_restamped() {
     saman::block_on_current(async {
@@ -109,8 +109,10 @@ fn a_clean_row_is_not_hashed_and_a_racy_one_is_until_it_is_restamped() {
         let f = eitri::open_existing(&r.root.join("c/needle.md")).unwrap();
         f.set_modified(before).unwrap();
         let changed = r.scan(&q("noodle")).await;
-        assert!(changed.hits.is_empty(), "{changed:?}");
-        assert_eq!(changed.moved, ["c/needle.md"], "{changed:?}");
+        assert_eq!(changed.newer, ["c/needle.md"], "{changed:?}");
+        assert!(changed.moved.is_empty(), "{changed:?}");
+        let paths: Vec<&str> = changed.hits.iter().map(|h| h.path.as_str()).collect();
+        assert_eq!(paths, ["c/needle.md"], "the newer bytes are searched");
     });
 }
 

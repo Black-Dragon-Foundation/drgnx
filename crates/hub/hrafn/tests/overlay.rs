@@ -76,22 +76,25 @@ impl Fixture {
                 .await
                 .unwrap(),
         );
-        let gitdir = git_out(&t, &["rev-parse", "--git-dir"]);
-        let tree = store
-            .tree_open("wt-t", t.to_str().unwrap(), &gitdir, DoorKind::Cli)
-            .await
-            .unwrap();
-        let f = Fixture {
+        // the base is built before the tree is registered: a tree registered earlier follows the base's first rows
+        // (a tombstone for each file it does not hold yet) until its seed ends, as a tree being seeded must
+        let mut f = Fixture {
             _dir: dir,
             main,
             t,
             store,
-            tree,
+            tree: TreeId(0),
             config,
             repo: Default::default(),
             allow,
         };
         f.refresh_base().await;
+        let gitdir = git_out(&f.t, &["rev-parse", "--git-dir"]);
+        f.tree = f
+            .store
+            .tree_open("wt-t", f.t.to_str().unwrap(), &gitdir, DoorKind::Cli)
+            .await
+            .unwrap();
         f
     }
 
