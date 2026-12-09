@@ -131,7 +131,7 @@ fn run_fd(spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outcome {
     let mut child = draugr::spawn_std(&spec, &opts).unwrap();
     drop(spec);
     let mut out = child.stdout.take().unwrap();
-    let out = saman::spawn_thread("sandbox-inner-out", move || {
+    let out = saman::spawn_thread("sandbox-inner-out", move |_b| {
         let mut s = String::new();
         annall::done(out.read_to_string(&mut s), "sandbox_inner");
         s
@@ -140,7 +140,7 @@ fn run_fd(spec_fd: OwnedFd, cmd: &[&str], o: Opts) -> Outcome {
     let err_buf = Arc::new(Mutex::new(String::new()));
     let mut err = child.stderr.take().unwrap();
     let eb = Arc::clone(&err_buf);
-    let err = saman::spawn_thread("sandbox-inner-err", move || {
+    let err = saman::spawn_thread("sandbox-inner-err", move |_b| {
         let mut chunk = [0u8; 4096];
         while let Ok(n @ 1..) = err.read(&mut chunk) {
             saman::lock(&eb).push_str(&String::from_utf8_lossy(&chunk[..n]));
@@ -508,7 +508,7 @@ fn supervise(sock: &Path, shut: bool) -> std::thread::JoinHandle<AtSocket> {
     use gleipnir::trace as gt;
     use std::io::Write;
     let l = std::os::unix::net::UnixListener::bind(sock).unwrap();
-    saman::spawn_thread("supervise", move || {
+    saman::spawn_thread("supervise", move |_b| {
         let Ok((s, _)) = l.accept() else {
             return AtSocket::Nothing;
         };
@@ -565,180 +565,189 @@ fn supervised(sock: &Path, h: std::thread::JoinHandle<AtSocket>) -> AtSocket {
 /// the listener). A listener whose fd cannot reach the supervisor stops the setup: 125, and the program never runs.
 #[test]
 fn a_whole_tree_spec_hands_its_listener_over() {
-    if !landlock_here("a_whole_tree_spec_hands_its_listener_over") {
-        return;
-    }
-    let dir = fixture();
-    let root = dir.path().canonicalize().unwrap();
-    let marker = root.join("marker");
-    eitri::fs::write(&marker, "seen\n").unwrap();
-    let sock = root.join("trace.sock");
-    let mut s = spec(&root);
-    s.landlock.unix_connect_roots = vec![sock.clone()];
-    s.trace_tree = Some(sock.clone());
-    let status = ["/usr/bin/cat", "/proc/self/status"];
-    let control = run(
-        &s,
-        &status,
-        Opts {
-            bare: true,
-            ..Opts::default()
-        },
-    );
-    let script = format!(
-        "/usr/bin/cat {}; /usr/bin/cat /proc/self/status",
-        marker.display()
-    );
-    let cmd = ["/bin/sh", "-c", script.as_str()];
-    let h = supervise(&sock, false);
-    let o = run(&s, &cmd, Opts::default());
-    let seen = supervised(&sock, h);
-    assert!(o.status.is_ok(), "{:?}: {}", o.status, o.stderr);
-    assert_eq!(o.code, Some(0), "{}", o.stderr);
-    let AtSocket::Traced { hello, opens } = seen else {
-        panic!(
-            "the listener never reached the supervisor: {seen:?}; stderr {}",
-            o.stderr
+    saman::entry(|b| {
+        if !landlock_here("a_whole_tree_spec_hands_its_listener_over") {
+            return;
+        }
+        let dir = fixture();
+        let root = dir.path().canonicalize().unwrap();
+        let marker = root.join("marker");
+        eitri::fs::write(b, &marker, "seen\n").unwrap();
+        let sock = root.join("trace.sock");
+        let mut s = spec(&root);
+        s.landlock.unix_connect_roots = vec![sock.clone()];
+        s.trace_tree = Some(sock.clone());
+        let status = ["/usr/bin/cat", "/proc/self/status"];
+        let control = run(
+            &s,
+            &status,
+            Opts {
+                bare: true,
+                ..Opts::default()
+            },
         );
-    };
-    assert_eq!(hello.scope, gleipnir::trace::Scope::Tree);
-    assert_eq!(hello.command, cmd.join(" "));
-    assert!(
-        opens
+        let script = format!(
+            "/usr/bin/cat {}; /usr/bin/cat /proc/self/status",
+            marker.display()
+        );
+        let cmd = ["/bin/sh", "-c", script.as_str()];
+        let h = supervise(&sock, false);
+        let o = run(&s, &cmd, Opts::default());
+        let seen = supervised(&sock, h);
+        assert!(o.status.is_ok(), "{:?}: {}", o.status, o.stderr);
+        assert_eq!(o.code, Some(0), "{}", o.stderr);
+        let AtSocket::Traced { hello, opens } = seen else {
+            panic!(
+                "the listener never reached the supervisor: {seen:?}; stderr {}",
+                o.stderr
+            );
+        };
+        assert_eq!(hello.scope, gleipnir::trace::Scope::Tree);
+        assert_eq!(hello.command, cmd.join(" "));
+        assert!(
+            opens
+                .iter()
+                .any(|p| p.full().as_deref() == Some(marker.as_path())),
+            "the child's open of the marker was notified: {opens:?}"
+        );
+        let landlock_opens: Vec<_> = opens
             .iter()
-            .any(|p| p.full().as_deref() == Some(marker.as_path())),
-        "the child's open of the marker was notified: {opens:?}"
-    );
-    let landlock_opens: Vec<_> = opens
-        .iter()
-        .filter(|p| {
-            p.flags & libc::O_PATH as u64 != 0
-                && [Path::new("/"), root.as_path()].contains(&p.path.as_path())
-        })
-        .collect();
-    assert_eq!(landlock_opens.len(), 0, "{landlock_opens:?}");
-    let filters = |out: &str| status_field(out, "Seccomp_filters:").unwrap();
-    assert_eq!(
-        filters(&o.stdout),
-        filters(&control.stdout) + 2,
-        "Gleipnir's filter and the listener's"
-    );
-    assert_eq!(status_field(&o.stdout, "NoNewPrivs:"), Some(1));
-    // The fd cannot arrive (the supervisor's read side is shut before it answers): setup fails, nothing runs.
-    std::fs::remove_file(&sock).unwrap();
-    let touched = root.join("touched");
-    let h = supervise(&sock, true);
-    let o = run(
-        &s,
-        &["/usr/bin/touch", touched.to_str().unwrap()],
-        Opts::default(),
-    );
-    let seen = supervised(&sock, h);
-    let AtSocket::Shut { hello, .. } = &seen else {
-        panic!("the helper never offered: {seen:?}; stderr {}", o.stderr);
-    };
-    assert!(hello.contains(r#""scope":"tree""#), "{hello}");
-    let r = refusal(&o);
-    assert_eq!(r.rule, Rule::Setup);
-    assert!(
-        r.message.contains("trace:") && r.message.contains("did not reach the supervisor"),
-        "{}",
-        r.message
-    );
-    assert_eq!(o.code, Some(inner::EXIT_SETUP));
-    assert!(!touched.exists(), "nothing was exec'd");
+            .filter(|p| {
+                p.flags & libc::O_PATH as u64 != 0
+                    && [Path::new("/"), root.as_path()].contains(&p.path.as_path())
+            })
+            .collect();
+        assert_eq!(landlock_opens.len(), 0, "{landlock_opens:?}");
+        let filters = |out: &str| status_field(out, "Seccomp_filters:").unwrap();
+        assert_eq!(
+            filters(&o.stdout),
+            filters(&control.stdout) + 2,
+            "Gleipnir's filter and the listener's"
+        );
+        assert_eq!(status_field(&o.stdout, "NoNewPrivs:"), Some(1));
+        // The fd cannot arrive (the supervisor's read side is shut before it answers): setup fails, nothing runs.
+        std::fs::remove_file(&sock).unwrap();
+        let touched = root.join("touched");
+        let h = supervise(&sock, true);
+        let o = run(
+            &s,
+            &["/usr/bin/touch", touched.to_str().unwrap()],
+            Opts::default(),
+        );
+        let seen = supervised(&sock, h);
+        let AtSocket::Shut { hello, .. } = &seen else {
+            panic!("the helper never offered: {seen:?}; stderr {}", o.stderr);
+        };
+        assert!(hello.contains(r#""scope":"tree""#), "{hello}");
+        let r = refusal(&o);
+        assert_eq!(r.rule, Rule::Setup);
+        assert!(
+            r.message.contains("trace:") && r.message.contains("did not reach the supervisor"),
+            "{}",
+            r.message
+        );
+        assert_eq!(o.code, Some(inner::EXIT_SETUP));
+        assert!(!touched.exists(), "nothing was exec'd");
+    })
+    .unwrap();
 }
 
 /// The reduced run path end to end (ABI 9): a validated reduced spec, `reduced::inner_spec` and `prepare`, the
 /// helper spawned as a session leader. The program writes its write root and nothing else, and reaches no TCP port.
 #[test]
 fn a_reduced_run_end_to_end() {
-    let abi = landlock::kernel_abi();
-    if abi < 9 {
-        annall::err_line(&format!(
-            "SKIP a_reduced_run_end_to_end: the kernel's Landlock ABI is {abi}, this needs 9"
-        ));
-        return;
-    }
-    use gleipnir::backend::linux::reduced;
-    use gleipnir::{Layers, Net, Spec, Target};
-    let dir = fixture();
-    let root = dir.path().canonicalize().unwrap();
-    for d in ["home", "w", "t", "out"] {
-        std::fs::create_dir(root.join(d)).unwrap();
-    }
-    let ctx = gleipnir::validate::Context {
-        home: root.join("home"),
-        ..Default::default()
-    };
-    let s = Spec {
-        read: vec![],
-        write: vec![root.join("w")],
-        hide: vec![],
-        sockets: vec![],
-        binds: vec![],
-        home: None,
-        run: None,
-        env: vec![("PATH".into(), "/usr/bin".into())],
-        chdir: root.join("w"),
-        net: Net::Shared,
-        tmp: Some(root.join("t")),
-        layers: Layers::for_target(Target::LinuxReduced),
-        extra_tcp_ports: vec![],
-        rlimits: None,
-        trace: Default::default(),
-        browser: None,
-    };
-    let valid = gleipnir::validate::validate(s, &ctx, Target::LinuxReduced).unwrap();
-    let inner = reduced::inner_spec(&valid, Path::new(HELPER), &["relay".into()]).unwrap();
-    let out = root.join("out");
-    // A listener made outside: unconfined, the connect would complete (the backlog takes it).
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let script = format!(
-        "echo in > f && pwd && (echo x > {o}/f) 2>/dev/null || echo out-refused; \
+    saman::entry(|b| {
+        let abi = landlock::kernel_abi();
+        if abi < 9 {
+            annall::err_line(&format!(
+                "SKIP a_reduced_run_end_to_end: the kernel's Landlock ABI is {abi}, this needs 9"
+            ));
+            return;
+        }
+        use gleipnir::backend::linux::reduced;
+        use gleipnir::{Layers, Net, Spec, Target};
+        let dir = fixture();
+        let root = dir.path().canonicalize().unwrap();
+        for d in ["home", "w", "t", "out"] {
+            std::fs::create_dir(root.join(d)).unwrap();
+        }
+        let ctx = gleipnir::validate::Context {
+            home: root.join("home"),
+            ..Default::default()
+        };
+        let s = Spec {
+            read: vec![],
+            write: vec![root.join("w")],
+            hide: vec![],
+            sockets: vec![],
+            binds: vec![],
+            home: None,
+            run: None,
+            env: vec![("PATH".into(), "/usr/bin".into())],
+            chdir: root.join("w"),
+            net: Net::Shared,
+            tmp: Some(root.join("t")),
+            layers: Layers::for_target(Target::LinuxReduced),
+            extra_tcp_ports: vec![],
+            rlimits: None,
+            trace: Default::default(),
+            browser: None,
+        };
+        let valid = gleipnir::validate::validate(s, &ctx, Target::LinuxReduced).unwrap();
+        let inner = reduced::inner_spec(&valid, Path::new(HELPER), &["relay".into()]).unwrap();
+        let out = root.join("out");
+        // A listener made outside: unconfined, the connect would complete (the backlog takes it).
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let script = format!(
+            "echo in > f && pwd && (echo x > {o}/f) 2>/dev/null || echo out-refused; \
          (exec 3<>/dev/tcp/127.0.0.1/{p}) 2>/dev/null || echo tcp-refused",
-        o = out.display(),
-        p = listener.local_addr().unwrap().port()
-    );
-    let run = reduced::prepare(
-        &inner,
-        Path::new(HELPER),
-        &["sandbox-inner".into()],
-        &["/bin/bash".into(), "-c".into(), script],
-    )
+            o = out.display(),
+            p = listener.local_addr().unwrap().port()
+        );
+        let run = reduced::prepare(
+            &inner,
+            Path::new(HELPER),
+            &["sandbox-inner".into()],
+            &["/bin/bash".into(), "-c".into(), script],
+        )
+        .unwrap();
+        assert_eq!(run.fds.len(), 2);
+        let mut fds = run.fds.into_iter();
+        let (spec_fd, _) = fds.next().unwrap();
+        // The prepared argv is what run_fd passes; run it the way Task 13 will (setsid before exec).
+        let args: Vec<String> = run
+            .args
+            .iter()
+            .map(|a| a.to_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(&args[..4], ["sandbox-inner", "--spec-fd", "3", "--"]);
+        let cmd: Vec<&str> = args[4..].iter().map(String::as_str).collect();
+        drop((fds, run.status));
+        let o = run_fd(
+            spec_fd,
+            &cmd,
+            Opts {
+                setsid: true,
+                ..Opts::default()
+            },
+        );
+        let l = o
+            .status
+            .as_ref()
+            .unwrap_or_else(|r| panic!("{r}: {}", o.stderr));
+        assert_eq!((l.landlock_abi, l.new_session, l.relay), (9, true, false));
+        assert_eq!(o.code, Some(0), "{}", o.stderr);
+        assert_eq!(
+            o.stdout,
+            format!("{}\nout-refused\ntcp-refused\n", root.join("w").display())
+        );
+        assert_eq!(
+            eitri::fs::read_to_string(b, root.join("w/f")).unwrap(),
+            "in\n"
+        );
+        assert!(!out.join("f").exists());
+    })
     .unwrap();
-    assert_eq!(run.fds.len(), 2);
-    let mut fds = run.fds.into_iter();
-    let (spec_fd, _) = fds.next().unwrap();
-    // The prepared argv is what run_fd passes; run it the way Task 13 will (setsid before exec).
-    let args: Vec<String> = run
-        .args
-        .iter()
-        .map(|a| a.to_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(&args[..4], ["sandbox-inner", "--spec-fd", "3", "--"]);
-    let cmd: Vec<&str> = args[4..].iter().map(String::as_str).collect();
-    drop((fds, run.status));
-    let o = run_fd(
-        spec_fd,
-        &cmd,
-        Opts {
-            setsid: true,
-            ..Opts::default()
-        },
-    );
-    let l = o
-        .status
-        .as_ref()
-        .unwrap_or_else(|r| panic!("{r}: {}", o.stderr));
-    assert_eq!((l.landlock_abi, l.new_session, l.relay), (9, true, false));
-    assert_eq!(o.code, Some(0), "{}", o.stderr);
-    assert_eq!(
-        o.stdout,
-        format!("{}\nout-refused\ntcp-refused\n", root.join("w").display())
-    );
-    assert_eq!(eitri::fs::read_to_string(root.join("w/f")).unwrap(), "in\n");
-    assert!(!out.join("f").exists());
 }
 
 fn abi9_here(test: &str) -> bool {

@@ -20,9 +20,9 @@ use support::{FAILED_AFTER, Hub, Root};
 const CALL: Duration = Duration::from_secs(30);
 
 /// A git repository at DIR holding one file.
-fn repo(dir: &Path) {
+fn repo(b: &saman::Blocking, dir: &Path) {
     std::fs::create_dir_all(dir).unwrap();
-    eitri::fs::write(dir.join("a.rs"), "fn alpha() {}\n").unwrap();
+    eitri::fs::write(b, dir.join("a.rs"), "fn alpha() {}\n").unwrap();
     for args in [
         &["init", "-q"][..],
         &["add", "-A"],
@@ -33,19 +33,19 @@ fn repo(dir: &Path) {
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(args)
-            .status()
+            .status(b)
             .unwrap();
         assert!(st.success(), "git {args:?}");
     }
 }
 
 /// A project of the stand-in machine, and the real hub running on it.
-fn machine() -> (Root, PathBuf, Hub) {
-    let root = Root::new();
+fn machine(b: &saman::Blocking) -> (Root, PathBuf, Hub) {
+    let root = Root::new(b);
     let proj = root.dir.path().join("h").join("proj");
-    repo(&proj);
+    repo(b, &proj);
     let mut hub = Hub::start(&root, 1);
-    hub.wait_ready(&root.socket());
+    hub.wait_ready(b, &root.socket());
     (root, proj, hub)
 }
 

@@ -179,20 +179,20 @@ impl hrafn::Watch for Feed {
     fn remove_tree(&self, _key: &str) {}
 }
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let st = ratatoskr::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .status()
+        .status(b)
         .unwrap();
     assert!(st.success(), "git {args:?}");
 }
 
 /// A sysfs with the AC adapter and a battery, on AC or not.
-fn power(on_ac: bool) -> TempDir {
+fn power(b: &saman::Blocking, on_ac: bool) -> TempDir {
     let d = tempfile::tempdir().unwrap();
     let ps = d.path().join("class/power_supply");
     for (name, ty, online) in [
@@ -200,8 +200,8 @@ fn power(on_ac: bool) -> TempDir {
         ("BAT0", "Battery", "1"),
     ] {
         std::fs::create_dir_all(ps.join(name)).unwrap();
-        eitri::fs::write(ps.join(name).join("type"), format!("{ty}\n")).unwrap();
-        eitri::fs::write(ps.join(name).join("online"), format!("{online}\n")).unwrap();
+        eitri::fs::write(b, ps.join(name).join("type"), format!("{ty}\n")).unwrap();
+        eitri::fs::write(b, ps.join(name).join("online"), format!("{online}\n")).unwrap();
     }
     d
 }
@@ -220,10 +220,11 @@ async fn fixture(sources: Vec<Arc<dyn Source>>, power_root: &Path, permits: usiz
     std::fs::create_dir_all(root.join("core")).unwrap();
     git(&root, &["init", "-q", "-b", "main"]);
     for (i, word) in ["alpha", "beta", "gamma"].iter().enumerate() {
-        eitri::fs::write(
+        eitri::fs::write_async(
             root.join(format!("core/{word}.el")),
             format!(";;; {word}.el\n(defun {word}-run () \"Run {word}.\" {i})\n"),
         )
+        .await
         .unwrap();
     }
     git(&root, &["add", "-A"]);
@@ -309,11 +310,11 @@ async fn until(what: &str, f: impl Fn() -> bool) {
 }
 
 /// REL with TEXT appended.
-fn append(root: &Path, rel: &str, text: &str) {
+fn append(b: &saman::Blocking, root: &Path, rel: &str, text: &str) {
     let path = root.join(rel);
-    let mut t = eitri::fs::read_to_string(&path).unwrap();
+    let mut t = eitri::fs::read_to_string(b, &path).unwrap();
     t.push_str(text);
-    eitri::fs::write(&path, t).unwrap();
+    eitri::fs::write(b, &path, t).unwrap();
 }
 
 /// The texts the project's cache of the test model still lacks.
@@ -459,12 +460,12 @@ fn an_unchanged_tree_embeds_nothing_at_query_time() {
 // ---- Task 35: embed on save ----
 
 /// A project watched through a [`Feed`]; the sender of its events.
-fn watched(p: &Project) -> Sender<WatchEvent> {
-    watched_with(p, Vec::new())
+fn watched(b: &saman::Blocking, p: &Project) -> Sender<WatchEvent> {
+    watched_with(b, p, Vec::new())
 }
 
 /// [`watched`] with EVENTS already in the channel when the watcher is set (they are there when its wake runs a round).
-fn watched_with(p: &Project, events: Vec<WatchEvent>) -> Sender<WatchEvent> {
+fn watched_with(b: &saman::Blocking, p: &Project, events: Vec<WatchEvent>) -> Sender<WatchEvent> {
     let (tx, rx) = channel();
     for e in events {
         tx.send(e).unwrap();
@@ -475,8 +476,8 @@ fn watched_with(p: &Project, events: Vec<WatchEvent>) -> Sender<WatchEvent> {
             rx: Mutex::new(saman::lock(&slot).take()),
         }) as Arc<dyn hrafn::Watch>)
     }));
-    w.add_tree(hrafn::TreeSpec::main(p.root())).unwrap();
-    p.watch(w);
+    w.add_tree(b, hrafn::TreeSpec::main(p.root())).unwrap();
+    p.watch(b, w);
     tx
 }
 
@@ -607,10 +608,11 @@ fn a_burst_of_saves_embeds_the_last_text_once() {
         let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
         let tx = watched(&fx.p);
         for n in 1..=3 {
-            eitri::fs::write(
+            eitri::fs::write_async(
                 fx.root.join("core/alpha.el"),
                 format!(";;; alpha.el\n(defun alpha-run () \"Draft {n}.\" {n})\n"),
             )
+            .await
             .unwrap();
             heard(&fx.p, &tx, saved("core/alpha.el")).await;
             clock::advance(Duration::from_millis(30)).await;
@@ -650,10 +652,11 @@ fn a_branch_switch_goes_through_the_batch_path() {
         let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
         let tx = watched(&fx.p);
         git(&fx.root, &["checkout", "-q", "-b", "other"]);
-        eitri::fs::write(
+        eitri::fs::write_async(
             fx.root.join("core/delta.el"),
             ";;; delta.el\n(defun delta-run () 4)\n",
         )
+        .await
         .unwrap();
         git(&fx.root, &["add", "-A"]);
         git(&fx.root, &["commit", "-q", "-m", "delta"]);

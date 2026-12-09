@@ -37,21 +37,21 @@ fn out(line: &str) {
     annall::out_line(line);
 }
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let st = ratatoskr::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .status()
+        .status(b)
         .unwrap();
     assert!(st.success(), "git {args:?}");
 }
 
 /// A git repository at DIR of this checkout's `crates/hub/hrafn/src` (its `.rs` files, as `src/…`), or of
 /// `DRGNX_TEST_CORPUS` when set (a binary built in a container runs elsewhere, where its build path does not exist).
-fn corpus(dir: &Path) -> Vec<String> {
+fn corpus(b: &saman::Blocking, dir: &Path) -> Vec<String> {
     let from = std::env::var_os("DRGNX_TEST_CORPUS").map_or_else(
         || Path::new(env!("CARGO_MANIFEST_DIR")).join("../hrafn/src"),
         PathBuf::from,
@@ -67,15 +67,15 @@ fn corpus(dir: &Path) -> Vec<String> {
                 let rel = format!("src/{}", p.strip_prefix(&from).unwrap().display());
                 let to = dir.join(&rel);
                 std::fs::create_dir_all(to.parent().unwrap()).unwrap();
-                eitri::fs::write(&to, std::fs::read(&p).unwrap()).unwrap();
+                eitri::fs::write(b, &to, std::fs::read(&p).unwrap()).unwrap();
                 files.push(rel);
             }
         }
     }
     files.sort();
-    git(dir, &["init", "-q"]);
-    git(dir, &["add", "-A"]);
-    git(dir, &["commit", "-q", "-m", "corpus"]);
+    git(b, dir, &["init", "-q"]);
+    git(b, dir, &["add", "-A"]);
+    git(b, dir, &["commit", "-q", "-m", "corpus"]);
     files
 }
 
@@ -185,11 +185,11 @@ pub fn fill_the_suitcase(bag: &mut Vec<String>) {\n    for thing in [\"shirt\", 
 bag.push(thing.to_string());\n    }\n}\n";
 const NEW_FN_QUESTION: &str = "put clothes in luggage for a vacation trip";
 
-fn append(root: &Path, rel: &str, text: &str) {
+fn append(b: &saman::Blocking, root: &Path, rel: &str, text: &str) {
     let p = root.join(rel);
-    let mut t = eitri::fs::read_to_string(&p).unwrap();
+    let mut t = eitri::fs::read_to_string(b, &p).unwrap();
     t.push_str(text);
-    eitri::fs::write(&p, t).unwrap();
+    eitri::fs::write(b, &p, t).unwrap();
 }
 
 #[test]

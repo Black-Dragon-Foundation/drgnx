@@ -97,7 +97,7 @@ impl Worker {
         let stdin = child.stdin.take();
         let out = child.stdout.take().unwrap();
         let (tx, lines) = channel();
-        saman::spawn_thread("search-index-lines", move || {
+        saman::spawn_thread("search-index-lines", move |_b| {
             for line in BufReader::new(out).lines() {
                 let Ok(line) = line else { break };
                 let v: Value =
@@ -133,7 +133,7 @@ impl Worker {
     fn exit(&mut self) -> ExitStatus {
         let mut child = self.child.take().unwrap();
         let (tx, rx) = channel();
-        saman::spawn_thread("search-index-wait", move || {
+        saman::spawn_thread("search-index-wait", move |_b| {
             annall::done(tx.send(child.wait()), "tx send");
         })
         .unwrap();
@@ -312,7 +312,7 @@ fn spec(cache: &Path, power: &Path, test_args: &[&str]) -> WorkerSpec {
 }
 
 /// `<root>/class/power_supply/`: a mains supply, online or not, and a battery.
-fn power(on_ac: bool) -> TempDir {
+fn power(b: &saman::Blocking, on_ac: bool) -> TempDir {
     let d = tempfile::tempdir().unwrap();
     let ps = d.path().join("class/power_supply");
     for (name, ty, online) in [
@@ -320,8 +320,8 @@ fn power(on_ac: bool) -> TempDir {
         ("BAT0", "Battery", "1"),
     ] {
         std::fs::create_dir_all(ps.join(name)).unwrap();
-        eitri::fs::write(ps.join(name).join("type"), format!("{ty}\n")).unwrap();
-        eitri::fs::write(ps.join(name).join("online"), format!("{online}\n")).unwrap();
+        eitri::fs::write(b, ps.join(name).join("type"), format!("{ty}\n")).unwrap();
+        eitri::fs::write(b, ps.join(name).join("online"), format!("{online}\n")).unwrap();
     }
     d
 }
@@ -441,27 +441,27 @@ fn an_idle_exit_of_the_embed_worker_is_not_a_crash() {
     })
 }
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let st = ratatoskr::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(args)
-        .status()
+        .status(b)
         .unwrap();
     assert!(st.success(), "git {args:?}");
 }
 
-fn repo_at(dir: &Path, files: &[(&str, &str)]) {
+fn repo_at(b: &saman::Blocking, dir: &Path, files: &[(&str, &str)]) {
     std::fs::create_dir_all(dir).unwrap();
-    git(dir, &["init", "-q"]);
+    git(b, dir, &["init", "-q"]);
     for (p, c) in files {
         let f = dir.join(p);
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-        eitri::fs::write(f, c).unwrap();
+        eitri::fs::write(b, f, c).unwrap();
     }
-    git(dir, &["add", "-A"]);
-    git(dir, &["commit", "-q", "-m", "one"]);
+    git(b, dir, &["add", "-A"]);
+    git(b, dir, &["commit", "-q", "-m", "one"]);
 }
 
 /// A project of N small Lisp files, one chunk each.
@@ -482,14 +482,14 @@ struct Fixture {
     root: PathBuf,
 }
 
-fn fixture(files: &[(String, String)]) -> Fixture {
+fn fixture(b: &saman::Blocking, files: &[(String, String)]) -> Fixture {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("src/proj");
     let refs: Vec<(&str, &str)> = files
         .iter()
         .map(|(p, c)| (p.as_str(), c.as_str()))
         .collect();
-    repo_at(&root, &refs);
+    repo_at(b, &root, &refs);
     Fixture {
         home,
         state: tempfile::tempdir().unwrap(),
@@ -497,9 +497,14 @@ fn fixture(files: &[(String, String)]) -> Fixture {
     }
 }
 
-fn project_spec(f: &Fixture, embedders: Vec<Arc<WorkerEmbedder>>, power: &Path) -> ProjectSpec {
+fn project_spec(
+    b: &saman::Blocking,
+    f: &Fixture,
+    embedders: Vec<Arc<WorkerEmbedder>>,
+    power: &Path,
+) -> ProjectSpec {
     ProjectSpec {
-        door: norn::project::Door::in_dir(f.state.path()),
+        door: norn::project::Door::in_dir(b, f.state.path()),
         root: f.root.clone(),
         caches: ratatoskr::search::caches::Caches::new(f.state.path()),
         state: f.state.path().to_path_buf(),
@@ -684,7 +689,7 @@ fn denied_root_refused_and_canary_never_embedded() {
 
         // HOME as a repository holding ~/org
         std::fs::remove_dir_all(home.path().join("org/proj/.git")).unwrap();
-        eitri::fs::write(home.path().join("org/notes.org"), format!("* {canary}\n")).unwrap();
+        eitri::fs::write_async(home.path().join("org/notes.org"), format!("* {canary}\n")).await.unwrap();
         repo_at(home.path(), &[("src/a.el", "(defun a-home () 1)\n")]);
         let p = Project::open(spec_for(home.path().to_path_buf()))
             .await
@@ -791,10 +796,11 @@ fn battery_holds_tier2_and_tier1_goes_on() {
         assert_eq!(held.embedded, 0);
         assert_eq!(embedder.facts().spawns, 0, "no worker on battery");
 
-        eitri::fs::write(
+        eitri::fs::write_async(
             f.root.join("core/f1.el"),
             ";;; f1.el\n(defun f1-run () \"Changed.\" 10)\n",
         )
+        .await
         .unwrap();
         assert_eq!(p.refresh_now().await.unwrap().files_changed, 1);
         assert_eq!(p.status().borrow().tier2, Tier2::Waiting(Wait::Battery));
@@ -955,8 +961,9 @@ async fn seeded(p: &Project, root: &Path) -> String {
     v.worktree.expect("a linked worktree has a key")
 }
 
-fn edit(root: &Path, rel: &str, name: &str) {
+fn edit(b: &saman::Blocking, root: &Path, rel: &str, name: &str) {
     eitri::fs::write(
+        b,
         root.join(rel),
         format!(";;; edited\n(defun {name} () \"Edited here.\" 1)\n"),
     )
@@ -1087,7 +1094,7 @@ impl hrafn::Watch for Quiet {
 }
 
 /// The project watched by a double that sends nothing but what a test gives it.
-fn quiet_watch(p: &Project) -> Arc<Quiet> {
+fn quiet_watch(b: &saman::Blocking, p: &Project) -> Arc<Quiet> {
     let (tx, rx) = channel();
     let q = Arc::new(Quiet {
         rx: Mutex::new(Some(rx)),
@@ -1098,8 +1105,8 @@ fn quiet_watch(p: &Project) -> Arc<Quiet> {
     let w = Arc::new(hrafn::ProjectWatch::new(move || {
         Ok(q2.clone() as Arc<dyn hrafn::Watch>)
     }));
-    w.add_tree(hrafn::TreeSpec::main(p.root())).unwrap();
-    p.watch(w);
+    w.add_tree(b, hrafn::TreeSpec::main(p.root())).unwrap();
+    p.watch(b, w);
     q
 }
 
@@ -1153,10 +1160,10 @@ fn files_in_new_directories_are_in_the_next_answer() {
 }
 
 /// A file ROOT/REL, its directories made.
-fn edit_new(root: &Path, rel: &str, name: &str) {
+fn edit_new(b: &saman::Blocking, root: &Path, rel: &str, name: &str) {
     let dir = root.join(rel).parent().unwrap().to_path_buf();
     std::fs::create_dir_all(dir).unwrap();
-    edit(root, rel, name);
+    edit(b, root, rel, name);
 }
 
 /// Pattern D. An edit whose event the watcher dropped is in the next answer: a watched tree is proved at query time, and
@@ -1334,14 +1341,18 @@ fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
                     3 => {
                         // an editor's atomic write: a temporary name, then the target
                         let tmp = t.join(format!("{file}.tmp.{step}"));
-                        eitri::fs::write(&tmp, format!(";;; tmp {tag}\n")).unwrap();
-                        eitri::fs::rename(&tmp, t.join(&file)).unwrap();
+                        eitri::fs::write_async(&tmp, format!(";;; tmp {tag}\n"))
+                            .await
+                            .unwrap();
+                        eitri::fs::rename_async(&tmp, t.join(&file)).await.unwrap();
                     }
                     4 => {
                         // a directory that lives for no time
                         let d = t.join(format!("short-{step}"));
                         std::fs::create_dir(&d).unwrap();
-                        eitri::fs::write(d.join("x.el"), ";;; x\n").unwrap();
+                        eitri::fs::write_async(d.join("x.el"), ";;; x\n")
+                            .await
+                            .unwrap();
                         std::fs::remove_file(d.join("x.el")).unwrap();
                         std::fs::remove_dir(&d).unwrap();
                     }
@@ -1528,7 +1539,9 @@ fn removed_worktree_drops_its_overlay() {
         edit(&trees[1], "core/f0.el", "locked-fn");
         let (a, b) = (seeded(&p, &trees[0]).await, seeded(&p, &trees[1]).await);
         git(&f.root, &["worktree", "lock", trees[1].to_str().unwrap()]);
-        eitri::fs::rename(&trees[1], f.home.path().join("src/moved-away")).unwrap();
+        eitri::fs::rename_async(&trees[1], f.home.path().join("src/moved-away"))
+            .await
+            .unwrap();
         git(
             &f.root,
             &["worktree", "remove", "--force", trees[0].to_str().unwrap()],
@@ -1608,14 +1621,16 @@ fn editing_search_toml_takes_effect_at_the_next_refresh() {
         assert!(base_names(&p).await.contains(&"f1-run".to_string()));
         let toml = f.root.join(".drgnx/search.toml");
         std::fs::create_dir_all(toml.parent().unwrap()).unwrap();
-        eitri::fs::write(&toml, "ignore = [\"core/f1.el\"]\n").unwrap();
+        eitri::fs::write_async(&toml, "ignore = [\"core/f1.el\"]\n")
+            .await
+            .unwrap();
         // f1 goes, and the dot path itself comes in as an unparsed row
         assert_eq!(p.refresh_now().await.unwrap().files_changed, 2);
         let n = base_names(&p).await;
         assert!(!n.contains(&"f1-run".to_string()), "{n:?}");
         assert!(n.contains(&"f0-run".to_string()) && n.contains(&"f2-run".to_string()));
         // a file that cannot be read is an error the listing reports, not the defaults
-        eitri::fs::write(&toml, "ignore = [\n").unwrap();
+        eitri::fs::write_async(&toml, "ignore = [\n").await.unwrap();
         let e = p.refresh_now().await.unwrap_err();
         assert!(e.to_string().contains("search.toml cannot be read"), "{e}");
         std::fs::remove_file(&toml).unwrap();

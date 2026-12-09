@@ -96,29 +96,30 @@ fn ollama_fingerprint_from_show() {
 }
 
 /// A git repository of three small files.
-fn repo(dir: &Path) {
+fn repo(b: &saman::Blocking, dir: &Path) {
     let git = |args: &[&str]| {
         let st = ratatoskr::proc::Command::new("git")
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(args)
-            .status()
+            .status(b)
             .unwrap();
         assert!(st.success(), "git {args:?}");
     };
     std::fs::create_dir_all(dir).unwrap();
     git(&["init", "-q"]);
-    add_files(dir, 3, "one");
+    add_files(b, dir, 3, "one");
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "one"]);
 }
 
-fn add_files(dir: &Path, n: usize, tag: &str) {
+fn add_files(b: &saman::Blocking, dir: &Path, n: usize, tag: &str) {
     for i in 0..n {
         let f = dir.join(format!("core/{tag}{i}.el"));
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         eitri::fs::write(
+            b,
             f,
             format!(";;; {tag}{i}.el\n(defun {tag}{i}-run () \"Run number {i} of {tag}.\" {i})\n"),
         )

@@ -19,12 +19,12 @@ use ratatoskr::runners::job::{Phase, Site, Store};
 use std::path::{Path, PathBuf};
 
 /// `ssh -F <harness config> r1 SCRIPT`'s stdout; panics when it fails.
-fn on_r1(script: &str) -> String {
+fn on_r1(b: &saman::Blocking, script: &str) -> String {
     let config = format!("{}/.ssh/config", std::env::var(stig::HOME_VAR).unwrap());
     let out = ratatoskr::proc::Command::new("ssh")
         .args(["-F", &config, "-o", "BatchMode=yes", "r1"])
         .arg(script)
-        .output()
+        .output(b)
         .expect("ssh");
     assert!(
         out.status.success(),
@@ -46,13 +46,13 @@ fn hub_binary() -> PathBuf {
 }
 
 /// `ratatoskr ARGS` against ROOT's hub, in DIR: its exit status and its output.
-fn cli(root: &Root, bin: &Path, dir: &Path, args: &[&str]) -> (i32, String) {
+fn cli(b: &saman::Blocking, root: &Root, bin: &Path, dir: &Path, args: &[&str]) -> (i32, String) {
     let out = ratatoskr::proc::Command::new(bin)
         .args(args)
         .env_clear()
         .envs(root.vars())
         .current_dir(dir)
-        .output()
+        .output(b)
         .unwrap_or_else(|e| panic!("ratatoskr {args:?}: {e}"));
     let text = format!(
         "{}{}",
@@ -63,14 +63,14 @@ fn cli(root: &Root, bin: &Path, dir: &Path, args: &[&str]) -> (i32, String) {
 }
 
 /// `ratatoskr ARGS` that must succeed: its output.
-fn ok(root: &Root, bin: &Path, dir: &Path, args: &[&str]) -> String {
-    let (rc, text) = cli(root, bin, dir, args);
+fn ok(b: &saman::Blocking, root: &Root, bin: &Path, dir: &Path, args: &[&str]) -> String {
+    let (rc, text) = cli(b, root, bin, dir, args);
     assert_eq!(rc, 0, "ratatoskr {args:?}: {text}");
     text
 }
 
 /// Git ARGS in DIR.
-fn git(dir: &Path, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let mut all = vec![
         "-c",
         "user.name=t",
@@ -83,7 +83,7 @@ fn git(dir: &Path, args: &[&str]) {
     let out = ratatoskr::proc::Command::new("git")
         .current_dir(dir)
         .args(&all)
-        .output()
+        .output(b)
         .expect("git");
     assert!(
         out.status.success(),
@@ -103,9 +103,10 @@ const RAN: &str = "the real path ran on r1";
 #[test]
 #[ignore = "fleet"]
 fn a_check_runs_on_a_real_runner_through_the_cli() {
+    saman::entry(|b| {
     let share =
         std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
-    let mut root = Root::new();
+    let mut root = Root::new(b);
     // the fleet's hub and r1 are containers on one kernel (one boot id): the hub stands for another machine, or it
     // refuses r1 as its own
     root.extra
@@ -128,12 +129,12 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
     std::fs::copy(Path::new(&share).join("sleipnir"), bundle.join("sleipnir"))
         .expect("fleet.sh test puts sleipnir in the share");
     let digest =
-        on_r1("podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'");
+        on_r1(b, "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'");
     let image = format!("registry.fedoraproject.org/fedora@{digest}");
     let mut hub = Hub::start_from(&bin, &root, 1, &[]);
-    hub.wait_ready(&root.socket());
+    hub.wait_ready(b, &root.socket());
     let top = root.dir.path();
-    ok(
+    ok(b,
         &root,
         &bin,
         top,
@@ -146,8 +147,8 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
             "user",
         ],
     );
-    let runner_root = format!("{}/real-path", on_r1("echo $HOME"));
-    ok(
+    let runner_root = format!("{}/real-path", on_r1(b, "echo $HOME"));
+    ok(b,
         &root,
         &bin,
         top,
@@ -166,8 +167,8 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
     // the project: one stage that needs no tool, in the runner's base image
     let wt = top.join("p");
     std::fs::create_dir_all(wt.join(".drgnx")).unwrap();
-    eitri::fs::write(wt.join("README"), "real path\n").unwrap();
-    eitri::fs::write(
+    eitri::fs::write(b, wt.join("README"), "real path\n").unwrap();
+    eitri::fs::write(b,
         wt.join(".drgnx/jobs.toml"),
         format!(
             "jobs = 1\nproject = \"real-path\"\ndefault-pipeline = \"all\"\n\n[toolchains.base]\nimage = \"{image}\"\n\n\
@@ -176,33 +177,33 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
         ),
     )
     .unwrap();
-    git(&wt, &["init", "-q", "-b", "main"]);
-    git(&wt, &["add", "-A"]);
-    git(&wt, &["commit", "-q", "-m", "real path"]);
+    git(b, &wt, &["init", "-q", "-b", "main"]);
+    git(b, &wt, &["add", "-A"]);
+    git(b, &wt, &["commit", "-q", "-m", "real path"]);
     let w = wt.to_str().unwrap();
-    ok(
+    ok(b,
         &root,
         &bin,
         &wt,
         &["jobs", "pack", "lint", ".drgnx/jobs.toml"],
     );
-    ok(
+    ok(b,
         &root,
         &bin,
         &wt,
         &["jobs", "project", "add", w, "--name", "real-path"],
     );
     // `ID  real-path  (no origin)`
-    let listed = ok(&root, &bin, &wt, &["jobs", "project", "list"]);
+    let listed = ok(b, &root, &bin, &wt, &["jobs", "project", "list"]);
     let id = listed
         .lines()
         .find(|l| l.contains("  real-path  "))
         .and_then(|l| l.split_whitespace().next())
         .unwrap_or_else(|| panic!("real-path is not listed:\n{listed}"))
         .to_string();
-    ok(&root, &bin, &wt, &["jobs", "allow", &id, "image", &digest]);
+    ok(b, &root, &bin, &wt, &["jobs", "allow", &id, "image", &digest]);
     let out = top.join("out");
-    let (rc, text) = cli(
+    let (rc, text) = cli(b,
         &root,
         &bin,
         &wt,
@@ -216,23 +217,23 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
             out.to_str().unwrap(),
         ],
     );
-    let summary = eitri::fs::read_to_string(out.join("summary.txt")).unwrap_or_default();
+    let summary = eitri::fs::read_to_string(b, out.join("summary.txt")).unwrap_or_default();
     assert_eq!(
         rc,
         0,
         "jobs check: {text}\n{summary}\n{}",
-        hub.stderr_text()
+        hub.stderr_text(b)
     );
     assert_eq!(summary.trim(), "ok rc=0", "{text}");
     // the line the stage printed on r1 came back in its log
-    let log = eitri::fs::read_to_string(out.join("ok.log")).unwrap_or_default();
+    let log = eitri::fs::read_to_string(b, out.join("ok.log")).unwrap_or_default();
     assert!(
         log.contains(RAN),
         "the stage's log in {}: {log:?}\n{text}",
         out.display()
     );
     // the store: the stage's job ended as a pass, and it ran on the runner
-    let store = Store::open(&root.dir.path().join("s/drgnx/hub/runtime.db")).unwrap();
+    let store = Store::open(b, &root.dir.path().join("s/drgnx/hub/runtime.db")).unwrap();
     let ran: Vec<_> = store
         .jobs()
         .into_iter()
@@ -246,4 +247,5 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
     assert_eq!(ran.len(), 1, "one job ran on rone: {:?}", store.jobs());
     let end = ran[0].phase.ended().expect("the job ended");
     assert_eq!(end.verdict, forseti::Verdict::Pass, "{:?}", ran[0].phase);
+}).unwrap();
 }

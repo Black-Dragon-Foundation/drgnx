@@ -57,10 +57,10 @@ impl Drop for Server {
 }
 
 impl Server {
-    pub(crate) fn start(dir: &Path) -> Server {
+    pub(crate) fn start(b: &saman::Blocking, dir: &Path) -> Server {
         let log = dir.join("embed.log");
         let model_file = dir.join("model.txt");
-        eitri::fs::write(&model_file, "mock/embed-1\n").unwrap();
+        eitri::fs::write(b, &model_file, "mock/embed-1\n").unwrap();
         let mut child = Command::new(mock_bin())
             .args(["embed", "--dims", "8", "--log"])
             .arg(&log)
@@ -89,13 +89,13 @@ impl Server {
     }
 
     /// Swaps the model the server stands in for (`MODEL [DIMS [EMBED_DIMS]]`).
-    pub(crate) fn set_model(&self, line: &str) {
-        eitri::fs::write(&self.model_file, format!("{line}\n")).unwrap();
+    pub(crate) fn set_model(&self, b: &saman::Blocking, line: &str) {
+        eitri::fs::write(b, &self.model_file, format!("{line}\n")).unwrap();
     }
 
     /// The embedding requests that are not the hub's probe: what the hub sent to be embedded.
-    pub(crate) fn embeds(&self) -> Vec<(String, Value)> {
-        self.requests()
+    pub(crate) fn embeds(&self, b2: &saman::Blocking) -> Vec<(String, Value)> {
+        self.requests(b2)
             .into_iter()
             .filter(|(p, b)| {
                 p.contains("embed")
@@ -106,8 +106,8 @@ impl Server {
     }
 
     /// What reached the server: `(path, body)`, in order.
-    pub(crate) fn requests(&self) -> Vec<(String, Value)> {
-        eitri::fs::read_to_string(&self.log)
+    pub(crate) fn requests(&self, b: &saman::Blocking) -> Vec<(String, Value)> {
+        eitri::fs::read_to_string(b, &self.log)
             .unwrap_or_default()
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())

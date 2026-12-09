@@ -37,11 +37,11 @@ fn worker_bin() -> String {
     std::env::var("DRGNX_TERM_BIN").unwrap_or_else(|_| "/fleet/share/drgnx-term".into())
 }
 
-fn systemctl(args: &[&str]) -> bool {
+fn systemctl(b: &saman::Blocking, args: &[&str]) -> bool {
     ratatoskr::proc::Command::new("systemctl")
         .arg("--user")
         .args(args)
-        .status()
+        .status(b)
         .is_ok_and(|s| s.success())
 }
 
@@ -72,7 +72,9 @@ fn a_hub_that_opens_one_terminal() {
             .spawn_as(1, Some("s1".into()), spawn, true)
             .await
             .expect("the terminal starts");
-        eitri::fs::write(dir.join("ready"), &rec.id).unwrap();
+        eitri::fs::write_async(dir.join("ready"), &rec.id)
+            .await
+            .unwrap();
         std::future::pending::<()>().await;
     })
 }
@@ -120,7 +122,8 @@ fn worker_survives_hub_restart_under_kill_mode_mixed() {
                 "--exact",
                 "term_scope::a_hub_that_opens_one_terminal",
             ])
-            .output()
+            .output_async()
+            .await
             .expect("systemd-run runs");
         assert!(
             ok.status.success(),

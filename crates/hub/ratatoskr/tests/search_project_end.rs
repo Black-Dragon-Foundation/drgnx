@@ -12,26 +12,26 @@ use ratatoskr::search::project::{Project, ProjectSpec};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let st = ratatoskr::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .status()
+        .status(b)
         .unwrap();
     assert!(st.success(), "git {args:?}");
 }
 
 /// HOME/src/p: a repo of one file, committed.
-fn repo(home: &Path) -> PathBuf {
+fn repo(b: &saman::Blocking, home: &Path) -> PathBuf {
     let root = home.join("src/p");
     std::fs::create_dir_all(&root).unwrap();
-    git(&root, &["init", "-q", "-b", "main"]);
-    eitri::fs::write(root.join("a.el"), "(defun a-run () \"Run a.\" 1)\n").unwrap();
-    git(&root, &["add", "-A"]);
-    git(&root, &["commit", "-q", "-m", "one"]);
+    git(b, &root, &["init", "-q", "-b", "main"]);
+    eitri::fs::write(b, root.join("a.el"), "(defun a-run () \"Run a.\" 1)\n").unwrap();
+    git(b, &root, &["add", "-A"]);
+    git(b, &root, &["commit", "-q", "-m", "one"]);
     root
 }
 
@@ -111,12 +111,13 @@ fn ended(c: &mut crate::support::Client, id: u64) -> u64 {
 
 /// A hub with the project at PROJ open (`search/index` opens it).
 fn hub_with_open_project(
+    b: &saman::Blocking,
     root: &crate::support::Root,
     proj: &Path,
 ) -> (crate::support::Hub, crate::support::Client) {
     let mut hub = crate::support::Hub::start(root, 1);
     let socket = root.socket();
-    hub.wait_ready(&socket);
+    hub.wait_ready(b, &socket);
     let mut c = crate::support::Client::open(&socket);
     c.hello(&socket);
     c.send(serde_json::json!({"id": 1, "method": "search/index", "params": {"root": proj}}));
@@ -128,61 +129,68 @@ fn hub_with_open_project(
 /// the answer. Without the call the project is only dropped, which asks the thread to stop and waits for nothing.
 #[test]
 fn a_delete_ends_the_open_project_once() {
-    let root = crate::support::Root::new();
-    let proj = repo(&root.dir.path().join("h"));
-    let (_hub, mut c) = hub_with_open_project(&root, &proj);
-    assert_eq!(ended(&mut c, 2), 0, "nothing ended yet");
-    c.send(serde_json::json!({"id": 3, "method": "search/delete",
+    saman::entry(|b| {
+        let root = crate::support::Root::new(b);
+        let proj = repo(b, &root.dir.path().join("h"));
+        let (_hub, mut c) = hub_with_open_project(b, &root, &proj);
+        assert_eq!(ended(&mut c, 2), 0, "nothing ended yet");
+        c.send(serde_json::json!({"id": 3, "method": "search/delete",
         "params": {"root": proj, "confirm": true}}));
-    let a = c.answer(3).0;
-    assert!(a.get("error").is_none(), "{a}");
-    assert_eq!(ended(&mut c, 4), 1, "the delete ended the project");
+        let a = c.answer(3).0;
+        assert!(a.get("error").is_none(), "{a}");
+        assert_eq!(ended(&mut c, 4), 1, "the delete ended the project");
+    })
+    .unwrap();
 }
 
 /// [D] Another `search.base` is another project: the old one ends before the new one opens the file; one end, counted
 /// after the call that opened the new project answered.
 #[test]
 fn another_base_ends_the_old_project_once() {
-    let root = crate::support::Root::new();
-    let proj = repo(&root.dir.path().join("h"));
-    // `search.base` must name a folder inside the project
-    let next = proj.join("next");
-    git(
-        &proj,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "next",
-            next.to_str().unwrap(),
-        ],
-    );
-    let (_hub, mut c) = hub_with_open_project(&root, &proj);
-    assert_eq!(ended(&mut c, 2), 0, "nothing ended yet");
-    c.send(serde_json::json!({"id": 3, "method": "config/settings",
+    saman::entry(|b| {
+        let root = crate::support::Root::new(b);
+        let proj = repo(b, &root.dir.path().join("h"));
+        // `search.base` must name a folder inside the project
+        let next = proj.join("next");
+        git(
+            b,
+            &proj,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "next",
+                next.to_str().unwrap(),
+            ],
+        );
+        let (_hub, mut c) = hub_with_open_project(b, &root, &proj);
+        assert_eq!(ended(&mut c, 2), 0, "nothing ended yet");
+        c.send(serde_json::json!({"id": 3, "method": "config/settings",
         "params": {"project": "p",
             "overrides": [{"name": "search.base", "source": "test", "value": next}]}}));
-    let set = c.answer(3).0;
-    assert!(set.get("error").is_none(), "{set}");
-    // the base is a trust key: the user's connection allows the held change
-    let id = set["result"]["pending"][0]["id"]
-        .as_str()
-        .expect("held")
-        .to_owned();
-    c.send(
-        serde_json::json!({"id": 6, "method": "config/settings-confirm",
+        let set = c.answer(3).0;
+        assert!(set.get("error").is_none(), "{set}");
+        // the base is a trust key: the user's connection allows the held change
+        let id = set["result"]["pending"][0]["id"]
+            .as_str()
+            .expect("held")
+            .to_owned();
+        c.send(
+            serde_json::json!({"id": 6, "method": "config/settings-confirm",
         "params": {"id": id, "allow": true}}),
-    );
-    let a = c.answer(6).0;
-    assert_eq!(a["result"]["applied"], true, "{a}");
-    // a call that names the root opens its project again: the base differs, so the old project ends first
-    c.send(serde_json::json!({"id": 4, "method": "search/index", "params": {"root": proj}}));
-    let a = c.answer(4).0;
-    assert!(a.get("error").is_none(), "{a}");
-    assert_eq!(
-        ended(&mut c, 5),
-        1,
-        "the base change ended the old project; the settings answer: {set}"
-    );
+        );
+        let a = c.answer(6).0;
+        assert_eq!(a["result"]["applied"], true, "{a}");
+        // a call that names the root opens its project again: the base differs, so the old project ends first
+        c.send(serde_json::json!({"id": 4, "method": "search/index", "params": {"root": proj}}));
+        let a = c.answer(4).0;
+        assert!(a.get("error").is_none(), "{a}");
+        assert_eq!(
+            ended(&mut c, 5),
+            1,
+            "the base change ended the old project; the settings answer: {set}"
+        );
+    })
+    .unwrap();
 }

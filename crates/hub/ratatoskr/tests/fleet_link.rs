@@ -47,7 +47,7 @@ struct Harness {
 }
 
 impl Harness {
-    fn new(extra: &str) -> Harness {
+    fn new(b: &saman::Blocking, extra: &str) -> Harness {
         let home = PathBuf::from(std::env::var(stig::HOME_VAR).unwrap());
         assert!(
             Path::new("/run/.containerenv").exists() && home.to_string_lossy().contains("/fleet/"),
@@ -55,11 +55,11 @@ impl Harness {
         );
         let pw = passwd_home();
         assert_eq!(pw, Path::new("/root"), "the harness runs as its own root");
-        let base = eitri::fs::read_to_string(home.join(".ssh/config")).unwrap();
+        let base = eitri::fs::read_to_string(b, home.join(".ssh/config")).unwrap();
         let ssh = pw.join(".ssh");
         std::fs::create_dir_all(&ssh).unwrap();
         let user_config = ssh.join("config");
-        eitri::fs::write(&user_config, format!("{extra}\n{base}")).unwrap();
+        eitri::fs::write(b, &user_config, format!("{extra}\n{base}")).unwrap();
         Harness {
             user_config,
             tmp: tempfile::tempdir().unwrap(),
@@ -152,7 +152,8 @@ mod ssh_config {
             let out = h
                 .plain_ssh(&["echo sock=${SSH_AUTH_SOCK:-}"])
                 .env("SSH_AUTH_SOCK", &sock)
-                .output()
+                .output_async()
+                .await
                 .unwrap();
             let said = String::from_utf8_lossy(&out.stdout);
             assert!(
@@ -198,7 +199,7 @@ mod ssh_config {
                 ran.display()
             ));
             // the user's own ssh runs their command, on a terminal, and their local command
-            let out = h.plain_ssh(&[]).output().unwrap();
+            let out = h.plain_ssh(&[]).output_async().await.unwrap();
             assert!(
                 String::from_utf8_lossy(&out.stdout).contains("hijacked"),
                 "the control runs the user's command: {out:?}"
@@ -434,13 +435,16 @@ exec sleep 600
                 Ok(Ok(_)) => panic!("opened past a login prompt"),
                 Err(_) => panic!("the dial waits for a login instead of ending as needs login"),
             }
-            let runs = eitri::fs::read_to_string(fake.path().join("runs")).unwrap();
+            let runs = eitri::fs::read_to_string_async(fake.path().join("runs"))
+                .await
+                .unwrap();
             assert_eq!(runs.lines().count(), 1, "ssh started once: {runs:?}");
-            if let Ok(pid) = eitri::fs::read_to_string(fake.path().join("pid")) {
+            if let Ok(pid) = eitri::fs::read_to_string_async(fake.path().join("pid")).await {
                 Command::new("kill")
                     .arg(pid.trim())
                     .stdin(Stdio::null())
-                    .output()
+                    .output_async()
+                    .await
                     .unwrap();
             }
             t.stop("r1").await;
@@ -468,7 +472,11 @@ exec sleep 600
             let mut rx = BufReader::new(&mut ch.bulk_out.rx);
             let pid = line(&mut rx).await;
             assert!(pid.parse::<u32>().is_ok(), "the session's sshd: {pid}");
-            let stop = h.plain_ssh(&["kill", "-STOP", &pid]).status().unwrap();
+            let stop = h
+                .plain_ssh(&["kill", "-STOP", &pid])
+                .status_async()
+                .await
+                .unwrap();
             assert!(stop.success(), "the runner's sshd for the master stopped");
 
             t.check_master("r1")
@@ -478,7 +486,11 @@ exec sleep 600
             drop(ch);
             assert_eq!(t.round_trip("r1").await, Err(LinkError::Lost));
 
-            let cont = h.plain_ssh(&["kill", "-CONT", &pid]).status().unwrap();
+            let cont = h
+                .plain_ssh(&["kill", "-CONT", &pid])
+                .status_async()
+                .await
+                .unwrap();
             assert!(cont.success());
             t.stop("r1").await;
         })

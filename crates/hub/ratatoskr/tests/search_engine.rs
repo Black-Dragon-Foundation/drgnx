@@ -74,7 +74,7 @@ struct Rig {
 }
 
 impl Rig {
-    fn new(knobs: &[&str]) -> Rig {
+    fn new(b: &saman::Blocking, knobs: &[&str]) -> Rig {
         let dir = TempDir::new().unwrap();
         let (exe, log) = (dir.path().join("llama-server"), dir.path().join("mock.log"));
         let knobs: Vec<String> = knobs
@@ -83,6 +83,7 @@ impl Rig {
             .map(|k| format!("'{k}'"))
             .collect();
         eitri::fs::write(
+            b,
             &exe,
             format!(
                 "#!/bin/sh\nexec '{}' embed --as llama-server --log '{}' --dims {DIMS} {} \"$@\"\n",
@@ -120,8 +121,8 @@ impl Rig {
         LocalEngine::new(self.spec())
     }
 
-    fn lines(&self, key: &str) -> Vec<Value> {
-        eitri::fs::read_to_string(&self.log)
+    fn lines(&self, b: &saman::Blocking, key: &str) -> Vec<Value> {
+        eitri::fs::read_to_string(b, &self.log)
             .unwrap_or_default()
             .lines()
             .map(|l| serde_json::from_str::<Value>(l).unwrap())
@@ -130,24 +131,24 @@ impl Rig {
     }
 
     /// Each start's arguments.
-    fn starts(&self) -> Vec<Vec<String>> {
-        self.lines("start")
+    fn starts(&self, b: &saman::Blocking) -> Vec<Vec<String>> {
+        self.lines(b, "start")
             .iter()
             .map(|a| serde_json::from_value(a.clone()).unwrap())
             .collect()
     }
 
     /// Each embeddings request's inputs, in the order they were answered.
-    fn embeds(&self) -> Vec<Vec<String>> {
-        self.lines("embed")
+    fn embeds(&self, b: &saman::Blocking) -> Vec<Vec<String>> {
+        self.lines(b, "embed")
             .iter()
             .map(|a| serde_json::from_value(a.clone()).unwrap())
             .collect()
     }
 
     /// Each embeddings request's inputs, in the order they came.
-    fn arrivals(&self) -> Vec<Vec<String>> {
-        self.lines("arrive")
+    fn arrivals(&self, b: &saman::Blocking) -> Vec<Vec<String>> {
+        self.lines(b, "arrive")
             .iter()
             .map(|a| serde_json::from_value(a.clone()).unwrap())
             .collect()
@@ -421,7 +422,9 @@ fn a_dropped_document_wait_is_no_longer_counted() {
         // stopped: its future is dropped before this returns
         assert!(b.stop().await.is_err(), "it was waiting, not done");
         assert_eq!(e.docs_waiting(), 0, "the dropped wait is not counted");
-        eitri::fs::write(r.dir.path().join("go-1"), "").unwrap();
+        eitri::fs::write_async(r.dir.path().join("go-1"), "")
+            .await
+            .unwrap();
         assert_eq!(a.await.unwrap().unwrap().len(), 1);
         e.close().await;
     });
@@ -471,7 +474,9 @@ fn a_question_behind_a_long_background_request_answers_within_its_wait() {
         });
         let why = q.await.unwrap().unwrap_err().0;
         assert!(why.contains("did not answer the question within"), "{why}");
-        eitri::fs::write(r.dir.path().join("go-1"), "").unwrap();
+        eitri::fs::write_async(r.dir.path().join("go-1"), "")
+            .await
+            .unwrap();
         assert_eq!(
             a.await.unwrap().unwrap().len(),
             1,
@@ -710,8 +715,12 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
         let ps = power.path().join("class/power_supply");
         for (name, ty) in [("AC", "Mains"), ("BAT0", "Battery")] {
             std::fs::create_dir_all(ps.join(name)).unwrap();
-            eitri::fs::write(ps.join(name).join("type"), format!("{ty}\n")).unwrap();
-            eitri::fs::write(ps.join(name).join("online"), "1\n").unwrap();
+            eitri::fs::write_async(ps.join(name).join("type"), format!("{ty}\n"))
+                .await
+                .unwrap();
+            eitri::fs::write_async(ps.join(name).join("online"), "1\n")
+                .await
+                .unwrap();
         }
         let root = home.path().join("src/p");
         std::fs::create_dir_all(&root).unwrap();
@@ -728,7 +737,9 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
         };
         git(&["init", "-q", "-b", "main"]);
         // the project opens (and may chunk what is there) before the tokens are set: the long file comes after
-        eitri::fs::write(root.join("small.el"), "(defun small () 1)\n").unwrap();
+        eitri::fs::write_async(root.join("small.el"), "(defun small () 1)\n")
+            .await
+            .unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "a small file"]);
         let p = Project::open(ProjectSpec {
@@ -751,7 +762,9 @@ fn a_project_with_the_pools_tokens_fits_its_chunks_to_the_engines_count() {
         let long: String = (0..200)
             .map(|i| format!("line {i} says alpha beta gamma delta\n"))
             .collect();
-        eitri::fs::write(root.join("long.txt"), long).unwrap();
+        eitri::fs::write_async(root.join("long.txt"), long)
+            .await
+            .unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-q", "-m", "one long file"]);
         p.refresh_now().await.unwrap();
@@ -845,10 +858,11 @@ fn crash_mid_request_restarts_once() {
 }
 
 /// A folder with a `llama-server` that logs its start and ends at once: a process that dies while it starts.
-fn dying_rig() -> Rig {
+fn dying_rig(b: &saman::Blocking) -> Rig {
     let dir = TempDir::new().unwrap();
     let (exe, log) = (dir.path().join("llama-server"), dir.path().join("mock.log"));
     eitri::fs::write(
+        b,
         &exe,
         format!(
             "#!/bin/sh\necho started >> '{}'\nexit 3\n",
@@ -883,7 +897,9 @@ fn the_engine_runs_under_the_supervisor() {
         );
         let err = e.embed_docs(&texts(&["a"])).await.unwrap_err();
         assert!(err.0.contains("60 s"), "{err:?}");
-        let starts = eitri::fs::read_to_string(r.dir.path().join("starts")).unwrap();
+        let starts = eitri::fs::read_to_string_async(r.dir.path().join("starts"))
+            .await
+            .unwrap();
         assert_eq!(
             starts.lines().count(),
             (INTENSITY + 1) as usize,
@@ -968,10 +984,13 @@ fn batches_sorted_by_length() {
 /// and a write whatever its size, so eight keys a pass left the GPU idle between requests (the first real run).
 #[test]
 fn the_engine_takes_a_wide_batch() {
-    let rig = Rig::new(&[]);
-    let batch = ratatoskr::search::DocEmbedder::max_batch(&rig.engine());
-    assert_eq!(batch, ratatoskr::search::engine::ENGINE_BATCH);
-    assert!(batch >= 32, "{batch}");
+    saman::entry(|b| {
+        let rig = Rig::new(b, &[]);
+        let batch = ratatoskr::search::DocEmbedder::max_batch(&rig.engine());
+        assert_eq!(batch, ratatoskr::search::engine::ENGINE_BATCH);
+        assert!(batch >= 32, "{batch}");
+    })
+    .unwrap();
 }
 
 /// The args of the start that ran the server (the mock logs `{"start": ARGS}` only for a server, not for `--list-devices`).
@@ -984,9 +1003,9 @@ fn flag_after(args: &[String], flag: &str) -> Option<String> {
 const ROCM_ONE: &str = "  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 22212 MiB free)\n";
 
 /// The rig with a device list the mock prints for `--list-devices`.
-fn rig_with_devices(text: &str) -> Rig {
-    let r = Rig::new(&["--devices", "{dir}/devices.txt"]);
-    eitri::fs::write(r.dir.path().join("devices.txt"), text).unwrap();
+fn rig_with_devices(b: &saman::Blocking, text: &str) -> Rig {
+    let r = Rig::new(b, &["--devices", "{dir}/devices.txt"]);
+    eitri::fs::write(b, r.dir.path().join("devices.txt"), text).unwrap();
     r
 }
 
@@ -1132,9 +1151,10 @@ impl ratatoskr::search::engine_pool::Lane for Fake {
 }
 
 fn pool_of(
+    b: &saman::Blocking,
     lanes: &[(&str, &std::sync::Arc<Fake>, f64)],
 ) -> ratatoskr::search::engine_pool::EnginePool {
-    let identity = Rig::new(&[]).engine().identity();
+    let identity = Rig::new(b, &[]).engine().identity();
     ratatoskr::search::engine_pool::EnginePool::new(
         lanes
             .iter()
@@ -1314,10 +1334,11 @@ fn video_memory_taken_by_another_program_pauses_the_engine_until_it_is_back() {
         let e = Arc::new(LocalEngine::new(spec));
         e.embed_docs(&texts(&["a"])).await.unwrap();
         let devices = r.dir.path().join("devices.txt");
-        eitri::fs::write(
+        eitri::fs::write_async(
             &devices,
             "  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 50 MiB free)\n",
         )
+        .await
         .unwrap();
         let before = r.embeds().len();
         let run = saman::spawn("embed", {
@@ -1333,7 +1354,7 @@ fn video_memory_taken_by_another_program_pauses_the_engine_until_it_is_back() {
             before,
             "nothing was sent while it was short"
         );
-        eitri::fs::write(&devices, ROCM_ONE).unwrap();
+        eitri::fs::write_async(&devices, ROCM_ONE).await.unwrap();
         clock::advance(ratatoskr::search::engine_hold::HOLD_POLL).await;
         assert_eq!(run.await.unwrap().unwrap().len(), 5);
         assert_eq!(e.holding(), None);
@@ -1497,7 +1518,9 @@ fn f3c_a_question_during_a_start_answers_within_its_wait() {
             .expect("the question answers within its wait")
             .unwrap();
         assert!(got.is_err(), "no vector yet: {got:?}");
-        eitri::fs::write(r.dir.path().join("go"), "").unwrap();
+        eitri::fs::write_async(r.dir.path().join("go"), "")
+            .await
+            .unwrap();
         let v = clock::real_timeout(Duration::from_secs(30), doc)
             .await
             .expect("the start went on")
@@ -1718,7 +1741,7 @@ fn n_concurrent_reads_of_a_device_start_at_most_one_probe() {
                 let (probes, wait, devices) = (probes.clone(), wait.clone(), devices.clone());
                 clock::spawn_untracked("test:read", async move {
                     devices
-                        .reading("CUDA7", move || {
+                        .reading("CUDA7", move |_b| {
                             probes.fetch_add(1, Ordering::SeqCst);
                             // the probe runs until the test lets it end (a real one takes up to 20 s)
                             soft_recv(&wait);

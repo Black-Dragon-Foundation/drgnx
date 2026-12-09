@@ -40,132 +40,141 @@ fn kind(v: &Value) -> String {
 #[cfg(feature = "test-hooks")]
 #[test]
 fn barrier_marks_every_connection_after_what_was_sent() {
-    let root = Root::new();
-    let socket = root.socket();
-    let mut hub = Hub::start_with(&root, 1, &["--test-sequencer"]);
-    hub.wait_ready(&socket);
-    let seq = Arc::new(AtomicU64::new(0));
-    let (mut a, mut b) = (Client::gated(&socket, &seq), Client::gated(&socket, &seq));
-    for c in [&mut a, &mut b] {
-        assert_eq!(c.line().unwrap()["event"], "challenge");
-    }
-    a.send(json!({"id": 1, "method": "ping"}));
-    b.send(json!({"id": 1, "method": "ping"}));
-    a.send(json!({"id": 2, "method": "ping"}));
-    b.send(json!({"id": 2, "method": "ping"}));
-    a.send(json!({"id": 9, "method": "__test_barrier"}));
-    let on_a = until(&mut a, |v| v["id"] == 9);
-    let kinds: Vec<String> = on_a.iter().map(kind).collect();
-    assert_eq!(
-        kinds,
-        ["answer 1", "answer 2", "__test_marker", "answer 9"],
-        "{on_a:?}"
-    );
-    // the first barrier of this hub: marker 1, on both connections, after what each sent
-    assert_eq!(on_a[2]["data"], json!({"marker": 1}));
-    assert_eq!(
-        on_a[3]["result"],
-        json!({"marker": 1, "unnamed": 0, "busy": [], "waiting": [], "sites": []})
-    );
-    let on_b = until(&mut b, |v| v["event"] == "__test_marker");
-    let kinds: Vec<String> = on_b.iter().map(kind).collect();
-    assert_eq!(kinds, ["answer 1", "answer 2", "__test_marker"], "{on_b:?}");
-    assert_eq!(on_b[2]["data"], json!({"marker": 1}));
+    saman::entry(|b2| {
+        let root = Root::new(b2);
+        let socket = root.socket();
+        let mut hub = Hub::start_with(&root, 1, &["--test-sequencer"]);
+        hub.wait_ready(b2, &socket);
+        let seq = Arc::new(AtomicU64::new(0));
+        let (mut a, mut b) = (Client::gated(&socket, &seq), Client::gated(&socket, &seq));
+        for c in [&mut a, &mut b] {
+            assert_eq!(c.line().unwrap()["event"], "challenge");
+        }
+        a.send(json!({"id": 1, "method": "ping"}));
+        b.send(json!({"id": 1, "method": "ping"}));
+        a.send(json!({"id": 2, "method": "ping"}));
+        b.send(json!({"id": 2, "method": "ping"}));
+        a.send(json!({"id": 9, "method": "__test_barrier"}));
+        let on_a = until(&mut a, |v| v["id"] == 9);
+        let kinds: Vec<String> = on_a.iter().map(kind).collect();
+        assert_eq!(
+            kinds,
+            ["answer 1", "answer 2", "__test_marker", "answer 9"],
+            "{on_a:?}"
+        );
+        // the first barrier of this hub: marker 1, on both connections, after what each sent
+        assert_eq!(on_a[2]["data"], json!({"marker": 1}));
+        assert_eq!(
+            on_a[3]["result"],
+            json!({"marker": 1, "unnamed": 0, "busy": [], "waiting": [], "sites": []})
+        );
+        let on_b = until(&mut b, |v| v["event"] == "__test_marker");
+        let kinds: Vec<String> = on_b.iter().map(kind).collect();
+        assert_eq!(kinds, ["answer 1", "answer 2", "__test_marker"], "{on_b:?}");
+        assert_eq!(on_b[2]["data"], json!({"marker": 1}));
+    })
+    .unwrap();
 }
 
 #[cfg(feature = "test-hooks")]
 #[test]
 fn subscribe_and_keys_answers_come_in_seq_order() {
-    // A subscribes, B hands the hub a key, A asks which keys are held, B hands another, A asks for a barrier: served
-    // in that order whatever order the hub's tasks read them in, so A hears both changes and its question sees the
-    // first key, every run.  Each run names its own providers (the held set only grows).
-    let root = Root::new();
-    let socket = root.socket();
-    let mut hub = Hub::start_with(&root, 1, &["--test-sequencer"]);
-    hub.wait_ready(&socket);
-    let seq = Arc::new(AtomicU64::new(0));
-    for run in 0..100 {
-        let (mine, theirs) = (format!("q{run}z"), format!("w{run}z"));
-        let keys = |id: &str| {
-            let mut k = serde_json::Map::new();
-            k.insert(id.to_string(), json!("k"));
-            json!({"keys": k})
-        };
-        let mut a = Client::gated(&socket, &seq);
-        a.hello(&socket);
-        let mut b = Client::gated(&socket, &seq);
-        b.hello(&socket);
-        a.send(json!({"id": 1, "method": "subscribe"}));
-        b.send(json!({"id": 1, "method": "gateway/keys", "params": keys(&mine)}));
-        a.send(json!({"id": 2, "method": "gateway/keys-held"}));
-        b.send(json!({"id": 2, "method": "gateway/keys", "params": keys(&theirs)}));
-        a.send(json!({"id": 9, "method": "__test_barrier"}));
-        let on_a = until(&mut a, |v| v["id"] == 9);
-        let on_b = until(&mut b, |v| v["event"] == "__test_marker");
-        // what each line is and whether it names this run's providers; events other than these two left out
-        let shape = |v: &Value| {
-            let text = v.to_string();
-            format!(
-                "{} {} {}",
-                kind(v),
-                text.contains(&mine),
-                text.contains(&theirs)
-            )
-        };
-        let kept = |v: &&Value| {
-            v.get("id").is_some()
-                || ["gateway/keys-changed", "__test_marker"]
-                    .contains(&v["event"].as_str().unwrap_or(""))
-        };
-        let a_seen: Vec<String> = on_a.iter().filter(kept).map(shape).collect();
-        let b_seen: Vec<String> = on_b.iter().filter(kept).map(shape).collect();
-        assert_eq!(
-            a_seen,
-            [
-                "answer 1 false false",
-                "gateway/keys-changed true false",
-                "answer 2 true false",
-                "gateway/keys-changed true true",
-                "__test_marker false false",
-                "answer 9 false false",
-            ],
-            "run {run}: {on_a:?}"
-        );
-        assert_eq!(
-            b_seen,
-            [
-                "answer 1 false false",
-                "answer 2 false false",
-                "__test_marker false false"
-            ],
-            "run {run}: {on_b:?}"
-        );
-    }
+    saman::entry(|b2| {
+        // A subscribes, B hands the hub a key, A asks which keys are held, B hands another, A asks for a barrier: served
+        // in that order whatever order the hub's tasks read them in, so A hears both changes and its question sees the
+        // first key, every run.  Each run names its own providers (the held set only grows).
+        let root = Root::new(b2);
+        let socket = root.socket();
+        let mut hub = Hub::start_with(&root, 1, &["--test-sequencer"]);
+        hub.wait_ready(b2, &socket);
+        let seq = Arc::new(AtomicU64::new(0));
+        for run in 0..100 {
+            let (mine, theirs) = (format!("q{run}z"), format!("w{run}z"));
+            let keys = |id: &str| {
+                let mut k = serde_json::Map::new();
+                k.insert(id.to_string(), json!("k"));
+                json!({"keys": k})
+            };
+            let mut a = Client::gated(&socket, &seq);
+            a.hello(&socket);
+            let mut b = Client::gated(&socket, &seq);
+            b.hello(&socket);
+            a.send(json!({"id": 1, "method": "subscribe"}));
+            b.send(json!({"id": 1, "method": "gateway/keys", "params": keys(&mine)}));
+            a.send(json!({"id": 2, "method": "gateway/keys-held"}));
+            b.send(json!({"id": 2, "method": "gateway/keys", "params": keys(&theirs)}));
+            a.send(json!({"id": 9, "method": "__test_barrier"}));
+            let on_a = until(&mut a, |v| v["id"] == 9);
+            let on_b = until(&mut b, |v| v["event"] == "__test_marker");
+            // what each line is and whether it names this run's providers; events other than these two left out
+            let shape = |v: &Value| {
+                let text = v.to_string();
+                format!(
+                    "{} {} {}",
+                    kind(v),
+                    text.contains(&mine),
+                    text.contains(&theirs)
+                )
+            };
+            let kept = |v: &&Value| {
+                v.get("id").is_some()
+                    || ["gateway/keys-changed", "__test_marker"]
+                        .contains(&v["event"].as_str().unwrap_or(""))
+            };
+            let a_seen: Vec<String> = on_a.iter().filter(kept).map(shape).collect();
+            let b_seen: Vec<String> = on_b.iter().filter(kept).map(shape).collect();
+            assert_eq!(
+                a_seen,
+                [
+                    "answer 1 false false",
+                    "gateway/keys-changed true false",
+                    "answer 2 true false",
+                    "gateway/keys-changed true true",
+                    "__test_marker false false",
+                    "answer 9 false false",
+                ],
+                "run {run}: {on_a:?}"
+            );
+            assert_eq!(
+                b_seen,
+                [
+                    "answer 1 false false",
+                    "answer 2 false false",
+                    "__test_marker false false"
+                ],
+                "run {run}: {on_b:?}"
+            );
+        }
+    })
+    .unwrap();
 }
 
 #[cfg(feature = "test-hooks")]
 #[test]
 fn a_bare_hub_parks_every_timer_it_wakes() {
-    // Pattern B, on the hub's virtual clock: a hub with no clients' work moves through seconds of its own timers (the
-    // tick loops, the sweeps) and every task they woke waits on the clock again, so an advance names nothing busy (a
-    // busy task holds the advance for 5 s of real time).
-    let root = Root::new();
-    let socket = root.socket();
-    let mut hub = Hub::start_with(&root, 1, &["--test-clock"]);
-    hub.wait_ready(&socket);
-    let mut c = Client::open(&socket);
-    c.hello(&socket);
-    let mut now = 0;
-    for (id, ms) in [(1, 4000), (2, 6000), (3, 30_000)] {
-        now += ms;
-        c.send(json!({"id": id, "method": "__test_advance", "params": {"ms": ms}}));
-        let a = c.answer(id).0["result"].clone();
-        assert_eq!(
-            (a["now_ms"].clone(), a["busy"].clone()),
-            (json!(now), json!([])),
-            "{a}"
-        );
-    }
+    saman::entry(|b| {
+        // Pattern B, on the hub's virtual clock: a hub with no clients' work moves through seconds of its own timers (the
+        // tick loops, the sweeps) and every task they woke waits on the clock again, so an advance names nothing busy (a
+        // busy task holds the advance for 5 s of real time).
+        let root = Root::new(b);
+        let socket = root.socket();
+        let mut hub = Hub::start_with(&root, 1, &["--test-clock"]);
+        hub.wait_ready(b, &socket);
+        let mut c = Client::open(&socket);
+        c.hello(&socket);
+        let mut now = 0;
+        for (id, ms) in [(1, 4000), (2, 6000), (3, 30_000)] {
+            now += ms;
+            c.send(json!({"id": id, "method": "__test_advance", "params": {"ms": ms}}));
+            let a = c.answer(id).0["result"].clone();
+            assert_eq!(
+                (a["now_ms"].clone(), a["busy"].clone()),
+                (json!(now), json!([])),
+                "{a}"
+            );
+        }
+    })
+    .unwrap();
 }
 
 #[cfg(not(feature = "test-hooks"))]

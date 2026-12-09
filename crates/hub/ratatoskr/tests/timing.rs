@@ -724,7 +724,9 @@ fn usages_steps_at_50k_chunks() {
         let root = dir.path().join("p");
         std::fs::create_dir_all(root.join("src")).unwrap();
         for f in 0..files {
-            eitri::fs::write(root.join(format!("src/m{f}.rs")), file_text(f, Some(files))).unwrap();
+            eitri::fs::write_async(root.join(format!("src/m{f}.rs")), file_text(f, Some(files)))
+                .await
+                .unwrap();
         }
         for args in [
             &["init", "-q"][..],
@@ -744,7 +746,8 @@ fn usages_steps_at_50k_chunks() {
                 .arg("-C")
                 .arg(&root)
                 .args(args)
-                .status()
+                .status_async()
+                .await
                 .unwrap();
             assert!(st.success(), "git {args:?}");
         }

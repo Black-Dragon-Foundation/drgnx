@@ -97,7 +97,7 @@ fn sites_of(text: &str, patterns: &[&str]) -> Vec<(usize, String)> {
 /// (the sandbox, which spawns the helper's stdout pump) and of the crates split out of the hub that run its tasks
 /// (`skyggna`, the debugger; `leidangr`, the jobs and runners; `muninn`, the search index; `stjorn`, the control layer; `starf`, the work facts; `fylgja`, what goes with a session; `einherjar`, the sessions),
 /// as (path under the crate's `src/`, text), in path order.
-fn hub_sources() -> Vec<(String, String)> {
+fn hub_sources(b: &saman::Blocking) -> Vec<(String, String)> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
     for (prefix, src) in [
@@ -123,7 +123,7 @@ fn hub_sources() -> Vec<(String, String)> {
             (!exempt(&rel)).then(|| {
                 (
                     format!("{prefix}{rel}"),
-                    eitri::fs::read_to_string(&f).unwrap(),
+                    eitri::fs::read_to_string(b, &f).unwrap(),
                 )
             })
         }));
@@ -133,8 +133,9 @@ fn hub_sources() -> Vec<(String, String)> {
 
 #[test]
 fn no_raw_time_outside_the_clock() {
+    saman::entry(|b| {
     let mut bad = Vec::new();
-    for (rel, text) in hub_sources() {
+    for (rel, text) in hub_sources(b) {
         for (n, line) in raw_sites(&text) {
             bad.push(format!("src/{rel}:{n}: {line}"));
         }
@@ -146,6 +147,7 @@ fn no_raw_time_outside_the_clock() {
         bad.len(),
         bad.join("\n")
     );
+}).unwrap();
 }
 
 /// A raw spawn: a task without an origin.
@@ -214,9 +216,10 @@ const RAW_SPAWNS: &[(&str, usize, &str)] = &[
 
 #[test]
 fn no_raw_spawn_outside_the_clock() {
+    saman::entry(|b| {
     let mut bad = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
-    for (rel, text) in hub_sources() {
+    for (rel, text) in hub_sources(b) {
         let sites = sites_of(&text, RAW_SPAWN);
         let allowed: usize = RAW_SPAWNS
             .iter()
@@ -243,6 +246,7 @@ fn no_raw_spawn_outside_the_clock() {
          crate::clock::spawn(\"module:what\", …) (and a list entry goes when its site does):\n{}",
         bad.join("\n")
     );
+}).unwrap();
 }
 
 /// A raw blocking call: the task that awaits it is not seen inside a real wait.
@@ -265,8 +269,9 @@ const RAW_BLOCKINGS: &[(&str, usize, &str)] = &[
 
 #[test]
 fn no_raw_blocking_outside_the_clock() {
+    saman::entry(|b| {
     let mut bad = Vec::new();
-    for (rel, text) in hub_sources() {
+    for (rel, text) in hub_sources(b) {
         let sites = sites_of(&text, RAW_BLOCKING);
         let allowed: usize = RAW_BLOCKINGS
             .iter()
@@ -287,6 +292,7 @@ fn no_raw_blocking_outside_the_clock() {
          crate::clock::blocking(…), a real wait a test's barrier waits for:\n{}",
         bad.join("\n")
     );
+}).unwrap();
 }
 
 #[test]

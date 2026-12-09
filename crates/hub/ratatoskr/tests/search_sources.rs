@@ -558,14 +558,14 @@ fn untrusted_remote_never_receives_text() {
 
 // ---- Task 15: the chains of a project, one pass at a time
 
-fn git(dir: &Path, args: &[&str]) {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let st = ratatoskr::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .status()
+        .status(b)
         .unwrap();
     assert!(st.success(), "git {args:?}");
 }
@@ -577,10 +577,11 @@ async fn project(n: usize) -> (tempfile::TempDir, tempfile::TempDir, Project) {
     std::fs::create_dir_all(root.join("core")).unwrap();
     git(&root, &["init", "-q"]);
     for i in 0..n {
-        eitri::fs::write(
+        eitri::fs::write_async(
             root.join(format!("core/f{i}.el")),
             format!(";;; f{i}.el\n(defun f{i}-run () \"Run number {i}.\" {i})\n"),
         )
+        .await
         .unwrap();
     }
     git(&root, &["add", "-A"]);

@@ -110,7 +110,7 @@ fn relay(
     dir: &'static str,
     rec: Recording,
 ) {
-    saman::spawn_thread("relay", move || {
+    saman::spawn_thread("relay", move |_b| {
         let mut dec = FrameDecoder::new(MAX_MESSAGE + 64);
         let mut buf = vec![0u8; 64 * 1024];
         while let Ok(n) = from.read(&mut buf) {
@@ -360,13 +360,14 @@ fn elide(v: &mut Value) {
     }
 }
 
-fn write_recording(kind: &Kind, product: &str, rec: &Recording) {
+fn write_recording(b: &saman::Blocking, kind: &Kind, product: &str, rec: &Recording) {
     let Some(dir) = std::env::var_os("DRGNX_TEST_RECORD_DIR") else {
         return;
     };
-    let pw: Value =
-        serde_json::from_str(&eitri::fs::read_to_string(format!("{PW_MCP}/package.json")).unwrap())
-            .unwrap();
+    let pw: Value = serde_json::from_str(
+        &eitri::fs::read_to_string(b, format!("{PW_MCP}/package.json")).unwrap(),
+    )
+    .unwrap();
     let mut out = json!({"note": format!(
         "Recorded by ratatoskr's tests/browser_real.rs: {product} ({}) with Playwright MCP {} as the agent; \
          the browser side only (what the broker sent, what the browser answered), strings over 300 bytes elided",
@@ -382,7 +383,7 @@ fn write_recording(kind: &Kind, product: &str, rec: &Recording) {
         out.push('\n');
     }
     let path = Path::new(&dir).join(format!("real-{}.jsonl", kind.name));
-    eitri::fs::write(&path, out).unwrap();
+    eitri::fs::write(b, &path, out).unwrap();
     annall::err_line(&format!(
         "browser_real {}: recorded {}",
         kind.name,
@@ -390,7 +391,7 @@ fn write_recording(kind: &Kind, product: &str, rec: &Recording) {
     ));
 }
 
-fn run(kind: &Kind) {
+fn run(b: &saman::Blocking, kind: &Kind) {
     if !wanted(kind) {
         return;
     }
@@ -438,7 +439,7 @@ fn run(kind: &Kind) {
             .stdin(std::process::Stdio::null());
         let out = timeout(
             Duration::from_secs(240),
-            saman::spawn_blocking("cdp-drive", move || drive.output().unwrap()),
+            saman::spawn_blocking("cdp-drive", move |b| drive.output(b).unwrap()),
         )
         .await
         .expect("cdp-drive ends within 240 s")
@@ -508,7 +509,7 @@ fn run(kind: &Kind) {
         .expect("the download's broker event within 10 s");
         assert_eq!(event, format!("{}/{guid}", heimdall::DOWNLOAD_DIR));
         assert_eq!(
-            eitri::fs::read_to_string(format!("{OWN_DIR}/downloads/{guid}")).unwrap(),
+            eitri::fs::read_to_string_async(format!("{OWN_DIR}/downloads/{guid}")).await.unwrap(),
             text
         );
 
@@ -647,7 +648,7 @@ fn run(kind: &Kind) {
     });
     // the broker's end closed: the host stops Chromium and exits 0, and nothing of Chromium is left
     let (tx, rx) = std::sync::mpsc::channel();
-    saman::spawn_thread("host-wait", move || tx.send(host.wait().unwrap()))
+    saman::spawn_thread("host-wait", move |_b| tx.send(host.wait().unwrap()))
         .expect("the host-wait thread");
     let status = rx
         .recv_timeout(Duration::from_secs(20))
@@ -655,7 +656,7 @@ fn run(kind: &Kind) {
     assert_eq!(status.code(), Some(0), "the browser host's exit");
     let left = ratatoskr::proc::Command::new("pgrep")
         .args(["-f", "--", &format!("--user-data-dir={OWN_DIR}/profile")])
-        .output()
+        .output(b)
         .unwrap();
     assert!(
         !left.status.success(),
@@ -664,15 +665,21 @@ fn run(kind: &Kind) {
     );
     annall::done(site.kill(), "browser_real");
     annall::done(site.wait(), "browser_real");
-    write_recording(kind, &product, &rec);
+    write_recording(b, kind, &product, &rec);
 }
 
 #[test]
 fn the_headless_shell_is_driven_by_playwright_mcp() {
-    run(&HEADLESS_SHELL);
+    saman::entry(|b| {
+        run(b, &HEADLESS_SHELL);
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_full_chromium_is_driven_by_playwright_mcp() {
-    run(&FULL);
+    saman::entry(|b| {
+        run(b, &FULL);
+    })
+    .unwrap();
 }

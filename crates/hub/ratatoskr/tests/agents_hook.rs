@@ -491,93 +491,100 @@ fn the_servers_of_a_project() {
 /// A repository's worktrees are read from its git folder, so a worktree outside the repository counts too.
 #[test]
 fn a_repositorys_worktrees_are_found() {
-    let d = tempfile::tempdir().unwrap();
-    let repo = d.path().join("repo");
-    let wt = d.path().join("elsewhere/wt");
-    std::fs::create_dir_all(&repo).unwrap();
-    let git = |dir: &Path, args: &[&str]| {
-        let st = ratatoskr::proc::Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(st.success(), "git {args:?}");
-    };
-    git(&repo, &["init", "-q"]);
-    git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
-    git(&repo, &["worktree", "add", "-q", wt.to_str().unwrap()]);
-    let got = worktrees_of(&repo);
-    let wt = std::fs::canonicalize(&wt).unwrap();
-    assert!(
-        got.iter()
-            .any(|g| std::fs::canonicalize(g).ok().as_ref() == Some(&wt)),
-        "{got:?}"
-    );
-    assert!(
-        worktrees_of(d.path()).is_empty(),
-        "no repository, no worktrees"
-    );
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        let wt = d.path().join("elsewhere/wt");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let st = ratatoskr::proc::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status(b)
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        };
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&repo, &["worktree", "add", "-q", wt.to_str().unwrap()]);
+        let got = worktrees_of(b, &repo);
+        let wt = std::fs::canonicalize(&wt).unwrap();
+        assert!(
+            got.iter()
+                .any(|g| std::fs::canonicalize(g).ok().as_ref() == Some(&wt)),
+            "{got:?}"
+        );
+        assert!(
+            worktrees_of(b, d.path()).is_empty(),
+            "no repository, no worktrees"
+        );
+    })
+    .unwrap();
 }
 
 /// `agents hook stats`: refusals by rule, by agent (a subagent by its type) and by session, from a day on.
 #[test]
 fn the_logs_counts() {
-    let d = tempfile::tempdir().unwrap();
-    let path = log::path(d.path());
-    let e = |ts: i64, rule: &str, ty: Option<&str>, s: &str| Entry {
-        ts_ms: ts,
-        rule: rule.into(),
-        kind: "claude".into(),
-        agent_type: ty.map(str::to_owned),
-        session: Some(s.into()),
-        ..Entry::default()
-    };
-    for entry in [
-        e(1_000, "deny-def", None, "s1"),
-        e(2_000, "deny-def", Some("builder"), "s1"),
-        e(3_000, "deny-regex", Some("builder"), "s2"),
-        e(4_000, "allow-literal", None, "s2"),
-        Entry {
-            error: Some("no hub".into()),
-            ..e(5_000, "allow-error", None, "s2")
-        },
-    ] {
-        log::append(&path, &entry).unwrap();
-    }
-    let text = eitri::fs::read_to_string(&path).unwrap();
-    let all = log::stats(&format!("{text}not json\n"), None);
-    assert_eq!((all.judged, all.refused, all.errors), (5, 3, 1));
-    assert_eq!(all.by_rule.get("deny-def"), Some(&2));
-    assert_eq!(all.by_agent.get("claude/builder"), Some(&2));
-    assert_eq!(all.by_agent.get("claude"), Some(&1));
-    assert_eq!(all.by_session.get("s1"), Some(&2));
-    let late = log::stats(&text, Some(2_500));
-    assert_eq!((late.judged, late.refused), (3, 1));
-    let shown = log::render(&all);
-    assert!(
-        shown.contains("3 of 5 refused")
-            && shown.contains("deny-def")
-            && shown.contains("claude/builder"),
-        "{shown}"
-    );
-    let day = 24 * 3600 * 1000;
-    assert_eq!(log::since("2d", 10 * day).unwrap(), 8 * day);
-    assert_eq!(log::since("12h", day).unwrap(), day / 2);
-    assert_eq!(log::since("1970-01-02", 0).unwrap(), day);
-    assert!(log::since("yesterday", 0).is_err());
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let path = log::path(d.path());
+        let e = |ts: i64, rule: &str, ty: Option<&str>, s: &str| Entry {
+            ts_ms: ts,
+            rule: rule.into(),
+            kind: "claude".into(),
+            agent_type: ty.map(str::to_owned),
+            session: Some(s.into()),
+            ..Entry::default()
+        };
+        for entry in [
+            e(1_000, "deny-def", None, "s1"),
+            e(2_000, "deny-def", Some("builder"), "s1"),
+            e(3_000, "deny-regex", Some("builder"), "s2"),
+            e(4_000, "allow-literal", None, "s2"),
+            Entry {
+                error: Some("no hub".into()),
+                ..e(5_000, "allow-error", None, "s2")
+            },
+        ] {
+            log::append(b, &path, &entry).unwrap();
+        }
+        let text = eitri::fs::read_to_string(b, &path).unwrap();
+        let all = log::stats(&format!("{text}not json\n"), None);
+        assert_eq!((all.judged, all.refused, all.errors), (5, 3, 1));
+        assert_eq!(all.by_rule.get("deny-def"), Some(&2));
+        assert_eq!(all.by_agent.get("claude/builder"), Some(&2));
+        assert_eq!(all.by_agent.get("claude"), Some(&1));
+        assert_eq!(all.by_session.get("s1"), Some(&2));
+        let late = log::stats(&text, Some(2_500));
+        assert_eq!((late.judged, late.refused), (3, 1));
+        let shown = log::render(&all);
+        assert!(
+            shown.contains("3 of 5 refused")
+                && shown.contains("deny-def")
+                && shown.contains("claude/builder"),
+            "{shown}"
+        );
+        let day = 24 * 3600 * 1000;
+        assert_eq!(log::since("2d", 10 * day).unwrap(), 8 * day);
+        assert_eq!(log::since("12h", day).unwrap(), day / 2);
+        assert_eq!(log::since("1970-01-02", 0).unwrap(), day);
+        assert!(log::since("yesterday", 0).is_err());
+    })
+    .unwrap();
 }
 
 /// The command through a real hub: a root the hub serves is guarded, a folder it does not serve is not, and with no hub
 /// the command is allowed and the log says why.
 #[test]
 fn the_hook_command_asks_the_running_hub() {
-    let root = support::Root::new();
+    saman::entry(|b| {
+    let root = support::Root::new(b);
     let proj = root.dir.path().join("h/proj");
     let repo = proj.join("app");
     std::fs::create_dir_all(&repo).unwrap();
-    eitri::fs::write(repo.join("x.rs"), "fn alpha() {}\n").unwrap();
+    eitri::fs::write(b, repo.join("x.rs"), "fn alpha() {}\n").unwrap();
     for args in [
         &["init", "-q"][..],
         &["add", "-A"],
@@ -588,13 +595,13 @@ fn the_hook_command_asks_the_running_hub() {
             .arg(&repo)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(args)
-            .status()
+            .status(b)
             .unwrap();
         assert!(st.success(), "git {args:?}");
     }
     let input_file = root.dir.path().join("t/hook-input.json");
     let run = |input: &Value| -> (i32, String) {
-        eitri::fs::write(&input_file, input.to_string()).unwrap();
+        eitri::fs::write(b, &input_file, input.to_string()).unwrap();
         let stdin = std::fs::File::open(&input_file).unwrap();
         let child = ratatoskr::proc::Command::new(support::BIN)
             .args(["agents", "hook", "pre-bash", "--project"])
@@ -618,10 +625,10 @@ fn the_hook_command_asks_the_running_hub() {
     // no hub: allowed, and the log says so
     assert_eq!(run(&grep_def), (0, String::new()));
     let state = root.dir.path().join("s/drgnx");
-    let logged = eitri::fs::read_to_string(log::path(&state)).unwrap_or_default();
+    let logged = eitri::fs::read_to_string(b, log::path(&state)).unwrap_or_default();
     assert!(logged.contains("allow-error"), "{logged}");
     let mut hub = support::Hub::start(&root, 1);
-    hub.wait_ready(&root.socket());
+    hub.wait_ready(b, &root.socket());
     let mut c = support::Client::open(&root.socket());
     c.hello(&root.socket());
     c.send(json!({"id": 1, "method": "search/index", "params": {"root": repo}}));
@@ -648,71 +655,76 @@ fn the_hook_command_asks_the_running_hub() {
         (0, String::new()),
         "exempt by agents.hook-exempt"
     );
-    let logged = eitri::fs::read_to_string(log::path(&state)).unwrap();
+    let logged = eitri::fs::read_to_string(b, log::path(&state)).unwrap();
     assert!(
         logged.contains("\"session\":\"s-hook\"") && logged.contains("deny-def"),
         "{logged}"
     );
+}).unwrap();
 }
 
 /// A git worktree of a served repository is guarded too, wherever it lives, and the refusal names it.
 #[test]
 fn the_hook_command_guards_a_repositorys_worktree() {
-    let root = support::Root::new();
-    let proj = root.dir.path().join("h/proj");
-    let repo = proj.join("app");
-    let wt = root.dir.path().join("h/elsewhere/wt");
-    std::fs::create_dir_all(&repo).unwrap();
-    eitri::fs::write(repo.join("x.rs"), "fn alpha() {}\n").unwrap();
-    let git = |args: &[&str]| {
-        let st = ratatoskr::proc::Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(st.success(), "git {args:?}");
-    };
-    git(&["init", "-q"]);
-    git(&["add", "-A"]);
-    git(&["commit", "-q", "-m", "one"]);
-    git(&["worktree", "add", "-q", wt.to_str().unwrap()]);
-    let mut hub = support::Hub::start(&root, 1);
-    hub.wait_ready(&root.socket());
-    let mut c = support::Client::open(&root.socket());
-    c.hello(&root.socket());
-    c.send(json!({"id": 1, "method": "search/index", "params": {"root": repo}}));
-    let (a, _) = c.answer(1);
-    assert!(a.get("error").is_none(), "{a}");
-    let input_file = root.dir.path().join("t/hook-input.json");
-    let cmd = format!("grep -n 'fn alpha' {}/x.rs", wt.display());
-    eitri::fs::write(
-        &input_file,
-        json!({"tool_input": {"command": cmd}, "cwd": proj}).to_string(),
-    )
-    .unwrap();
-    let child = ratatoskr::proc::Command::new(support::BIN)
-        .args(["agents", "hook", "pre-bash", "--project"])
-        .arg(&proj)
-        .env_clear()
-        .envs(root.vars())
-        .spawn(
-            ratatoskr::proc::Io::file(std::fs::File::open(&input_file).unwrap()),
-            ratatoskr::proc::Io::Pipe,
-            ratatoskr::proc::Io::Null,
+    saman::entry(|b| {
+        let root = support::Root::new(b);
+        let proj = root.dir.path().join("h/proj");
+        let repo = proj.join("app");
+        let wt = root.dir.path().join("h/elsewhere/wt");
+        std::fs::create_dir_all(&repo).unwrap();
+        eitri::fs::write(b, repo.join("x.rs"), "fn alpha() {}\n").unwrap();
+        let git = |args: &[&str]| {
+            let st = ratatoskr::proc::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status(b)
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "one"]);
+        git(&["worktree", "add", "-q", wt.to_str().unwrap()]);
+        let mut hub = support::Hub::start(&root, 1);
+        hub.wait_ready(b, &root.socket());
+        let mut c = support::Client::open(&root.socket());
+        c.hello(&root.socket());
+        c.send(json!({"id": 1, "method": "search/index", "params": {"root": repo}}));
+        let (a, _) = c.answer(1);
+        assert!(a.get("error").is_none(), "{a}");
+        let input_file = root.dir.path().join("t/hook-input.json");
+        let cmd = format!("grep -n 'fn alpha' {}/x.rs", wt.display());
+        eitri::fs::write(
+            b,
+            &input_file,
+            json!({"tool_input": {"command": cmd}, "cwd": proj}).to_string(),
         )
         .unwrap();
-    let out = child.wait_with_output().unwrap();
-    let out = String::from_utf8_lossy(&out.stdout).into_owned();
-    let v: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out:?}"));
-    let why = v["hookSpecificOutput"]["permissionDecisionReason"]
-        .as_str()
-        .unwrap();
-    assert!(
-        why.contains("mcp__drgnx-code__symbols name=\"alpha\"") && why.contains("worktree=\""),
-        "{why}"
-    );
+        let child = ratatoskr::proc::Command::new(support::BIN)
+            .args(["agents", "hook", "pre-bash", "--project"])
+            .arg(&proj)
+            .env_clear()
+            .envs(root.vars())
+            .spawn(
+                ratatoskr::proc::Io::file(std::fs::File::open(&input_file).unwrap()),
+                ratatoskr::proc::Io::Pipe,
+                ratatoskr::proc::Io::Null,
+            )
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        let v: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+        let why = v["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap();
+        assert!(
+            why.contains("mcp__drgnx-code__symbols name=\"alpha\"") && why.contains("worktree=\""),
+            "{why}"
+        );
+    })
+    .unwrap();
 }
 
 /// Hrafn answers a name or a string over code: the refusal names `find_usages` and `symbols` (a name), or `search` (a
@@ -985,39 +997,42 @@ fn the_build_rule_refuses_local_builds_only_where_the_setting_denies_them() {
 /// highest rank, and the verdict (and the log) names every rule that fired.
 #[test]
 fn every_rule_judges_one_parse_and_the_highest_rank_wins() {
-    let cx = org_without_builds();
-    let cmd = format!("cd {W} && grep -n 'fn alpha' crates/x.rs; cargo build; sleep 5 && ls");
-    let v = judge(&cmd, Path::new(ORG), &cx);
-    assert_eq!(v.rule, "deny-def");
-    assert_eq!(v.fired, ["deny-def", "deny-wait", "deny-build"]);
-    let v = judge("cargo build; sleep 5 && ls", Path::new(ORG), &cx);
-    assert_eq!(v.rule, "deny-wait");
-    assert_eq!(v.fired, ["deny-wait", "deny-build"]);
-    let v = judge("ls", Path::new(ORG), &cx);
-    assert_eq!((v.rule.as_str(), v.fired.len()), ("allow", 0));
-    // the log line keeps them
-    let d = tempfile::tempdir().unwrap();
-    let path = log::path(d.path());
-    let e = Entry {
-        ts_ms: 1,
-        event: "pre-bash".into(),
-        rule: "deny-def".into(),
-        fired: vec!["deny-def".into(), "deny-wait".into()],
-        kind: "claude".into(),
-        ..Entry::default()
-    };
-    log::append(&path, &e).unwrap();
-    let text = eitri::fs::read_to_string(&path).unwrap();
-    assert!(
-        text.contains("\"event\":\"pre-bash\"")
-            && text.contains("\"fired\":[\"deny-def\",\"deny-wait\"]"),
-        "{text}"
-    );
-    let all = log::stats(&text, None);
-    assert_eq!(
-        (all.judged, all.refused, all.by_rule.get("deny-def")),
-        (1, 1, Some(&1))
-    );
+    saman::entry(|b| {
+        let cx = org_without_builds();
+        let cmd = format!("cd {W} && grep -n 'fn alpha' crates/x.rs; cargo build; sleep 5 && ls");
+        let v = judge(&cmd, Path::new(ORG), &cx);
+        assert_eq!(v.rule, "deny-def");
+        assert_eq!(v.fired, ["deny-def", "deny-wait", "deny-build"]);
+        let v = judge("cargo build; sleep 5 && ls", Path::new(ORG), &cx);
+        assert_eq!(v.rule, "deny-wait");
+        assert_eq!(v.fired, ["deny-wait", "deny-build"]);
+        let v = judge("ls", Path::new(ORG), &cx);
+        assert_eq!((v.rule.as_str(), v.fired.len()), ("allow", 0));
+        // the log line keeps them
+        let d = tempfile::tempdir().unwrap();
+        let path = log::path(d.path());
+        let e = Entry {
+            ts_ms: 1,
+            event: "pre-bash".into(),
+            rule: "deny-def".into(),
+            fired: vec!["deny-def".into(), "deny-wait".into()],
+            kind: "claude".into(),
+            ..Entry::default()
+        };
+        log::append(b, &path, &e).unwrap();
+        let text = eitri::fs::read_to_string(b, &path).unwrap();
+        assert!(
+            text.contains("\"event\":\"pre-bash\"")
+                && text.contains("\"fired\":[\"deny-def\",\"deny-wait\"]"),
+            "{text}"
+        );
+        let all = log::stats(&text, None);
+        assert_eq!(
+            (all.judged, all.refused, all.by_rule.get("deny-def")),
+            (1, 1, Some(&1))
+        );
+    })
+    .unwrap();
 }
 
 /// An Edit or Write of a mirror of the hub's records is refused with the tool to use; the same file by another path,
@@ -1156,81 +1171,84 @@ fn a_shell_commands_changes_are_reported_with_their_tool_and_a_note_for_source()
 /// work tree around the command's folder; no stamp, or no repository, is no change.
 #[test]
 fn the_files_a_shell_command_changed_are_those_newer_than_the_sessions_last_call() {
-    let d = tempfile::tempdir().unwrap();
-    let repo = std::fs::canonicalize(d.path()).unwrap().join("repo");
-    std::fs::create_dir_all(repo.join("src")).unwrap();
-    let git = |args: &[&str]| {
-        let st = ratatoskr::proc::Command::new("git")
-            .arg("-C")
-            .arg(&repo)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(st.success(), "git {args:?}");
-    };
-    git(&["init", "-q"]);
-    eitri::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
-    git(&["add", "-A"]);
-    git(&["commit", "-q", "-m", "one"]);
-    eitri::fs::write(repo.join("src/a.rs"), "fn a() {  }\n").unwrap();
-    eitri::fs::write(repo.join("new.txt"), "n\n").unwrap();
-    let changed_at = std::fs::metadata(repo.join("src/a.rs"))
-        .unwrap()
-        .modified()
-        .unwrap();
-    let stamp = d.path().join("stamp");
-    eitri::fs::write(&stamp, "").unwrap();
-    let stamp_at = |t: std::time::SystemTime| {
-        eitri::open_existing(&stamp)
-            .map_err(std::io::Error::from)
+    saman::entry(|b2| {
+        let d = tempfile::tempdir().unwrap();
+        let repo = std::fs::canonicalize(d.path()).unwrap().join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        let git = |args: &[&str]| {
+            let st = ratatoskr::proc::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status(b2)
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        eitri::fs::write(b2, repo.join("src/a.rs"), "fn a() {}\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "one"]);
+        eitri::fs::write(b2, repo.join("src/a.rs"), "fn a() {  }\n").unwrap();
+        eitri::fs::write(b2, repo.join("new.txt"), "n\n").unwrap();
+        let changed_at = std::fs::metadata(repo.join("src/a.rs"))
             .unwrap()
-            .set_modified(t)
+            .modified()
             .unwrap();
-    };
-    let minute = std::time::Duration::from_secs(60);
-    stamp_at(changed_at - minute);
-    let mut got = events::changed_since(&repo, &stamp);
-    got.sort_by(|a, b| a.path.cmp(&b.path));
-    assert_eq!(
-        got,
-        [
-            Changed {
-                path: repo.join("new.txt"),
-                tracked: false
-            },
-            Changed {
-                path: repo.join("src/a.rs"),
-                tracked: true
-            },
-        ]
-    );
-    stamp_at(changed_at + minute);
-    assert_eq!(
-        events::changed_since(&repo, &stamp),
-        [],
-        "newer than the stamp: none"
-    );
-    assert_eq!(
-        events::changed_since(&repo, &d.path().join("none")),
-        [],
-        "a session's first call has no stamp"
-    );
-    stamp_at(changed_at - minute);
-    assert_eq!(
-        events::changed_since(d.path(), &stamp),
-        [],
-        "no repository, no change"
-    );
-    // the stamps are the hook's own, one per session and kind
-    assert_eq!(
-        stamp_path(Path::new("/s"), "edit", "a/b..c"),
-        PathBuf::from("/s/hub/agents-hook/edit/abc")
-    );
-    assert_eq!(
-        stamp_path(Path::new("/s"), "stop", ""),
-        PathBuf::from("/s/hub/agents-hook/stop/none")
-    );
+        let stamp = d.path().join("stamp");
+        eitri::fs::write(b2, &stamp, "").unwrap();
+        let stamp_at = |t: std::time::SystemTime| {
+            eitri::open_existing(&stamp)
+                .map_err(std::io::Error::from)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        };
+        let minute = std::time::Duration::from_secs(60);
+        stamp_at(changed_at - minute);
+        let mut got = events::changed_since(b2, &repo, &stamp);
+        got.sort_by(|a, b| a.path.cmp(&b.path));
+        assert_eq!(
+            got,
+            [
+                Changed {
+                    path: repo.join("new.txt"),
+                    tracked: false
+                },
+                Changed {
+                    path: repo.join("src/a.rs"),
+                    tracked: true
+                },
+            ]
+        );
+        stamp_at(changed_at + minute);
+        assert_eq!(
+            events::changed_since(b2, &repo, &stamp),
+            [],
+            "newer than the stamp: none"
+        );
+        assert_eq!(
+            events::changed_since(b2, &repo, &d.path().join("none")),
+            [],
+            "a session's first call has no stamp"
+        );
+        stamp_at(changed_at - minute);
+        assert_eq!(
+            events::changed_since(b2, d.path(), &stamp),
+            [],
+            "no repository, no change"
+        );
+        // the stamps are the hook's own, one per session and kind
+        assert_eq!(
+            stamp_path(Path::new("/s"), "edit", "a/b..c"),
+            PathBuf::from("/s/hub/agents-hook/edit/abc")
+        );
+        assert_eq!(
+            stamp_path(Path::new("/s"), "stop", ""),
+            PathBuf::from("/s/hub/agents-hook/stop/none")
+        );
+    })
+    .unwrap();
 }
 
 /// The Stop hook asks the main session once after the user's words, is quiet for its own stop, and asks only the agents
@@ -1301,9 +1319,15 @@ fn the_hooks_settings_ship_their_defaults() {
 }
 
 /// One hook call through the built binary: INPUT on its stdin, its exit code and what it printed.
-fn hook_call(root: &support::Root, proj: &Path, event: &str, input: &Value) -> (i32, String) {
+fn hook_call(
+    b: &saman::Blocking,
+    root: &support::Root,
+    proj: &Path,
+    event: &str,
+    input: &Value,
+) -> (i32, String) {
     let input_file = root.dir.path().join("t/hook-input.json");
-    eitri::fs::write(&input_file, input.to_string()).unwrap();
+    eitri::fs::write(b, &input_file, input.to_string()).unwrap();
     let child = ratatoskr::proc::Command::new(support::BIN)
         .args(["agents", "hook", event, "--project"])
         .arg(proj)
@@ -1323,15 +1347,15 @@ fn hook_call(root: &support::Root, proj: &Path, event: &str, input: &Value) -> (
 }
 
 /// A hub whose user settings file holds SETTINGS (TOML), and the project folder the hooks run in.
-fn hub_with(settings: &str) -> (support::Root, PathBuf, support::Hub) {
-    let root = support::Root::new();
+fn hub_with(b: &saman::Blocking, settings: &str) -> (support::Root, PathBuf, support::Hub) {
+    let root = support::Root::new(b);
     let proj = root.dir.path().join("h/proj");
     std::fs::create_dir_all(&proj).unwrap();
     let conf = root.dir.path().join("h/c");
     std::fs::create_dir_all(&conf).unwrap();
-    eitri::fs::write(conf.join("settings.toml"), settings).unwrap();
+    eitri::fs::write(b, conf.join("settings.toml"), settings).unwrap();
     let mut hub = support::Hub::start(&root, 1);
-    hub.wait_ready(&root.socket());
+    hub.wait_ready(b, &root.socket());
     (root, proj, hub)
 }
 
@@ -1339,66 +1363,73 @@ fn hub_with(settings: &str) -> (support::Root, PathBuf, support::Hub) {
 /// refusal says so in general terms.
 #[test]
 fn the_local_builds_setting_reaches_the_build_rule() {
-    let (root, proj, _hub) = hub_with("agents.local-builds = \"deny\"\n");
+    saman::entry(|b| {
+    let (root, proj, _hub) = hub_with(b, "agents.local-builds = \"deny\"\n");
     let build = json!({"tool_name": "Bash", "tool_input": {"command": "cargo build"}, "cwd": proj, "session_id": "s-lb"});
-    let (code, out) = hook_call(&root, &proj, "pre-bash", &build);
+    let (code, out) = hook_call(b, &root, &proj, "pre-bash", &build);
     assert_eq!(code, 0);
     assert!(
         out.contains("Blocked: cargo on this machine")
             && out.contains("the project's check command"),
         "{out}"
     );
+}).unwrap();
 }
 
 /// `agents.check-command` through a real hub: the build refusal names the project's own command.
 #[test]
 fn the_check_command_setting_reaches_the_refusal() {
-    let (root, proj, _hub) = hub_with(
+    saman::entry(|b| {
+    let (root, proj, _hub) = hub_with(b,
         "agents.local-builds = \"deny\"\nagents.check-command = \"tooling/check.sh WT tag=T STAGES\"\n",
     );
     let build = json!({"tool_name": "Bash", "tool_input": {"command": "cargo build"}, "cwd": proj, "session_id": "s-cc"});
-    let (_, out) = hook_call(&root, &proj, "pre-bash", &build);
+    let (_, out) = hook_call(b, &root, &proj, "pre-bash", &build);
     assert!(out.contains("tooling/check.sh WT tag=T STAGES"), "{out}");
+}).unwrap();
 }
 
 /// `agents.hook-stop-decisions` through a real hub: the main session is asked once after the user's words, and a
 /// session the setting does not name is not (the default is no question).
 #[test]
 fn the_stop_decisions_setting_reaches_the_stop() {
-    let (root, proj, _hub) = hub_with("agents.hook-stop-decisions = [\"main\"]\n");
+    saman::entry(|b| {
+    let (root, proj, _hub) = hub_with(b, "agents.hook-stop-decisions = [\"main\"]\n");
     let transcript = root.dir.path().join("t/transcript.jsonl");
-    eitri::fs::write(
+    eitri::fs::write(b,
         &transcript,
         "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"one worktree per plan\"}}\n",
     )
     .unwrap();
     let asked =
         json!({"session_id": "s-ev", "transcript_path": transcript, "stop_hook_active": false});
-    let (code, out) = hook_call(&root, &proj, "stop", &asked);
+    let (code, out) = hook_call(b, &root, &proj, "stop", &asked);
     assert_eq!(code, 0);
     assert!(
         out.contains("\"decision\":\"block\"") && out.contains("record_decision"),
         "{out}"
     );
     assert_eq!(
-        hook_call(&root, &proj, "stop", &asked),
+        hook_call(b, &root, &proj, "stop", &asked),
         (0, String::new()),
         "the same words ask once"
     );
-    let logged = eitri::fs::read_to_string(log::path(&root.dir.path().join("s/drgnx"))).unwrap();
+    let logged = eitri::fs::read_to_string(b, log::path(&root.dir.path().join("s/drgnx"))).unwrap();
     assert!(logged.contains("stop-asked"), "{logged}");
+}).unwrap();
 }
 
 /// `agents.hook-search` through a real hub: enforced by default, and `relaxed` lets the same definition grep through
 /// with the log naming `relaxed-deny-def`.
 #[test]
 fn the_hook_search_setting_changes_the_search_verdict() {
+    saman::entry(|b| {
     // a definition grep inside a served repository, under a hub with SETTINGS: what the hook prints, and its log
     let def_grep = |settings: &str| -> (String, String) {
-        let (root, proj, _hub) = hub_with(settings);
+        let (root, proj, _hub) = hub_with(b, settings);
         let repo = proj.join("app");
         std::fs::create_dir_all(&repo).unwrap();
-        eitri::fs::write(repo.join("x.rs"), "fn alpha() {}\n").unwrap();
+        eitri::fs::write(b, repo.join("x.rs"), "fn alpha() {}\n").unwrap();
         for args in [
             &["init", "-q"][..],
             &["add", "-A"],
@@ -1409,7 +1440,7 @@ fn the_hook_search_setting_changes_the_search_verdict() {
                 .arg(&repo)
                 .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
                 .args(args)
-                .status()
+                .status(b)
                 .unwrap();
             assert!(st.success(), "git {args:?}");
         }
@@ -1420,10 +1451,10 @@ fn the_hook_search_setting_changes_the_search_verdict() {
         assert!(a.get("error").is_none(), "{a}");
         let input = json!({"tool_name": "Bash", "cwd": proj, "session_id": "s-hs",
                            "tool_input": {"command": format!("grep -n 'fn alpha' {}/x.rs", repo.display())}});
-        let (code, out) = hook_call(&root, &proj, "pre-bash", &input);
+        let (code, out) = hook_call(b, &root, &proj, "pre-bash", &input);
         assert_eq!(code, 0);
         let logged =
-            eitri::fs::read_to_string(log::path(&root.dir.path().join("s/drgnx"))).unwrap();
+            eitri::fs::read_to_string(b, log::path(&root.dir.path().join("s/drgnx"))).unwrap();
         (out, logged)
     };
     let (out, _) = def_grep("");
@@ -1434,6 +1465,7 @@ fn the_hook_search_setting_changes_the_search_verdict() {
     let (out, logged) = def_grep("agents.hook-search = \"relaxed\"\n");
     assert_eq!(out, "", "relaxed lets it through");
     assert!(logged.contains("relaxed-deny-def"), "{logged}");
+}).unwrap();
 }
 
 /// The other events through the built binary and a real hub (the real-path row): the wait rule on `pre-bash` and
@@ -1441,10 +1473,11 @@ fn the_hook_search_setting_changes_the_search_verdict() {
 /// every rule that fired.
 #[test]
 fn the_other_events_run_through_the_binary_and_a_real_hub() {
-    let (root, proj, _hub) = hub_with("");
+    saman::entry(|b| {
+    let (root, proj, _hub) = hub_with(b, "");
     let looping = "until [ -f x ]; do sleep 5; done";
     let bash = json!({"tool_name": "Bash", "tool_input": {"command": looping}, "cwd": proj, "session_id": "s-ev"});
-    let (code, out) = hook_call(&root, &proj, "pre-bash", &bash);
+    let (code, out) = hook_call(b, &root, &proj, "pre-bash", &bash);
     assert_eq!(code, 0);
     let v: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out:?}"));
     assert!(
@@ -1455,31 +1488,31 @@ fn the_other_events_run_through_the_binary_and_a_real_hub() {
         "{out}"
     );
     let monitor = json!({"tool_name": "Monitor", "tool_input": {"command": "until grep -q done x.log; do sleep 5; done"}, "cwd": proj, "session_id": "s-ev"});
-    let (code, out) = hook_call(&root, &proj, "pre-monitor", &monitor);
+    let (code, out) = hook_call(b, &root, &proj, "pre-monitor", &monitor);
     assert_eq!(code, 0);
     assert!(out.contains("\"permissionDecision\":\"deny\""), "{out}");
     let fine = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": proj, "session_id": "s-ev"});
     assert_eq!(
-        hook_call(&root, &proj, "pre-bash", &fine),
+        hook_call(b, &root, &proj, "pre-bash", &fine),
         (0, String::new())
     );
     let file = proj.join("x.rs");
     let edit = json!({"tool_name": "Edit", "tool_input": {"file_path": file}, "cwd": proj, "session_id": "s-ev"});
     assert_eq!(
-        hook_call(&root, &proj, "pre-edit", &edit),
+        hook_call(b, &root, &proj, "pre-edit", &edit),
         (0, String::new())
     );
     assert_eq!(
-        hook_call(&root, &proj, "post-edit", &edit),
+        hook_call(b, &root, &proj, "post-edit", &edit),
         (0, String::new())
     );
     let end = json!({"session_id": "s-ev"});
     assert_eq!(
-        hook_call(&root, &proj, "session-end", &end),
+        hook_call(b, &root, &proj, "session-end", &end),
         (0, String::new())
     );
     let state = root.dir.path().join("s/drgnx");
-    let logged = eitri::fs::read_to_string(log::path(&state)).unwrap();
+    let logged = eitri::fs::read_to_string(b, log::path(&state)).unwrap();
     for want in [
         "\"event\":\"pre-bash\"",
         "\"event\":\"pre-monitor\"",
@@ -1493,4 +1526,5 @@ fn the_other_events_run_through_the_binary_and_a_real_hub() {
         assert!(logged.contains(want), "{want} in {logged}");
     }
     assert!(!logged.contains("allow-error"), "{logged}");
+}).unwrap();
 }

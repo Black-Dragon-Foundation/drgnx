@@ -33,10 +33,10 @@ fn host() -> String {
 }
 
 /// SCRIPT's stdout as the runner account; panics when it fails.
-fn sh(script: &str) -> String {
+fn sh(b: &saman::Blocking, script: &str) -> String {
     let out = ratatoskr::proc::Command::new("ssh")
         .args(["-o", "BatchMode=yes", &host(), script])
-        .output()
+        .output(b)
         .expect("ssh");
     assert!(
         out.status.success(),
@@ -47,10 +47,10 @@ fn sh(script: &str) -> String {
 }
 
 /// SCRIPT's output as the runner account, whatever its exit (for a report written while a row fails).
-fn sh_lossy(script: &str) -> String {
+fn sh_lossy(b: &saman::Blocking, script: &str) -> String {
     match ratatoskr::proc::Command::new("ssh")
         .args(["-o", "BatchMode=yes", &host(), script])
-        .output()
+        .output(b)
     {
         Ok(out) => format!(
             "{}{}",
@@ -272,22 +272,22 @@ impl Hub {
 }
 
 /// A private project in DIR with one committed file.
-fn project(dir: &Path) -> (PathBuf, PathBuf) {
+fn project(b: &saman::Blocking, dir: &Path) -> (PathBuf, PathBuf) {
     let work = dir.join("work");
     std::fs::create_dir_all(&work).unwrap();
-    git(&work, &["init", "-q"]);
-    eitri::fs::write(work.join("hello.txt"), "hello from the hub\n").unwrap();
-    git(&work, &["add", "-A"]);
-    git(&work, &["commit", "-qm", "hello"]);
+    git(b, &work, &["init", "-q"]);
+    eitri::fs::write(b, work.join("hello.txt"), "hello from the hub\n").unwrap();
+    git(b, &work, &["add", "-A"]);
+    git(b, &work, &["commit", "-qm", "hello"]);
     (work, dir.join("blobs"))
 }
 
-fn freeze(work: &Path, blobs: &Path) -> Frozen {
-    sync::freeze(work, &[], Visibility::Private, false, blobs).expect("the inputs freeze")
+fn freeze(b: &saman::Blocking, work: &Path, blobs: &Path) -> Frozen {
+    sync::freeze(b, work, &[], Visibility::Private, false, blobs).expect("the inputs freeze")
 }
 
 /// The user's git in DIR: no system or global config, a fixed identity.
-fn git(dir: &Path, args: &[&str]) -> String {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = ratatoskr::proc::Command::new("git")
         .current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -301,7 +301,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
             "init.defaultBranch=main",
         ])
         .args(args)
-        .output()
+        .output(b)
         .unwrap();
     assert!(
         out.status.success(),
@@ -370,15 +370,15 @@ fn job(id: &str, script: &str, frozen: Frozen, mem_mib: u64) -> Submit {
     }
 }
 
-fn log(dir: &Path, id: &str) -> String {
-    eitri::fs::read_to_string(dir.join("exec").join(id).join("log")).unwrap_or_default()
+fn log(b: &saman::Blocking, dir: &Path, id: &str) -> String {
+    eitri::fs::read_to_string(b, dir.join("exec").join(id).join("log")).unwrap_or_default()
 }
 
 /// The account's home, and a root of the row's own under it.
-fn root(name: &str) -> String {
-    let home = sh("printf %s \"$HOME\"");
+fn root(b: &saman::Blocking, name: &str) -> String {
+    let home = sh(b, "printf %s \"$HOME\"");
     let root = format!("{home}/.drgnx-mr-{name}.noindex");
-    sh(&format!("rm -rf '{root}'"));
+    sh(b, &format!("rm -rf '{root}'"));
     root
 }
 
@@ -482,7 +482,8 @@ mod mac_runner {
             let run = dir.path().join("run");
             let killed = ratatoskr::proc::Command::new("pkill")
                 .args(["-KILL", "-f", &run.display().to_string()])
-                .status()
+                .status_async()
+                .await
                 .expect("pkill");
             assert!(killed.success(), "no ssh master under {}", run.display());
             hub.drive_lost("the link lost", true, |q, _| {

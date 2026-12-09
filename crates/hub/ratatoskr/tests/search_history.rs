@@ -69,7 +69,7 @@ struct Repo {
 }
 
 impl Repo {
-    fn new() -> Repo {
+    fn new(b: &saman::Blocking) -> Repo {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap().join("proj");
         std::fs::create_dir_all(&root).unwrap();
@@ -78,18 +78,18 @@ impl Repo {
             root,
             n: AtomicUsize::new(0),
         };
-        assert!(r.git(&["init", "-q", "-b", "main"]));
+        assert!(r.git(b, &["init", "-q", "-b", "main"]));
         r
     }
 
     /// `git ARGS` in the repo; whether it succeeded.
-    fn git(&self, args: &[&str]) -> bool {
+    fn git(&self, b: &saman::Blocking, args: &[&str]) -> bool {
         let at = EPOCH + 60 * self.n.fetch_add(1, Ordering::SeqCst) as u64;
-        self.git_at(at, args)
+        self.git_at(b, at, args)
     }
 
     /// `git ARGS` in the repo with its dates at AT (seconds); whether it succeeded.
-    fn git_at(&self, at: u64, args: &[&str]) -> bool {
+    fn git_at(&self, b: &saman::Blocking, at: u64, args: &[&str]) -> bool {
         let when = format!("{at} +0000");
         let st = ratatoskr::proc::Command::new("git")
             .arg("-C")
@@ -106,51 +106,52 @@ impl Repo {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_AUTHOR_DATE", &when)
             .env("GIT_COMMITTER_DATE", &when)
-            .status()
+            .status(b)
             .unwrap();
         st.success()
     }
 
-    fn ok(&self, args: &[&str]) {
-        assert!(self.git(args), "git {args:?}");
+    fn ok(&self, b: &saman::Blocking, args: &[&str]) {
+        assert!(self.git(b, args), "git {args:?}");
     }
 
-    fn write(&self, rel: &str, text: &str) {
+    fn write(&self, b: &saman::Blocking, rel: &str, text: &str) {
         let p = self.root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::fs::write(p, text).unwrap();
+        eitri::fs::write(b, p, text).unwrap();
     }
 
-    fn head(&self) -> String {
+    fn head(&self, b: &saman::Blocking) -> String {
         let out = ratatoskr::proc::Command::new("git")
             .arg("-C")
             .arg(&self.root)
             .args(["rev-parse", "HEAD"])
-            .output()
+            .output(b)
             .unwrap();
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
     /// Everything in the folder committed with MESSAGE; its sha.
-    fn commit(&self, message: &str) -> String {
-        self.ok(&["add", "-A"]);
-        self.ok(&["commit", "-q", "-m", message]);
-        self.head()
+    fn commit(&self, b: &saman::Blocking, message: &str) -> String {
+        self.ok(b, &["add", "-A"]);
+        self.ok(b, &["commit", "-q", "-m", message]);
+        self.head(b)
     }
 
     /// REL written with TEXT and committed.
-    fn file(&self, rel: &str, text: &str, message: &str) -> String {
-        self.write(rel, text);
-        self.commit(message)
+    fn file(&self, b: &saman::Blocking, rel: &str, text: &str, message: &str) -> String {
+        self.write(b, rel, text);
+        self.commit(b, message)
     }
 }
 
-fn filter(r: &Repo) -> Filter {
-    Filter::read(&r.root, &Default::default(), Arc::new(|_: &str| true)).unwrap()
+fn filter(b: &saman::Blocking, r: &Repo) -> Filter {
+    Filter::read(b, &r.root, &Default::default(), Arc::new(|_: &str| true)).unwrap()
 }
 
-fn open_history(r: &Repo, state: &Path) -> History {
+fn open_history(b: &saman::Blocking, r: &Repo, state: &Path) -> History {
     History::open(
+        b,
         &state.join("history.db"),
         &r.root,
         ratatoskr::parse_worker::test_parsers(),
@@ -860,14 +861,14 @@ fn a_history_hit_names_its_task_when_the_graph_has_the_commit() {
 
 // ----- the project's side: the backfill under the file index's gates -----
 
-fn git_plain(dir: &Path, args: &[&str]) {
+fn git_plain(b: &saman::Blocking, dir: &Path, args: &[&str]) {
     let st = ratatoskr::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .status()
+        .status(b)
         .unwrap();
     assert!(st.success(), "git {args:?}");
 }
@@ -884,10 +885,11 @@ async fn project(
     std::fs::create_dir_all(root.join("core")).unwrap();
     git_plain(&root, &["init", "-q", "-b", "main"]);
     for (i, word) in ["alpha", "beta", "gamma"].iter().enumerate() {
-        eitri::fs::write(
+        eitri::fs::write_async(
             root.join(format!("core/{word}.el")),
             format!(";;; {word}.el\n(defun {word}-run () \"Run {word}.\" {i})\n"),
         )
+        .await
         .unwrap();
         git_plain(&root, &["add", "-A"]);
         git_plain(&root, &["commit", "-q", "-m", &format!("add {word}")]);
@@ -922,16 +924,18 @@ async fn until(p: &Project, what: &str, f: impl Fn(&Tier2) -> bool) {
         .unwrap();
 }
 
-fn machine(dir: &Path, load: f64) -> PathBuf {
+fn machine(b: &saman::Blocking, dir: &Path, load: f64) -> PathBuf {
     let cpu = dir.join("devices/system/cpu");
     std::fs::create_dir_all(&cpu).unwrap();
-    eitri::fs::write(cpu.join("online"), "0-3\n").unwrap();
+    eitri::fs::write(b, cpu.join("online"), "0-3\n").unwrap();
     eitri::fs::write(
+        b,
         dir.join("loadavg"),
         format!("{load:.2} 1.00 1.00 2/300 42\n"),
     )
     .unwrap();
     eitri::fs::write(
+        b,
         dir.join("statvfs"),
         format!("{} {}\n", 500u64 << 30, 1000u64 << 30),
     )

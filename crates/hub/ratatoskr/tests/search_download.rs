@@ -63,13 +63,13 @@ impl Drop for Rig {
     }
 }
 
-fn rig(flags: &[&str]) -> Rig {
+fn rig(b2: &saman::Blocking, flags: &[&str]) -> Rig {
     let (root, served) = (TempDir::new().unwrap(), TempDir::new().unwrap());
     let mut files = Vec::new();
     for (name, size) in FILES {
         let (path, bytes) = (served.path().join(name), bytes_of(name, size));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        eitri::fs::write(&path, &bytes).unwrap();
+        eitri::fs::write(b2, &path, &bytes).unwrap();
         let sum: String = Sha256::digest(&bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -80,7 +80,7 @@ fn rig(flags: &[&str]) -> Rig {
             bytes: size as u64,
         });
     }
-    eitri::fs::write(served.path().join("model.onnx"), b"not ours").unwrap();
+    eitri::fs::write(b2, served.path().join("model.onnx"), b"not ours").unwrap();
     let spec = Box::leak(Box::new(ModelSpec {
         id: "tiny",
         repo: "org/tiny",
@@ -150,8 +150,8 @@ impl Rig {
         cache::state(self.spec, &self.dir())
     }
 
-    fn requests(&self, server: &str) -> Vec<Value> {
-        eitri::fs::read_to_string(&self.log)
+    fn requests(&self, b: &saman::Blocking, server: &str) -> Vec<Value> {
+        eitri::fs::read_to_string(b, &self.log)
             .unwrap_or_default()
             .lines()
             .map(|l| serde_json::from_str::<Value>(l).unwrap())
@@ -328,7 +328,9 @@ fn a_part_past_the_files_size_is_thrown_away() {
     saman::block_on_current(async move {
         let r = rig(&[]);
         std::fs::create_dir_all(r.dir()).unwrap();
-        eitri::fs::write(r.dir().join("config.json.part"), vec![0u8; 500]).unwrap();
+        eitri::fs::write_async(r.dir().join("config.json.part"), vec![0u8; 500])
+            .await
+            .unwrap();
         r.run().await.unwrap();
         assert_eq!(r.state(), ModelState::Ready);
     })
@@ -384,7 +386,9 @@ fn mirror_setting_used() {
         let r = rig(&[]);
         let config = TempDir::new().unwrap();
         let file = config.path().join("settings.toml");
-        eitri::fs::write(&file, format!("search.model-mirror = \"{}\"\n", r.base)).unwrap();
+        eitri::fs::write_async(&file, format!("search.model-mirror = \"{}\"\n", r.base))
+            .await
+            .unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         let loaded = settings::load::load(config.path(), &Default::default());
         assert_eq!(loaded.problems, []);
@@ -398,9 +402,12 @@ fn mirror_setting_used() {
 
 #[test]
 fn import_dir_counts_as_ready() {
-    let r = rig(&[]);
-    cache::import(r.spec, r.served.path(), &r.dir()).unwrap();
-    assert_eq!(r.state(), ModelState::Ready);
+    saman::entry(|b| {
+        let r = rig(b, &[]);
+        cache::import(r.spec, r.served.path(), &r.dir()).unwrap();
+        assert_eq!(r.state(), ModelState::Ready);
+    })
+    .unwrap();
 }
 
 // ------------------------------------------------------------------------------------------ the engine's asset
@@ -432,8 +439,8 @@ fn release() -> Vec<u8> {
 }
 
 /// The archive ARCHIVE served by R's host as `engine.tar.gz`, and an asset row for it (leaked) at its sum.
-fn asset(r: &Rig, archive: &[u8]) -> &'static EngineAsset {
-    eitri::fs::write(r.served.path().join("engine.tar.gz"), archive).unwrap();
+fn asset(b2: &saman::Blocking, r: &Rig, archive: &[u8]) -> &'static EngineAsset {
+    eitri::fs::write(b2, r.served.path().join("engine.tar.gz"), archive).unwrap();
     let sum: String = Sha256::digest(archive)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -562,58 +569,66 @@ fn wrong_sum_keeps_part_and_says_so() {
 /// settles: nothing is fetched from the model host (the mirror is the test host) and no engine folder appears.
 #[test]
 fn no_download_on_an_idle_path() {
-    let r = rig(&[]);
-    let root = support::Root::new();
-    let conf = root.dir.path().join("h/c");
-    std::fs::create_dir_all(&conf).unwrap();
-    let file = conf.join("settings.toml");
-    eitri::fs::write(&file, format!("search.model-mirror = \"{}\"\n", r.base)).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let proj = root.dir.path().join("h/proj");
-    std::fs::create_dir_all(&proj).unwrap();
-    eitri::fs::write(proj.join("a.el"), "(defun a-thing ()\n  \"Do a thing.\")\n").unwrap();
-    for args in [
-        &["init", "-q"][..],
-        &["add", "-A"],
-        &["commit", "-q", "-m", "one"],
-    ] {
-        let st = ratatoskr::proc::Command::new("git")
-            .arg("-C")
-            .arg(&proj)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-            .args(args)
-            .status()
-            .unwrap();
-        assert!(st.success(), "git {args:?}");
-    }
-    let mut hub = support::Hub::start(&root, 1);
-    let socket = root.socket();
-    hub.wait_ready(&socket);
-    let mut c = support::Client::open(&socket);
-    c.hello(&socket);
-    c.import_builtin(800);
-    let mut id = 1;
-    c.send(json!({"id": id, "method": "search/index", "params": {"root": proj}}));
-    assert_eq!(c.answer(id).0["result"]["started"], true);
-    let s = skuld::wait_until(
-        "every chunk has its vector and tier 2 has settled",
-        FAILED_AFTER.as_secs() * 10,
-        || {
-            id += 1;
-            c.send(json!({"id": id, "method": "search/status", "params": {"root": proj}}));
-            let s = c.answer(id).0["result"].clone();
-            (s["lag"]["chunks_behind"] == 0
-                && s["lag"]["chunks_total"].as_u64() > Some(0)
-                && (s["tier2"] == "idle" || s["tier2"] == "failed"))
-                .then_some(s)
-        },
-    );
-    assert_eq!(s["tier2"], "idle", "{s}");
-    assert_eq!(r.requests("resolve"), Vec::<Value>::new(), "no transfer");
-    assert!(
-        !root.dir.path().join("h/xk/drgnx/engines").exists(),
-        "no engine folder"
-    );
+    saman::entry(|b| {
+        let r = rig(b, &[]);
+        let root = support::Root::new(b);
+        let conf = root.dir.path().join("h/c");
+        std::fs::create_dir_all(&conf).unwrap();
+        let file = conf.join("settings.toml");
+        eitri::fs::write(b, &file, format!("search.model-mirror = \"{}\"\n", r.base)).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let proj = root.dir.path().join("h/proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        eitri::fs::write(
+            b,
+            proj.join("a.el"),
+            "(defun a-thing ()\n  \"Do a thing.\")\n",
+        )
+        .unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "one"],
+        ] {
+            let st = ratatoskr::proc::Command::new("git")
+                .arg("-C")
+                .arg(&proj)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status(b)
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        }
+        let mut hub = support::Hub::start(&root, 1);
+        let socket = root.socket();
+        hub.wait_ready(b, &socket);
+        let mut c = support::Client::open(&socket);
+        c.hello(&socket);
+        c.import_builtin(800);
+        let mut id = 1;
+        c.send(json!({"id": id, "method": "search/index", "params": {"root": proj}}));
+        assert_eq!(c.answer(id).0["result"]["started"], true);
+        let s = skuld::wait_until(
+            "every chunk has its vector and tier 2 has settled",
+            FAILED_AFTER.as_secs() * 10,
+            || {
+                id += 1;
+                c.send(json!({"id": id, "method": "search/status", "params": {"root": proj}}));
+                let s = c.answer(id).0["result"].clone();
+                (s["lag"]["chunks_behind"] == 0
+                    && s["lag"]["chunks_total"].as_u64() > Some(0)
+                    && (s["tier2"] == "idle" || s["tier2"] == "failed"))
+                    .then_some(s)
+            },
+        );
+        assert_eq!(s["tier2"], "idle", "{s}");
+        assert_eq!(r.requests(b, "resolve"), Vec::<Value>::new(), "no transfer");
+        assert!(
+            !root.dir.path().join("h/xk/drgnx/engines").exists(),
+            "no engine folder"
+        );
+    })
+    .unwrap();
 }
 
 /// Pattern C. An install's end reopens the open projects at once: the download drops them (their embedders are
@@ -622,88 +637,97 @@ fn no_download_on_an_idle_path() {
 /// anything, so the root stays open for more samples than the drop and the reopen take.
 #[test]
 fn an_install_end_reopens_the_open_projects() {
-    let served =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/fixtures/test-tiny");
-    let tiny = &ratatoskr::search::TEST_TINY;
-    let mut mock = Command::new(support::mock_binary())
-        .arg("hf")
-        .arg("--dir")
-        .arg(&served)
-        .spawn(Io::Inherit, Io::Pipe, Io::Inherit)
-        .unwrap();
-    let mut lines = BufReader::new(mock.stdout.take().unwrap()).lines();
-    let first = lines.next().unwrap().unwrap();
-    let port = first.strip_prefix("MOCK-HF-PORT ").unwrap().to_owned();
-    let _mock = Kill(mock);
-    let root = support::Root::new();
-    let conf = root.dir.path().join("h/c");
-    std::fs::create_dir_all(&conf).unwrap();
-    let file = conf.join("settings.toml");
-    eitri::fs::write(
-        &file,
-        format!("search.model-mirror = \"http://127.0.0.1:{port}\"\n"),
-    )
-    .unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let proj = root.dir.path().join("h/proj");
-    std::fs::create_dir_all(&proj).unwrap();
-    eitri::fs::write(proj.join("a.el"), "(defun a-thing ()\n  \"Do a thing.\")\n").unwrap();
-    for args in [
-        &["init", "-q"][..],
-        &["add", "-A"],
-        &["commit", "-q", "-m", "one"],
-    ] {
-        let st = Command::new("git")
-            .arg("-C")
-            .arg(&proj)
-            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
-            .args(args)
-            .status()
+    saman::entry(|b| {
+        let served = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../test/fixtures/test-tiny");
+        let tiny = &ratatoskr::search::TEST_TINY;
+        let mut mock = Command::new(support::mock_binary())
+            .arg("hf")
+            .arg("--dir")
+            .arg(&served)
+            .spawn(Io::Inherit, Io::Pipe, Io::Inherit)
             .unwrap();
-        assert!(st.success(), "git {args:?}");
-    }
-    let mut hub = support::Hub::start(&root, 1);
-    let socket = root.socket();
-    hub.wait_ready(&socket);
-    let mut c = support::Client::open(&socket);
-    c.hello(&socket);
-    let mut id = 1u64;
-    c.send(json!({"id": id, "method": "search/index", "params": {"root": proj}}));
-    assert_eq!(c.answer(id).0["result"]["started"], true);
-    let open = |c: &mut support::Client, id: &mut u64| {
-        *id += 1;
-        c.send(json!({"id": *id, "method": "search/list", "params": {}}));
-        c.answer(*id).0["result"]["roots"][0]["open"] == true
-    };
-    assert!(
-        open(&mut c, &mut id),
-        "the project is open before the install"
-    );
-    id += 1;
-    c.send(
-        json!({"id": id, "method": "search/model-download", "params": {
+        let mut lines = BufReader::new(mock.stdout.take().unwrap()).lines();
+        let first = lines.next().unwrap().unwrap();
+        let port = first.strip_prefix("MOCK-HF-PORT ").unwrap().to_owned();
+        let _mock = Kill(mock);
+        let root = support::Root::new(b);
+        let conf = root.dir.path().join("h/c");
+        std::fs::create_dir_all(&conf).unwrap();
+        let file = conf.join("settings.toml");
+        eitri::fs::write(
+            b,
+            &file,
+            format!("search.model-mirror = \"http://127.0.0.1:{port}\"\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let proj = root.dir.path().join("h/proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        eitri::fs::write(
+            b,
+            proj.join("a.el"),
+            "(defun a-thing ()\n  \"Do a thing.\")\n",
+        )
+        .unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &["commit", "-q", "-m", "one"],
+        ] {
+            let st = Command::new("git")
+                .arg("-C")
+                .arg(&proj)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .status(b)
+                .unwrap();
+            assert!(st.success(), "git {args:?}");
+        }
+        let mut hub = support::Hub::start(&root, 1);
+        let socket = root.socket();
+        hub.wait_ready(b, &socket);
+        let mut c = support::Client::open(&socket);
+        c.hello(&socket);
+        let mut id = 1u64;
+        c.send(json!({"id": id, "method": "search/index", "params": {"root": proj}}));
+        assert_eq!(c.answer(id).0["result"]["started"], true);
+        let open = |c: &mut support::Client, id: &mut u64| {
+            *id += 1;
+            c.send(json!({"id": *id, "method": "search/list", "params": {}}));
+            c.answer(*id).0["result"]["roots"][0]["open"] == true
+        };
+        assert!(
+            open(&mut c, &mut id),
+            "the project is open before the install"
+        );
+        id += 1;
+        c.send(
+            json!({"id": id, "method": "search/model-download", "params": {
         "model": tiny.id, "consent": {"bytes": download_bytes(tiny)}}}),
-    );
-    assert_eq!(c.answer(id).0["result"]["started"], true);
-    let models = model_dir(&root.dir.path().join("h/xk/drgnx/models"), tiny);
-    skuld::wait_until(
-        "the model is installed",
-        FAILED_AFTER.as_secs() * 10,
-        || (cache::state(tiny, &models) == ModelState::Ready).then_some(()),
-    );
-    let mut streak = 0;
-    skuld::wait_until(
-        "the project stays open after the install",
-        FAILED_AFTER.as_secs() * 10,
-        || {
-            streak = if open(&mut c, &mut id) { streak + 1 } else { 0 };
-            (streak >= 30).then_some(())
-        },
-    );
-    // the reopen ended the old project (its store closed and awaited) before it opened the root again
-    id += 1;
-    c.send(json!({"id": id, "method": "__test_projects_ended"}));
-    assert_eq!(c.answer(id).0["result"]["ended"], 1, "one project ended");
+        );
+        assert_eq!(c.answer(id).0["result"]["started"], true);
+        let models = model_dir(&root.dir.path().join("h/xk/drgnx/models"), tiny);
+        skuld::wait_until(
+            "the model is installed",
+            FAILED_AFTER.as_secs() * 10,
+            || (cache::state(tiny, &models) == ModelState::Ready).then_some(()),
+        );
+        let mut streak = 0;
+        skuld::wait_until(
+            "the project stays open after the install",
+            FAILED_AFTER.as_secs() * 10,
+            || {
+                streak = if open(&mut c, &mut id) { streak + 1 } else { 0 };
+                (streak >= 30).then_some(())
+            },
+        );
+        // the reopen ended the old project (its store closed and awaited) before it opened the root again
+        id += 1;
+        c.send(json!({"id": id, "method": "__test_projects_ended"}));
+        assert_eq!(c.answer(id).0["result"]["ended"], 1, "one project ended");
+    })
+    .unwrap();
 }
 
 /// Pattern D. One install of a model at a time, through its row: while a download of `test-tiny` runs (its host takes
@@ -711,62 +735,66 @@ fn an_install_end_reopens_the_open_projects() {
 /// nothing is installed twice.
 #[test]
 fn an_import_while_a_download_runs_is_refused_and_a_second_download_joins() {
-    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = silent.local_addr().unwrap().port();
-    let (held_tx, held) = std::sync::mpsc::channel();
-    saman::spawn_thread("silent-host", move || {
-        for sock in silent.incoming().flatten() {
-            // kept open, never answered
-            if held_tx.send(sock).is_err() {
-                return;
+    saman::entry(|b| {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let (held_tx, held) = std::sync::mpsc::channel();
+        saman::spawn_thread("silent-host", move |_b| {
+            for sock in silent.incoming().flatten() {
+                // kept open, never answered
+                if held_tx.send(sock).is_err() {
+                    return;
+                }
             }
-        }
+        })
+        .unwrap();
+        let root = support::Root::new(b);
+        let conf = root.dir.path().join("h/c");
+        std::fs::create_dir_all(&conf).unwrap();
+        let file = conf.join("settings.toml");
+        eitri::fs::write(
+            b,
+            &file,
+            format!("search.model-mirror = \"http://127.0.0.1:{port}\"\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut hub = support::Hub::start(&root, 1);
+        let socket = root.socket();
+        hub.wait_ready(b, &socket);
+        let mut c = support::Client::open(&socket);
+        c.hello(&socket);
+        let tiny = &ratatoskr::search::TEST_TINY;
+        let download = json!({"model": tiny.id, "consent": {"bytes": download_bytes(tiny)}});
+        c.send(json!({"id": 1, "method": "search/model-download", "params": download}));
+        assert_eq!(c.answer(1).0["result"]["started"], true);
+        // the download has reached the host: it runs
+        let _first = held
+            .recv_timeout(FAILED_AFTER)
+            .expect("the download connects to its host");
+        c.send(json!({"id": 2, "method": "search/model-download", "params": download}));
+        assert_eq!(c.answer(2).0["result"]["started"], false, "joined");
+        let served = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../test/fixtures/test-tiny");
+        c.send(json!({"id": 3, "method": "search/model-import", "params": {
+        "model": tiny.id, "from": served}}));
+        let (a, _) = c.answer(3);
+        assert_eq!(a["error"]["code"], "not-allowed", "{a}");
+        assert_eq!(a["error"]["path"], "model", "{a}");
+        assert!(
+            a["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("its download runs")),
+            "{a}"
+        );
+        assert!(
+            !model_dir(&root.dir.path().join("h/xk/drgnx/models"), tiny)
+                .join("model.safetensors")
+                .exists(),
+            "nothing imported beside the download"
+        );
     })
     .unwrap();
-    let root = support::Root::new();
-    let conf = root.dir.path().join("h/c");
-    std::fs::create_dir_all(&conf).unwrap();
-    let file = conf.join("settings.toml");
-    eitri::fs::write(
-        &file,
-        format!("search.model-mirror = \"http://127.0.0.1:{port}\"\n"),
-    )
-    .unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let mut hub = support::Hub::start(&root, 1);
-    let socket = root.socket();
-    hub.wait_ready(&socket);
-    let mut c = support::Client::open(&socket);
-    c.hello(&socket);
-    let tiny = &ratatoskr::search::TEST_TINY;
-    let download = json!({"model": tiny.id, "consent": {"bytes": download_bytes(tiny)}});
-    c.send(json!({"id": 1, "method": "search/model-download", "params": download}));
-    assert_eq!(c.answer(1).0["result"]["started"], true);
-    // the download has reached the host: it runs
-    let _first = held
-        .recv_timeout(FAILED_AFTER)
-        .expect("the download connects to its host");
-    c.send(json!({"id": 2, "method": "search/model-download", "params": download}));
-    assert_eq!(c.answer(2).0["result"]["started"], false, "joined");
-    let served =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/fixtures/test-tiny");
-    c.send(json!({"id": 3, "method": "search/model-import", "params": {
-        "model": tiny.id, "from": served}}));
-    let (a, _) = c.answer(3);
-    assert_eq!(a["error"]["code"], "not-allowed", "{a}");
-    assert_eq!(a["error"]["path"], "model", "{a}");
-    assert!(
-        a["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("its download runs")),
-        "{a}"
-    );
-    assert!(
-        !model_dir(&root.dir.path().join("h/xk/drgnx/models"), tiny)
-            .join("model.safetensors")
-            .exists(),
-        "nothing imported beside the download"
-    );
 }
 
 /// What happens to one model's install in the proptest.
@@ -859,7 +887,7 @@ fn an_installed_model_stays_installed_across_an_update_that_rebuilds_runtime_db(
 /// blocking stop on the runtime).
 async fn end(stores: (urdr::Store, urdr::Store)) {
     for store in [stores.0, stores.1] {
-        saman::spawn_blocking("test: a store ends", move || store.shutdown())
+        saman::spawn_blocking("test: a store ends", move |_b| store.shutdown())
             .await
             .unwrap();
     }
@@ -880,7 +908,7 @@ fn run_installs(evs: Vec<InstallEv>) {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("weights");
-            eitri::fs::write(&file, b"w").unwrap();
+            eitri::fs::write_async(&file, b"w").await.unwrap();
             let files = |_: &[String]| vec![(file.clone(), Some(1))];
             // runtime.db (the hub's recovery state) and the file the installs' rows are in
             let open = || {
@@ -970,7 +998,7 @@ fn run_installs(evs: Vec<InstallEv>) {
                         }
                     }
                     InstallEv::PutBack => {
-                        eitri::fs::write(&file, b"w").unwrap();
+                        eitri::fs::write_async(&file, b"w").await.unwrap();
                         let ready = i.ready("m", files).await.is_some();
                         assert_eq!(
                             ready,

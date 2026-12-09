@@ -177,9 +177,9 @@ impl Machine {
         )
     }
 
-    fn texts_tei_saw(&self) -> Vec<String> {
+    fn texts_tei_saw(&self, b2: &saman::Blocking) -> Vec<String> {
         self.tei
-            .embeds()
+            .embeds(b2)
             .iter()
             .flat_map(|(_, b)| b["inputs"].as_array().cloned().unwrap_or_default())
             .map(|t| t.as_str().unwrap_or_default().to_owned())
@@ -422,14 +422,14 @@ fn new_token_revokes_old() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let m = Machine::start(true, false).await;
         let kept = m.state.path().join("embed-serve/token.sha256");
-        let at_rest = eitri::fs::read_to_string(&kept).unwrap();
+        let at_rest = eitri::fs::read_to_string_async(&kept).await.unwrap();
         assert!(!at_rest.contains(&m.token), "the token itself is kept");
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(
             std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        let new = m.running().new_token().unwrap();
+        let new = m.running().new_token_async().await.unwrap();
         assert_ne!(new, m.token);
         assert_eq!(
             m.call("GET", "/v1/info", Some(&m.token), None).await.0,
