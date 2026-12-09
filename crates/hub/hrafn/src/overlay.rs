@@ -444,7 +444,7 @@ async fn write(
                     Write::Row(row_of(&l), Some(bytes))
                 } else {
                     out.chunked += 1;
-                    Write::Built(build_fitted(&set, &l, &bytes, counter.as_deref()).await)
+                    Write::Built(build_fitted(&set, &l, &bytes, counter.as_deref()).await?)
                 }
             }
         });
@@ -504,7 +504,7 @@ async fn write(
                     &bytes,
                     !row.generated,
                 );
-                *w = Write::Built(build_fitted(&set, &l, &bytes, counter.as_deref()).await);
+                *w = Write::Built(build_fitted(&set, &l, &bytes, counter.as_deref()).await?);
             }
         }
     }
