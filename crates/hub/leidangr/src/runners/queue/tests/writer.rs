@@ -100,7 +100,7 @@ fn a_held_writer_does_not_hold_the_owner() {
         assert!(polled(&mut sub).is_none(), "still waiting");
         hold.release();
         let answer = sub.await.unwrap();
-        assert!(answer.is_ok(), "the submit is answered: {answer:?}");
+        assert!(answer.is_ok(), "the submit is answered");
         assert_eq!(q.writer_acked(), q.writer_seq(), "nothing waits now");
     })
 }
@@ -191,7 +191,7 @@ fn a_panic_with_a_pending_ask_keeps_the_sent_batches_effects_and_cancels_the_ope
         hold.release();
         assert!(boom.await.is_err(), "the panicking ask is cancelled");
         let answer = sub.await.expect("the sent batch's answer still comes");
-        assert!(answer.is_ok(), "{answer:?}");
+        assert!(answer.is_ok(), "the submit's answer comes");
         assert_eq!(q.generation(), generation + 1, "the state was made again");
         assert!(
             q.job_on_owner("xb").is_some(),
