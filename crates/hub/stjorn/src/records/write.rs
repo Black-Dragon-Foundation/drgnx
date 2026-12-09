@@ -291,7 +291,7 @@ async fn create_file(
         Err(e) => {
             let gone = file.clone();
             annall::done(
-                crate::clock::blocking(move || std::fs::remove_file(&gone)).await,
+                crate::clock::blocking(move |_b| std::fs::remove_file(&gone)).await,
                 "std::fs::remove_file",
             );
             Err(super::structure::wire_of(e))

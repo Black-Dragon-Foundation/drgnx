@@ -87,7 +87,7 @@ fn child(root: &Path, name: &str) -> villa::Result<PathBuf> {
 
 /// Removes the entry NAME of ROOT with everything in it, and answers the bytes freed.  ROOT is pinned; nothing is
 /// followed through a link (a link inside goes as a link); an entry that is itself a link is refused.
-fn remove_under(root: &Path, name: &str) -> villa::Result<u64> {
+fn remove_under(b: &saman::Blocking, root: &Path, name: &str) -> villa::Result<u64> {
     let path = child(root, name)?;
     let md = match std::fs::symlink_metadata(&path) {
         Ok(md) => md,
@@ -103,22 +103,27 @@ fn remove_under(root: &Path, name: &str) -> villa::Result<u64> {
     let bytes = tree_bytes(&path);
     // the folder may sit behind links the user made; what is under it may not
     let real = root.canonicalize()?;
-    let pin = eitri::open_path(&real, eitri::Kind::Dir)?;
-    remove_rel(pin.fd.as_fd(), &real.join(name), Path::new(name))?;
+    let pin = eitri::open_path(b, &real, eitri::Kind::Dir)?;
+    remove_rel(b, pin.fd.as_fd(), &real.join(name), Path::new(name))?;
     Ok(bytes)
 }
 
-fn remove_rel(root: BorrowedFd<'_>, abs: &Path, rel: &Path) -> villa::Result<()> {
+fn remove_rel(
+    b: &saman::Blocking,
+    root: BorrowedFd<'_>,
+    abs: &Path,
+    rel: &Path,
+) -> villa::Result<()> {
     if std::fs::symlink_metadata(abs)?.is_dir() {
         for e in std::fs::read_dir(abs)? {
             let e = e?;
-            remove_rel(root, &abs.join(e.file_name()), &rel.join(e.file_name()))?;
+            remove_rel(b, root, &abs.join(e.file_name()), &rel.join(e.file_name()))?;
         }
         // a link-free open of the folder, then the emptied folder goes
         eitri::open_beneath(root, rel, eitri::Kind::Dir)?;
         std::fs::remove_dir(abs)?;
     } else {
-        eitri::remove_beneath(root, rel)?;
+        eitri::remove_beneath(b, root, rel)?;
     }
     Ok(())
 }
@@ -198,7 +203,7 @@ impl DiskSource for RecordsSource {
         Ok(out)
     }
 
-    fn live(&self, id: &str) -> bool {
+    fn live(&self, _b: &saman::Blocking, id: &str) -> bool {
         match id.split_once('/') {
             Some((STORE_BACKUP, name)) => {
                 // an excise holds every copy; otherwise the newest two nightlies are always kept
@@ -219,7 +224,7 @@ impl DiskSource for RecordsSource {
         }
     }
 
-    fn remove(&self, id: &str) -> villa::Result<u64> {
+    fn remove(&self, b: &saman::Blocking, id: &str) -> villa::Result<u64> {
         let (root, name) = match id.split_once('/') {
             Some((RECORDS_BACKUP, name)) => (self.records_dir(), name),
             Some((STORE_BACKUP, name)) if self.is_nightly(name) => (self.backup.clone(), name),
@@ -234,7 +239,7 @@ impl DiskSource for RecordsSource {
                 "{id}: the records source keeps it"
             )));
         }
-        remove_under(&root, name)
+        remove_under(b, &root, name)
     }
 }
 
@@ -342,7 +347,7 @@ impl RecordingsSource {
     }
 
     /// Why a recording is kept apart from a pin: `active` for these.
-    fn kept(&self, path: &Path, md: &Metadata, doc: &Value) -> bool {
+    fn kept(&self, b: &saman::Blocking, path: &Path, md: &Metadata, doc: &Value) -> bool {
         if (self.writing)().is_some_and(|w| same(&w, path)) {
             return true;
         }
@@ -351,11 +356,11 @@ impl RecordingsSource {
         {
             return true;
         }
-        uncommitted(path)
+        uncommitted(b, path)
     }
 
     /// The recordings with their state, for `recording list`.
-    pub fn list(&self, now: u64) -> villa::Result<Vec<Listing>> {
+    pub fn list(&self, b: &saman::Blocking, now: u64) -> villa::Result<Vec<Listing>> {
         let pins = self.pinned();
         let rules = DiskRules::standard();
         let text = |doc: &Value, k: &str| {
@@ -375,7 +380,7 @@ impl RecordingsSource {
             );
             let state = if pins.contains(&name) {
                 "pinned"
-            } else if self.kept(&path, &md, &doc) {
+            } else if self.kept(b, &path, &md, &doc) {
                 "active"
             } else {
                 state_word(state_of(
@@ -421,7 +426,7 @@ impl DiskSource for RecordingsSource {
             .collect())
     }
 
-    fn live(&self, id: &str) -> bool {
+    fn live(&self, b: &saman::Blocking, id: &str) -> bool {
         let (Some((RECORDING, name)), Some(root)) = (id.split_once('/'), (self.root)()) else {
             return true;
         };
@@ -440,10 +445,10 @@ impl DiskSource for RecordingsSource {
             .ok()
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or(Value::Null);
-        self.kept(&path, &md, &doc)
+        self.kept(b, &path, &md, &doc)
     }
 
-    fn remove(&self, id: &str) -> villa::Result<u64> {
+    fn remove(&self, b: &saman::Blocking, id: &str) -> villa::Result<u64> {
         let (Some((RECORDING, name)), Some(root)) = (id.split_once('/'), (self.root)()) else {
             return Err(villa::Error::refused(format!(
                 "{id}: not a recording the recordings source keeps"
@@ -454,7 +459,7 @@ impl DiskSource for RecordingsSource {
                 "{id}: the recordings source keeps it"
             )));
         }
-        let freed = remove_under(&root, name)?;
+        let freed = remove_under(b, &root, name)?;
         if let Some(db) = self.runs.clone() {
             let key = name.to_owned();
             crate::clock::spawn("records:recording-gone", async move {
@@ -477,7 +482,7 @@ fn same(a: &Path, b: &Path) -> bool {
 
 /// Whether DIR holds anything git does not have committed: an untracked, changed or only staged file, a manifest HEAD
 /// does not hold (a git-ignored recording), or no repository above it at all.  Read in process (gix), never by git.
-fn uncommitted(dir: &Path) -> bool {
+fn uncommitted(b2: &saman::Blocking, dir: &Path) -> bool {
     let Ok(real) = dir.canonicalize() else {
         return true;
     };
@@ -489,10 +494,10 @@ fn uncommitted(dir: &Path) -> bool {
     };
     let prefix = format!("{}/", rel.to_string_lossy());
     let door = hrafn::door(hrafn::DoorKind::Gix);
-    let Some(head) = door.head(repo).ok().and_then(|h| h.id) else {
+    let Some(head) = door.head(b2, repo).ok().and_then(|h| h.id) else {
         return true;
     };
-    let Ok(tree) = door.ls_tree(repo, &head) else {
+    let Ok(tree) = door.ls_tree(b2, repo, &head) else {
         return true;
     };
     // what HEAD holds under DIR, against what is on the disk now (hashed, so a racy stat decides nothing)
@@ -507,7 +512,7 @@ fn uncommitted(dir: &Path) -> bool {
     {
         return true;
     }
-    let Ok(blobs) = door.blobs(repo, &paths) else {
+    let Ok(blobs) = door.blobs(b2, repo, &paths) else {
         return true;
     };
     paths

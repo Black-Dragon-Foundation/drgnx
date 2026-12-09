@@ -28,8 +28,8 @@ impl Rng {
 }
 
 /// The file at P with its first task's status word or step text changed (K picks which).
-fn variant(p: &Path, k: usize) -> String {
-    let text = eitri::fs::read_to_string(p).unwrap_or_else(|_| SMALL.to_owned());
+fn variant(b: &saman::Blocking, p: &Path, k: usize) -> String {
+    let text = eitri::fs::read_to_string(b, p).unwrap_or_else(|_| SMALL.to_owned());
     let words = ["review", "waiting", "open", "wibble", "done"];
     let out = match text.find("**Status:** ") {
         Some(at) if k.is_multiple_of(2) => {
@@ -50,7 +50,7 @@ fn variant(p: &Path, k: usize) -> String {
             None => format!("{text}\n- note {k}\n"),
         },
     };
-    eitri::fs::write(p, &out).unwrap();
+    eitri::fs::write(b, p, &out).unwrap();
     out
 }
 
@@ -58,7 +58,7 @@ fn variant(p: &Path, k: usize) -> String {
 async fn snapshot(f: &Fix, p: &Path) -> (Vec<(PathBuf, State)>, String, Vec<Edit>) {
     (
         all(&f.db).await.unwrap(),
-        eitri::fs::read_to_string(p).unwrap_or_default(),
+        eitri::fs::read_to_string_async(p).await.unwrap_or_default(),
         edits(&f.db, p).await.unwrap(),
     )
 }
@@ -84,7 +84,7 @@ async fn check(f: &Fix, p: &Path, bytes: Option<&str>, seed: u64, at: usize) {
         assert!(mine.is_some(), "a held edit's bytes are stored: {ctx}");
         if let (Some(b), Some(m)) = (bytes, mine) {
             assert_eq!(m.text, b, "the bytes held are the ones seen: {ctx}");
-            let file = eitri::fs::read_to_string(p).unwrap_or_default();
+            let file = eitri::fs::read_to_string_async(p).await.unwrap_or_default();
             assert_eq!(file, b, "a held mirror's file is never written: {ctx}");
         }
     }
@@ -168,7 +168,13 @@ fn random_sequences_keep_the_mirror_promises() {
                             matches!(s, Ok(State::Detached { .. })),
                             "forget works from every state: seed {seed} move {at}: {s:?}"
                         );
-                        put(&f, REL, &eitri::fs::read_to_string(&p).unwrap_or_default());
+                        put(
+                            &f,
+                            REL,
+                            &eitri::fs::read_to_string_async(&p)
+                                .await
+                                .unwrap_or_default(),
+                        );
                         crate::records::worker::Worker::start(
                             f.mirrors.clone(),
                             f.db.clone(),

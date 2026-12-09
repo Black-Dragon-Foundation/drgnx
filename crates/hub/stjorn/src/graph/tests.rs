@@ -123,7 +123,9 @@ impl Race {
         let config = dir.path().join("config");
         std::fs::create_dir_all(home.join("org")).unwrap();
         std::fs::create_dir_all(&config).unwrap();
-        eitri::fs::write(home.join("org/reading.org"), format!("* {CANARY}\n")).unwrap();
+        eitri::fs::write_async(home.join("org/reading.org"), format!("* {CANARY}\n"))
+            .await
+            .unwrap();
         let file = dir.path().join("work.db");
         let db = CoordDb::spawn(&file);
         db.write(system(), |_| Ok(())).await.unwrap();
@@ -160,8 +162,9 @@ impl Race {
         self.w.db.graph_writer().unwrap().clone()
     }
 
-    fn allow(&self, paths: &[&Path]) {
+    fn allow(&self, b: &saman::Blocking, paths: &[&Path]) {
         eitri::fs::write(
+            b,
             self.config.join(norn::deny::ALLOW_FILE),
             json!({"version": 1, "paths": paths}).to_string(),
         )
@@ -207,7 +210,9 @@ fn backups_held_after_a_no_are_offered_again() {
         put_parsed(&race.w, &race.coord, p).await.unwrap();
         let backup = race.dir.path().join("backup/old.db");
         std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
-        eitri::fs::write(&backup, format!("row {CANARY} end")).unwrap();
+        eitri::fs::write_async(&backup, format!("row {CANARY} end"))
+            .await
+            .unwrap();
         let dirs = StoreDirs {
             home: race.home.clone(),
             config: race.config.clone(),
@@ -252,7 +257,9 @@ fn held_copies_survive_a_restart() {
         put_parsed(&race.w, &race.coord, p).await.unwrap();
         let backup = race.dir.path().join("backup/old.db");
         std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
-        eitri::fs::write(&backup, format!("row {CANARY} end")).unwrap();
+        eitri::fs::write_async(&backup, format!("row {CANARY} end"))
+            .await
+            .unwrap();
         let dirs = StoreDirs {
             home: race.home.clone(),
             config: race.config.clone(),
@@ -347,10 +354,11 @@ fn a_record_resolved_before_a_deny_entry_stores_nothing() {
             record(&w, &coord, &user(), p).await
         });
         reached.await.unwrap();
-        eitri::fs::write(
+        eitri::fs::write_async(
             race.config.join(norn::deny::DENY_FILE),
             json!({"version": 1, "entries": [{"kind": "folder", "path": repo}]}).to_string(),
         )
+        .await
         .unwrap();
         assert_eq!(race.reload().await.denied_added.len(), 1);
         go.send(()).unwrap();
@@ -869,8 +877,12 @@ async fn excise_with_copies(flags: Value) -> (Value, PathBuf, PathBuf, tempfile:
     std::fs::create_dir_all(backup.parent().unwrap()).unwrap();
     std::fs::create_dir_all(&sessions).unwrap();
     let transcript = sessions.join("s1.jsonl");
-    eitri::fs::write(&backup, format!("row {TEXT} end")).unwrap();
-    eitri::fs::write(&transcript, format!("{{\"text\": \"{TEXT}\"}}\n")).unwrap();
+    eitri::fs::write_async(&backup, format!("row {TEXT} end"))
+        .await
+        .unwrap();
+    eitri::fs::write_async(&transcript, format!("{{\"text\": \"{TEXT}\"}}\n"))
+        .await
+        .unwrap();
     let mut p = json!({"target": id, "reason": "r"});
     p.as_object_mut()
         .unwrap()
@@ -905,7 +917,7 @@ fn the_excise_removes_and_redacts_the_copies_when_asked() {
         );
         assert_eq!(a["transcripts_holding"], json!([]), "{a}");
         assert!(!backup.exists());
-        let t = eitri::fs::read_to_string(&transcript).unwrap();
+        let t = eitri::fs::read_to_string_async(&transcript).await.unwrap();
         assert!(!t.contains("secret title"), "{t}");
     })
 }
@@ -928,11 +940,12 @@ fn the_excise_leaves_the_copies_alone_unless_asked() {
         );
         assert_eq!(a["transcripts_redacted"], json!([]), "{a}");
         assert_eq!(
-            eitri::fs::read_to_string(&backup).unwrap(),
+            eitri::fs::read_to_string_async(&backup).await.unwrap(),
             "row secret title of the task end"
         );
         assert!(
-            eitri::fs::read_to_string(&transcript)
+            eitri::fs::read_to_string_async(&transcript)
+                .await
                 .unwrap()
                 .contains("secret title of the task")
         );

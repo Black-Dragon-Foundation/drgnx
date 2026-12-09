@@ -12,7 +12,7 @@ struct Env {
     snaps: PathBuf,
 }
 
-fn sh(env: &Path, dir: &Path, args: &[&str]) -> String {
+fn sh(b: &saman::Blocking, env: &Path, dir: &Path, args: &[&str]) -> String {
     let out = crate::proc::Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -22,7 +22,7 @@ fn sh(env: &Path, dir: &Path, args: &[&str]) -> String {
         .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
         .env("GIT_COMMITTER_NAME", "t")
         .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-        .output()
+        .output(b)
         .unwrap();
     assert!(
         out.status.success(),
@@ -33,16 +33,16 @@ fn sh(env: &Path, dir: &Path, args: &[&str]) -> String {
 }
 
 /// A repository on `main` with one commit.
-fn env() -> Env {
+fn env(b: &saman::Blocking) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(dir.path()).unwrap();
     let (home, repo) = (base.join("home"), base.join("repo"));
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&repo).unwrap();
-    sh(&home, &repo, &["init", "-q", "-b", "main"]);
-    eitri::fs::write(repo.join("a.txt"), "one\n").unwrap();
-    sh(&home, &repo, &["add", "-A"]);
-    sh(&home, &repo, &["commit", "-q", "-m", "base"]);
+    sh(b, &home, &repo, &["init", "-q", "-b", "main"]);
+    eitri::fs::write(b, repo.join("a.txt"), "one\n").unwrap();
+    sh(b, &home, &repo, &["add", "-A"]);
+    sh(b, &home, &repo, &["commit", "-q", "-m", "base"]);
     Env {
         _dir: dir,
         home,
@@ -88,12 +88,12 @@ fn hub(e: &Env, mode: TreeMode) -> (HubGit, Rows) {
     (h, rows)
 }
 
-fn listing(snaps: &Path, wt: &Path, tree: &str) -> Vec<String> {
+fn listing(b: &saman::Blocking, snaps: &Path, wt: &Path, tree: &str) -> Vec<String> {
     let shadow = snapshot::repo_of(snaps, wt);
     let out = crate::proc::Command::new("git")
         .env("GIT_DIR", shadow)
         .args(["ls-tree", "-r", "--name-only", tree])
-        .output()
+        .output(b)
         .unwrap();
     String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -128,7 +128,9 @@ fn never_main_by_default() {
     saman::block_on_current(async move {
         let e = env();
         sh(&e.home, &e.repo, &["checkout", "-q", "-b", "rp-i6"]);
-        eitri::fs::write(e.repo.join("b.txt"), "two\n").unwrap();
+        eitri::fs::write_async(e.repo.join("b.txt"), "two\n")
+            .await
+            .unwrap();
         sh(&e.home, &e.repo, &["add", "-A"]);
         sh(&e.home, &e.repo, &["commit", "-q", "-m", "second"]);
         let tip = sh(&e.home, &e.repo, &["rev-parse", "HEAD"]);
@@ -170,20 +172,23 @@ fn never_main_by_default() {
 /// Pattern D.
 #[test]
 fn docs_agent_measures_from_the_org_head() {
-    let e = env();
-    let head = sh(&e.home, &e.repo, &["rev-parse", "HEAD"]);
-    // a docs agent works in the folder itself, here a subfolder of the repository
-    std::fs::create_dir_all(e.repo.join("docs")).unwrap();
-    let cwd = e.repo.join("docs");
-    let r = session_base(&e.snaps, &cwd, "s1").expect("inside a repository");
-    assert_eq!(r.repo, e.repo.to_string_lossy());
-    assert_eq!(r.base_commit.as_deref(), Some(head.as_str()));
-    assert_eq!(r.base_branch.as_deref(), Some("main"));
-    assert_eq!(r.worktree, cwd.to_string_lossy());
-    assert!(r.base_tree.is_some());
-    // not a repository: no base
-    let plain = tempfile::tempdir().unwrap();
-    assert!(session_base(&e.snaps, plain.path(), "s2").is_none());
+    saman::entry(|b| {
+        let e = env(b);
+        let head = sh(b, &e.home, &e.repo, &["rev-parse", "HEAD"]);
+        // a docs agent works in the folder itself, here a subfolder of the repository
+        std::fs::create_dir_all(e.repo.join("docs")).unwrap();
+        let cwd = e.repo.join("docs");
+        let r = session_base(b, &e.snaps, &cwd, "s1").expect("inside a repository");
+        assert_eq!(r.repo, e.repo.to_string_lossy());
+        assert_eq!(r.base_commit.as_deref(), Some(head.as_str()));
+        assert_eq!(r.base_branch.as_deref(), Some("main"));
+        assert_eq!(r.worktree, cwd.to_string_lossy());
+        assert!(r.base_tree.is_some());
+        // not a repository: no base
+        let plain = tempfile::tempdir().unwrap();
+        assert!(session_base(b, &e.snaps, plain.path(), "s2").is_none());
+    })
+    .unwrap();
 }
 
 fn base_row(repo: &str, wt: &str, branch: Option<&str>) -> WorktreeBase {

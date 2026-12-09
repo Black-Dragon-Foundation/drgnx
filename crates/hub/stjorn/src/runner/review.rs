@@ -1327,7 +1327,7 @@ impl PlanHooks {
         );
         let shared = pack.on("merge-notes").then(|| pack.shared_paths.clone());
         let size = pack.batch();
-        let turn = crate::clock::blocking(move || {
+        let turn = crate::clock::blocking(move |_b| {
             turn(
                 f.queue(),
                 &dir,
@@ -2422,12 +2422,12 @@ mod tests {
         assert_eq!(recommendation("I recommend A"), None);
     }
 
-    fn sh(dir: &Path, args: &[&str]) {
+    fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) {
         let out = crate::proc::Command::new("git")
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
             .args(args)
             .current_dir(dir)
-            .output()
+            .output(b)
             .unwrap();
         assert!(
             out.status.success(),

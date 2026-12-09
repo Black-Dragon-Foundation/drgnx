@@ -8,7 +8,7 @@ use norn::lifecycle::merge::{RefuseWhy, State as MergeState};
 use norn::write::merges::{self, NewMerge};
 use std::path::PathBuf;
 
-fn git(dir: &Path, args: &[&str]) -> String {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = crate::proc::Command::new("git")
         .args([
             "-c",
@@ -24,7 +24,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env_remove("GIT_DIR")
         .env_remove("GIT_INDEX_FILE")
-        .output()
+        .output(b)
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {out:?}");
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
@@ -32,28 +32,28 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 /// A repository: `main` and `rel/0.1.0` at one commit, `next` beside them, and `task/a` one commit ahead.  Its folder
 /// and `task/a`'s head.
-fn repo(dir: &Path) -> (PathBuf, String) {
+fn repo(b: &saman::Blocking, dir: &Path) -> (PathBuf, String) {
     let r = dir.join("repo");
     std::fs::create_dir_all(&r).unwrap();
-    git(&r, &["init", "-q", "-b", "main"]);
-    eitri::fs::write(r.join("a.txt"), "a\n").unwrap();
-    git(&r, &["add", "-A"]);
-    git(&r, &["commit", "-q", "-m", "one"]);
-    git(&r, &["branch", "rel/0.1.0"]);
-    git(&r, &["branch", "next"]);
-    git(&r, &["checkout", "-q", "-b", "task/a"]);
-    eitri::fs::write(r.join("b.txt"), "b\n").unwrap();
-    git(&r, &["add", "-A"]);
-    git(&r, &["commit", "-q", "-m", "two"]);
-    let head = git(&r, &["rev-parse", "HEAD"]);
+    git(b, &r, &["init", "-q", "-b", "main"]);
+    eitri::fs::write(b, r.join("a.txt"), "a\n").unwrap();
+    git(b, &r, &["add", "-A"]);
+    git(b, &r, &["commit", "-q", "-m", "one"]);
+    git(b, &r, &["branch", "rel/0.1.0"]);
+    git(b, &r, &["branch", "next"]);
+    git(b, &r, &["checkout", "-q", "-b", "task/a"]);
+    eitri::fs::write(b, r.join("b.txt"), "b\n").unwrap();
+    git(b, &r, &["add", "-A"]);
+    git(b, &r, &["commit", "-q", "-m", "two"]);
+    let head = git(b, &r, &["rev-parse", "HEAD"]);
     (r, head)
 }
 
 /// BRANCH merged into INTO (a merge commit): INTO's new head.
-fn merge_into(r: &Path, branch: &str, into: &str) -> String {
-    git(r, &["checkout", "-q", into]);
-    git(r, &["merge", "-q", "--no-ff", "-m", "merge", branch]);
-    git(r, &["rev-parse", "HEAD"])
+fn merge_into(b: &saman::Blocking, r: &Path, branch: &str, into: &str) -> String {
+    git(b, r, &["checkout", "-q", into]);
+    git(b, r, &["merge", "-q", "--no-ff", "-m", "merge", branch]);
+    git(b, r, &["rev-parse", "HEAD"])
 }
 
 /// A merge of `task/a` at HEAD into TARGET in the repository R, queued while TARGET is watched.
@@ -226,11 +226,15 @@ fn the_ref_watcher_refreshes_lane_head() {
             })
             .await
             .unwrap();
-        eitri::fs::write(r.join("c.txt"), "c\n").unwrap();
+        eitri::fs::write_async(r.join("c.txt"), "c\n")
+            .await
+            .unwrap();
         git(&r, &["add", "-A"]);
         git(&r, &["commit", "-q", "-m", "three"]);
         let new = git(&r, &["rev-parse", "HEAD"]);
-        eitri::fs::write(r.join("d.txt"), "left\n").unwrap();
+        eitri::fs::write_async(r.join("d.txt"), "left\n")
+            .await
+            .unwrap();
         on_git_event(&f.db, &r, &branches()).await.unwrap();
         let l =
             f.db.read(move |c| Ok(norn::write::lanes::get(c, &lane)?))

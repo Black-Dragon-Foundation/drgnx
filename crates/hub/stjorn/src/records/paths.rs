@@ -111,44 +111,47 @@ mod tests {
 
     #[test]
     fn path_rules_refuse_each_escape() {
-        let d = root();
-        let r = d.path();
-        eitri::fs::write(r.join("docs/specs/r/exists.md"), "x").unwrap();
-        // a symlinked folder, and a nested repository
-        std::fs::create_dir_all(r.join("elsewhere")).unwrap();
-        std::os::unix::fs::symlink(r.join("elsewhere"), r.join("docs/specs/linked")).unwrap();
-        std::fs::create_dir_all(r.join("docs/specs/repo/.git")).unwrap();
-        let spec = RecordKind::Specs;
-        for (rel, kind) in [
-            ("../x.md", spec),
-            ("/abs.md", spec),
-            ("docs/specs/a.md", spec),
-            ("docs/specs/r/a.txt", spec),
-            ("docs/specs/r/a.MD", spec),
-            ("docs/plans/r/a.md", spec),
-            ("docs/specs/r/sub/a.md", spec),
-            ("docs/specs/r/../r/a.md", spec),
-            ("docs/specs/linked/a.md", spec),
-            ("docs/specs/repo/a.md", spec),
-            ("docs/specs/r/exists.md", spec),
-            ("docs/specs/r/a b.md", spec),
-            ("docs/plans/r/a.ledger.md", RecordKind::Plans),
-            ("docs/specs/r/a.md", RecordKind::Ledgers),
-        ] {
-            assert!(planning_path(r, rel, kind).is_err(), "{rel} as {kind:?}");
-        }
-        // what is allowed, a new folder included
-        assert!(planning_path(r, "docs/specs/r/new.md", spec).is_ok());
-        assert!(planning_path(r, "docs/decisions/r/new.md", RecordKind::Decisions).is_ok());
-        assert!(planning_path(r, "docs/plans/fresh/new.md", RecordKind::Plans).is_ok());
-        // a link planted between the check and the create: `create_new` fails and writes nothing
-        let file = planning_path(r, "docs/specs/r/race.md", spec).unwrap();
-        eitri::fs::write(r.join("elsewhere/target.md"), "keep").unwrap();
-        std::os::unix::fs::symlink(r.join("elsewhere/target.md"), &file).unwrap();
-        assert!(create_new_file(r, &file, "text").is_err());
-        assert_eq!(
-            eitri::fs::read_to_string(r.join("elsewhere/target.md")).unwrap(),
-            "keep"
-        );
+        saman::entry(|b| {
+            let d = root();
+            let r = d.path();
+            eitri::fs::write(b, r.join("docs/specs/r/exists.md"), "x").unwrap();
+            // a symlinked folder, and a nested repository
+            std::fs::create_dir_all(r.join("elsewhere")).unwrap();
+            std::os::unix::fs::symlink(r.join("elsewhere"), r.join("docs/specs/linked")).unwrap();
+            std::fs::create_dir_all(r.join("docs/specs/repo/.git")).unwrap();
+            let spec = RecordKind::Specs;
+            for (rel, kind) in [
+                ("../x.md", spec),
+                ("/abs.md", spec),
+                ("docs/specs/a.md", spec),
+                ("docs/specs/r/a.txt", spec),
+                ("docs/specs/r/a.MD", spec),
+                ("docs/plans/r/a.md", spec),
+                ("docs/specs/r/sub/a.md", spec),
+                ("docs/specs/r/../r/a.md", spec),
+                ("docs/specs/linked/a.md", spec),
+                ("docs/specs/repo/a.md", spec),
+                ("docs/specs/r/exists.md", spec),
+                ("docs/specs/r/a b.md", spec),
+                ("docs/plans/r/a.ledger.md", RecordKind::Plans),
+                ("docs/specs/r/a.md", RecordKind::Ledgers),
+            ] {
+                assert!(planning_path(r, rel, kind).is_err(), "{rel} as {kind:?}");
+            }
+            // what is allowed, a new folder included
+            assert!(planning_path(r, "docs/specs/r/new.md", spec).is_ok());
+            assert!(planning_path(r, "docs/decisions/r/new.md", RecordKind::Decisions).is_ok());
+            assert!(planning_path(r, "docs/plans/fresh/new.md", RecordKind::Plans).is_ok());
+            // a link planted between the check and the create: `create_new` fails and writes nothing
+            let file = planning_path(r, "docs/specs/r/race.md", spec).unwrap();
+            eitri::fs::write(b, r.join("elsewhere/target.md"), "keep").unwrap();
+            std::os::unix::fs::symlink(r.join("elsewhere/target.md"), &file).unwrap();
+            assert!(create_new_file(r, &file, "text").is_err());
+            assert_eq!(
+                eitri::fs::read_to_string(b, r.join("elsewhere/target.md")).unwrap(),
+                "keep"
+            );
+        })
+        .unwrap();
     }
 }

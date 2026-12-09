@@ -74,6 +74,7 @@ pub async fn mirror_kind(
 
 /// The text a hooked write would have made: CONTENT, or the file's text with OLD changed to NEW.
 fn made_text(
+    b: &saman::Blocking,
     path: &Path,
     content: Option<String>,
     old: Option<String>,
@@ -86,7 +87,7 @@ fn made_text(
     let (Some(old), Some(new)) = (old, new) else {
         return Err(refused("an edit names the old text and the new"));
     };
-    let text = eitri::fs::read_to_string(path)
+    let text = eitri::fs::read_to_string(b, path)
         .map_err(|e| refused(format!("the file is not there to edit: {e}")))?;
     let n = text.matches(&old).count();
     if n == 0 || (n > 1 && !all) {

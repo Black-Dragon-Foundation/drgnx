@@ -262,7 +262,7 @@ impl HubIo {
             self.parts.net.resolve.clone(),
             target.clone(),
         );
-        let judged = crate::clock::blocking(move || {
+        let judged = crate::clock::blocking(move |_b| {
             let policy = HttpPolicy {
                 ctx: ctx.as_ref().map(|(c, n)| (c, *n)),
                 manifest_hosts: &hosts,

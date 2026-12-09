@@ -159,10 +159,10 @@ async fn resolve(dirs: Vec<PathBuf>) -> Result<ProjectCache, Error> {
     if dirs.is_empty() {
         return Ok(ProjectCache::default());
     }
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |b| {
         let mut cache = ProjectCache::default();
         for d in &dirs {
-            cache.fill(d).map_err(|e| e.to_string())?;
+            cache.fill(b, d).map_err(|e| e.to_string())?;
         }
         Ok::<_, String>(cache)
     })
@@ -905,7 +905,7 @@ async fn excise_of(
     for f in holding {
         if p.rotate_backups == Some(true) {
             let gone = f.clone();
-            match crate::clock::blocking(move || std::fs::remove_file(&gone)).await {
+            match crate::clock::blocking(move |_b| std::fs::remove_file(&gone)).await {
                 Ok(Ok(())) => {
                     a.backups_removed.push(show(&f));
                     continue;
@@ -2002,7 +2002,7 @@ async fn settings(
         }
         let folder = set.project.map(PathBuf::from);
         let hub = hub.clone();
-        crate::clock::blocking(move || hub.set_only_user_closes(on, folder.as_deref()))
+        crate::clock::blocking(move |b| hub.set_only_user_closes(b, on, folder.as_deref()))
             .await
             .map_err(|e| internal(e.to_string()))?
             .map_err(|e| invalid("set", e.to_string()))?;
@@ -2026,7 +2026,7 @@ async fn privacy(
     let d = dirs.ok_or_else(|| internal("the store's folders are not known yet"))?;
     let (home, config) = (d.home.clone(), d.config.clone());
     let new = Arc::new(
-        crate::clock::blocking(move || DenyList::load(&home, &config))
+        crate::clock::blocking(move |_b| DenyList::load(&home, &config))
             .await
             .map_err(|e| internal(e.to_string()))?,
     );
@@ -2046,7 +2046,7 @@ async fn privacy(
         Vec::new()
     } else {
         let db = g.writer.path().to_path_buf();
-        crate::clock::blocking(move || norn::privacy::delete_copies(&db, &wanted))
+        crate::clock::blocking(move |_b| norn::privacy::delete_copies(&db, &wanted))
             .await
             .map_err(|e| internal(e.to_string()))?
     };

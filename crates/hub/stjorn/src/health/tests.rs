@@ -95,7 +95,7 @@ fn the_anchor_work_is_held_and_the_stores_read_thread_still_answers() {
                 .await
             }
         });
-        let began = saman::spawn_blocking("test-health-began", move || {
+        let began = saman::spawn_blocking("test-health-began", move |_b| {
             reached.recv_timeout(Duration::from_secs(10))
         })
         .await
@@ -108,7 +108,7 @@ fn the_anchor_work_is_held_and_the_stores_read_thread_still_answers() {
                 saman::delivered(done_tx.send(()), "test: the other read ended");
             }
         });
-        let answered = saman::spawn_blocking("test-health-answered", move || {
+        let answered = saman::spawn_blocking("test-health-answered", move |_b| {
             done.recv_timeout(Duration::from_secs(10)).is_ok()
         })
         .await

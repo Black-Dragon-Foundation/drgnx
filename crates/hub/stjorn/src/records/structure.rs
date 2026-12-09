@@ -584,7 +584,7 @@ mod tests {
         let root = dir.path().join("org");
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::fs::write(&p, text).unwrap();
+        eitri::fs::write_async(&p, text).await.unwrap();
         let config = dir.path().join("config");
         std::fs::create_dir_all(&config).unwrap();
         let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
@@ -694,7 +694,9 @@ mod tests {
             names.sort();
             assert!(names.len() >= 10, "{names:?}");
             for name in names {
-                let text = eitri::fs::read_to_string(dir.join(&name)).unwrap();
+                let text = eitri::fs::read_to_string_async(dir.join(&name))
+                    .await
+                    .unwrap();
                 let (rel, only) = match name.as_str() {
                     "board-a.org" => ("board.org".to_owned(), Some(RecordKind::Board)),
                     "board-a.md" => ("BUILD-BOARD.md".to_owned(), None),

@@ -168,11 +168,11 @@ pub fn matrix_lines(e: &Effective) -> String {
 }
 
 /// TASK's section of the plan FILE (by the task's number), through saga.
-fn section_from_file(file: &str, n: i64) -> Option<String> {
+fn section_from_file(b: &saman::Blocking, file: &str, n: i64) -> Option<String> {
     if !Path::new(file).is_absolute() {
         return None;
     }
-    let text = eitri::fs::read_to_string(file).ok()?;
+    let text = eitri::fs::read_to_string(b, file).ok()?;
     let doc = saga::plan::parse(&text);
     let t = doc.tasks.iter().find(|t| t.number == n.to_string())?;
     let mut raw = format!("{}{}", t.heading, t.body);
@@ -311,6 +311,7 @@ fn interfaces(conn: &Tx, task_n: i64) -> Result<String, CoordError> {
 /// What the graph says about TASK; the matrix part is what WHO may do in CTX (the session's own, when it has one: the
 /// same cells its permission seam checks).
 pub fn gather(
+    b2: &saman::Blocking,
     conn: &Tx,
     gate: &MatrixGate,
     task: &str,
@@ -350,7 +351,7 @@ pub fn gather(
     let section = plan_file
         .as_deref()
         .zip(n)
-        .and_then(|(f, n)| section_from_file(f, n))
+        .and_then(|(f, n)| section_from_file(b2, f, n))
         .or_else(|| {
             kept.filter(|b| !b.trim().is_empty())
                 .map(|b| format!("### Task {}: {heading}\n\n{b}", n.unwrap_or_default()))
@@ -361,7 +362,7 @@ pub fn gather(
     let agents = job
         .as_ref()
         .and_then(|j| j.repo.as_deref())
-        .and_then(|r| eitri::fs::read_to_string(Path::new(r).join("AGENTS.md")).ok())
+        .and_then(|r| eitri::fs::read_to_string(b2, Path::new(r).join("AGENTS.md")).ok())
         .map(|t| cut_with_pointer(&t, AGENTS_CAP, "read AGENTS.md in the repo root"))
         .unwrap_or_default();
     let matrix = matrix_lines(&gate.effective_for(conn, &who, &ctx, now));

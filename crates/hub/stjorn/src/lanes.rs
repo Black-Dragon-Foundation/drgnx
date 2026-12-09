@@ -56,8 +56,9 @@ pub async fn list(
 
 /// The paths BRANCH changed against BASE in REPO (`git diff --name-only BASE...BRANCH`); `None` when git cannot say
 /// (a removed worktree, a missing ref): no verdict, never an empty change list.
-pub fn changed(repo: &Path, base: &str, branch: &str) -> Option<Vec<String>> {
+pub fn changed(b: &saman::Blocking, repo: &Path, base: &str, branch: &str) -> Option<Vec<String>> {
     git_out(
+        b,
         repo,
         &["diff", "--name-only", &format!("{base}...{branch}")],
     )
@@ -70,8 +71,15 @@ pub fn changed(repo: &Path, base: &str, branch: &str) -> Option<Vec<String>> {
 }
 
 /// The diff BRANCH made to PATH against BASE in REPO (`git diff BASE...BRANCH -- PATH`).
-pub fn diff_of(repo: &Path, base: &str, branch: &str, path: &str) -> Option<String> {
+pub fn diff_of(
+    b: &saman::Blocking,
+    repo: &Path,
+    base: &str,
+    branch: &str,
+    path: &str,
+) -> Option<String> {
     git_out(
+        b,
         repo,
         &[
             "diff",
@@ -84,8 +92,8 @@ pub fn diff_of(repo: &Path, base: &str, branch: &str, path: &str) -> Option<Stri
 }
 
 /// The paths with uncommitted changes in the worktree WT (`git status --porcelain`, untracked ones too).
-pub fn uncommitted(wt: &Path) -> Vec<String> {
-    git_out(wt, &["status", "--porcelain", "--untracked-files=all"])
+pub fn uncommitted(b: &saman::Blocking, wt: &Path) -> Vec<String> {
+    git_out(b, wt, &["status", "--porcelain", "--untracked-files=all"])
         .map(|s| {
             s.lines()
                 .filter_map(|l| l.get(3..))
@@ -103,8 +111,9 @@ pub fn uncommitted(wt: &Path) -> Vec<String> {
 }
 
 /// The commit BRANCH points at in REPO.
-pub fn head(repo: &Path, branch: &str) -> Option<String> {
+pub fn head(b: &saman::Blocking, repo: &Path, branch: &str) -> Option<String> {
     git_out(
+        b,
         repo,
         &[
             "rev-parse",
@@ -129,12 +138,12 @@ enum Seen {
 pub async fn refresh_all(db: &CoordDb) -> villa::Result<usize> {
     let internal = |e: CoordError| villa::Error::internal(e.to_string());
     let all = db.read(|c| Ok(lanes::open(c)?)).await.map_err(internal)?;
-    let seen: Vec<(String, Seen)> = crate::clock::blocking(move || {
+    let seen: Vec<(String, Seen)> = crate::clock::blocking(move |b| {
         all.into_iter()
             .map(|(id, worktree, branch)| {
                 let wt = Path::new(&worktree);
                 let s = if wt.is_dir() {
-                    Seen::At(head(wt, &branch), uncommitted(wt).len() as u32)
+                    Seen::At(head(b, wt, &branch), uncommitted(b, wt).len() as u32)
                 } else {
                     Seen::Gone
                 };
@@ -172,8 +181,11 @@ mod tests {
     /// flake).
     #[test]
     fn changed_in_a_removed_worktree_is_unknown() {
-        let dir = tempfile::tempdir().unwrap();
-        let gone = dir.path().join("removed-worktree");
-        assert_eq!(super::changed(&gone, "rel", "task/x"), None);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let gone = dir.path().join("removed-worktree");
+            assert_eq!(super::changed(b, &gone, "rel", "task/x"), None);
+        })
+        .unwrap();
     }
 }

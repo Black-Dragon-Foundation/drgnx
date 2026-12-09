@@ -23,11 +23,11 @@ impl Rig {
         self.dir.path().join("data").join("plugins")
     }
 
-    fn put(&self, name: &str, manifest: &str, wasm: &[u8]) {
+    fn put(&self, b: &saman::Blocking, name: &str, manifest: &str, wasm: &[u8]) {
         let d = self.root().join(name);
         std::fs::create_dir_all(&d).unwrap();
-        eitri::fs::write(d.join("plugin.json"), manifest).unwrap();
-        eitri::fs::write(d.join("plugin.wasm"), wasm).unwrap();
+        eitri::fs::write(b, d.join("plugin.json"), manifest).unwrap();
+        eitri::fs::write(b, d.join("plugin.wasm"), wasm).unwrap();
     }
 
     async fn global(&self, name: &str, value: Value) {
@@ -136,11 +136,11 @@ async fn start(dir: &Path) -> (urdr::Store, urdr::Store, urdr::Handle, Plugins) 
     (runtime_store, kept_store, db, plugins)
 }
 
-fn install_alpha(dir: &Path) {
+fn install_alpha(b: &saman::Blocking, dir: &Path) {
     let d = dir.join("plugins").join("alpha");
     std::fs::create_dir_all(&d).unwrap();
-    eitri::fs::write(d.join("plugin.json"), manifest("alpha", ECHO)).unwrap();
-    eitri::fs::write(d.join("plugin.wasm"), b"one").unwrap();
+    eitri::fs::write(b, d.join("plugin.json"), manifest("alpha", ECHO)).unwrap();
+    eitri::fs::write(b, d.join("plugin.wasm"), b"one").unwrap();
 }
 
 // [D] pure: the approval is the user's decision, kept in decisions.db: an update that makes runtime.db again (it holds
@@ -713,11 +713,11 @@ fn http_with_no_session_and_no_job_is_refused() {
     assert!(judge_http("api.example.com:443", &p, &public).is_ok());
 }
 
-fn source(dir: &Path, manifest: &str, wasm: &[u8]) -> PathBuf {
+fn source(b: &saman::Blocking, dir: &Path, manifest: &str, wasm: &[u8]) -> PathBuf {
     let s = dir.join("src");
     std::fs::create_dir_all(&s).unwrap();
-    eitri::fs::write(s.join("plugin.json"), manifest).unwrap();
-    eitri::fs::write(s.join("plugin.wasm"), wasm).unwrap();
+    eitri::fs::write(b, s.join("plugin.json"), manifest).unwrap();
+    eitri::fs::write(b, s.join("plugin.wasm"), wasm).unwrap();
     s
 }
 
@@ -748,7 +748,9 @@ fn install_copies_refuses_an_existing_name_and_replaces_with_a_flag() {
         assert_eq!(hash_of(&rows, "alpha"), got.hash);
         r.plugins.approve("alpha", &got.hash).await.unwrap();
 
-        eitri::fs::write(src.join("plugin.wasm"), b"two").unwrap();
+        eitri::fs::write_async(src.join("plugin.wasm"), b"two")
+            .await
+            .unwrap();
         let e = install(&r.root(), &src, false).unwrap_err();
         assert!(e.message().contains("--replace"), "{e}");
         assert_eq!(
@@ -775,42 +777,48 @@ fn install_copies_refuses_an_existing_name_and_replaces_with_a_flag() {
 // [D] pure: a manifest that does not read, a missing component and a link copy nothing
 #[test]
 fn install_refuses_what_does_not_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("data").join("plugins");
-    let src = source(dir.path(), "{not json", b"x");
-    assert!(
-        install(&root, &src, false)
-            .unwrap_err()
-            .message()
-            .contains("plugin.json")
-    );
-    eitri::fs::write(src.join("plugin.json"), manifest("alpha", "")).unwrap();
-    std::fs::remove_file(src.join("plugin.wasm")).unwrap();
-    assert!(
-        install(&root, &src, false)
-            .unwrap_err()
-            .message()
-            .contains("plugin.wasm")
-    );
-    eitri::fs::write(dir.path().join("elsewhere"), b"x").unwrap();
-    std::os::unix::fs::symlink(dir.path().join("elsewhere"), src.join("plugin.wasm")).unwrap();
-    assert!(
-        install(&root, &src, false).is_err(),
-        "a link is never followed"
-    );
-    assert!(!root.join("alpha").exists());
-    assert!(install(&root, &dir.path().join("none"), false).is_err());
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("data").join("plugins");
+        let src = source(b, dir.path(), "{not json", b"x");
+        assert!(
+            install(b, &root, &src, false)
+                .unwrap_err()
+                .message()
+                .contains("plugin.json")
+        );
+        eitri::fs::write(b, src.join("plugin.json"), manifest("alpha", "")).unwrap();
+        std::fs::remove_file(src.join("plugin.wasm")).unwrap();
+        assert!(
+            install(b, &root, &src, false)
+                .unwrap_err()
+                .message()
+                .contains("plugin.wasm")
+        );
+        eitri::fs::write(b, dir.path().join("elsewhere"), b"x").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("elsewhere"), src.join("plugin.wasm")).unwrap();
+        assert!(
+            install(b, &root, &src, false).is_err(),
+            "a link is never followed"
+        );
+        assert!(!root.join("alpha").exists());
+        assert!(install(b, &root, &dir.path().join("none"), false).is_err());
+    })
+    .unwrap();
 }
 
 // [D] pure: remove deletes the folder; a name that is no plugin's is refused
 #[test]
 fn remove_deletes_the_folder() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("plugins");
-    let src = source(dir.path(), &manifest("alpha", ""), b"x");
-    install(&root, &src, false).unwrap();
-    assert!(remove(&root, "../alpha").is_err());
-    assert!(remove(&root, "beta").is_err());
-    remove(&root, "alpha").unwrap();
-    assert!(!root.join("alpha").exists());
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("plugins");
+        let src = source(b, dir.path(), &manifest("alpha", ""), b"x");
+        install(b, &root, &src, false).unwrap();
+        assert!(remove(&root, "../alpha").is_err());
+        assert!(remove(&root, "beta").is_err());
+        remove(&root, "alpha").unwrap();
+        assert!(!root.join("alpha").exists());
+    })
+    .unwrap();
 }

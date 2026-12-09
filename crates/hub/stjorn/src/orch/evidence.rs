@@ -131,7 +131,7 @@ pub async fn settle(front: &dyn Host, id: &str, run: crate::orch::gates::Run) {
         }
     }
     annall::done(
-        crate::clock::blocking(move || crate::orch::gates::cleanup(&run)).await,
+        crate::clock::blocking(move |b| crate::orch::gates::cleanup(b, &run)).await,
         "crate::clock::blocking",
     );
 }

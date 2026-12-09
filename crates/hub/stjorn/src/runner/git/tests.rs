@@ -11,7 +11,7 @@ struct Env {
     root: PathBuf,
 }
 
-fn sh(env: &Path, dir: &Path, args: &[&str]) -> String {
+fn sh(b: &saman::Blocking, env: &Path, dir: &Path, args: &[&str]) -> String {
     let out = crate::proc::Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -21,7 +21,7 @@ fn sh(env: &Path, dir: &Path, args: &[&str]) -> String {
         .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
         .env("GIT_COMMITTER_NAME", "t")
         .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
-        .output()
+        .output(b)
         .unwrap();
     assert!(
         out.status.success(),
@@ -31,17 +31,17 @@ fn sh(env: &Path, dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-fn env() -> Env {
+fn env(b: &saman::Blocking) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let repo = dir.path().join("repo");
     let root = dir.path().join("trees");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&repo).unwrap();
-    sh(&home, &repo, &["init", "-q", "-b", "main"]);
-    eitri::fs::write(repo.join("x.txt"), "one\ntwo\nthree\n").unwrap();
-    sh(&home, &repo, &["add", "-A"]);
-    sh(&home, &repo, &["commit", "-q", "-m", "base"]);
+    sh(b, &home, &repo, &["init", "-q", "-b", "main"]);
+    eitri::fs::write(b, repo.join("x.txt"), "one\ntwo\nthree\n").unwrap();
+    sh(b, &home, &repo, &["add", "-A"]);
+    sh(b, &home, &repo, &["commit", "-q", "-m", "base"]);
     Env {
         _dir: dir,
         home,
@@ -50,16 +50,16 @@ fn env() -> Env {
     }
 }
 
-fn commit(e: &Env, tree: &TaskTree, file: &str, body: &str) {
+fn commit(b: &saman::Blocking, e: &Env, tree: &TaskTree, file: &str, body: &str) {
     let p = tree.path.join(file);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::fs::write(p, body).unwrap();
-    sh(&e.home, &tree.path, &["add", "-A"]);
-    sh(&e.home, &tree.path, &["commit", "-q", "-m", file]);
+    eitri::fs::write(b, p, body).unwrap();
+    sh(b, &e.home, &tree.path, &["add", "-A"]);
+    sh(b, &e.home, &tree.path, &["commit", "-q", "-m", file]);
 }
 
-fn base(e: &Env) -> String {
-    sh(&e.home, &e.repo, &["rev-parse", "HEAD"])
+fn base(b: &saman::Blocking, e: &Env) -> String {
+    sh(b, &e.home, &e.repo, &["rev-parse", "HEAD"])
         .trim()
         .to_owned()
 }
@@ -287,28 +287,28 @@ fn mkfifo(p: &Path) {
 #[test]
 fn a_fifo_at_a_ref_file_never_blocks_the_hub() {
     let (tx, rx) = std::sync::mpsc::channel();
-    saman::spawn_thread("ratatoskr:tests", move || {
-        let e = env();
+    saman::spawn_thread("ratatoskr:tests", move |b| {
+        let e = env(b);
         let (h, _) = shared(&e, TreeMode::Snapshot, Policy::default(), None);
         let rt = saman::Executor::new(1).unwrap();
         let a = rt
-            .block_on(h.task_worktree(&e.repo, "r1", "a", &base(&e)))
+            .block_on(h.task_worktree(&e.repo, "r1", "a", &base(b, &e)))
             .unwrap();
         let dot = a.path.join(".git");
         let loose = dot.join("refs/heads").join(&a.branch);
         annall::done(std::fs::remove_file(&loose), "std::fs::remove_file");
         mkfifo(&loose);
-        let tip = snapshot_tip(&a.path, &a.branch);
+        let tip = snapshot_tip(b, &a.path, &a.branch);
         std::fs::remove_file(&loose).unwrap();
         annall::done(
             std::fs::remove_file(dot.join("packed-refs")),
             "std::fs::remove_file",
         );
         mkfifo(&dot.join("packed-refs"));
-        let packed = snapshot_tip(&a.path, &a.branch);
+        let packed = snapshot_tip(b, &a.path, &a.branch);
         // whatever it answers (the branch is gone, so the tree is made again), it answers
         annall::done(
-            rt.block_on(h.task_worktree(&e.repo, "r1", "a", &base(&e))),
+            rt.block_on(h.task_worktree(&e.repo, "r1", "a", &base(b, &e))),
             "tests",
         );
         tx.send((tip, packed)).unwrap();
@@ -535,7 +535,7 @@ fn snapshot_bundle_fsck() {
         let mut bytes = std::fs::read(&bundle).unwrap();
         let n = bytes.len();
         bytes[n - 5] ^= 0xff;
-        eitri::fs::write(&bundle, bytes).unwrap();
+        eitri::fs::write_async(&bundle, bytes).await.unwrap();
         assert!(h.inspect(&e.repo, &t2).await.is_err());
         let missing = crate::proc::Command::new("git")
             .args([
@@ -546,7 +546,8 @@ fn snapshot_bundle_fsck() {
             ])
             .current_dir(&e.repo)
             .env(stig::HOME_VAR, &e.home)
-            .status()
+            .status_async()
+            .await
             .unwrap();
         assert!(!missing.success());
     })
@@ -572,7 +573,7 @@ fn no_plain_git_in_a_ledger_folder() {
         let r = h.write_bundle(&t, false).await.unwrap_err();
         assert!(r.stderr.contains("sandboxed"), "{r:?}");
         assert!(h.write_bundle(&t, true).await.is_ok());
-        crate::clock::blocking(move || store.shutdown())
+        crate::clock::blocking(move |_b| store.shutdown())
             .await
             .unwrap();
     })

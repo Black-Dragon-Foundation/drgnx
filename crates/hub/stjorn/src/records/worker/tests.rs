@@ -22,13 +22,17 @@ fn the_mirrors_list_is_written_through() {
         );
         let s = w.send(&p, Event::Adopt).await.unwrap();
         assert!(matches!(s, State::Clean { .. }), "{s:?}");
-        let list = eitri::fs::read_to_string(list_file(&f.hub)).unwrap_or_default();
+        let list = eitri::fs::read_to_string_async(list_file(&f.hub))
+            .await
+            .unwrap_or_default();
         let shown = p.to_string_lossy().into_owned();
         assert!(list.contains(&shown), "{list}");
         w.send(&p, Event::Forget(mirror::DetachWhy::Forgot))
             .await
             .unwrap();
-        let list = eitri::fs::read_to_string(list_file(&f.hub)).unwrap_or_default();
+        let list = eitri::fs::read_to_string_async(list_file(&f.hub))
+            .await
+            .unwrap_or_default();
         assert!(!list.contains(&shown), "{list}");
     })
 }

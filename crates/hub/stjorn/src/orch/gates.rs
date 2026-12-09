@@ -160,12 +160,12 @@ pub fn rerun_of(
         .or_else(|| evidence.iter().rev().find_map(of))
 }
 
-pub fn git(dir: &Path, args: &[&str]) -> villa::Result<String> {
+pub fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> villa::Result<String> {
     let out = crate::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(args)
-        .output()
+        .output(b)
         .map_err(|e| villa::Error::invalid(format!("git {}: {e}", args.join(" "))))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -179,8 +179,14 @@ pub fn git(dir: &Path, args: &[&str]) -> villa::Result<String> {
 }
 
 /// The attribution trailers of the commits BASE..TIP in DIR, as `SHORT: line`.
-fn trailers_in(dir: &Path, base: &str, tip: &str) -> villa::Result<Vec<String>> {
+fn trailers_in(
+    b: &saman::Blocking,
+    dir: &Path,
+    base: &str,
+    tip: &str,
+) -> villa::Result<Vec<String>> {
     let log = git(
+        b,
         dir,
         &["log", "--format=%h%x00%B%x1e", &format!("{base}..{tip}")],
     )?;
@@ -269,7 +275,7 @@ async fn start_claimed(
         }));
     }
     let (from, c, sel) = (top.to_owned(), commit.to_owned(), rerun.selector.clone());
-    let dir = crate::clock::blocking(move || detached(&from, &c, &sel))
+    let dir = crate::clock::blocking(move |b| detached(b, &from, &c, &sel))
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))??;
     let worktree = Some((top.to_owned(), dir.clone()));
@@ -313,7 +319,7 @@ async fn start_claimed(
                 worktree,
             };
             annall::done(
-                crate::clock::blocking(move || cleanup(&run)).await,
+                crate::clock::blocking(move |b| cleanup(b, &run)).await,
                 "crate::clock::blocking",
             );
             return Err(villa::Error::unavailable(e.message));
@@ -362,7 +368,12 @@ pub fn gate_sid(task: &str, dir: &Path) -> String {
 
 /// A detached worktree of the tree TOP at COMMIT, beside it, for the run with SELECTOR (one per run: each goes when
 /// its job ends).
-fn detached(top: &Path, commit: &str, selector: &str) -> villa::Result<PathBuf> {
+fn detached(
+    b2: &saman::Blocking,
+    top: &Path,
+    commit: &str,
+    selector: &str,
+) -> villa::Result<PathBuf> {
     let name = top
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -378,6 +389,7 @@ fn detached(top: &Path, commit: &str, selector: &str) -> villa::Result<PathBuf> 
     ));
     if !at.exists() {
         git(
+            b2,
             top,
             &["worktree", "add", "--detach", &at.to_string_lossy(), commit],
         )?;
@@ -386,9 +398,10 @@ fn detached(top: &Path, commit: &str, selector: &str) -> villa::Result<PathBuf> 
 }
 
 /// Remove a gate run's detached worktree once its job ended (blocking: git).
-pub fn cleanup(run: &Run) {
+pub fn cleanup(b: &saman::Blocking, run: &Run) {
     if let Some((top, dir)) = &run.worktree
         && let Err(e) = git(
+            b,
             top,
             &["worktree", "remove", "--force", &dir.to_string_lossy()],
         )
@@ -442,20 +455,20 @@ pub async fn before_merge(
     let (top, base) = (tree.path.clone(), tree.base.clone());
     let body = crate::orch::red_first::body_of(data, n);
     let p = pack.clone();
-    let (tip_commit, found, unnoted, inputs, commits) = crate::clock::blocking(move || {
-        let tip_commit = git(&top, &["rev-parse", &tip])?.trim().to_owned();
+    let (tip_commit, found, unnoted, inputs, commits) = crate::clock::blocking(move |b| {
+        let tip_commit = git(b, &top, &["rev-parse", &tip])?.trim().to_owned();
         let found = if p.on("trailers") {
-            trailers_in(&top, &base, &tip)?
+            trailers_in(b, &top, &base, &tip)?
         } else {
             Vec::new()
         };
         let unnoted = if p.on("merge-notes") {
-            crate::orch::notes::check(&top, &base, &tip, &p.shared_paths)?
+            crate::orch::notes::check(b, &top, &base, &tip, &p.shared_paths)?
         } else {
             Vec::new()
         };
-        let inputs = crate::orch::red_first::inputs(&top, &base, &tip, &p, &body)?;
-        let commits = crate::orch::red_first::commits(&top, &base, &tip, &p)?;
+        let inputs = crate::orch::red_first::inputs(b, &top, &base, &tip, &p, &body)?;
+        let commits = crate::orch::red_first::commits(b, &top, &base, &tip, &p)?;
         Ok::<_, villa::Error>((tip_commit, found, unnoted, inputs, commits))
     })
     .await

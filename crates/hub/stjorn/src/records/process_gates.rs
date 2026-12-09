@@ -239,7 +239,7 @@ pub async fn review_package(db: &CoordDb, task: &str) -> villa::Result<Option<St
         return Ok(None);
     };
     let at = head.clone();
-    let edits = crate::clock::blocking(move || {
+    let edits = crate::clock::blocking(move |_b| {
         crate::orch::red_first::test_edits_since(
             std::path::Path::new(&wt),
             &tree,

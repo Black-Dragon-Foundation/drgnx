@@ -134,18 +134,18 @@ pub async fn on_evidence(db: &CoordDb, e: &Evidence, proof_runs: u32) -> villa::
         return Ok(());
     };
     let want_changed = !failed.is_empty();
-    let (changed, has_fix) = crate::clock::blocking(move || {
+    let (changed, has_fix) = crate::clock::blocking(move |b| {
         let wt = std::path::Path::new(&l.worktree);
         let changed = want_changed
-            .then(|| crate::lanes::changed(wt, &l.base, &l.branch))
+            .then(|| crate::lanes::changed(b, wt, &l.base, &l.branch))
             .flatten();
         let has_fix: Vec<(String, Option<bool>)> = fixes
             .into_iter()
             .map(|(test, commit)| {
                 let known =
-                    git_out(wt, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_some();
+                    git_out(b, wt, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_some();
                 let has = known.then(|| {
-                    git_out(wt, &["merge-base", "--is-ancestor", &commit, "HEAD"]).is_some()
+                    git_out(b, wt, &["merge-base", "--is-ancestor", &commit, "HEAD"]).is_some()
                 });
                 (test, has)
             })

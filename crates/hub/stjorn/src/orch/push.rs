@@ -180,14 +180,18 @@ async fn judge_ref(
     r: &str,
 ) -> Option<(String, String)> {
     let (d, rf) = (dir.to_owned(), r.to_owned());
-    let found = crate::clock::blocking(move || {
-        let top = git(&d, &["rev-parse", "--show-toplevel"])?
+    let found = crate::clock::blocking(move |b| {
+        let top = git(b, &d, &["rev-parse", "--show-toplevel"])?
             .trim()
             .to_owned();
-        let head = git(&d, &["rev-parse", "--verify", &format!("{rf}^{{commit}}")])?
-            .trim()
-            .to_owned();
-        let tree = git(&d, &["rev-parse", &format!("{head}^{{tree}}")])?
+        let head = git(
+            b,
+            &d,
+            &["rev-parse", "--verify", &format!("{rf}^{{commit}}")],
+        )?
+        .trim()
+        .to_owned();
+        let tree = git(b, &d, &["rev-parse", &format!("{head}^{{tree}}")])?
             .trim()
             .to_owned();
         Ok::<_, villa::Error>((top, head, tree))

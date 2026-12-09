@@ -25,7 +25,7 @@ fn a_status_change_rerenders_the_mirror_once() {
         let first = mirror::records_changed(f.mirrors.lane(), &f.db, &p)
             .await
             .unwrap();
-        let text = eitri::fs::read_to_string(&p).unwrap();
+        let text = eitri::fs::read_to_string_async(&p).await.unwrap();
         assert!(text.contains("**Status:** blocked — built\n"), "{text}");
         assert!(
             matches!(&first, State::Clean { rendered, .. } if *rendered == saga::view::digest(&text)),
@@ -56,7 +56,8 @@ fn a_mirrors_render_does_not_hold_the_runtime() {
             "the runtime's tasks stood still while the render's files were written"
         );
         assert!(
-            eitri::fs::read_to_string(&p)
+            eitri::fs::read_to_string_async(&p)
+                .await
                 .unwrap()
                 .contains("**Status:** blocked")
         );
@@ -102,11 +103,14 @@ fn an_unchanged_record_does_not_rewrite_the_file() {
     saman::block_on_current(async move {
         let f = fix();
         let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
-        let (before, was) = (eitri::fs::read_to_string(&p).unwrap(), stamp(&p));
+        let (before, was) = (
+            eitri::fs::read_to_string_async(&p).await.unwrap(),
+            stamp(&p),
+        );
         mirror::records_changed(f.mirrors.lane(), &f.db, &p)
             .await
             .unwrap();
-        assert_eq!(eitri::fs::read_to_string(&p).unwrap(), before);
+        assert_eq!(eitri::fs::read_to_string_async(&p).await.unwrap(), before);
         assert_eq!(stamp(&p), was, "not rewritten");
     })
 }
@@ -117,17 +121,17 @@ fn the_render_digests_are_kept_newest_first() {
     saman::block_on_current(async move {
         let f = fix();
         let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
-        let adopted_text = eitri::fs::read_to_string(&p).unwrap();
+        let adopted_text = eitri::fs::read_to_string_async(&p).await.unwrap();
         set_status(&f, &p, "1", "blocked").await;
         mirror::records_changed(f.mirrors.lane(), &f.db, &p)
             .await
             .unwrap();
-        let blocked = eitri::fs::read_to_string(&p).unwrap();
+        let blocked = eitri::fs::read_to_string_async(&p).await.unwrap();
         set_status(&f, &p, "1", "done").await;
         let s = mirror::records_changed(f.mirrors.lane(), &f.db, &p)
             .await
             .unwrap();
-        let done = eitri::fs::read_to_string(&p).unwrap();
+        let done = eitri::fs::read_to_string_async(&p).await.unwrap();
         let State::Clean { renders, .. } = s else {
             panic!("{s:?}")
         };
@@ -184,7 +188,7 @@ fn a_decision_renders_to_its_mirror_file() {
                 .join("docs/decisions/drgnx/0001-one-worktree-per-plan.md")
         );
         assert!(v.written, "{v:?}");
-        let text = eitri::fs::read_to_string(&v.path).unwrap();
+        let text = eitri::fs::read_to_string_async(&v.path).await.unwrap();
         for want in [
             "# One worktree per plan\n",
             "**Status:** proposed",

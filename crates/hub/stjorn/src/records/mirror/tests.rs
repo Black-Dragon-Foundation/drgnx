@@ -14,16 +14,16 @@ const REL: &str = "docs/plans/drgnx/v.md";
 const AGENT: &str = "ext:claude:1-ab";
 
 /// The file at P with FROM replaced by TO (a save): the new text.
-fn edit(p: &Path, from: &str, to: &str) -> String {
-    let text = eitri::fs::read_to_string(p).unwrap();
+fn edit(b: &saman::Blocking, p: &Path, from: &str, to: &str) -> String {
+    let text = eitri::fs::read_to_string(b, p).unwrap();
     assert!(text.contains(from), "{from:?} in {text:?}");
     let new = text.replacen(from, to, 1);
-    eitri::fs::write(p, &new).unwrap();
+    eitri::fs::write(b, p, &new).unwrap();
     new
 }
 
-fn text(p: &Path) -> String {
-    eitri::fs::read_to_string(p).unwrap()
+fn text(b: &saman::Blocking, p: &Path) -> String {
+    eitri::fs::read_to_string(b, p).unwrap()
 }
 
 async fn now(f: &Fix, p: &Path) -> Option<State> {
@@ -172,7 +172,7 @@ fn an_untick_equal_to_an_older_render_is_held() {
         let s = records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
         assert!(matches!(s, State::Clean { .. }), "{s:?}");
         assert_ne!(text(&p), old);
-        eitri::fs::write(&p, &old).unwrap();
+        eitri::fs::write_async(&p, &old).await.unwrap();
         let s = file_seen(f.mirrors.lane(), &f.db, &p, Author::User)
             .await
             .unwrap();
@@ -323,8 +323,10 @@ fn a_save_raced_by_the_render_is_kept() {
         on_step(f.mirrors.lane(), &p, Step::BeforeSwap, move || {
             let q = q.clone();
             async move {
-                let t = eitri::fs::read_to_string(&q).unwrap();
-                eitri::fs::write(&q, t.replacen("- [ ] y", "- [ ] y and z", 1)).unwrap();
+                let t = eitri::fs::read_to_string_async(&q).await.unwrap();
+                eitri::fs::write_async(&q, t.replacen("- [ ] y", "- [ ] y and z", 1))
+                    .await
+                    .unwrap();
                 Hook::Go
             }
         });
@@ -907,7 +909,9 @@ fn a_mirror_whose_file_became_ignored_is_detached_not_rewritten() {
         let f = fix();
         let p = adopted(&f, REL, SMALL).await;
         let before = text(&p);
-        eitri::fs::write(f.root.join(".gitignore"), format!("{REL}\n")).unwrap();
+        eitri::fs::write_async(f.root.join(".gitignore"), format!("{REL}\n"))
+            .await
+            .unwrap();
         set_status(&f, &p, "2", "parked").await;
         let s = records_changed(f.mirrors.lane(), &f.db, &p).await.unwrap();
         assert!(

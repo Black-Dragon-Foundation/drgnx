@@ -432,7 +432,7 @@ pub async fn bind_in(
     let given = PathBuf::from(p.root.as_str());
     not_home(&given)?;
     let to_resolve = given.clone();
-    let at = crate::clock::blocking(move || std::fs::canonicalize(&to_resolve))
+    let at = crate::clock::blocking(move |_b| std::fs::canonicalize(&to_resolve))
         .await
         .map_err(internal)?
         .map_err(|e| invalid(format!("{}: {e}", given.display())))?;

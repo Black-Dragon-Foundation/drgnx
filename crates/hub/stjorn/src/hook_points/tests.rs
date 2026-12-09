@@ -15,9 +15,9 @@ use runstav::registry::Class;
 mod after_edit;
 mod commit_review;
 
-fn writer(dir: &std::path::Path) -> Writer {
+fn writer(b: &saman::Blocking, dir: &std::path::Path) -> Writer {
     Writer {
-        db: CoordDb::spawn(dir.join("work.db")),
+        db: CoordDb::spawn(b, dir.join("work.db")),
         signals: Arc::new(Signals::default()),
     }
 }

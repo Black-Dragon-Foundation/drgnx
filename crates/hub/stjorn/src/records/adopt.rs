@@ -97,7 +97,7 @@ pub async fn adopt(
         }
         // a memory file or a research file: one record per file (and the research's sources and findings), then a mirror
         if let Some(row_kind) = super::memories::mirror_kind_of(root, path) {
-            let text = match eitri::fs::read_to_string(path) {
+            let text = match eitri::fs::read_to_string_async(path).await {
                 Ok(t) => t,
                 Err(e) => {
                     report.problems.push(whole(path, e.to_string()));
@@ -132,7 +132,7 @@ pub async fn adopt(
             ));
             continue;
         };
-        let text = match eitri::fs::read_to_string(path) {
+        let text = match eitri::fs::read_to_string_async(path).await {
             Ok(t) => t,
             Err(e) => {
                 report.problems.push(whole(path, e.to_string()));

@@ -228,35 +228,43 @@ pub(super) fn git_ignored(root: Option<&Path>, path: &Path) -> bool {
 mod tests {
     use super::*;
 
-    fn put(root: &Path, rel: &str, text: &str) {
+    fn put(b: &saman::Blocking, root: &Path, rel: &str, text: &str) {
         let p = root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::fs::write(p, text).unwrap();
+        eitri::fs::write(b, p, text).unwrap();
     }
 
     #[test]
     fn gitignore_files_apply_below_their_folder_and_exclude_everywhere() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        put(root, ".gitignore", "/drafts/\n*.tmp.md\n");
-        put(root, "docs/specs/.gitignore", "secret.md\n!keep.tmp.md\n");
-        put(root, ".git/info/exclude", "local.md\n");
-        let g = GitIgnore::load(root).unwrap();
-        let ig = |rel: &str| g.ignored(Path::new(rel), false);
-        assert!(ig("drafts/a.md"));
-        assert!(
-            !ig("docs/drafts/a.md"),
-            "an anchored line is the root's own"
-        );
-        assert!(ig("docs/specs/secret.md"));
-        assert!(!ig("secret.md"), "a folder's line applies below it only");
-        assert!(ig("docs/plans/x.tmp.md"));
-        assert!(
-            !ig("docs/specs/keep.tmp.md"),
-            "the deeper file's negation wins"
-        );
-        assert!(ig("docs/local.md"));
-        assert!(!ig("docs/specs/a.md"));
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            put(b, root, ".gitignore", "/drafts/\n*.tmp.md\n");
+            put(
+                b,
+                root,
+                "docs/specs/.gitignore",
+                "secret.md\n!keep.tmp.md\n",
+            );
+            put(b, root, ".git/info/exclude", "local.md\n");
+            let g = GitIgnore::load(root).unwrap();
+            let ig = |rel: &str| g.ignored(Path::new(rel), false);
+            assert!(ig("drafts/a.md"));
+            assert!(
+                !ig("docs/drafts/a.md"),
+                "an anchored line is the root's own"
+            );
+            assert!(ig("docs/specs/secret.md"));
+            assert!(!ig("secret.md"), "a folder's line applies below it only");
+            assert!(ig("docs/plans/x.tmp.md"));
+            assert!(
+                !ig("docs/specs/keep.tmp.md"),
+                "the deeper file's negation wins"
+            );
+            assert!(ig("docs/local.md"));
+            assert!(!ig("docs/specs/a.md"));
+        })
+        .unwrap();
     }
 
     fn with(lines: &[&str]) -> Ignore {

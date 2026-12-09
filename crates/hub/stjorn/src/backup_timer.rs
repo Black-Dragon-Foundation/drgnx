@@ -280,37 +280,43 @@ mod tests {
 
     #[test]
     fn copies_lists_the_nightlies_newest_first_and_skips_the_rest() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            copies(&dir.path().join("none")).unwrap_err().kind(),
-            villa::Kind::NotFound
-        );
-        let at = |name: &str, secs: u64| {
-            let p = dir.path().join(name);
-            eitri::fs::write(&p, b"x").unwrap();
-            std::fs::File::open(&p)
-                .unwrap()
-                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
-                .unwrap();
-            p
-        };
-        let old = at("work-20261001.db", 1_000);
-        let new = at("work-20261003.db", 3_000);
-        let tie = at("work-20261002.db", 3_000);
-        at("notes.txt", 9_000);
-        assert_eq!(
-            copies(dir.path()).unwrap(),
-            [(new, 3_000), (tie, 3_000), (old, 1_000)]
-        );
-        assert_eq!(newest_copy(dir.path()), Some(3_000));
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            assert_eq!(
+                copies(&dir.path().join("none")).unwrap_err().kind(),
+                villa::Kind::NotFound
+            );
+            let at = |name: &str, secs: u64| {
+                let p = dir.path().join(name);
+                eitri::fs::write(b, &p, b"x").unwrap();
+                std::fs::File::open(&p)
+                    .unwrap()
+                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+                    .unwrap();
+                p
+            };
+            let old = at("work-20261001.db", 1_000);
+            let new = at("work-20261003.db", 3_000);
+            let tie = at("work-20261002.db", 3_000);
+            at("notes.txt", 9_000);
+            assert_eq!(
+                copies(dir.path()).unwrap(),
+                [(new, 3_000), (tie, 3_000), (old, 1_000)]
+            );
+            assert_eq!(newest_copy(dir.path()), Some(3_000));
+        })
+        .unwrap();
     }
 
     #[test]
     fn the_newest_copy_skips_other_files() {
-        let dir = tempfile::tempdir().unwrap();
-        eitri::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
-        assert_eq!(newest_copy(dir.path()), None);
-        eitri::fs::write(dir.path().join("work-20261023.db"), b"x").unwrap();
-        assert!(newest_copy(dir.path()).is_some());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            eitri::fs::write(b, dir.path().join("notes.txt"), b"x").unwrap();
+            assert_eq!(newest_copy(dir.path()), None);
+            eitri::fs::write(b, dir.path().join("work-20261023.db"), b"x").unwrap();
+            assert!(newest_copy(dir.path()).is_some());
+        })
+        .unwrap();
     }
 }

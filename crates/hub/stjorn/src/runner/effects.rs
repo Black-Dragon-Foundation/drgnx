@@ -1265,7 +1265,7 @@ pub async fn record_conclusion_fallback(
 
 // ---- commits and decisions --------------------------------------------------------------------------------------
 
-pub fn git(dir: &Path, args: &[&str]) -> villa::Result<String> {
+pub fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> villa::Result<String> {
     let out = crate::proc::Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -1273,7 +1273,7 @@ pub fn git(dir: &Path, args: &[&str]) -> villa::Result<String> {
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
-        .output()?;
+        .output(b)?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -1285,9 +1285,10 @@ pub fn git(dir: &Path, args: &[&str]) -> villa::Result<String> {
 
 /// The commits of REPO's HEAD that BASE does not have, oldest first, merge commits left out (the hub's own are never
 /// linked), each with its subject.
-pub fn commits_since(repo: &Path, base: &str) -> Vec<(String, String)> {
+pub fn commits_since(b: &saman::Blocking, repo: &Path, base: &str) -> Vec<(String, String)> {
     let range = format!("{base}..HEAD");
     git(
+        b,
         repo,
         &[
             "log",
@@ -1433,7 +1434,7 @@ pub async fn link_new_commits(
         }
     };
     let dir = cwd.to_path_buf();
-    let commits = crate::clock::blocking(move || commits_since(&dir, &base))
+    let commits = crate::clock::blocking(move |b| commits_since(b, &dir, &base))
         .await
         .unwrap_or_default();
     if commits.is_empty() {
@@ -1464,8 +1465,9 @@ fn span(start: u64, len: u64) -> (u64, u64) {
 }
 
 /// The ranges COMMIT changed (`git diff-tree -U0`, renames off).
-pub fn hunks_of(repo: &Path, commit: &str) -> Vec<Range> {
+pub fn hunks_of(b2: &saman::Blocking, repo: &Path, commit: &str) -> Vec<Range> {
     let Ok(out) = git(
+        b2,
         repo,
         &[
             "diff-tree",
@@ -1516,19 +1518,19 @@ fn overlap(a: (u64, u64), b: (u64, u64)) -> bool {
 /// The later changes that touched lines COMMITS changed: for each commit, every commit after it on HEAD whose old
 /// side overlaps the commit's new side, as the lines of the commit's change that were touched again.  Computed from
 /// git; line numbers are not followed through the commits between (an approximation, labelled `computed`).
-pub fn later_hunks(repo: &Path, commits: &[String]) -> Vec<Hunk> {
+pub fn later_hunks(b: &saman::Blocking, repo: &Path, commits: &[String]) -> Vec<Hunk> {
     let mut out: Vec<Hunk> = Vec::new();
     for c in commits {
-        let mine = hunks_of(repo, c);
+        let mine = hunks_of(b, repo, c);
         if mine.is_empty() {
             continue;
         }
         let range = format!("{c}..HEAD");
-        let Ok(later) = git(repo, &["rev-list", "--reverse", "--no-merges", &range]) else {
+        let Ok(later) = git(b, repo, &["rev-list", "--reverse", "--no-merges", &range]) else {
             continue;
         };
         for l in later.lines().filter(|l| !commits.iter().any(|x| x == l)) {
-            for h in hunks_of(repo, l) {
+            for h in hunks_of(b, repo, l) {
                 for m in mine.iter().filter(|m| m.path == h.path) {
                     if overlap(h.old, m.new) {
                         let hunk = Hunk {
@@ -1591,7 +1593,7 @@ pub async fn decision_effects(
     let later_hunks = match repo {
         Some(repo) => {
             let shas = shas.clone();
-            crate::clock::blocking(move || later_hunks(&repo, &shas))
+            crate::clock::blocking(move |b| later_hunks(b, &repo, &shas))
                 .await
                 .map_err(|e| internal(e.to_string()))?
         }
@@ -1615,7 +1617,12 @@ pub struct Dependents {
 }
 
 /// The fixed point behind [`dependents`], reading history in STORE.
-pub fn dependents_in(conn: &Tx, store: &Path, n: i64) -> Result<Dependents, CoordError> {
+pub fn dependents_in(
+    b: &saman::Blocking,
+    conn: &Tx,
+    store: &Path,
+    n: i64,
+) -> Result<Dependents, CoordError> {
     let mut seen: Vec<String> = Vec::new();
     if let Some(d) = entity::by_id(conn, &format!("decision:{n}"))? {
         for c in srcs(conn, d.n, "implements")? {
@@ -1630,7 +1637,7 @@ pub fn dependents_in(conn: &Tx, store: &Path, n: i64) -> Result<Dependents, Coor
     let (mut decisions, mut commits) = (std::collections::BTreeSet::new(), Vec::new());
     while !frontier.is_empty() {
         let mut next = Vec::new();
-        for h in later_hunks(store, &frontier) {
+        for h in later_hunks(b, store, &frontier) {
             if !seen.contains(&h.commit) {
                 seen.push(h.commit.clone());
                 commits.push(h.commit.clone());

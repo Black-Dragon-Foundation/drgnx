@@ -38,7 +38,7 @@ pub async fn render_decision(
         e.data["paths"].as_str().map(str::to_owned),
         root.to_path_buf(),
     );
-    let (path, was) = crate::clock::blocking(move || {
+    let (path, was) = crate::clock::blocking(move |b| {
         files.hit();
         let repo = paths
             .iter()
@@ -56,7 +56,7 @@ pub async fn render_decision(
             .join("docs/decisions")
             .join(repo)
             .join(format!("{n:04}-{}.md", saga::spec::slug(&title)));
-        let was = digest(&path);
+        let was = digest(b, &path);
         (path, was)
     })
     .await?;
@@ -71,7 +71,7 @@ pub async fn render_decision(
         }
     }
     let at = path.clone();
-    let after = crate::clock::blocking(move || digest(&at)).await?;
+    let after = crate::clock::blocking(move |b| digest(b, &at)).await?;
     Ok(DecisionView {
         path,
         written: after != was,
@@ -79,8 +79,10 @@ pub async fn render_decision(
 }
 
 /// The digest of the file at P (none: no file, or not text).
-fn digest(p: &Path) -> Option<String> {
-    eitri::fs::read_to_string(p).ok().map(|t| view::digest(&t))
+fn digest(b: &saman::Blocking, p: &Path) -> Option<String> {
+    eitri::fs::read_to_string(b, p)
+        .ok()
+        .map(|t| view::digest(&t))
 }
 
 /// Every live decision rendered under the org folder the adopted mirrors live in (the folder above their `docs/`):

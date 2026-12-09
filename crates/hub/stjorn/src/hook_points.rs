@@ -356,7 +356,7 @@ type Loaded = (Vec<Arc<brokkr::Plugin>>, Vec<(Arc<Plugin>, String)>);
 pub async fn load(plugins: &Plugins, list: &[Arc<Plugin>]) -> Loaded {
     let (loader, owned) = (plugins.loader(), list.to_vec());
     let loaded = match saman::blocking::CPU
-        .run("plugins-load", move || loader.loaded(&owned))
+        .run("plugins-load", move |b| loader.loaded(b, &owned))
         .await
     {
         Ok(l) => l,

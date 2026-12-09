@@ -118,7 +118,7 @@ fn session(sid: &str, cell: NetCell) -> Option<(IoCtx, NetCell)> {
 }
 
 /// The fixture `http-ability`, or a copy of it under the rig's folder whose manifest adds EXTRA (`"kv_bytes": 16`).
-fn plugin(host: &Host, r: &Rig, extra: Option<&str>) -> Plugin {
+fn plugin(b: &saman::Blocking, host: &Host, r: &Rig, extra: Option<&str>) -> Plugin {
     let from = fixture("http-ability");
     let root = match extra {
         None => from.parent().unwrap().to_path_buf(),
@@ -126,24 +126,24 @@ fn plugin(host: &Host, r: &Rig, extra: Option<&str>) -> Plugin {
             let root = r.dir.path().join("plugins");
             let dir = root.join("http-ability");
             std::fs::create_dir_all(&dir).unwrap();
-            let manifest = eitri::fs::read_to_string(from.join("plugin.json"))
+            let manifest = eitri::fs::read_to_string(b, from.join("plugin.json"))
                 .unwrap()
                 .replace(
                     r#""hosts": ["api.example.com"]"#,
                     &format!(r#""hosts": ["api.example.com"], {extra}"#),
                 );
             assert!(manifest.contains(extra), "the fixture's manifest moved");
-            eitri::fs::write(dir.join("plugin.json"), manifest).unwrap();
+            eitri::fs::write(b, dir.join("plugin.json"), manifest).unwrap();
             std::fs::copy(from.join("plugin.wasm"), dir.join("plugin.wasm")).unwrap();
             root
         }
     };
-    let i = scan(&root)
+    let i = scan(b, &root)
         .into_iter()
         .filter_map(Result::ok)
         .find(|i| i.manifest.name.as_str() == "http-ability")
         .unwrap();
-    host.load(&i, i.hash).unwrap()
+    host.load(b, &i, i.hash).unwrap()
 }
 
 async fn call(

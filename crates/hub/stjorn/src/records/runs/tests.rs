@@ -993,87 +993,90 @@ fn the_run_gates_move_debug_and_final_review_on() {
 /// are the test files changed after the red run's tree, read with git in the run's worktree.
 #[test]
 fn the_review_package_is_built_from_the_red_tree_to_the_head() {
-    use norn::lifecycle::stage::{Event, GateName, WorkKind};
-    let git = |dir: &std::path::Path, args: &[&str]| -> String {
-        let out = crate::proc::Command::new("git")
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{args:?}");
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
-    };
-    let repo = tempfile::tempdir().unwrap();
-    let put = |file: &str, text: &str| {
-        let p = repo.path().join(file);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::fs::write(p, text).unwrap();
-        git(repo.path(), &["add", "-A"]);
-        git(repo.path(), &["commit", "-q", "-m", file]);
-    };
-    git(repo.path(), &["init", "-q", "-b", "main"]);
-    put("src/a.rs", "pub fn a() {}\n");
-    put("test/a.rs", "fn t() {\n    assert_eq!(f(), 3);\n}\n");
-    let red_tree = git(repo.path(), &["rev-parse", "HEAD^{tree}"]);
-    put("src/a.rs", "pub fn a() { 1 }\n");
-    put("test/a.rs", "fn t() {\n}\n");
-    let head = git(repo.path(), &["rev-parse", "HEAD"]);
-    let wt = repo.path().to_string_lossy().into_owned();
-    saman::block_on_current(async {
-        let w = W::new().await;
-        // no runs yet: no package
-        staged_task(&w, "task:pk", &wt, TWO_RED_ROWS, WorkKind::Feature).await;
-        assert_eq!(
-            process_gates::review_package(&w.db, "task:pk")
+    saman::entry(|b| {
+        use norn::lifecycle::stage::{Event, GateName, WorkKind};
+        let git = |dir: &std::path::Path, args: &[&str]| -> String {
+            let out = crate::proc::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(dir)
+                .output(b)
+                .unwrap();
+            assert!(out.status.success(), "{args:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        let repo = tempfile::tempdir().unwrap();
+        let put = |file: &str, text: &str| {
+            let p = repo.path().join(file);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::write(b, p, text).unwrap();
+            git(repo.path(), &["add", "-A"]);
+            git(repo.path(), &["commit", "-q", "-m", file]);
+        };
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        put("src/a.rs", "pub fn a() {}\n");
+        put("test/a.rs", "fn t() {\n    assert_eq!(f(), 3);\n}\n");
+        let red_tree = git(repo.path(), &["rev-parse", "HEAD^{tree}"]);
+        put("src/a.rs", "pub fn a() { 1 }\n");
+        put("test/a.rs", "fn t() {\n}\n");
+        let head = git(repo.path(), &["rev-parse", "HEAD"]);
+        let wt = repo.path().to_string_lossy().into_owned();
+        saman::block_on_current(async {
+            let w = W::new().await;
+            // no runs yet: no package
+            staged_task(&w, "task:pk", &wt, TWO_RED_ROWS, WorkKind::Feature).await;
+            assert_eq!(
+                process_gates::review_package(&w.db, "task:pk")
+                    .await
+                    .unwrap(),
+                None
+            );
+            let red = run_of_rows(
+                "chk-red",
+                &wt,
+                &red_tree,
+                &[
+                    ("a::fails_one", TestVerdict::Fail),
+                    ("c::fails_two", TestVerdict::Fail),
+                ],
+            );
+            record_run(&w.db, &red).await.unwrap();
+            let green = green_run(
+                "chk-green",
+                &wt,
+                "tree9",
+                &head,
+                &["a::fails_one", "c::fails_two"],
+            );
+            record_run(&w.db, &green).await.unwrap();
+            hub_sends(
+                &w,
+                "task:pk",
+                vec![Event::GateMet(GateName::PlanApproved, "x".into())],
+            )
+            .await;
+            process_gates::refresh(&w.db, "task:pk").await.unwrap();
+            let id = process_gates::review_package(&w.db, "task:pk")
                 .await
-                .unwrap(),
-            None
-        );
-        let red = run_of_rows(
-            "chk-red",
-            &wt,
-            &red_tree,
-            &[
-                ("a::fails_one", TestVerdict::Fail),
-                ("c::fails_two", TestVerdict::Fail),
-            ],
-        );
-        record_run(&w.db, &red).await.unwrap();
-        let green = green_run(
-            "chk-green",
-            &wt,
-            "tree9",
-            &head,
-            &["a::fails_one", "c::fails_two"],
-        );
-        record_run(&w.db, &green).await.unwrap();
-        hub_sends(
-            &w,
-            "task:pk",
-            vec![Event::GateMet(GateName::PlanApproved, "x".into())],
-        )
-        .await;
-        process_gates::refresh(&w.db, "task:pk").await.unwrap();
-        let id = process_gates::review_package(&w.db, "task:pk")
-            .await
-            .unwrap()
-            .expect("a package");
-        let data = w.data(&id).await;
-        assert_eq!(data["head"], json!(head), "{data}");
-        assert_eq!(data["test_edits"][0]["path"], "test/a.rs", "{data}");
-        assert_eq!(
-            data["test_edits"].as_array().map(Vec::len),
-            Some(1),
-            "only the test file: {data}"
-        );
-        assert_eq!(w.live_links("package_of", &id, "task:pk").await, 1);
+                .unwrap()
+                .expect("a package");
+            let data = w.data(&id).await;
+            assert_eq!(data["head"], json!(head), "{data}");
+            assert_eq!(data["test_edits"][0]["path"], "test/a.rs", "{data}");
+            assert_eq!(
+                data["test_edits"].as_array().map(Vec::len),
+                Some(1),
+                "only the test file: {data}"
+            );
+            assert_eq!(w.live_links("package_of", &id, "task:pk").await, 1);
+        })
     })
+    .unwrap();
 }

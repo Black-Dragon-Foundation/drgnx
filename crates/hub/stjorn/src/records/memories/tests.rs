@@ -48,7 +48,11 @@ fn adopting_the_memory_fixture_gives_one_record_per_file_and_rerenders_each() {
             let (p, r) = adopt_one(&f, rel, text).await;
             assert!(r.problems.is_empty(), "{:?}", r.problems);
             assert_eq!(r.adopted.len(), 1);
-            assert_eq!(eitri::fs::read_to_string(&p).unwrap(), text, "{rel}");
+            assert_eq!(
+                eitri::fs::read_to_string_async(&p).await.unwrap(),
+                text,
+                "{rel}"
+            );
         }
         assert_eq!(count(&f, "memory").await, "2");
         let id = norn::write::memory::memory_id(&Scope::Org, "merge-after-green");
@@ -96,7 +100,10 @@ fn adopting_the_research_fixture_rerenders_each_and_the_survey_gives_41_sources(
         let f = fix();
         let (p, r) = adopt_one(&f, "docs/research/drgnx/2026-11-28-a.md", RESEARCH_A).await;
         assert!(r.problems.is_empty(), "{:?}", r.problems);
-        assert_eq!(eitri::fs::read_to_string(&p).unwrap(), RESEARCH_A);
+        assert_eq!(
+            eitri::fs::read_to_string_async(&p).await.unwrap(),
+            RESEARCH_A
+        );
         assert_eq!(count(&f, "source").await, "3");
         assert_eq!(
             count(&f, "finding").await,
@@ -109,7 +116,7 @@ fn adopting_the_research_fixture_rerenders_each_and_the_survey_gives_41_sources(
         }
         let (p, r) = adopt_one(&f, "docs/research/drgnx/2026-11-28-survey.md", &survey).await;
         assert!(r.problems.is_empty(), "{:?}", r.problems);
-        assert_eq!(eitri::fs::read_to_string(&p).unwrap(), survey);
+        assert_eq!(eitri::fs::read_to_string_async(&p).await.unwrap(), survey);
         assert_eq!(count(&f, "source").await, "44");
     })
 }
@@ -145,7 +152,9 @@ fn an_adopted_memory_file_is_not_imported_again_by_the_walker() {
     saman::block_on_current(async move {
         let f = fix();
         let (p, _) = adopt_one(&f, "kb/memory/desktop-builder.md", FACT).await;
-        eitri::fs::write(&p, FACT.replace("slow link", "fast link")).unwrap();
+        eitri::fs::write_async(&p, FACT.replace("slow link", "fast link"))
+            .await
+            .unwrap();
         let r = f.import(None, false).await;
         assert!(
             r.files.iter().all(|x| Path::new(&x.path) != p),
@@ -172,7 +181,9 @@ fn an_adopted_memory_renders_the_index_with_rules_first() {
         adopt_one(&f, "kb/memory/merge-after-green.md", RULE).await;
         let n = render_all(f.mirrors.lane(), &f.db).await.unwrap();
         assert_eq!(n, 1, "the index is the one new mirror");
-        let text = eitri::fs::read_to_string(f.root.join("kb/memory/MEMORY.md")).unwrap();
+        let text = eitri::fs::read_to_string_async(f.root.join("kb/memory/MEMORY.md"))
+            .await
+            .unwrap();
         let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} in {text}"));
         assert!(
             at("[merge-after-green]") < at("[desktop-builder]"),

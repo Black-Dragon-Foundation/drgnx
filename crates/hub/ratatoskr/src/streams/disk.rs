@@ -170,7 +170,7 @@ impl DiskSource for StreamsSource {
         })?
     }
 
-    fn live(&self, id: &str) -> bool {
+    fn live(&self, _b: &saman::Blocking, id: &str) -> bool {
         let Some(s) = stream_of(id) else {
             // the log store, and anything this source does not know: kept
             return true;
@@ -189,7 +189,7 @@ impl DiskSource for StreamsSource {
             .unwrap_or(true)
     }
 
-    fn remove(&self, id: &str) -> villa::Result<u64> {
+    fn remove(&self, _b: &saman::Blocking, id: &str) -> villa::Result<u64> {
         let Some(s) = stream_of(id) else {
             return Err(villa::Error::refused(format!(
                 "{id} is not removed: the log store is the truth of every stream"

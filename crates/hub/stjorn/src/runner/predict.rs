@@ -139,7 +139,7 @@ pub fn outside_run(
 // ---- the texts ----
 
 /// Git's answer in MAIN (the trusted main checkout), none when it fails.
-fn git(main: &Path, args: &[&str]) -> Option<Vec<u8>> {
+fn git(b: &saman::Blocking, main: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let out = crate::proc::Command::new("git")
         .args(args)
         .current_dir(main)
@@ -150,14 +150,14 @@ fn git(main: &Path, args: &[&str]) -> Option<Vec<u8>> {
         .env_remove("GIT_DIR")
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .output()
+        .output(b)
         .ok()?;
     out.status.success().then_some(out.stdout)
 }
 
 /// REL in worktree TREE, read beneath it without following links: "" when it is not there, none when it can't be
 /// read (not a regular file, too large, not UTF-8).
-fn tree_text(tree: &Path, rel: &str) -> Option<String> {
+fn tree_text(b: &saman::Blocking, tree: &Path, rel: &str) -> Option<String> {
     use rustix::fs::{Mode, OFlags};
     use std::os::fd::AsFd;
     let dir = rustix::fs::open(
@@ -166,7 +166,7 @@ fn tree_text(tree: &Path, rel: &str) -> Option<String> {
         Mode::empty(),
     )
     .ok()?;
-    match eitri::read_regular(dir.as_fd(), Path::new(rel), FILE_MAX) {
+    match eitri::read_regular(b, dir.as_fd(), Path::new(rel), FILE_MAX) {
         Ok(bytes) => String::from_utf8(bytes).ok(),
         Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
             Some(String::new())
@@ -179,18 +179,19 @@ fn tree_text(tree: &Path, rel: &str) -> Option<String> {
 /// repository whose main checkout is MAIN.  None when B has not changed REL, A has not, or a text can't be read.
 /// Blocking.
 pub fn texts(
+    b2: &saman::Blocking,
     main: &Path,
     (a, base_a): (&Path, &str),
     (b, base_b): (&Path, &str),
     rel: &str,
 ) -> Option<(String, String, String)> {
-    let mb = git(main, &["merge-base", base_a, base_b])?;
+    let mb = git(b2, main, &["merge-base", base_a, base_b])?;
     let mb = String::from_utf8(mb).ok()?.trim().to_owned();
-    let base = match git(main, &["show", &format!("{mb}:{rel}")]) {
+    let base = match git(b2, main, &["show", &format!("{mb}:{rel}")]) {
         Some(bytes) => String::from_utf8(bytes).ok()?,
         None => String::new(),
     };
-    let (at, bt) = (tree_text(a, rel)?, tree_text(b, rel)?);
+    let (at, bt) = (tree_text(b2, a, rel)?, tree_text(b2, b, rel)?);
     (at != base && bt != base).then_some((base, at, bt))
 }
 
@@ -329,9 +330,9 @@ impl Live {
         }
         let (file, tree2) = (file.to_owned(), tree.clone());
         // the checkout's top, the main checkout and the path in it, from the `.git` entries
-        let Ok(Some((top, main, rel))) = crate::clock::blocking(move || {
-            let top = crate::checkout::checkout_top(&file)?;
-            let main = crate::checkout::main_checkout(&file)?;
+        let Ok(Some((top, main, rel))) = crate::clock::blocking(move |b| {
+            let top = crate::checkout::checkout_top(b, &file)?;
+            let main = crate::checkout::main_checkout(b, &file)?;
             let real = std::fs::canonicalize(&tree2).ok()?;
             let rel = file
                 .strip_prefix(&real)
@@ -409,8 +410,8 @@ impl Live {
                 rel.clone(),
                 my_base.clone(),
             );
-            let n = crate::clock::blocking(move || {
-                let (base, at, bt) = texts(&main, (&a, &my_base), (&b, &their_base), &rel2)?;
+            let n = crate::clock::blocking(move |b| {
+                let (base, at, bt) = texts(b, &main, (&a, &my_base), (&b, &their_base), &rel2)?;
                 check(&base, &at, &bt).ok()
             })
             .await

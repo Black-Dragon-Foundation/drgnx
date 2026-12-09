@@ -49,14 +49,19 @@ pub enum Gate {
 }
 
 /// The combined commit of BATCH on DIR's HEAD and its tree: (head, commit, tree).  Blocking.
-pub fn combined(dir: &Path, batch: &[Ready]) -> villa::Result<(String, String, String)> {
-    let head = git(dir, &["rev-parse", "HEAD"])?.trim().to_owned();
+pub fn combined(
+    b: &saman::Blocking,
+    dir: &Path,
+    batch: &[Ready],
+) -> villa::Result<(String, String, String)> {
+    let head = git(b, dir, &["rev-parse", "HEAD"])?.trim().to_owned();
     let mut prev = head.clone();
     for m in batch {
-        let tree = git(dir, &["merge-tree", "--write-tree", &prev, &m.tip])
+        let tree = git(b, dir, &["merge-tree", "--write-tree", &prev, &m.tip])
             .map_err(|e| villa::Error::invalid(format!("the batch's members don't merge: {e}")))?;
         let tree = tree.lines().next().unwrap_or("").trim().to_owned();
         prev = git(
+            b,
             dir,
             &[
                 "-c",
@@ -76,7 +81,7 @@ pub fn combined(dir: &Path, batch: &[Ready]) -> villa::Result<(String, String, S
         .trim()
         .to_owned();
     }
-    let tree = git(dir, &["rev-parse", &format!("{prev}^{{tree}}")])?
+    let tree = git(b, dir, &["rev-parse", &format!("{prev}^{{tree}}")])?
         .trim()
         .to_owned();
     Ok((head, prev, tree))
@@ -167,11 +172,13 @@ async fn listing(
             )));
         };
         saman::lock(&front.groups().running).remove(tree);
-        let text = eitri::fs::read_to_string(wt.join(LISTING_OUT)).ok();
+        let text = eitri::fs::read_to_string_async(wt.join(LISTING_OUT))
+            .await
+            .ok();
         let end = listing_end(done.status, done.exit, text.as_deref());
         let (d, w) = (dir.to_owned(), wt.clone());
         annall::done(
-            crate::clock::blocking(move || remove_tree(&d, &w)).await,
+            crate::clock::blocking(move |b| remove_tree(b, &d, &w)).await,
             "crate::clock::blocking",
         );
         match end {
@@ -194,8 +201,9 @@ async fn listing(
         }
     }
     let (d, w, h) = (dir.to_owned(), wt.clone(), head.to_owned());
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |b| {
         git(
+            b,
             &d,
             &[
                 "worktree",
@@ -227,7 +235,7 @@ async fn listing(
         Err(e) => {
             let d = dir.to_owned();
             annall::done(
-                crate::clock::blocking(move || remove_tree(&d, &wt)).await,
+                crate::clock::blocking(move |b| remove_tree(b, &d, &wt)).await,
                 "crate::clock::blocking",
             );
             Err(villa::Error::unavailable(e.message))
@@ -236,9 +244,10 @@ async fn listing(
 }
 
 /// Remove the listing's detached tree WT of the line's tree DIR.  Blocking.
-fn remove_tree(dir: &Path, wt: &Path) {
+fn remove_tree(b: &saman::Blocking, dir: &Path, wt: &Path) {
     annall::done(
         git(
+            b,
             dir,
             &["worktree", "remove", "--force", &wt.to_string_lossy()],
         ),
@@ -260,7 +269,7 @@ pub async fn gate(
         return Ok(Gate::Pass);
     }
     let (d, b) = (dir.to_owned(), batch.to_vec());
-    let (head, commit, tree) = crate::clock::blocking(move || combined(&d, &b))
+    let (head, commit, tree) = crate::clock::blocking(move |b| combined(b, &d, &b))
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))??;
     let cached = saman::lock(&front.groups().by_tree).get(&tree).cloned();
@@ -414,13 +423,13 @@ async fn reruns(
     use vordr::reruns::{Verdict, verdict};
     // (task, commit, tree): the line's first ("" its task), then each tip alone
     let (d, h, b) = (dir.to_owned(), head.to_owned(), batch.to_vec());
-    let runs: Vec<(String, String, String)> = crate::clock::blocking(move || {
-        let line = git(&d, &["rev-parse", &format!("{h}^{{tree}}")])?
+    let runs: Vec<(String, String, String)> = crate::clock::blocking(move |b| {
+        let line = git(b, &d, &["rev-parse", &format!("{h}^{{tree}}")])?
             .trim()
             .to_owned();
         let mut out = vec![(String::new(), h.clone(), line)];
         for m in &b {
-            let (_, c, t) = combined(&d, std::slice::from_ref(m))?;
+            let (_, c, t) = combined(b, &d, std::slice::from_ref(m))?;
             out.push((m.task.clone(), c, t));
         }
         Ok::<_, villa::Error>(out)
@@ -574,7 +583,7 @@ mod tests {
         assert!(listing_hold(&[end(Class::Error)]).is_some_and(|w| w.contains("(error): said")));
     }
 
-    fn sh(dir: &Path, args: &[&str]) -> String {
+    fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
         let out = crate::proc::Command::new("git")
             .args([
                 "-c",
@@ -586,98 +595,107 @@ mod tests {
             ])
             .args(args)
             .current_dir(dir)
-            .output()
+            .output(b)
             .unwrap();
         assert!(out.status.success(), "{args:?}");
         String::from_utf8_lossy(&out.stdout).trim().to_owned()
     }
 
-    fn commit(dir: &Path, file: &str, text: &str) -> String {
-        eitri::fs::write(dir.join(file), text).unwrap();
-        sh(dir, &["add", "-A"]);
-        sh(dir, &["commit", "-q", "-m", file]);
-        sh(dir, &["rev-parse", "HEAD"])
+    fn commit(b: &saman::Blocking, dir: &Path, file: &str, text: &str) -> String {
+        eitri::fs::write(b, dir.join(file), text).unwrap();
+        sh(b, dir, &["add", "-A"]);
+        sh(b, dir, &["commit", "-q", "-m", file]);
+        sh(b, dir, &["rev-parse", "HEAD"])
     }
 
     #[test]
     fn the_combined_commit_is_the_line_with_each_tip_merged_and_moves_no_ref() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path();
-        sh(p, &["init", "-q", "-b", "line"]);
-        commit(p, "base", "b\n");
-        sh(p, &["checkout", "-q", "-b", "t1"]);
-        let a = commit(p, "a", "a\n");
-        sh(p, &["checkout", "-q", "line"]);
-        sh(p, &["checkout", "-q", "-b", "t2"]);
-        let b = commit(p, "b", "b\n");
-        sh(p, &["checkout", "-q", "line"]);
-        let head = sh(p, &["rev-parse", "HEAD"]);
-        let r = |task: &str, tip: &str| Ready {
-            task: task.into(),
-            tip: tip.into(),
-            at: 0.0,
-        };
-        let (h, c, tree) = combined(p, &[r("t1", &a), r("t2", &b)]).unwrap();
-        assert_eq!(h, head);
-        assert_eq!(sh(p, &["rev-parse", "HEAD"]), head, "no ref moved");
-        assert_eq!(sh(p, &["ls-tree", "--name-only", &c]), "a\nb\nbase");
-        assert_eq!(sh(p, &["rev-parse", &format!("{c}^{{tree}}")]), tree);
-        // the same members in the other order: the same tree, so the same groups' runs count
-        assert_eq!(combined(p, &[r("t2", &b), r("t1", &a)]).unwrap().2, tree);
+        saman::entry(|b2| {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path();
+            sh(b2, p, &["init", "-q", "-b", "line"]);
+            commit(b2, p, "base", "b\n");
+            sh(b2, p, &["checkout", "-q", "-b", "t1"]);
+            let a = commit(b2, p, "a", "a\n");
+            sh(b2, p, &["checkout", "-q", "line"]);
+            sh(b2, p, &["checkout", "-q", "-b", "t2"]);
+            let b = commit(b2, p, "b", "b\n");
+            sh(b2, p, &["checkout", "-q", "line"]);
+            let head = sh(b2, p, &["rev-parse", "HEAD"]);
+            let r = |task: &str, tip: &str| Ready {
+                task: task.into(),
+                tip: tip.into(),
+                at: 0.0,
+            };
+            let (h, c, tree) = combined(b2, p, &[r("t1", &a), r("t2", &b)]).unwrap();
+            assert_eq!(h, head);
+            assert_eq!(sh(b2, p, &["rev-parse", "HEAD"]), head, "no ref moved");
+            assert_eq!(sh(b2, p, &["ls-tree", "--name-only", &c]), "a\nb\nbase");
+            assert_eq!(sh(b2, p, &["rev-parse", &format!("{c}^{{tree}}")]), tree);
+            // the same members in the other order: the same tree, so the same groups' runs count
+            assert_eq!(
+                combined(b2, p, &[r("t2", &b), r("t1", &a)]).unwrap().2,
+                tree
+            );
+        })
+        .unwrap();
     }
 
     /// Three tips, the reruns' commits (the line, each tip alone on it) and a stand-in group that fails a tree with
     /// `broken` in it, or with both `x` and `y` (two tips that only fail together): the culprit, then the later tip.
     #[test]
     fn three_tips_rerun_alone_name_the_culprit_or_the_later_of_an_interaction() {
-        use vordr::reruns::{Verdict, verdict};
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path();
-        sh(p, &["init", "-q", "-b", "line"]);
-        commit(p, "base", "b\n");
-        let tip = |name: &str, file: &str| {
-            sh(p, &["checkout", "-q", "-b", name, "line"]);
-            let c = commit(p, file, "1\n");
-            sh(p, &["checkout", "-q", "line"]);
-            Ready {
-                task: name.into(),
-                tip: c,
-                at: 0.0,
-            }
-        };
-        let group = |commit: &str| -> Vec<String> {
-            let files = sh(p, &["ls-tree", "--name-only", commit]);
-            let has = |f: &str| files.lines().any(|l| l == f);
-            if has("broken") || (has("x") && has("y")) {
-                vec!["g::t".into()]
-            } else {
-                vec![]
-            }
-        };
-        let rerun = |batch: &[Ready]| {
-            let (head, all, _) = combined(p, batch).unwrap();
-            assert_eq!(group(&all), vec!["g::t".to_string()], "the batch is red");
-            let tips: Vec<(String, Option<Vec<String>>)> = batch
-                .iter()
-                .map(|m| {
-                    let (_, c, _) = combined(p, std::slice::from_ref(m)).unwrap();
-                    (m.task.clone(), Some(group(&c)))
-                })
-                .collect();
-            verdict(Some(&group(&head)), &tips)
-        };
-        let (a, b, c) = (tip("a", "a"), tip("b", "broken"), tip("c", "c"));
-        assert_eq!(
-            rerun(&[a, b, c]),
-            Verdict::Culprits(vec![("b".into(), vec!["g::t".into()])])
-        );
-        let (x, m, y) = (tip("x", "x"), tip("m", "m"), tip("y", "y"));
-        assert_eq!(
-            rerun(&[x, m, y]),
-            Verdict::Interaction {
-                back: "y".into(),
-                tips: vec!["x".into(), "m".into(), "y".into()]
-            }
-        );
+        saman::entry(|b2| {
+            use vordr::reruns::{Verdict, verdict};
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path();
+            sh(b2, p, &["init", "-q", "-b", "line"]);
+            commit(b2, p, "base", "b\n");
+            let tip = |name: &str, file: &str| {
+                sh(b2, p, &["checkout", "-q", "-b", name, "line"]);
+                let c = commit(b2, p, file, "1\n");
+                sh(b2, p, &["checkout", "-q", "line"]);
+                Ready {
+                    task: name.into(),
+                    tip: c,
+                    at: 0.0,
+                }
+            };
+            let group = |commit: &str| -> Vec<String> {
+                let files = sh(b2, p, &["ls-tree", "--name-only", commit]);
+                let has = |f: &str| files.lines().any(|l| l == f);
+                if has("broken") || (has("x") && has("y")) {
+                    vec!["g::t".into()]
+                } else {
+                    vec![]
+                }
+            };
+            let rerun = |batch: &[Ready]| {
+                let (head, all, _) = combined(b2, p, batch).unwrap();
+                assert_eq!(group(&all), vec!["g::t".to_string()], "the batch is red");
+                let tips: Vec<(String, Option<Vec<String>>)> = batch
+                    .iter()
+                    .map(|m| {
+                        let (_, c, _) = combined(b2, p, std::slice::from_ref(m)).unwrap();
+                        (m.task.clone(), Some(group(&c)))
+                    })
+                    .collect();
+                verdict(Some(&group(&head)), &tips)
+            };
+            let (a, b, c) = (tip("a", "a"), tip("b", "broken"), tip("c", "c"));
+            assert_eq!(
+                rerun(&[a, b, c]),
+                Verdict::Culprits(vec![("b".into(), vec!["g::t".into()])])
+            );
+            let (x, m, y) = (tip("x", "x"), tip("m", "m"), tip("y", "y"));
+            assert_eq!(
+                rerun(&[x, m, y]),
+                Verdict::Interaction {
+                    back: "y".into(),
+                    tips: vec!["x".into(), "m".into(), "y".into()]
+                }
+            );
+        })
+        .unwrap();
     }
 }

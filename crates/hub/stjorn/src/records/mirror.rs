@@ -425,14 +425,14 @@ fn now() -> f64 {
 }
 
 /// The bytes at PATH now (none: no file, or not text).
-fn disk(path: &Path) -> Option<String> {
-    eitri::fs::read_to_string(path).ok()
+fn disk(b: &saman::Blocking, path: &Path) -> Option<String> {
+    eitri::fs::read_to_string(b, path).ok()
 }
 
 /// [`disk`] on a blocking class: for a task of the hub, whose worker never waits for the disk.
 async fn disk_now(path: &Path) -> villa::Result<Option<String>> {
     let p = path.to_path_buf();
-    crate::clock::blocking(move || disk(&p)).await
+    crate::clock::blocking(move |b| disk(b, &p)).await
 }
 
 fn json_err(e: serde_json::Error) -> CoordError {
@@ -916,22 +916,22 @@ fn swap_of(path: &Path) -> PathBuf {
 }
 
 /// The swap file of PATH removed, when it is there.
-fn remove_swap(path: &Path) -> villa::Result<()> {
+fn remove_swap(b: &saman::Blocking, path: &Path) -> villa::Result<()> {
     let swap = swap_of(path);
     let (Some(dir), Some(name)) = (swap.parent(), swap.file_name()) else {
         return Ok(());
     };
-    if disk_bytes(&swap).is_none() {
+    if disk_bytes(b, &swap).is_none() {
         return Ok(());
     }
-    let d = eitri::open_path(dir, eitri::Kind::Dir)?;
+    let d = eitri::open_path(b, dir, eitri::Kind::Dir)?;
     use std::os::fd::AsFd;
-    eitri::remove_beneath(d.fd.as_fd(), Path::new(name))?;
+    eitri::remove_beneath(b, d.fd.as_fd(), Path::new(name))?;
     Ok(())
 }
 
-fn disk_bytes(path: &Path) -> Option<Vec<u8>> {
-    eitri::fs::read(path).ok()
+fn disk_bytes(b: &saman::Blocking, path: &Path) -> Option<Vec<u8>> {
+    eitri::fs::read(b, path).ok()
 }
 
 fn io(path: &Path, e: impl std::fmt::Display) -> villa::Error {
@@ -950,33 +950,33 @@ async fn write_render(
     // each file step runs on a blocking class: the disk may take its time, and no worker waits for it
     let (files, swap) = (Files::of(lane), swap_of(path));
     let (p, s, f) = (path.to_path_buf(), swap.clone(), files.clone());
-    crate::clock::blocking(move || -> villa::Result<()> {
+    crate::clock::blocking(move |b| -> villa::Result<()> {
         f.hit();
         if let Some(dir) = p.parent() {
             std::fs::create_dir_all(dir).map_err(|e| io(dir, e))?;
         }
-        eitri::fs::write(&s, &text).map_err(|e| io(&s, e))
+        eitri::fs::write(b, &s, &text).map_err(|e| io(&s, e))
     })
     .await??;
     reached(lane, path, Step::BeforeSwap).await?;
     let (p, s, f) = (path.to_path_buf(), swap.clone(), files.clone());
-    let exchanged = crate::clock::blocking(move || -> villa::Result<bool> {
+    let exchanged = crate::clock::blocking(move |b| -> villa::Result<bool> {
         f.hit();
-        if disk_bytes(&p).is_some() {
-            eitri::exchange(&s, &p)?;
+        if disk_bytes(b, &p).is_some() {
+            eitri::exchange(b, &s, &p)?;
             Ok(true)
         } else {
-            eitri::fs::rename(&s, &p).map_err(|e| io(&p, e))?;
+            eitri::fs::rename(b, &s, &p).map_err(|e| io(&p, e))?;
             Ok(false)
         }
     })
     .await??;
     reached(lane, path, Step::Swapped).await?;
     let (p, f) = (path.to_path_buf(), files);
-    let displaced = crate::clock::blocking(move || -> villa::Result<Option<String>> {
+    let displaced = crate::clock::blocking(move |b| -> villa::Result<Option<String>> {
         f.hit();
-        let displaced = if exchanged { disk(&swap) } else { None };
-        remove_swap(&p)?;
+        let displaced = if exchanged { disk(b, &swap) } else { None };
+        remove_swap(b, &p)?;
         Ok(displaced)
     })
     .await??;
@@ -1764,7 +1764,7 @@ async fn settle(lane: &MirrorLane, db: &CoordDb, path: &Path) -> villa::Result<(
             // the swap file: the render's own bytes (cut before the swap) or the ones it displaced
             let swapped = disk_now(&swap_of(path)).await?;
             let p = path.to_path_buf();
-            crate::clock::blocking(move || remove_swap(&p)).await??;
+            crate::clock::blocking(move |b| remove_swap(b, &p)).await??;
             let displaced = swapped.filter(|t| view::digest(t) != target);
             if d.as_ref() == Some(&target) {
                 return written(lane, db, path, displaced).await;
@@ -1883,10 +1883,10 @@ pub async fn claim_open(
 ) -> villa::Result<u64> {
     let _queue = lane.queue.lock().await;
     let ps = paths.to_vec();
-    let got: Vec<(PathBuf, Option<Digest>)> = crate::clock::blocking(move || {
+    let got: Vec<(PathBuf, Option<Digest>)> = crate::clock::blocking(move |b| {
         ps.into_iter()
             .map(|p| {
-                let d = disk(&p).map(|t| view::digest(&t));
+                let d = disk(b, &p).map(|t| view::digest(&t));
                 (p, d)
             })
             .collect()

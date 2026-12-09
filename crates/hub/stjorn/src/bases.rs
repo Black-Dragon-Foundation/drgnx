@@ -25,14 +25,14 @@ pub struct BranchRef {
 }
 
 /// Git's answer in DIR (a trusted folder), or none when it fails or says nothing.
-fn git_in(dir: &Path, args: &[&str]) -> Option<String> {
+fn git_in(b: &saman::Blocking, dir: &Path, args: &[&str]) -> Option<String> {
     let out = crate::proc::Command::new("git")
         .args(args)
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
+        .output(b)
         .ok()?;
     if !out.status.success() {
         return None;
@@ -44,8 +44,14 @@ fn git_in(dir: &Path, args: &[&str]) -> Option<String> {
 /// The branch BASE names, or the one local branch (not NEW_BRANCH) that points at BASE; when several do, the run's own
 /// `job/<run>` for a tree named `job/<run>-<task>`, else none. Never a guess, and never `main` because it is the
 /// default.
-pub fn branch_for(repo: &Path, base: &str, new_branch: &str) -> Option<String> {
+pub fn branch_for(
+    b2: &saman::Blocking,
+    repo: &Path,
+    base: &str,
+    new_branch: &str,
+) -> Option<String> {
     if git_in(
+        b2,
         repo,
         &["rev-parse", "--verify", "-q", &format!("refs/heads/{base}")],
     )
@@ -54,6 +60,7 @@ pub fn branch_for(repo: &Path, base: &str, new_branch: &str) -> Option<String> {
         return Some(base.to_string());
     }
     let listed = git_in(
+        b2,
         repo,
         &[
             "for-each-ref",
@@ -80,6 +87,7 @@ pub fn branch_for(repo: &Path, base: &str, new_branch: &str) -> Option<String> {
 }
 
 fn row(
+    b: &saman::Blocking,
     snap_root: &Path,
     repo: &Path,
     worktree: &Path,
@@ -92,7 +100,7 @@ fn row(
         repo: repo.to_string_lossy().into_owned(),
         base_branch,
         base_commit,
-        base_tree: snapshot::take_base(snap_root, worktree, key),
+        base_tree: snapshot::take_base(b, snap_root, worktree, key),
         at: crate::clock::wall_secs(),
     }
 }
@@ -100,6 +108,7 @@ fn row(
 /// The row for a worktree the hub just made for NEW_BRANCH in REPO, cut from BASE (a branch name or a commit), with its
 /// base tree. Blocking: callers run it off the async threads.
 pub fn row_for(
+    b: &saman::Blocking,
     snap_root: &Path,
     repo: &Path,
     worktree: &Path,
@@ -107,26 +116,33 @@ pub fn row_for(
     new_branch: &str,
 ) -> WorktreeBase {
     let commit = git_in(
+        b,
         repo,
         &["rev-parse", "--verify", "-q", &format!("{base}^{{commit}}")],
     );
     row(
+        b,
         snap_root,
         repo,
         worktree,
         new_branch,
-        branch_for(repo, base, new_branch),
+        branch_for(b, repo, base, new_branch),
         commit,
     )
 }
 
 /// The row for a session working in CWD, a folder the hub made no worktree for: measured from the folder's head now.
 /// None when CWD is not in a git repository. Blocking.
-pub fn session_base(snap_root: &Path, cwd: &Path, key: &str) -> Option<WorktreeBase> {
-    let repo = PathBuf::from(git_in(cwd, &["rev-parse", "--show-toplevel"])?);
-    let commit = git_in(cwd, &["rev-parse", "--verify", "-q", "HEAD"]);
-    let branch = git_in(cwd, &["symbolic-ref", "-q", "--short", "HEAD"]);
-    Some(row(snap_root, &repo, cwd, key, branch, commit))
+pub fn session_base(
+    b: &saman::Blocking,
+    snap_root: &Path,
+    cwd: &Path,
+    key: &str,
+) -> Option<WorktreeBase> {
+    let repo = PathBuf::from(git_in(b, cwd, &["rev-parse", "--show-toplevel"])?);
+    let commit = git_in(b, cwd, &["rev-parse", "--verify", "-q", "HEAD"]);
+    let branch = git_in(b, cwd, &["symbolic-ref", "-q", "--short", "HEAD"]);
+    Some(row(b, snap_root, &repo, cwd, key, branch, commit))
 }
 
 fn caller() -> Caller {
@@ -172,7 +188,8 @@ pub async fn record(
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let Ok(r) =
-        crate::clock::blocking(move || row(&root, &repo, &wt, &key, branch, Some(commit))).await
+        crate::clock::blocking(move |b| row(b, &root, &repo, &wt, &key, branch, Some(commit)))
+            .await
     else {
         return;
     };
@@ -196,7 +213,9 @@ pub async fn session_started(writer: Writer, hub: PathBuf, session: String, cwd:
         return;
     }
     let root = hub.join("checkpoints");
-    if let Ok(Some(r)) = crate::clock::blocking(move || session_base(&root, &cwd, &session)).await {
+    if let Ok(Some(r)) =
+        crate::clock::blocking(move |b| session_base(b, &root, &cwd, &session)).await
+    {
         put(&writer, r).await;
     }
 }

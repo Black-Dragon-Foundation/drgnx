@@ -224,6 +224,7 @@ impl Loader {
     /// See [`Plugins::loaded`].
     pub fn loaded(
         &self,
+        b: &saman::Blocking,
         plugins: &[Arc<Plugin>],
     ) -> Vec<Result<Arc<brokkr::Plugin>, (String, String)>> {
         plugins
@@ -235,7 +236,7 @@ impl Loader {
                 }
                 let host =
                     host_of(&self.host).map_err(|e| (name.clone(), e.message().to_owned()))?;
-                let l = Arc::new(host.load(p, p.hash).map_err(|e| (name, e.to_string()))?);
+                let l = Arc::new(host.load(b, p, p.hash).map_err(|e| (name, e.to_string()))?);
                 lock(&self.loaded).insert(p.hash, l.clone());
                 Ok(l)
             })
@@ -445,9 +446,10 @@ impl Plugins {
     /// whatever the folder holds later. One that does not load is named with why.
     pub fn loaded(
         &self,
+        b: &saman::Blocking,
         plugins: &[Arc<Plugin>],
     ) -> Vec<Result<Arc<brokkr::Plugin>, (String, String)>> {
-        self.loader().loaded(plugins)
+        self.loader().loaded(b, plugins)
     }
 
     /// The parts of [`Plugins::loaded`] a blocking thread may own: the host and the loaded set (shared with this).
@@ -464,7 +466,7 @@ impl Plugins {
         let o = self.ready().await?;
         let root = o.root.clone();
         let present = root.is_dir();
-        let scanned = crate::clock::blocking(move || brokkr::scan(&root))
+        let scanned = crate::clock::blocking(move |b| brokkr::scan(b, &root))
             .await
             .map_err(internal)?;
         let stored = read_rows(&o.kept).await;
@@ -620,7 +622,7 @@ impl Plugins {
     async fn installed(&self, name: &str) -> Result<Installed, Error> {
         let o = self.opened()?;
         let root = o.root.clone();
-        let scanned = crate::clock::blocking(move || brokkr::scan(&root))
+        let scanned = crate::clock::blocking(move |b| brokkr::scan(b, &root))
             .await
             .map_err(internal)?;
         for r in scanned {
@@ -989,15 +991,20 @@ pub struct Installation {
 /// mode 0700. A plugin of that name is installed already: refused, unless REPLACE (the new files take the folder's
 /// place whole, and the plugin turns `changed` if it was approved). The files are parsed first; nothing is copied for a
 /// manifest that does not read.
-pub fn install(root: &Path, src: &Path, replace: bool) -> villa::Result<Installation> {
+pub fn install(
+    b: &saman::Blocking,
+    root: &Path,
+    src: &Path,
+    replace: bool,
+) -> villa::Result<Installation> {
     use brokkr::store::MAX_WASM_BYTES;
     let src = src
         .canonicalize()
         .map_err(|e| villa::Error::invalid(format!("{}: {e}", src.display())))?;
-    let dir = eitri::open_path(&src, Kind::Dir)
+    let dir = eitri::open_path(b, &src, Kind::Dir)
         .map_err(|e| villa::Error::io(format!("{}: {e}", src.display())))?;
     let read = |file: &str, cap: u64| {
-        eitri::read_regular(dir.fd.as_fd(), Path::new(file), cap)
+        eitri::read_regular(b, dir.fd.as_fd(), Path::new(file), cap)
             .map_err(|e| villa::Error::io(format!("{}: {file}: {e}", src.display())))
     };
     let manifest_bytes = read("plugin.json", brokkr::manifest::MAX_MANIFEST_BYTES)?;
@@ -1027,16 +1034,16 @@ pub fn install(root: &Path, src: &Path, replace: bool) -> villa::Result<Installa
     let made = (|| -> villa::Result<()> {
         private_dir(&stage)?;
         let pinned =
-            eitri::open_path(&stage, Kind::Dir).map_err(|e| villa::Error::io(e.to_string()))?;
+            eitri::open_path(b, &stage, Kind::Dir).map_err(|e| villa::Error::io(e.to_string()))?;
         for (file, bytes) in [("plugin.json", &manifest_bytes), ("plugin.wasm", &wasm)] {
             eitri::write_regular(pinned.fd.as_fd(), Path::new(file), bytes, 0o600)
                 .map_err(|e| villa::Error::io(format!("{file}: {e}")))?;
         }
         if dest.symlink_metadata().is_ok() {
-            eitri::fs::rename(&dest, &old)
+            eitri::fs::rename(b, &dest, &old)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
         }
-        eitri::fs::rename(&stage, &dest)
+        eitri::fs::rename(b, &stage, &dest)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))
     })();
     annall::done(std::fs::remove_dir_all(&old), "std::fs::remove_dir_all");

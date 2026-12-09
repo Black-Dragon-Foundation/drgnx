@@ -341,11 +341,11 @@ async fn facts_of(f: &dyn Host, o: &Obs, t: &Thresholds) -> Facts {
 /// Added plus deleted lines of the tree against HEAD (none when it is no repository).
 async fn changed_lines(cwd: &std::path::Path) -> Option<u64> {
     let cwd = cwd.to_path_buf();
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |b| {
         let out = crate::proc::Command::new("git")
             .args(["diff", "--numstat", "HEAD"])
             .current_dir(cwd)
-            .output()
+            .output(b)
             .ok()
             .filter(|o| o.status.success())?;
         Some(

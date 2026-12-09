@@ -164,8 +164,13 @@ fn crate_exists(repos: &[PathBuf], name: &str) -> bool {
 
 /// How the file REL of REPO changed since SINCE (seconds): the newest commit after it and a diff stat; none when it
 /// did not change (or git cannot say).
-fn changed_since(repo: &Path, rel: &str, since: f64) -> Option<(String, String)> {
-    let log = git_out(repo, &["log", "-n", "50", "--format=%ct %h", "--", rel])?;
+fn changed_since(
+    b2: &saman::Blocking,
+    repo: &Path,
+    rel: &str,
+    since: f64,
+) -> Option<(String, String)> {
+    let log = git_out(b2, repo, &["log", "-n", "50", "--format=%ct %h", "--", rel])?;
     let mut newest = None;
     let mut base: Option<String> = None;
     for line in log.lines() {
@@ -179,7 +184,7 @@ fn changed_since(repo: &Path, rel: &str, since: f64) -> Option<(String, String)>
     }
     let newest = newest?;
     let stat = base
-        .and_then(|b| git_out(repo, &["diff", "--shortstat", &b, "HEAD", "--", rel]))
+        .and_then(|b| git_out(b, repo, &["diff", "--shortstat", &b, "HEAD", "--", rel]))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "the file is new since then".to_owned());
     Some((newest, stat))
@@ -232,7 +237,12 @@ struct AnchorWork {
 
 /// The findings about the anchors in WORK, at NOW: directory reads, file lookups and `git` runs, so never inside a read
 /// of the store (its one read thread would stand still for all of them).
-fn anchor_findings(root: &Path, work: &[AnchorWork], now: f64) -> Vec<(String, Finding)> {
+fn anchor_findings(
+    b: &saman::Blocking,
+    root: &Path,
+    work: &[AnchorWork],
+    now: f64,
+) -> Vec<(String, Finding)> {
     let repos = repos(root);
     let mut found: Vec<(String, Finding)> = Vec::new();
     for w in work {
@@ -242,7 +252,7 @@ fn anchor_findings(root: &Path, work: &[AnchorWork], now: f64) -> Vec<(String, F
                 Anchor::File(p) => match locate(root, &repos, p) {
                     None => found.push((w.id.clone(), Finding::AnchorGone(a.as_text()))),
                     Some((repo, rel)) => {
-                        if let Some((since, stat)) = changed_since(&repo, &rel, w.confirmed) {
+                        if let Some((since, stat)) = changed_since(b, &repo, &rel, w.confirmed) {
                             changed = true;
                             found.push((
                                 w.id.clone(),
@@ -261,7 +271,8 @@ fn anchor_findings(root: &Path, work: &[AnchorWork], now: f64) -> Vec<(String, F
                 Anchor::Commit(sha)
                     if !repos.is_empty()
                         && !repos.iter().any(|r| {
-                            git_out(r, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).is_some()
+                            git_out(b, r, &["cat-file", "-e", &format!("{sha}^{{commit}}")])
+                                .is_some()
                         }) =>
                 {
                     found.push((w.id.clone(), Finding::AnchorGone(a.as_text())));
@@ -462,7 +473,7 @@ async fn memory_check_with(
     let (mut found, work) = db.read(move |c| check_in(c, now)).await.map_err(vil)?;
     found.extend(
         saman::blocking::GIT
-            .run("health-anchors", move || files(work))
+            .run("health-anchors", move |_b| files(work))
             .await?,
     );
     Ok(settled(found))

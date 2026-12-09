@@ -737,8 +737,8 @@ impl HubGit {
         };
         let (root, repo, path) = (root.clone(), repo.to_path_buf(), tree.path.clone());
         let (base, branch) = (tree.base.clone(), tree.branch.clone());
-        let row = crate::clock::blocking(move || {
-            crate::bases::row_for(&root, &repo, &path, &base, &branch)
+        let row = crate::clock::blocking(move |b| {
+            crate::bases::row_for(b, &root, &repo, &path, &base, &branch)
         })
         .await;
         if let Ok(row) = row {
@@ -813,7 +813,7 @@ impl HubGit {
 /// DIR and its parents made, on the blocking pool.
 async fn make_dir(dir: &Path) -> std::io::Result<()> {
     let dir = dir.to_path_buf();
-    crate::clock::blocking(move || std::fs::create_dir_all(&dir))
+    crate::clock::blocking(move |_b| std::fs::create_dir_all(&dir))
         .await
         .map_err(|e| std::io::Error::other(e.to_string()))?
 }
@@ -822,7 +822,7 @@ async fn make_dir(dir: &Path) -> std::io::Result<()> {
 async fn remove_tree(path: &Path) {
     let path = path.to_path_buf();
     annall::done(
-        crate::clock::blocking(move || std::fs::remove_dir_all(&path)).await,
+        crate::clock::blocking(move |_b| std::fs::remove_dir_all(&path)).await,
         "std::fs::remove_dir_all",
     );
 }
@@ -833,7 +833,7 @@ const REF_FILE_MAX: u64 = 64 << 20;
 /// The file REL beneath the task folder TREE as text, read as a file the agent wrote is: no link followed below TREE,
 /// a FIFO or a device refused at once without blocking (`eitri::read_regular`), at most [`REF_FILE_MAX`] bytes.  None
 /// when it is missing, is not a regular file, is larger or is not UTF-8.  TREE itself is the hub's (its runs root).
-fn agent_text(tree: &Path, rel: &str) -> Option<String> {
+fn agent_text(b: &saman::Blocking, tree: &Path, rel: &str) -> Option<String> {
     use rustix::fs::{Mode, OFlags};
     use std::os::fd::AsFd;
     let dir = rustix::fs::open(
@@ -842,17 +842,18 @@ fn agent_text(tree: &Path, rel: &str) -> Option<String> {
         Mode::empty(),
     )
     .ok()?;
-    let bytes = eitri::read_regular(dir.as_fd(), Path::new(rel), REF_FILE_MAX).ok()?;
+    let bytes = eitri::read_regular(b, dir.as_fd(), Path::new(rel), REF_FILE_MAX).ok()?;
     String::from_utf8(bytes).ok()
 }
 
 /// BRANCH's tip in the snapshot tree at PATH, from its ref files (the agent writes that `.git`: no git runs there, and
 /// each file is read as [`agent_text`] reads).
-fn snapshot_tip(path: &Path, branch: &str) -> Option<String> {
+fn snapshot_tip(b2: &saman::Blocking, path: &Path, branch: &str) -> Option<String> {
     let is_sha = |s: &str| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit());
-    let loose = agent_text(path, &format!(".git/refs/heads/{branch}")).map(|t| t.trim().to_owned());
+    let loose =
+        agent_text(b2, path, &format!(".git/refs/heads/{branch}")).map(|t| t.trim().to_owned());
     let packed = || {
-        let t = agent_text(path, ".git/packed-refs")?;
+        let t = agent_text(b2, path, ".git/packed-refs")?;
         let name = format!("refs/heads/{branch}");
         t.lines().find_map(|l| match l.split_once(' ') {
             Some((sha, n)) if n == name => Some(sha.to_owned()),

@@ -20,55 +20,58 @@ fn ms(d: Duration) -> f64 {
 #[test]
 #[ignore]
 fn debug_inline() {
-    // 900 lines of small functions, the 200-line function, 900 lines more
-    let mut text = String::new();
-    for i in 0..300 {
-        text.push_str(&format!(
-            "def before_{i}(x):\n    y = x + {i}\n    return y\n"
+    saman::entry(|b| {
+        // 900 lines of small functions, the 200-line function, 900 lines more
+        let mut text = String::new();
+        for i in 0..300 {
+            text.push_str(&format!(
+                "def before_{i}(x):\n    y = x + {i}\n    return y\n"
+            ));
+        }
+        text.push_str("def big(a0, a1):\n");
+        for l in 0..199 {
+            let v = l % 40;
+            let w = (l * 7) % 40;
+            text.push_str(&format!("    v{v} = v{w} + a0 * {l} if {l} > 0 else a1\n"));
+        }
+        for i in 0..300 {
+            text.push_str(&format!(
+                "def after_{i}(x):\n    y = x * {i}\n    return y\n"
+            ));
+        }
+        assert!(text.lines().count() >= 2000);
+        let vars: Vec<Var> = (0..40)
+            .map(|v| Var {
+                name: format!("v{v}"),
+                value: format!("{}", v * 1000 + 7),
+                global: false,
+            })
+            .chain((0..2).map(|a| Var {
+                name: format!("a{a}"),
+                value: "[1, 2, 3]".into(),
+                global: false,
+            }))
+            .collect();
+        let stop = 900 + 190;
+        let inline = Inline::new();
+        let first = stund::real::instant();
+        let set = skyggna::test_set();
+        let shown = inline.lines(b, &set, "bench.py", &text, stop, &vars, None);
+        let first = first.elapsed();
+        assert!(shown.len() >= 20, "{} lines shown", shown.len());
+        let mut times = vec![];
+        for i in 0..200u32 {
+            let t = stund::real::instant();
+            let s = inline.lines(b, &set, "bench.py", &text, stop - (i % 20), &vars, None);
+            times.push(t.elapsed());
+            std::hint::black_box(s);
+        }
+        assert_eq!(inline.parses(), 1);
+        annall::out_line(&format!(
+            "debug-inline first_ms {:.3} p95_ms {:.3} (budget 8)",
+            ms(first),
+            ms(p95(times))
         ));
-    }
-    text.push_str("def big(a0, a1):\n");
-    for l in 0..199 {
-        let v = l % 40;
-        let w = (l * 7) % 40;
-        text.push_str(&format!("    v{v} = v{w} + a0 * {l} if {l} > 0 else a1\n"));
-    }
-    for i in 0..300 {
-        text.push_str(&format!(
-            "def after_{i}(x):\n    y = x * {i}\n    return y\n"
-        ));
-    }
-    assert!(text.lines().count() >= 2000);
-    let vars: Vec<Var> = (0..40)
-        .map(|v| Var {
-            name: format!("v{v}"),
-            value: format!("{}", v * 1000 + 7),
-            global: false,
-        })
-        .chain((0..2).map(|a| Var {
-            name: format!("a{a}"),
-            value: "[1, 2, 3]".into(),
-            global: false,
-        }))
-        .collect();
-    let stop = 900 + 190;
-    let inline = Inline::new();
-    let first = stund::real::instant();
-    let set = skyggna::test_set();
-    let shown = inline.lines(&set, "bench.py", &text, stop, &vars, None);
-    let first = first.elapsed();
-    assert!(shown.len() >= 20, "{} lines shown", shown.len());
-    let mut times = vec![];
-    for i in 0..200u32 {
-        let t = stund::real::instant();
-        let s = inline.lines(&set, "bench.py", &text, stop - (i % 20), &vars, None);
-        times.push(t.elapsed());
-        std::hint::black_box(s);
-    }
-    assert_eq!(inline.parses(), 1);
-    annall::out_line(&format!(
-        "debug-inline first_ms {:.3} p95_ms {:.3} (budget 8)",
-        ms(first),
-        ms(p95(times))
-    ));
+    })
+    .unwrap();
 }
