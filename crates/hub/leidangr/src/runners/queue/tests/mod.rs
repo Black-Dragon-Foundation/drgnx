@@ -385,6 +385,9 @@ fn an_unproven_runner_that_fails_its_check_stays_out_across_a_restart() {
                     .starts_with("unproven: its health check failed: "),
                 "{r1:?}"
             );
+            // the hub's end: the old queue's owner and its writer end before a new queue opens the file (one writer per
+            // file)
+            q.shutdown();
         }
         let (q, _rx) = test_queue(dir.path(), None, true);
         add_unproven(&q, "r1", 600);
