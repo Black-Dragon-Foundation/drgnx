@@ -564,7 +564,11 @@ fn a_rebuild_keeps_the_disk_sources_the_watchers_and_the_upgrade_drain() {
         fn name(&self) -> &'static str {
             "streams"
         }
-        fn items(&self, _: u64) -> villa::Result<Vec<forseti::disk::DiskItem>> {
+        fn items(
+            &self,
+            _b: &saman::Blocking,
+            _: u64,
+        ) -> villa::Result<Vec<forseti::disk::DiskItem>> {
             Ok(vec![])
         }
         fn live(&self, _b: &saman::Blocking, _: &str) -> bool {
