@@ -1,0 +1,24 @@
+# The documentation book: all of docs/ (guide, develop, the standards) under one sidebar, built with mdBook
+# (.github/workflows/docs-pages.yml, which pins the version). docs/SUMMARY.md is the table of contents.
+# Build it here with: mdbook build docs -d /some/folder
+[book]
+title = "drgnx"
+description = "drgnx: a native code editor in Rust, with agents at the centre of the work"
+language = "en"
+src = "."
+
+[build]
+# plain Markdown through mdBook's own renderer: no preprocessors, so standards/README.md stays README.html and the
+# pages' links to it resolve
+use-default-preprocessors = false
+
+[output.html]
+# mdBook picks its light or dark theme from the reader's system
+default-theme = "light"
+preferred-dark-theme = "coal"
+git-repository-url = "https://github.com/Black-Dragon-Foundation/drgnx"
+site-url = "/drgnx/"
+
+[output.html.search]
+# the developer pages are long: a smaller index, split at the top-level headings only
+heading-split-level = 1

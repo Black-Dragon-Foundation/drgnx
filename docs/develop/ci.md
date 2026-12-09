@@ -865,6 +865,22 @@ in it; the corpora); `drgnx-ci/every-actions-cache-key-hashes-its-inputs` checks
 `drgnx-ci/prebuilt-images-are-addressed-by-their-containerfile-hash` and `drgnx-ci/an-image-tag-hashes-every-file-it-copies`
 check the image tags, `drgnx-ci/images-are-published-only-by-main-and-manual-runs` who publishes them.
 
+## The documentation book
+
+The whole of `docs/` is published to GitHub Pages as one book, built with [mdBook](https://rust-lang.github.io/mdBook/)
+0.5.4, at `https://black-dragon-foundation.github.io/drgnx/`.
+
+- `docs/SUMMARY.md` is the table of contents, in three parts (Guide, Develop, Standards), with `docs/index.md` as the
+  landing page. A new page goes in the file, in the same change.
+- `docs/book.toml` configures it: no preprocessors (so `standards/README.md` stays `README.html` and the links to it
+  resolve), mdBook's own light and dark themes.
+- `.github/workflows/docs-pages.yml` (`Documentation book`) runs on a push to `main` or a pull request that changes
+  `docs/` or the workflow, and on demand. Its `build` job fails when a page of `docs/` is not in `SUMMARY.md`, fetches
+  mdBook by version and checksum, and builds the book. Only a run on `main` deploys (`deploy`, with `pages: write` and
+  `id-token: write` in that job alone); a pull request builds without deploying, so breakage shows.
+- The repository's Pages source is "GitHub Actions" (Settings, Pages).
+- To build it here: `mdbook build docs -d FOLDER`.
+
 ## Rules for workflows
 
 - Actions are pinned by commit hash with the version in a comment; Dependabot (`.github/dependabot.yml`) proposes
