@@ -178,7 +178,7 @@ pub fn run(args: &[String]) -> i32 {
 
 /// Makes `<root>/bin/brew-shim/brew` a link to EXE (the runner's `sleipnir`), replacing a stale one atomically. The
 /// shim's folder.
-pub fn ensure_shim(root: &Path, exe: &Path) -> villa::Result<PathBuf> {
+pub fn ensure_shim(b: &saman::Blocking, root: &Path, exe: &Path) -> villa::Result<PathBuf> {
     let dir = shim_dir(root);
     let link = dir.join("brew");
     if std::fs::read_link(&link).ok().as_deref() == Some(exe) {
@@ -187,7 +187,7 @@ pub fn ensure_shim(root: &Path, exe: &Path) -> villa::Result<PathBuf> {
     std::fs::create_dir_all(&dir)
         .map_err(|e| villa::Error::from(e).with_detail(format!("creating {}", dir.display())))?;
     // a link made beside the old one and renamed over it, so a job that runs `brew` meanwhile finds one or the other
-    let pinned = eitri::open_path(&dir, eitri::Kind::Dir)?;
+    let pinned = eitri::open_path(b, &dir, eitri::Kind::Dir)?;
     eitri::symlink_beneath(
         std::os::fd::AsFd::as_fd(&pinned.fd),
         Path::new("brew"),
@@ -286,11 +286,16 @@ mod tests {
             d.path().join("bin/v1/sleipnir"),
             d.path().join("bin/v2/sleipnir"),
         );
-        let dir = ensure_shim(d.path(), &a).unwrap();
+        let shim = |exe: &std::path::Path| {
+            saman::entry(|t| ensure_shim(t, d.path(), exe))
+                .unwrap()
+                .unwrap()
+        };
+        let dir = shim(&a);
         assert_eq!(dir, d.path().join("bin/brew-shim"));
         assert_eq!(std::fs::read_link(dir.join("brew")).unwrap(), a);
-        ensure_shim(d.path(), &a).unwrap();
-        ensure_shim(d.path(), &b).unwrap();
+        shim(&a);
+        shim(&b);
         assert_eq!(std::fs::read_link(dir.join("brew")).unwrap(), b);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     }

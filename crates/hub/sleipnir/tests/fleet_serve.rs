@@ -43,8 +43,8 @@ fn ssh(runner: &str, args: &[&str]) -> draugr::Spec {
 }
 
 /// Runs SCRIPT on RUNNER as `runner`; its stdout, and whether it succeeded.
-fn sh_status(runner: &str, script: &str) -> (bool, Vec<u8>) {
-    let out = support::run(ssh(runner, &[script]));
+fn sh_status(b: &saman::Blocking, runner: &str, script: &str) -> (bool, Vec<u8>) {
+    let out = support::run(b, ssh(runner, &[script]));
     if !out.status.success() {
         annall::eline!("{runner}: {script}: {}", out.stderr_text().trim());
     }
@@ -52,8 +52,8 @@ fn sh_status(runner: &str, script: &str) -> (bool, Vec<u8>) {
 }
 
 /// Runs SCRIPT on RUNNER; its stdout, trimmed. Panics when it fails.
-fn sh(runner: &str, script: &str) -> String {
-    let (ok, out) = sh_status(runner, script);
+fn sh(b: &saman::Blocking, runner: &str, script: &str) -> String {
+    let (ok, out) = sh_status(b, runner, script);
     assert!(ok, "{runner}: {script}");
     String::from_utf8_lossy(&out).trim().to_string()
 }
@@ -66,14 +66,14 @@ const QUIET_MACHINE: &str = r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "i
 
 /// A fresh runner root at ~/NAME on RUNNER with the binary under test installed as each of BUNDLES, and the quiet
 /// machine's figures; its path.
-fn root(runner: &str, name: &str, bundles: &[&str]) -> String {
+fn root(b2: &saman::Blocking, runner: &str, name: &str, bundles: &[&str]) -> String {
     let share =
         std::env::var("DRGNX_FLEET_SHARE").expect("DRGNX_FLEET_SHARE: run through fleet.sh test");
     assert!(
         PathBuf::from(&share).join("sleipnir").exists(),
         "fleet.sh test puts sleipnir in the share"
     );
-    let home = sh(runner, "echo $HOME");
+    let home = sh(b2, runner, "echo $HOME");
     let root = format!("{home}/{name}");
     let mut script = format!("rm -rf {root} && mkdir -p {root}/bin");
     for b in bundles {
@@ -82,13 +82,14 @@ fn root(runner: &str, name: &str, bundles: &[&str]) -> String {
         );
     }
     script += &format!(" && printf %s '{QUIET_MACHINE}' > {root}/test-machine.json");
-    sh(runner, &script);
+    sh(b2, runner, &script);
     root
 }
 
 /// The fake runner's base image, by digest, as an allow-list holds it.
-fn image(runner: &str) -> String {
+fn image(b: &saman::Blocking, runner: &str) -> String {
     let d = sh(
+        b,
         runner,
         "podman image inspect registry.fedoraproject.org/fedora:45 --format '{{.Digest}}'",
     );
@@ -149,8 +150,9 @@ fn spec(script: &str) -> JobSpec {
 const PARKED: &str = "echo started; mkfifo /tmp/gate; read x < /tmp/gate; echo released";
 
 /// Lets job ID's parked container (prefix PREFIX) go on.
-fn release(runner: &str, prefix: &str, id: &str) {
+fn release(b: &saman::Blocking, runner: &str, prefix: &str, id: &str) {
     sh(
+        b,
         runner,
         &format!("podman exec {prefix}-{id} sh -c 'echo go > /tmp/gate'"),
     );
@@ -183,7 +185,7 @@ impl Link {
         ))));
         let (tx, rx) = mpsc::channel();
         let pong = w.clone();
-        saman::spawn_thread("fleet-link", move || {
+        saman::spawn_thread("fleet-link", move |_b| {
             let mut r = FrameReader::new(BufReader::new(out));
             while let Ok(Some(f)) = r.read() {
                 // the hub answers the runner's ping, as the link does, so an idle row's link stays up
@@ -387,38 +389,41 @@ mod serve {
     #[test]
     #[ignore = "fleet"]
     fn hello_lists_running_attempts_after_a_reconnect() {
-        let (r1, prefix) = ("r1", "fsrc");
-        let root = root(r1, "fs-reconnect", &[BUNDLE]);
-        let img = image(r1);
-        let mut a = Link::open(r1, &root, BUNDLE, "hubrc", prefix);
-        let (_, attempts, _) = a.hello();
-        assert!(attempts.is_empty(), "{attempts:?}");
-        let r = jr("j1", 1);
-        a.run(&r, &img, PARKED);
-        a.log_until("j1", "started\n");
-        drop(a);
-        let mut b = Link::open(r1, &root, BUNDLE, "hubrc", prefix);
-        let (_, attempts, _) = b.hello();
-        assert_eq!(attempts.len(), 1, "{attempts:?}");
-        assert_eq!(
-            (&attempts[0].r, attempts[0].state),
-            (&r, AttemptState::Running)
-        );
-        assert!(attempts[0].log_offset >= "started\n".len() as u64);
-        release(r1, prefix, "j1");
-        b.send(&Frame::Attach {
-            r: r.clone(),
-            log_offset: 0,
-        });
-        let result = b.finished(&r);
-        assert_eq!(verdict(&result), "Pass", "{result}");
-        let log = String::from_utf8_lossy(&b.log("j1")).into_owned();
-        assert!(
-            log.contains("started\n") && log.contains("released\n"),
-            "{log}"
-        );
-        b.send(&Frame::Done { r });
-        b.bye();
+        saman::entry(|b2| {
+            let (r1, prefix) = ("r1", "fsrc");
+            let root = root(b2, r1, "fs-reconnect", &[BUNDLE]);
+            let img = image(b2, r1);
+            let mut a = Link::open(r1, &root, BUNDLE, "hubrc", prefix);
+            let (_, attempts, _) = a.hello();
+            assert!(attempts.is_empty(), "{attempts:?}");
+            let r = jr("j1", 1);
+            a.run(&r, &img, PARKED);
+            a.log_until("j1", "started\n");
+            drop(a);
+            let mut b = Link::open(r1, &root, BUNDLE, "hubrc", prefix);
+            let (_, attempts, _) = b.hello();
+            assert_eq!(attempts.len(), 1, "{attempts:?}");
+            assert_eq!(
+                (&attempts[0].r, attempts[0].state),
+                (&r, AttemptState::Running)
+            );
+            assert!(attempts[0].log_offset >= "started\n".len() as u64);
+            release(b2, r1, prefix, "j1");
+            b.send(&Frame::Attach {
+                r: r.clone(),
+                log_offset: 0,
+            });
+            let result = b.finished(&r);
+            assert_eq!(verdict(&result), "Pass", "{result}");
+            let log = String::from_utf8_lossy(&b.log("j1")).into_owned();
+            assert!(
+                log.contains("started\n") && log.contains("released\n"),
+                "{log}"
+            );
+            b.send(&Frame::Done { r });
+            b.bye();
+        })
+        .unwrap();
     }
 
     /// [C] `serve` ends at `bye` and at an EOF; afterwards nothing of ours is enabled or running, and nothing was
@@ -426,12 +431,13 @@ mod serve {
     #[test]
     #[ignore = "fleet"]
     fn exits_at_eof_and_leaves_no_unit_enabled() {
+        saman::entry(|b2| {
         let (r1, prefix) = ("r1", "fseof");
-        let root = root(r1, "fs-eof", &[BUNDLE]);
-        let img = image(r1);
+        let root = root(b2, r1, "fs-eof", &[BUNDLE]);
+        let img = image(b2, r1);
         let enabled = "systemctl --user list-unit-files --state=enabled --no-legend --plain";
-        let before = sh(r1, enabled);
-        sh(r1, "touch /tmp/fs-eof-marker");
+        let before = sh(b2, r1, enabled);
+        sh(b2, r1, "touch /tmp/fs-eof-marker");
         let mut a = Link::open(r1, &root, BUNDLE, "hubeof", prefix);
         a.hello();
         let r = jr("e1", 2);
@@ -443,9 +449,9 @@ mod serve {
         let mut b = Link::open(r1, &root, BUNDLE, "hubeof", prefix);
         b.hello();
         b.close();
-        assert_eq!(sh(r1, enabled), before, "a unit was enabled");
+        assert_eq!(sh(b2, r1, enabled), before, "a unit was enabled");
         assert_eq!(
-            sh(
+            sh(b2,
                 r1,
                 &format!("systemctl --user list-units --all --no-legend --plain '{prefix}-*'")
             ),
@@ -453,14 +459,14 @@ mod serve {
             "a unit of ours is still loaded"
         );
         assert_eq!(
-            sh(
+            sh(b2,
                 r1,
                 &format!("podman ps -a --filter name=^{prefix}- --format '{{{{.Names}}}}'")
             ),
             "",
             "a container of ours is left"
         );
-        let outside = sh(
+        let outside = sh(b2,
             r1,
             &format!(
                 "find $HOME -newer /tmp/fs-eof-marker -not -path '{root}' -not -path '{root}/*' \
@@ -469,11 +475,12 @@ mod serve {
             ),
         );
         assert_eq!(outside, "", "written outside the runner root");
-        let reserved = sh(
+        let reserved = sh(b2,
             r1,
             "ls $XDG_RUNTIME_DIR/forseti/reservations 2>/dev/null | grep '^drgnx-hubeof\\.' || true",
         );
         assert_eq!(reserved, "", "a reservation is left");
+    }).unwrap();
     }
 
     /// [C] Two hubs share one runner root and prefix. Neither removes the other's containers or job folders; each
@@ -482,10 +489,11 @@ mod serve {
     #[test]
     #[ignore = "fleet"]
     fn two_hubs_on_one_runner_never_clean_each_other() {
+        saman::entry(|b2| {
         let (r1, prefix) = ("r1", "fstw");
-        let root = root(r1, "fs-two", &[BUNDLE]);
-        let img = image(r1);
-        let exists = |what: &str| sh_status(r1, what).0;
+        let root = root(b2, r1, "fs-two", &[BUNDLE]);
+        let img = image(b2, r1);
+        let exists = |what: &str| sh_status(b2, r1, what).0;
         let ctr = |name: &str| format!("podman container exists {prefix}-{name}");
         let mut a = Link::open(r1, &root, BUNDLE, "hubA", prefix);
         a.hello();
@@ -497,11 +505,11 @@ mod serve {
         a.start(&a2, &img);
         assert_eq!(verdict(&a.finished(&a2)), "Pass");
         // A's a2 is finished, not collected, and old; and an ended container of each hub, with the shared prefix
-        sh(
+        sh(b2,
             r1,
             &format!("touch -d '2 days ago' {root}/jobs/a2.1/attempt.json"),
         );
-        sh(
+        sh(b2,
             r1,
             &format!(
                 "podman create -q --name {prefix}-za --label drgnx.runner=hubA {img} true >/dev/null && \
@@ -545,7 +553,7 @@ mod serve {
         );
 
         // A's job ends: A cleans its own
-        release(r1, prefix, "a1");
+        release(b2, r1, prefix, "a1");
         assert_eq!(verdict(&a.finished(&a1)), "Pass");
         a.next("ready after A's cleanup", |f| {
             matches!(f, Frame::Ready { .. }).then_some(())
@@ -561,6 +569,7 @@ mod serve {
         );
         a.send(&Frame::Done { r: a1 });
         a.bye();
+    }).unwrap();
     }
 
     /// [C] A new hub's `serve` (another bundle) keeps the old bundle while an attempt the old one started still runs
@@ -568,44 +577,47 @@ mod serve {
     #[test]
     #[ignore = "fleet"]
     fn an_update_keeps_the_old_bundle_while_its_jobs_run() {
-        let (r1, prefix) = ("r1", "fsup");
-        let root = root(r1, "fs-update", &["old", BUNDLE]);
-        // the hub copied the new bundle after the old one
-        sh(r1, &format!("touch -d '1 hour ago' {root}/bin/old"));
-        let img = image(r1);
-        let mut old = Link::open(r1, &root, "old", "hubup", prefix);
-        let (_, _, bundle) = old.hello();
-        assert_eq!(bundle, "old");
-        let r = jr("u1", 6);
-        old.run(&r, &img, PARKED);
-        old.log_until("u1", "started\n");
-        drop(old);
-        let mut new = Link::open(r1, &root, BUNDLE, "hubup", prefix);
-        let (_, attempts, bundle) = new.hello();
-        assert_eq!(bundle, BUNDLE);
-        assert_eq!(
-            attempts.iter().map(|a| (&a.r, a.state)).collect::<Vec<_>>(),
-            vec![(&r, AttemptState::Running)]
-        );
-        assert!(
-            sh_status(r1, &format!("test -x {root}/bin/old/sleipnir")).0,
-            "the old bundle went while its job ran"
-        );
-        release(r1, prefix, "u1");
-        new.send(&Frame::Attach {
-            r: r.clone(),
-            log_offset: 0,
-        });
-        assert_eq!(verdict(&new.finished(&r)), "Pass");
-        new.next("ready after the cleanup", |f| {
-            matches!(f, Frame::Ready { .. }).then_some(())
-        });
-        assert!(
-            !sh_status(r1, &format!("test -e {root}/bin/old")).0,
-            "the old bundle stayed with nothing running from it"
-        );
-        new.send(&Frame::Done { r });
-        new.bye();
+        saman::entry(|b| {
+            let (r1, prefix) = ("r1", "fsup");
+            let root = root(b, r1, "fs-update", &["old", BUNDLE]);
+            // the hub copied the new bundle after the old one
+            sh(b, r1, &format!("touch -d '1 hour ago' {root}/bin/old"));
+            let img = image(b, r1);
+            let mut old = Link::open(r1, &root, "old", "hubup", prefix);
+            let (_, _, bundle) = old.hello();
+            assert_eq!(bundle, "old");
+            let r = jr("u1", 6);
+            old.run(&r, &img, PARKED);
+            old.log_until("u1", "started\n");
+            drop(old);
+            let mut new = Link::open(r1, &root, BUNDLE, "hubup", prefix);
+            let (_, attempts, bundle) = new.hello();
+            assert_eq!(bundle, BUNDLE);
+            assert_eq!(
+                attempts.iter().map(|a| (&a.r, a.state)).collect::<Vec<_>>(),
+                vec![(&r, AttemptState::Running)]
+            );
+            assert!(
+                sh_status(b, r1, &format!("test -x {root}/bin/old/sleipnir")).0,
+                "the old bundle went while its job ran"
+            );
+            release(b, r1, prefix, "u1");
+            new.send(&Frame::Attach {
+                r: r.clone(),
+                log_offset: 0,
+            });
+            assert_eq!(verdict(&new.finished(&r)), "Pass");
+            new.next("ready after the cleanup", |f| {
+                matches!(f, Frame::Ready { .. }).then_some(())
+            });
+            assert!(
+                !sh_status(b, r1, &format!("test -e {root}/bin/old")).0,
+                "the old bundle stayed with nothing running from it"
+            );
+            new.send(&Frame::Done { r });
+            new.bye();
+        })
+        .unwrap();
     }
 
     /// [C] The log comes from the attempt's file by offset: the channel is cut after the first part, the job writes the
@@ -614,57 +626,60 @@ mod serve {
     #[test]
     #[ignore = "fleet"]
     fn logs_come_from_the_file_by_offset() {
-        let (r1, prefix) = ("r1", "fslg");
-        let root = root(r1, "fs-log", &[BUNDLE]);
-        let img = image(r1);
-        let mut a = Link::open(r1, &root, BUNDLE, "hublg", prefix);
-        a.hello();
-        let r = jr("l1", 7);
-        a.run(
-            &r,
-            &img,
-            "seq 1 30000; mkfifo /tmp/gate; read x < /tmp/gate; seq 30001 60000",
-        );
-        a.log_until("l1", "\n30000\n");
-        let first = a.log("l1");
-        drop(a);
-        release(r1, prefix, "l1");
-        skuld::wait_until("l1's result.json", WAIT, || {
-            sh_status(r1, &format!("test -e {root}/jobs/l1.1/result.json"))
-                .0
-                .then_some(())
-        });
-        let keep = first.len() as u64 - 100;
-        let mut b = Link::open(r1, &root, BUNDLE, "hublg", prefix);
-        let (_, attempts, _) = b.hello();
-        assert_eq!(attempts.len(), 1);
-        assert_eq!(attempts[0].state, AttemptState::Finished);
-        b.send(&Frame::Attach {
-            r: r.clone(),
-            log_offset: keep,
-        });
-        assert_eq!(verdict(&b.finished(&r)), "Pass");
-        let rest = b.logs.get("l1").cloned().unwrap_or_default();
-        assert_eq!(
-            rest.first().map(|(o, _)| *o),
-            Some(keep),
-            "the stream starts at the hub's offset"
-        );
-        let mut stream = first[..keep as usize].to_vec();
-        for (offset, bytes) in &rest {
-            assert_eq!(
-                *offset,
-                stream.len() as u64,
-                "a gap or an overlap in the stream"
+        saman::entry(|b2| {
+            let (r1, prefix) = ("r1", "fslg");
+            let root = root(b2, r1, "fs-log", &[BUNDLE]);
+            let img = image(b2, r1);
+            let mut a = Link::open(r1, &root, BUNDLE, "hublg", prefix);
+            a.hello();
+            let r = jr("l1", 7);
+            a.run(
+                &r,
+                &img,
+                "seq 1 30000; mkfifo /tmp/gate; read x < /tmp/gate; seq 30001 60000",
             );
-            stream.extend_from_slice(bytes);
-        }
-        let file = sh_status(r1, &format!("cat {root}/jobs/l1.1/log")).1;
-        assert_eq!(stream.len(), file.len());
-        assert!(stream == file, "the stream differs from the file");
-        assert!(String::from_utf8_lossy(&file).contains("\n60000\n"));
-        b.send(&Frame::Done { r });
-        b.bye();
+            a.log_until("l1", "\n30000\n");
+            let first = a.log("l1");
+            drop(a);
+            release(b2, r1, prefix, "l1");
+            skuld::wait_until("l1's result.json", WAIT, || {
+                sh_status(b2, r1, &format!("test -e {root}/jobs/l1.1/result.json"))
+                    .0
+                    .then_some(())
+            });
+            let keep = first.len() as u64 - 100;
+            let mut b = Link::open(r1, &root, BUNDLE, "hublg", prefix);
+            let (_, attempts, _) = b.hello();
+            assert_eq!(attempts.len(), 1);
+            assert_eq!(attempts[0].state, AttemptState::Finished);
+            b.send(&Frame::Attach {
+                r: r.clone(),
+                log_offset: keep,
+            });
+            assert_eq!(verdict(&b.finished(&r)), "Pass");
+            let rest = b.logs.get("l1").cloned().unwrap_or_default();
+            assert_eq!(
+                rest.first().map(|(o, _)| *o),
+                Some(keep),
+                "the stream starts at the hub's offset"
+            );
+            let mut stream = first[..keep as usize].to_vec();
+            for (offset, bytes) in &rest {
+                assert_eq!(
+                    *offset,
+                    stream.len() as u64,
+                    "a gap or an overlap in the stream"
+                );
+                stream.extend_from_slice(bytes);
+            }
+            let file = sh_status(b2, r1, &format!("cat {root}/jobs/l1.1/log")).1;
+            assert_eq!(stream.len(), file.len());
+            assert!(stream == file, "the stream differs from the file");
+            assert!(String::from_utf8_lossy(&file).contains("\n60000\n"));
+            b.send(&Frame::Done { r });
+            b.bye();
+        })
+        .unwrap();
     }
 
     /// [C] Linger is read again at every `hello`: runner 2 starts without it and says so twice; once linger is turned on
@@ -672,21 +687,29 @@ mod serve {
     #[test]
     #[ignore = "fleet"]
     fn no_linger_is_reported_at_every_hello() {
-        let r2 = "r2";
-        let root = root(r2, "fs-linger", &[BUNDLE]);
-        let mut a = Link::open(r2, &root, BUNDLE, "hubln", "fsln");
-        assert!(!a.hello().0, "linger reported on a runner without it");
-        assert!(!a.hello().0, "linger reported on the second hello");
-        let share = std::env::var("DRGNX_FLEET_SHARE").unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&PathBuf::from(share).join("enable-linger")),
-            b"",
-        )
+        saman::entry(|b| {
+            let r2 = "r2";
+            let root = root(b, r2, "fs-linger", &[BUNDLE]);
+            let mut a = Link::open(r2, &root, BUNDLE, "hubln", "fsln");
+            assert!(!a.hello().0, "linger reported on a runner without it");
+            assert!(!a.hello().0, "linger reported on the second hello");
+            let share = std::env::var("DRGNX_FLEET_SHARE").unwrap();
+            eitri::replace_file(
+                std::path::Path::new(&PathBuf::from(share).join("enable-linger")),
+                b"",
+            )
+            .unwrap();
+            skuld::wait_until("linger on runner 2", WAIT, || {
+                (sh(
+                    b,
+                    r2,
+                    "loginctl show-user $(id -u) --property=Linger --value",
+                ) == "yes")
+                    .then_some(())
+            });
+            assert!(a.hello().0, "linger turned on, not reported");
+            a.bye();
+        })
         .unwrap();
-        skuld::wait_until("linger on runner 2", WAIT, || {
-            (sh(r2, "loginctl show-user $(id -u) --property=Linger --value") == "yes").then_some(())
-        });
-        assert!(a.hello().0, "linger turned on, not reported");
-        a.bye();
     }
 }

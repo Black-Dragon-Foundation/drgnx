@@ -61,6 +61,7 @@ fn tip_of(repo: &gix::Repository, name: &str) -> villa::Result<Option<gix::Objec
 /// Updates `refs/heads/stream/<task_slug>` to a snapshot of stream `s` and no other ref. The commit chains onto the
 /// ref's last one; when the files are the same as in that commit, the ref stays and its commit is the answer.
 pub fn mirror(
+    b: &saman::Blocking,
     repo: &gix::Repository,
     st: &mut Store,
     s: StreamId,
@@ -68,7 +69,7 @@ pub fn mirror(
 ) -> villa::Result<gix::ObjectId> {
     let name = ref_of(task_slug)?;
     let parent = tip_of(repo, &name)?;
-    let tree = tree_of(repo, st, s)?;
+    let tree = tree_of(b, repo, st, s)?;
     if let Some(p) = parent {
         let ptree = repo
             .find_commit(p)
@@ -107,7 +108,12 @@ fn env_of(
 }
 
 /// The repository's `pre-commit` hook, if it has one, run on the mirror ref: its non-zero exit refuses the push.
-fn leak_check(repo: &gix::Repository, name: &str, commit: gix::ObjectId) -> villa::Result<()> {
+fn leak_check(
+    b: &saman::Blocking,
+    repo: &gix::Repository,
+    name: &str,
+    commit: gix::ObjectId,
+) -> villa::Result<()> {
     let hook = repo.git_dir().join("hooks").join("pre-commit");
     if !hook.is_file() {
         return Ok(());
@@ -129,7 +135,7 @@ fn leak_check(repo: &gix::Repository, name: &str, commit: gix::ObjectId) -> vill
         new_session: false,
     };
     let out =
-        draugr::run::run(spec, HOOK_DEADLINE).map_err(io_err("the leak check did not run"))?;
+        draugr::run::run(b, spec, HOOK_DEADLINE).map_err(io_err("the leak check did not run"))?;
     if out.status.success() {
         return Ok(());
     }
@@ -142,6 +148,7 @@ fn leak_check(repo: &gix::Repository, name: &str, commit: gix::ObjectId) -> vill
 /// Pushes the mirror ref `stream/<task_slug>` to `remote` (the setting `streams.mirror-remote`), after the
 /// repository's leak check. `None` pushes nothing. A name that is not a remote of this repository is refused.
 pub fn push_mirror(
+    b: &saman::Blocking,
     repo: &gix::Repository,
     task_slug: &str,
     remote: Option<&str>,
@@ -163,7 +170,7 @@ pub fn push_mirror(
             "{name} does not exist: mirror first"
         )));
     };
-    leak_check(repo, &name, tip)?;
+    leak_check(b, repo, &name, tip)?;
     let refspec = format!("{name}:{name}");
     let call = GitCall {
         place: Place::Trusted { read_only: false },
@@ -175,7 +182,7 @@ pub fn push_mirror(
     };
     let (argv, mut env) =
         draugr::git::command(&call).map_err(|e| villa::Error::refused(e.to_string()))?;
-    let program = draugr::git::git_program()
+    let program = draugr::git::git_program(b)
         .map_err(|e| villa::Error::unavailable(format!("no trusted git: {e}")))?;
     let mut all = env_of(repo, &[]);
     all.append(&mut env);
@@ -188,7 +195,7 @@ pub fn push_mirror(
         pass_fds: vec![],
         new_session: false,
     };
-    let out = draugr::run::run(spec, PUSH_DEADLINE).map_err(io_err("git push did not run"))?;
+    let out = draugr::run::run(b, spec, PUSH_DEADLINE).map_err(io_err("git push did not run"))?;
     if !out.status.success() {
         return Err(villa::Error::unavailable(format!(
             "git push to {remote} failed: {}",

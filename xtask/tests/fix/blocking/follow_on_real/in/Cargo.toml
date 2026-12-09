@@ -1,0 +1,7 @@
+[workspace]
+
+[package]
+name = "blocking_follow_on_real"
+version = "0.0.0"
+edition = "2024"
+publish = false

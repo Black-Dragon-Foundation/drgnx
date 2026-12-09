@@ -86,10 +86,10 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
 }
 
 /// Does the binary say `"test_hooks": true` in `version --json`?
-fn test_hooks(bin: &std::path::Path) -> bool {
+fn test_hooks(b: &saman::Blocking, bin: &std::path::Path) -> bool {
     Command::new(bin)
         .args(["version", "--json"])
-        .output()
+        .output(b)
         .ok()
         .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
         .is_some_and(|v| v["test_hooks"] == true)
@@ -97,13 +97,13 @@ fn test_hooks(bin: &std::path::Path) -> bool {
 
 /// Why a `real-sandbox` row cannot run against `bin`: a test-hooks hub starts its sessions unsandboxed, and a hub
 /// whose `sandbox check --json` does not say `ok` has no sandbox here.  `None`: it can.
-fn no_real_sandbox(bin: &std::path::Path) -> Option<String> {
-    if test_hooks(bin) {
+fn no_real_sandbox(b: &saman::Blocking, bin: &std::path::Path) -> Option<String> {
+    if test_hooks(b, bin) {
         return Some("the hub binary has test-hooks: its sessions start unsandboxed".into());
     }
     let out = Command::new(bin)
         .args(["sandbox", "check", "--json"])
-        .output();
+        .output(b);
     let check = out
         .ok()
         .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
@@ -118,21 +118,25 @@ fn no_real_sandbox(bin: &std::path::Path) -> Option<String> {
 }
 
 /// The JSON `bin ARGS` prints, run in a fresh root (nothing of `~` is read).
-fn hub_json(bin: &std::path::Path, args: &[&str]) -> Option<serde_json::Value> {
+fn hub_json(
+    b: &saman::Blocking,
+    bin: &std::path::Path,
+    args: &[&str],
+) -> Option<serde_json::Value> {
     let root = hub::Root::new().ok()?;
     let out = Command::new(bin)
         .args(args)
         .env_clear()
-        .envs(root.base_env(vec![]))
-        .output()
+        .envs(root.base_env(b, vec![]))
+        .output(b)
         .ok()?;
     serde_json::from_slice(&out.stdout).ok()
 }
 
 /// Why the hub `bin` gives sessions no browser here, for a `chromium` row: its kernel's Landlock ABI (from its
 /// `sandbox check`) is below the browser's 9, or it resolves no Chromium (`browser list`).  `None`: it does.
-fn no_browser(bin: &std::path::Path) -> Option<String> {
-    let abi = hub_json(bin, &["sandbox", "check", "--json"])
+fn no_browser(b: &saman::Blocking, bin: &std::path::Path) -> Option<String> {
+    let abi = hub_json(b, bin, &["sandbox", "check", "--json"])
         .and_then(|c| c["landlock_abi"].as_u64())
         .unwrap_or(0);
     if abi < 9 {
@@ -140,7 +144,7 @@ fn no_browser(bin: &std::path::Path) -> Option<String> {
             "Landlock ABI {abi} is below 9: the hub gives sessions no browser here"
         ));
     }
-    match hub_json(bin, &["browser", "list", "--json"]) {
+    match hub_json(b, bin, &["browser", "list", "--json"]) {
         Some(l) if !l["browser"].is_null() => None,
         Some(l) => Some(format!(
             "no Chromium for sessions here: {}",
@@ -175,7 +179,7 @@ fn connect_as(argv: &[String]) -> Result<(), String> {
         .map_err(|e| format!("cannot connect to {path}: {e}"))?;
     let mut to_hub = sock.try_clone().map_err(|e| e.to_string())?;
     // detached: it ends with stdin
-    saman::spawn_thread("domr-relay", move || {
+    saman::spawn_thread("domr-relay", move |_b| {
         let mut buf = [0u8; 8192];
         let mut stdin = std::io::stdin();
         while let Ok(n) = stdin.read(&mut buf) {
@@ -221,6 +225,17 @@ fn empty_selection(only: &[String], only_tag: Option<&str>, selected: usize) -> 
 }
 
 fn main() -> ExitCode {
+    match saman::entry(run) {
+        Ok(code) => code,
+        Err(e) => {
+            err_line(&format!("domr: {e}"));
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// The run, on the main thread's token.
+fn run(b: &saman::Blocking) -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     if argv.first().is_some_and(|a| a == "connect-as") {
         return match connect_as(&argv[1..]) {
@@ -236,7 +251,7 @@ fn main() -> ExitCode {
     // parent is PID 1 and `mcp/an-outside-bridge-is-ext-and-unverified` is refused there only. Then it runs as its own
     // child, whose parent is this one, as under a desktop's or CI's shell.
     if std::os::unix::process::parent_id() == 1 {
-        let status = std::env::current_exe().and_then(|me| Command::new(me).args(&argv).status());
+        let status = std::env::current_exe().and_then(|me| Command::new(me).args(&argv).status(b));
         return match status {
             Ok(s) => ExitCode::from(s.code().map_or(1, |c| u8::try_from(c).unwrap_or(1))),
             Err(e) => {
@@ -252,7 +267,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let scenarios = match scenario::load_dir(&args.scenarios) {
+    let scenarios = match scenario::load_dir(b, &args.scenarios) {
         Ok(s) => s,
         Err(e) => {
             err_line(&format!("domr: {e}"));
@@ -274,22 +289,22 @@ fn main() -> ExitCode {
         sudo: scenarios
             .iter()
             .any(|s| s.requires.iter().any(|t| t == "sudo"))
-            && scenario::sudo_available(),
+            && scenario::sudo_available(b),
         linux: cfg!(target_os = "linux"),
         macos: cfg!(target_os = "macos"),
-        test_hooks: hooks_needed && test_hooks(&args.hub_bin),
+        test_hooks: hooks_needed && test_hooks(b, &args.hub_bin),
         perf: args.perf.is_some(),
         podman: scenario::podman_available(),
         no_rootless: selected_need("rootless")
-            .then(scenario::no_rootless)
+            .then(|| scenario::no_rootless(b))
             .flatten(),
-        user_t: scenario::selinux_user_t(),
-        ptrace_stays: scenario::ptrace_effective() && !scenario::setpriv_available(),
+        user_t: scenario::selinux_user_t(b),
+        ptrace_stays: scenario::ptrace_effective(b) && !scenario::setpriv_available(b),
         no_real_sandbox: selected_need("real-sandbox")
-            .then(|| no_real_sandbox(&args.hub_bin))
+            .then(|| no_real_sandbox(b, &args.hub_bin))
             .flatten(),
         no_browser: selected_need("chromium")
-            .then(|| no_browser(&args.hub_bin))
+            .then(|| no_browser(b, &args.hub_bin))
             .flatten(),
         no_playwright: selected_need("playwright-mcp")
             .then(no_playwright)
@@ -322,7 +337,7 @@ fn main() -> ExitCode {
         let outcome = match scenario::gate(s, &host) {
             Gate::Skip { reason, excused } => Outcome::Skip { reason, excused },
             Gate::Run => {
-                let ran = exec::run_scenario(&cfg, s, &mut report.perf);
+                let ran = exec::run_scenario(b, &cfg, s, &mut report.perf);
                 report::judge(ran, s.pending.as_deref())
             }
         };
@@ -335,7 +350,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     if let Some(path) = &args.perf
-        && let Err(e) = report.write_perf(path)
+        && let Err(e) = report.write_perf(b, path)
     {
         err_line(&format!("domr: {e}"));
         return ExitCode::from(2);

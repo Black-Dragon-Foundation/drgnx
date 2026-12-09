@@ -119,6 +119,7 @@ impl FetchRecord {
 /// Ends a fetch's build: PASSED (the job's verdict) writes the record of what the part holds (HOSTS: what the proxy
 /// connected to) and commits PART into REG at NOW, returning its folder; a job that did not pass drops the part.
 pub fn finish(
+    b: &saman::Blocking,
     part: PartDir,
     passed: bool,
     key: &str,
@@ -133,7 +134,7 @@ pub fn finish(
     let rec = FetchRecord::new(key, inputs, hosts.to_vec(), bytes);
     let text =
         serde_json::to_vec_pretty(&rec).map_err(|e| villa::Error::internal(e.to_string()))?;
-    eitri::fs::write(part.path().join(RECORD), text)
+    eitri::fs::write(b, part.path().join(RECORD), text)
         .map_err(|e| villa::Error::io(format!("{RECORD}: {e}")))?;
     part.commit(reg, now).map(Some)
 }
@@ -159,44 +160,51 @@ mod tests {
     /// over the sorted `path sha256` lines; a fetch that did not pass commits nothing.
     #[test]
     fn fetch_json_records_the_inputs_hosts_and_root() {
-        let t = tempfile::tempdir().unwrap();
-        let store = Store::at(t.path());
-        let key = ArtifactKey("c".repeat(64));
-        let part = store
-            .begin("p", Variant::Any, "fetch", &key)
-            .unwrap()
-            .part()
-            .unwrap();
-        fs::create_dir_all(part.path().join("vendor/a")).unwrap();
-        eitri::fs::write(part.path().join("vendor/a/lib.rs"), b"pub fn a() {}").unwrap();
-        eitri::fs::write(part.path().join("Cargo.lock"), b"lock").unwrap();
-        let mut reg = Register::open(t.path()).unwrap();
-        let hosts = ["crates.io:443".to_string()];
-        let at = finish(part, true, &key.0, &hosts, &mut reg, 5)
-            .unwrap()
-            .expect("committed");
-        let text = eitri::fs::read_to_string(at.join(RECORD)).expect("a record beside the files");
-        let rec: FetchRecord = serde_json::from_str(&text).unwrap();
-        assert_eq!(rec.key, key.0);
-        assert_eq!(rec.hosts_opened, hosts);
-        assert_eq!(rec.bytes, (b"pub fn a() {}".len() + b"lock".len()) as u64);
-        let want: BTreeMap<String, String> = [
-            ("Cargo.lock".to_string(), sha(b"lock")),
-            ("vendor/a/lib.rs".to_string(), sha(b"pub fn a() {}")),
-        ]
-        .into();
-        assert_eq!(rec.inputs, want);
-        let lines: String = want.iter().map(|(p, h)| format!("{p} {h}\n")).collect();
-        assert_eq!(rec.root, sha(lines.as_bytes()));
-        // a fetch that did not pass leaves nothing the store answers
-        let k2 = ArtifactKey("d".repeat(64));
-        let part = store
-            .begin("p", Variant::Any, "fetch", &k2)
-            .unwrap()
-            .part()
-            .unwrap();
-        assert_eq!(finish(part, false, &k2.0, &[], &mut reg, 6).unwrap(), None);
-        assert_eq!(store.path("p", Variant::Any, "fetch", &k2), None);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let store = Store::at(t.path());
+            let key = ArtifactKey("c".repeat(64));
+            let part = store
+                .begin("p", Variant::Any, "fetch", &key)
+                .unwrap()
+                .part()
+                .unwrap();
+            fs::create_dir_all(part.path().join("vendor/a")).unwrap();
+            eitri::fs::write(b, part.path().join("vendor/a/lib.rs"), b"pub fn a() {}").unwrap();
+            eitri::fs::write(b, part.path().join("Cargo.lock"), b"lock").unwrap();
+            let mut reg = Register::open(t.path()).unwrap();
+            let hosts = ["crates.io:443".to_string()];
+            let at = finish(b, part, true, &key.0, &hosts, &mut reg, 5)
+                .unwrap()
+                .expect("committed");
+            let text =
+                eitri::fs::read_to_string(b, at.join(RECORD)).expect("a record beside the files");
+            let rec: FetchRecord = serde_json::from_str(&text).unwrap();
+            assert_eq!(rec.key, key.0);
+            assert_eq!(rec.hosts_opened, hosts);
+            assert_eq!(rec.bytes, (b"pub fn a() {}".len() + b"lock".len()) as u64);
+            let want: BTreeMap<String, String> = [
+                ("Cargo.lock".to_string(), sha(b"lock")),
+                ("vendor/a/lib.rs".to_string(), sha(b"pub fn a() {}")),
+            ]
+            .into();
+            assert_eq!(rec.inputs, want);
+            let lines: String = want.iter().map(|(p, h)| format!("{p} {h}\n")).collect();
+            assert_eq!(rec.root, sha(lines.as_bytes()));
+            // a fetch that did not pass leaves nothing the store answers
+            let k2 = ArtifactKey("d".repeat(64));
+            let part = store
+                .begin("p", Variant::Any, "fetch", &k2)
+                .unwrap()
+                .part()
+                .unwrap();
+            assert_eq!(
+                finish(b, part, false, &k2.0, &[], &mut reg, 6).unwrap(),
+                None
+            );
+            assert_eq!(store.path("p", Variant::Any, "fetch", &k2), None);
+        })
+        .unwrap();
     }
 
     /// [D] The root depends on the files and the paths: one byte or one name changed is another root; the order the

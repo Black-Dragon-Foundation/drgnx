@@ -11,8 +11,8 @@
 //! test-pattern: timing (E): real time on a synthetic tree; nothing here is a correctness row (`ngram.rs` has those).
 
 use crate::exact::Repo;
-use hrafn::exact::{ExactQuery, need, scan, scan_with};
-use hrafn::{GitCli, View};
+use hrafn::View;
+use hrafn::exact::{ExactQuery, need};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -105,14 +105,18 @@ async fn with_index(r: &Repo, query: &ExactQuery) -> (Duration, usize) {
         .snapshot_narrowed(View::Base, need(query))
         .await
         .unwrap();
-    let a = scan_with(&snap, &r.root, &GitCli, &|_| true, query, narrow.as_ref()).unwrap();
+    let a = crate::scan_on(&snap, &r.root, |_| true, query, narrow.as_ref())
+        .await
+        .unwrap();
     (began.elapsed(), a.hits.len())
 }
 
 /// The same without the index: every file read.
 async fn without_index(r: &Repo, query: &ExactQuery) -> (Duration, usize) {
     let began = stund::real::instant();
-    let a = scan(&*r.snap().await, &r.root, &GitCli, &|_| true, query).unwrap();
+    let a = crate::scan_on(&r.snap().await, &r.root, |_| true, query, None)
+        .await
+        .unwrap();
     (began.elapsed(), a.hits.len())
 }
 
@@ -304,7 +308,9 @@ async fn profile_first_hit(r: &Repo, queries: &[ExactQuery]) {
         let mut whole = Vec::new();
         for _ in 0..ROUNDS {
             let t = stund::real::instant();
-            scan_with(&snap_c, &r.root, &GitCli, &|_| true, query, Some(&narrow)).unwrap();
+            crate::scan_on(&snap_c, &r.root, |_| true, query, Some(&narrow))
+                .await
+                .unwrap();
             whole.push(t.elapsed());
         }
         say(&format!("profile: scan_with of them p95 {:?}", p95(whole)));
@@ -367,7 +373,9 @@ async fn row(b: &Budget) {
             None => snap.len(),
         });
         let began = stund::real::instant();
-        scan_with(&snap, &r.root, &GitCli, &|_| true, query, narrow.as_ref()).unwrap();
+        crate::scan_on(&snap, &r.root, |_| true, query, narrow.as_ref())
+            .await
+            .unwrap();
         scan_t.push(began.elapsed());
     }
     cands.sort_unstable();

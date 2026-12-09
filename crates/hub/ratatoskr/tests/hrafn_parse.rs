@@ -25,7 +25,7 @@ struct Plain {
 }
 
 impl Launch for Plain {
-    fn start(&self, spec: &WorkerSpec) -> Result<Started, String> {
+    fn start(&self, _b: &saman::Blocking, spec: &WorkerSpec) -> Result<Started, String> {
         let mut c = Command::new(BIN)
             .arg("hrafn-parse")
             .arg("--lib")

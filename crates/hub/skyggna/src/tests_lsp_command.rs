@@ -42,45 +42,49 @@ fn brace_words_are_filled_in_and_another_word_is_an_error_naming_it() {
 
 #[test]
 fn a_glob_names_exactly_one_file_under_the_tools_folder() {
-    let dir = tempfile::tempdir().unwrap();
-    let plugins = dir.path().join("jdtls/plugins");
-    std::fs::create_dir_all(&plugins).unwrap();
-    eitri::fs::write(
-        plugins.join("org.eclipse.equinox.launcher_1.6.900.v2024.jar"),
-        "",
-    )
-    .unwrap();
-    eitri::fs::write(plugins.join("other.jar"), "").unwrap();
-    let v = vars(dir.path());
-    let got = expand(
-        "{glob:jdtls/plugins/org.eclipse.equinox.launcher_*.jar}",
-        &v,
-    )
-    .unwrap();
-    assert!(
-        got.ends_with("org.eclipse.equinox.launcher_1.6.900.v2024.jar"),
-        "{got}"
-    );
-    // none, two, no star, a path that leaves the folder
-    assert!(
-        expand("{glob:jdtls/plugins/nothing_*.jar}", &v)
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let plugins = dir.path().join("jdtls/plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        eitri::fs::write(
+            b,
+            plugins.join("org.eclipse.equinox.launcher_1.6.900.v2024.jar"),
+            "",
+        )
+        .unwrap();
+        eitri::fs::write(b, plugins.join("other.jar"), "").unwrap();
+        let v = vars(dir.path());
+        let got = expand(
+            "{glob:jdtls/plugins/org.eclipse.equinox.launcher_*.jar}",
+            &v,
+        )
+        .unwrap();
+        assert!(
+            got.ends_with("org.eclipse.equinox.launcher_1.6.900.v2024.jar"),
+            "{got}"
+        );
+        // none, two, no star, a path that leaves the folder
+        assert!(
+            expand("{glob:jdtls/plugins/nothing_*.jar}", &v)
+                .unwrap_err()
+                .message()
+                .contains("matches nothing")
+        );
+        eitri::fs::write(b, plugins.join("org.eclipse.equinox.launcher_2.jar"), "").unwrap();
+        assert!(
+            expand(
+                "{glob:jdtls/plugins/org.eclipse.equinox.launcher_*.jar}",
+                &v
+            )
             .unwrap_err()
             .message()
-            .contains("matches nothing")
-    );
-    eitri::fs::write(plugins.join("org.eclipse.equinox.launcher_2.jar"), "").unwrap();
-    assert!(
-        expand(
-            "{glob:jdtls/plugins/org.eclipse.equinox.launcher_*.jar}",
-            &v
-        )
-        .unwrap_err()
-        .message()
-        .contains("matches 2 files")
-    );
-    assert!(expand("{glob:jdtls/plugins/other.jar}", &v).is_err());
-    assert!(expand("{glob:../x_*}", &v).is_err());
-    assert!(expand("{glob:/etc/p*}", &v).is_err());
+            .contains("matches 2 files")
+        );
+        assert!(expand("{glob:jdtls/plugins/other.jar}", &v).is_err());
+        assert!(expand("{glob:../x_*}", &v).is_err());
+        assert!(expand("{glob:/etc/p*}", &v).is_err());
+    })
+    .unwrap();
 }
 
 #[test]

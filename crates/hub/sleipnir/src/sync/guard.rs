@@ -104,20 +104,30 @@ fn floor_of(step: u8, policy: &DiskPolicy) -> Option<u64> {
     }
 }
 
-/// Carries out PLAN on REG's runner folder under POLICY (runner disk spec §6.1). Steps 1 and 3 re-read DF (plus the
-/// trash not yet emptied) before each removal and stop once their floor is met; steps 4 to 6 wait while IO_FULL10 is
-/// above `pace-io`, at most `pace-max`. Each item is re-checked first: one not in the register, an `unknown` one, one
-/// LIVE names, one whose lock a job holds or one behind a link is kept, `Refuse` recorded. A folder goes into trash
-/// ([`trash`]) and is emptied ([`empty`]); an image goes by podman. Every outcome goes to LOG and is returned.
+/// What a pass reads and tells while it carries a plan out: the caller's blocking token B (a removal is file and podman
+/// work), DF and IO_FULL10 (the disk's free space and IO stall, read again at each removal), the POLICY, and LOG, which
+/// takes each outcome. A function at the argument limit carries the token in its context.
+pub struct Means<'a> {
+    pub b: &'a saman::Blocking,
+    pub df: &'a mut dyn FnMut() -> villa::Result<Df>,
+    pub io_full10: &'a mut dyn FnMut() -> f64,
+    pub policy: &'a DiskPolicy,
+    pub log: &'a mut dyn FnMut(&Evicted),
+}
+
+/// Carries out PLAN on REG's runner folder with M (runner disk spec §6.1). Steps 1 and 3 re-read M's `df` (plus the
+/// trash not yet emptied) before each removal and stop once their floor is met; steps 4 to 6 wait while M's
+/// `io_full10` is above `pace-io`, at most `pace-max`. Each item is re-checked first: one not in the register, an
+/// `unknown` one, one LIVE names, one whose lock a job holds or one behind a link is kept, `Refuse` recorded. A folder
+/// goes into trash ([`trash`]) and is emptied ([`empty`]); an image goes by podman. Every outcome goes to M's `log` and
+/// is returned.
 pub fn carry_out(
     reg: &mut Register,
     plan: &[fplan::Evict],
     live: &dyn Fn(&str) -> bool,
-    df: &mut dyn FnMut() -> villa::Result<Df>,
-    io_full10: &mut dyn FnMut() -> f64,
-    policy: &DiskPolicy,
-    log: &mut dyn FnMut(&Evicted),
+    m: &mut Means<'_>,
 ) -> Vec<Evicted> {
+    let (b2, policy) = (m.b, m.policy);
     let mut out = Vec::new();
     // the steps whose floor is met: their other removals are skipped
     let mut met: BTreeSet<u8> = BTreeSet::new();
@@ -128,7 +138,7 @@ pub fn carry_out(
             if met.contains(&e.step) {
                 continue;
             }
-            last = last.take().or_else(|| df().ok());
+            last = last.take().or_else(|| (m.df)().ok());
             if !last.is_some_and(|d| d.avail < floor) {
                 met.insert(e.step);
                 continue;
@@ -148,7 +158,7 @@ pub fn carry_out(
             ),
             Some((item, _)) => {
                 if (4..=6).contains(&e.step) {
-                    pace(io_full10, policy);
+                    pace(m.io_full10, policy);
                 }
                 let refused = if live(&e.id) {
                     refuse(reg, &e.id, e, "in use");
@@ -156,10 +166,10 @@ pub fn carry_out(
                 } else {
                     // what the filesystem gives back is the `df` delta around the removal, not the item's measured
                     // size (on btrfs `st_blocks` counts shared extents twice)
-                    let before = last.take().or_else(|| df().ok());
-                    match remove_one(reg, &e.id, e, &remove_image) {
+                    let before = last.take().or_else(|| (m.df)().ok());
+                    match remove_one(b2, reg, &e.id, e, &|id| remove_image(b2, id)) {
                         Ok(()) => {
-                            let after = df().ok();
+                            let after = (m.df)().ok();
                             freed = before
                                 .zip(after)
                                 .map(|(b, a)| a.avail.saturating_sub(b.avail));
@@ -189,7 +199,7 @@ pub fn carry_out(
             refused,
             freed,
         };
-        log(&done);
+        (m.log)(&done);
         out.push(done);
     }
     out
@@ -209,16 +219,13 @@ pub struct Told<'a> {
     pub evicting: &'a mut dyn FnMut(&[Going]),
 }
 
-/// [`carry_out`], and the hub is told (TOLD): the plan's artifact items go out in one `evicting` before any removal, and
-/// an item that a pin added since the plan names `active` or `queued` is refused at its removal.
+/// [`carry_out`] with M, and the hub is told (TOLD): the plan's artifact items go out in one `evicting` before any
+/// removal, and an item that a pin added since the plan names `active` or `queued` is refused at its removal.
 pub fn carry_out_told(
     reg: &mut Register,
     plan: &[fplan::Evict],
     told: &mut Told,
-    df: &mut dyn FnMut() -> villa::Result<Df>,
-    io_full10: &mut dyn FnMut() -> f64,
-    policy: &DiskPolicy,
-    log: &mut dyn FnMut(&Evicted),
+    m: &mut Means<'_>,
 ) -> Vec<Evicted> {
     let going: Vec<Going> = plan
         .iter()
@@ -236,7 +243,7 @@ pub fn carry_out_told(
             names(&p.active, id) || names(&p.queued, id)
         }
     };
-    carry_out(reg, plan, &now_live, df, io_full10, policy, log)
+    carry_out(reg, plan, &now_live, m)
 }
 
 /// Item ID planned for EVICT: `Doomed` (from `Kept`; one already `Doomed` stays). Any other state refuses: a held item
@@ -273,6 +280,7 @@ fn refuse(reg: &mut Register, id: &str, evict: &fplan::Evict, why: &str) {
 /// Removes item ID for EVICT: an image by RM_IMAGE (podman, with its bare id), never through trash; any other item by
 /// [`trash`] and [`empty`]. A refusal is recorded as the item's state and returned.
 pub fn remove_one(
+    b: &saman::Blocking,
     reg: &mut Register,
     id: &str,
     evict: &fplan::Evict,
@@ -286,14 +294,14 @@ pub fn remove_one(
     };
     if item.kind != ItemKind::Image {
         let image = reg.image_of(id);
-        trash(reg, id, evict)?;
+        trash(b, reg, id, evict)?;
         // an image artifact's podman image is a part of its item: it goes with the folder (artifact placement §7.1)
         if let Some(img) = image
             && let Err(e) = rm_image(bare_id(&img))
         {
             tracing::warn!(id, image = %img, error = %e, "the guard: an artifact's image stays");
         }
-        return empty(reg, id);
+        return empty(b, reg, id);
     }
     doom(reg, id, evict)?;
     match rm_image(id.strip_prefix("image:").unwrap_or("")) {
@@ -384,7 +392,7 @@ fn plain(rel: &Path) -> io::Result<()> {
 
 /// Each of PATHS (under ROOT) can be moved: a plain path whose parents hold no link and which is no link itself (one
 /// that is not there is fine). Checked before the intent is recorded, so a refusal leaves the item `Kept`.
-fn movable(root: &Path, paths: &[PathBuf]) -> io::Result<()> {
+fn movable(b: &saman::Blocking, root: &Path, paths: &[PathBuf]) -> io::Result<()> {
     for rel in paths {
         plain(rel)?;
         let from = root.join(rel);
@@ -397,7 +405,7 @@ fn movable(root: &Path, paths: &[PathBuf]) -> io::Result<()> {
             return Err(io::Error::other(format!("{} is a link", rel.display())));
         }
         let parent = from.parent().unwrap_or(root);
-        eitri::open_path(parent, eitri::Kind::Dir).map_err(io::Error::from)?;
+        eitri::open_path(b, parent, eitri::Kind::Dir).map_err(io::Error::from)?;
     }
     Ok(())
 }
@@ -429,7 +437,12 @@ fn move_into(root: &Path, paths: &[PathBuf], trash: &str) -> io::Result<()> {
 /// The first half of a folder's removal (spec §6.1): `Doomed`, then the intent recorded (`Trashed` with a fresh trash
 /// folder) before any file moves, then each of the item's paths renamed into `<root>/trash/<n>/<i>` (a slot's three
 /// paths together, under its locks; a pool folder under its partition's lock). Returns the trash folder.
-pub fn trash(reg: &mut Register, id: &str, evict: &fplan::Evict) -> io::Result<String> {
+pub fn trash(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    id: &str,
+    evict: &fplan::Evict,
+) -> io::Result<String> {
     let Some((item, rel)) = reg.get(id) else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -445,7 +458,7 @@ pub fn trash(reg: &mut Register, id: &str, evict: &fplan::Evict) -> io::Result<S
             .and_then(|()| paths_of(&item, &rel))
             .and_then(|paths| {
                 let holds = hold_for_removal(reg.root(), &item, &rel)?;
-                movable(reg.root(), &paths)?;
+                movable(b, reg.root(), &paths)?;
                 Ok((paths, holds))
             })
     };
@@ -467,8 +480,8 @@ pub fn trash(reg: &mut Register, id: &str, evict: &fplan::Evict) -> io::Result<S
 
 /// Removes ROOT/REL whole: `eitri::remove_tree`, and through `podman unshare` a tree another uid of the user's range
 /// owns (a rootless container's). Gone already counts as removed.
-fn remove_tree(root: &Path, rel: &Path) -> io::Result<()> {
-    match remove_beneath(root, rel) {
+fn remove_tree(b: &saman::Blocking, root: &Path, rel: &Path) -> io::Result<()> {
+    match remove_beneath(b, root, rel) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         r => r,
     }
@@ -476,12 +489,12 @@ fn remove_tree(root: &Path, rel: &Path) -> io::Result<()> {
 
 /// The second half: item ID's trash folder emptied (the podman-unshare fallback for another uid's tree), then `Gone`.
 /// A slot's build dir item goes with it.
-pub fn empty(reg: &mut Register, id: &str) -> io::Result<()> {
+pub fn empty(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Result<()> {
     let Some(ItemState::Trashed { trash, .. }) = reg.state(id) else {
         return Err(io::Error::other(format!("{id} is not in the trash")));
     };
     let kind = reg.get(id).map(|(i, _)| i.kind);
-    remove_tree(reg.root(), Path::new(&trash))?;
+    remove_tree(b, reg.root(), Path::new(&trash))?;
     reg.transition(id, Change::State(Event::Emptied(epoch_s())), epoch_s())
         .map_err(io::Error::other)?;
     if kind == Some(ItemKind::Slot)
@@ -496,7 +509,7 @@ pub fn empty(reg: &mut Register, id: &str) -> io::Result<()> {
 /// At start (spec §6.4): what each item's state asks, read from the register. `Making` goes into trash, `Doomed` is
 /// `Kept` again, `Trashed` renames what is still outside its trash folder and empties it, `Held` is released (the
 /// holder was this runner's, which stopped). Returns how many items it acted on.
-pub fn restart(reg: &mut Register) -> usize {
+pub fn restart(b: &saman::Blocking, reg: &mut Register) -> usize {
     let mut acted = 0;
     let now = epoch_s();
     for (id, state) in reg.states() {
@@ -525,8 +538,8 @@ pub fn restart(reg: &mut Register) -> usize {
                     reg.transition(&id, Change::State(Event::MakeFailed { evict, trash }), now)
                 })
                 .map_err(io::Error::other)
-                .and_then(|_| finish(reg, &id)),
-            RestartStep::FinishRemoval(_) => finish(reg, &id),
+                .and_then(|_| finish(b, reg, &id)),
+            RestartStep::FinishRemoval(_) => finish(b, reg, &id),
         };
         acted += 1;
         if let Err(e) = r {
@@ -538,13 +551,13 @@ pub fn restart(reg: &mut Register) -> usize {
 
 /// The rest of item ID's removal from `Trashed`: its paths renamed again (one already moved is skipped), the trash
 /// emptied.
-fn finish(reg: &mut Register, id: &str) -> io::Result<()> {
+fn finish(b: &saman::Blocking, reg: &mut Register, id: &str) -> io::Result<()> {
     let (Some((item, rel)), Some(ItemState::Trashed { trash, .. })) = (reg.get(id), reg.state(id))
     else {
         return Err(io::Error::other(format!("{id} is not in the trash")));
     };
     move_into(reg.root(), &paths_of(&item, &rel)?, &trash)?;
-    empty(reg, id)
+    empty(b, reg, id)
 }
 
 /// Waits while IO_FULL10 is above POLICY's `pace-io`, in steps of at most a second, `pace-max` at most.
@@ -580,9 +593,9 @@ fn slot_id<'a>(rel: &'a Path, parent: &str) -> io::Result<&'a str> {
 /// A tree a rootless podman container wrote belongs to another uid of the user's range (a folder of mode 000 there is
 /// the common case): the user can't open or change it. That removal goes through `podman unshare`, which enters the
 /// user's namespace where those uids are the user's own ([`remove_unshared`]).
-pub(super) fn remove_beneath(root: &Path, rel: &Path) -> io::Result<()> {
+pub(super) fn remove_beneath(b: &saman::Blocking, root: &Path, rel: &Path) -> io::Result<()> {
     match eitri::remove_tree(root, rel) {
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => remove_unshared(root, rel)
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => remove_unshared(b, root, rel)
             .map_err(|u| io::Error::new(e.kind(), format!("{e}; podman unshare: {u}"))),
         r => r,
     }
@@ -597,14 +610,14 @@ fn unshare_rm_args(path: &str) -> Vec<String> {
 
 /// Removes `root/rel` in the user's namespace. REL was checked plain (no `..`, no root) by `eitri::remove_tree`; a link
 /// as its last name is removed as a link, as `rm` does.
-fn remove_unshared(root: &Path, rel: &Path) -> io::Result<()> {
+fn remove_unshared(b: &saman::Blocking, root: &Path, rel: &Path) -> io::Result<()> {
     let path = root.join(rel);
     let path = path
         .to_str()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a UTF-8 path"))?;
     let args = unshare_rm_args(path);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = podman(&refs, PODMAN_LIMIT)?;
+    let out = podman(b, &refs, PODMAN_LIMIT)?;
     if out.status.success() {
         Ok(())
     } else {
@@ -641,18 +654,18 @@ const PODMAN_LIMIT: Duration = Duration::from_secs(120);
 const PULL_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// `podman ARGS`, stdin closed, its output captured, ended when it outlives LIMIT.
-fn podman(args: &[&str], limit: Duration) -> io::Result<crate::tool::Output> {
-    crate::tool::limited(Path::new("podman"), args, &[], limit).map_err(io::Error::other)
+fn podman(b: &saman::Blocking, args: &[&str], limit: Duration) -> io::Result<crate::tool::Output> {
+    crate::tool::limited(b, Path::new("podman"), args, &[], limit).map_err(io::Error::other)
 }
 
-fn remove_image(id: &str) -> io::Result<()> {
+fn remove_image(b2: &saman::Blocking, id: &str) -> io::Result<()> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "not an image id",
         ));
     }
-    let out = podman(&["image", "rm", id], PODMAN_LIMIT)?;
+    let out = podman(b2, &["image", "rm", id], PODMAN_LIMIT)?;
     if out.status.success() {
         Ok(())
     } else {
@@ -715,9 +728,15 @@ pub fn image_item(id: &str, reference: &str, owner: &str, now: u64) -> DiskItem 
 
 /// Pulls `reference` (checked by `check_pull`) and registers it as ours (`image_item`); returns podman's id. Jobs run
 /// `--pull=never`.
-pub fn pull(reg: &mut Register, reference: &str, allow: &[String], owner: &str) -> Result<String> {
+pub fn pull(
+    b: &saman::Blocking,
+    reg: &mut Register,
+    reference: &str,
+    allow: &[String],
+    owner: &str,
+) -> Result<String> {
     check_pull(reference, None, allow)?;
-    let out = podman(&["pull", "-q", reference], PULL_LIMIT)?;
+    let out = podman(b, &["pull", "-q", reference], PULL_LIMIT)?;
     let id = bare_id(
         String::from_utf8_lossy(&out.stdout)
             .lines()
@@ -911,151 +930,178 @@ mod tests {
     // `evicting` with the artifact (and its reason), never the job folder, while the artifact's folder is still there
     #[test]
     fn evicting_goes_out_before_the_removal() {
-        let (t, mut reg, p) = artifact_and_job();
-        let art = t.path().join(rel_of("artifact:gate:p:aa"));
-        let heard: std::cell::RefCell<Vec<(Vec<String>, bool)>> = Default::default();
-        let mut evicting = |items: &[Going]| {
-            heard.borrow_mut().push((
-                items.iter().map(|(id, _)| id.clone()).collect(),
-                art.exists(),
-            ));
-        };
-        let none = PlanPins::default();
-        let mut told = Told {
-            live: &|_| false,
-            pins: &|| none.clone(),
-            evicting: &mut evicting,
-        };
-        let below = Df {
-            total: 500 * GB,
-            avail: GB,
-        };
-        let done = carry_out_told(
-            &mut reg,
-            &p,
-            &mut told,
-            &mut || Ok(below),
-            &mut calm,
-            &pol(),
-            &mut |_| {},
-        );
-        assert_eq!(
-            heard.into_inner(),
-            vec![(vec!["artifact:gate:p:aa".to_string()], true)],
-            "told once, before the removal"
-        );
-        assert!(done.iter().all(|d| d.refused.is_none()), "{done:?}");
-        assert!(!art.exists());
+        saman::entry(|b| {
+            let (t, mut reg, p) = artifact_and_job();
+            let art = t.path().join(rel_of("artifact:gate:p:aa"));
+            let heard: std::cell::RefCell<Vec<(Vec<String>, bool)>> = Default::default();
+            let mut evicting = |items: &[Going]| {
+                heard.borrow_mut().push((
+                    items.iter().map(|(id, _)| id.clone()).collect(),
+                    art.exists(),
+                ));
+            };
+            let none = PlanPins::default();
+            let mut told = Told {
+                live: &|_| false,
+                pins: &|| none.clone(),
+                evicting: &mut evicting,
+            };
+            let below = Df {
+                total: 500 * GB,
+                avail: GB,
+            };
+            let done = carry_out_told(
+                &mut reg,
+                &p,
+                &mut told,
+                &mut Means {
+                    b,
+                    df: &mut || Ok(below),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
+            );
+            assert_eq!(
+                heard.into_inner(),
+                vec![(vec!["artifact:gate:p:aa".to_string()], true)],
+                "told once, before the removal"
+            );
+            assert!(done.iter().all(|d| d.refused.is_none()), "{done:?}");
+            assert!(!art.exists());
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root (spec §7.2, Review Focus 3): a consumer entered after the plan: the hub's pins now name the item
     // queued; its removal is refused and the folder stays; an item no pin names goes
     #[test]
     fn a_newly_queued_item_is_refused_at_removal() {
-        let (t, mut reg, p) = artifact_and_job();
-        let now_pinned = plan_pins(&[], &["artifact:gate:p:aa"], &[]);
-        let mut told = Told {
-            live: &|_| false,
-            pins: &|| now_pinned.clone(),
-            evicting: &mut |_| {},
-        };
-        let below = Df {
-            total: 500 * GB,
-            avail: GB,
-        };
-        let done = carry_out_told(
-            &mut reg,
-            &p,
-            &mut told,
-            &mut || Ok(below),
-            &mut calm,
-            &pol(),
-            &mut |_| {},
-        );
-        let art = done
-            .iter()
-            .find(|d| d.id == "artifact:gate:p:aa")
-            .expect("the artifact's outcome");
-        assert!(art.refused.is_some(), "{art:?}");
-        assert!(t.path().join(rel_of("artifact:gate:p:aa")).exists());
-        assert!(!t.path().join(rel_of("jobs/a.1")).exists());
+        saman::entry(|b| {
+            let (t, mut reg, p) = artifact_and_job();
+            let now_pinned = plan_pins(&[], &["artifact:gate:p:aa"], &[]);
+            let mut told = Told {
+                live: &|_| false,
+                pins: &|| now_pinned.clone(),
+                evicting: &mut |_| {},
+            };
+            let below = Df {
+                total: 500 * GB,
+                avail: GB,
+            };
+            let done = carry_out_told(
+                &mut reg,
+                &p,
+                &mut told,
+                &mut Means {
+                    b,
+                    df: &mut || Ok(below),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
+            );
+            let art = done
+                .iter()
+                .find(|d| d.id == "artifact:gate:p:aa")
+                .expect("the artifact's outcome");
+            assert!(art.refused.is_some(), "{art:?}");
+            assert!(t.path().join(rel_of("artifact:gate:p:aa")).exists());
+            assert!(!t.path().join(rel_of("jobs/a.1")).exists());
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root (spec §6.2, §7.2): an item a copy reads is held: no pass plans it and an order for it is refused;
     // once the copy ends it is at rest, and the next pass plans it
     #[test]
     fn an_exported_item_is_active_until_the_copy_ends() {
-        let (t, mut reg, p) = artifact_and_job();
-        let id = "artifact:gate:p:aa";
-        crate::artifact::export::hold(&mut reg, id, "copy-1", NOW).unwrap();
-        let planned = plan_pass(&reg, &pol(), &pass_at(0, false), &PlanPins::default());
-        assert!(!plan_ids(&planned).contains(&id), "{planned:?}");
-        let below = Df {
-            total: 500 * GB,
-            avail: GB,
-        };
-        let done = carry_out(
-            &mut reg,
-            &p,
-            &|_| false,
-            &mut || Ok(below),
-            &mut calm,
-            &pol(),
-            &mut |_| {},
-        );
-        let art = done.iter().find(|d| d.id == id).expect("its outcome");
-        assert!(art.refused.is_some(), "{art:?}");
-        assert!(t.path().join(rel_of(id)).exists());
-        crate::artifact::export::release(&mut reg, id, NOW + 1).unwrap();
-        let planned = plan_pass(&reg, &pol(), &pass_at(0, false), &PlanPins::default());
-        assert!(plan_ids(&planned).contains(&id), "{planned:?}");
+        saman::entry(|b| {
+            let (t, mut reg, p) = artifact_and_job();
+            let id = "artifact:gate:p:aa";
+            crate::artifact::export::hold(&mut reg, id, "copy-1", NOW).unwrap();
+            let planned = plan_pass(&reg, &pol(), &pass_at(0, false), &PlanPins::default());
+            assert!(!plan_ids(&planned).contains(&id), "{planned:?}");
+            let below = Df {
+                total: 500 * GB,
+                avail: GB,
+            };
+            let done = carry_out(
+                &mut reg,
+                &p,
+                &|_| false,
+                &mut Means {
+                    b,
+                    df: &mut || Ok(below),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
+            );
+            let art = done.iter().find(|d| d.id == id).expect("its outcome");
+            assert!(art.refused.is_some(), "{art:?}");
+            assert!(t.path().join(rel_of(id)).exists());
+            crate::artifact::export::release(&mut reg, id, NOW + 1).unwrap();
+            let planned = plan_pass(&reg, &pol(), &pass_at(0, false), &PlanPins::default());
+            assert!(plan_ids(&planned).contains(&id), "{planned:?}");
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root; a fixture df
     #[test]
     fn it_stops_once_the_floor_is_met() {
-        let items = [
-            item("jobs/a.1", ItemKind::JobFolder, 4 * DAY),
-            item("jobs/b.1", ItemKind::JobFolder, 4 * DAY),
-            item("jobs/c.1", ItemKind::JobFolder, 4 * DAY),
-        ];
-        let (t, mut reg) = folder(&items);
-        let p = plan_pass(&reg, &pol(), &pass_at(0, false), &PlanPins::default());
-        assert_eq!(p.len(), 3);
-        // below the stop floor at first; the first removal frees enough: df reads above it from then on
-        let below = Df {
-            total: 500 * GB,
-            avail: GB,
-        };
-        let mut reads = vec![high(), high(), below];
-        let done = carry_out(
-            &mut reg,
-            &p,
-            &|_| false,
-            &mut || Ok(reads.pop().unwrap()),
-            &mut calm,
-            &pol(),
-            &mut |_| {},
-        );
-        assert_eq!(done.len(), 1);
-        assert_eq!(done[0].refused, None);
-        assert_eq!(reg.items().len(), 2);
-        let left = items
-            .iter()
-            .filter(|i| t.path().join("jobs").join(i.id.replace('/', "_")).exists())
-            .count();
-        assert_eq!(left, 2);
-        // a df that fails stops the floor's removals too
-        let again = carry_out(
-            &mut reg,
-            &p[1..],
-            &|_| false,
-            &mut || Err(villa::Error::io("statvfs")),
-            &mut calm,
-            &pol(),
-            &mut |_| {},
-        );
-        assert!(again.is_empty());
+        saman::entry(|b| {
+            let items = [
+                item("jobs/a.1", ItemKind::JobFolder, 4 * DAY),
+                item("jobs/b.1", ItemKind::JobFolder, 4 * DAY),
+                item("jobs/c.1", ItemKind::JobFolder, 4 * DAY),
+            ];
+            let (t, mut reg) = folder(&items);
+            let p = plan_pass(&reg, &pol(), &pass_at(0, false), &PlanPins::default());
+            assert_eq!(p.len(), 3);
+            // below the stop floor at first; the first removal frees enough: df reads above it from then on
+            let below = Df {
+                total: 500 * GB,
+                avail: GB,
+            };
+            let mut reads = vec![high(), high(), below];
+            let done = carry_out(
+                &mut reg,
+                &p,
+                &|_| false,
+                &mut Means {
+                    b,
+                    df: &mut || Ok(reads.pop().unwrap()),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
+            );
+            assert_eq!(done.len(), 1);
+            assert_eq!(done[0].refused, None);
+            assert_eq!(reg.items().len(), 2);
+            let left = items
+                .iter()
+                .filter(|i| t.path().join("jobs").join(i.id.replace('/', "_")).exists())
+                .count();
+            assert_eq!(left, 2);
+            // a df that fails stops the floor's removals too
+            let again = carry_out(
+                &mut reg,
+                &p[1..],
+                &|_| false,
+                &mut Means {
+                    b,
+                    df: &mut || Err(villa::Error::io("statvfs")),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
+            );
+            assert!(again.is_empty());
+        })
+        .unwrap();
     }
 
     // [D] in-memory register (spec §5.3 step 3): the image class over its share below F_low: what the newest two of
@@ -1103,40 +1149,46 @@ mod tests {
     // goes whole, between jobs and above the floors; a user's pin keeps it
     #[test]
     fn a_cache_over_its_budget_is_trimmed_above_the_floor() {
-        let items = [
-            cache("cache:over2", JobTrust::Public, 21 * GB, 4 * DAY),
-            cache("cache:over", JobTrust::Public, 15 * GB, 4 * DAY),
-            DiskItem {
-                budget_bytes: None,
-                ..cache("cache:unbudgeted", JobTrust::Public, 90 * GB, 4 * DAY)
-            },
-            cache("cache:over2-pinned", JobTrust::Public, 21 * GB, 4 * DAY),
-        ];
-        let (t, mut reg) = folder(&items);
-        let p = pol();
-        let pins = plan_pins(&[], &[], &["cache:over2-pinned"]);
-        let plan = plan_pass(&reg, &p, &pass_at(400 * GB, true), &pins);
-        assert_eq!(plan_ids(&plan), ["cache:over2"], "{plan:?}");
-        assert_eq!(
-            (plan[0].step, &plan[0].why),
-            (4, &fplan::Why::Budget(ItemKind::Cache))
-        );
-        // jobs start: steps 4 to 6 wait
-        assert!(plan_pass(&reg, &p, &pass_at(400 * GB, false), &pins).is_empty());
-        let done = carry_out(
-            &mut reg,
-            &plan,
-            &|_| false,
-            &mut || Ok(high()),
-            &mut calm,
-            &p,
-            &mut |_| {},
-        );
-        assert_eq!(done.len(), 1);
-        assert_eq!(done[0].refused, None);
-        assert!(!t.path().join("jobs/cache_over2").exists());
-        assert!(t.path().join("jobs/cache_over/x").exists());
-        assert!(reg.get("cache:over2").is_none());
+        saman::entry(|b| {
+            let items = [
+                cache("cache:over2", JobTrust::Public, 21 * GB, 4 * DAY),
+                cache("cache:over", JobTrust::Public, 15 * GB, 4 * DAY),
+                DiskItem {
+                    budget_bytes: None,
+                    ..cache("cache:unbudgeted", JobTrust::Public, 90 * GB, 4 * DAY)
+                },
+                cache("cache:over2-pinned", JobTrust::Public, 21 * GB, 4 * DAY),
+            ];
+            let (t, mut reg) = folder(&items);
+            let p = pol();
+            let pins = plan_pins(&[], &[], &["cache:over2-pinned"]);
+            let plan = plan_pass(&reg, &p, &pass_at(400 * GB, true), &pins);
+            assert_eq!(plan_ids(&plan), ["cache:over2"], "{plan:?}");
+            assert_eq!(
+                (plan[0].step, &plan[0].why),
+                (4, &fplan::Why::Budget(ItemKind::Cache))
+            );
+            // jobs start: steps 4 to 6 wait
+            assert!(plan_pass(&reg, &p, &pass_at(400 * GB, false), &pins).is_empty());
+            let done = carry_out(
+                &mut reg,
+                &plan,
+                &|_| false,
+                &mut Means {
+                    b,
+                    df: &mut || Ok(high()),
+                    io_full10: &mut calm,
+                    policy: &p,
+                    log: &mut |_| {},
+                },
+            );
+            assert_eq!(done.len(), 1);
+            assert_eq!(done[0].refused, None);
+            assert!(!t.path().join("jobs/cache_over2").exists());
+            assert!(t.path().join("jobs/cache_over/x").exists());
+            assert!(reg.get("cache:over2").is_none());
+        })
+        .unwrap();
     }
 
     fn evict(id: &str, step: u8) -> fplan::Evict {
@@ -1160,197 +1212,212 @@ mod tests {
     // empties the trash; only then is the item gone
     #[test]
     fn a_removal_is_a_rename_then_an_empty() {
-        let items = [item("jobs/a.1", ItemKind::JobFolder, 4 * DAY)];
-        let (t, mut reg) = folder(&items);
-        let e = evict("jobs/a.1", 3);
-        let tr = trash(&mut reg, "jobs/a.1", &e).unwrap();
-        assert_eq!(trashed(&reg, "jobs/a.1").as_deref(), Some(tr.as_str()));
-        assert!(tr.starts_with("trash/"), "{tr}");
-        assert!(!t.path().join("jobs/jobs_a.1").exists(), "renamed away");
-        assert!(t.path().join(&tr).join("0/x").exists(), "into the trash");
-        // the record is on disk: another process reads it
-        assert!(trashed(&Register::open(t.path()).unwrap(), "jobs/a.1").is_some());
-        empty(&mut reg, "jobs/a.1").unwrap();
-        assert!(!t.path().join(&tr).exists(), "the trash is emptied");
-        assert!(reg.get("jobs/a.1").is_none(), "and the item is gone");
+        saman::entry(|b| {
+            let items = [item("jobs/a.1", ItemKind::JobFolder, 4 * DAY)];
+            let (t, mut reg) = folder(&items);
+            let e = evict("jobs/a.1", 3);
+            let tr = trash(b, &mut reg, "jobs/a.1", &e).unwrap();
+            assert_eq!(trashed(&reg, "jobs/a.1").as_deref(), Some(tr.as_str()));
+            assert!(tr.starts_with("trash/"), "{tr}");
+            assert!(!t.path().join("jobs/jobs_a.1").exists(), "renamed away");
+            assert!(t.path().join(&tr).join("0/x").exists(), "into the trash");
+            // the record is on disk: another process reads it
+            assert!(trashed(&Register::open(t.path()).unwrap(), "jobs/a.1").is_some());
+            empty(b, &mut reg, "jobs/a.1").unwrap();
+            assert!(!t.path().join(&tr).exists(), "the trash is emptied");
+            assert!(reg.get("jobs/a.1").is_none(), "and the item is gone");
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root (spec §6.4): a crash after the record and before the rename: the restart renames again and empties;
     // a planned item no file of which moved is kept again; one being made goes into the trash
     #[test]
     fn a_crash_between_record_and_rename_renames_again() {
-        use forseti::disk::state::{Event, ItemState, KeptWhy};
-        let items = [
-            item("jobs/a.1", ItemKind::JobFolder, 4 * DAY),
-            item("jobs/b.1", ItemKind::JobFolder, 4 * DAY),
-        ];
-        let (t, mut reg) = folder(&items);
-        let e = evict("jobs/a.1", 3);
-        reg.transition("jobs/a.1", Change::State(Event::Plan(e.clone())), NOW)
+        saman::entry(|b| {
+            use forseti::disk::state::{Event, ItemState, KeptWhy};
+            let items = [
+                item("jobs/a.1", ItemKind::JobFolder, 4 * DAY),
+                item("jobs/b.1", ItemKind::JobFolder, 4 * DAY),
+            ];
+            let (t, mut reg) = folder(&items);
+            let e = evict("jobs/a.1", 3);
+            reg.transition("jobs/a.1", Change::State(Event::Plan(e.clone())), NOW)
+                .unwrap();
+            let name = reg.next_trash().unwrap();
+            reg.transition("jobs/a.1", Change::State(Event::Renamed(name.clone())), NOW)
+                .unwrap();
+            reg.transition(
+                "jobs/b.1",
+                Change::State(Event::Plan(evict("jobs/b.1", 3))),
+                NOW,
+            )
             .unwrap();
-        let name = reg.next_trash().unwrap();
-        reg.transition("jobs/a.1", Change::State(Event::Renamed(name.clone())), NOW)
+            fs::create_dir_all(t.path().join("jobs/half")).unwrap();
+            reg.transition(
+                "jobs/half",
+                Change::Add {
+                    item: item("jobs/half", ItemKind::JobFolder, 0),
+                    rel: PathBuf::from("jobs/half"),
+                    making: true,
+                },
+                NOW,
+            )
             .unwrap();
-        reg.transition(
-            "jobs/b.1",
-            Change::State(Event::Plan(evict("jobs/b.1", 3))),
-            NOW,
-        )
+            // the crash: nothing was renamed
+            assert!(t.path().join("jobs/jobs_a.1/x").exists());
+            let mut again = Register::open(t.path()).unwrap();
+            assert_eq!(restart(b, &mut again), 3);
+            assert!(!t.path().join("jobs/jobs_a.1").exists());
+            assert!(!t.path().join(&name).exists());
+            assert!(again.get("jobs/a.1").is_none());
+            assert_eq!(
+                again.state("jobs/b.1"),
+                Some(ItemState::Kept {
+                    why: KeptWhy::InBudget
+                })
+            );
+            assert!(t.path().join("jobs/jobs_b.1/x").exists());
+            assert!(!t.path().join("jobs/half").exists());
+            assert!(again.get("jobs/half").is_none());
+            // a second restart finds nothing to do
+            assert_eq!(restart(b, &mut again), 0);
+        })
         .unwrap();
-        fs::create_dir_all(t.path().join("jobs/half")).unwrap();
-        reg.transition(
-            "jobs/half",
-            Change::Add {
-                item: item("jobs/half", ItemKind::JobFolder, 0),
-                rel: PathBuf::from("jobs/half"),
-                making: true,
-            },
-            NOW,
-        )
-        .unwrap();
-        // the crash: nothing was renamed
-        assert!(t.path().join("jobs/jobs_a.1/x").exists());
-        let mut again = Register::open(t.path()).unwrap();
-        assert_eq!(restart(&mut again), 3);
-        assert!(!t.path().join("jobs/jobs_a.1").exists());
-        assert!(!t.path().join(&name).exists());
-        assert!(again.get("jobs/a.1").is_none());
-        assert_eq!(
-            again.state("jobs/b.1"),
-            Some(ItemState::Kept {
-                why: KeptWhy::InBudget
-            })
-        );
-        assert!(t.path().join("jobs/jobs_b.1/x").exists());
-        assert!(!t.path().join("jobs/half").exists());
-        assert!(again.get("jobs/half").is_none());
-        // a second restart finds nothing to do
-        assert_eq!(restart(&mut again), 0);
     }
 
     // [D] tmpfs root (spec §6.1): an image goes by podman's `image rm`, never through the trash
     #[test]
     fn an_image_goes_by_podman_and_never_through_trash() {
-        let t = tempfile::tempdir().unwrap();
-        let mut reg = Register::open(t.path()).unwrap();
-        let hex = "ab".repeat(32);
-        reg.add(
-            image_item(&hex, "q.io/a@sha256:00", "p", NOW - 4 * DAY),
-            Path::new(""),
-        )
-        .unwrap();
-        let id = format!("image:{hex}");
-        let asked = std::cell::RefCell::new(Vec::new());
-        remove_one(&mut reg, &id, &evict(&id, 3), &|i| {
-            asked.borrow_mut().push(i.to_string());
-            Ok(())
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut reg = Register::open(t.path()).unwrap();
+            let hex = "ab".repeat(32);
+            reg.add(
+                image_item(&hex, "q.io/a@sha256:00", "p", NOW - 4 * DAY),
+                Path::new(""),
+            )
+            .unwrap();
+            let id = format!("image:{hex}");
+            let asked = std::cell::RefCell::new(Vec::new());
+            remove_one(b, &mut reg, &id, &evict(&id, 3), &|i| {
+                asked.borrow_mut().push(i.to_string());
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(*asked.borrow(), std::slice::from_ref(&hex));
+            assert!(reg.get(&id).is_none());
+            assert!(!t.path().join("trash").exists(), "no trash for an image");
+            // podman refuses: the image is kept, with the reason
+            reg.add(
+                image_item(&hex, "q.io/a@sha256:00", "p", NOW - 4 * DAY),
+                Path::new(""),
+            )
+            .unwrap();
+            let r = remove_one(b, &mut reg, &id, &evict(&id, 3), &|_| {
+                Err(io::Error::other("image is in use by a container"))
+            });
+            assert!(r.is_err());
+            assert!(matches!(
+                reg.state(&id),
+                Some(forseti::disk::state::ItemState::Kept {
+                    why: forseti::disk::state::KeptWhy::Refused(_)
+                })
+            ));
         })
         .unwrap();
-        assert_eq!(*asked.borrow(), std::slice::from_ref(&hex));
-        assert!(reg.get(&id).is_none());
-        assert!(!t.path().join("trash").exists(), "no trash for an image");
-        // podman refuses: the image is kept, with the reason
-        reg.add(
-            image_item(&hex, "q.io/a@sha256:00", "p", NOW - 4 * DAY),
-            Path::new(""),
-        )
-        .unwrap();
-        let r = remove_one(&mut reg, &id, &evict(&id, 3), &|_| {
-            Err(io::Error::other("image is in use by a container"))
-        });
-        assert!(r.is_err());
-        assert!(matches!(
-            reg.state(&id),
-            Some(forseti::disk::state::ItemState::Kept {
-                why: forseti::disk::state::KeptWhy::Refused(_)
-            })
-        ));
     }
 
     // [D] tmpfs root, real flocks (spec §6.1): a slot's checkout, git dir and build dir go into one trash folder, its
     // build dir's item with it
     #[test]
     fn a_slot_and_its_git_and_build_dirs_go_together() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let mut reg = Register::open(root).unwrap();
-        for d in ["slots", "slots-git", "slots-target"] {
-            fs::create_dir_all(root.join(d).join("s1").join("x")).unwrap();
-        }
-        reg.add(
-            item("slot:s1", ItemKind::Slot, 4 * DAY),
-            Path::new("slots/s1"),
-        )
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let mut reg = Register::open(root).unwrap();
+            for d in ["slots", "slots-git", "slots-target"] {
+                fs::create_dir_all(root.join(d).join("s1").join("x")).unwrap();
+            }
+            reg.add(
+                item("slot:s1", ItemKind::Slot, 4 * DAY),
+                Path::new("slots/s1"),
+            )
+            .unwrap();
+            reg.add(
+                item("build:s1", ItemKind::BuildDir, 4 * DAY),
+                Path::new("slots-target/s1"),
+            )
+            .unwrap();
+            // a job reads the slot: nothing moves
+            let reader = Locks::of(&slot_paths(root, "s1").unwrap()).read().unwrap();
+            assert!(trash(b, &mut reg, "slot:s1", &evict("slot:s1", 3)).is_err());
+            assert!(root.join("slots/s1/x").exists());
+            drop(reader);
+            let tr = trash(b, &mut reg, "slot:s1", &evict("slot:s1", 3)).unwrap();
+            for d in ["slots", "slots-git", "slots-target"] {
+                assert!(!root.join(d).join("s1").exists(), "{d}");
+            }
+            let moved: Vec<bool> = (0..3)
+                .map(|i| root.join(&tr).join(i.to_string()).join("x").exists())
+                .collect();
+            assert_eq!(moved, [true, true, true]);
+            empty(b, &mut reg, "slot:s1").unwrap();
+            assert!(reg.get("slot:s1").is_none());
+            assert!(reg.get("build:s1").is_none());
+            assert!(!root.join(&tr).exists());
+        })
         .unwrap();
-        reg.add(
-            item("build:s1", ItemKind::BuildDir, 4 * DAY),
-            Path::new("slots-target/s1"),
-        )
-        .unwrap();
-        // a job reads the slot: nothing moves
-        let reader = Locks::of(&slot_paths(root, "s1").unwrap()).read().unwrap();
-        assert!(trash(&mut reg, "slot:s1", &evict("slot:s1", 3)).is_err());
-        assert!(root.join("slots/s1/x").exists());
-        drop(reader);
-        let tr = trash(&mut reg, "slot:s1", &evict("slot:s1", 3)).unwrap();
-        for d in ["slots", "slots-git", "slots-target"] {
-            assert!(!root.join(d).join("s1").exists(), "{d}");
-        }
-        let moved: Vec<bool> = (0..3)
-            .map(|i| root.join(&tr).join(i.to_string()).join("x").exists())
-            .collect();
-        assert_eq!(moved, [true, true, true]);
-        empty(&mut reg, "slot:s1").unwrap();
-        assert!(reg.get("slot:s1").is_none());
-        assert!(reg.get("build:s1").is_none());
-        assert!(!root.join(&tr).exists());
     }
 
     // [D] tmpfs root, real flocks (spec §6.1): a pool folder may go now, under its partition's lock: a borrow that holds
     // the lock, or a job that holds the folder, keeps it
     #[test]
     fn a_pool_folder_goes_under_its_partition_lock() {
-        use crate::sync::outputs::{Pool, PoolSlot};
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let mut pool = Pool::open(root, 2, 80 * GB).unwrap();
-        let k = PoolSlot {
-            project: "p".into(),
-            trust: JobTrust::Private,
-            role: forseti::Role::Author,
-            toolchain: "tc".into(),
-            output: "target".into(),
-            lock: None,
-        };
-        let decl = forseti::OutputDecl {
-            name: "target".into(),
-            path: "target".into(),
-            point: forseti::Point::Env("OUT".into()),
-            mtime: false,
-            reuse: forseti::Reuse::Always,
-            trim: Default::default(),
-        };
-        let src = tempfile::tempdir().unwrap();
-        let lease = pool.borrow(&k, &decl, src.path(), "w", &[]).unwrap();
-        let id = lease.id.clone();
-        let dir = lease.path.parent().unwrap().to_path_buf();
-        // held by a job: kept
-        let mut reg = Register::open(root).unwrap();
-        assert!(trash(&mut reg, &id, &evict(&id, 3)).is_err());
-        assert!(dir.exists());
-        pool.release(lease, "w", &[]).unwrap();
-        // a borrow holds the partition: kept
-        let gate = eitri::open_lock(&dir.parent().unwrap().join("lock"), 0o600).unwrap();
-        rustix::fs::flock(&gate, rustix::fs::FlockOperation::LockExclusive).unwrap();
-        let mut reg = Register::open(root).unwrap();
-        assert!(trash(&mut reg, &id, &evict(&id, 3)).is_err());
-        assert!(dir.exists());
-        drop(gate);
-        let tr = trash(&mut reg, &id, &evict(&id, 3)).unwrap();
-        assert!(!dir.exists());
-        empty(&mut reg, &id).unwrap();
-        assert!(!root.join(&tr).exists());
-        assert!(reg.get(&id).is_none());
+        saman::entry(|b| {
+            use crate::sync::outputs::{Pool, PoolSlot};
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let mut pool = Pool::open(root, 2, 80 * GB).unwrap();
+            let k = PoolSlot {
+                project: "p".into(),
+                trust: JobTrust::Private,
+                role: forseti::Role::Author,
+                toolchain: "tc".into(),
+                output: "target".into(),
+                lock: None,
+            };
+            let decl = forseti::OutputDecl {
+                name: "target".into(),
+                path: "target".into(),
+                point: forseti::Point::Env("OUT".into()),
+                mtime: false,
+                reuse: forseti::Reuse::Always,
+                trim: Default::default(),
+            };
+            let src = tempfile::tempdir().unwrap();
+            let lease = pool.borrow(&k, &decl, src.path(), "w", &[]).unwrap();
+            let id = lease.id.clone();
+            let dir = lease.path.parent().unwrap().to_path_buf();
+            // held by a job: kept
+            let mut reg = Register::open(root).unwrap();
+            assert!(trash(b, &mut reg, &id, &evict(&id, 3)).is_err());
+            assert!(dir.exists());
+            pool.release(b, lease, "w", &[]).unwrap();
+            // a borrow holds the partition: kept
+            let gate = eitri::open_lock(&dir.parent().unwrap().join("lock"), 0o600).unwrap();
+            rustix::fs::flock(&gate, rustix::fs::FlockOperation::LockExclusive).unwrap();
+            let mut reg = Register::open(root).unwrap();
+            assert!(trash(b, &mut reg, &id, &evict(&id, 3)).is_err());
+            assert!(dir.exists());
+            drop(gate);
+            let tr = trash(b, &mut reg, &id, &evict(&id, 3)).unwrap();
+            assert!(!dir.exists());
+            empty(b, &mut reg, &id).unwrap();
+            assert!(!root.join(&tr).exists());
+            assert!(reg.get(&id).is_none());
+        })
+        .unwrap();
     }
 
     /// A removal the hub ordered (no floor: carried out whatever the free space).
@@ -1367,184 +1434,196 @@ mod tests {
     // [D] tmpfs root, real flocks (RF1)
     #[test]
     fn a_held_slot_is_never_evicted_even_when_ordered() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let mut reg = Register::open(root).unwrap();
-        for sid in ["read", "built", "live", "free"] {
-            for d in ["slots", "slots-git", "slots-target"] {
-                fs::create_dir_all(root.join(d).join(sid).join("x")).unwrap();
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let mut reg = Register::open(root).unwrap();
+            for sid in ["read", "built", "live", "free"] {
+                for d in ["slots", "slots-git", "slots-target"] {
+                    fs::create_dir_all(root.join(d).join(sid).join("x")).unwrap();
+                }
+                reg.add(
+                    item(&format!("slot:{sid}"), ItemKind::Slot, 9 * DAY),
+                    &Path::new("slots").join(sid),
+                )
+                .unwrap();
+                reg.add(
+                    item(&format!("build:{sid}"), ItemKind::BuildDir, 9 * DAY),
+                    &Path::new("slots-target").join(sid),
+                )
+                .unwrap();
             }
-            reg.add(
-                item(&format!("slot:{sid}"), ItemKind::Slot, 9 * DAY),
-                &Path::new("slots").join(sid),
-            )
-            .unwrap();
-            reg.add(
-                item(&format!("build:{sid}"), ItemKind::BuildDir, 9 * DAY),
-                &Path::new("slots-target").join(sid),
-            )
-            .unwrap();
-        }
-        let p = |sid: &str| slot_paths(root, sid).unwrap();
-        let reader = Locks::of(&p("read")).read().unwrap();
-        let builder = Locks::of(&p("built")).target().unwrap();
-        let order: Vec<fplan::Evict> = ["read", "built", "live", "free"]
-            .iter()
-            .flat_map(|sid| {
+            let p = |sid: &str| slot_paths(root, sid).unwrap();
+            let reader = Locks::of(&p("read")).read().unwrap();
+            let builder = Locks::of(&p("built")).target().unwrap();
+            let order: Vec<fplan::Evict> = ["read", "built", "live", "free"]
+                .iter()
+                .flat_map(|sid| {
+                    [
+                        ordered(&format!("build:{sid}")),
+                        ordered(&format!("slot:{sid}")),
+                    ]
+                })
+                .collect();
+            let mut logged = Vec::new();
+            let done = carry_out(
+                &mut reg,
+                &order,
+                &|id| id.ends_with(":live"),
+                &mut Means {
+                    b,
+                    df: &mut || Ok(low()),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |e| logged.push(e.clone()),
+                },
+            );
+            drop((reader, builder));
+            assert_eq!(done, logged, "every outcome is logged");
+            let kept: Vec<&str> = done
+                .iter()
+                .filter(|e| e.refused.is_some())
+                .map(|e| e.id.as_str())
+                .collect();
+            assert_eq!(
+                kept,
                 [
-                    ordered(&format!("build:{sid}")),
-                    ordered(&format!("slot:{sid}")),
+                    "build:read",
+                    "slot:read",
+                    "build:built",
+                    "slot:built",
+                    "build:live",
+                    "slot:live"
                 ]
-            })
-            .collect();
-        let mut logged = Vec::new();
-        let done = carry_out(
-            &mut reg,
-            &order,
-            &|id| id.ends_with(":live"),
-            &mut || Ok(low()),
-            &mut calm,
-            &pol(),
-            &mut |e| logged.push(e.clone()),
-        );
-        drop((reader, builder));
-        assert_eq!(done, logged, "every outcome is logged");
-        let kept: Vec<&str> = done
-            .iter()
-            .filter(|e| e.refused.is_some())
-            .map(|e| e.id.as_str())
-            .collect();
-        assert_eq!(
-            kept,
-            [
-                "build:read",
-                "slot:read",
-                "build:built",
-                "slot:built",
-                "build:live",
-                "slot:live"
-            ]
-        );
-        for sid in ["read", "built", "live"] {
-            for d in ["slots", "slots-git", "slots-target"] {
-                assert!(root.join(d).join(sid).join("x").exists(), "{d}/{sid}");
+            );
+            for sid in ["read", "built", "live"] {
+                for d in ["slots", "slots-git", "slots-target"] {
+                    assert!(root.join(d).join(sid).join("x").exists(), "{d}/{sid}");
+                }
             }
-        }
-        for d in ["slots", "slots-git", "slots-target"] {
-            assert!(!root.join(d).join("free").exists(), "{d}/free");
-        }
-        assert!(reg.get("slot:free").is_none() && reg.get("build:free").is_none());
-        assert!(reg.get("slot:read").is_some());
+            for d in ["slots", "slots-git", "slots-target"] {
+                assert!(!root.join(d).join("free").exists(), "{d}/free");
+            }
+            assert!(reg.get("slot:free").is_none() && reg.get("build:free").is_none());
+            assert!(reg.get("slot:read").is_some());
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root
     #[test]
     fn an_item_behind_a_symlink_or_outside_the_root_is_never_removed() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path().join("runner");
-        let outside = t.path().join("outside");
-        fs::create_dir_all(outside.join("x")).unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&outside.join("sentinel")),
-            "keep\n".as_bytes(),
-        )
-        .unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&outside.join("x/sentinel")),
-            "keep\n".as_bytes(),
-        )
-        .unwrap();
-        fs::create_dir_all(root.join("jobs/a.1")).unwrap();
-        // links a job could leave in its folder: removed as links, never followed
-        std::os::unix::fs::symlink(&outside, root.join("jobs/a.1/dir-link")).unwrap();
-        std::os::unix::fs::symlink(outside.join("sentinel"), root.join("jobs/a.1/file-link"))
-            .unwrap();
-        // a link where the runner's own folder belongs
-        std::os::unix::fs::symlink(&outside, root.join("artifacts")).unwrap();
-        let mut reg = Register::open(&root).unwrap();
-        reg.add(
-            item("jobs/a.1", ItemKind::JobFolder, 9 * DAY),
-            Path::new("jobs/a.1"),
-        )
-        .unwrap();
-        reg.add(
-            item("artifacts/x", ItemKind::Artifact, 9 * DAY),
-            Path::new("artifacts/x"),
-        )
-        .unwrap();
-        reg.add(
-            item("slot:x", ItemKind::Slot, 9 * DAY),
-            Path::new("slots/x"),
-        )
-        .unwrap();
-        // a register edited by hand to name paths outside the folder: the guard refuses them as it finds them
-        let text = eitri::read_string(
-            std::path::Path::new(&root.join(super::super::register::FILE)),
-            eitri::SMALL_FILE,
-        )
-        .unwrap();
-        let text = text.replacen("\"slots/x\"", "\"../outside/x\"", 1);
-        eitri::replace_file(
-            std::path::Path::new(&root.join(super::super::register::FILE)),
-            AsRef::<[u8]>::as_ref(&text),
-        )
-        .unwrap();
-        let mut reg = Register::open(&root).unwrap();
-        let mut hand = reg.get("slot:x").unwrap().0;
-        hand.id = "abs".into();
-        hand.kind = ItemKind::Output;
-        let text = eitri::read_string(
-            std::path::Path::new(&root.join(super::super::register::FILE)),
-            eitri::SMALL_FILE,
-        )
-        .unwrap();
-        let entry = serde_json::json!({"item": hand, "rel": outside.join("x")});
-        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        v["items"].as_array_mut().unwrap().push(entry);
-        eitri::replace_file(
-            std::path::Path::new(&root.join(super::super::register::FILE)),
-            AsRef::<[u8]>::as_ref(&v.to_string()),
-        )
-        .unwrap();
-        reg = Register::open(&root).unwrap();
-
-        let order: Vec<fplan::Evict> = ["jobs/a.1", "artifacts/x", "slot:x", "abs"]
-            .iter()
-            .map(|id| ordered(id))
-            .collect();
-        let done = carry_out(
-            &mut reg,
-            &order,
-            &|_| false,
-            &mut || Ok(low()),
-            &mut calm,
-            &pol(),
-            &mut |_| {},
-        );
-        let refused: Vec<&str> = done
-            .iter()
-            .filter(|e| e.refused.is_some())
-            .map(|e| e.id.as_str())
-            .collect();
-        assert_eq!(refused, ["artifacts/x", "slot:x", "abs"], "{done:?}");
-        assert!(!root.join("jobs/a.1").exists(), "the job folder goes");
-        assert_eq!(
-            eitri::read_string(
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().join("runner");
+            let outside = t.path().join("outside");
+            fs::create_dir_all(outside.join("x")).unwrap();
+            eitri::replace_file(
                 std::path::Path::new(&outside.join("sentinel")),
-                eitri::SMALL_FILE
+                "keep\n".as_bytes(),
             )
-            .unwrap(),
-            "keep\n"
-        );
-        assert_eq!(
-            eitri::read_string(
+            .unwrap();
+            eitri::replace_file(
                 std::path::Path::new(&outside.join("x/sentinel")),
-                eitri::SMALL_FILE
+                "keep\n".as_bytes(),
             )
-            .unwrap(),
-            "keep\n"
-        );
-        assert_eq!(fs::read_dir(&outside).unwrap().count(), 2);
+            .unwrap();
+            fs::create_dir_all(root.join("jobs/a.1")).unwrap();
+            // links a job could leave in its folder: removed as links, never followed
+            std::os::unix::fs::symlink(&outside, root.join("jobs/a.1/dir-link")).unwrap();
+            std::os::unix::fs::symlink(outside.join("sentinel"), root.join("jobs/a.1/file-link"))
+                .unwrap();
+            // a link where the runner's own folder belongs
+            std::os::unix::fs::symlink(&outside, root.join("artifacts")).unwrap();
+            let mut reg = Register::open(&root).unwrap();
+            reg.add(
+                item("jobs/a.1", ItemKind::JobFolder, 9 * DAY),
+                Path::new("jobs/a.1"),
+            )
+            .unwrap();
+            reg.add(
+                item("artifacts/x", ItemKind::Artifact, 9 * DAY),
+                Path::new("artifacts/x"),
+            )
+            .unwrap();
+            reg.add(
+                item("slot:x", ItemKind::Slot, 9 * DAY),
+                Path::new("slots/x"),
+            )
+            .unwrap();
+            // a register edited by hand to name paths outside the folder: the guard refuses them as it finds them
+            let text = eitri::read_string(
+                std::path::Path::new(&root.join(super::super::register::FILE)),
+                eitri::SMALL_FILE,
+            )
+            .unwrap();
+            let text = text.replacen("\"slots/x\"", "\"../outside/x\"", 1);
+            eitri::replace_file(
+                std::path::Path::new(&root.join(super::super::register::FILE)),
+                AsRef::<[u8]>::as_ref(&text),
+            )
+            .unwrap();
+            let mut reg = Register::open(&root).unwrap();
+            let mut hand = reg.get("slot:x").unwrap().0;
+            hand.id = "abs".into();
+            hand.kind = ItemKind::Output;
+            let text = eitri::read_string(
+                std::path::Path::new(&root.join(super::super::register::FILE)),
+                eitri::SMALL_FILE,
+            )
+            .unwrap();
+            let entry = serde_json::json!({"item": hand, "rel": outside.join("x")});
+            let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            v["items"].as_array_mut().unwrap().push(entry);
+            eitri::replace_file(
+                std::path::Path::new(&root.join(super::super::register::FILE)),
+                AsRef::<[u8]>::as_ref(&v.to_string()),
+            )
+            .unwrap();
+            reg = Register::open(&root).unwrap();
+
+            let order: Vec<fplan::Evict> = ["jobs/a.1", "artifacts/x", "slot:x", "abs"]
+                .iter()
+                .map(|id| ordered(id))
+                .collect();
+            let done = carry_out(
+                &mut reg,
+                &order,
+                &|_| false,
+                &mut Means {
+                    b,
+                    df: &mut || Ok(low()),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
+            );
+            let refused: Vec<&str> = done
+                .iter()
+                .filter(|e| e.refused.is_some())
+                .map(|e| e.id.as_str())
+                .collect();
+            assert_eq!(refused, ["artifacts/x", "slot:x", "abs"], "{done:?}");
+            assert!(!root.join("jobs/a.1").exists(), "the job folder goes");
+            assert_eq!(
+                eitri::read_string(
+                    std::path::Path::new(&outside.join("sentinel")),
+                    eitri::SMALL_FILE
+                )
+                .unwrap(),
+                "keep\n"
+            );
+            assert_eq!(
+                eitri::read_string(
+                    std::path::Path::new(&outside.join("x/sentinel")),
+                    eitri::SMALL_FILE
+                )
+                .unwrap(),
+                "keep\n"
+            );
+            assert_eq!(fs::read_dir(&outside).unwrap().count(), 2);
+        })
+        .unwrap();
     }
 
     /// A clock whose sleeps pass at once and move it by their length.
@@ -1566,78 +1645,93 @@ mod tests {
     // [D] tmpfs root, a fixture PSI, a test clock
     #[test]
     fn removal_waits_on_io_pressure_at_most_60s() {
-        let clock = Arc::new(Fast(AtomicU64::new(0)));
-        let _c = stund::on_this_thread(clock.clone());
-        let items = [
-            item("jobs/a.1", ItemKind::JobFolder, 9 * DAY),
-            item("jobs/b.1", ItemKind::JobFolder, 9 * DAY),
-        ];
-        let (t, mut reg) = folder(&items);
-        // IO stays at 90 %: the removal waits 60 s, then goes
-        let reads = Cell::new(0);
-        let mut hot = || {
-            reads.set(reads.get() + 1);
-            90.0
-        };
-        // a removal of step 4 (between jobs) is paced; one for free space is not
-        let p = [evict("jobs/a.1", 4)];
-        let done = carry_out(
-            &mut reg,
-            &p,
-            &|_| false,
-            &mut || Ok(low()),
-            &mut hot,
-            &pol(),
-            &mut |_| {},
-        );
-        assert_eq!(done[0].refused, None);
-        assert_eq!(stund::now(), Duration::from_secs(60));
-        assert_eq!(reads.get(), 61);
-        assert!(!t.path().join("jobs/jobs_a.1").exists());
-        // IO calms after 3 s: the removal goes then
-        let mut io = [10.0, 30.0, 30.0, 30.0].to_vec();
-        let p = [evict("jobs/b.1", 4)];
-        carry_out(
-            &mut reg,
-            &p,
-            &|_| false,
-            &mut || Ok(low()),
-            &mut || io.pop().unwrap(),
-            &pol(),
-            &mut |_| {},
-        );
-        assert_eq!(stund::now(), Duration::from_secs(63));
-        assert!(!t.path().join("jobs/jobs_b.1").exists());
+        saman::entry(|b| {
+            let clock = Arc::new(Fast(AtomicU64::new(0)));
+            let _c = stund::on_this_thread(clock.clone());
+            let items = [
+                item("jobs/a.1", ItemKind::JobFolder, 9 * DAY),
+                item("jobs/b.1", ItemKind::JobFolder, 9 * DAY),
+            ];
+            let (t, mut reg) = folder(&items);
+            // IO stays at 90 %: the removal waits 60 s, then goes
+            let reads = Cell::new(0);
+            let mut hot = || {
+                reads.set(reads.get() + 1);
+                90.0
+            };
+            // a removal of step 4 (between jobs) is paced; one for free space is not
+            let p = [evict("jobs/a.1", 4)];
+            let done = carry_out(
+                &mut reg,
+                &p,
+                &|_| false,
+                &mut Means {
+                    b,
+                    df: &mut || Ok(low()),
+                    io_full10: &mut hot,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
+            );
+            assert_eq!(done[0].refused, None);
+            assert_eq!(stund::now(), Duration::from_secs(60));
+            assert_eq!(reads.get(), 61);
+            assert!(!t.path().join("jobs/jobs_a.1").exists());
+            // IO calms after 3 s: the removal goes then
+            let mut io = [10.0, 30.0, 30.0, 30.0].to_vec();
+            let p = [evict("jobs/b.1", 4)];
+            carry_out(
+                &mut reg,
+                &p,
+                &|_| false,
+                &mut Means {
+                    b,
+                    df: &mut || Ok(low()),
+                    io_full10: &mut || io.pop().unwrap(),
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
+            );
+            assert_eq!(stund::now(), Duration::from_secs(63));
+            assert!(!t.path().join("jobs/jobs_b.1").exists());
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root
     #[test]
     fn an_unknown_item_is_never_removed_even_when_ordered() {
-        let t = tempfile::tempdir().unwrap();
-        fs::create_dir_all(t.path().join("jobs/stray/x")).unwrap();
-        let mut reg = Register::open(t.path()).unwrap();
-        assert_eq!(reg.reconcile().len(), 1);
-        let done = carry_out(
-            &mut reg,
-            &[ordered("unknown:jobs/stray")],
-            &|_| false,
-            &mut || Ok(low()),
-            &mut calm,
-            &pol(),
-            &mut |_| {},
-        );
-        assert!(done[0].refused.is_some());
-        assert!(t.path().join("jobs/stray/x").exists());
-        // no free space, a zero quota, every age past: still never planned
-        let quota = DiskPolicy {
-            quota: Some(0),
-            ..pol()
-        };
-        let pass = Pass {
-            now: NOW + 99 * DAY,
-            ..pass_at(0, true)
-        };
-        assert!(plan_pass(&reg, &quota, &pass, &PlanPins::default()).is_empty());
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            fs::create_dir_all(t.path().join("jobs/stray/x")).unwrap();
+            let mut reg = Register::open(t.path()).unwrap();
+            assert_eq!(reg.reconcile().len(), 1);
+            let done = carry_out(
+                &mut reg,
+                &[ordered("unknown:jobs/stray")],
+                &|_| false,
+                &mut Means {
+                    b,
+                    df: &mut || Ok(low()),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
+            );
+            assert!(done[0].refused.is_some());
+            assert!(t.path().join("jobs/stray/x").exists());
+            // no free space, a zero quota, every age past: still never planned
+            let quota = DiskPolicy {
+                quota: Some(0),
+                ..pol()
+            };
+            let pass = Pass {
+                now: NOW + 99 * DAY,
+                ..pass_at(0, true)
+            };
+            assert!(plan_pass(&reg, &quota, &pass, &PlanPins::default()).is_empty());
+        })
+        .unwrap();
     }
 
     // [D] pure: an image artifact's pull of a digest the project's list lacks is refused, naming the list
@@ -1717,89 +1811,104 @@ mod tests {
     // [D] tmpfs root, a fixture df
     #[test]
     fn freed_is_the_statvfs_delta() {
-        let items = [item("jobs/a.1", ItemKind::JobFolder, 4 * DAY)];
-        let (_t, mut reg) = folder(&items);
-        let p = [ordered("jobs/a.1")];
-        // the folder measured 1 GB; the filesystem gave back 4 GB around the removal (shared extents, say)
-        let after = Df {
-            total: 500 * GB,
-            avail: 14 * GB,
-        };
-        let mut df = seq(vec![after, low()]);
-        let done = carry_out(
-            &mut reg,
-            &p,
-            &|_| false,
-            &mut df,
-            &mut calm,
-            &pol(),
-            &mut |_| {},
-        );
-        assert_eq!(done.len(), 1);
-        assert_eq!((done[0].bytes, done[0].freed), (GB, Some(4 * GB)));
-        // the register keeps what the kind really gives back, for the next plans
-        assert_eq!(reg.ratios().expected(ItemKind::JobFolder, GB), 4 * GB);
-        // a refusal frees nothing and reads nothing
-        let (_t2, mut reg2) = folder(&items);
-        let kept = carry_out(
-            &mut reg2,
-            &p,
-            &|_| true,
-            &mut seq(vec![low()]),
-            &mut calm,
-            &pol(),
-            &mut |_| {},
-        );
-        assert_eq!((kept[0].refused.is_some(), kept[0].freed), (true, None));
-        // a failing statvfs leaves it unread, and the removal stands
-        let (_t3, mut reg3) = folder(&items);
-        let unread = carry_out(
-            &mut reg3,
-            &p,
-            &|_| false,
-            &mut || Err(villa::Error::io("statvfs")),
-            &mut calm,
-            &pol(),
-            &mut |_| {},
-        );
-        assert_eq!(
-            (unread[0].refused.as_deref(), unread[0].freed),
-            (None, None)
-        );
+        saman::entry(|b| {
+            let items = [item("jobs/a.1", ItemKind::JobFolder, 4 * DAY)];
+            let (_t, mut reg) = folder(&items);
+            let p = [ordered("jobs/a.1")];
+            // the folder measured 1 GB; the filesystem gave back 4 GB around the removal (shared extents, say)
+            let after = Df {
+                total: 500 * GB,
+                avail: 14 * GB,
+            };
+            let mut df = seq(vec![after, low()]);
+            let done = carry_out(
+                &mut reg,
+                &p,
+                &|_| false,
+                &mut Means {
+                    b,
+                    df: &mut df,
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
+            );
+            assert_eq!(done.len(), 1);
+            assert_eq!((done[0].bytes, done[0].freed), (GB, Some(4 * GB)));
+            // the register keeps what the kind really gives back, for the next plans
+            assert_eq!(reg.ratios().expected(ItemKind::JobFolder, GB), 4 * GB);
+            // a refusal frees nothing and reads nothing
+            let (_t2, mut reg2) = folder(&items);
+            let kept = carry_out(
+                &mut reg2,
+                &p,
+                &|_| true,
+                &mut Means {
+                    b,
+                    df: &mut seq(vec![low()]),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
+            );
+            assert_eq!((kept[0].refused.is_some(), kept[0].freed), (true, None));
+            // a failing statvfs leaves it unread, and the removal stands
+            let (_t3, mut reg3) = folder(&items);
+            let unread = carry_out(
+                &mut reg3,
+                &p,
+                &|_| false,
+                &mut Means {
+                    b,
+                    df: &mut || Err(villa::Error::io("statvfs")),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
+            );
+            assert_eq!(
+                (unread[0].refused.as_deref(), unread[0].freed),
+                (None, None)
+            );
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root
     #[test]
     fn a_read_only_tree_is_removed() {
-        use std::os::unix::fs::PermissionsExt;
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        // an elpa-like tree: files and folders without write permission, one folder without any
-        let tree = root.join("slots-target/s1/pkg/sub");
-        fs::create_dir_all(&tree).unwrap();
-        eitri::replace_file(std::path::Path::new(&tree.join("a.el")), "x".as_bytes()).unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&root.join("slots-target/s1/pkg/b.el")),
-            "y".as_bytes(),
-        )
+        saman::entry(|b| {
+            use std::os::unix::fs::PermissionsExt;
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            // an elpa-like tree: files and folders without write permission, one folder without any
+            let tree = root.join("slots-target/s1/pkg/sub");
+            fs::create_dir_all(&tree).unwrap();
+            eitri::replace_file(std::path::Path::new(&tree.join("a.el")), "x".as_bytes()).unwrap();
+            eitri::replace_file(
+                std::path::Path::new(&root.join("slots-target/s1/pkg/b.el")),
+                "y".as_bytes(),
+            )
+            .unwrap();
+            let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+            mode(&tree.join("a.el"), 0o444);
+            mode(&tree, 0o555);
+            let closed = root.join("slots-target/s1/pkg/closed");
+            fs::create_dir_all(closed.join("in")).unwrap();
+            mode(&closed.join("in"), 0o500);
+            mode(&closed, 0o000);
+            mode(&root.join("slots-target/s1/pkg"), 0o555);
+            remove_beneath(b, root, Path::new("slots-target/s1")).expect("a read-only tree goes");
+            assert!(!root.join("slots-target/s1").exists());
+            // a link is still removed as a link, and what it pointed at stays
+            let keep = root.join("keep");
+            fs::create_dir_all(&keep).unwrap();
+            fs::create_dir_all(root.join("slots-target/s2")).unwrap();
+            std::os::unix::fs::symlink(&keep, root.join("slots-target/s2/l")).unwrap();
+            remove_beneath(b, root, Path::new("slots-target/s2")).unwrap();
+            assert!(keep.exists());
+        })
         .unwrap();
-        let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
-        mode(&tree.join("a.el"), 0o444);
-        mode(&tree, 0o555);
-        let closed = root.join("slots-target/s1/pkg/closed");
-        fs::create_dir_all(closed.join("in")).unwrap();
-        mode(&closed.join("in"), 0o500);
-        mode(&closed, 0o000);
-        mode(&root.join("slots-target/s1/pkg"), 0o555);
-        remove_beneath(root, Path::new("slots-target/s1")).expect("a read-only tree goes");
-        assert!(!root.join("slots-target/s1").exists());
-        // a link is still removed as a link, and what it pointed at stays
-        let keep = root.join("keep");
-        fs::create_dir_all(&keep).unwrap();
-        fs::create_dir_all(root.join("slots-target/s2")).unwrap();
-        std::os::unix::fs::symlink(&keep, root.join("slots-target/s2/l")).unwrap();
-        remove_beneath(root, Path::new("slots-target/s2")).unwrap();
-        assert!(keep.exists());
     }
 
     // [D] a tree another uid of the user's range owns is removed in the user's namespace, one file system only

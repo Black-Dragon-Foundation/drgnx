@@ -58,7 +58,7 @@ pub fn hold(handle: &saman::Handle, class: &'static Class) -> Hold {
             let free = free.clone();
             handle.spawn("raun-hold", async move {
                 class
-                    .run("raun-hold", move || {
+                    .run("raun-hold", move |_b| {
                         let begun = stund::real::instant();
                         while !free.load(Ordering::Relaxed) && begun.elapsed() < HELD_FOR {
                             stund::real::sleep_blocking(LOOK);

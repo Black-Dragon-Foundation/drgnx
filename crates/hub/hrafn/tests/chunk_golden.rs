@@ -36,12 +36,12 @@ fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
-fn render(files: &[&str], dir: PathBuf) -> String {
+fn render(b2: &saman::Blocking, files: &[&str], dir: PathBuf) -> String {
     let mut out = String::new();
     for name in files {
         let text = eitri::read_string(&dir.join(name), 4 << 20).unwrap();
         let (lang, _) = classify(name, text.as_bytes());
-        let (chunks, symbols) = chunk_file(crate::set(), name, lang, false, &text, BUDGET);
+        let (chunks, symbols) = chunk_file(b2, crate::set(), name, lang, false, &text, BUDGET);
         writeln!(out, "# {name} {}", lang.as_str()).unwrap();
         for c in &chunks {
             let key: String = embed_text_and_key(c)
@@ -87,7 +87,10 @@ fn compare(golden_name: &str, now: String) {
 
 #[test]
 fn old_languages_chunk_as_before() {
-    compare("chunks.golden", render(FILES, fixtures().join("golden")));
+    saman::entry(|b| {
+        compare("chunks.golden", render(b, FILES, fixtures().join("golden")));
+    })
+    .unwrap();
 }
 
 /// Pattern D (Hrafn redesign Task 8). No golden fixture's chunk, put under a path of directories, carries its path or
@@ -95,61 +98,68 @@ fn old_languages_chunk_as_before() {
 /// is the chunk's `embed_text`, hashed into its key.
 #[test]
 fn embed_text_has_no_path() {
-    for (files, dir) in [
-        (FILES, fixtures().join("golden")),
-        (LANG_FILES, fixtures().join("langs")),
-    ] {
-        for name in files {
-            let text = eitri::read_string(&dir.join(name), 4 << 20).unwrap();
-            let path = format!("deep/nested/{name}");
-            let (lang, _) = classify(&path, text.as_bytes());
-            let (chunks, _) = chunk_file(crate::set(), &path, lang, false, &text, BUDGET);
-            assert!(!chunks.is_empty(), "{path}");
-            let (elsewhere, _) = chunk_file(
-                crate::set(),
-                &format!("other/{name}"),
-                lang,
-                false,
-                &text,
-                BUDGET,
-            );
-            let texts = |cs: &[hrafn::chunk::Chunk]| -> Vec<String> {
-                cs.iter().map(|c| c.embed_text.clone()).collect()
-            };
-            assert_eq!(
-                texts(&chunks),
-                texts(&elsewhere),
-                "{name}: the path changed the text"
-            );
-            for c in &chunks {
-                let (sent, key) = embed_text_and_key(c);
-                assert_eq!(sent, c.embed_text);
-                assert_eq!(key, chunk_key(sent));
-                assert!(
-                    c.embed_text.starts_with(&c.header),
-                    "{path}: {:?}",
-                    c.embed_text
+    saman::entry(|b| {
+        for (files, dir) in [
+            (FILES, fixtures().join("golden")),
+            (LANG_FILES, fixtures().join("langs")),
+        ] {
+            for name in files {
+                let text = eitri::read_string(&dir.join(name), 4 << 20).unwrap();
+                let path = format!("deep/nested/{name}");
+                let (lang, _) = classify(&path, text.as_bytes());
+                let (chunks, _) = chunk_file(b, crate::set(), &path, lang, false, &text, BUDGET);
+                assert!(!chunks.is_empty(), "{path}");
+                let (elsewhere, _) = chunk_file(
+                    b,
+                    crate::set(),
+                    &format!("other/{name}"),
+                    lang,
+                    false,
+                    &text,
+                    BUDGET,
                 );
-                // (a header may quote the file's own text, a section heading naming the file, but never its path)
-                assert!(
-                    !c.header.contains("deep/nested"),
-                    "{path}: the header {:?}",
-                    c.header
+                let texts = |cs: &[hrafn::chunk::Chunk]| -> Vec<String> {
+                    cs.iter().map(|c| c.embed_text.clone()).collect()
+                };
+                assert_eq!(
+                    texts(&chunks),
+                    texts(&elsewhere),
+                    "{name}: the path changed the text"
                 );
-                // a file whose own text never names it: nothing embedded does
-                if !text.contains(*name) {
-                    assert!(!c.embed_text.contains(*name), "{path}");
+                for c in &chunks {
+                    let (sent, key) = embed_text_and_key(c);
+                    assert_eq!(sent, c.embed_text);
+                    assert_eq!(key, chunk_key(sent));
+                    assert!(
+                        c.embed_text.starts_with(&c.header),
+                        "{path}: {:?}",
+                        c.embed_text
+                    );
+                    // (a header may quote the file's own text, a section heading naming the file, but never its path)
+                    assert!(
+                        !c.header.contains("deep/nested"),
+                        "{path}: the header {:?}",
+                        c.header
+                    );
+                    // a file whose own text never names it: nothing embedded does
+                    if !text.contains(*name) {
+                        assert!(!c.embed_text.contains(*name), "{path}");
+                    }
+                    assert_eq!(c.fts.path, path, "the FTS path column keeps it");
                 }
-                assert_eq!(c.fts.path, path, "the FTS path column keeps it");
             }
         }
-    }
+    })
+    .unwrap();
 }
 
 #[test]
 fn tree_sitter_languages_chunk_as_before() {
-    compare(
-        "chunks-langs.golden",
-        render(LANG_FILES, fixtures().join("langs")),
-    );
+    saman::entry(|b| {
+        compare(
+            "chunks-langs.golden",
+            render(b, LANG_FILES, fixtures().join("langs")),
+        );
+    })
+    .unwrap();
 }

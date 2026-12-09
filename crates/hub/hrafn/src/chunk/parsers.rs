@@ -83,7 +83,7 @@ pub struct ParserSet {
 struct NoLaunch;
 
 impl Launch for NoLaunch {
-    fn start(&self, _: &WorkerSpec) -> Result<Started, String> {
+    fn start(&self, _b: &saman::Blocking, _: &WorkerSpec) -> Result<Started, String> {
         Err("no worker launcher".into())
     }
 }

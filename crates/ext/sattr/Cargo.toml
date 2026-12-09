@@ -28,6 +28,7 @@ villa.workspace = true
 annall.workspace = true
 mal-gen.workspace = true
 eitri = { path = "../../hub/eitri", version = "0.1.0" }
+saman.workspace = true  # the build's thread takes the blocking token for its writes
 
 [dev-dependencies]
 eitri = { path = "../../hub/eitri", version = "0.1.0" }

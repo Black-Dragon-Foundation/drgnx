@@ -268,7 +268,7 @@ impl Drop for Writing {
 async fn blocking<R: Send + 'static>(
     f: impl FnOnce() -> urdr::Result<R> + Send + 'static,
 ) -> Result<R, StoreError> {
-    match saman::spawn_blocking("hrafn-read", f).await {
+    match saman::spawn_blocking("hrafn-read", move |_| f()).await {
         Ok(r) => Ok(r?),
         Err(e) => Err(StoreError::Io(std::io::Error::other(e.to_string()))),
     }

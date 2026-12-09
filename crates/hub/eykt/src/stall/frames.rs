@@ -126,8 +126,8 @@ mod linux {
     /// The function that holds the thread's user-space instruction pointer, from the kernel's own line (`/proc/self/task/TID/
     /// syscall`: the last field, kept for a thread that sleeps in a call or on a page fault): the one frame that a
     /// thread in uninterruptible disk sleep gives while it cannot run a handler.
-    fn innermost(tid: i64) -> Option<String> {
-        let line = eitri::fs::read_to_string(format!("/proc/self/task/{tid}/syscall")).ok()?;
+    fn innermost(b: &saman::Blocking, tid: i64) -> Option<String> {
+        let line = eitri::fs::read_to_string(b, format!("/proc/self/task/{tid}/syscall")).ok()?;
         let pc =
             usize::from_str_radix(line.split_whitespace().last()?.strip_prefix("0x")?, 16).ok()?;
         let mut name = None;
@@ -163,7 +163,7 @@ mod linux {
         all.into_iter().skip(skip).take(TOP).collect()
     }
 
-    pub fn top(tid: i64) -> String {
+    pub fn top(b: &saman::Blocking, tid: i64) -> String {
         if let Err(why) = install() {
             return why;
         }
@@ -194,7 +194,7 @@ mod linux {
         if STATE.load(Ordering::Acquire) != DONE {
             // a late handler finds the state idle and does nothing
             STATE.store(IDLE, Ordering::Release);
-            return match innermost(tid) {
+            return match innermost(b, tid) {
                 Some(at) => format!("{SILENT}; its instruction pointer is in {at}"),
                 None => SILENT.into(),
             };
@@ -207,10 +207,10 @@ mod linux {
 
 /// The text of the top frames of thread TID (a kernel thread id of this process), innermost first, joined with ` <- `;
 /// or the reason there are none.
-pub fn top(tid: i64) -> String {
+pub fn top(b: &saman::Blocking, tid: i64) -> String {
     #[cfg(target_os = "linux")]
     {
-        linux::top(tid)
+        linux::top(b, tid)
     }
     #[cfg(not(target_os = "linux"))]
     {

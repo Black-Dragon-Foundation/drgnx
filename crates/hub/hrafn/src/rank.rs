@@ -237,6 +237,7 @@ fn runs(path: &str, lower: &str, words: &[String]) -> Vec<(usize, usize)> {
 
 /// ROOT's names (relative, sorted) as CALLER sees them: see the module's doc. EXCLUDE are Hrafn's exclude globs.
 pub fn names(
+    b: &saman::Blocking,
     root: &Path,
     include_ignored: bool,
     caller: Caller,
@@ -244,7 +245,7 @@ pub fn names(
 ) -> io::Result<Vec<String>> {
     let exclude: Vec<Glob> = exclude.iter().map(|g| Glob::config(g)).collect();
     let mut out = if root.ancestors().any(|d| d.join(".git").exists()) {
-        git_names(root)?
+        git_names(b, root)?
     } else {
         let mut out = Vec::new();
         walk(root, "", &mut Vec::new(), &mut out)?;
@@ -259,8 +260,9 @@ pub fn names(
 }
 
 /// What git lists under ROOT (paths relative to it). A nested repository is listed as its folder (`dir/`): left out.
-fn git_names(root: &Path) -> io::Result<Vec<String>> {
+fn git_names(b2: &saman::Blocking, root: &Path) -> io::Result<Vec<String>> {
     let out = crate::proc::git(
+        b2,
         root,
         &[
             "ls-files",

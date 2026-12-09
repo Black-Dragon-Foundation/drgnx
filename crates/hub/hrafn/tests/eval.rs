@@ -6,7 +6,7 @@
 use hrafn::eval::{
     EvalRow, Gate, Report, compare, compare_on, generate, judge, read_set, run, write_sets,
 };
-use hrafn::{Answer, CodeStore, Config, GitCli, Hit, Lag, Query, refresh};
+use hrafn::{Answer, CodeStore, GitCli, Hit, Lag, Query, refresh};
 use std::path::Path;
 
 fn git(dir: &Path, day: u32, args: &[&str]) {
@@ -126,8 +126,10 @@ fn fixture() -> tempfile::TempDir {
 /// A store holding the fixture at HEAD (tier 1 only).
 async fn indexed(root: &Path) -> (CodeStore, tempfile::TempDir) {
     let db = tempfile::tempdir().unwrap();
-    let store = crate::open_store(&db.path().join("code.db")).unwrap();
-    let listed = hrafn::list(root, &GitCli, &Config::default(), &|_| true).unwrap();
+    let store = crate::open_store_on(&db.path().join("code.db"))
+        .await
+        .unwrap();
+    let listed = crate::list_on(root).await;
     let root = root.to_path_buf();
     refresh(&store, &listed, &move |p| std::fs::read(root.join(p)), &[])
         .await
@@ -142,7 +144,9 @@ fn gen_drops_identifier_subjects() {
     saman::block_on_current(async {
         let repo = fixture();
         let (store, _db) = indexed(repo.path()).await;
-        let rows = generate(repo.path(), &GitCli, &store).await.unwrap();
+        let rows = generate(repo.path(), std::sync::Arc::new(GitCli), &store)
+            .await
+            .unwrap();
         let mut queries: Vec<&str> = rows.iter().map(|r| r.query.as_str()).collect();
         queries.sort();
         assert_eq!(
@@ -168,7 +172,9 @@ fn gen_maps_targets_through_symbols() {
     saman::block_on_current(async {
         let repo = fixture();
         let (store, _db) = indexed(repo.path()).await;
-        let rows = generate(repo.path(), &GitCli, &store).await.unwrap();
+        let rows = generate(repo.path(), std::sync::Arc::new(GitCli), &store)
+            .await
+            .unwrap();
         let row = |q: &str| {
             rows.iter()
                 .find(|r| r.query == q)

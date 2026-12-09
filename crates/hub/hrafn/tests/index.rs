@@ -84,15 +84,21 @@ impl std::ops::Deref for Fx {
 async fn store() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("code")).unwrap();
-    let s = crate::open_store(&dir.path().join("code/a.db")).unwrap();
-    let c = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
+    let s = crate::open_store_on(&dir.path().join("code/a.db"))
+        .await
+        .unwrap();
+    let c = crate::open_writer_on(&dir.path().join("vectors"), FP, "{}")
+        .await
+        .unwrap();
     Fx { dir, s, c }
 }
 
 impl Fx {
     /// Another repo store over the same cache.
-    fn other(&self, id: &str) -> CodeStore {
-        crate::open_store(&self.dir.path().join(format!("code/{id}.db"))).unwrap()
+    async fn other(&self, id: &str) -> CodeStore {
+        crate::open_store_on(self.dir.path().join(format!("code/{id}.db")))
+            .await
+            .unwrap()
     }
 }
 
@@ -206,7 +212,7 @@ fn two_repos_share_one_vector() {
         ]);
         run(&s, &tree, &[el("lisp/util.el", "u"), el("a.el", "a1")]).await;
         assert!(embed_all(&s).await >= 2);
-        let b = s.other("b");
+        let b = s.other("b").await;
         let r = run_in(&b, &s.c, &tree, &[el("util.el", "u"), el("b.el", "b1")]).await;
         let b_only = keys_of(&b, "b.el").await;
         assert_eq!(
@@ -309,7 +315,7 @@ fn a_store_of_another_schema_is_rebuilt() {
             )
             .unwrap();
         }
-        let s = crate::open_store(&file).unwrap();
+        let s = crate::open_store_on(&file).await.unwrap();
         let (tables, schema): (i64, Option<String>) = s
             .handle()
             .read(|c| {
@@ -327,7 +333,9 @@ fn a_store_of_another_schema_is_rebuilt() {
         // made anew: the schema's version, and nothing of the old file
         let latest = hrafn::schema::SCHEMA_VERSION.to_string();
         assert_eq!((tables, schema), (0, Some(latest)));
-        let cache = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
+        let cache = crate::open_writer_on(&dir.path().join("vectors"), FP, "{}")
+            .await
+            .unwrap();
         let tree = Tree::new(&[("a.el", A), ("b.el", B)]);
         let r = run_in(&s, &cache, &tree, &[el("a.el", "a1"), el("b.el", "b1")]).await;
         assert_eq!(r.keys_missing, r.chunks_written, "every chunk embeds again");
@@ -801,8 +809,12 @@ mod fresh {
         dir
     }
 
-    fn listed(dir: &Path, config: &Config) -> Vec<Listed> {
-        list(dir, &GitCli, config, &|_: &str| true).unwrap()
+    /// The listing of DIR, on the blocking class.
+    async fn listed(dir: &Path, config: &Config) -> Vec<Listed> {
+        let (dir, config) = (dir.to_path_buf(), config.clone());
+        crate::on_class(move |b| list(b, &dir, &GitCli, &config, &|_: &str| true))
+            .await
+            .unwrap()
     }
 
     async fn index(s: &Fx, dir: &Path, l: &[Listed]) -> Refresh {
@@ -816,7 +828,7 @@ mod fresh {
         saman::block_on_current(async {
             let d = repo(&[("a.el", A)]);
             let s = store().await;
-            let first = listed(d.path(), &Config::default());
+            let first = listed(d.path(), &Config::default()).await;
             index(&s, d.path(), &first).await;
 
             eitri::replace_file(
@@ -824,7 +836,7 @@ mod fresh {
                 format!("{A}(defun a-three () 3)\n").as_bytes(),
             )
             .unwrap();
-            let edited = listed(d.path(), &Config::default());
+            let edited = listed(d.path(), &Config::default()).await;
             assert_ne!(
                 edited[0].blob, first[0].blob,
                 "the working tree's content counts"
@@ -873,7 +885,7 @@ mod fresh {
             dir
         };
         let s = store().await;
-        index(&s, d.path(), &listed(d.path(), &Config::default())).await;
+        index(&s, d.path(), &listed(d.path(), &Config::default()).await).await;
         assert!(embed_all(&s).await >= 60);
         assert!(missing(&s, &s.c, 1000).await.unwrap().is_empty());
         std::fs::create_dir_all(d.path().join("moved")).unwrap();
@@ -888,7 +900,7 @@ mod fresh {
             new.push(to);
         }
         git(d.path(), &["commit", "-q", "-m", "move"]);
-        let r = index(&s, d.path(), &listed(d.path(), &Config::default())).await;
+        let r = index(&s, d.path(), &listed(d.path(), &Config::default()).await).await;
         assert!(r.files_changed >= 50, "{r:?}");
         (d, s, new)
     }
@@ -936,11 +948,11 @@ mod fresh {
                 ..Config::default()
             };
             let s = store().await;
-            index(&s, d.path(), &listed(d.path(), &config)).await;
+            index(&s, d.path(), &listed(d.path(), &config).await).await;
 
             eitri::replace_file(&d.path().join("notes.txt"), b"two\n").unwrap();
             git(d.path(), &["commit", "-q", "-am", "notes only"]);
-            let now = listed(d.path(), &config);
+            let now = listed(d.path(), &config).await;
             assert!(diff(&s, &now, 1000).await.unwrap().is_empty());
             assert_eq!(index(&s, d.path(), &now).await.files_changed, 0);
         })
@@ -952,9 +964,9 @@ mod fresh {
         saman::block_on_current(async {
             let d = repo(&[("a.el", A), ("b.el", B)]);
             let s = store().await;
-            index(&s, d.path(), &listed(d.path(), &Config::default())).await;
+            index(&s, d.path(), &listed(d.path(), &Config::default()).await).await;
             assert!(
-                diff(&s, &listed(d.path(), &Config::default()), 1000)
+                diff(&s, &listed(d.path(), &Config::default()).await, 1000)
                     .await
                     .unwrap()
                     .is_empty()
@@ -962,7 +974,7 @@ mod fresh {
 
             eitri::replace_file(&d.path().join("b.el"), b";;; b.el\n(defvar b-var 2)\n").unwrap();
             std::fs::remove_file(d.path().join("a.el")).unwrap();
-            let now = listed(d.path(), &Config::default());
+            let now = listed(d.path(), &Config::default()).await;
             let changes = diff(&s, &now, 1000).await.unwrap();
             assert_eq!(changes.changed, ["b.el"]);
             assert_eq!(changes.gone, ["a.el"]);

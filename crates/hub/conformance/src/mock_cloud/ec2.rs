@@ -157,7 +157,7 @@ fn tag_match(name: &str, vals: &[String], tags: &BTreeMap<String, String>) -> Op
     (name == "tag-key").then(|| tags.keys().any(|k| vals.contains(k)))
 }
 
-pub(crate) fn handle(st: &mut State, req: &Req) -> Out {
+pub(crate) fn handle(b: &saman::Blocking, st: &mut State, req: &Req) -> Out {
     if let Some(target) = req.header("x-amz-target") {
         return pricing(st, req, target);
     }
@@ -174,11 +174,11 @@ pub(crate) fn handle(st: &mut State, req: &Req) -> Out {
     }
     let region = region_of(req);
     match action.as_str() {
-        "RunInstances" => run_instances(st, &p, &region),
+        "RunInstances" => run_instances(b, st, &p, &region),
         "DescribeInstances" => describe_instances(st, &p, &region),
         "DescribeInstanceAttribute" => describe_attribute(st, &p),
         "TerminateInstances" => terminate(st, &p),
-        "GetConsoleOutput" => console(st, &p),
+        "GetConsoleOutput" => console(b, st, &p),
         "DescribeSpotPriceHistory" => spot_prices(st, &p, &region),
         "GetCallerIdentity" => reply(
             "GetCallerIdentity",
@@ -198,7 +198,7 @@ pub(crate) fn handle(st: &mut State, req: &Req) -> Out {
     }
 }
 
-fn run_instances(st: &mut State, p: &Params, region: &str) -> Out {
+fn run_instances(b2: &saman::Blocking, st: &mut State, p: &Params, region: &str) -> Out {
     let specs = p.tag_specs();
     let itags: BTreeMap<String, String> = specs
         .iter()
@@ -268,7 +268,7 @@ fn run_instances(st: &mut State, p: &Params, region: &str) -> Out {
     if let Some(t) = token {
         st.tokens.insert(t, id);
     }
-    st.settle();
+    st.settle(b2);
     reply(
         "RunInstances",
         &format!(
@@ -400,7 +400,7 @@ fn terminate(st: &mut State, p: &Params) -> Out {
     )
 }
 
-fn console(st: &State, p: &Params) -> Out {
+fn console(b: &saman::Blocking, st: &State, p: &Params) -> Out {
     let id = p.get("InstanceId").unwrap_or("");
     let Some(i) = st
         .instances
@@ -411,7 +411,7 @@ fn console(st: &State, p: &Params) -> Out {
     };
     // without Latest the real service may hand back nothing on a fresh machine: the mock does, so a client that forgets it is caught
     let text = if p.flag("Latest") {
-        st.podman.console(i).unwrap_or_else(|| i.console_text())
+        st.podman.console(b, i).unwrap_or_else(|| i.console_text())
     } else {
         String::new()
     };

@@ -593,7 +593,7 @@ impl Run {
     /// no second writer opens beside it (neither the store's reopen nor another store), and the forced end ends the
     /// process, which ends the writer with no commit of what it held. The restart then reads the file as the last ack
     /// left it.
-    fn stuck(&mut self, op: &Op) {
+    fn stuck(&mut self, b: &saman::Blocking, op: &Op) {
         self.acked();
         let before = snapshot(&self.store);
         let tracked = (self.stopped.clone(), self.ran_here.clone());
@@ -616,7 +616,7 @@ impl Run {
             "never two writers: the reopen"
         );
         assert!(
-            Store::open_writer(&self.dir.path().join("jobs.db")).is_err(),
+            Store::open_writer(b, &self.dir.path().join("jobs.db")).is_err(),
             "never two writers: another store"
         );
         // the forced end: the process ends, and the writer with it, with no commit of what it held

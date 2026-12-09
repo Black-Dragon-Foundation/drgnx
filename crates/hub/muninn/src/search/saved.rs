@@ -131,20 +131,21 @@ impl Saved {
     /// F on ROOT's project, read from disk the first time; what it stored is written back when F says it changed.
     fn with<R>(
         &self,
+        b: &saman::Blocking,
         root: &Path,
         f: impl FnOnce(&mut Project) -> (R, bool),
     ) -> std::io::Result<R> {
         let (r, body) = self.with_body(root, f)?;
         if let Some(body) = body {
-            self.write(root, &body)?;
+            self.write(b, root, &body)?;
         }
         Ok(r)
     }
 
     /// ROOT's stored searches written as BODY.
-    fn write(&self, root: &Path, body: &[u8]) -> std::io::Result<()> {
+    fn write(&self, b: &saman::Blocking, root: &Path, body: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(&self.dir)?;
-        write_atomic(&self.file(root), body, 0o600)
+        write_atomic(b, &self.file(root), body, 0o600)
     }
 
     /// F on ROOT's project, read from disk the first time, and what it stored as the file's body when F says it changed
@@ -206,11 +207,11 @@ impl Saved {
     }
 
     /// Write ROOT's searches as they are now. One flush at a time: a later one writes what is newer.
-    pub fn flush(&self, root: &Path) -> std::io::Result<()> {
+    pub fn flush(&self, b: &saman::Blocking, root: &Path) -> std::io::Result<()> {
         let _one = saman::lock(&self.flushing);
         let ((), body) = self.with_body(root, |_| ((), true))?;
         match body {
-            Some(body) => self.write(root, &body),
+            Some(body) => self.write(b, root, &body),
             None => Ok(()),
         }
     }
@@ -297,7 +298,12 @@ impl Saved {
 
     /// Write ROOT's saved search NAME into the project's file, atomically: a form of that name is replaced where it
     /// stands, else the form is appended; every other byte (comments, other forms) stays as it was.
-    pub fn share(&self, root: &Path, name: &str) -> Result<PathBuf, ShareError> {
+    pub fn share(
+        &self,
+        b2: &saman::Blocking,
+        root: &Path,
+        name: &str,
+    ) -> Result<PathBuf, ShareError> {
         let io = |e: std::io::Error| ShareError::Io(e.to_string());
         let kept = self
             .with(root, |p| {
@@ -342,14 +348,14 @@ impl Saved {
             }
         }
         std::fs::create_dir_all(path.parent().expect("a file under .drgnx")).map_err(io)?;
-        write_atomic(&path, &new, mode).map_err(io)?;
+        write_atomic(b2, &path, &new, mode).map_err(io)?;
         Ok(path)
     }
 }
 
 /// BODY to PATH whole or not at all: a temporary file beside it with MODE, synced, then renamed over it.
-fn write_atomic(path: &Path, body: &[u8], mode: u32) -> std::io::Result<()> {
-    eitri::fs::write_mode(path, body, mode)
+fn write_atomic(b: &saman::Blocking, path: &Path, body: &[u8], mode: u32) -> std::io::Result<()> {
+    eitri::fs::write_mode(b, path, body, mode)
 }
 
 /// The `:name` of form N, when it is a list that has one.

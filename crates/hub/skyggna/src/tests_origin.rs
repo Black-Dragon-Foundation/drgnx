@@ -41,26 +41,28 @@ impl Replay for Direct {
     }
 }
 
-fn run_traced(dir: &Path, script: &str, watch: &[String]) -> Vec<origin::Rec> {
-    let tracer = origin::write_tracer(&dir.join(origin::DIR)).unwrap();
+fn run_traced(b: &saman::Blocking, dir: &Path, script: &str, watch: &[String]) -> Vec<origin::Rec> {
+    let tracer = origin::write_tracer(b, &dir.join(origin::DIR)).unwrap();
     annall::done(
         std::fs::remove_file(tracer.join(origin::OUT)),
         "std::fs::remove_file",
     );
-    eitri::fs::write(dir.join("stock.py"), script).unwrap();
+    eitri::fs::write(b, dir.join("stock.py"), script).unwrap();
     let mut c = crate::proc::Command::new("python3");
     c.arg("stock.py").current_dir(dir).env_remove("PYTHONPATH");
     for (k, v) in origin::env(&tracer, dir, watch, None) {
         c.env(k, v);
     }
-    let out = c.output().expect("python3 runs");
+    let out = c.output(b).expect("python3 runs");
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    match origin::traced(&eitri::fs::read_to_string(tracer.join(origin::OUT)).unwrap_or_default())
-        .unwrap()
+    match origin::traced(
+        &eitri::fs::read_to_string(b, tracer.join(origin::OUT)).unwrap_or_default(),
+    )
+    .unwrap()
     {
         Traced::Records(r) => r,
         Traced::Old(v) => panic!("the test image's Python is {v}: the tracer needs 3.12"),

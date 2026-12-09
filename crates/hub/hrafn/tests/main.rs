@@ -70,11 +70,87 @@ pub(crate) fn set() -> &'static hrafn::chunk::ParserSet {
 }
 
 /// The store at PATH, chunking with a new set of the tests' grammars (the store's own holder).
-pub(crate) fn open_store(path: &std::path::Path) -> Result<hrafn::CodeStore, hrafn::StoreError> {
+pub(crate) fn open_store(
+    b: &saman::Blocking,
+    path: &std::path::Path,
+) -> Result<hrafn::CodeStore, hrafn::StoreError> {
     hrafn::CodeStore::open_with(
+        b,
         path,
         std::sync::Arc::new(hrafn::chunk::Parsers::new(new_set())),
     )
+}
+
+/// F, a blocking step of an async test (a store's open, a scan), on the blocking `SQLITE` class: never on the test's
+/// runtime thread.
+pub(crate) async fn on_class<T: Send + 'static>(
+    f: impl FnOnce(&saman::Blocking) -> T + Send + 'static,
+) -> T {
+    saman::blocking::SQLITE
+        .run("hrafn-test", f)
+        .await
+        .expect("the SQLITE class runs the step")
+}
+
+/// [`open_store`] for an async test, on [`on_class`].
+pub(crate) async fn open_store_on(
+    path: impl Into<std::path::PathBuf>,
+) -> Result<hrafn::CodeStore, hrafn::StoreError> {
+    let path = path.into();
+    on_class(move |b| open_store(b, &path)).await
+}
+
+/// The listing of ROOT as the hub lists it (git's door, the default rules, every path allowed), for an async test, on
+/// [`on_class`].
+pub(crate) async fn list_on(root: &std::path::Path) -> Vec<hrafn::Listed> {
+    let root = root.to_path_buf();
+    on_class(move |b| {
+        hrafn::list(
+            b,
+            &root,
+            &hrafn::GitCli,
+            &hrafn::Config::default(),
+            &|_: &str| true,
+        )
+    })
+    .await
+    .unwrap()
+}
+
+/// [`hrafn::exact::scan_with`] of Q over SNAP under ROOT, through git's door ([`hrafn::GitCli`]) and ALLOW (the
+/// deny-list), for an async test, on [`on_class`]. NARROW as `scan_with` takes it (none: every file).
+pub(crate) async fn scan_on(
+    snap: &std::sync::Arc<hrafn::Snapshot>,
+    root: &std::path::Path,
+    allow: fn(&str) -> bool,
+    q: &hrafn::exact::ExactQuery,
+    narrow: Option<&hrafn::ngram::Candidates>,
+) -> Result<hrafn::exact::ExactAnswer, hrafn::exact::ExactError> {
+    let (snap, root, q, narrow) = (snap.clone(), root.to_path_buf(), q.clone(), narrow.cloned());
+    on_class(move |b| {
+        hrafn::exact::scan_with(b, &snap, &root, &hrafn::GitCli, &allow, &q, narrow.as_ref())
+    })
+    .await
+}
+
+/// [`hrafn::cache::VectorCache::open_writer`] for an async test, on [`on_class`].
+pub(crate) async fn open_writer_on(
+    dir: impl Into<std::path::PathBuf>,
+    fp: &str,
+    rec: &str,
+) -> Result<hrafn::cache::VectorCache, hrafn::StoreError> {
+    let (dir, fp, rec) = (dir.into(), fp.to_owned(), rec.to_owned());
+    on_class(move |b| hrafn::cache::VectorCache::open_writer(b, &dir, &fp, &rec)).await
+}
+
+/// [`hrafn::cache::VectorCache::open`] (a reader) for an async test, on [`on_class`].
+pub(crate) async fn open_on(
+    dir: impl Into<std::path::PathBuf>,
+    fp: &str,
+    rec: &str,
+) -> Result<hrafn::cache::VectorCache, hrafn::StoreError> {
+    let (dir, fp, rec) = (dir.into(), fp.to_owned(), rec.to_owned());
+    on_class(move |b| hrafn::cache::VectorCache::open(b, &dir, &fp, &rec)).await
 }
 
 /// The test files that are binaries of their own (Cargo.toml says why).

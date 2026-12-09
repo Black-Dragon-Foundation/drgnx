@@ -121,13 +121,14 @@ fn fold_ok(list: &[Arc<Event>], upto: usize, versions: &[Version]) -> bool {
 /// Folds some of the first segments of stream `s`'s log into its snapshot: at most `max_events` events, in whole segments (one
 /// segment at least). `Done` when there is nothing more to fold.
 pub fn compact_step(
+    b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
     keep: &Keep,
     max_events: u32,
 ) -> villa::Result<Step> {
-    st.ensure_view(s)?;
-    let list = st.list(s)?;
+    st.ensure_view(b, s)?;
+    let list = st.list(b, s)?;
     let (pn, counts): (usize, Vec<usize>) = {
         let (p, l) = st.parts(s)?;
         (
@@ -175,7 +176,7 @@ pub fn compact_step(
     };
     let upto = pn + m;
     let folded = &list[..upto];
-    let snapshot = snapshot_at(st, s, &list, upto)?;
+    let snapshot = snapshot_at(b, st, s, &list, upto)?;
     let mut floors: HashMap<WriterId, u64> = HashMap::new();
     for e in &list[pn..upto] {
         let f = floors.entry(e.id.writer).or_insert(0);
@@ -187,7 +188,7 @@ pub fn compact_step(
         .logs
         .get(&s)
         .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?
-        .fold_prepare(k, snapshot)?;
+        .fold_prepare(b, k, snapshot)?;
     if st.crash_at(Crash::AfterNewFiles) {
         return Err(Store::crashed(Crash::AfterNewFiles));
     }
@@ -217,7 +218,7 @@ pub fn compact_step(
     st.logs
         .get_mut(&s)
         .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?
-        .apply(prepared, stop_mid)?;
+        .apply(b, prepared, stop_mid)?;
     st.forget_reads();
     if k < full_k {
         Ok(Step::More {
@@ -230,6 +231,7 @@ pub fn compact_step(
 
 /// The text of every document of stream `s` at the version of the first `upto` events of its list.
 fn snapshot_at(
+    b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
     list: &[Arc<Event>],
@@ -248,7 +250,7 @@ fn snapshot_at(
         let text: String = match maxima.get(doc) {
             Some(ids) => {
                 let ids: Vec<EventId> = ids.iter().copied().collect();
-                let eng = st.engine(s, *doc)?;
+                let eng = st.engine(b, s, *doc)?;
                 let f = eng.frontier_of(&ids)?;
                 eng.text_at(&f)?.into_iter().collect()
             }

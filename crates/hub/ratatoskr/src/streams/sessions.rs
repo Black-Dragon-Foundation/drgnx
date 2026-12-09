@@ -253,7 +253,12 @@ impl TreeHistory for InTree {
                 rest.push(p);
             }
             let seen = st.stream_version(s)?;
-            bru::ingest_dir(st, s, &root, &rest, w, &seen, &cause)?;
+            let by = bru::By {
+                writer: w,
+                seen: &seen,
+                cause: &cause,
+            };
+            bru::ingest_dir(st, s, &root, &rest, by)?;
             Ok(())
         })?
     }

@@ -86,42 +86,45 @@ fn a_resize_redraws_the_cards_at_the_new_size() {
 
 #[test]
 fn a_theme_change_redraws_the_live_window_at_once() {
-    let mut app = shown((1440, 900));
-    app.settings()
-        .set_override("ui.theme", serde_json::json!("light"), None, "test")
-        .unwrap();
-    assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
-    let f = app.commit().expect("a frame for the new theme");
-    assert!(
-        f.layers[0].damage.iter().map(Rect::area).sum::<u64>() > 0,
-        "no damage"
-    );
-    // the editor card is drawn again, in the light theme's panel colour (the dark one's differs)
-    assert_ne!(
-        theme("light").colour(Token::Panel).to_argb(),
-        theme("dark").colour(Token::Panel).to_argb()
-    );
-    let editor = prims(&f)
-        .into_iter()
-        .find(|p| p.id() == (CARD_EDITOR << 8 | 1));
-    assert!(editor.is_some(), "no editor card in the frame");
-    assert_ne!(
-        editor,
-        shown_in("dark"),
-        "the editor card is still the dark theme's"
-    );
-    assert_eq!(
-        editor,
-        shown_in("light"),
-        "the editor card is not the light theme's"
-    );
+    saman::entry(|b| {
+        let mut app = shown((1440, 900));
+        app.settings()
+            .set_override(b, "ui.theme", serde_json::json!("light"), None, "test")
+            .unwrap();
+        assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+        let f = app.commit().expect("a frame for the new theme");
+        assert!(
+            f.layers[0].damage.iter().map(Rect::area).sum::<u64>() > 0,
+            "no damage"
+        );
+        // the editor card is drawn again, in the light theme's panel colour (the dark one's differs)
+        assert_ne!(
+            theme("light").colour(Token::Panel).to_argb(),
+            theme("dark").colour(Token::Panel).to_argb()
+        );
+        let editor = prims(&f)
+            .into_iter()
+            .find(|p| p.id() == (CARD_EDITOR << 8 | 1));
+        assert!(editor.is_some(), "no editor card in the frame");
+        assert_ne!(
+            editor,
+            shown_in(b, "dark"),
+            "the editor card is still the dark theme's"
+        );
+        assert_eq!(
+            editor,
+            shown_in(b, "light"),
+            "the editor card is not the light theme's"
+        );
+    })
+    .unwrap();
 }
 
 /// The editor card's surface in the first frame of a window drawn in THEME from the start.
-fn shown_in(theme: &str) -> Option<Prim> {
+fn shown_in(b: &saman::Blocking, theme: &str) -> Option<Prim> {
     let mut app = App::new().unwrap();
     app.settings()
-        .set_override("ui.theme", serde_json::json!(theme), None, "test")
+        .set_override(b, "ui.theme", serde_json::json!(theme), None, "test")
         .unwrap();
     app.poll_settings().unwrap();
     app.add_window(W, (1440, 900), 120);
@@ -134,27 +137,30 @@ fn shown_in(theme: &str) -> Option<Prim> {
 
 #[test]
 fn an_unchanged_window_commits_no_frame() {
-    let mut app = shown((1440, 900));
-    assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
-    assert!(app.commit().is_none());
-    // the next real change (the title: a project opens) damages its own bounds, not the whole window
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("orchard");
-    std::fs::create_dir(&project).unwrap();
-    assert_eq!(app.open_path(&project).unwrap(), Changed::Redraw);
-    let f = app.commit().expect("a frame for the new title");
-    let damage = &f.layers[0].damage;
-    assert!(!damage.is_empty(), "the title changed: no damage");
-    let title_h = theme("dark")
-        .metric(Token::TitleH)
-        .to_px(&Scale::default())
-        .0;
-    for r in damage {
-        assert!(
-            r.y >= 0 && r.y + r.h <= title_h && r.area() < 1440 * title_h as u64,
-            "damage {r:?} is outside the title row"
-        );
-    }
+    saman::entry(|b| {
+        let mut app = shown((1440, 900));
+        assert_eq!(app.step(frame_done()).unwrap(), Changed::Nothing);
+        assert!(app.commit().is_none());
+        // the next real change (the title: a project opens) damages its own bounds, not the whole window
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("orchard");
+        std::fs::create_dir(&project).unwrap();
+        assert_eq!(app.open_path(b, &project).unwrap(), Changed::Redraw);
+        let f = app.commit().expect("a frame for the new title");
+        let damage = &f.layers[0].damage;
+        assert!(!damage.is_empty(), "the title changed: no damage");
+        let title_h = theme("dark")
+            .metric(Token::TitleH)
+            .to_px(&Scale::default())
+            .0;
+        for r in damage {
+            assert!(
+                r.y >= 0 && r.y + r.h <= title_h && r.area() < 1440 * title_h as u64,
+                "damage {r:?} is outside the title row"
+            );
+        }
+    })
+    .unwrap();
 }
 
 /// The scene `drgnx scene window-dark` draws at scale M: its pixels.

@@ -129,6 +129,7 @@ impl App {
     /// An app that reads its settings from FILES and talks to the hub through the link that POOL runs: HUB is opened by
     /// the caller (it does not wait for the hub), POST is the sending end of the inbox the app is given.
     pub fn open(
+        b: &saman::Blocking,
         files: &settings::Files,
         hub: erindi::Hub,
         pool: saman::Handle,
@@ -137,7 +138,7 @@ impl App {
         let (inbox, post) = inbox::inbox()?;
         let link = Link::new(hub, pool, post);
         App::with(
-            Settings::open(files, link.clone(), notices.clone())?,
+            Settings::open(b, files, link.clone(), notices.clone())?,
             notices,
             inbox,
             Recent::at(files.recent.clone()),
@@ -234,8 +235,8 @@ impl App {
     }
 
     /// The recent projects (read only: `open_path` is their one writer).
-    pub fn recent(&self) -> villa::Result<Vec<std::path::PathBuf>> {
-        self.recent.list()
+    pub fn recent(&self, b: &saman::Blocking) -> villa::Result<Vec<std::path::PathBuf>> {
+        self.recent.list(b)
     }
 
     /// The window's title: the open project's name.
@@ -247,9 +248,9 @@ impl App {
 
     /// Open PATH, a folder or a file (a file opens its project). It reads the file system only: it never waits for the
     /// hub. The root is the newest recent project, and every window shows the new project.
-    pub fn open_path(&mut self, path: &Path) -> villa::Result<Changed> {
+    pub fn open_path(&mut self, b: &saman::Blocking, path: &Path) -> villa::Result<Changed> {
         let project = Project::open(path)?;
-        self.recent.remember(project.root())?;
+        self.recent.remember(b, project.root())?;
         // the index of the project before it ends with it; the new one reads once and then follows the bus
         self.index = match &self.link {
             Some(link) => Index::open(link, project.root().to_string_lossy().into_owned()),
@@ -260,16 +261,21 @@ impl App {
     }
 
     /// Run the opening command ID (`project.open`, `project.open-recent`, `file.open`) with ARGS, as the user.
-    pub fn open_command(&mut self, id: &str, args: serde_json::Value) -> villa::Result<Changed> {
+    pub fn open_command(
+        &mut self,
+        b: &saman::Blocking,
+        id: &str,
+        args: serde_json::Value,
+    ) -> villa::Result<Changed> {
         let v = self.registry.run(id, args, &mut bod::Cx::user())?;
         match Open::parse(&v)? {
-            Open::Path(p) => self.open_path(&p),
+            Open::Path(p) => self.open_path(b, &p),
             Open::Recent(i) => {
-                let list = self.recent.list()?;
+                let list = self.recent.list(b)?;
                 let root = list.get(i).ok_or_else(|| {
                     villa::Error::not_found(format!("There is no recent project at {i}."))
                 })?;
-                self.open_path(root)
+                self.open_path(b, root)
             }
         }
     }
@@ -353,12 +359,17 @@ impl App {
     /// Run the zoom command CMD (`zoom.pane-in`, …) for WINDOW. The app level is the setting `ui.zoom`: the command
     /// changes it through the settings (to the hub, which writes it, or in memory with no hub), and the watch applies it,
     /// so the setting stays the one owner.
-    pub fn command(&mut self, window: u64, cmd: &str) -> villa::Result<Changed> {
+    pub fn command(
+        &mut self,
+        b: &saman::Blocking,
+        window: u64,
+        cmd: &str,
+    ) -> villa::Result<Changed> {
         let a = zoom::run(&self.registry, cmd)?;
         if a.level == Level::App {
             let cur: f64 = self.settings.skipan().get(SETTING)?;
             let new = f64::from(a.next(cur as f32));
-            return match self.settings.change(SETTING, serde_json::json!(new))? {
+            return match self.settings.change(b, SETTING, serde_json::json!(new))? {
                 // the hub writes it and announces it: it shows when the bus says so
                 Applied::Sent => Ok(Changed::Nothing),
                 Applied::InMemory => self.poll_settings(),

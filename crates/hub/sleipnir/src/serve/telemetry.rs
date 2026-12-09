@@ -1084,7 +1084,7 @@ pub fn spawn(
     use crate::proto::Frame;
     use std::sync::mpsc::{RecvTimeoutError, channel};
     let (tx, rx) = channel::<Cmd>();
-    saman::spawn_thread("serve-telemetry", move || {
+    saman::spawn_thread("serve-telemetry", move |_b| {
         let mut flushed = now_ms();
         loop {
             let now = now_ms();

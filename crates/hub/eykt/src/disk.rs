@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-type Job = Box<dyn FnOnce() -> std::io::Result<()> + Send>;
+type Job = Box<dyn FnOnce(&saman::Blocking) -> std::io::Result<()> + Send>;
 type Report = Arc<dyn Fn(&str, std::io::Error) + Send + Sync>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -55,11 +55,12 @@ impl Ordered {
         }
     }
 
-    /// WRITE after every write queued before it; WHAT names it in a report of its error.
+    /// WRITE after every write queued before it; WHAT names it in a report of its error. WRITE gets saman's
+    /// [`saman::Blocking`] token: it runs on a blocking thread.
     pub fn push(
         &self,
         what: impl Into<String>,
-        write: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+        write: impl FnOnce(&saman::Blocking) -> std::io::Result<()> + Send + 'static,
     ) {
         let mut p = lock(&self.pending);
         p.jobs.push_back((what.into(), Box::new(write)));
@@ -131,7 +132,7 @@ mod tests {
             let (seen, failed, o) = order();
             for i in 0..64 {
                 let s = seen.clone();
-                o.push(format!("write {i}"), move || {
+                o.push(format!("write {i}"), move |_b| {
                     lock(&s).push(i);
                     Ok(())
                 });
@@ -146,9 +147,9 @@ mod tests {
     fn a_failed_write_is_reported_and_the_next_still_lands() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let (seen, failed, o) = order();
-            o.push("the queue", || Err(std::io::Error::other("disk full")));
+            o.push("the queue", |_b| Err(std::io::Error::other("disk full")));
             let s = seen.clone();
-            o.push("the meta", move || {
+            o.push("the meta", move |_b| {
                 lock(&s).push(1);
                 Ok(())
             });
@@ -162,9 +163,9 @@ mod tests {
     fn a_write_that_panics_stops_neither_the_queue_nor_its_waiters() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let (seen, failed, o) = order();
-            o.push("the panic", || panic!("a write's bug"));
+            o.push("the panic", |_b| panic!("a write's bug"));
             let s = seen.clone();
-            o.push("after", move || {
+            o.push("after", move |_b| {
                 lock(&s).push(2);
                 Ok(())
             });

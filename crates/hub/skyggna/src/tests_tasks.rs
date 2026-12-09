@@ -124,7 +124,9 @@ fn the_steps_run_in_order_and_the_first_failure_stops_the_rest() {
         ];
         tasks::run(&ok, &env).await.unwrap();
         assert_eq!(
-            eitri::fs::read_to_string(d.path().join("log")).unwrap(),
+            eitri::fs::read_to_string_async(d.path().join("log"))
+                .await
+                .unwrap(),
             "one\ntwo 1\n"
         );
         let bad = vec![
@@ -139,7 +141,8 @@ fn the_steps_run_in_order_and_the_first_failure_stops_the_rest() {
             "{e}"
         );
         assert!(
-            !eitri::fs::read_to_string(d.path().join("log"))
+            !eitri::fs::read_to_string_async(d.path().join("log"))
+                .await
                 .unwrap()
                 .contains("after")
         );
@@ -151,11 +154,11 @@ fn a_pre_launch_task_comes_from_the_roots_tasks_json() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir(d.path().join(".vscode")).unwrap();
-        eitri::fs::write(
+        eitri::fs::write_async(
         d.path().join(".vscode/tasks.json"),
         r#"{"tasks": [{"label": "build", "type": "process", "command": "/bin/sh",
                         "args": ["-c", "echo built > out"], "options": {"cwd": "${workspaceFolder}/sub"}}]}"#,
-    )
+    ).await
     .unwrap();
         std::fs::create_dir(d.path().join("sub")).unwrap();
         let steps = tasks::before_launch(
@@ -189,28 +192,30 @@ fn a_pre_launch_task_comes_from_the_roots_tasks_json() {
 
 #[test]
 fn a_post_debug_task_comes_from_the_same_file() {
+    saman::entry(|b| {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir(d.path().join(".vscode")).unwrap();
-    eitri::fs::write(
+    eitri::fs::write(b,
         d.path().join(".vscode/tasks.json"),
         r#"{"tasks": [{"label": "clean", "type": "process", "command": "rm", "args": ["-f", "out"]}]}"#,
     )
     .unwrap();
     let config = json!({"preLaunchTask": "nope", "postDebugTask": "clean"});
-    let steps = tasks::after_debug(d.path(), &config, Os::Linux, &|s| Ok(s.into())).unwrap();
+    let steps = tasks::after_debug(b, d.path(), &config, Os::Linux, &|s| Ok(s.into())).unwrap();
     assert_eq!(steps[0].argv, ["rm", "-f", "out"]);
     // a background postDebugTask would be ended at once: refused
-    eitri::fs::write(
+    eitri::fs::write(b,
         d.path().join(".vscode/tasks.json"),
         r#"{"tasks": [{"label": "clean", "command": "w", "isBackground": true,
                        "problemMatcher": {"background": {"beginsPattern": "a", "endsPattern": "b"}}}]}"#,
     )
     .unwrap();
-    let e = tasks::after_debug(d.path(), &config, Os::Linux, &|s| Ok(s.into())).unwrap_err();
+    let e = tasks::after_debug(b, d.path(), &config, Os::Linux, &|s| Ok(s.into())).unwrap_err();
     assert!(
         e.message().contains("postDebugTask") && e.message().contains("isBackground"),
         "{e}"
     );
+}).unwrap();
 }
 
 /// An opened tab: its connection, folder, argv and environment.
@@ -409,7 +414,9 @@ fn a_background_task_lets_the_start_go_at_its_end_pattern_and_ends_with_its_watc
                 .expect("the start went at the end pattern")
                 .unwrap();
         assert_eq!(
-            eitri::fs::read_to_string(d.path().join("log")).unwrap(),
+            eitri::fs::read_to_string_async(d.path().join("log"))
+                .await
+                .unwrap(),
             "after\n"
         );
         assert_eq!(watches.len(), 1);
@@ -421,7 +428,8 @@ fn a_background_task_lets_the_start_go_at_its_end_pattern_and_ends_with_its_watc
             .unwrap()
             .unwrap();
         assert_eq!(line, "later");
-        let pid: i32 = eitri::fs::read_to_string(d.path().join("pid"))
+        let pid: i32 = eitri::fs::read_to_string_async(d.path().join("pid"))
+            .await
             .unwrap()
             .trim()
             .parse()

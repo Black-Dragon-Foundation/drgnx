@@ -7,13 +7,13 @@
 //! steps are driven by the test, one at a time.
 
 use crate::exact::Repo;
-use hrafn::exact::{ExactQuery, need, scan_with};
+use hrafn::exact::{ExactQuery, need};
 use hrafn::ngram::merge::{MergeStep, step};
 use hrafn::save::{BURST, Save, SaveCtx, Saved, saved};
 use hrafn::snapshot::Change;
 use hrafn::state::{Cause, Pass};
 use hrafn::store::FileRow;
-use hrafn::{CodeStore, Config, GitCli, View, list};
+use hrafn::{CodeStore, Config, GitCli, View};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -50,10 +50,10 @@ pub(crate) async fn save(r: &Repo, paths: &[(&str, u64)]) -> Saved {
     let config = Config::default();
     let ctx = SaveCtx {
         root: &r.root,
-        git: &GitCli,
-        door: &GitCli,
+        git: std::sync::Arc::new(GitCli),
+        door: std::sync::Arc::new(GitCli),
         config: &config,
-        allow: &|_| true,
+        allow: std::sync::Arc::new(|_: &str| true),
         now_ms: 0,
     };
     saved(&r.store, &ctx, &saves).await.unwrap()
@@ -73,16 +73,12 @@ pub(crate) async fn both(r: &Repo, query: &ExactQuery) -> hrafn::exact::ExactAns
         .snapshot_planned(View::Base, need(query))
         .await
         .unwrap();
-    let with = scan_with(
-        &n.snap,
-        &r.root,
-        &GitCli,
-        &|_| true,
-        query,
-        n.narrow.as_ref(),
-    )
-    .unwrap();
-    let without = hrafn::exact::scan(&n.snap, &r.root, &GitCli, &|_| true, query).unwrap();
+    let with = crate::scan_on(&n.snap, &r.root, |_| true, query, n.narrow.as_ref())
+        .await
+        .unwrap();
+    let without = crate::scan_on(&n.snap, &r.root, |_| true, query, None)
+        .await
+        .unwrap();
     assert_eq!(with, without, "{:?}: the index only narrows", query.pattern);
     with
 }
@@ -237,7 +233,7 @@ fn an_older_save_after_a_delete_is_refused() {
 fn a_pass_listed_before_a_save_does_not_overwrite_it() {
     saman::block_on_current(async {
         let r = Repo::new(&files()).await;
-        let listed = list(&r.root, &GitCli, &Config::default(), &|_| true).unwrap();
+        let listed = r.listed().await;
         let old = std::fs::read(r.root.join("c/needle.md")).unwrap();
         put(&r.root, "c/needle.md", b"saved after the listing\n");
         let s = save(&r, &[("c/needle.md", 7)]).await;
@@ -369,7 +365,7 @@ fn a_pass_writes_in_batches_bounded_by_bytes() {
         let root = r.root.clone();
         let out = hrafn::refresh(
             &r.store,
-            &list(&r.root, &GitCli, &Config::default(), &|_| true).unwrap(),
+            &r.listed().await,
             &move |p: &str| std::fs::read(root.join(p)),
             &[],
         )
@@ -500,7 +496,7 @@ fn the_index_answers_what_the_disk_holds_after_any_run_of_steps() {
                 }
                 _ => {
                     let path = r.store.path().to_path_buf();
-                    let fresh = crate::open_store(&path).unwrap();
+                    let fresh = crate::open_store_on(&path).await.unwrap();
                     drop(std::mem::replace(&mut r.store, fresh));
                     "restart"
                 }

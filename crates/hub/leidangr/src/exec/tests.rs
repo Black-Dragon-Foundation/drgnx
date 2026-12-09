@@ -406,7 +406,7 @@ fn exec_survives_a_hub_restart() {
             (Some("running"), true, false)
         );
         // opens the pipe once the job's shell is reading it
-        eitri::fs::write_pipe(&go, "go\n").unwrap();
+        eitri::fs::write_pipe_async(&go, "go\n").await.unwrap();
         let row = ended(&r, &id).await;
         assert_eq!(row.status, ExecStatus::Done);
         assert_eq!(row.summary.unwrap().lines, vec!["survived".to_string()]);
@@ -1396,7 +1396,7 @@ fn a_job_on_a_full_machine_is_queued_and_starts_when_a_slot_frees() {
         assert_eq!(r.get(&first).await.unwrap().status, ExecStatus::Running);
         assert_eq!(r.list(None, true).await.len(), 2, "queued counts as live");
         assert_eq!(r.live().ids("S1").len(), 2);
-        eitri::fs::write(&gate, "").unwrap();
+        eitri::fs::write_async(&gate, "").await.unwrap();
         assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);
         let row = ended(&r, &second).await;
         assert_eq!(row.status, ExecStatus::Done);
@@ -1430,7 +1430,7 @@ fn a_queued_job_is_listed_once_as_queued() {
         want.sort();
         assert_eq!(r.live().places("S1"), want);
         assert!(r.live().places("S2").is_empty());
-        eitri::fs::write(&gate, "").unwrap();
+        eitri::fs::write_async(&gate, "").await.unwrap();
         assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);
         assert_eq!(ended(&r, &second).await.status, ExecStatus::Done);
         assert!(r.live().places("S1").is_empty());
@@ -1458,7 +1458,7 @@ fn a_queued_job_can_be_stopped_and_survives_a_restart() {
         let kept = r.start(agents(d.path(), "echo kept")).await.unwrap();
         assert_eq!(r.stop(&stopped).await.unwrap().status, ExecStatus::Stopped);
         // the next hub: its own runner on the same folder, the first job's slot free again
-        eitri::fs::write(&gate, "").unwrap();
+        eitri::fs::write_async(&gate, "").await.unwrap();
         assert_eq!(ended(&r, &first).await.status, ExecStatus::Done);
         assert_eq!(ended(&r, &kept).await.status, ExecStatus::Done);
         assert!(!d.path().join("ran-stopped").exists());
@@ -1580,7 +1580,9 @@ fn a_log_that_is_not_text_is_read_with_replacements() {
         let r = open(d.path());
         let dir = d.path().join("exec/xbytes");
         std::fs::create_dir_all(&dir).unwrap();
-        eitri::fs::write(dir.join("log"), b"one\n\xff two\nthree\n").unwrap();
+        eitri::fs::write_async(dir.join("log"), b"one\n\xff two\nthree\n")
+            .await
+            .unwrap();
         assert_eq!(r.log_slice("xbytes", 1, 5), ["\u{fffd} two", "three"]);
         assert_eq!(r.log_slice("xbytes", 0, 1), ["one"]);
         // its end too
@@ -1597,7 +1599,9 @@ fn the_end_of_a_log_is_its_last_bytes() {
         let r = open(d.path());
         let dir = d.path().join("exec/xtail");
         std::fs::create_dir_all(&dir).unwrap();
-        eitri::fs::write(dir.join("log"), "one\ntwo\nthree\nh\u{e9}llo\n").unwrap();
+        eitri::fs::write_async(dir.join("log"), "one\ntwo\nthree\nh\u{e9}llo\n")
+            .await
+            .unwrap();
         assert_eq!(
             r.log_tail("xtail", 1000),
             ["one", "two", "three", "h\u{e9}llo"]
@@ -1674,14 +1678,14 @@ fn info_net(version: &str, rootless: bool) -> String {
 /// A stand-in podman for networked jobs in D: `info` per INFO; images exist; `rm` is recorded in `D/ran`; the sidecar's
 /// `run -i` sends its READY (from `D/ready`) and then reads until its stdin closes, or (with `D/die`) exits 4 at once;
 /// the job's `run` sleeps.  Answers the hooks with it and a relay binary folder.
-fn net_hooks(d: &Path, info: &str) -> Hooks {
+fn net_hooks(b: &saman::Blocking, d: &Path, info: &str) -> Hooks {
     let mut ready = Vec::new();
     ferja::frame::encode(&ferja::frame::Frame::ready(net::LISTEN), &mut ready);
-    eitri::fs::write(d.join("ready"), ready).unwrap();
+    eitri::fs::write(b, d.join("ready"), ready).unwrap();
     let px = d.join("px");
     std::fs::create_dir_all(&px).unwrap();
     for arch in ["amd64", "arm64"] {
-        eitri::fs::write(ferja::image::binary_for(&px, arch), b"px").unwrap();
+        eitri::fs::write(b, ferja::image::binary_for(&px, arch), b"px").unwrap();
     }
     let fake = d.join("podman");
     let d = d.display();
@@ -1707,8 +1711,8 @@ fn net_spec(cwd: &Path) -> ExecSpec {
     s
 }
 
-fn ran(d: &Path) -> Vec<String> {
-    eitri::fs::read_to_string(d.join("ran"))
+fn ran(b: &saman::Blocking, d: &Path) -> Vec<String> {
+    eitri::fs::read_to_string(b, d.join("ran"))
         .unwrap_or_default()
         .lines()
         .map(str::to_string)
@@ -1762,7 +1766,9 @@ fn a_graceful_stop_ends_networked_jobs() {
         let row = ended(&r, &networked).await;
         assert_eq!(row.status, ExecStatus::Infra);
         let log =
-            eitri::fs::read_to_string(d.path().join("exec").join(&networked).join("log")).unwrap();
+            eitri::fs::read_to_string_async(d.path().join("exec").join(&networked).join("log"))
+                .await
+                .unwrap();
         assert!(log.contains("infra: proxy: the hub stopped"), "{log}");
         let job = container::name_of(&networked).unwrap();
         let rm = ran(d.path());
@@ -1785,7 +1791,9 @@ fn a_graceful_stop_ends_networked_jobs() {
 fn a_sidecar_exit_ends_the_job_infra() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        eitri::fs::write(d.path().join("die"), "").unwrap();
+        eitri::fs::write_async(d.path().join("die"), "")
+            .await
+            .unwrap();
         let r = Runner::default();
         r.open(
             d.path().join("exec"),
@@ -1794,7 +1802,9 @@ fn a_sidecar_exit_ends_the_job_infra() {
         let id = r.start(net_spec(d.path())).await.unwrap();
         let row = ended(&r, &id).await;
         assert_eq!(row.status, ExecStatus::Infra);
-        let log = eitri::fs::read_to_string(d.path().join("exec").join(&id).join("log")).unwrap();
+        let log = eitri::fs::read_to_string_async(d.path().join("exec").join(&id).join("log"))
+            .await
+            .unwrap();
         assert!(log.contains("exited 4: the channel broke a rule"), "{log}");
         assert!(log.contains("bad frame"), "{log}");
     })
@@ -2034,44 +2044,49 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
 /// its container removed; the one without is adopted.
 #[test]
 fn reattach_ends_a_networked_job() {
-    let d = tempfile::tempdir().unwrap();
-    let hooks = net_hooks(d.path(), &info_net("5.4.2", true));
-    let mut adopted = crate::proc::Command::new("sleep")
-        .arg("30")
-        .spawn(
-            crate::proc::Io::Inherit,
-            crate::proc::Io::Inherit,
-            crate::proc::Io::Inherit,
-        )
-        .unwrap();
-    let pid = adopted.id() as i32;
-    let start = draugr::start_time(pid).unwrap();
-    let rt = tokio::runtime::Runtime::new().unwrap();
-    rt.block_on(async {
-        left_running(
-            d.path(),
-            "xnet",
-            Some("drgnx-px-00000000-xnet"),
-            false,
-            pid,
-            start,
-        );
-        left_running(d.path(), "xplain", None, false, pid, start);
-        let r = Runner::default();
-        r.open(d.path().join("exec"), hooks);
-        let row = ended(&r, "xnet").await;
-        assert_eq!(row.status, ExecStatus::Infra);
-        let log = eitri::fs::read_to_string(d.path().join("exec/xnet/log")).unwrap_or_default();
-        assert!(log.contains(net::HUB_RESTARTED), "{log}");
-        assert!(
-            ran(d.path()).contains(&"rm drgnx-job-xnet".to_string()),
-            "{:?}",
-            ran(d.path())
-        );
-        assert_eq!(r.get("xplain").await.unwrap().status, ExecStatus::Running);
-    });
-    annall::done(adopted.kill(), "tests");
-    annall::done(adopted.wait(), "tests");
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let hooks = net_hooks(b, d.path(), &info_net("5.4.2", true));
+        let mut adopted = crate::proc::Command::new("sleep")
+            .arg("30")
+            .spawn(
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+            )
+            .unwrap();
+        let pid = adopted.id() as i32;
+        let start = draugr::start_time(pid).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            left_running(
+                d.path(),
+                "xnet",
+                Some("drgnx-px-00000000-xnet"),
+                false,
+                pid,
+                start,
+            );
+            left_running(d.path(), "xplain", None, false, pid, start);
+            let r = Runner::default();
+            r.open(d.path().join("exec"), hooks);
+            let row = ended(&r, "xnet").await;
+            assert_eq!(row.status, ExecStatus::Infra);
+            let log = eitri::fs::read_to_string_async(d.path().join("exec/xnet/log"))
+                .await
+                .unwrap_or_default();
+            assert!(log.contains(net::HUB_RESTARTED), "{log}");
+            assert!(
+                ran(d.path()).contains(&"rm drgnx-job-xnet".to_string()),
+                "{:?}",
+                ran(d.path())
+            );
+            assert_eq!(r.get("xplain").await.unwrap().status, ExecStatus::Running);
+        });
+        annall::done(adopted.kill(), "tests");
+        annall::done(adopted.wait(), "tests");
+    })
+    .unwrap();
 }
 
 /// After a restart the queue is put back in the background ([`Runner::restored`]); a job queued under the last hub is
@@ -2115,8 +2130,8 @@ fn a_hub_with_no_jobs_folder_is_restored_at_once() {
 }
 
 /// The rows a job's `summary.json` keeps, as JSON (`[{name, verdict, class?, symbols?}]`).
-fn result_rows(root: &Path, id: &str) -> Vec<serde_json::Value> {
-    let text = eitri::fs::read_to_string(root.join("exec").join(id).join(RECORDED)).unwrap();
+fn result_rows(b: &saman::Blocking, root: &Path, id: &str) -> Vec<serde_json::Value> {
+    let text = eitri::fs::read_to_string(b, root.join("exec").join(id).join(RECORDED)).unwrap();
     let v: serde_json::Value = serde_json::from_str(&text).unwrap();
     v["rows"].as_array().cloned().unwrap_or_default()
 }
@@ -2277,7 +2292,9 @@ fn a_moved_job_names_the_files_that_changed() {
         let d = tempfile::tempdir().unwrap();
         let w = d.path().join("w");
         repo_with_a_commit(&w);
-        eitri::fs::write(w.join("a.txt"), "uncommitted\n").unwrap();
+        eitri::fs::write_async(w.join("a.txt"), "uncommitted\n")
+            .await
+            .unwrap();
         let r = open(d.path());
         let writes = spec(
             Starter::User,
@@ -2304,7 +2321,7 @@ fn a_moved_job_names_the_files_that_changed() {
 }
 
 /// A git repository at DIR with one commit; answers its tree id.
-fn repo_with_a_commit(dir: &Path) -> String {
+fn repo_with_a_commit(b: &saman::Blocking, dir: &Path) -> String {
     let git = |args: &[&str]| {
         let o = crate::proc::Command::new("git")
             .args([
@@ -2317,7 +2334,7 @@ fn repo_with_a_commit(dir: &Path) -> String {
             ])
             .args(args)
             .current_dir(dir)
-            .output()
+            .output(b)
             .unwrap();
         assert!(
             o.status.success(),
@@ -2328,7 +2345,7 @@ fn repo_with_a_commit(dir: &Path) -> String {
     };
     std::fs::create_dir_all(dir).unwrap();
     git(&["init", "-q"]);
-    eitri::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    eitri::fs::write(b, dir.join("a.txt"), "a\n").unwrap();
     git(&["add", "a.txt"]);
     git(&["commit", "-q", "-m", "one"]);
     git(&["rev-parse", "HEAD^{tree}"])
@@ -2366,7 +2383,9 @@ fn a_job_records_what_it_ran_on() {
         assert!(!f.env_stamp.is_empty());
 
         // uncommitted work is another tree key
-        eitri::fs::write(w.join("a.txt"), "changed\n").unwrap();
+        eitri::fs::write_async(w.join("a.txt"), "changed\n")
+            .await
+            .unwrap();
         let c = r.start(green).await.unwrap();
         assert!(c != a);
         ended(&r, &c).await;
@@ -2497,7 +2516,9 @@ fn a_keyed_jobs_output_reaches_its_log_only_redacted() {
         let id = r.start(s).await.unwrap();
         let row = ended(&r, &id).await;
         assert_eq!(row.status, ExecStatus::Done);
-        let log = eitri::fs::read_to_string(d.path().join("exec").join(&id).join("log")).unwrap();
+        let log = eitri::fs::read_to_string_async(d.path().join("exec").join(&id).join("log"))
+            .await
+            .unwrap();
         let mask = "*".repeat(value.len());
         assert!(log.contains("socket-there"), "{log}");
         assert!(!log.contains(value), "{log}");
@@ -2558,7 +2579,9 @@ fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
         let d = tempfile::tempdir().unwrap();
         let h = net_hooks(d.path(), &info_net("5.4.2", true));
         // podman's arguments recorded, then the stand-in
-        eitri::fs::rename(d.path().join("podman"), d.path().join("podman-real")).unwrap();
+        eitri::fs::rename_async(d.path().join("podman"), d.path().join("podman-real"))
+            .await
+            .unwrap();
         let rec = d.path().join("podman");
         hlaup::write(
             &rec,
@@ -2583,7 +2606,9 @@ fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
         let end = end_text(&r, &refused).await;
         assert!(end.contains("static drgnx-key"), "{end}");
         for arch in ["amd64", "arm64"] {
-            eitri::fs::write(px.join(keys::static_key_name(arch)), b"key").unwrap();
+            eitri::fs::write_async(px.join(keys::static_key_name(arch)), b"key")
+                .await
+                .unwrap();
         }
         let id = r.start(keyed()).await.unwrap();
         let dir = d.path().join("exec").join(&id);
@@ -2775,7 +2800,7 @@ fn guard_open(root: &Path, slice: Option<PathBuf>) -> Runner {
 }
 
 /// A fixture slice that never moves: no CPU, no IO.
-fn idle_slice(root: &Path) -> PathBuf {
+fn idle_slice(b: &saman::Blocking, root: &Path) -> PathBuf {
     let s = root.join("slice");
     std::fs::create_dir_all(&s).unwrap();
     for (f, t) in [
@@ -2784,7 +2809,7 @@ fn idle_slice(root: &Path) -> PathBuf {
         ("io.stat", ""),
         ("memory.events", "oom 0\noom_kill 0\n"),
     ] {
-        eitri::fs::write(s.join(f), t).unwrap();
+        eitri::fs::write(b, s.join(f), t).unwrap();
     }
     s
 }
@@ -2798,16 +2823,16 @@ fn guarded_spec(root: &Path, script: &str) -> ExecSpec {
 }
 
 /// A local job stopped as stuck by RULE: `infra`, its `why`, `stuck.txt` and the log's last line.
-fn local_stuck(root: &Path, row: &ExecRow, id: &str, rule: &str) {
+fn local_stuck(b: &saman::Blocking, root: &Path, row: &ExecRow, id: &str, rule: &str) {
     assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
     let dir = root.join("exec").join(id);
     assert_eq!(
-        eitri::fs::read_to_string(dir.join("why")).unwrap(),
+        eitri::fs::read_to_string(b, dir.join("why")).unwrap(),
         format!("infra: stuck ({rule})")
     );
-    let report = eitri::fs::read_to_string(dir.join("stuck.txt")).unwrap();
+    let report = eitri::fs::read_to_string(b, dir.join("stuck.txt")).unwrap();
     assert!(report.starts_with(&format!("stuck ({rule}): ")), "{report}");
-    let log = eitri::fs::read_to_string(dir.join("log")).unwrap();
+    let log = eitri::fs::read_to_string(b, dir.join("log")).unwrap();
     assert!(
         log.lines()
             .last()
@@ -2845,7 +2870,9 @@ fn a_stuck_local_job_keeps_its_report_in_the_reports_folder() {
             .filter(|e| e.file_name().to_string_lossy().contains(&id))
             .collect();
         assert_eq!(kept.len(), 1, "one report for {id}");
-        let text = eitri::fs::read_to_string(kept[0].path()).unwrap();
+        let text = eitri::fs::read_to_string_async(kept[0].path())
+            .await
+            .unwrap();
         assert!(text.contains("stuck (stall)"), "{text}");
     })
 }
@@ -2869,9 +2896,9 @@ fn progress_local_busy_job_stops_at_silent() {
 /// A guard whose readings the test paces.  With MORE_OUTPUT, after each reading the guard waits until the job's log has
 /// grown beyond what it was at that reading (the test's event, not a clock); without, it reads again at once.  The order of
 /// a job's output against the readings is the test's.
-fn paced_guard(root: &Path, more_output: bool) -> Runner {
+fn paced_guard(b2: &saman::Blocking, root: &Path, more_output: bool) -> Runner {
     let r = Runner::default();
-    let slice = idle_slice(root);
+    let slice = idle_slice(b2, root);
     let exec = root.join("exec");
     r.open(
         exec.clone(),
@@ -2889,7 +2916,7 @@ fn paced_guard(root: &Path, more_output: bool) -> Runner {
                     // on a blocking thread: the wait is a poll on the log's size, and the runtime keeps running; a job
                     // that exited prints no more (the reading after its last dot would otherwise wait out the 60 s)
                     annall::done(
-                        crate::clock::blocking(move || {
+                        crate::clock::blocking(move |_b| {
                             skuld::wait_until("the job's next output", 60, || {
                                 (len(&log) > at || exit.exists()).then_some(())
                             })

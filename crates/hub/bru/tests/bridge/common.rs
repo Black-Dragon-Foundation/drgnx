@@ -8,9 +8,9 @@ use hulda::Secret;
 use skra::{DocId, Event, EventId, Op, StreamId, Version, WriterId};
 use spor::{Cause, Store, TakeFrom, WriterKind, WriterSpec};
 
-pub fn store(dir: &Path) -> Store {
+pub fn store(b: &saman::Blocking, dir: &Path) -> Store {
     let bus = straumr::Bus::new(straumr::Limits::default());
-    Store::open_with(dir, Secret::new([7; 32]), bus, false).expect("the store opens")
+    Store::open_with(b, dir, Secret::new([7; 32]), bus, false).expect("the store opens")
 }
 
 pub fn writer(st: &mut Store, kind: WriterKind, name: &str) -> WriterId {
@@ -45,13 +45,14 @@ fn event(w: WriterId, seq: u64, parents: Vec<EventId>, op: Op) -> Event {
     }
 }
 
-fn take(st: &mut Store, s: StreamId, evs: &[Event]) {
-    st.take(s, evs, &Cause::default(), TakeFrom::Tool)
+fn take(b: &saman::Blocking, st: &mut Store, s: StreamId, evs: &[Event]) {
+    st.take(b, s, evs, &Cause::default(), TakeFrom::Tool)
         .expect("a take");
 }
 
 /// A document at `path` with `content`, by writer `w`. A document held as bytes has one char for each byte.
 pub fn put(
+    b2: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
     w: WriterId,
@@ -59,9 +60,9 @@ pub fn put(
     content: &[u8],
     as_bytes: bool,
 ) -> DocId {
-    let seq = st.next_seq(s, w).expect("a seq");
+    let seq = st.next_seq(b2, s, w).expect("a seq");
     let doc = doc_id(w, seq);
-    let parents = st.path_parents(s).expect("path parents");
+    let parents = st.path_parents(b2, s).expect("path parents");
     let mut evs = vec![event(
         w,
         seq,
@@ -80,21 +81,34 @@ pub fn put(
         };
         evs.push(event(w, seq + 1, vec![], Op::Insert { doc, pos: 0, text }));
     }
-    take(st, s, &evs);
+    take(b2, st, s, &evs);
     doc
 }
 
-/// An insert by `w` at `pos`, after `parents`. Its id.
+/// An insert into a document, as [`insert`] takes it (as `bru::By` holds who ingests): `text` at `pos` of `doc`,
+/// after `parents`.
+pub struct Ins<'a> {
+    pub doc: DocId,
+    pub pos: usize,
+    pub text: &'a str,
+    pub parents: Vec<EventId>,
+}
+
+/// The insert `ins` by `w`. Its id.
 pub fn insert(
+    b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
     w: WriterId,
-    doc: DocId,
-    pos: usize,
-    text: &str,
-    parents: Vec<EventId>,
+    ins: Ins<'_>,
 ) -> EventId {
-    let seq = st.next_seq(s, w).expect("a seq");
+    let Ins {
+        doc,
+        pos,
+        text,
+        parents,
+    } = ins;
+    let seq = st.next_seq(b, s, w).expect("a seq");
     let ev = event(
         w,
         seq,
@@ -106,37 +120,37 @@ pub fn insert(
         },
     );
     let id = ev.id;
-    take(st, s, &[ev]);
+    take(b, st, s, &[ev]);
     id
 }
 
 /// The events a new edit of `doc` names as its parents now: the document's maximal events.
-pub fn tip(st: &mut Store, s: StreamId, doc: DocId) -> Vec<EventId> {
-    let v = st.stream_version(s).expect("a version");
-    st.doc_at(s, doc, &v).expect("a document").parents
+pub fn tip(b: &saman::Blocking, st: &mut Store, s: StreamId, doc: DocId) -> Vec<EventId> {
+    let v = st.stream_version(b, s).expect("a version");
+    st.doc_at(b, s, doc, &v).expect("a document").parents
 }
 
 /// The document is removed by `w`.
-pub fn remove(st: &mut Store, s: StreamId, w: WriterId, doc: DocId) {
-    let seq = st.next_seq(s, w).expect("a seq");
-    let parents = st.path_parents(s).expect("path parents");
-    take(st, s, &[event(w, seq, parents, Op::Remove { doc })]);
+pub fn remove(b: &saman::Blocking, st: &mut Store, s: StreamId, w: WriterId, doc: DocId) {
+    let seq = st.next_seq(b, s, w).expect("a seq");
+    let parents = st.path_parents(b, s).expect("path parents");
+    take(b, st, s, &[event(w, seq, parents, Op::Remove { doc })]);
 }
 
 /// The bytes of the file at `path` in the stream now.
-pub fn text(st: &mut Store, s: StreamId, path: &str) -> Vec<u8> {
-    st.text(s, Path::new(path))
+pub fn text(b: &saman::Blocking, st: &mut Store, s: StreamId, path: &str) -> Vec<u8> {
+    st.text(b, s, Path::new(path))
         .expect("a read")
         .unwrap_or_else(|| panic!("no document at {path}"))
 }
 
 /// Every file of the stream now: path and bytes.
-pub fn files(st: &mut Store, s: StreamId) -> BTreeMap<String, Vec<u8>> {
-    let paths: Vec<PathBuf> = st.paths(s).expect("paths").into_keys().collect();
+pub fn files(b: &saman::Blocking, st: &mut Store, s: StreamId) -> BTreeMap<String, Vec<u8>> {
+    let paths: Vec<PathBuf> = st.paths(b, s).expect("paths").into_keys().collect();
     paths
         .into_iter()
         .map(|p| {
-            let bytes = st.text(s, &p).expect("a read").expect("a document");
+            let bytes = st.text(b, s, &p).expect("a read").expect("a document");
             (p.to_string_lossy().into_owned(), bytes)
         })
         .collect()

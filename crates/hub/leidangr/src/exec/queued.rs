@@ -39,8 +39,12 @@ impl Inner {
     }
 
     /// [`Inner::end`] of job J, as the store holds it.
-    pub(super) fn end_from(&self, j: &crate::runners::job::Job) -> Option<End> {
-        let text = eitri::fs::read_to_string(self.dir(&j.id).join(RECORDED)).ok()?;
+    pub(super) fn end_from(
+        &self,
+        b: &saman::Blocking,
+        j: &crate::runners::job::Job,
+    ) -> Option<End> {
+        let text = eitri::fs::read_to_string(b, self.dir(&j.id).join(RECORDED)).ok()?;
         let rec: Recorded = serde_json::from_str(&text).ok()?;
         let e = j.phase.ended()?;
         Some(End {
@@ -69,8 +73,8 @@ impl Inner {
     }
 
     /// The files [`MOVED`] names, when job ID's tree moved while it ran.
-    pub(super) fn moved(&self, id: &str) -> Option<Vec<String>> {
-        let text = eitri::fs::read_to_string(self.dir(id).join(MOVED)).ok()?;
+    pub(super) fn moved(&self, b: &saman::Blocking, id: &str) -> Option<Vec<String>> {
+        let text = eitri::fs::read_to_string(b, self.dir(id).join(MOVED)).ok()?;
         Some(text.lines().map(String::from).collect())
     }
 
@@ -78,7 +82,7 @@ impl Inner {
     /// not known, so it is no one's evidence).
     pub(super) async fn facts(&self, id: &str) -> Option<vordr::facts::Facts> {
         let path = self.dir(id).join(FACTS);
-        let text = crate::clock::blocking(move || std::fs::read(path))
+        let text = crate::clock::blocking(move |_b| std::fs::read(path))
             .await
             .ok()?
             .ok()?;
@@ -324,13 +328,13 @@ impl Inner {
         if let Some((f, snap)) = facts {
             // the snapshot lists the whole tree: written off the runtime's threads
             let (facts_file, snap_file) = (dir.join(FACTS), dir.join(SNAP));
-            let blocking = crate::clock::blocking(move || {
+            let blocking = crate::clock::blocking(move |b| {
                 annall::done(
-                    eitri::fs::write(facts_file, serde_json::to_vec(&f).unwrap_or_default()),
+                    eitri::fs::write(b, facts_file, serde_json::to_vec(&f).unwrap_or_default()),
                     "eitri::fs::write",
                 );
                 annall::done(
-                    eitri::fs::write(snap_file, serde_json::to_vec(&snap).unwrap_or_default()),
+                    eitri::fs::write(b, snap_file, serde_json::to_vec(&snap).unwrap_or_default()),
                     "eitri::fs::write",
                 );
             });
@@ -416,7 +420,7 @@ impl Inner {
                 let q = self.queue.clone();
                 let jid = id.clone();
                 let kept =
-                    crate::clock::blocking(move || q.read_jobs().iter().any(|j| j.id == jid))
+                    crate::clock::blocking(move |_b| q.read_jobs().iter().any(|j| j.id == jid))
                         .await
                         .unwrap_or(false);
                 if kept {
@@ -512,12 +516,12 @@ impl Inner {
             (tree.to_path_buf(), place.visibility, place.shared_overlay);
         #[cfg(any(test, feature = "test-support"))]
         let freezer = self.hooks.freezer.clone();
-        let freeze = move || {
+        let freeze = move |b: &saman::Blocking| {
             #[cfg(any(test, feature = "test-support"))]
             if let Some(f) = freezer {
                 return f(&tree);
             }
-            sync::freeze(&tree, &[], visibility, overlay, &store)
+            sync::freeze(b, &tree, &[], visibility, overlay, &store)
         };
         // one walk at a time: the gate is held while the blocking thread works
         let _one_at_a_time = self.freezing.lock().await;
@@ -575,7 +579,7 @@ impl Inner {
             // a launch in flight has not stored its process yet: the units that live are read when none is
             me.queue.launches_settled().await;
             let me2 = me.clone();
-            match crate::clock::blocking(move || me2.live_units()).await {
+            match crate::clock::blocking(move |b| me2.live_units(b)).await {
                 Ok(alive) => me.clone().restore(alive).await,
                 Err(e) => {
                     tracing::error!("runners: the queue is not restored after its rebuild: {e}")
@@ -583,7 +587,7 @@ impl Inner {
             }
             // the ends the store settled before the panic and that no folder records: carried out now
             let me2 = me.clone();
-            match crate::clock::blocking(move || me2.unrecorded_ends()).await {
+            match crate::clock::blocking(move |b| me2.unrecorded_ends(b)).await {
                 Ok(ids) => {
                     for id in ids {
                         let me = me.clone();
@@ -605,7 +609,7 @@ impl Inner {
 
     /// What one batch of the queue's owner gave ([`Queue::take_out`]), carried out in order: the ends of checks, the
     /// starts, the evictions, the outcomes.
-    fn carry_out(self: &Arc<Self>, out: queue::Out) {
+    fn carry_out(self: &Arc<Self>, b: &saman::Blocking, out: queue::Out) {
         let queue::Out {
             fx,
             ends,
@@ -626,7 +630,7 @@ impl Inner {
             self.spawn_queued(id, start);
         }
         self.evict(fx.evict, &mut pending);
-        self.outcomes(fx.outcomes);
+        self.outcomes(b, fx.outcomes);
         // the batch's follow-on work is done: a test clock's barrier may go on
         drop(holds);
     }
@@ -724,7 +728,7 @@ impl Inner {
     /// recorded ([`Inner::finish`], its status the store's end), a command's verdict kept as its `exit`; a late result
     /// stays in the folder as that attempt's. A `shared` runner's name goes to the job's
     /// [`SHARED`] file: its summary is labelled, and it never counts for a gate.
-    pub(super) fn outcomes(self: &Arc<Self>, outs: Vec<Outcome>) {
+    pub(super) fn outcomes(self: &Arc<Self>, b: &saman::Blocking, outs: Vec<Outcome>) {
         for o in outs {
             let (id, shared, split, back, peaks) = match o {
                 Outcome::Done {
@@ -752,7 +756,7 @@ impl Inner {
             };
             let dir = self.dir(&id);
             let write = |name: &str, text: &str| {
-                if let Err(e) = eitri::fs::write(dir.join(name), text) {
+                if let Err(e) = eitri::fs::write(b, dir.join(name), text) {
                     tracing::warn!("job {id}: {name} not written: {e}");
                 }
             };
@@ -785,7 +789,7 @@ impl Inner {
         let history = self.hooks.history.clone();
         let (runner, id) = (back.runner.clone(), id.to_owned());
         annall::done(
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |b| {
                 let record = |tree: &Path, writes: &crate::runners::returned::Writes| {
                     let Some(history) = &history else {
                         return Ok(());
@@ -800,10 +804,10 @@ impl Inner {
                     }
                     _ => false,
                 };
-                let lines = crate::runners::returned::take_back(&dir, &back, held, &record);
+                let lines = crate::runners::returned::take_back(b, &dir, &back, held, &record);
                 if !lines.is_empty() {
                     let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
-                    if let Err(e) = eitri::fs::write(dir.join(RETURNED), text) {
+                    if let Err(e) = eitri::fs::write(b, dir.join(RETURNED), text) {
                         tracing::warn!("{}: {e}", dir.join(RETURNED).display());
                     }
                 }
@@ -865,7 +869,7 @@ impl Inner {
     /// slot's drop ended it cancelled) is taken in.
     async fn end_unstarted(self: &Arc<Self>, id: &str, dir: &Path, why: &str) {
         annall::done(
-            eitri::fs::write(dir.join("log"), format!("could not start: {why}\n")),
+            eitri::fs::write_async(dir.join("log"), format!("could not start: {why}\n")).await,
             "eitri::fs::write",
         );
         self.finish(id).await;

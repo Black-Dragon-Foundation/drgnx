@@ -49,6 +49,7 @@ impl Store {
     /// row that could not be written is returned with its reason; `Err` when the file does not open or has no
     /// `runner_allow` table, and then no row was written.
     pub fn carry_allow_at(
+        b: &saman::Blocking,
         path: &Path,
         rows: &[AllowRow],
     ) -> villa::Result<Vec<(String, String, villa::Error)>> {
@@ -60,14 +61,17 @@ impl Store {
             .map_err(db)?
             .parse()
             .map_err(db)?;
-        let c = urdr::open_store(&urdr::StoreSpec {
-            path: path.to_path_buf(),
-            mode: urdr::Mode::ReadWriteExisting {
-                expect_schema: found,
-                synchronous_full: true,
+        let c = urdr::open_store(
+            b,
+            &urdr::StoreSpec {
+                path: path.to_path_buf(),
+                mode: urdr::Mode::ReadWriteExisting {
+                    expect_schema: found,
+                    synchronous_full: true,
+                },
+                schema: None,
             },
-            schema: None,
-        })
+        )
         .map_err(db)?;
         if !has_allow_table(&c)? {
             return Err(villa::Error::invalid(format!(

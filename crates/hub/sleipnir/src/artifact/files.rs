@@ -82,6 +82,7 @@ pub struct FilesReport {
 /// Downloads the files of LIST (`URL SHA256 [NAME]` per line, `#` comments; NAME is the URL's last path part when
 /// absent) into OUT with GET, each URL under HOSTS (`host:port` or `*.suffix:port` entries).
 pub fn fetch(
+    b: &saman::Blocking,
     list: &str,
     out: &Path,
     hosts: &[String],
@@ -126,7 +127,7 @@ pub fn fetch(
                     .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
             }
             remove(&part);
-            let file = eitri::fs::append(&part, true)
+            let file = eitri::fs::append(b, &part, true)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", part.display())))?;
             // listed before it is written, so that a failure removes it
             parts.push((part.clone(), to, 0));
@@ -164,7 +165,7 @@ pub fn fetch(
     }
     let mut files = vec![];
     for ((part, to, size), l) in parts.iter().zip(&lines) {
-        eitri::fs::rename(part, to)
+        eitri::fs::rename(b, part, to)
             .map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))?;
         files.push((l.name.clone(), *size));
     }
@@ -189,7 +190,7 @@ pub struct Job<'a> {
 
 /// Runs JOB: its lists are read, a proxy of the job's own (the allow-list, on a loopback port) is started for its
 /// life, and [`fetch`] downloads through it.
-pub fn run_job(job: &Job) -> villa::Result<FilesReport> {
+pub fn run_job(b: &saman::Blocking, job: &Job) -> villa::Result<FilesReport> {
     let list = lists_of(job.src, job.pins)?;
     let allow = crate::net::allow_list(&job.hosts.join("\n"))?;
     let mut cfg = crate::net::proxy_config(allow);
@@ -219,7 +220,7 @@ pub fn run_job(job: &Job) -> villa::Result<FilesReport> {
         Ok::<_, villa::Error>((proxy, port, events))
     })?;
     let made = ProxyGet::new(&format!("http://127.0.0.1:{port}"))
-        .and_then(|get| fetch(&list, job.out, job.hosts, &get));
+        .and_then(|get| fetch(b, &list, job.out, job.hosts, &get));
     // the proxy ends, its event channel with it, and every line it said is written before the job reports
     drop(proxy);
     if let Err(e) = runtime.block_on(events) {
@@ -400,97 +401,116 @@ mod tests {
     /// when the line gives none); a comment line is skipped.
     #[test]
     fn a_listed_file_is_written_under_its_name() {
-        let t = tempfile::tempdir().unwrap();
-        let body = b"tool bytes";
-        let list = format!(
-            "# the tool\n{URL} {}\n{URL} {} other.tgz\n",
-            sha(body),
-            sha(body)
-        );
-        let r = fetch(&list, t.path(), &hosts(), &Fake::with(URL, body)).unwrap();
-        assert_eq!(
-            r.files,
-            [
-                ("tool-1.2.tar.gz".to_string(), body.len() as u64),
-                ("other.tgz".to_string(), body.len() as u64)
-            ]
-        );
-        assert_eq!(
-            std::fs::read(t.path().join("tool-1.2.tar.gz")).unwrap(),
-            body
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let body = b"tool bytes";
+            let list = format!(
+                "# the tool\n{URL} {}\n{URL} {} other.tgz\n",
+                sha(body),
+                sha(body)
+            );
+            let r = fetch(b, &list, t.path(), &hosts(), &Fake::with(URL, body)).unwrap();
+            assert_eq!(
+                r.files,
+                [
+                    ("tool-1.2.tar.gz".to_string(), body.len() as u64),
+                    ("other.tgz".to_string(), body.len() as u64)
+                ]
+            );
+            assert_eq!(
+                std::fs::read(t.path().join("tool-1.2.tar.gz")).unwrap(),
+                body
+            );
+        })
+        .unwrap();
     }
 
     /// [D] tmpfs root: a name may have folders (a model's `id/1_Pooling/config.json`), which are made; a name that leaves the
     /// folder (`..`, a leading `/`, a hidden part) is refused before any download.
     #[test]
     fn a_name_with_folders_is_written_in_them_and_one_that_leaves_is_refused() {
-        let t = tempfile::tempdir().unwrap();
-        let body = b"tool bytes";
-        let list = format!("{URL} {} model/1_Pooling/config.json\n", sha(body));
-        let fake = Fake::with(URL, body);
-        let r = fetch(&list, t.path(), &hosts(), &fake).unwrap();
-        assert_eq!(
-            r.files,
-            [("model/1_Pooling/config.json".to_string(), body.len() as u64)]
-        );
-        assert_eq!(
-            std::fs::read(t.path().join("model/1_Pooling/config.json")).unwrap(),
-            body
-        );
-        for bad in ["../x", "/x", "a//b", ".hidden/x", "a/.b"] {
-            let out = t.path().join("out");
-            std::fs::create_dir_all(&out).unwrap();
-            let list = format!("{URL} {} {bad}\n", sha(body));
-            let before = fake.asked.get();
-            assert!(
-                fetch(&list, &out, &hosts(), &fake).is_err(),
-                "{bad} was taken"
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let body = b"tool bytes";
+            let list = format!("{URL} {} model/1_Pooling/config.json\n", sha(body));
+            let fake = Fake::with(URL, body);
+            let r = fetch(b, &list, t.path(), &hosts(), &fake).unwrap();
+            assert_eq!(
+                r.files,
+                [("model/1_Pooling/config.json".to_string(), body.len() as u64)]
             );
-            assert_eq!(fake.asked.get(), before, "{bad}: downloaded first");
-        }
+            assert_eq!(
+                std::fs::read(t.path().join("model/1_Pooling/config.json")).unwrap(),
+                body
+            );
+            for bad in ["../x", "/x", "a//b", ".hidden/x", "a/.b"] {
+                let out = t.path().join("out");
+                std::fs::create_dir_all(&out).unwrap();
+                let list = format!("{URL} {} {bad}\n", sha(body));
+                let before = fake.asked.get();
+                assert!(
+                    fetch(b, &list, &out, &hosts(), &fake).is_err(),
+                    "{bad} was taken"
+                );
+                assert_eq!(fake.asked.get(), before, "{bad}: downloaded first");
+            }
+        })
+        .unwrap();
     }
 
     /// [D] tmpfs root: a download that is not the listed bytes fails the fetch and leaves no file of it, nor of an
     /// earlier line.
     #[test]
     fn a_wrong_sum_fails_and_leaves_no_file() {
-        let t = tempfile::tempdir().unwrap();
-        let list = format!(
-            "{URL} {} good.tgz\n{URL} {} bad.tgz\n",
-            sha(b"tool bytes"),
-            sha(b"other bytes")
-        );
-        let r = fetch(&list, t.path(), &hosts(), &Fake::with(URL, b"tool bytes"));
-        assert!(r.is_err(), "a wrong sum passed");
-        assert!(
-            r.unwrap_err().to_string().contains("bad.tgz"),
-            "the file is named"
-        );
-        assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 0);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let list = format!(
+                "{URL} {} good.tgz\n{URL} {} bad.tgz\n",
+                sha(b"tool bytes"),
+                sha(b"other bytes")
+            );
+            let r = fetch(
+                b,
+                &list,
+                t.path(),
+                &hosts(),
+                &Fake::with(URL, b"tool bytes"),
+            );
+            assert!(r.is_err(), "a wrong sum passed");
+            assert!(
+                r.unwrap_err().to_string().contains("bad.tgz"),
+                "the file is named"
+            );
+            assert_eq!(std::fs::read_dir(t.path()).unwrap().count(), 0);
+        })
+        .unwrap();
     }
 
     /// [D] tmpfs root: a URL whose host the entry's `hosts` do not cover is refused before any download, the host named.
     #[test]
     fn a_url_off_the_hosts_is_refused_before_download() {
-        let t = tempfile::tempdir().unwrap();
-        let other = "https://evil.example.net/x.tgz";
-        let list = format!("{URL} {}\n{other} {}\n", sha(b"a"), sha(b"b"));
-        let fake = Fake::with(URL, b"a");
-        let r = fetch(&list, t.path(), &hosts(), &fake);
-        assert!(r.is_err(), "a host off the list was reached");
-        assert!(r.unwrap_err().to_string().contains("evil.example.net:443"));
-        assert_eq!(fake.asked.get(), 0, "something was downloaded first");
-        // a suffix entry covers a name under it
-        let sub = vec!["*.example.org:443".to_string()];
-        let ok = fetch(&format!("{URL} {}\n", sha(b"a")), t.path(), &sub, &fake);
-        assert!(ok.is_ok(), "{ok:?}");
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let other = "https://evil.example.net/x.tgz";
+            let list = format!("{URL} {}\n{other} {}\n", sha(b"a"), sha(b"b"));
+            let fake = Fake::with(URL, b"a");
+            let r = fetch(b, &list, t.path(), &hosts(), &fake);
+            assert!(r.is_err(), "a host off the list was reached");
+            assert!(r.unwrap_err().to_string().contains("evil.example.net:443"));
+            assert_eq!(fake.asked.get(), 0, "something was downloaded first");
+            // a suffix entry covers a name under it
+            let sub = vec!["*.example.org:443".to_string()];
+            let ok = fetch(b, &format!("{URL} {}\n", sha(b"a")), t.path(), &sub, &fake);
+            assert!(ok.is_ok(), "{ok:?}");
+        })
+        .unwrap();
     }
 
     /// [D] a local proxy: the real getter asks it for a CONNECT to the URL's host and reads the file through the tunnel; a
     /// redirect to a second host is a second CONNECT, and the sum of what arrives is checked.
     #[test]
     fn the_getter_goes_through_the_proxy_and_follows_a_redirect() {
+        saman::entry(|b2| {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let body = b"tool bytes through a tunnel";
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -559,7 +579,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let get = ProxyGet::new(&format!("http://127.0.0.1:{port}")).unwrap();
         let list = format!("http://dl.example.test/old {} tool.bin\n", sha(body));
-        let r = fetch(&list, t.path(), &["dl.example.test:80".to_string()], &get)
+        let r = fetch(b2, &list, t.path(), &["dl.example.test:80".to_string()], &get)
             .unwrap_or_else(|e| panic!("{e}; the proxy saw {:?}", saman::lock(&seen)));
         assert_eq!(r.files, [("tool.bin".to_string(), body.len() as u64)]);
         assert_eq!(std::fs::read(t.path().join("tool.bin")).unwrap(), body);
@@ -569,9 +589,10 @@ mod tests {
         );
         // a body that is not the listed file fails, whatever the tunnel said
         let bad = format!("http://dl.example.test/old {} other.bin\n", sha(b"else"));
-        let r = fetch(&bad, t.path(), &["dl.example.test:80".to_string()], &get);
+        let r = fetch(b2, &bad, t.path(), &["dl.example.test:80".to_string()], &get);
         assert!(r.is_err(), "a wrong sum passed through the proxy");
         assert!(!t.path().join("other.bin").exists());
+    }).unwrap();
     }
 
     /// [D] A job really downloads through its own proxy: the lists are the files of `src` that the pins match, the proxy
@@ -580,18 +601,19 @@ mod tests {
     /// download.
     #[test]
     fn a_files_job_downloads_through_its_proxy_and_records_what_it_reached() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let body: &[u8] = b"the tool, through the real proxy";
-        let server = saman::Executor::new(1).unwrap();
-        let port = server.block_on(async move {
-            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = l.local_addr().unwrap().port();
-            saman::spawn("files-test-origin", async move {
-                loop {
-                    let Ok((mut s, _)) = l.accept().await else {
-                        return;
-                    };
-                    saman::spawn("files-test-origin-conn", async move {
+        saman::entry(|b| {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let body: &[u8] = b"the tool, through the real proxy";
+            let server = saman::Executor::new(1).unwrap();
+            let port = server.block_on(async move {
+                let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = l.local_addr().unwrap().port();
+                saman::spawn("files-test-origin", async move {
+                    loop {
+                        let Ok((mut s, _)) = l.accept().await else {
+                            return;
+                        };
+                        saman::spawn("files-test-origin-conn", async move {
                         let mut buf = [0u8; 1024];
                         drop(s.read(&mut buf).await);
                         let head = format!(
@@ -602,67 +624,77 @@ mod tests {
                         drop(s.write_all(body).await);
                     })
                     .detach("a test origin connection ends with its client");
-                }
-            })
-            .detach("a test origin ends with its runtime");
-            port
-        });
-        let t = tempfile::tempdir().unwrap();
-        let (src, out) = (t.path().join("src"), t.path().join("out"));
-        std::fs::create_dir_all(src.join("lists")).unwrap();
-        std::fs::create_dir_all(&out).unwrap();
-        let line = format!(
-            "http://dl.example.test:{port}/tool.bin {} tool.bin\n",
-            sha(body)
-        );
-        eitri::fs::write(src.join("lists/models.txt"), line.as_bytes()).unwrap();
-        // not a pin: its line must not be read
-        eitri::fs::write(
-            src.join("notes.txt"),
-            "http://elsewhere.example.test/x 00 x\n".as_bytes(),
-        )
-        .unwrap();
-        let (reached, refused) = (t.path().join("reached"), t.path().join("refused"));
-        let hosts = vec![format!("dl.example.test:{port}")];
-        let pins = vec!["lists/*.txt".to_string()];
-        let pinned = vec![("dl.example.test".to_string(), "127.0.0.1".parse().unwrap())];
-        let r = run_job(&Job {
-            src: &src,
-            pins: &pins,
-            out: &out,
-            hosts: &hosts,
-            reached: Some(&reached),
-            refused: Some(&refused),
-            pinned: pinned.clone(),
+                    }
+                })
+                .detach("a test origin ends with its runtime");
+                port
+            });
+            let t = tempfile::tempdir().unwrap();
+            let (src, out) = (t.path().join("src"), t.path().join("out"));
+            std::fs::create_dir_all(src.join("lists")).unwrap();
+            std::fs::create_dir_all(&out).unwrap();
+            let line = format!(
+                "http://dl.example.test:{port}/tool.bin {} tool.bin\n",
+                sha(body)
+            );
+            eitri::fs::write(b, src.join("lists/models.txt"), line.as_bytes()).unwrap();
+            // not a pin: its line must not be read
+            eitri::fs::write(
+                b,
+                src.join("notes.txt"),
+                "http://elsewhere.example.test/x 00 x\n".as_bytes(),
+            )
+            .unwrap();
+            let (reached, refused) = (t.path().join("reached"), t.path().join("refused"));
+            let hosts = vec![format!("dl.example.test:{port}")];
+            let pins = vec!["lists/*.txt".to_string()];
+            let pinned = vec![("dl.example.test".to_string(), "127.0.0.1".parse().unwrap())];
+            let r = run_job(
+                b,
+                &Job {
+                    src: &src,
+                    pins: &pins,
+                    out: &out,
+                    hosts: &hosts,
+                    reached: Some(&reached),
+                    refused: Some(&refused),
+                    pinned: pinned.clone(),
+                },
+            )
+            .unwrap();
+            assert_eq!(r.files, [("tool.bin".to_string(), body.len() as u64)]);
+            assert_eq!(std::fs::read(out.join("tool.bin")).unwrap(), body);
+            let said = eitri::read_string(&reached, 1 << 20).unwrap();
+            assert!(said.contains("dl.example.test"), "reached: {said:?}");
+            // a list that names a host the entry does not list is refused before any download
+            eitri::fs::write(
+                b,
+                src.join("lists/more.txt"),
+                format!("http://other.example.test:{port}/x {} x\n", sha(body)).as_bytes(),
+            )
+            .unwrap();
+            let out2 = t.path().join("out2");
+            std::fs::create_dir_all(&out2).unwrap();
+            let e = run_job(
+                b,
+                &Job {
+                    src: &src,
+                    pins: &pins,
+                    out: &out2,
+                    hosts: &hosts,
+                    reached: None,
+                    refused: None,
+                    pinned,
+                },
+            )
+            .unwrap_err();
+            assert!(e.to_string().contains("other.example.test"), "{e}");
+            assert_eq!(
+                std::fs::read_dir(&out2).unwrap().count(),
+                0,
+                "nothing was downloaded"
+            );
         })
         .unwrap();
-        assert_eq!(r.files, [("tool.bin".to_string(), body.len() as u64)]);
-        assert_eq!(std::fs::read(out.join("tool.bin")).unwrap(), body);
-        let said = eitri::read_string(&reached, 1 << 20).unwrap();
-        assert!(said.contains("dl.example.test"), "reached: {said:?}");
-        // a list that names a host the entry does not list is refused before any download
-        eitri::fs::write(
-            src.join("lists/more.txt"),
-            format!("http://other.example.test:{port}/x {} x\n", sha(body)).as_bytes(),
-        )
-        .unwrap();
-        let out2 = t.path().join("out2");
-        std::fs::create_dir_all(&out2).unwrap();
-        let e = run_job(&Job {
-            src: &src,
-            pins: &pins,
-            out: &out2,
-            hosts: &hosts,
-            reached: None,
-            refused: None,
-            pinned,
-        })
-        .unwrap_err();
-        assert!(e.to_string().contains("other.example.test"), "{e}");
-        assert_eq!(
-            std::fs::read_dir(&out2).unwrap().count(),
-            0,
-            "nothing was downloaded"
-        );
     }
 }

@@ -128,7 +128,7 @@ enum Done {
     },
 }
 
-fn work(job: Job) -> Done {
+fn work(b: &saman::Blocking, job: Job) -> Done {
     match job {
         Job::Sixel { params, data, at } => Done::Engine(
             image::decode_sixel(&params, &data, at.cap).map(|p| image::sixel_bytes(&p, &at)),
@@ -151,7 +151,7 @@ fn work(job: Job) -> Done {
                         return None;
                     }
                 };
-                match write_private(&path, &png) {
+                match write_private(b, &path, &png) {
                     Ok(()) => Some(png.len() as u64),
                     Err(e) => {
                         annall::log_error(&e);
@@ -165,12 +165,12 @@ fn work(job: Job) -> Done {
 }
 
 /// Write BYTES to PATH, mode 0600, through a rename (Emacs never reads half a file).
-fn write_private(path: &std::path::Path, bytes: &[u8]) -> villa::Result<()> {
+fn write_private(b: &saman::Blocking, path: &std::path::Path, bytes: &[u8]) -> villa::Result<()> {
     use std::os::fd::AsFd;
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(villa::Error::invalid("The image has no file name."));
     };
-    let dir = eitri::open_path(parent, eitri::Kind::Dir)?;
+    let dir = eitri::open_path(b, parent, eitri::Kind::Dir)?;
     eitri::write_regular(dir.fd.as_fd(), std::path::Path::new(name), bytes, 0o600)?;
     Ok(())
 }
@@ -189,10 +189,10 @@ impl Helper {
         let (jobs, jobs_rx) = mpsc::channel::<Job>();
         let (done_tx, done) = mpsc::channel::<Done>();
         // the thread ends with the jobs channel (the gallery dropped), so its handle is not kept
-        saman::spawn_thread("images", move || {
+        saman::spawn_thread("images", move |b| {
             let mut ping = ping;
             for job in jobs_rx {
-                if done_tx.send(work(job)).is_err() {
+                if done_tx.send(work(b, job)).is_err() {
                     break;
                 }
                 // a full wake pipe already says "a result is waiting": the byte is only a nudge

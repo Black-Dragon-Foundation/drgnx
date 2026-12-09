@@ -7,6 +7,7 @@ impl Queue {
     /// leaves every map keyed by it. A unit here is stopped by the job layer, which asked for the stop.
     pub(super) fn carry(
         &self,
+        b: &saman::Blocking,
         st: &mut Core,
         fx: Vec<(String, jb::Effect)>,
         told: Option<&str>,
@@ -16,7 +17,7 @@ impl Queue {
         for (id, e) in fx {
             // the effect is in the store's outbox since the commit that caused it: carried out, it is acknowledged
             let carried = e.clone();
-            self.carry_one(st, &id, e, told, now, out);
+            self.carry_one(b, st, &id, e, told, now, out);
             if let Err(err) = st.store.settle(&id, &carried) {
                 tracing::warn!(
                     "runners: job {id}: its effect is not acknowledged: {}",
@@ -29,6 +30,7 @@ impl Queue {
     /// One effect E of job ID ([`Queue::carry`]).
     fn carry_one(
         &self,
+        b: &saman::Blocking,
         st: &mut Core,
         id: &str,
         e: jb::Effect,
@@ -71,7 +73,7 @@ impl Queue {
                         job: id.to_string(),
                     },
                 );
-                self.apply(st, effects, now, out);
+                self.apply(b, st, effects, now, out);
                 Self::put_attempts(st, id);
             }
             jb::Effect::Kill => {}
@@ -132,6 +134,7 @@ impl Queue {
     /// the job layer. A second call changes nothing.
     pub(super) fn restart_in(
         &self,
+        b: &saman::Blocking,
         st: &mut Core,
         alive: &dyn Fn(&str) -> bool,
         now: u64,
@@ -152,7 +155,7 @@ impl Queue {
                     .restore(&job, n, a, current, j.spec.restartable, stopping);
             }
             let effects = st.attempts.step(now, AEvent::HubRestarted);
-            self.apply(st, effects, now, &mut out);
+            self.apply(b, st, effects, now, &mut out);
         }
         // what the store's last commits caused and never had acknowledged: carried out again (each effect is idempotent),
         // and a start that may have run is never run again (the restart below takes its job as it finds it)
@@ -381,7 +384,13 @@ impl Queue {
 
     /// The cloud machine of RUNNER is gone (the sweeper ended it, or the cap did): its open attempts requeue at once,
     /// or end lost when they can't be restarted.
-    pub(super) fn cloud_gone_in(&self, st: &mut Core, runner: &str, now: u64) -> Vec<Outcome> {
+    pub(super) fn cloud_gone_in(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        runner: &str,
+        now: u64,
+    ) -> Vec<Outcome> {
         let effects = st.attempts.step(
             now,
             AEvent::CloudGone {
@@ -389,7 +398,7 @@ impl Queue {
             },
         );
         let mut out = vec![];
-        self.apply(st, effects, now, &mut out);
+        self.apply(b, st, effects, now, &mut out);
         out
     }
 
@@ -535,6 +544,7 @@ impl Queue {
     /// the job layer's to stop and start again.
     pub(super) fn restart_on_in(
         &self,
+        b: &saman::Blocking,
         st: &mut Core,
         id: &str,
         to: Machine,
@@ -563,7 +573,7 @@ impl Queue {
             },
         );
         let mut out = vec![];
-        self.apply(st, effects, now, &mut out);
+        self.apply(b, st, effects, now, &mut out);
         self.wake_tick();
         Ok(out)
     }

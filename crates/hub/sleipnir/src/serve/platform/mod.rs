@@ -184,18 +184,18 @@ pub enum ArtifactEnd {
 /// while the protocol loop answers the hub (serve frame loop design, items 1 and 2).
 pub trait Platform: Send + Sync {
     /// The machine as `forseti` reads it at NOW (the other schedulers' live reservations included).
-    fn machine(&self, now: u64, limits: &Limits) -> io::Result<MachineState>;
+    fn machine(&self, b: &saman::Blocking, now: u64, limits: &Limits) -> io::Result<MachineState>;
     /// The admission limits of PROFILE on this machine.
     fn limits(&self, profile: Profile) -> Limits;
     /// This boot (empty when it can't be read).
     fn boot_id(&self) -> String;
     /// The runner contract: the facts, or every item missing with its fix.
-    fn contract(&self) -> Result<Facts, Vec<Missing>>;
+    fn contract(&self, b: &saman::Blocking) -> Result<Facts, Vec<Missing>>;
     /// Whether attempts outlive the link (Linux: linger).
-    fn survives_link(&self) -> bool;
+    fn survives_link(&self, b: &saman::Blocking) -> bool;
     /// What the job runner can't do here (none: it can), what it could not find out in time (podman's `info` that took
     /// longer than its bound: not known, so no refusal), and the features it gives jobs.
-    fn job_runner(&self) -> (Option<String>, Option<String>, Vec<String>);
+    fn job_runner(&self, b: &saman::Blocking) -> (Option<String>, Option<String>, Vec<String>);
     /// The reservations between schedulers on this machine.
     fn reservations(&self) -> Reservations;
     /// The start time of process PID, as the reservations compare it.
@@ -204,34 +204,45 @@ pub trait Platform: Send + Sync {
     fn current_mib(&self, id: &str) -> Option<u64>;
     /// Starts the attempt (its `job.json` written, job-exec running past this `serve`): the name the attempt runs
     /// under (its unit) and job-exec's pid (0 when unknown).
-    fn launch(&self, req: &LaunchReq) -> villa::Result<(String, u32)>;
+    fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)>;
     /// Runs ARGV (a stage's units command) as the attempt would run its command (REQ's image, source and mounts, with
     /// no keys and no network) and returns its output, within a time limit. An error means the job runs with no pass
     /// records.
-    fn list_units(&self, req: &LaunchReq, argv: &[String]) -> villa::Result<String>;
+    fn list_units(
+        &self,
+        b: &saman::Blocking,
+        req: &LaunchReq,
+        argv: &[String],
+    ) -> villa::Result<String>;
     /// Whether the attempt running under UNIT is still up.
-    fn active(&self, unit: &str) -> bool;
+    fn active(&self, b: &saman::Blocking, unit: &str) -> bool;
     /// Kills job ID's command; job-exec sees it end and writes the verdict the reason written before names.
-    fn kill(&self, id: &str) -> villa::Result<()>;
+    fn kill(&self, b: &saman::Blocking, id: &str) -> villa::Result<()>;
     /// Pauses job ID (the ladder's long builds).
-    fn pause(&self, id: &str) -> villa::Result<()>;
+    fn pause(&self, b: &saman::Blocking, id: &str) -> villa::Result<()>;
     /// Lets a paused job ID go on.
-    fn unpause(&self, id: &str) -> villa::Result<()>;
+    fn unpause(&self, b: &saman::Blocking, id: &str) -> villa::Result<()>;
     /// Job ID as a grow judges it, when it runs near its cap CAP_MIB (MAX_MIB its most); none: not near, or no grow
     /// on this platform.
-    fn grow_candidate(&self, id: &str, cap_mib: u64, max_mib: u64) -> Option<Sized>;
+    fn grow_candidate(
+        &self,
+        b: &saman::Blocking,
+        id: &str,
+        cap_mib: u64,
+        max_mib: u64,
+    ) -> Option<Sized>;
     /// Carries a grow out.
-    fn resize(&self, r: &Resize) -> villa::Result<()>;
+    fn resize(&self, b: &saman::Blocking, r: &Resize) -> villa::Result<()>;
     /// What job ID's CPU weight is set on; none: no weights on this platform.
     fn weight_unit(&self, id: &str) -> Option<String>;
     /// Sets the CPU weight of UNIT.
-    fn set_weight(&self, unit: &str, w: u32) -> villa::Result<()>;
+    fn set_weight(&self, b: &saman::Blocking, unit: &str, w: u32) -> villa::Result<()>;
     /// Sets the IO weight of UNIT (`IOWeight`); a platform with none says so once and does nothing.
-    fn set_io_weight(&self, _unit: &str, _w: u32) -> villa::Result<()> {
+    fn set_io_weight(&self, _b: &saman::Blocking, _unit: &str, _w: u32) -> villa::Result<()> {
         Ok(())
     }
     /// Caps job ID's IO at MBPS MiB/s (`io.max`), or lifts the cap (none).
-    fn io_cap(&self, _id: &str, _mbps: Option<f64>) -> villa::Result<()> {
+    fn io_cap(&self, _b: &saman::Blocking, _id: &str, _mbps: Option<f64>) -> villa::Result<()> {
         Ok(())
     }
     /// Hands key NAME's VALUE to the job helper of the attempt in DIR. `NotFound` or `ConnectionRefused`: the helper
@@ -239,8 +250,13 @@ pub trait Platform: Send + Sync {
     fn hand_key(&self, dir: &Path, name: &str, value: &[u8]) -> io::Result<()>;
     /// The pass that removes what this hub's attempts left under ROOT and on the machine (only OWNER's prefixed,
     /// labelled items), to run on a thread of its own: its `podman ps`, `systemctl` lists and removals may take
-    /// minutes on a busy machine, and the protocol loop (its pings) must not wait for them.
-    fn cleanup_pass(&self, root: &Path, owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send>;
+    /// minutes on a busy machine, and the protocol loop (its pings) must not wait for them. The pass gets the token of
+    /// the thread it runs on.
+    fn cleanup_pass(
+        &self,
+        root: &Path,
+        owner: &cleanup::Owner,
+    ) -> Box<dyn FnOnce(&saman::Blocking) + Send>;
     /// The ladder's level from the kernel's own memory-pressure event (a Mac's), when the platform has one: it sets
     /// the ladder in place of PSI, and a kill it calls for is an eviction (the user's own load, not the runner's fault).
     /// None: the ladder reads the machine (`forseti::ladder_level`).
@@ -255,7 +271,7 @@ pub trait Platform: Send + Sync {
         )))
     }
     /// The island on (its CPU list: timing jobs there, work on the rest) or off (work on every CPU again).
-    fn island(&self, _on: Option<&str>) -> villa::Result<()> {
+    fn island(&self, _b: &saman::Blocking, _on: Option<&str>) -> villa::Result<()> {
         Ok(())
     }
     /// The runner folder ROOT's filesystem, as the disk guard reads it (`statvfs`).
@@ -268,7 +284,11 @@ pub trait Platform: Send + Sync {
     }
     /// Every filesystem the runner's roots (ROOTS: the runner folder first) live on, as the adapters read them; the
     /// common readings only where a platform has no adapters.
-    fn fs_readings(&self, _roots: &[std::path::PathBuf]) -> Vec<forseti::disk::FsReading> {
+    fn fs_readings(
+        &self,
+        _b: &saman::Blocking,
+        _roots: &[std::path::PathBuf],
+    ) -> Vec<forseti::disk::FsReading> {
         Vec::new()
     }
     /// What kind of storage the runner works on (`runner.conf` `[disk] ephemeral` and `hosted`).
@@ -288,6 +308,7 @@ pub trait Platform: Send + Sync {
     /// to do.
     fn artifact_done(
         &self,
+        _b: &saman::Blocking,
         _dir: &Path,
         _spec: &forseti::JobSpec,
         _passed: bool,
@@ -298,6 +319,7 @@ pub trait Platform: Send + Sync {
     /// job's private caches). A platform with none has nothing to do.
     fn attempt_ended(
         &self,
+        _b: &saman::Blocking,
         _dir: &Path,
         _spec: &forseti::JobSpec,
         _attempt: &str,

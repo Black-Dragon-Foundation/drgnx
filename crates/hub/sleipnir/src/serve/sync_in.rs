@@ -23,8 +23,12 @@ struct Chunk {
 
 /// What the attempt with inputs S still lacks, read in ROOT: the overlay's blobs the store hasn't, whether the mirror
 /// lacks the commit, and the commits the mirror's refs hold.
-fn need(root: &Path, s: &SyncIn) -> crate::sync::Result<(Vec<Sha256>, bool, Vec<String>)> {
-    let m = Mirror::ensure(root, &s.repo)?;
+fn need(
+    b: &saman::Blocking,
+    root: &Path,
+    s: &SyncIn,
+) -> crate::sync::Result<(Vec<Sha256>, bool, Vec<String>)> {
+    let m = Mirror::ensure(b, root, &s.repo)?;
     let store = Store::open(root)?;
     let shas: Vec<[u8; 32]> = s
         .manifest
@@ -35,7 +39,7 @@ fn need(root: &Path, s: &SyncIn) -> crate::sync::Result<(Vec<Sha256>, bool, Vec<
         })
         .collect();
     let blobs = store.missing(&shas).into_iter().map(Sha256).collect();
-    Ok((blobs, !m.has_commit(&s.commit)?, m.ref_tips()?))
+    Ok((blobs, !m.has_commit(b, &s.commit)?, m.ref_tips(b)?))
 }
 
 /// One chunk of blob SHA at OFFSET of TOTAL bytes (0: the bytes are the whole blob), kept in ROOT's store: only whole
@@ -79,6 +83,7 @@ fn put_blob(
 /// appended to the partial file, which a dropped link leaves to resume from; the whole bundle is checked and fetched
 /// into the mirror.
 fn bundle_chunk(
+    b: &saman::Blocking,
     root: &Path,
     repo: &str,
     rx: Option<(Sha256, Receiver)>,
@@ -123,7 +128,7 @@ fn bundle_chunk(
             end: None,
         };
     }
-    match rx.finish() {
+    match rx.finish(b) {
         Ok(()) => Chunk {
             rx: None,
             end: Some(Ok(())),
@@ -182,8 +187,8 @@ impl<W: Write + 'static> Serve<W> {
             &calls::SYNC,
             "sync-need",
             Some(key.clone()),
-            move || need(&root, &s).map_err(|e| e.to_string()),
-            move |s, done| match done.map_err(|e| e.to_string()).and_then(|n| n) {
+            move |b| need(b, &root, &s).map_err(|e| e.to_string()),
+            move |s, _b, done| match done.map_err(|e| e.to_string()).and_then(|n| n) {
                 Ok((blobs, commit, refs)) => s.send(&Frame::SyncNeed {
                     r,
                     blobs,
@@ -215,8 +220,8 @@ impl<W: Write + 'static> Serve<W> {
             &calls::SYNC,
             "blob",
             Some(key),
-            move || put_blob(&root, &sha, offset, total, &bytes).map_err(|e| e.to_string()),
-            move |_, done| {
+            move |_b| put_blob(&root, &sha, offset, total, &bytes).map_err(|e| e.to_string()),
+            move |_, _b, done| {
                 if let Err(e) = done.map_err(|e| e.to_string()).and_then(|k| k) {
                     annall::eline!("sleipnir serve: {job}'s blob: {e}");
                 }
@@ -254,8 +259,8 @@ impl<W: Write + 'static> Serve<W> {
             &calls::SYNC,
             "bundle",
             Some(key.clone()),
-            move || bundle_chunk(&root, &repo, rx, (offset, total, sha), &bytes),
-            move |s, done| match done {
+            move |b| bundle_chunk(b, &root, &repo, rx, (offset, total, sha), &bytes),
+            move |s, _b, done| match done {
                 Ok(c) => {
                     if let Some(l) = s.live.get_mut(&key) {
                         l.bundle = c.rx;
@@ -312,12 +317,12 @@ impl<W: Write + 'static> Serve<W> {
             &calls::SYNC,
             "origin-fetch",
             None,
-            move || {
-                Mirror::ensure(&root, &repo)
-                    .and_then(|m| m.fetch_origin(&url, cred))
+            move |b| {
+                Mirror::ensure(b, &root, &repo)
+                    .and_then(|m| m.fetch_origin(b, &url, cred))
                     .map_err(|e| e.to_string())
             },
-            move |s, done| s.fetched(&r, done.map_err(|e| e.to_string()).and_then(|f| f)),
+            move |s, _b, done| s.fetched(&r, done.map_err(|e| e.to_string()).and_then(|f| f)),
         )
     }
 
@@ -356,8 +361,8 @@ impl<W: Write + 'static> Serve<W> {
             &calls::ATTEMPT,
             "setup-failed",
             Some(key.clone()),
-            move || ctx.setup_failed(&dir, &meta, &why, infra::SETUP),
-            move |s, done| {
+            move |_b| ctx.setup_failed(&dir, &meta, &why, infra::SETUP),
+            move |s, _b, done| {
                 if let Err(e) = done {
                     annall::eline!("sleipnir serve: {}'s end: {e}", k.0);
                 }

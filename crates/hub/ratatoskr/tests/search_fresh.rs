@@ -169,7 +169,11 @@ impl hrafn::Watch for Feed {
     fn events(&self) -> Receiver<WatchEvent> {
         saman::lock(&self.rx).take().unwrap_or_else(|| channel().1)
     }
-    fn add_tree(&self, _spec: hrafn::TreeSpec) -> Result<(), hrafn::AddError> {
+    fn add_tree(
+        &self,
+        _b: &saman::Blocking,
+        _spec: hrafn::TreeSpec,
+    ) -> Result<(), hrafn::AddError> {
         Ok(())
     }
     fn remove_tree(&self, _key: &str) {}

@@ -390,12 +390,13 @@ pub fn real_long<F: Future>(f: F) -> impl Future<Output = F::Output> {
 
 /// `tokio::task::spawn_blocking` of F, the task that awaits it inside a [`real`] wait from now until it has the
 /// result (test-hooks: saman's wait hook, which the virtual clock installs, marks every `saman::spawn_blocking`).
-/// Every blocking call of the hub's tasks goes through here (`tests/hub_reads_its_clock.rs`).
+/// Every blocking call of the hub's tasks goes through here (`tests/hub_reads_its_clock.rs`). F gets saman's
+/// [`saman::Blocking`] token: the thread may block.
 #[inline]
 #[track_caller]
 pub fn blocking<F, R>(f: F) -> Blocking<R>
 where
-    F: FnOnce() -> R + Send + 'static,
+    F: FnOnce(&saman::Blocking) -> R + Send + 'static,
     R: Send + 'static,
 {
     Blocking {

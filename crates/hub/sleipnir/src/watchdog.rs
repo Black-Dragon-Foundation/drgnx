@@ -441,7 +441,7 @@ fn booted(args: &Args, now: u64) -> u64 {
 }
 
 /// Runs the watchdog with ARGS until it is stopped (it never exits on its own once it has started).
-pub fn run(args: Args) -> i32 {
+pub fn run(b: &saman::Blocking, args: Args) -> i32 {
     if let Err(e) = fs::create_dir_all(&args.dir) {
         annall::eline!("sleipnir watchdog: {}: {e}", args.dir.display());
         return 1;
@@ -477,6 +477,7 @@ pub fn run(args: Args) -> i32 {
                 }
                 annall::eline!("sleipnir watchdog: powering off ({})", why.as_str());
                 match crate::tool::limited(
+                    b,
                     Path::new(&args.poweroff[0]),
                     &args.poweroff[1..],
                     &[],

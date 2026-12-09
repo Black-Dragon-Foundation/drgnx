@@ -178,9 +178,9 @@ fn saved_put_list_and_delete() {
     assert_eq!(again.list(f.root()).0.len(), 1);
 }
 
-fn project_file(f: &Fx, text: &str) {
+fn project_file(b: &saman::Blocking, f: &Fx, text: &str) {
     std::fs::create_dir_all(f.root().join(".drgnx")).unwrap();
-    eitri::fs::write(f.root().join(PROJECT_FILE), text).unwrap();
+    eitri::fs::write(b, f.root().join(PROJECT_FILE), text).unwrap();
 }
 
 #[test]
@@ -270,67 +270,80 @@ fn a_printed_form_reads_back_the_same() {
 
 #[test]
 fn project_searches_are_listed_after_the_hubs_and_marked() {
-    let f = fx();
-    project_file(&f, "(:name \"Shared\" :query \"x\")\n(:name 7)\n");
-    f.saved.put(f.root(), "Mine", text("y"), false).unwrap();
-    let (list, problems) = f.saved.list(f.root());
-    let names: Vec<_> = list.iter().map(|s| (s.name.as_str(), s.project)).collect();
-    assert_eq!(names, vec![("Mine", false), ("Shared", true)]);
-    assert_eq!(problems.len(), 1);
+    saman::entry(|b| {
+        let f = fx();
+        project_file(b, &f, "(:name \"Shared\" :query \"x\")\n(:name 7)\n");
+        f.saved.put(f.root(), "Mine", text("y"), false).unwrap();
+        let (list, problems) = f.saved.list(f.root());
+        let names: Vec<_> = list.iter().map(|s| (s.name.as_str(), s.project)).collect();
+        assert_eq!(names, vec![("Mine", false), ("Shared", true)]);
+        assert_eq!(problems.len(), 1);
+    })
+    .unwrap();
 }
 
 #[test]
 fn share_writes_the_project_file_atomically_and_keeps_the_rest() {
-    let f = fx();
-    project_file(&f, ";; keep this comment\n(:name \"Other\" :query \"o\")\n");
-    f.saved.put(f.root(), "Mine", text("first"), true).unwrap();
-    let path = f.saved.share(f.root(), "Mine").unwrap();
-    assert_eq!(path, f.root().join(PROJECT_FILE));
-    f.saved.put(f.root(), "Mine", text("second"), true).unwrap();
-    f.saved.share(f.root(), "Mine").unwrap();
-    let body = eitri::fs::read_to_string(&path).unwrap();
-    assert!(
-        body.starts_with(";; keep this comment\n(:name \"Other\" :query \"o\")\n"),
-        "{body}"
-    );
-    let (got, problems) = read_project(body.as_bytes());
-    assert!(problems.is_empty());
-    let names: Vec<_> = got
-        .iter()
-        .map(|(n, s)| (n.as_str(), s.query.typed()))
-        .collect();
-    assert_eq!(names, vec![("Other", "o"), ("Mine", "second")]);
-    let left: Vec<_> = std::fs::read_dir(f.root().join(".drgnx"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert_eq!(left, vec![std::ffi::OsString::from("searches.eld")]);
-    // the hub's own entry stays (its pin is the user's), marked shared; the project's copy is not listed twice
-    let (list, _) = f.saved.list(f.root());
-    let names: Vec<_> = list
-        .iter()
-        .map(|s| (s.name.as_str(), s.project, s.shared, s.pinned))
-        .collect();
-    assert_eq!(
-        names,
-        vec![("Mine", false, true, true), ("Other", true, false, false)]
-    );
+    saman::entry(|b| {
+        let f = fx();
+        project_file(
+            b,
+            &f,
+            ";; keep this comment\n(:name \"Other\" :query \"o\")\n",
+        );
+        f.saved.put(f.root(), "Mine", text("first"), true).unwrap();
+        let path = f.saved.share(b, f.root(), "Mine").unwrap();
+        assert_eq!(path, f.root().join(PROJECT_FILE));
+        f.saved.put(f.root(), "Mine", text("second"), true).unwrap();
+        f.saved.share(b, f.root(), "Mine").unwrap();
+        let body = eitri::fs::read_to_string(b, &path).unwrap();
+        assert!(
+            body.starts_with(";; keep this comment\n(:name \"Other\" :query \"o\")\n"),
+            "{body}"
+        );
+        let (got, problems) = read_project(body.as_bytes());
+        assert!(problems.is_empty());
+        let names: Vec<_> = got
+            .iter()
+            .map(|(n, s)| (n.as_str(), s.query.typed()))
+            .collect();
+        assert_eq!(names, vec![("Other", "o"), ("Mine", "second")]);
+        let left: Vec<_> = std::fs::read_dir(f.root().join(".drgnx"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("searches.eld")]);
+        // the hub's own entry stays (its pin is the user's), marked shared; the project's copy is not listed twice
+        let (list, _) = f.saved.list(f.root());
+        let names: Vec<_> = list
+            .iter()
+            .map(|s| (s.name.as_str(), s.project, s.shared, s.pinned))
+            .collect();
+        assert_eq!(
+            names,
+            vec![("Mine", false, true, true), ("Other", true, false, false)]
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn share_creates_the_folder_and_refuses_a_file_it_cannot_read() {
-    let f = fx();
-    f.saved.put(f.root(), "Mine", text("x"), false).unwrap();
-    assert_eq!(f.saved.share(f.root(), "Nope"), Err(ShareError::NoSuch));
-    f.saved.share(f.root(), "Mine").unwrap();
-    assert!(f.root().join(PROJECT_FILE).is_file());
-    project_file(&f, "(:name \"broken\" :query \"x\"");
-    assert!(matches!(
-        f.saved.share(f.root(), "Mine"),
-        Err(ShareError::Refused(_))
-    ));
-    assert_eq!(
-        eitri::fs::read_to_string(f.root().join(PROJECT_FILE)).unwrap(),
-        "(:name \"broken\" :query \"x\""
-    );
+    saman::entry(|b| {
+        let f = fx();
+        f.saved.put(f.root(), "Mine", text("x"), false).unwrap();
+        assert_eq!(f.saved.share(b, f.root(), "Nope"), Err(ShareError::NoSuch));
+        f.saved.share(b, f.root(), "Mine").unwrap();
+        assert!(f.root().join(PROJECT_FILE).is_file());
+        project_file(b, &f, "(:name \"broken\" :query \"x\"");
+        assert!(matches!(
+            f.saved.share(b, f.root(), "Mine"),
+            Err(ShareError::Refused(_))
+        ));
+        assert_eq!(
+            eitri::fs::read_to_string(b, f.root().join(PROJECT_FILE)).unwrap(),
+            "(:name \"broken\" :query \"x\""
+        );
+    })
+    .unwrap();
 }

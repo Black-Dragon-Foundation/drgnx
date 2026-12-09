@@ -291,7 +291,7 @@ impl Helper {
 }
 
 /// Runs SPEC from the attempt's folder DIR and writes `result.json` there; the result.
-pub fn run(dir: &Path, spec: &JobExec) -> ResultJson {
+pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     let t0 = stund::Instant::now();
     let offsets: Vec<(PathBuf, u64)> = spec
         .state_logs
@@ -449,7 +449,7 @@ pub fn run(dir: &Path, spec: &JobExec) -> ResultJson {
                     }
                     if let Some(stop) = stopped {
                         // the report and the log line first, then the reason: the kill below names it
-                        stuck(dir, spec, &stop, slice_dir);
+                        stuck(b, dir, spec, &stop, slice_dir);
                     }
                 }
                 if dir.join(KILL_REASON).exists() {
@@ -487,19 +487,19 @@ pub fn run(dir: &Path, spec: &JobExec) -> ResultJson {
         annall::eline!("sleipnir job-exec: result.json: {e}");
     }
     // the limits set on the job's slice at launch go with the job (one runtime drop-in per job otherwise)
-    if let Err(e) = slices::revert(&spec.slice) {
+    if let Err(e) = slices::revert(b, &spec.slice) {
         annall::eline!("sleipnir job-exec: reverting the slice: {e}");
     }
     if stop_slice {
         // the job is one OOM group: the rest of it (its other containers, the podman client) goes with it, and
         // job-exec with them, now that the verdict is written
-        if let Err(e) = slices::stop(&spec.slice) {
+        if let Err(e) = slices::stop(b, &spec.slice) {
             annall::eline!("sleipnir job-exec: stopping the slice: {e}");
         }
     }
     // what the stage wrote in its tree goes with the attempt, now that its report is read
     if let Some(o) = &spec.overlay {
-        crate::linux::overlay::remove(o);
+        crate::linux::overlay::remove(b, o);
     }
     result
 }
@@ -526,9 +526,15 @@ fn note_in_log(log: &Path, line: &str) {
 
 /// The progress guard stops the job for STOP: `stuck.txt`, the log's line, then the kill reason `infra: stuck
 /// (<rule>)`, which ends the job and its slice.
-fn stuck(dir: &Path, spec: &JobExec, stop: &progress::Stop, slice: Option<&Path>) {
+fn stuck(
+    b: &saman::Blocking,
+    dir: &Path,
+    spec: &JobExec,
+    stop: &progress::Stop,
+    slice: Option<&Path>,
+) {
     use std::io::Write;
-    if let Err(e) = progress::stuck_report(dir, stop, slice, &spec.log) {
+    if let Err(e) = progress::stuck_report(b, dir, stop, slice, &spec.log) {
         annall::eline!("sleipnir job-exec: the stuck report: {e}");
     }
     if let Ok(mut f) = eitri::open_append(std::path::Path::new(&spec.log), None)

@@ -54,18 +54,18 @@ pub fn slots_root(env: &runstav::paths::Env) -> PathBuf {
 
 /// Everything under ROOT (the forks' root) goes: an earlier hub's forks, traces and slots, none of which outlives it.
 /// The folder is moved aside at once (a fork made right after starts empty) and removed in the background.
-pub fn sweep(root: &Path) {
+pub fn sweep(b: &saman::Blocking, root: &Path) {
     if !root.exists() {
         return;
     }
     let aside = root.with_extension(format!("swept-{}", std::process::id()));
-    if let Err(e) = eitri::fs::rename(root, &aside) {
+    if let Err(e) = eitri::fs::rename(b, root, &aside) {
         tracing::warn!(target: "drgnx::debug", "the forks' folder {} stays: {e}", root.display());
         return;
     }
     crate::clock::spawn("debug:fork-sweep", async move {
         annall::done(
-            crate::clock::blocking(move || std::fs::remove_dir_all(aside)).await,
+            crate::clock::blocking(move |_b| std::fs::remove_dir_all(aside)).await,
             "crate::clock::blocking",
         );
     });
@@ -143,15 +143,19 @@ impl Trees for DirTrees {
                     .map_err(|e| villa::Error::invalid(e.to_string()))?;
             }
             let target = w.clone();
-            let r = crate::clock::blocking(move || {
+            let r = crate::clock::blocking(move |b| {
+                let what = crate::timeline::snapshot::Restore {
+                    to: &snap.tree,
+                    only: None,
+                    extra: &[],
+                    restorable: &|p| las::restorable(p, &[]),
+                };
                 crate::timeline::snapshot::restore_into(
+                    b,
                     &snap.checkpoints,
                     &snap.source,
                     &target,
-                    &snap.tree,
-                    None,
-                    &[],
-                    &|p| las::restorable(p, &[]),
+                    &what,
                 )
             })
             .await
@@ -160,7 +164,7 @@ impl Trees for DirTrees {
                 tracing::info!(target: "drgnx::debug", fork = id, skipped = ?r.skipped, "the fork's tree leaves paths out");
             }
             let at = w.clone();
-            let m = crate::clock::blocking(move || manifest(&at))
+            let m = crate::clock::blocking(move |_b| manifest(&at))
                 .await
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             saman::lock(&self.made).insert(w.clone(), m);
@@ -174,7 +178,7 @@ impl Trees for DirTrees {
                 return vec![];
             };
             let at = tree.to_path_buf();
-            crate::clock::blocking(move || differ(&before, &manifest(&at)))
+            crate::clock::blocking(move |_b| differ(&before, &manifest(&at)))
                 .await
                 .unwrap_or_default()
         })
@@ -197,7 +201,7 @@ impl Trees for DirTrees {
             {
                 let dir = dir.to_path_buf();
                 annall::done(
-                    crate::clock::blocking(move || std::fs::remove_dir_all(dir)).await,
+                    crate::clock::blocking(move |_b| std::fs::remove_dir_all(dir)).await,
                     "crate::clock::blocking",
                 );
             }
@@ -431,6 +435,7 @@ fn prefix_of(program: &Path) -> Option<PathBuf> {
 impl Sealer for Sealed {
     fn launcher(
         &self,
+        b: &saman::Blocking,
         adapter: &str,
         run: &RunInfo,
         tree: &Path,
@@ -455,7 +460,7 @@ impl Sealer for Sealed {
         let argv: Vec<String> = match (adapter, &found) {
             ("debugpy", Found::Python(py)) => {
                 let shim = tmp.join("drgnx-debug-fork-shim.py");
-                eitri::fs::write(&shim, SHIM_PY)
+                eitri::fs::write(b, &shim, SHIM_PY)
                     .map_err(|e| villa::Error::io(format!("{}: {e}", shim.display())))?;
                 read.extend(prefix_of(py));
                 // the venv itself (its site-packages), besides the Python it links to
@@ -472,7 +477,7 @@ impl Sealer for Sealed {
                     .find(|p| p.is_file())
                     .ok_or_else(|| villa::Error::invalid("node is not on PATH"))?;
                 let shim = tmp.join("drgnx-debug-fork-shim.js");
-                eitri::fs::write(&shim, SHIM_JS)
+                eitri::fs::write(b, &shim, SHIM_JS)
                     .map_err(|e| villa::Error::io(format!("{}: {e}", shim.display())))?;
                 read.extend(prefix_of(&node));
                 // js-debug's whole release (src/ and its dependencies)
@@ -521,12 +526,12 @@ impl Sealer for Sealed {
                 path,
                 cwd,
             };
-            return self.in_block(a, &found, config, &shape);
+            return self.in_block(b, a, &found, config, &shape);
         }
         // empty files for the binds to land on (the tree never holds their text)
         for (_, dst) in &env_files {
             if !dst.exists() {
-                eitri::fs::write(dst, b"")
+                eitri::fs::write(b, dst, b"")
                     .map_err(|e| villa::Error::io(format!("{}: {e}", dst.display())))?;
             }
         }
@@ -556,6 +561,7 @@ impl Sealed {
     /// with the block as their only loopback ports.
     fn in_block(
         &self,
+        b: &saman::Blocking,
         adapter: &adapters::Adapter,
         found: &Found,
         config: &Value,
@@ -564,7 +570,7 @@ impl Sealed {
         let block = super::ports::machine().claim()?;
         let ports = block.ports();
         let preload = shape.tmp.join(super::blocked::PRELOAD_NAME);
-        eitri::fs::write(&preload, super::blocked::PRELOAD)
+        eitri::fs::write(b, &preload, super::blocked::PRELOAD)
             .map_err(|e| villa::Error::io(format!("{}: {e}", preload.display())))?;
         let env = adapters::Env {
             path: self.path.clone(),
@@ -635,7 +641,7 @@ impl Launcher for SealedLauncher {
                 villa::Error::unavailable(format!("the fork's sandbox did not start: {e}"))
             })?;
             if let Some(fd) = prepared.status {
-                let r = crate::clock::blocking(move || {
+                let r = crate::clock::blocking(move |_b| {
                     gleipnir::inner::read_status_for(fd, &String::new, STATUS_WITHIN, false)
                 })
                 .await

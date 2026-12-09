@@ -101,12 +101,47 @@ impl Root {
     /// `DRGNX_PACK_GRAMMARS` (the grammars a run was pointed at) and `DRGNX_RATATOSKR_LOG`, [`HUB_LOG`] when unset): every directory points into this root, so nothing reaches `~`.  The session bus is
     /// how a container job's podman reaches the user's systemd, which enforces the job's caps (the hub refuses the job
     /// without it; `XDG_RUNTIME_DIR` here is the root's, so podman cannot find the bus there).  `extra` wins.
-    pub fn base_env(&self, extra: Vec<(String, String)>) -> BTreeMap<String, String> {
-        self.base_env_from(extra, |k| std::env::var(k).ok())
+    pub fn base_env(
+        &self,
+        b: &saman::Blocking,
+        extra: Vec<(String, String)>,
+    ) -> BTreeMap<String, String> {
+        self.base_env_from(b, extra, |k| std::env::var(k).ok())
     }
 
-    /// [`Root::base_env`] with the caller's environment read through GET.
+    /// [`Root::base_env`] with the caller's environment read through GET: the stand-in machine's files written, then
+    /// [`Root::env_vars`].
     fn base_env_from(
+        &self,
+        b: &saman::Blocking,
+        extra: Vec<(String, String)>,
+        get: impl Fn(&str) -> Option<String>,
+    ) -> BTreeMap<String, String> {
+        // the stand-in machine the hub reads for the battery, the load and the disk floor: on AC, quiet, with room,
+        // whatever the build machine's state (a full desktop disk paused tier 2 in the hub tests, 2026-11-24)
+        let q = self.path().join("q");
+        // a stand-in that is missing reads as the machine's own state: not fatal to the scenario
+        annall::done(
+            std::fs::create_dir_all(q.join("devices/system/cpu")),
+            "make the stand-in machine's folder",
+        );
+        for (f, text) in [
+            ("devices/system/cpu/online", "0-3\n"),
+            ("loadavg", "0.00 0.00 0.00 1/100 1\n"),
+            ("statvfs", "1099511627776 2199023255552\n"),
+        ] {
+            annall::done(
+                eitri::fs::write(b, q.join(f), text),
+                "write a stand-in machine file",
+            );
+        }
+        self.quiet_machine(b);
+        self.env_vars(extra, get)
+    }
+
+    /// The environment of [`Root::base_env`] alone, with the caller's environment read through GET: no file is
+    /// written, so a step's variables ([`root_vars`]) are read with no blocking work.
+    fn env_vars(
         &self,
         extra: Vec<(String, String)>,
         get: impl Fn(&str) -> Option<String>,
@@ -149,25 +184,6 @@ impl Root {
         ] {
             vars.insert(k.into(), v);
         }
-        // the stand-in machine the hub reads for the battery, the load and the disk floor: on AC, quiet, with room,
-        // whatever the build machine's state (a full desktop disk paused tier 2 in the hub tests, 2026-11-24)
-        let q = self.path().join("q");
-        // a stand-in that is missing reads as the machine's own state: not fatal to the scenario
-        annall::done(
-            std::fs::create_dir_all(q.join("devices/system/cpu")),
-            "make the stand-in machine's folder",
-        );
-        for (f, text) in [
-            ("devices/system/cpu/online", "0-3\n"),
-            ("loadavg", "0.00 0.00 0.00 1/100 1\n"),
-            ("statvfs", "1099511627776 2199023255552\n"),
-        ] {
-            annall::done(
-                eitri::fs::write(q.join(f), text),
-                "write a stand-in machine file",
-            );
-        }
-        self.quiet_machine();
         vars.extend(extra);
         vars
     }
@@ -175,7 +191,7 @@ impl Root {
     /// The hub's own machine facts (`test-machine.json` in the hub's exec folder, which a test-hooks hub reads): no
     /// pressure, room on the disk and in memory.  Without it admission reads the host's `/proc/pressure`, so a loaded
     /// build machine delays a row's job start (the sharded runs and the rel gate of 2026-12-07 lost rows to it).
-    fn quiet_machine(&self) {
+    fn quiet_machine(&self, b: &saman::Blocking) {
         let exec = self.path().join("state/drgnx/hub/exec");
         annall::done(
             std::fs::create_dir_all(&exec),
@@ -183,6 +199,7 @@ impl Root {
         );
         annall::done(
             eitri::fs::write(
+                b,
                 exec.join("test-machine.json"),
                 r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
 "disk_free_gb": 1000, "disk_total_gb": 2000, "mem_available_mib": 65536}"#,
@@ -194,8 +211,8 @@ impl Root {
 
 /// The first line of ROOT's stall file that says a stall (`stalled: …`): a hub of this root held a runtime thread with a
 /// task. None when no hub wrote one.
-pub fn stalls(root: &Root) -> Option<String> {
-    eitri::fs::read_to_string(root.path().join("stalls"))
+pub fn stalls(b: &saman::Blocking, root: &Root) -> Option<String> {
+    eitri::fs::read_to_string(b, root.path().join("stalls"))
         .ok()?
         .lines()
         .find(|l| l.contains("stalled:"))
@@ -208,7 +225,7 @@ pub fn root_vars(root: &Root) -> BTreeMap<&'static str, String> {
     layout_vars(
         root,
         &Env {
-            vars: root.base_env(vec![]),
+            vars: root.env_vars(vec![], |k| std::env::var(k).ok()),
             uid: unsafe { libc::geteuid() },
         },
     )
@@ -247,7 +264,7 @@ fn layout_vars(root: &Root, env: &Env) -> BTreeMap<&'static str, String> {
 
 /// Stop what `ensure` started in ROOT, which no step of a scenario owns: the process named in each `*.sock.lock`
 /// under it, when it still has the start time the lock file recorded (SIGTERM, then SIGKILL after 3 s).
-pub fn stop_detached(root: &Root) {
+pub fn stop_detached(b: &saman::Blocking, root: &Root) {
     fn locks(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let Ok(rd) = std::fs::read_dir(dir) else {
             return;
@@ -265,7 +282,7 @@ pub fn stop_detached(root: &Root) {
     let mut files = Vec::new();
     locks(root.path(), 4, &mut files);
     for f in files {
-        let text = eitri::fs::read_to_string(&f).unwrap_or_default();
+        let text = eitri::fs::read_to_string(b, &f).unwrap_or_default();
         let mut it = text.split_whitespace();
         let (Some(pid), Some(start)) = (it.next(), it.next()) else {
             continue;
@@ -273,7 +290,7 @@ pub fn stop_detached(root: &Root) {
         let Ok(pid) = pid.parse::<u32>() else {
             continue;
         };
-        if crate::exec::start_time(pid).as_deref() != Some(start) {
+        if crate::exec::start_time(b, pid).as_deref() != Some(start) {
             continue;
         }
         unsafe { libc::kill(pid as i32, libc::SIGTERM) };
@@ -290,7 +307,7 @@ pub fn stop_detached(root: &Root) {
 /// Removes the containers a scenario left in ROOT's own podman store (its `XDG_DATA_HOME`): a row that fails before
 /// its last step leaves its fixtures running, and once the root is gone no podman can see them, so they keep their
 /// host ports and the next rows' fixtures can't bind them.
-pub fn remove_containers(root: &Root) {
+pub fn remove_containers(b: &saman::Blocking, root: &Root) {
     if !root.path().join("xdg-data/containers").is_dir() {
         return;
     }
@@ -299,8 +316,8 @@ pub fn remove_containers(root: &Root) {
         Command::new("podman")
             .args(["rm", "--all", "--force", "--time", "0"])
             .env_clear()
-            .envs(root.base_env(vec![]))
-            .status(),
+            .envs(root.base_env(b, vec![]))
+            .status(b),
         "remove a scenario's containers",
     );
 }
@@ -329,9 +346,9 @@ pub struct StartSpec<'a> {
 }
 
 impl Hub {
-    pub(crate) fn start(spec: StartSpec) -> Result<Hub, String> {
+    pub(crate) fn start(b: &saman::Blocking, spec: StartSpec) -> Result<Hub, String> {
         let r = spec.root.path();
-        let vars = spec.root.base_env(spec.env);
+        let vars = spec.root.base_env(b, spec.env);
         let env = Env {
             vars: vars.clone(),
             uid: unsafe { libc::geteuid() },
@@ -394,12 +411,12 @@ impl Hub {
     }
 
     /// The last lines of the hub's own log (`<state>/hub/log/hub-*.jsonl`), for a failure message.
-    pub fn jsonl_tail(&self) -> String {
-        self.jsonl_tail_n(12)
+    pub fn jsonl_tail(&self, b: &saman::Blocking) -> String {
+        self.jsonl_tail_n(b, 12)
     }
 
     /// The last N lines of the hub's own log.
-    pub fn jsonl_tail_n(&self, n: usize) -> String {
+    pub fn jsonl_tail_n(&self, b: &saman::Blocking, n: usize) -> String {
         let dir = self.state_dir().join("hub").join("log");
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
             .into_iter()
@@ -410,7 +427,7 @@ impl Hub {
         files.sort();
         let text = files
             .last()
-            .and_then(|f| eitri::fs::read_to_string(f).ok())
+            .and_then(|f| eitri::fs::read_to_string(b, f).ok())
             .unwrap_or_default();
         // loro's block diagnostics come by the dozen per export and would push the hub's own lines out
         let lines: Vec<&str> = text
@@ -420,38 +437,42 @@ impl Hub {
         lines[lines.len().saturating_sub(n)..].join("\n")
     }
 
-    pub fn log_tail(&self) -> String {
-        self.log_tail_n(15)
+    pub fn log_tail(&self, b: &saman::Blocking) -> String {
+        self.log_tail_n(b, 15)
     }
 
     /// The last N lines of what the hub wrote to its stderr and stdout.
-    pub fn log_tail_n(&self, n: usize) -> String {
-        let text = eitri::fs::read_to_string(&self.log).unwrap_or_default();
+    pub fn log_tail_n(&self, b: &saman::Blocking, n: usize) -> String {
+        let text = eitri::fs::read_to_string(b, &self.log).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
         let from = lines.len().saturating_sub(n);
         lines[from..].join("\n")
     }
 
     /// Wait until `ping` is answered on the socket.
-    pub(crate) fn wait_ready(&mut self, within: Duration) -> Result<(), String> {
+    pub(crate) fn wait_ready(
+        &mut self,
+        b: &saman::Blocking,
+        within: Duration,
+    ) -> Result<(), String> {
         let mut deadline = Deadline::new(within, Some(self.pid));
         loop {
             if let Some(status) = self.exited() {
                 return Err(format!(
                     "the hub ended with {} before it answered ping; its log:\n{}",
                     describe(status),
-                    self.log_tail()
+                    self.log_tail(b)
                 ));
             }
             if ping(&self.socket) {
                 return Ok(());
             }
-            if deadline.left().is_zero() {
+            if deadline.left(b).is_zero() {
                 return Err(format!(
                     "no ping answer on {} within {} ms; the hub's log:\n{}",
                     self.socket.display(),
                     within.as_millis(),
-                    self.log_tail()
+                    self.log_tail(b)
                 ));
             }
             stund::sleep_blocking(Duration::from_millis(50));
@@ -487,12 +508,12 @@ pub fn describe(status: std::process::ExitStatus) -> String {
 
 /// Whether any thread of process PID is in uninterruptible sleep (state `D`) now: blocked in the kernel on the disk,
 /// as a hub is while its writer waits on a busy disk's checkpoint.  Only Linux says so (`/proc`); elsewhere no.
-pub fn blocked_on_disk(pid: u32) -> bool {
+pub fn blocked_on_disk(b: &saman::Blocking, pid: u32) -> bool {
     let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
         return false;
     };
     tasks.flatten().any(|t| {
-        eitri::fs::read_to_string(t.path().join("stat")).is_ok_and(|s| {
+        eitri::fs::read_to_string(b, t.path().join("stat")).is_ok_and(|s| {
             // `pid (comm) S ...`: the state follows the last `)`, the name may hold one
             s.rsplit_once(')')
                 .is_some_and(|(_, rest)| rest.trim_start().starts_with('D'))
@@ -532,8 +553,8 @@ impl Deadline {
     }
 
     /// The time left now (zero: the wait is over), looking at the hub.
-    pub fn left(&mut self) -> Duration {
-        let blocked = self.pid.is_some_and(blocked_on_disk);
+    pub fn left(&mut self, b: &saman::Blocking) -> Duration {
+        let blocked = self.pid.is_some_and(|pid| blocked_on_disk(b, pid));
         self.left_at(Instant::now(), blocked)
     }
 }
@@ -594,7 +615,7 @@ pub struct Conn {
 fn spawn_reader(r: impl Read + Send + 'static, pause: Arc<AtomicBool>) -> Receiver<Msg> {
     let (tx, rx) = channel();
     // detached: it ends at the connection's end
-    saman::spawn_thread("domr-reader", move || {
+    saman::spawn_thread("domr-reader", move |_b| {
         let mut r = BufReader::new(r);
         let mut raw = Vec::new();
         loop {
@@ -668,7 +689,11 @@ impl Conn {
 
     /// Connect as another uid: `connect-as` of this program, run as `nobody` (setpriv as root, else `sudo -n -u nobody`),
     /// relays the connection over its stdio.  The program is copied into `dir` first, which must be reachable by that uid.
-    pub(crate) fn open_as_other_uid(path: &Path, dir: &Path) -> Result<Conn, String> {
+    pub(crate) fn open_as_other_uid(
+        b: &saman::Blocking,
+        path: &Path,
+        dir: &Path,
+    ) -> Result<Conn, String> {
         let me = std::env::current_exe().map_err(|e| e.to_string())?;
         let copy = dir.join("connect-as");
         // run at once: copied through hlaup, never held open for writing by another thread's fork
@@ -681,7 +706,7 @@ impl Conn {
         // setpriv is util-linux's (Fedora's util-linux-core has none): without it root goes through sudo too
         let setpriv = Command::new("setpriv")
             .arg("--version")
-            .status()
+            .status(b)
             .is_ok_and(|s| s.success());
         let mut cmd = if unsafe { libc::geteuid() } == 0 && setpriv {
             let mut c = Command::new("setpriv");
@@ -836,6 +861,7 @@ impl Conn {
     /// The first buffered or arriving line that matches; earlier non-matching lines stay buffered.
     pub(crate) fn expect(
         &mut self,
+        b: &saman::Blocking,
         pattern: &Value,
         within: Duration,
         caps: &mut Captures,
@@ -858,7 +884,7 @@ impl Conn {
         let mut deadline = Deadline::new(within, self.hub_pid);
         let mut seen: Vec<String> = Vec::new();
         loop {
-            let left = deadline.left();
+            let left = deadline.left(b);
             // in slices, so the hub is looked at while the line is awaited
             match self.fetch(left.min(SLICE)) {
                 Err(RecvTimeoutError::Timeout) if !left.is_zero() => continue,
@@ -899,12 +925,13 @@ impl Conn {
     /// buffered for the next `expect`.
     pub(crate) fn settle_pending(
         &mut self,
+        b: &saman::Blocking,
         id: i64,
         requested: i64,
         within: Duration,
     ) -> Result<(), String> {
         let mut held = Vec::new();
-        let mut reply = self.answer(id, within, &mut held)?;
+        let mut reply = self.answer(b, id, within, &mut held)?;
         let pending = reply
             .pointer("/result/pending")
             .and_then(Value::as_array)
@@ -916,7 +943,7 @@ impl Conn {
             let request = serde_json::json!({"id": confirm, "method": "config/settings-confirm",
                 "params": {"id": p["id"], "allow": true}});
             self.send_line(&request.to_string(), true)?;
-            let answer = self.answer(confirm, within, &mut held)?;
+            let answer = self.answer(b, confirm, within, &mut held)?;
             if answer.pointer("/result/applied") != Some(&Value::Bool(true)) {
                 return Err(format!("the confirm of {p} was not applied: {answer}"));
             }
@@ -936,13 +963,14 @@ impl Conn {
     /// The reply (a result or an error) to the request ID; the lines before it go to HELD.
     fn answer(
         &mut self,
+        b: &saman::Blocking,
         id: i64,
         within: Duration,
         held: &mut Vec<String>,
     ) -> Result<Value, String> {
         let mut deadline = Deadline::new(within, self.hub_pid);
         loop {
-            let left = deadline.left();
+            let left = deadline.left(b);
             match self.fetch(left.min(SLICE)) {
                 Err(RecvTimeoutError::Timeout) if !left.is_zero() => continue,
                 Ok(Some(line)) => {
@@ -1037,12 +1065,17 @@ impl Conn {
 
     /// Wait for the `challenge` event and return the hub's nonce (earlier lines stay buffered).  A connection is
     /// challenged once: a second hello on it uses the nonce the first one read.
-    pub(crate) fn challenge(&mut self, within: Duration) -> Result<String, String> {
+    pub(crate) fn challenge(
+        &mut self,
+        b: &saman::Blocking,
+        within: Duration,
+    ) -> Result<String, String> {
         if let Some(n) = &self.hub_nonce {
             return Ok(n.clone());
         }
         let mut caps = Captures::default();
         let v = self.expect(
+            b,
             &serde_json::json!({"event": "challenge", "data": {"nonce": "$capture:n"}}),
             within,
             &mut caps,
@@ -1083,7 +1116,10 @@ mod tests {
 
     #[test]
     fn a_missing_process_is_not_blocked_on_the_disk() {
-        assert!(!blocked_on_disk(u32::MAX));
+        saman::entry(|b| {
+            assert!(!blocked_on_disk(b, u32::MAX));
+        })
+        .unwrap();
     }
 
     // HMAC-SHA256 computed with `openssl dgst -sha256 -hmac` (a separate implementation) over the same texts.
@@ -1093,81 +1129,94 @@ mod tests {
 
     #[test]
     fn the_pack_grammars_a_run_was_pointed_at_reach_its_hubs() {
-        // the hub parses code with them (`test/packs/hub-grammars.sh`); without them a Pattern or Symbol search says
-        // "no grammar for rust" (the macOS conformance run's search/run-pattern)
-        let root = Root::new().unwrap();
-        let caller = |k: &str| match k {
-            "DRGNX_PACK_LOCK" => Some("/packs/drgnx.lock.eld".to_owned()),
-            "DRGNX_PACK_GRAMMARS" => Some("/packs/grammars".to_owned()),
-            _ => None,
-        };
-        let env = root.base_env_from(vec![], caller);
-        assert_eq!(
-            (env.get("DRGNX_PACK_LOCK"), env.get("DRGNX_PACK_GRAMMARS")),
-            (
-                Some(&"/packs/drgnx.lock.eld".to_owned()),
-                Some(&"/packs/grammars".to_owned())
-            )
-        );
+        saman::entry(|b| {
+            // the hub parses code with them (`test/packs/hub-grammars.sh`); without them a Pattern or Symbol search says
+            // "no grammar for rust" (the macOS conformance run's search/run-pattern)
+            let root = Root::new().unwrap();
+            let caller = |k: &str| match k {
+                "DRGNX_PACK_LOCK" => Some("/packs/drgnx.lock.eld".to_owned()),
+                "DRGNX_PACK_GRAMMARS" => Some("/packs/grammars".to_owned()),
+                _ => None,
+            };
+            let env = root.base_env_from(b, vec![], caller);
+            assert_eq!(
+                (env.get("DRGNX_PACK_LOCK"), env.get("DRGNX_PACK_GRAMMARS")),
+                (
+                    Some(&"/packs/drgnx.lock.eld".to_owned()),
+                    Some(&"/packs/grammars".to_owned())
+                )
+            );
+        })
+        .unwrap();
     }
 
     // the hubs of a root write their stalls to a file of the root (not the caller's), and a `stalled:` line in it is read
     #[test]
     fn a_stall_in_a_roots_stall_file_is_read() {
-        let root = Root::new().unwrap();
-        let env = root.base_env_from(vec![], |_| Some("/elsewhere".to_owned()));
-        let file = root.path().join("stalls");
-        assert_eq!(
-            env.get("DRGNX_RATATOSKR_STALL_FILE").map(String::as_str),
-            file.to_str()
-        );
-        assert_eq!(stalls(&root), None, "no file, no stall");
-        eitri::fs::write(&file, "1.000 pid 7 late 12 ms; nothing\n").unwrap();
-        assert_eq!(stalls(&root), None, "a detail is no stall");
-        eitri::fs::write(
-            &file,
-            "1.000 pid 7 late 12 ms; nothing\n2.000 pid 7 stalled: late 300 ms; the-task\n",
-        )
+        saman::entry(|b| {
+            let root = Root::new().unwrap();
+            let env = root.base_env_from(b, vec![], |_| Some("/elsewhere".to_owned()));
+            let file = root.path().join("stalls");
+            assert_eq!(
+                env.get("DRGNX_RATATOSKR_STALL_FILE").map(String::as_str),
+                file.to_str()
+            );
+            assert_eq!(stalls(b, &root), None, "no file, no stall");
+            eitri::fs::write(b, &file, "1.000 pid 7 late 12 ms; nothing\n").unwrap();
+            assert_eq!(stalls(b, &root), None, "a detail is no stall");
+            eitri::fs::write(
+                b,
+                &file,
+                "1.000 pid 7 late 12 ms; nothing\n2.000 pid 7 stalled: late 300 ms; the-task\n",
+            )
+            .unwrap();
+            let said = stalls(b, &root);
+            assert!(
+                said.as_deref().is_some_and(|s| s.contains("the-task")),
+                "{said:?}"
+            );
+        })
         .unwrap();
-        let said = stalls(&root);
-        assert!(
-            said.as_deref().is_some_and(|s| s.contains("the-task")),
-            "{said:?}"
-        );
     }
 
     #[test]
     fn a_scenario_hub_logs_the_turn_stages_unless_told_otherwise() {
-        let root = Root::new().unwrap();
-        let env = root.base_env(vec![]);
-        let want = std::env::var("DRGNX_RATATOSKR_LOG")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| HUB_LOG.into());
-        assert_eq!(env.get("DRGNX_RATATOSKR_LOG"), Some(&want));
-        // a row's own level wins
-        let env = root.base_env(vec![("DRGNX_RATATOSKR_LOG".into(), "warn".into())]);
-        assert_eq!(
-            env.get("DRGNX_RATATOSKR_LOG").map(String::as_str),
-            Some("warn")
-        );
+        saman::entry(|b| {
+            let root = Root::new().unwrap();
+            let env = root.base_env(b, vec![]);
+            let want = std::env::var("DRGNX_RATATOSKR_LOG")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| HUB_LOG.into());
+            assert_eq!(env.get("DRGNX_RATATOSKR_LOG"), Some(&want));
+            // a row's own level wins
+            let env = root.base_env(b, vec![("DRGNX_RATATOSKR_LOG".into(), "warn".into())]);
+            assert_eq!(
+                env.get("DRGNX_RATATOSKR_LOG").map(String::as_str),
+                Some("warn")
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_scenario_hub_reads_a_quiet_machine_whatever_the_hosts_pressure() {
-        // the local runner's probe (`sleipnir::linux::probe::Probe::machine`) reads `/proc/pressure` for admission,
-        // unless the exec folder holds a `test-machine.json` (`a_test_build_takes_the_machine_from_the_facts_file`)
-        let root = Root::new().unwrap();
-        root.base_env(vec![]);
-        let file = root.path().join("state/drgnx/hub/exec/test-machine.json");
-        let text = eitri::read_string(&file, eitri::SMALL_FILE)
-            .unwrap_or_else(|e| panic!("no quiet machine at {}: {e}", file.display()));
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        for k in ["mem_some10", "cpu_some10", "io_full10"] {
-            assert_eq!(v["psi"][k].as_f64(), Some(0.0), "{k}");
-        }
-        assert!(v["mem_available_mib"].as_u64() >= Some(32768));
-        assert!(v["disk_free_gb"].as_u64() >= Some(100));
+        saman::entry(|b| {
+            // the local runner's probe (`sleipnir::linux::probe::Probe::machine`) reads `/proc/pressure` for admission,
+            // unless the exec folder holds a `test-machine.json` (`a_test_build_takes_the_machine_from_the_facts_file`)
+            let root = Root::new().unwrap();
+            root.base_env(b, vec![]);
+            let file = root.path().join("state/drgnx/hub/exec/test-machine.json");
+            let text = eitri::read_string(&file, eitri::SMALL_FILE)
+                .unwrap_or_else(|e| panic!("no quiet machine at {}: {e}", file.display()));
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for k in ["mem_some10", "cpu_some10", "io_full10"] {
+                assert_eq!(v["psi"][k].as_f64(), Some(0.0), "{k}");
+            }
+            assert!(v["mem_available_mib"].as_u64() >= Some(32768));
+            assert!(v["disk_free_gb"].as_u64() >= Some(100));
+        })
+        .unwrap();
     }
 
     #[test]

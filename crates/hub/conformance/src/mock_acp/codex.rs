@@ -65,7 +65,7 @@ const MANAGED: &str = "/etc/codex/config.toml";
 /// "invalid transport" (its error names the layer's file and line, `Error: /etc/codex/config.toml:3:1`); a layer
 /// is never merged into another first.  (The names a layer defines are the ones codex-acp 2.13 skips in the request
 /// (`createSessionConfig`, `shouldDeduplicateMcpConflicts`), so a requested server of such a name is not an entry.)
-pub fn refused_mcp() -> Option<String> {
+pub fn refused_mcp(b: &saman::Blocking) -> Option<String> {
     let invalid = |file: &str, line: usize, name: &str| {
         format!(
             "Error: {file}:{line}:1: invalid transport\n\nCaused by:\n    invalid transport\n    in `mcp_servers.{name}`"
@@ -82,7 +82,7 @@ pub fn refused_mcp() -> Option<String> {
     {
         return Some(invalid("CODEX_CONFIG", 1, name));
     }
-    let managed = eitri::fs::read_to_string(MANAGED).ok()?;
+    let managed = eitri::fs::read_to_string(b, MANAGED).ok()?;
     // (name, its line, whether a `command` or `url` line follows before the next table)
     let mut tables: Vec<(String, usize, bool)> = Vec::new();
     let mut open = false;
@@ -152,7 +152,7 @@ pub fn auth_methods() -> Value {
 
 /// Codex keeps the gateway's headers as its provider's `http_headers` and may write them in its log: the mock writes
 /// them to `$CODEX_HOME/log/gateway.json` (`{"headers": …}`), so a row can see where they land.
-pub fn keep_headers(meta: &Value) {
+pub fn keep_headers(b: &saman::Blocking, meta: &Value) {
     let Some(home) = std::env::var_os("CODEX_HOME") else {
         return;
     };
@@ -160,6 +160,7 @@ pub fn keep_headers(meta: &Value) {
     annall::done(std::fs::create_dir_all(&log), "the Codex log folder");
     annall::done(
         eitri::fs::write(
+            b,
             log.join("gateway.json"),
             json!({"headers": meta["headers"]}).to_string(),
         ),

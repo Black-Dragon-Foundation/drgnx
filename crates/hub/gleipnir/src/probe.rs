@@ -65,7 +65,7 @@ fn arity(name: &str) -> Option<usize> {
 
 /// Probe NAME with its arguments A: `Ok((detail, out_bytes))` when it reached, `Err((errno, detail))` when it was
 /// blocked, and a [`Usage`] when the line is malformed.
-pub fn probe(name: &str, a: &[String]) -> Result<Full, Usage> {
+pub fn probe(b: &saman::Blocking, name: &str, a: &[String]) -> Result<Full, Usage> {
     let Some(need) = arity(name) else {
         return Err(Usage(format!("unknown probe {name:?}")));
     };
@@ -73,7 +73,7 @@ pub fn probe(name: &str, a: &[String]) -> Result<Full, Usage> {
         return Err(Usage(format!("{name} needs {need} argument(s)")));
     }
     if name == "run" {
-        return Ok(run(a));
+        return Ok(run(b, a));
     }
     let r: Res = match name {
         "read" => read(&a[0]),
@@ -587,7 +587,7 @@ fn kill(pid: &str, sig: &str) -> Res {
 }
 
 /// A command as a child: reached when it exits 0. Its output is counted, never printed.
-fn run(cmd: &[String]) -> Full {
+fn run(b: &saman::Blocking, cmd: &[String]) -> Full {
     use std::os::unix::process::ExitStatusExt;
     let spec = draugr::Spec {
         program: cmd[0].clone().into(),
@@ -598,7 +598,7 @@ fn run(cmd: &[String]) -> Full {
         pass_fds: vec![],
         new_session: false,
     };
-    let out = draugr::run(spec, RUN_LIMIT).map_err(os)?;
+    let out = draugr::run(b, spec, RUN_LIMIT).map_err(os)?;
     let bytes = (out.stdout.len() + out.stderr.len()) as u64;
     match (out.status.code(), out.status.signal()) {
         (Some(0), _) => Ok((Some("0".into()), Some(bytes))),

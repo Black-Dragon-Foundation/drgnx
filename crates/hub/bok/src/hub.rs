@@ -297,17 +297,22 @@ impl Notebooks {
     }
 
     /// The installed kernelspecs.
-    pub fn kernels(&self) -> Vec<Kernelspec> {
-        discover(&self.kernel_dirs)
+    /// The folders are read on a blocking thread.
+    pub async fn kernels(&self) -> villa::Result<Vec<Kernelspec>> {
+        let dirs = self.kernel_dirs.clone();
+        crate::clock::blocking(move |b| discover(b, &dirs)).await
     }
 
-    /// The installed kernelspecs and the ones that were found and not used, with why (logged too).
-    pub fn kernels_with_skips(&self) -> (Vec<Kernelspec>, Vec<Skipped>) {
-        let (specs, skipped) = discover_with_skips(&self.kernel_dirs);
+    /// The installed kernelspecs and the ones that were found and not used, with why (logged too). The folders are read on
+    /// a blocking thread.
+    pub async fn kernels_with_skips(&self) -> villa::Result<(Vec<Kernelspec>, Vec<Skipped>)> {
+        let dirs = self.kernel_dirs.clone();
+        let (specs, skipped) =
+            crate::clock::blocking(move |b| discover_with_skips(b, &dirs)).await?;
         for k in &skipped {
             tracing::info!(target: "drgnx::notebook", "kernelspec {} not used: {}", k.name, k.why);
         }
-        (specs, skipped)
+        Ok((specs, skipped))
     }
 
     /// Open the notebook at PATH (a `.ipynb` file) for the editor on CONN; TEXT is the buffer's text when it has one, else the file is read.
@@ -344,7 +349,7 @@ impl Notebooks {
             Some(t) => t,
             None => {
                 let p = path.to_path_buf();
-                crate::clock::blocking(move || read_notebook(&p))
+                crate::clock::blocking(move |_b| read_notebook(&p))
                     .await
                     .map_err(|e| villa::Error::invalid(e.to_string()))?
                     .map_err(|e| villa::Error::invalid(e.to_string()))?
@@ -514,7 +519,7 @@ impl Notebooks {
             *slot = Slot::Starting;
         }
         let _reserved = Reserved(&open, true);
-        let specs = self.kernels();
+        let specs = self.kernels().await?;
         let (name, lang, cwd) = {
             let b = open.book.lock().await;
             (

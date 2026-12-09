@@ -62,9 +62,9 @@ fn a_printing_local_job_is_not_stopped_and_ends() {
                         let len = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
                         let at = len(&log);
                         annall::done(
-                            crate::clock::blocking(move || {
+                            crate::clock::blocking(move |b| {
                                 annall::done(
-                                    eitri::fs::write_pipe(&go, "go\n"),
+                                    eitri::fs::write_pipe(b, &go, "go\n"),
                                     "the job reads the pipe",
                                 );
                                 // the last dot ends the job: its end is what the last reading waits for. The guard is
@@ -114,7 +114,9 @@ fn a_printing_local_job_is_not_stopped_and_ends() {
         assert_eq!(stored.exit, Some(0));
         let dir = exec.join(&id);
         assert!(!dir.join("stuck.txt").exists());
-        let log = eitri::fs::read_to_string(dir.join("log")).unwrap();
+        let log = eitri::fs::read_to_string_async(dir.join("log"))
+            .await
+            .unwrap();
         let deadline: f64 = log
             .lines()
             .find_map(|l| l.strip_prefix("deadline="))

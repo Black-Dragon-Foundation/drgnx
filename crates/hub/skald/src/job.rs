@@ -206,7 +206,7 @@ pub fn tree_hash(dir: &Path) -> Result<String, JobError> {
 /// How long one git command may run (a full fetch of a large grammar repository is the longest).
 const GIT_DEADLINE: Duration = Duration::from_secs(600);
 
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut all: Vec<OsString> = [
         "-c",
         "protocol.ext.allow=never",
@@ -247,7 +247,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         pass_fds: Vec::new(),
         new_session: false,
     };
-    let out = draugr::run(spec, GIT_DEADLINE).map_err(|e| format!("git: {e}"))?;
+    let out = draugr::run(b, spec, GIT_DEADLINE).map_err(|e| format!("git: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     } else {
@@ -269,12 +269,19 @@ fn fs_err(what: &str, e: eitri::FsError) -> JobError {
 }
 
 /// REPO at COMMIT into DEST: a shallow fetch of the bare commit (GitHub and GitLab allow it), else a full fetch.
-pub fn fetch(repo: &str, commit: &str, dest: &Path) -> Result<(), JobError> {
+pub fn fetch(b: &saman::Blocking, repo: &str, commit: &str, dest: &Path) -> Result<(), JobError> {
     std::fs::create_dir_all(dest).map_err(|e| io("work folder", e))?;
     let f = |m: String| JobError::Fetch(m);
-    git(dest, &["init", "-q"]).map_err(f)?;
-    if git(dest, &["fetch", "-q", "--depth", "1", "--", repo, commit]).is_err() {
+    git(b, dest, &["init", "-q"]).map_err(f)?;
+    if git(
+        b,
+        dest,
+        &["fetch", "-q", "--depth", "1", "--", repo, commit],
+    )
+    .is_err()
+    {
         git(
+            b,
             dest,
             &[
                 "fetch",
@@ -287,9 +294,9 @@ pub fn fetch(repo: &str, commit: &str, dest: &Path) -> Result<(), JobError> {
         )
         .map_err(f)?;
     }
-    git(dest, &["checkout", "-q", "--detach", commit])
+    git(b, dest, &["checkout", "-q", "--detach", commit])
         .map_err(|e| JobError::Fetch(format!("{commit} is not in {repo}: {e}")))?;
-    let head = git(dest, &["rev-parse", "HEAD"]).map_err(JobError::Fetch)?;
+    let head = git(b, dest, &["rev-parse", "HEAD"]).map_err(JobError::Fetch)?;
     if head.eq_ignore_ascii_case(commit) {
         Ok(())
     } else {
@@ -301,7 +308,12 @@ pub fn fetch(repo: &str, commit: &str, dest: &Path) -> Result<(), JobError> {
 
 /// What a pack author needs to pin a grammar: fetches REPO at COMMIT, and gives the tree hash, whether SRC has a
 /// `parser.c` and the language version it declares (`#define LANGUAGE_VERSION N`, the ABI), without building.
-pub fn pin(repo: &str, commit: &str, src: &str) -> Result<(String, Option<u32>), JobError> {
+pub fn pin(
+    b: &saman::Blocking,
+    repo: &str,
+    commit: &str,
+    src: &str,
+) -> Result<(String, Option<u32>), JobError> {
     if !safe_rel(src) {
         return Err(JobError::Build(format!(
             "{src:?} is not a folder inside the repository"
@@ -310,7 +322,7 @@ pub fn pin(repo: &str, commit: &str, src: &str) -> Result<(String, Option<u32>),
     let tmp = std::env::temp_dir().join(format!("skald-pin-{}", std::process::id()));
     let work = Work(tmp);
     remove_tree(&work.0);
-    fetch(repo, commit, &work.0)?;
+    fetch(b, repo, commit, &work.0)?;
     let tree = tree_hash(&work.0)?;
     let parser =
         eitri::read_string(&work.0.join(src).join("parser.c"), 256 << 20).map_err(|_| {
@@ -474,6 +486,7 @@ pub fn check_answer(r: &Result<u32, JobError>) -> String {
 }
 
 fn child_check(
+    b: &saman::Blocking,
     prog: &Path,
     lib: &Path,
     name: &str,
@@ -503,7 +516,7 @@ fn child_check(
         pass_fds: Vec::new(),
         new_session: false,
     };
-    let run = draugr::run(spec, opts.check_timeout).map_err(|e| {
+    let run = draugr::run(b, spec, opts.check_timeout).map_err(|e| {
         if e.kind() == std::io::ErrorKind::TimedOut {
             l(format!(
                 "the load check did not finish in {} s and was killed",
@@ -568,7 +581,12 @@ fn safe_rel(s: &str) -> bool {
 
 /// Fetches, checks, builds and loads every unit, compiles QUERIES against their grammars, and only then moves the
 /// libraries into `STAGING/grammars/NAME/COMMIT/`. A unit whose folder is already there (content-addressed) is kept.
-pub fn run(units: &[Unit], queries: &[Query], opts: &Options) -> Result<Vec<Staged>, JobError> {
+pub fn run(
+    b: &saman::Blocking,
+    units: &[Unit],
+    queries: &[Query],
+    opts: &Options,
+) -> Result<Vec<Staged>, JobError> {
     std::fs::create_dir_all(&opts.staging).map_err(|e| io("staging folder", e))?;
     let work = Work(opts.staging.join(format!(".work-{}", std::process::id())));
     remove_tree(&work.0);
@@ -605,7 +623,7 @@ pub fn run(units: &[Unit], queries: &[Query], opts: &Options) -> Result<Vec<Stag
             }
             None => {
                 let tree = work.0.join(format!("tree-{}", u.name));
-                fetch(&u.repo, &u.commit, &tree)?;
+                fetch(b, &u.repo, &u.commit, &tree)?;
                 tree
             }
         };
@@ -634,7 +652,7 @@ pub fn run(units: &[Unit], queries: &[Query], opts: &Options) -> Result<Vec<Stag
             .collect();
         let abi = match &opts.checker {
             None => check_library(&lib, &u.name, opts.min_abi, &unit_queries)?,
-            Some(prog) => child_check(prog, &lib, &u.name, opts, &unit_queries, &work.0)?,
+            Some(prog) => child_check(b, prog, &lib, &u.name, opts, &unit_queries, &work.0)?,
         };
         if abi < opts.min_abi {
             return Err(JobError::Abi {

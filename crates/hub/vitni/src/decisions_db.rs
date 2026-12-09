@@ -44,7 +44,7 @@ inventory::submit!(urdr::schema::Registered(&SCHEMA));
 
 /// Open (or make) `decisions.db` in HUB_DIR on its own store thread (0600, WAL, every commit synced: a user's decision),
 /// made or moved forward by its schema.
-pub fn open(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
+pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
     let path = hub_dir.join("decisions.db");
     let spec = urdr::StoreSpec {
         path: path.clone(),
@@ -54,7 +54,7 @@ pub fn open(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
         },
         schema: Some(&SCHEMA),
     };
-    urdr::Store::spawn(spec).map_err(|e| match e {
+    urdr::Store::spawn(b, spec).map_err(|e| match e {
         urdr::Error::Busy { .. } => {
             villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
         }
@@ -190,7 +190,7 @@ pub async fn holds(db: &urdr::Handle, kind: &'static str) -> bool {
 /// STORE's thread stopped and joined, on a blocking thread (never a blocking stop on the runtime), so the next open of
 /// the file finds no thread on it (a dropped store only queues its stop). For the tests that start a store again.
 pub async fn end(store: urdr::Store) {
-    saman::spawn_blocking("a store ends", move || store.shutdown())
+    saman::spawn_blocking("a store ends", move |_b| store.shutdown())
         .await
         .unwrap();
 }

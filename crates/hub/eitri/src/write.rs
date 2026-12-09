@@ -14,8 +14,9 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
+use crate::open::open_path;
 use crate::open::{checked_rel, invalid};
-use crate::{FsError, Kind, open_beneath, open_path};
+use crate::{FsError, Kind, open_beneath};
 
 /// Writes `bytes` to `rel` beneath `dir` through a temporary file and a rename.
 ///
@@ -102,7 +103,7 @@ fn parent_of<'r>(
 /// Removes the leaf `rel` beneath `dir`: every component before it through `open_beneath` (a link there is refused),
 /// the leaf unlinked at the parent's held fd, so a leaf that is a link is removed as a link and what it names is never
 /// touched.  A leaf that is gone already is done; a directory is `NotRegular`.
-pub fn remove_beneath(dir: BorrowedFd<'_>, rel: &Path) -> Result<(), FsError> {
+pub(crate) fn remove_beneath(dir: BorrowedFd<'_>, rel: &Path) -> Result<(), FsError> {
     let (parent, name) = parent_of(dir, rel)?;
     match unlinkat(parent.fd.as_fd(), name, AtFlags::empty()) {
         Ok(()) | Err(Errno::NOENT) => Ok(()),
@@ -370,7 +371,7 @@ pub fn rename_file(from: &Path, to: &Path) -> Result<(), FsError> {
 /// is at `a` afterwards, so a writer that swaps its new bytes in never loses the bytes it displaced. Where the call is
 /// missing (an old kernel, a file system without it), `Unsupported` names it; there is no fallback. Both parents are
 /// synced.
-pub fn exchange(a: &Path, b: &Path) -> Result<(), FsError> {
+pub(crate) fn exchange(a: &Path, b: &Path) -> Result<(), FsError> {
     let (Some(a_parent), Some(a_name), Some(b_parent), Some(b_name)) =
         (a.parent(), a.file_name(), b.parent(), b.file_name())
     else {

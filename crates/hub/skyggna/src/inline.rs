@@ -144,6 +144,7 @@ impl Inline {
     /// previous stop (none: nothing is marked changed).
     pub fn lines(
         &self,
+        b2: &saman::Blocking,
         set: &Arc<ParserSet>,
         path: &str,
         text: &str,
@@ -157,7 +158,7 @@ impl Inline {
             && let Some(pack) = set.claims(path)
         {
             // a fetched pack's grammar is not loaded here: its worker walks the tree
-            match pack.scan(text, row) {
+            match pack.scan(b2, text, row) {
                 Ok(found) => found,
                 Err(_) => return vec![],
             }
@@ -246,7 +247,13 @@ impl Inline {
     /// The `debug-inline` event of SESSION's STOP: its selected frame's file read from disk, its values marked against
     /// the session's previous stop (which this stop then becomes). A frame with no file, or one that cannot be read:
     /// no lines.
-    pub fn at_stop(&self, set: &Arc<ParserSet>, session: &str, stop: &Stop) -> Value {
+    pub fn at_stop(
+        &self,
+        b: &saman::Blocking,
+        set: &Arc<ParserSet>,
+        session: &str,
+        stop: &Stop,
+    ) -> Value {
         let frame = stop
             .frames
             .iter()
@@ -298,9 +305,9 @@ impl Inline {
             .collect();
         last.insert(session.to_owned(), now);
         drop(last);
-        let shown = match path.map(|p| (p, eitri::fs::read_to_string(p))) {
+        let shown = match path.map(|p| (p, eitri::fs::read_to_string(b, p))) {
             Some((p, Ok(text))) if line > 0 => {
-                self.lines(set, p, &text, line, &vars, before.as_ref())
+                self.lines(b, set, p, &text, line, &vars, before.as_ref())
             }
             _ => vec![],
         };

@@ -287,22 +287,24 @@ fn each_string(v: &Value, f: &dyn Fn(&str) -> villa::Result<String>) -> villa::R
 /// The steps CONFIG's `preLaunchTask` runs, from ROOT's `.vscode/tasks.json`, each string through SUBST (the
 /// variables, as in the configuration); none without a `preLaunchTask`.
 pub fn before_launch(
+    b: &saman::Blocking,
     root: &Path,
     config: &Value,
     os: Os,
     subst: &dyn Fn(&str) -> villa::Result<String>,
 ) -> villa::Result<Vec<Step>> {
-    steps_for("preLaunchTask", root, config, os, subst)
+    steps_for(b, "preLaunchTask", root, config, os, subst)
 }
 
 /// The steps CONFIG's `postDebugTask` runs once its session has ended, as [`before_launch`].
 pub fn after_debug(
+    b: &saman::Blocking,
     root: &Path,
     config: &Value,
     os: Os,
     subst: &dyn Fn(&str) -> villa::Result<String>,
 ) -> villa::Result<Vec<Step>> {
-    let steps = steps_for("postDebugTask", root, config, os, subst)
+    let steps = steps_for(b, "postDebugTask", root, config, os, subst)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     if let Some(s) = steps.iter().find(|s| s.background.is_some()) {
         return Err(villa::Error::invalid(format!(
@@ -314,6 +316,7 @@ pub fn after_debug(
 }
 
 fn steps_for(
+    b: &saman::Blocking,
     field: &str,
     root: &Path,
     config: &Value,
@@ -324,7 +327,7 @@ fn steps_for(
         return Ok(vec![]);
     };
     let path = root.join(".vscode/tasks.json");
-    let text = eitri::fs::read_to_string(&path)
+    let text = eitri::fs::read_to_string(b, &path)
         .map_err(|e| villa::Error::io(format!("{field} {name}: {}: {e}", path.display())))?;
     let tasks = parse(&text).map_err(|e| villa::Error::io(format!("{}:{e}", path.display())))?;
     let tasks = tasks

@@ -249,7 +249,7 @@ impl Raster {
             })?;
         }
         let q = Arc::clone(&queue);
-        let thread = saman::spawn_thread("raster", move || run(c, &q, &tx, kick))?;
+        let thread = saman::spawn_thread("raster", move |_b| run(c, &q, &tx, kick))?;
         Ok(Raster {
             queue,
             done,

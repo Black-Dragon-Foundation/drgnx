@@ -37,22 +37,27 @@ pub struct TakeRow {
 
 impl Store {
     /// How many events the logical list of stream `s` holds.
-    pub fn list_len(&mut self, s: StreamId) -> villa::Result<usize> {
-        Ok(self.list(s)?.len())
+    pub fn list_len(&mut self, b: &saman::Blocking, s: StreamId) -> villa::Result<usize> {
+        Ok(self.list(b, s)?.len())
     }
 
     /// The version of stream `s` after its first `len` events (the maximal ones of them): a place in the list as a version.
     /// A `len` past the end is the whole list.
-    pub fn version_at(&mut self, s: StreamId, len: usize) -> villa::Result<Version> {
-        let list = self.list(s)?;
+    pub fn version_at(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        len: usize,
+    ) -> villa::Result<Version> {
+        let list = self.list(b, s)?;
         let n = len.min(list.len());
         Ok(maximal(list[..n].iter().map(|e| &**e)))
     }
 
     /// The takes of stream `s` in order: each with the place of its first event in the list and its cause. Events a fork
     /// has from its parent's prefix are not takes of this stream (the first take's `index` counts them).
-    pub fn takes(&mut self, s: StreamId) -> villa::Result<Vec<TakeRow>> {
-        self.ensure_view(s)?;
+    pub fn takes(&mut self, b: &saman::Blocking, s: StreamId) -> villa::Result<Vec<TakeRow>> {
+        self.ensure_view(b, s)?;
         let (prefix, _) = self.parts(s)?;
         let mut start = prefix.events.len();
         let mut st = self
@@ -83,15 +88,25 @@ impl Store {
     }
 
     /// The writer of the event at list index `at` of stream `s` (the writer of the take that starts there).
-    pub fn writer_at(&mut self, s: StreamId, at: usize) -> villa::Result<Option<skra::WriterId>> {
-        Ok(self.list(s)?.get(at).map(|e| e.id.writer))
+    pub fn writer_at(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        at: usize,
+    ) -> villa::Result<Option<skra::WriterId>> {
+        Ok(self.list(b, s)?.get(at).map(|e| e.id.writer))
     }
 
     /// The take of stream `s` (its first list index) that holds each of the events `ids`; none for an event the stream's
     /// list does not hold, or one from a parent's prefix that no take of this stream added.
-    pub fn takes_of(&mut self, s: StreamId, ids: &[EventId]) -> villa::Result<Vec<Option<usize>>> {
-        let takes = self.takes(s)?;
-        let list = self.list(s)?;
+    pub fn takes_of(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        ids: &[EventId],
+    ) -> villa::Result<Vec<Option<usize>>> {
+        let takes = self.takes(b, s)?;
+        let list = self.list(b, s)?;
         let place: std::collections::HashMap<EventId, usize> =
             list.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
         Ok(ids
@@ -108,10 +123,11 @@ impl Store {
     /// no document is there.
     pub fn char_authors(
         &mut self,
+        b: &saman::Blocking,
         s: StreamId,
         path: &Path,
     ) -> villa::Result<Option<Vec<Option<EventId>>>> {
-        self.paths_update(s)?;
+        self.paths_update(b, s)?;
         let Some(doc) = self
             .pathidx
             .get(&s)
@@ -119,7 +135,7 @@ impl Store {
         else {
             return Ok(None);
         };
-        let eng = self.engine(s, doc)?;
+        let eng = self.engine(b, s, doc)?;
         let tip = eng.tip().clone();
         let lvs = eng.ids_at(&tip)?;
         Ok(Some(lvs.into_iter().map(|lv| eng.event_of(lv)).collect()))
@@ -127,8 +143,12 @@ impl Store {
 
     /// The events that a new `Create`, `Rename` or `Remove` of stream `s` names as its parents now: the maximal path
     /// events.
-    pub fn path_parents(&mut self, s: StreamId) -> villa::Result<Vec<EventId>> {
-        let list = self.list(s)?;
+    pub fn path_parents(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+    ) -> villa::Result<Vec<EventId>> {
+        let list = self.list(b, s)?;
         let path = list.iter().filter(|e| {
             matches!(
                 e.op,
@@ -140,8 +160,14 @@ impl Store {
 
     /// The document `doc` of stream `s` as version `v` had it: its text and the events that an edit against that text
     /// names as its parents. A document that `v` does not have yet is empty with no parents.
-    pub fn doc_at(&mut self, s: StreamId, doc: DocId, v: &Version) -> villa::Result<DocAt> {
-        let list = self.list(s)?;
+    pub fn doc_at(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        doc: DocId,
+        v: &Version,
+    ) -> villa::Result<DocAt> {
+        let list = self.list(b, s)?;
         let past = past_of(&list, v);
         let creates = |e: &Event| matches!(&e.op, Op::Create { doc: d, .. } if *d == doc);
         let exists = list.iter().zip(&past).any(|(e, p)| *p && creates(e))
@@ -152,7 +178,7 @@ impl Store {
             .filter(|(e, p)| **p && is_text(&e.op) && doc_of(&e.op) == Some(doc))
             .map(|(e, _)| &**e);
         let parents = maximal(own).0;
-        let eng = self.engine(s, doc)?;
+        let eng = self.engine(b, s, doc)?;
         let f = eng.frontier_of(&parents)?;
         let text = eng.text_at(&f)?;
         Ok(DocAt {
@@ -163,8 +189,8 @@ impl Store {
     }
 
     /// Brings the path index of `s` up to the end of the list.
-    fn paths_update(&mut self, s: StreamId) -> villa::Result<()> {
-        self.ensure_view(s)?;
+    fn paths_update(&mut self, b: &saman::Blocking, s: StreamId) -> villa::Result<()> {
+        self.ensure_view(b, s)?;
         let (Some(p), Some(l)) = (self.prefixes.get(&s), self.logs.get(&s)) else {
             return Err(villa::Error::internal("a stream is not loaded"));
         };
@@ -188,8 +214,12 @@ impl Store {
     }
 
     /// The live documents of stream `s` by path.
-    pub fn paths(&mut self, s: StreamId) -> villa::Result<BTreeMap<PathBuf, DocId>> {
-        self.paths_update(s)?;
+    pub fn paths(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+    ) -> villa::Result<BTreeMap<PathBuf, DocId>> {
+        self.paths_update(b, s)?;
         Ok(self
             .pathidx
             .get(&s)
@@ -198,8 +228,13 @@ impl Store {
     }
 
     /// Whether the document is held as bytes (one char per byte).
-    pub fn doc_is_bytes(&mut self, s: StreamId, doc: DocId) -> villa::Result<bool> {
-        self.paths_update(s)?;
+    pub fn doc_is_bytes(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        doc: DocId,
+    ) -> villa::Result<bool> {
+        self.paths_update(b, s)?;
         Ok(self
             .pathidx
             .get(&s)
@@ -208,8 +243,13 @@ impl Store {
     }
 
     /// The engine of a document of stream `s`, at the end of the list.
-    pub(crate) fn engine(&mut self, s: StreamId, doc: DocId) -> villa::Result<&mut DocEngine> {
-        self.ensure_view(s)?;
+    pub(crate) fn engine(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        doc: DocId,
+    ) -> villa::Result<&mut DocEngine> {
+        self.ensure_view(b, s)?;
         let key = (s, doc);
         let (Some(p), Some(l)) = (self.prefixes.get(&s), self.logs.get(&s)) else {
             return Err(villa::Error::internal("a stream is not loaded"));
@@ -243,8 +283,13 @@ impl Store {
     }
 
     /// The bytes of the document at `path` in stream `s` now, or none when no document is there.
-    pub fn text(&mut self, s: StreamId, path: &Path) -> villa::Result<Option<Vec<u8>>> {
-        self.paths_update(s)?;
+    pub fn text(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        path: &Path,
+    ) -> villa::Result<Option<Vec<u8>>> {
+        self.paths_update(b, s)?;
         let Some(doc) = self
             .pathidx
             .get(&s)
@@ -252,20 +297,21 @@ impl Store {
         else {
             return Ok(None);
         };
-        let bytes = self.doc_is_bytes(s, doc)?;
-        let eng = self.engine(s, doc)?;
+        let bytes = self.doc_is_bytes(b, s, doc)?;
+        let eng = self.engine(b, s, doc)?;
         Ok(Some(chars_to_bytes(eng.text(), bytes)?))
     }
 
     /// Where the position `pos` of the text of `doc` at version `from` is in the text now.
     pub fn transform_pos(
         &mut self,
+        b: &saman::Blocking,
         s: StreamId,
         doc: DocId,
         pos: usize,
         from: &Version,
     ) -> villa::Result<usize> {
-        let eng = self.engine(s, doc)?;
+        let eng = self.engine(b, s, doc)?;
         let f = eng.frontier_of(&from.0)?;
         let from_len = eng.text_at(&f)?.len();
         let tip = eng.tip().clone();

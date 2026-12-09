@@ -62,7 +62,9 @@ pub(super) fn copy_key(copy: &str) -> AttemptKey {
 }
 
 /// What the owner does with a call's result.
-type Then<W> = Box<dyn FnOnce(&mut Serve<W>, villa::Result<Box<dyn Any + Send>>) -> Next>;
+/// It gets the owner thread's token: the owner applies it on that thread, where a store or file read may block.
+type Then<W> =
+    Box<dyn FnOnce(&mut Serve<W>, &saman::Blocking, villa::Result<Box<dyn Any + Send>>) -> Next>;
 
 /// A call in flight.
 struct Flight<W: Write + 'static> {
@@ -127,7 +129,8 @@ pub(super) fn attempt_of(f: &Frame) -> Option<AttemptKey> {
 }
 
 impl<W: Write + 'static> Serve<W> {
-    /// WORK on CLASS as the call LABEL, holding attempt KEY (none: no attempt); THEN applies its result on the owner.
+    /// WORK on CLASS as the call LABEL, holding attempt KEY (none: no attempt); THEN applies its result on the owner,
+    /// with the owner thread's token.
     /// On a live loop the call runs on the class and its end comes back as [`Event::Done`]; a full class refuses it,
     /// and THEN gets that refusal. Driven by hand (no events), WORK runs here at once.
     pub(super) fn call<T, F, G>(
@@ -140,29 +143,41 @@ impl<W: Write + 'static> Serve<W> {
     ) -> Next
     where
         T: Send + 'static,
-        F: FnOnce() -> T + Send + 'static,
-        G: FnOnce(&mut Serve<W>, villa::Result<T>) -> Next + 'static,
+        F: FnOnce(&saman::Blocking) -> T + Send + 'static,
+        G: FnOnce(&mut Serve<W>, &saman::Blocking, villa::Result<T>) -> Next + 'static,
     {
         let Some(tx) = self.events.clone() else {
-            let done = work();
-            return then(self, Ok(done));
+            // driven by hand, the work and THEN run on this thread, which no runtime owns
+            return saman::entry(|b| {
+                let done = work(b);
+                then(self, b, Ok(done))
+            })
+            .unwrap_or_else(|e| {
+                annall::eline!("sleipnir serve: the call `{label}` cannot run here: {e}");
+                Next::Go
+            });
         };
         let handle = match &self.calls.exec {
             Some(e) => e.handle(),
             None => match saman::Executor::new(WORKERS) {
                 Ok(e) => self.calls.exec.insert(e).handle(),
-                Err(e) => return then(self, Err(e)),
+                Err(e) => {
+                    return saman::entry(|b| then(self, b, Err(e))).unwrap_or_else(|e| {
+                        annall::eline!("sleipnir serve: the call `{label}` cannot end here: {e}");
+                        Next::Go
+                    });
+                }
             },
         };
         let id = self.calls.next;
         self.calls.next += 1;
-        let then: Then<W> = Box::new(move |s, r| {
-            let r = r.and_then(|b| {
-                b.downcast::<T>().map(|b| *b).map_err(|_| {
+        let then: Then<W> = Box::new(move |s, b, r| {
+            let r = r.and_then(|r| {
+                r.downcast::<T>().map(|r| *r).map_err(|_| {
                     villa::Error::internal(format!("the call `{label}` answered another type"))
                 })
             });
-            then(s, r)
+            then(s, b, r)
         });
         self.calls.flight.insert(
             id,
@@ -186,15 +201,20 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// Call ID ended with DONE: its result applied, then the frames that waited for its attempt handed on.
-    pub(super) fn call_done(&mut self, id: u64, done: villa::Result<Box<dyn Any + Send>>) -> Next {
+    pub(super) fn call_done(
+        &mut self,
+        b: &saman::Blocking,
+        id: u64,
+        done: villa::Result<Box<dyn Any + Send>>,
+    ) -> Next {
         let Some(f) = self.calls.flight.remove(&id) else {
             return Next::Go;
         };
-        if (f.then)(self, done) == Next::Stop {
+        if (f.then)(self, b, done) == Next::Stop {
             return Next::Stop;
         }
         match f.key {
-            Some(key) => self.hand_on(&key),
+            Some(key) => self.hand_on(b, &key),
             None => Next::Go,
         }
     }
@@ -225,7 +245,7 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// The frames that waited for attempt KEY, in order, until a call holds it again.
-    fn hand_on(&mut self, key: &AttemptKey) -> Next {
+    fn hand_on(&mut self, b: &saman::Blocking, key: &AttemptKey) -> Next {
         while !self.busy(key) {
             let Some(q) = self.calls.waiting.get_mut(key) else {
                 break;
@@ -237,7 +257,7 @@ impl<W: Write + 'static> Serve<W> {
             let Some(f) = next else {
                 break;
             };
-            if self.dispatch(f) == Next::Stop {
+            if self.dispatch(b, f) == Next::Stop {
                 return Next::Stop;
             }
         }
@@ -270,7 +290,7 @@ pub(super) fn owner_beat() -> Arc<saman::beat::Beat> {
 /// A thread that reads BEAT and says one line to SAY (`serve`'s log) for each stand-still of the loop past its budget;
 /// it ends with the beat.
 pub(super) fn watch_owner(beat: Weak<saman::beat::Beat>, say: Say) -> villa::Result<()> {
-    saman::spawn_thread("serve-watchdog", move || {
+    saman::spawn_thread("serve-watchdog", move |_b| {
         let mut told: Option<u64> = None;
         loop {
             stund::real::sleep_blocking(WATCH_EVERY);

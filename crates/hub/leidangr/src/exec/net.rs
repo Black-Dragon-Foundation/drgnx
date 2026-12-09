@@ -68,13 +68,13 @@ pub fn proxy_config(
 
 /// The job's web state: the hub's host addresses and never-set (NEVERS; fresh empty ones without), no grants yet
 /// (`browser.web` stays off).  On a Mac the machine's control ports are read into the never-set first (B4).
-pub fn job_web(
+pub async fn job_web(
     nevers: Option<&crate::browser::nevers::Nevers>,
 ) -> std::sync::Arc<gleipnir::net::proxy::WebState> {
     use std::sync::{Arc, RwLock};
     let (host_addrs, never) = match nevers {
         Some(n) => {
-            n.never.read_machine();
+            n.never.read_machine().await;
             (n.host_addrs.shared(), n.never.shared())
         }
         None => (
@@ -252,14 +252,14 @@ pub async fn prepare_net(
     let env = container::podman_env(shell);
     let binary = ferja::image::binary_for(px_dir, podman_arch());
     let (p, e) = (podman.to_path_buf(), env.clone());
-    let image = crate::clock::blocking(move || {
+    let image = crate::clock::blocking(move |b| {
         let px = std::fs::read(&binary).map_err(|err| {
             format!(
                 "drgnx could not build its proxy image: {}: {err}",
                 binary.display()
             )
         })?;
-        ferja::image::ensure_image(&p, &e, &ferja::image::image_tar(&px), IMAGE_LIMIT)
+        ferja::image::ensure_image(b, &p, &e, &ferja::image::image_tar(&px), IMAGE_LIMIT)
             .map_err(|err| format!("drgnx could not build its proxy image: {err}"))
     })
     .await
@@ -318,7 +318,9 @@ pub async fn prepare_net(
     );
     handle.listen(proxy::Listener::Streams(streams_rx), 1);
     let px_log = ferja::shell::Log::default();
-    let log_file = eitri::fs::append(log, true).map(tokio::fs::File::from_std);
+    let log_file = eitri::fs::append_async(log, true)
+        .await
+        .map(tokio::fs::File::from_std);
     let drained = px_log.clone();
     let log = crate::clock::spawn_untracked(module_path!(), async move {
         if let Ok(f) = log_file {
@@ -412,11 +414,11 @@ mod tests {
             let (ptx, prx) = tokio::sync::mpsc::channel(16);
             let net = JobNetwork {
                 _proxy: gleipnir::net::proxy::start(
-                    proxy_config(vec![], &[], job_web(None)),
+                    proxy_config(vec![], &[], job_web(None).await),
                     std::sync::Arc::new(gleipnir::net::proxy::SystemResolver),
                     ptx,
                 ),
-                web: job_web(None),
+                web: job_web(None).await,
                 sidecar: Some(sidecar),
                 names: container::net_names(&container::placement("ffffffff", None), "x1").unwrap(),
                 job: container::name_of("x1").unwrap(),
@@ -433,7 +435,7 @@ mod tests {
             };
             let job = net.job.clone();
             assert_eq!(net.end().await, Some(0), "the sidecar exits by itself");
-            let rms = eitri::fs::read_to_string(&rms).unwrap();
+            let rms = eitri::fs::read_to_string_async(&rms).await.unwrap();
             assert_eq!(
                 rms.lines().next(),
                 Some(format!("rm -f -t 0 {job}").as_str()),
@@ -444,7 +446,7 @@ mod tests {
 
     #[test]
     fn the_jobs_proxy_cap_is_twice_the_streams() {
-        let c = proxy_config(vec![], &[], job_web(None));
+        let c = proxy_config(vec![], &[], saman::block_on_current(job_web(None)));
         assert_eq!(c.max_conns, 128);
         assert!(matches!(c.policy, gleipnir::net::proxy::Policy::Job(_)));
     }

@@ -63,7 +63,7 @@ fn entries(text: &str) -> Result<Vec<Vec<&str>>, String> {
 /// `never` under `danger-full-access`, else `ask` (`:259-262`).  A patch to the `sandbox-policy` or `approval` row
 /// replaces its value; a patch to a row the bundle lacks is only a Loader warning, and changes nothing.  A file that
 /// cannot be read or is not a patch list stops the boot (`index.ts:536-545`).
-fn read(argv: &[String]) -> Result<Overlay, String> {
+fn read(b: &saman::Blocking, argv: &[String]) -> Result<Overlay, String> {
     let sandbox = std::env::var("DSH_PERMISSION_MODE").unwrap_or_else(|_| "workspace-write".into());
     let policy = if sandbox == "danger-full-access" {
         "never"
@@ -78,7 +78,7 @@ fn read(argv: &[String]) -> Result<Overlay, String> {
     let Some(file) = patch_file(argv) else {
         return Ok(o);
     };
-    let text = eitri::fs::read_to_string(file)
+    let text = eitri::fs::read_to_string(b, file)
         .map_err(|e| format!("failed to read overlay {file}: {e}"))?;
     let value = |item: &[&str], key: &str| {
         item.iter()
@@ -107,13 +107,13 @@ fn read(argv: &[String]) -> Result<Overlay, String> {
 }
 
 /// Why DeepSeek Harness would not boot on ARGV's overlay, if it would not.
-pub(crate) fn check(argv: &[String]) -> Result<(), String> {
-    read(argv).map(drop)
+pub(crate) fn check(b: &saman::Blocking, argv: &[String]) -> Result<(), String> {
+    read(b, argv).map(drop)
 }
 
 /// What `session/new` logs for DeepSeek Harness: the policy, sandbox mode and asked kinds it runs with.
-pub fn note(argv: &[String]) -> Value {
-    match read(argv) {
+pub fn note(b: &saman::Blocking, argv: &[String]) -> Value {
+    match read(b, argv) {
         Ok(o) => json!({"policy": o.policy, "sandbox": o.sandbox, "kinds": o.kinds}),
         Err(e) => json!({"error": e}),
     }
@@ -121,7 +121,12 @@ pub fn note(argv: &[String]) -> Value {
 
 /// DeepSeek Harness's tool for WHAT (`provider:read|grep|write|bash|web-fetch ARG`), its `tool_call` fields, and
 /// whether it asks.
-pub fn tool(argv: &[String], what: &str, arg: &str) -> Option<(&'static str, Value, bool)> {
+pub fn tool(
+    b: &saman::Blocking,
+    argv: &[String],
+    what: &str,
+    arg: &str,
+) -> Option<(&'static str, Value, bool)> {
     let (name, kind) = match what {
         "read" => ("read", "read"),
         "grep" => ("grep", "search"),
@@ -130,7 +135,7 @@ pub fn tool(argv: &[String], what: &str, arg: &str) -> Option<(&'static str, Val
         "web-fetch" => ("web_fetch", "fetch"),
         _ => return None,
     };
-    let asks = read(argv).is_ok_and(|o| o.policy == "ask" && o.kinds.iter().any(|k| k == kind));
+    let asks = read(b, argv).is_ok_and(|o| o.policy == "ask" && o.kinds.iter().any(|k| k == kind));
     let fields = json!({"title": name, "kind": "other", "rawInput": {"arg": arg}});
     Some((name, fields, asks))
 }

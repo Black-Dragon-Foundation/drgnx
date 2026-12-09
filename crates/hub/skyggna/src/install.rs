@@ -219,7 +219,9 @@ pub async fn install(
             }
             super::tasks::run(&steps, env).await?;
             let file = tools.join("venv/drgnx-requirements.txt");
-            eitri::fs::write(&file, req).map_err(|e| io_err(&file, e))?;
+            eitri::fs::write_async(&file, req)
+                .await
+                .map_err(|e| io_err(&file, e))?;
             super::tasks::run(&[step("pip install", pip)], env).await?;
             Ok(format!(
                 "{requirement} installed in {}",
@@ -228,7 +230,9 @@ pub async fn install(
         }
         Plan::Archive { into, .. } | Plan::File { into, .. } => {
             let staged = stage(plan, tools, source).await?;
-            commit(&staged)?;
+            saman::blocking::FS
+                .run("commit", move |b| commit(b, &staged))
+                .await??;
             Ok(format!("{into} installed in {}", staged.dest.display()))
         }
         Plan::Parts(parts) => {
@@ -290,7 +294,7 @@ struct Lock(#[allow(dead_code)] File);
 async fn lock_target(tools: &Path, into: &str) -> villa::Result<Lock> {
     use std::os::fd::AsRawFd;
     let path = tools.join(format!(".{into}.lock"));
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |_b| {
         let file = eitri::open_lock(&path, 0o600).map_err(|e| io_err(&path, e.into()))?;
         // SAFETY: flock(2) on a descriptor this function owns; it blocks until the other install is done.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
@@ -357,21 +361,23 @@ async fn stage(plan: &Plan, tools: &Path, source: &Source) -> villa::Result<Stag
         ));
     }
     let new_dir = partial.clone();
-    crate::clock::blocking(move || fs::create_dir(&new_dir))
+    crate::clock::blocking(move |_b| fs::create_dir(&new_dir))
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))?
         .map_err(|e| io_err(&partial, e))?;
     let made = if let Some(file) = file {
         // one file: the download itself, in a folder of its own
         let to = partial.join(file);
-        eitri::fs::rename(&download, &to).map_err(|e| io_err(&to, e))?;
+        eitri::fs::rename_async(&download, &to)
+            .await
+            .map_err(|e| io_err(&to, e))?;
         partial.clone()
     } else {
         let dl = download.clone();
         let to = partial.clone();
         let tarball = url.ends_with(".tar.gz") || url.ends_with(".tgz");
         let root_dir = root.map(PathBuf::from);
-        crate::clock::blocking(move || {
+        crate::clock::blocking(move |_b| {
             if tarball {
                 unpack_tgz(&dl, &to, limits, root_dir.as_deref())
             } else {
@@ -395,13 +401,14 @@ async fn stage(plan: &Plan, tools: &Path, source: &Source) -> villa::Result<Stag
     };
     // what is installed says which pin it is, for the doctor: `VERSION`, then the digest
     let marker = made.join(INSTALLED_MARKER);
-    eitri::fs::write(
+    eitri::fs::write_async(
         &marker,
         format!(
             "{}\n{sha256}\n",
             version.as_deref().unwrap_or("unversioned")
         ),
     )
+    .await
     .map_err(|e| io_err(&marker, e))?;
     Ok(Staged {
         into: into.clone(),
@@ -414,22 +421,22 @@ async fn stage(plan: &Plan, tools: &Path, source: &Source) -> villa::Result<Stag
 }
 
 /// Puts a staged folder in place, the one it replaces kept aside until the install ends.
-fn commit(s: &Staged) -> villa::Result<()> {
+fn commit(b: &saman::Blocking, s: &Staged) -> villa::Result<()> {
     if s.dest.exists() {
-        eitri::fs::rename(&s.dest, &s.old).map_err(|e| io_err(&s.dest, e))?;
+        eitri::fs::rename(b, &s.dest, &s.old).map_err(|e| io_err(&s.dest, e))?;
     }
-    if let Err(e) = eitri::fs::rename(&s.made, &s.dest) {
-        annall::done(eitri::fs::rename(&s.old, &s.dest), "eitri::fs::rename");
+    if let Err(e) = eitri::fs::rename(b, &s.made, &s.dest) {
+        annall::done(eitri::fs::rename(b, &s.old, &s.dest), "eitri::fs::rename");
         return Err(io_err(&s.dest, e));
     }
     Ok(())
 }
 
 /// Takes a committed folder out again and brings back the one it replaced.
-fn rollback(s: &Staged) {
+fn rollback(b: &saman::Blocking, s: &Staged) {
     annall::done(fs::remove_dir_all(&s.dest), "fs::remove_dir_all");
     if s.old.exists() {
-        annall::done(eitri::fs::rename(&s.old, &s.dest), "eitri::fs::rename");
+        annall::done(eitri::fs::rename(b, &s.old, &s.dest), "eitri::fs::rename");
     }
 }
 

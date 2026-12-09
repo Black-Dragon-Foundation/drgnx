@@ -81,11 +81,11 @@ fn owned_sockets() -> std::collections::HashSet<u64> {
 /// Every TCP port listening in this network namespace that a process of this container holds: a listener of the
 /// namespace that none of them owns is somebody else's (Docker's embedded DNS answers on a high port in the netns of a
 /// job container on a user network), and no debuggee of the block's.
-fn listeners() -> Vec<u16> {
+fn listeners(b: &saman::Blocking) -> Vec<u16> {
     let owned = owned_sockets();
     let mut out = vec![];
     for f in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        let Ok(t) = eitri::fs::read_to_string(f) else {
+        let Ok(t) = eitri::fs::read_to_string(b, f) else {
             continue;
         };
         for line in t.lines().skip(1) {
@@ -138,9 +138,9 @@ async fn ended(ev: &Events) {
     panic!("the session did not end");
 }
 
-fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
+fn write(b: &saman::Blocking, dir: &Path, name: &str, text: &str) -> PathBuf {
     let p = dir.join(name);
-    eitri::fs::write(&p, text).unwrap();
+    eitri::fs::write(b, &p, text).unwrap();
     p
 }
 
@@ -166,7 +166,9 @@ async fn run(
     let tmp = dir.join("tmp");
     std::fs::create_dir_all(&tmp).unwrap();
     let preload = tmp.join(blocked::PRELOAD_NAME);
-    eitri::fs::write(&preload, blocked::PRELOAD).unwrap();
+    eitri::fs::write_async(&preload, blocked::PRELOAD)
+        .await
+        .unwrap();
     let env = Env {
         path: vec![],
         tools: dir.to_path_buf(),
@@ -372,7 +374,7 @@ fn a_child_past_the_blocks_ports_runs_without_the_debugger_and_says_so() {
         "{ports:?}: {held:?}"
     );
     // the second child ran, with no inspector, and said why
-    assert_eq!(eitri::fs::read_to_string(&out).unwrap(), "undefined");
+    assert_eq!(eitri::fs::read_to_string_async(&out).await.unwrap(), "undefined");
     let refused: Vec<String> = std::fs::read_dir(tmp.join(blocked::CLAIMS_DIR))
         .unwrap()
         .flatten()

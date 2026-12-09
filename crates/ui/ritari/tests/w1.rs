@@ -73,7 +73,7 @@ fn selection_read_returns_client_data() {
     device.set_selection(Some(&source), 1);
     env.roundtrip();
     let path = env.rec.control_path();
-    let reader = saman::spawn_thread("ritari-test", move || {
+    let reader = saman::spawn_thread("ritari-test", move |_b| {
         send(
             &path,
             json!({"cmd": "read", "kind": "clipboard", "type": "text/plain"}),
@@ -110,7 +110,7 @@ fn wait_for_a_selection_answers_once_a_client_sets_one() {
         "{none}"
     );
     let path = env.rec.control_path();
-    let asker = saman::spawn_thread("ritari-test", move || {
+    let asker = saman::spawn_thread("ritari-test", move |_b| {
         send(
             &path,
             json!({"cmd": "wait", "for": "selection", "kind": "clipboard", "after": 0, "timeout_ms": 5000}),
@@ -186,7 +186,7 @@ fn silent_offer_times_out_cleanly() {
     env.roundtrip();
     let path = env.rec.control_path();
     let started = Instant::now();
-    let reader = saman::spawn_thread("ritari-test", move || {
+    let reader = saman::spawn_thread("ritari-test", move |_b| {
         send(
             &path,
             json!({"cmd": "read", "kind": "clipboard", "type": "text/plain"}),

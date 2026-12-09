@@ -436,7 +436,7 @@ pub(crate) fn wait_capture(
     capture_line(pattern, "")?; // a bad pattern is an error now
     let (tx, rx) = std::sync::mpsc::channel();
     // detached: it ends with the child's stdout
-    saman::spawn_thread("domr-capture", move || {
+    saman::spawn_thread("domr-capture", move |_b| {
         for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
             // once nobody listens the send fails; the loop keeps draining so the child never blocks on a full pipe
             saman::delivered(tx.send(line), "a captured stdout line");
@@ -491,24 +491,27 @@ mod tests {
 
     #[test]
     fn globs_and_grep_find_bytes() {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(d.path().join("a/b")).unwrap();
-        eitri::fs::write(d.path().join("a/x.log"), b"hello secret!").unwrap();
-        eitri::fs::write(d.path().join("a/b/y.db"), b"\0\0token\0").unwrap();
-        let root = d.path().display();
-        assert_eq!(expand(&format!("{root}/a/*.log")).len(), 1);
-        assert_eq!(expand(&format!("{root}/**")).len(), 2);
-        assert_eq!(expand(&format!("{root}/**/y.db")).len(), 1);
-        let all = [format!("{root}/**")];
-        assert!(file_grep_absent(&all, b"nothing").is_ok());
-        assert!(
-            file_grep_absent(&all, b"token")
-                .unwrap_err()
-                .contains("y.db")
-        );
-        assert!(
-            file_grep_absent(&[format!("{root}/none/*")], b"x").is_err(),
-            "a glob that names no file is a mistake"
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(d.path().join("a/b")).unwrap();
+            eitri::fs::write(b, d.path().join("a/x.log"), b"hello secret!").unwrap();
+            eitri::fs::write(b, d.path().join("a/b/y.db"), b"\0\0token\0").unwrap();
+            let root = d.path().display();
+            assert_eq!(expand(&format!("{root}/a/*.log")).len(), 1);
+            assert_eq!(expand(&format!("{root}/**")).len(), 2);
+            assert_eq!(expand(&format!("{root}/**/y.db")).len(), 1);
+            let all = [format!("{root}/**")];
+            assert!(file_grep_absent(&all, b"nothing").is_ok());
+            assert!(
+                file_grep_absent(&all, b"token")
+                    .unwrap_err()
+                    .contains("y.db")
+            );
+            assert!(
+                file_grep_absent(&[format!("{root}/none/*")], b"x").is_err(),
+                "a glob that names no file is a mistake"
+            );
+        })
+        .unwrap();
     }
 }

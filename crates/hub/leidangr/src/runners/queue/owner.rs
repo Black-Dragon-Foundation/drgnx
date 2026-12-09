@@ -243,6 +243,7 @@ fn store_too_slow() -> villa::Error {
 /// One batch: its messages in order, one tick when it needs one, the submits answered, the effects to the job layer.
 /// False once a `Stop` ended the thread.
 fn run(
+    b: &saman::Blocking,
     q: &Arc<Queue>,
     core: &mut Core,
     msgs: Vec<Msg>,
@@ -312,7 +313,7 @@ fn run(
             Msg::Restore { kept, alive, reply } => {
                 q.restore_kept_in(core, *kept);
                 fx.outcomes
-                    .append(&mut q.restart_in(core, &|id| alive.contains(id), now));
+                    .append(&mut q.restart_in(b, core, &|id| alive.contains(id), now));
                 restores.push(reply);
                 tick = true;
             }
@@ -652,7 +653,7 @@ impl Queue {
     /// before it are of an older generation: their release is ignored. The keyed logs' redactors go, as at a hub
     /// restart. The old connection ends before the fresh one opens (one writing connection). False when the store does
     /// not open again: its file is gone from the old state, and the owner ends.
-    pub(super) fn rebuild(&self, st: &mut Core) -> bool {
+    pub(super) fn rebuild(&self, b: &saman::Blocking, st: &mut Core) -> bool {
         #[cfg(test)]
         if self.fail_rebuild.swap(false, Ordering::SeqCst) {
             panic!("a test panic in the rebuild");
@@ -671,7 +672,7 @@ impl Queue {
             self.writer_stuck(st, &state);
             return false;
         }
-        let mut store = match jb::Store::open_writer(&self.store_file) {
+        let mut store = match jb::Store::open_writer(b, &self.store_file) {
             Ok(s) => s,
             Err(e) => {
                 tracing::error!(

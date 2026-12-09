@@ -200,14 +200,17 @@ fn a_block_another_process_holds_is_passed_over() {
 
 #[test]
 fn a_listener_is_the_sessions_only_when_its_process_group_is() {
-    let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let p = held.local_addr().unwrap().port();
-    let me = rustix::process::getpgrp().as_raw_nonzero().get();
-    assert_eq!(ports::owned(p, &[me]), Ok(true));
-    // another group's listener: never connected to, and named
-    let e = ports::owned(p, &[me + 1_000_000]).unwrap_err();
-    assert!(e.message().contains(&p.to_string()), "{e}");
-    drop(held);
+    saman::entry(|b| {
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let p = held.local_addr().unwrap().port();
+        let me = rustix::process::getpgrp().as_raw_nonzero().get();
+        assert_eq!(ports::owned(b, p, &[me]), Ok(true));
+        // another group's listener: never connected to, and named
+        let e = ports::owned(b, p, &[me + 1_000_000]).unwrap_err();
+        assert!(e.message().contains(&p.to_string()), "{e}");
+        drop(held);
+    })
+    .unwrap();
 }
 
 /// A listening socket on 127.0.0.1:PORT (0: any) with SO_REUSEPORT as asked, and the port it got.
@@ -253,26 +256,29 @@ fn listen(port: u16, reuseport: bool) -> (std::os::fd::OwnedFd, u16) {
 /// listener allows it (SO_REUSEPORT): such a listener is refused, whoever owns it; one without it cannot be joined.
 #[test]
 fn a_listener_that_another_process_of_the_account_could_join_is_refused() {
-    let me = rustix::process::getpgrp().as_raw_nonzero().get();
-    let (plain, p) = listen(0, false);
-    assert_eq!(ports::exclusively_owned(p, &[me]), Ok(true));
-    // the port the kernel's own listener would hold: a second socket cannot bind it, with or without the option
-    drop(plain);
-    let (shared, p) = listen(0, true);
-    let e = ports::exclusively_owned(p, &[me]).unwrap_err();
-    assert!(
-        e.message().contains(&p.to_string()) && e.message().contains("SO_REUSEPORT"),
-        "{e}"
-    );
-    // a second same-uid listener on the port (it joined the group): the group's check names it as well, and it is refused too
-    let (second, _) = listen(p, true);
-    assert!(ports::exclusively_owned(p, &[me]).is_err());
-    drop((shared, second));
-    // nothing listens: not yet.  On a port nothing here ever listened on: the one just dropped can still be listening in
-    // a child another test forked meanwhile (it holds a copy of every descriptor until its exec), which is a listener
-    // of this process group until then, so asking about it again measures that child, not the check
-    let (_bound, q) = reserve();
-    assert_eq!(ports::exclusively_owned(q, &[me]), Ok(false));
+    saman::entry(|b| {
+        let me = rustix::process::getpgrp().as_raw_nonzero().get();
+        let (plain, p) = listen(0, false);
+        assert_eq!(ports::exclusively_owned(b, p, &[me]), Ok(true));
+        // the port the kernel's own listener would hold: a second socket cannot bind it, with or without the option
+        drop(plain);
+        let (shared, p) = listen(0, true);
+        let e = ports::exclusively_owned(b, p, &[me]).unwrap_err();
+        assert!(
+            e.message().contains(&p.to_string()) && e.message().contains("SO_REUSEPORT"),
+            "{e}"
+        );
+        // a second same-uid listener on the port (it joined the group): the group's check names it as well, and it is refused too
+        let (second, _) = listen(p, true);
+        assert!(ports::exclusively_owned(b, p, &[me]).is_err());
+        drop((shared, second));
+        // nothing listens: not yet.  On a port nothing here ever listened on: the one just dropped can still be listening in
+        // a child another test forked meanwhile (it holds a copy of every descriptor until its exec), which is a listener
+        // of this process group until then, so asking about it again measures that child, not the check
+        let (_bound, q) = reserve();
+        assert_eq!(ports::exclusively_owned(b, q, &[me]), Ok(false));
+    })
+    .unwrap();
 }
 
 /// A TCP socket with close-on-exec: set at creation on Linux; elsewhere (macOS has no `SOCK_CLOEXEC`) by `fcntl` straight
@@ -323,17 +329,20 @@ fn reserve() -> (std::os::fd::OwnedFd, u16) {
 /// (the macOS check's lsof, the fork row's sweep).
 #[test]
 fn a_command_that_does_not_answer_is_killed_at_its_deadline() {
-    // unbounded, it would end after 30 s with Ok
-    let mut c = crate::proc::Command::new("sleep");
-    c.arg("30");
-    let r = ports::output_within(c, std::time::Duration::from_millis(300));
-    assert!(
-        r.as_ref()
-            .is_err_and(|e| e.message().contains("did not answer")),
-        "{r:?}"
-    );
-    let mut c = crate::proc::Command::new("echo");
-    c.arg("hi");
-    let r = ports::output_within(c, std::time::Duration::from_secs(5)).unwrap();
-    assert_eq!(r.stdout, b"hi\n");
+    saman::entry(|b| {
+        // unbounded, it would end after 30 s with Ok
+        let mut c = crate::proc::Command::new("sleep");
+        c.arg("30");
+        let r = ports::output_within(b, c, std::time::Duration::from_millis(300));
+        assert!(
+            r.as_ref()
+                .is_err_and(|e| e.message().contains("did not answer")),
+            "{r:?}"
+        );
+        let mut c = crate::proc::Command::new("echo");
+        c.arg("hi");
+        let r = ports::output_within(b, c, std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(r.stdout, b"hi\n");
+    })
+    .unwrap();
 }

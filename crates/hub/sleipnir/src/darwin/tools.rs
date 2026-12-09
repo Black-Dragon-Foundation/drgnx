@@ -158,7 +158,13 @@ const MISE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 /// `PATH`. mise's data, cache, state and config are under ROOT, and so is the HOME mise runs with (`tools/home`): a
 /// tool that keeps its own home in `$HOME` (`~/.name`) keeps it there, for any language, and nothing lands in the
 /// account's own home. What a tool exports comes back through `mise env`.
-pub fn install(mise: &Path, root: &Path, base_path: &str, pins: &[String]) -> Vec<Outcome> {
+pub fn install(
+    b: &saman::Blocking,
+    mise: &Path,
+    root: &Path,
+    base_path: &str,
+    pins: &[String],
+) -> Vec<Outcome> {
     let tools = root.join("tools");
     let vars: Vec<(String, String)> = [
         ("MISE_DATA_DIR", tools.join("mise")),
@@ -194,7 +200,7 @@ pub fn install(mise: &Path, root: &Path, base_path: &str, pins: &[String]) -> Ve
             pass_fds: vec![],
             new_session: false,
         };
-        let out = draugr::run(spec, MISE_LIMIT).map_err(|e| format!("mise: {e}"))?;
+        let out = draugr::run(b, spec, MISE_LIMIT).map_err(|e| format!("mise: {e}"))?;
         if out.status.success() {
             Ok(String::from_utf8_lossy(&out.stdout).into_owned())
         } else {
@@ -381,6 +387,12 @@ mod tests {
     #[test]
     #[ignore = "macos-tools"]
     fn a_pinned_rust_runs_in_a_job() {
+        saman::entry(pinned_rust_in_a_job).unwrap();
+    }
+
+    /// [`a_pinned_rust_runs_in_a_job`]'s body, with the test thread's token.
+    #[cfg(all(target_os = "macos", feature = "runner"))]
+    fn pinned_rust_in_a_job(b: &saman::Blocking) {
         use crate::darwin::sandbox;
         use std::path::PathBuf;
         let pin = std::env::var("SLEIPNIR_TOOLS_PIN").unwrap_or_else(|_| "rust@1.95".into());
@@ -388,7 +400,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().canonicalize().unwrap();
         let mise = find_mise().expect("mise: brew install mise");
-        let out = install(&mise, &root, sandbox::PATH, std::slice::from_ref(&pin));
+        let out = install(b, &mise, &root, sandbox::PATH, std::slice::from_ref(&pin));
         assert_eq!(out[0].failed, None, "{out:?}");
         let records = records_for(&root, &[format!("tool:{pin}")]).unwrap();
         let (dir, src) = (root.join("jobs/j1.1"), root.join("slots/s1"));
@@ -403,7 +415,7 @@ mod tests {
         let staged = root.join("bin/b1/sleipnir");
         std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
         hlaup::copy(&exe, &staged).unwrap();
-        let shim = crate::darwin::brew::ensure_shim(&root, &staged).unwrap();
+        let shim = crate::darwin::brew::ensure_shim(b, &root, &staged).unwrap();
         let spec = sandbox::spec(&sandbox::Job {
             dir: &dir,
             src: &src,
@@ -438,6 +450,7 @@ mod tests {
         let valid = gleipnir::validate(spec, &ctx, gleipnir::spec::Target::Macos).unwrap();
         let tool = |program: &str, args: &[&str]| {
             crate::linux::run::limited(
+                b,
                 Path::new(program),
                 args,
                 &[],
@@ -458,6 +471,7 @@ mod tests {
             let mut a: Vec<std::ffi::OsString> = vec!["-f".into(), sb.clone().into()];
             a.extend(args.iter().map(std::ffi::OsString::from));
             draugr::run(
+                b,
                 draugr::Spec {
                     program: "/usr/bin/sandbox-exec".into(),
                     args: a,
@@ -578,12 +592,16 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir_all(root.as_path().join("tools")).unwrap();
-        let out = install(
-            &mise,
-            root.as_path(),
-            "/usr/bin:/bin",
-            &["rust@1.95".into(), "bad@1".into(), "x".into()],
-        );
+        let out = saman::entry(|b| {
+            install(
+                b,
+                &mise,
+                root.as_path(),
+                "/usr/bin:/bin",
+                &["rust@1.95".into(), "bad@1".into(), "x".into()],
+            )
+        })
+        .unwrap();
         assert_eq!(
             out[0],
             Outcome {

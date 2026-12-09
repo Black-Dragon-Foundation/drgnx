@@ -20,20 +20,24 @@ fn man_pages_match_golden() {
 
 #[test]
 fn man_renders_without_warnings() {
-    let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("man1");
-    let written = heiti::man(&common::table(), &out).unwrap();
-    assert_eq!(written.len(), 3, "{written:?}");
-    for page in &written {
-        assert!(page.is_file(), "{page:?}");
-        let (stdout, stderr) = common::run(
-            "groff",
-            &["-man", "-Tutf8", "-ww", "-z", &page.display().to_string()],
-            dir.path(),
-        );
-        assert_eq!(stderr, "", "groff warns about {page:?}");
-        assert_eq!(stdout, "", "-z prints no page");
-    }
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("man1");
+        let written = heiti::man(&common::table(), &out).unwrap();
+        assert_eq!(written.len(), 3, "{written:?}");
+        for page in &written {
+            assert!(page.is_file(), "{page:?}");
+            let (stdout, stderr) = common::run(
+                b,
+                "groff",
+                &["-man", "-Tutf8", "-ww", "-z", &page.display().to_string()],
+                dir.path(),
+            );
+            assert_eq!(stderr, "", "groff warns about {page:?}");
+            assert_eq!(stdout, "", "-z prints no page");
+        }
+    })
+    .unwrap();
 }
 
 #[test]

@@ -82,13 +82,14 @@ impl Store {
     /// other stream that this one has not.
     fn merge_doc(
         &mut self,
+        b: &saman::Blocking,
         into: StreamId,
         list_into: &[Arc<Event>],
         list_from: &[Arc<Event>],
         new: &[Arc<Event>],
         doc: DocId,
     ) -> villa::Result<DocMerge> {
-        self.ensure_view(into)?;
+        self.ensure_view(b, into)?;
         let snap = self.snapshot_of(into)?;
         let base_text = snap
             .as_ref()
@@ -172,7 +173,12 @@ impl Store {
 
     /// Takes the events of stream `from` that stream `into` has not, in one commit, and merges `from` into `into`. A
     /// document both streams changed is read for conflicts; each conflict is an event in `into`'s log.
-    pub fn merge(&mut self, into: StreamId, from: StreamId) -> villa::Result<MergeReport> {
+    pub fn merge(
+        &mut self,
+        b: &saman::Blocking,
+        into: StreamId,
+        from: StreamId,
+    ) -> villa::Result<MergeReport> {
         let started = stund::Instant::now();
         if into == from {
             return Err(villa::Error::conflict(
@@ -187,8 +193,8 @@ impl Store {
                 )));
             }
         }
-        let list_into = self.list(into)?;
-        let list_from = self.list(from)?;
+        let list_into = self.list(b, into)?;
+        let list_from = self.list(b, from)?;
         let ids_into: HashSet<EventId> = list_into.iter().map(|e| e.id).collect();
         let ids_from: HashSet<EventId> = list_from.iter().map(|e| e.id).collect();
         let new: Vec<Arc<Event>> = list_from
@@ -208,10 +214,10 @@ impl Store {
             .collect();
         let mut merges: Vec<DocMerge> = Vec::new();
         for doc in new_docs.iter().filter(|d| a_docs.contains(d)) {
-            merges.push(self.merge_doc(into, &list_into, &list_from, &new, *doc)?);
+            merges.push(self.merge_doc(b, into, &list_into, &list_from, &new, *doc)?);
         }
         let hub = self.hub;
-        let mut seq = self.next_seq(into, hub)?;
+        let mut seq = self.next_seq(b, into, hub)?;
         let now = self.now_ms();
         let mut batch: Vec<Event> = new.iter().map(|e| (**e).clone()).collect();
         let mut conflicts = Vec::new();
@@ -235,7 +241,7 @@ impl Store {
             }
         }
         let at = maximal(list_into.iter().map(|e| &**e).chain(batch.iter()));
-        let mut staged = self.stage(into, &batch, &Cause::default(), TakeFrom::Merge)?;
+        let mut staged = self.stage(b, into, &batch, &Cause::default(), TakeFrom::Merge)?;
         for m in &merges {
             if let MergeMode::Lines(CoarseWhy::AboveBudget { allowed }) = m.mode {
                 staged.tw.notices.push((

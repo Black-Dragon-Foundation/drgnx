@@ -88,7 +88,7 @@ pub trait Watch: Send + Sync {
         Arc::default()
     }
     /// Serve one more tree on this same instance (blocking: it walks directories and runs git).
-    fn add_tree(&self, _spec: TreeSpec) -> Result<(), AddError> {
+    fn add_tree(&self, _b: &saman::Blocking, _spec: TreeSpec) -> Result<(), AddError> {
         Ok(())
     }
     /// Stop serving a tree.
@@ -128,10 +128,10 @@ impl ProjectWatch {
         saman::lock(&self.inst).is_some()
     }
 
-    pub fn add_tree(&self, spec: TreeSpec) -> Result<(), AddError> {
+    pub fn add_tree(&self, b: &saman::Blocking, spec: TreeSpec) -> Result<(), AddError> {
         self.instance()
             .map_err(|e| AddError::Other(format!("the watcher could not start: {e}")))?
-            .add_tree(spec)
+            .add_tree(b, spec)
     }
 
     /// Watch the branch BRANCH's ref itself ([`Watch::watch_ref`]).
@@ -161,8 +161,8 @@ impl Watch for ProjectWatch {
             Err(_) => Arc::default(),
         }
     }
-    fn add_tree(&self, spec: TreeSpec) -> Result<(), AddError> {
-        ProjectWatch::add_tree(self, spec)
+    fn add_tree(&self, b: &saman::Blocking, spec: TreeSpec) -> Result<(), AddError> {
+        ProjectWatch::add_tree(self, b, spec)
     }
     fn remove_tree(&self, key: &str) {
         ProjectWatch::remove_tree(self, key);
@@ -387,6 +387,9 @@ mod host {
         fn remove(&mut self, dir: &Path);
     }
 
+    /// Whether git ignores a directory that appeared (by path), run on the watcher's thread with its token.
+    pub type IgnoredCheck = Box<dyn Fn(&saman::Blocking, &Path) -> bool + Send>;
+
     /// The directories to watch under a root and its gitdir: every directory git does not ignore, and of the gitdir
     /// only itself (`HEAD`, `index`, `index.lock`, `packed-refs`) and the `refs/` tree, never `objects/`.
     pub struct Walker<A: Adder> {
@@ -395,8 +398,8 @@ mod host {
         gitdir: PathBuf,
         /// Directories git ignores (absolute), from one `ls-files --others --ignored --directory`.
         ignored: HashSet<PathBuf>,
-        /// Whether git ignores a directory that appeared since (checked by path).
-        check: Box<dyn Fn(&Path) -> bool + Send>,
+        /// Whether git ignores a directory that appeared since (checked by path, with the watcher thread's token).
+        check: IgnoredCheck,
         watched: HashSet<PathBuf>,
         /// The repository's common git dir when it is not the gitdir (a linked worktree's): its own narrow part
         /// (`packed-refs`) and its `refs/` tree are watched too, so a branch that moves in another tree is seen.
@@ -410,7 +413,7 @@ mod host {
             root: &Path,
             gitdir: &Path,
             ignored: &[String],
-            check: Box<dyn Fn(&Path) -> bool + Send>,
+            check: IgnoredCheck,
         ) -> Walker<A> {
             Walker {
                 adder,
@@ -476,7 +479,11 @@ mod host {
 
         /// A directory appeared at DIR (created or moved in): watch it and what is under it unless git ignores it.
         /// Returns the files already inside (they were written before the watch existed).
-        pub fn created(&mut self, dir: &Path) -> Result<Vec<PathBuf>, AddError> {
+        pub fn created(
+            &mut self,
+            b: &saman::Blocking,
+            dir: &Path,
+        ) -> Result<Vec<PathBuf>, AddError> {
             let mut files = Vec::new();
             if self.watched.contains(dir) {
                 return Ok(files);
@@ -485,7 +492,7 @@ mod host {
                 if self.in_refs(dir) {
                     self.tree(dir, &mut files)?;
                 }
-            } else if dir.starts_with(&self.root) && !self.skip(dir) && !(self.check)(dir) {
+            } else if dir.starts_with(&self.root) && !self.skip(dir) && !(self.check)(b, dir) {
                 self.tree(dir, &mut files)?;
             }
             Ok(files)
@@ -560,8 +567,8 @@ mod host {
 
     /// Git's view of the ignored directories under ROOT (root-relative, no trailing `/`).
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-    pub(super) fn ignored_dirs(root: &Path) -> Vec<String> {
-        crate::files::ignored_dirs(root)
+    pub(super) fn ignored_dirs(b: &saman::Blocking, root: &Path) -> Vec<String> {
+        crate::files::ignored_dirs(b, root)
             .map(|v| {
                 v.into_iter()
                     .map(|d| d.trim_end_matches('/').to_string())
@@ -728,7 +735,7 @@ mod inotify_backend {
             });
             let stop = Arc::new(AtomicBool::new(false));
             let (s, st) = (shared.clone(), stop.clone());
-            saman::spawn_thread("hrafn:watch", move || read_loop(ino, &s, &st))
+            saman::spawn_thread("hrafn:watch", move |b| read_loop(b, ino, &s, &st))
                 .map_err(std::io::Error::other)?;
             Ok(InotifyWatch {
                 rx: Mutex::new(Some(rx)),
@@ -778,14 +785,15 @@ mod inotify_backend {
             }
         }
 
-        fn add_tree(&self, spec: TreeSpec) -> Result<(), AddError> {
+        fn add_tree(&self, b: &saman::Blocking, spec: TreeSpec) -> Result<(), AddError> {
             self.remove_tree(&spec.key);
-            let ignored = ignored_dirs(&spec.root);
+            let ignored = ignored_dirs(b, &spec.root);
             let root = spec.root.clone();
-            let check = Box::new(move |d: &Path| {
+            // runs on the watcher's thread, with its token
+            let check = Box::new(move |b: &saman::Blocking, d: &Path| {
                 d.strip_prefix(&root)
                     .ok()
-                    .is_some_and(|rel| crate::files::is_ignored_dir(&root, rel))
+                    .is_some_and(|rel| crate::files::is_ignored_dir(b, &root, rel))
             });
             let common = lock(&self.shared.router).common.clone();
             let mut walker = Walker::new(
@@ -829,7 +837,7 @@ mod inotify_backend {
         }
     }
 
-    fn read_loop(mut ino: Inotify, s: &Arc<Shared>, stop: &AtomicBool) {
+    fn read_loop(b: &saman::Blocking, mut ino: Inotify, s: &Arc<Shared>, stop: &AtomicBool) {
         let fd = ino.as_raw_fd();
         let mut buf = vec![0u8; 64 * 1024];
         while !stop.load(Ordering::Relaxed) {
@@ -858,13 +866,13 @@ mod inotify_backend {
                     .cloned();
                 let raw = classify(ev.mask, dir.as_deref(), ev.name);
                 if let Some(raw) = raw {
-                    handle(s, raw);
+                    handle(b, s, raw);
                 }
             }
         }
     }
 
-    fn handle(s: &Shared, raw: Raw) {
+    fn handle(b: &saman::Blocking, s: &Shared, raw: Raw) {
         match raw {
             Raw::Overflow => {
                 saman::delivered(s.tx.send(WatchEvent::Overflow), "watch event");
@@ -880,17 +888,17 @@ mod inotify_backend {
                     saman::delivered(s.tx.send(e), "watch event");
                 }
             }
-            Raw::DirCreated(dir) => created(s, &dir),
+            Raw::DirCreated(dir) => created(b, s, &dir),
         }
     }
 
     /// A directory appeared: the tree that owns it (the one with the longest matching root) watches it, and the
     /// files already inside are reported as written.  A new directory under the common git dir's `refs/` is every
     /// linked tree's that watches the common refs.
-    fn created(s: &Shared, dir: &Path) {
+    fn created(b: &saman::Blocking, s: &Shared, dir: &Path) {
         let mut trees = lock(&s.trees);
         for t in trees.iter_mut().filter(|t| t.walker.wants(dir)) {
-            match t.walker.created(dir) {
+            match t.walker.created(b, dir) {
                 Ok(files) => {
                     let mut router = lock(&s.router);
                     for f in files {
@@ -923,7 +931,7 @@ mod inotify_backend {
             });
         let Some(t) = best else { return };
         let key = t.spec.key.clone();
-        match t.walker.created(dir) {
+        match t.walker.created(b, dir) {
             Ok(files) => {
                 let mut router = lock(&s.router);
                 for f in files {
@@ -1014,8 +1022,8 @@ mod macos {
             }
         }
 
-        fn add_tree(&self, spec: TreeSpec) -> Result<(), AddError> {
-            let skip = ignored_dirs(&spec.root);
+        fn add_tree(&self, b: &saman::Blocking, spec: TreeSpec) -> Result<(), AddError> {
+            let skip = ignored_dirs(b, &spec.root);
             let (mut w, mut ig, mut r) = (
                 saman::lock(&self.watcher),
                 saman::lock(&self.ignored),
@@ -1123,7 +1131,7 @@ mod tests {
             root,
             &root.join(".git"),
             &ig,
-            Box::new(move |d| {
+            Box::new(move |_b, d| {
                 let rel = d.strip_prefix(&r).unwrap().to_string_lossy().into_owned();
                 ig2.iter().any(|i| rel.starts_with(i.trim_end_matches('/')))
             }),
@@ -1132,47 +1140,50 @@ mod tests {
 
     #[test]
     fn ignored_directories_get_no_watch() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        mk(
-            root,
-            &[
-                "src/a",
-                "target/debug/deps",
-                ".claude/worktrees/x/src",
-                ".claude/hooks",
-                ".git/objects/ab",
-            ],
-        );
-        let f = Fake::new(1000);
-        let mut w = walker(&f, root, &["target/", ".claude/worktrees/"]);
-        w.seed().unwrap();
-        let names = f.names(root);
-        for want in ["", "src", "src/a", ".claude", ".claude/hooks"] {
-            assert!(
-                names.contains(&want.to_string()),
-                "{want:?} missing in {names:?}"
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            mk(
+                root,
+                &[
+                    "src/a",
+                    "target/debug/deps",
+                    ".claude/worktrees/x/src",
+                    ".claude/hooks",
+                    ".git/objects/ab",
+                ],
             );
-        }
-        for no in [
-            "target",
-            "target/debug",
-            ".claude/worktrees",
-            ".claude/worktrees/x",
-        ] {
-            assert!(
-                !names.contains(&no.to_string()),
-                "{no:?} watched: {names:?}"
-            );
-        }
-        // a created directory that git does not ignore gets a watch, with what is inside; an ignored one does not
-        mk(root, &["new/deep", "target/other"]);
-        eitri::replace_file(&root.join("new/deep/f.rs"), b"x").unwrap();
-        let files = w.created(&root.join("new")).unwrap();
-        assert!(f.names(root).contains(&"new/deep".to_string()));
-        assert_eq!(files, vec![root.join("new/deep/f.rs")]);
-        w.created(&root.join("target/other")).unwrap();
-        assert!(!f.names(root).contains(&"target/other".to_string()));
+            let f = Fake::new(1000);
+            let mut w = walker(&f, root, &["target/", ".claude/worktrees/"]);
+            w.seed().unwrap();
+            let names = f.names(root);
+            for want in ["", "src", "src/a", ".claude", ".claude/hooks"] {
+                assert!(
+                    names.contains(&want.to_string()),
+                    "{want:?} missing in {names:?}"
+                );
+            }
+            for no in [
+                "target",
+                "target/debug",
+                ".claude/worktrees",
+                ".claude/worktrees/x",
+            ] {
+                assert!(
+                    !names.contains(&no.to_string()),
+                    "{no:?} watched: {names:?}"
+                );
+            }
+            // a created directory that git does not ignore gets a watch, with what is inside; an ignored one does not
+            mk(root, &["new/deep", "target/other"]);
+            eitri::replace_file(&root.join("new/deep/f.rs"), b"x").unwrap();
+            let files = w.created(b, &root.join("new")).unwrap();
+            assert!(f.names(root).contains(&"new/deep".to_string()));
+            assert_eq!(files, vec![root.join("new/deep/f.rs")]);
+            w.created(b, &root.join("target/other")).unwrap();
+            assert!(!f.names(root).contains(&"target/other".to_string()));
+        })
+        .unwrap();
     }
 
     /// [work tracking, ref watcher] A linked worktree's walker watches the common git dir's `packed-refs` (the dir
@@ -1180,100 +1191,106 @@ mod tests {
     /// the linked one, and a branch made later gets its watch too.
     #[test]
     fn a_linked_tree_watches_the_common_refs() {
-        let t = tempfile::tempdir().unwrap();
-        let base = t.path();
-        mk(
-            base,
-            &[
-                "main/.git/objects/ab",
-                "main/.git/refs/heads/task",
-                "main/.git/worktrees/wt/logs",
-                "wt/src",
-            ],
-        );
-        let common = base.join("main/.git");
-        let root = base.join("wt");
-        let f = Fake::new(1000);
-        let mut w = Walker::new(
-            f.clone(),
-            &root,
-            &common.join("worktrees/wt"),
-            &[],
-            Box::new(|_| false),
-        )
-        .with_common(&common);
-        w.seed().unwrap();
-        let names = f.names(base);
-        for want in [
-            "wt",
-            "wt/src",
-            "main/.git/worktrees/wt",
-            "main/.git",
-            "main/.git/refs",
-            "main/.git/refs/heads",
-            "main/.git/refs/heads/task",
-        ] {
-            assert!(
-                names.contains(&want.to_string()),
-                "{want:?} missing in {names:?}"
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let base = t.path();
+            mk(
+                base,
+                &[
+                    "main/.git/objects/ab",
+                    "main/.git/refs/heads/task",
+                    "main/.git/worktrees/wt/logs",
+                    "wt/src",
+                ],
             );
-        }
-        assert!(
-            !names.iter().any(|n| n.starts_with("main/.git/objects")),
-            "{names:?}"
-        );
-        mk(base, &["main/.git/refs/heads/new"]);
-        assert!(w.wants(&common.join("refs/heads/new")));
-        w.created(&common.join("refs/heads/new")).unwrap();
-        assert!(
-            f.names(base)
-                .contains(&"main/.git/refs/heads/new".to_string())
-        );
+            let common = base.join("main/.git");
+            let root = base.join("wt");
+            let f = Fake::new(1000);
+            let mut w = Walker::new(
+                f.clone(),
+                &root,
+                &common.join("worktrees/wt"),
+                &[],
+                Box::new(|_, _| false),
+            )
+            .with_common(&common);
+            w.seed().unwrap();
+            let names = f.names(base);
+            for want in [
+                "wt",
+                "wt/src",
+                "main/.git/worktrees/wt",
+                "main/.git",
+                "main/.git/refs",
+                "main/.git/refs/heads",
+                "main/.git/refs/heads/task",
+            ] {
+                assert!(
+                    names.contains(&want.to_string()),
+                    "{want:?} missing in {names:?}"
+                );
+            }
+            assert!(
+                !names.iter().any(|n| n.starts_with("main/.git/objects")),
+                "{names:?}"
+            );
+            mk(base, &["main/.git/refs/heads/new"]);
+            assert!(w.wants(&common.join("refs/heads/new")));
+            w.created(b, &common.join("refs/heads/new")).unwrap();
+            assert!(
+                f.names(base)
+                    .contains(&"main/.git/refs/heads/new".to_string())
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn gitdir_objects_unwatched() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        mk(
-            root,
-            &[
-                ".git/objects/ab",
-                ".git/refs/heads/feat",
-                ".git/refs/tags",
-                ".git/logs/refs",
-                ".git/hooks",
-            ],
-        );
-        let f = Fake::new(1000);
-        let mut w = walker(&f, root, &[]);
-        w.seed().unwrap();
-        let mut git: Vec<String> = f
-            .names(root)
-            .into_iter()
-            .filter(|n| n.starts_with(".git"))
-            .collect();
-        git.sort();
-        assert_eq!(
-            git,
-            [
-                ".git",
-                ".git/refs",
-                ".git/refs/heads",
-                ".git/refs/heads/feat",
-                ".git/refs/tags"
-            ]
-        );
-        // a new branch directory is watched, a new objects directory is not
-        mk(root, &[".git/refs/heads/new", ".git/objects/cd"]);
-        w.created(&root.join(".git/refs/heads/new")).unwrap();
-        w.created(&root.join(".git/objects/cd")).unwrap();
-        let names = f.names(root);
-        assert!(names.contains(&".git/refs/heads/new".to_string()));
-        assert!(
-            !names.iter().any(|n| n.starts_with(".git/objects")),
-            "{names:?}"
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            mk(
+                root,
+                &[
+                    ".git/objects/ab",
+                    ".git/refs/heads/feat",
+                    ".git/refs/tags",
+                    ".git/logs/refs",
+                    ".git/hooks",
+                ],
+            );
+            let f = Fake::new(1000);
+            let mut w = walker(&f, root, &[]);
+            w.seed().unwrap();
+            let mut git: Vec<String> = f
+                .names(root)
+                .into_iter()
+                .filter(|n| n.starts_with(".git"))
+                .collect();
+            git.sort();
+            assert_eq!(
+                git,
+                [
+                    ".git",
+                    ".git/refs",
+                    ".git/refs/heads",
+                    ".git/refs/heads/feat",
+                    ".git/refs/tags"
+                ]
+            );
+            // a new branch directory is watched, a new objects directory is not
+            mk(root, &[".git/refs/heads/new", ".git/objects/cd"]);
+            w.created(b, &root.join(".git/refs/heads/new")).unwrap();
+            w.created(b, &root.join(".git/objects/cd")).unwrap();
+            let names = f.names(root);
+            assert!(names.contains(&".git/refs/heads/new".to_string()));
+            assert!(
+                !names.iter().any(|n| n.starts_with(".git/objects")),
+                "{names:?}"
+            );
+        })
+        .unwrap();
     }
 
     #[test]
@@ -1301,22 +1318,25 @@ mod tests {
 
     #[test]
     fn a_removed_directory_can_be_watched_again() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        mk(root, &["a/b"]);
-        let f = Fake::new(1000);
-        let mut w = walker(&f, root, &[]);
-        w.seed().unwrap();
-        std::fs::remove_dir_all(root.join("a")).unwrap();
-        w.gone(&root.join("a"));
-        assert!(!f.names(root).contains(&"a/b".to_string()));
-        mk(root, &["a/c"]);
-        w.created(&root.join("a")).unwrap();
-        let names = f.names(root);
-        assert!(
-            names.contains(&"a".to_string()) && names.contains(&"a/c".to_string()),
-            "{names:?}"
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            mk(root, &["a/b"]);
+            let f = Fake::new(1000);
+            let mut w = walker(&f, root, &[]);
+            w.seed().unwrap();
+            std::fs::remove_dir_all(root.join("a")).unwrap();
+            w.gone(&root.join("a"));
+            assert!(!f.names(root).contains(&"a/b".to_string()));
+            mk(root, &["a/c"]);
+            w.created(b, &root.join("a")).unwrap();
+            let names = f.names(root);
+            assert!(
+                names.contains(&"a".to_string()) && names.contains(&"a/c".to_string()),
+                "{names:?}"
+            );
+        })
+        .unwrap();
     }
 }
 
@@ -1465,7 +1485,7 @@ mod route_tests {
         fn events(&self) -> Receiver<WatchEvent> {
             std::sync::mpsc::channel().1
         }
-        fn add_tree(&self, spec: TreeSpec) -> Result<(), AddError> {
+        fn add_tree(&self, _b: &saman::Blocking, spec: TreeSpec) -> Result<(), AddError> {
             saman::lock(&self.trees).push(spec.key);
             Ok(())
         }
@@ -1474,22 +1494,25 @@ mod route_tests {
     // pattern: D
     #[test]
     fn one_watcher_per_project() {
-        let made = Arc::new(AtomicUsize::new(0));
-        let inst = Arc::new(Counting {
-            trees: Mutex::default(),
-        });
-        let (m, i) = (made.clone(), inst.clone());
-        let pw = ProjectWatch::new(move || {
-            m.fetch_add(1, Ordering::SeqCst);
-            Ok(i.clone() as Arc<dyn Watch>)
-        });
-        for k in ["main", "x", "y"] {
-            pw.add_tree(spec(k, Path::new("/r"), Path::new("/r/.git")))
-                .unwrap();
-        }
-        drop(Watch::events(&pw));
-        assert_eq!(made.load(Ordering::SeqCst), 1);
-        assert_eq!(*saman::lock(&inst.trees), ["main", "x", "y"]);
+        saman::entry(|b| {
+            let made = Arc::new(AtomicUsize::new(0));
+            let inst = Arc::new(Counting {
+                trees: Mutex::default(),
+            });
+            let (m, i) = (made.clone(), inst.clone());
+            let pw = ProjectWatch::new(move || {
+                m.fetch_add(1, Ordering::SeqCst);
+                Ok(i.clone() as Arc<dyn Watch>)
+            });
+            for k in ["main", "x", "y"] {
+                pw.add_tree(b, spec(k, Path::new("/r"), Path::new("/r/.git")))
+                    .unwrap();
+            }
+            drop(Watch::events(&pw));
+            assert_eq!(made.load(Ordering::SeqCst), 1);
+            assert_eq!(*saman::lock(&inst.trees), ["main", "x", "y"]);
+        })
+        .unwrap();
     }
 }
 
@@ -1555,58 +1578,64 @@ mod inotify_tests {
     // pattern: D
     #[test]
     fn the_inotify_backend_tags_what_it_sees() {
-        let t = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(t.path()).unwrap();
-        let wt = InotifyWatch::new(&root.join(".git")).unwrap();
-        let rx = wt.events();
-        wt.add_tree(TreeSpec::main(&root)).unwrap();
-        eitri::replace_file(&root.join("a.rs"), b"x").unwrap();
-        let want = WatchEvent::File {
-            tree: MAIN_TREE.into(),
-            rel: "a.rs".into(),
-        };
-        skuld::wait_until("the saved file", 10, || {
-            (rx.try_recv().ok().as_ref() == Some(&want)).then_some(())
-        });
-        // a directory made later is watched, and a file written in it is seen
-        std::fs::create_dir_all(root.join("new")).unwrap();
-        skuld::wait_until("the new directory is watched", 10, || {
-            (wt.state().watched >= 2).then_some(())
-        });
-        eitri::replace_file(&root.join("new/b.rs"), b"x").unwrap();
-        let want = WatchEvent::File {
-            tree: MAIN_TREE.into(),
-            rel: "new/b.rs".into(),
-        };
-        skuld::wait_until("the file in it", 10, || {
-            (rx.try_recv().ok().as_ref() == Some(&want)).then_some(())
-        });
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(t.path()).unwrap();
+            let wt = InotifyWatch::new(&root.join(".git")).unwrap();
+            let rx = wt.events();
+            wt.add_tree(b, TreeSpec::main(&root)).unwrap();
+            eitri::replace_file(&root.join("a.rs"), b"x").unwrap();
+            let want = WatchEvent::File {
+                tree: MAIN_TREE.into(),
+                rel: "a.rs".into(),
+            };
+            skuld::wait_until("the saved file", 10, || {
+                (rx.try_recv().ok().as_ref() == Some(&want)).then_some(())
+            });
+            // a directory made later is watched, and a file written in it is seen
+            std::fs::create_dir_all(root.join("new")).unwrap();
+            skuld::wait_until("the new directory is watched", 10, || {
+                (wt.state().watched >= 2).then_some(())
+            });
+            eitri::replace_file(&root.join("new/b.rs"), b"x").unwrap();
+            let want = WatchEvent::File {
+                tree: MAIN_TREE.into(),
+                rel: "new/b.rs".into(),
+            };
+            skuld::wait_until("the file in it", 10, || {
+                (rx.try_recv().ok().as_ref() == Some(&want)).then_some(())
+            });
+        })
+        .unwrap();
     }
 
     // pattern: D
     #[test]
     fn a_shared_directory_keeps_its_watch_until_the_last_tree_drops_it() {
-        let t = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(t.path()).unwrap();
-        std::fs::create_dir_all(root.join("shared")).unwrap();
-        let wt = InotifyWatch::new(&root.join(".git")).unwrap();
-        let rx = wt.events();
-        wt.add_tree(TreeSpec::main(&root)).unwrap();
-        // a second tree whose root is the directory main also watches
-        let inner = TreeSpec {
-            key: "b".into(),
-            root: root.join("shared"),
-            gitdir: root.join("shared/.git"),
-        };
-        wt.add_tree(inner).unwrap();
-        wt.remove_tree("b");
-        eitri::replace_file(&root.join("shared/f.rs"), b"x").unwrap();
-        let want = WatchEvent::File {
-            tree: MAIN_TREE.into(),
-            rel: "shared/f.rs".into(),
-        };
-        skuld::wait_until("main still hears the shared directory", 10, || {
-            (rx.try_recv().ok().as_ref() == Some(&want)).then_some(())
-        });
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(t.path()).unwrap();
+            std::fs::create_dir_all(root.join("shared")).unwrap();
+            let wt = InotifyWatch::new(&root.join(".git")).unwrap();
+            let rx = wt.events();
+            wt.add_tree(b, TreeSpec::main(&root)).unwrap();
+            // a second tree whose root is the directory main also watches
+            let inner = TreeSpec {
+                key: "b".into(),
+                root: root.join("shared"),
+                gitdir: root.join("shared/.git"),
+            };
+            wt.add_tree(b, inner).unwrap();
+            wt.remove_tree("b");
+            eitri::replace_file(&root.join("shared/f.rs"), b"x").unwrap();
+            let want = WatchEvent::File {
+                tree: MAIN_TREE.into(),
+                rel: "shared/f.rs".into(),
+            };
+            skuld::wait_until("main still hears the shared directory", 10, || {
+                (rx.try_recv().ok().as_ref() == Some(&want)).then_some(())
+            });
+        })
+        .unwrap();
     }
 }

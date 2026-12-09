@@ -194,7 +194,7 @@ pub enum Ending {
 
 /// Runs the predicate in a folder.
 pub trait Prober: Send + Sync {
-    fn run(&self, dir: &Path) -> BoxFut<'static, Outcome>;
+    fn run(&self, b: &saman::Blocking, dir: &Path) -> BoxFut<'static, Outcome>;
     /// Stop every run (a cancel).
     fn cancel(&self);
 }
@@ -231,22 +231,20 @@ impl Stage {
 
     /// Slot SLOT's folder holding TREE: made the first time, then changed by delta (only what differs is written).
     /// Blocking.
-    pub fn restore(&self, slot: usize, tree: &str) -> villa::Result<PathBuf> {
+    pub fn restore(&self, b: &saman::Blocking, slot: usize, tree: &str) -> villa::Result<PathBuf> {
         let dir = match slot {
             NARROW => self.work.join("narrow"),
             s => self.work.join(format!("slot-{s}")),
         };
         std::fs::create_dir_all(&dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
-        crate::timeline::snapshot::restore_into(
-            &self.root,
-            &self.source,
-            &dir,
-            tree,
-            None,
-            &[],
-            &|p| las::restorable(p, &[]),
-        )?;
+        let what = crate::timeline::snapshot::Restore {
+            to: tree,
+            only: None,
+            extra: &[],
+            restorable: &|p| las::restorable(p, &[]),
+        };
+        crate::timeline::snapshot::restore_into(b, &self.root, &self.source, &dir, &what)?;
         Ok(dir)
     }
 
@@ -264,8 +262,9 @@ impl Stage {
     }
 
     /// The diff from tree GOOD to tree BAD, cut at [`DIFF_MAX`] bytes.  Blocking.
-    pub fn diff(&self, good: &str, bad: &str) -> villa::Result<String> {
+    pub fn diff(&self, b: &saman::Blocking, good: &str, bad: &str) -> villa::Result<String> {
         let mut d = crate::timeline::snapshot::run_git(
+            b,
             &self.repo(),
             None,
             None,
@@ -282,8 +281,9 @@ impl Stage {
     }
 
     /// The hunks from tree GOOD to tree BAD. Blocking.
-    pub fn hunks(&self, good: &str, bad: &str) -> villa::Result<Vec<Hunk>> {
+    pub fn hunks(&self, b: &saman::Blocking, good: &str, bad: &str) -> villa::Result<Vec<Hunk>> {
         let diff = crate::timeline::snapshot::run_git(
+            b,
             &self.repo(),
             None,
             None,
@@ -301,7 +301,12 @@ impl Stage {
     }
 
     /// Tree GOOD with the hunks HUNKS (a subset of [`Stage::hunks`]) applied: the new tree.  Blocking.
-    pub fn with_hunks(&self, good: &str, hunks: &[&Hunk]) -> villa::Result<String> {
+    pub fn with_hunks(
+        &self,
+        b: &saman::Blocking,
+        good: &str,
+        hunks: &[&Hunk],
+    ) -> villa::Result<String> {
         let repo = self.repo();
         let tmp = self.work.join("narrow-index");
         std::fs::create_dir_all(&tmp)
@@ -317,9 +322,9 @@ impl Stage {
             }
             text.push_str(&h.body);
         }
-        eitri::fs::write(&patch, text).map_err(|e| villa::Error::io(e.to_string()))?;
+        eitri::fs::write(b, &patch, text).map_err(|e| villa::Error::io(e.to_string()))?;
         let git =
-            |args: &[&str]| crate::timeline::snapshot::run_git(&repo, None, Some(&index), args);
+            |args: &[&str]| crate::timeline::snapshot::run_git(b, &repo, None, Some(&index), args);
         git(&["read-tree", good])?;
         let p = patch.to_string_lossy().into_owned();
         git(&[
@@ -545,7 +550,7 @@ impl Bisect {
             self.states[i].tree.clone(),
         );
         Box::pin(async move {
-            let dir = crate::clock::blocking(move || stage.restore(slot, &tree)).await;
+            let dir = crate::clock::blocking(move |b| stage.restore(b, slot, &tree)).await;
             let o = match dir {
                 Ok(Ok(d)) => prober.run(&d).await,
                 Ok(Err(e)) => Outcome::Skip(format!("could not set it up: {e}")),
@@ -634,7 +639,7 @@ impl Bisect {
             self.states[last_good].tree.clone(),
             self.states[bad].tree.clone(),
         );
-        let diff = crate::clock::blocking(move || st.diff(&g, &b))
+        let diff = crate::clock::blocking(move |b| st.diff(b, &g, &b))
             .await
             .ok()
             .and_then(Result::ok)

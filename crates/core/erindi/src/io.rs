@@ -209,11 +209,11 @@ impl Io {
         let stuck = self.opts.stuck;
         let opened = async move {
             let path = socket.clone();
-            let cap = match saman::spawn_blocking("erindi:cap", move || conn::read_cap(&path)).await
-            {
-                Ok(r) => r?,
-                Err(_) => return Err(DialFailure::Eof),
-            };
+            let cap =
+                match saman::spawn_blocking("erindi:cap", move |_b| conn::read_cap(&path)).await {
+                    Ok(r) => r?,
+                    Err(_) => return Err(DialFailure::Eof),
+                };
             let stream = conn::connect(&socket, stuck).await?;
             Ok((stream, cap))
         };
@@ -251,8 +251,8 @@ impl Io {
             && let Some(bin) = self.opts.ensure.clone()
         {
             self.ensured = true;
-            self.ensure_task = Some(saman::spawn_blocking("erindi:ensure", move || {
-                ensure::run(bin);
+            self.ensure_task = Some(saman::spawn_blocking("erindi:ensure", move |b| {
+                ensure::run(b, bin);
             }));
         }
         if matches!(self.machine.state(), State::GaveUp { .. }) {

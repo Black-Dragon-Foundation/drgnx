@@ -3,9 +3,17 @@
 //! (docs/develop/standards/files.md). The one place this shape is written; the hub's crates call it as `eitri::io::…`.
 //!
 //! A path may be relative: it is made absolute against the working directory first. A read is capped at [`MAX_TEXT`].
+//!
+//! Each call blocks its thread, so it takes saman's [`Blocking`] token (docs/develop/standards/concurrency.md, "The
+//! `&Blocking` token"). An async caller awaits the call's async form (`<name>_async`), which copies the arguments and
+//! runs the call on saman's `FS` blocking class.
 
 use std::io;
 use std::path::{Path, PathBuf};
+
+use saman::Blocking;
+
+use crate::token::on_fs;
 
 /// The most a text file read here may hold: a hub file this large is a mistake, never a document.
 pub const MAX_TEXT: u64 = 256 << 20;
@@ -40,44 +48,99 @@ fn io_of(e: crate::FsError) -> io::Error {
 
 /// BYTES as the whole content of the file at PATH (a link there is replaced, never followed; a reader sees the old bytes
 /// or the new ones).
-pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+pub fn write(_b: &Blocking, path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
     crate::replace_file(&absolute(path.as_ref())?, bytes.as_ref()).map_err(io_of)
 }
 
+/// [`write`] for an async caller.
+pub async fn write_async(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    let (path, bytes) = (path.as_ref().to_path_buf(), bytes.as_ref().to_vec());
+    on_fs("eitri-write", move |b| write(b, path, bytes)).await
+}
+
 /// [`write`] for a file others must not read: the new file has exactly MODE (less the umask).
-pub fn write_mode(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>, mode: u32) -> io::Result<()> {
+pub fn write_mode(
+    _b: &Blocking,
+    path: impl AsRef<Path>,
+    bytes: impl AsRef<[u8]>,
+    mode: u32,
+) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
     crate::replace_file_mode(&absolute(path.as_ref())?, bytes.as_ref(), mode).map_err(io_of)
 }
 
+/// [`write_mode`] for an async caller.
+pub async fn write_mode_async(
+    path: impl AsRef<Path>,
+    bytes: impl AsRef<[u8]>,
+    mode: u32,
+) -> io::Result<()> {
+    let (path, bytes) = (path.as_ref().to_path_buf(), bytes.as_ref().to_vec());
+    on_fs("eitri-write-mode", move |b| {
+        write_mode(b, path, bytes, mode)
+    })
+    .await
+}
+
 /// The file at PATH as text (at most [`MAX_TEXT`]; not UTF-8 is `InvalidData`).
-pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
+pub fn read_to_string(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<String> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
     crate::read_string(&absolute(path.as_ref())?, MAX_TEXT).map_err(io_of)
 }
 
+/// [`read_to_string`] for an async caller.
+pub async fn read_to_string_async(path: impl AsRef<Path>) -> io::Result<String> {
+    let path = path.as_ref().to_path_buf();
+    on_fs("eitri-read-to-string", move |b| read_to_string(b, path)).await
+}
+
 /// The file at PATH inside the kernel pseudo-filesystem ROOT (`/sys`, `/proc`, or a test's stand-in tree) as text: the
 /// kernel's own links are followed (`/sys/class/drm/card0` is a link), and a path that resolves outside ROOT is refused.
 /// Never for a hub file ([`read_to_string`] follows no link).
-pub fn read_sys_to_string(root: impl AsRef<Path>, path: impl AsRef<Path>) -> io::Result<String> {
+pub fn read_sys_to_string(
+    _b: &Blocking,
+    root: impl AsRef<Path>,
+    path: impl AsRef<Path>,
+) -> io::Result<String> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
     crate::read_under_string(root.as_ref(), path.as_ref(), MAX_TEXT).map_err(io_of)
 }
 
+/// [`read_sys_to_string`] for an async caller.
+pub async fn read_sys_to_string_async(
+    root: impl AsRef<Path>,
+    path: impl AsRef<Path>,
+) -> io::Result<String> {
+    let (root, path) = (root.as_ref().to_path_buf(), path.as_ref().to_path_buf());
+    on_fs("eitri-read-sys", move |b| read_sys_to_string(b, root, path)).await
+}
+
 /// The file at PATH as bytes (at most [`MAX_TEXT`]).
-pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+pub fn read(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
     crate::read_file(&absolute(path.as_ref())?, MAX_TEXT).map_err(io_of)
 }
 
+/// [`read`] for an async caller.
+pub async fn read_async(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+    let path = path.as_ref().to_path_buf();
+    on_fs("eitri-read", move |b| read(b, path)).await
+}
+
+/// [`rename`] for an async caller.
+pub async fn rename_async(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+    let (from, to) = (from.as_ref().to_path_buf(), to.as_ref().to_path_buf());
+    on_fs("eitri-rename", move |b| rename(b, from, to)).await
+}
+
 /// FROM renamed to TO: a folder, a socket or a regular file; a link is refused (eitri follows none).
-pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+pub fn rename(_b: &Blocking, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(to.as_ref());
     use std::os::unix::fs::FileTypeExt;
@@ -95,15 +158,41 @@ pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
 
 /// BYTES as the whole content of the existing file at PATH, written where it stands (its inode, and a lock held on it,
 /// stay).
-pub fn write_in_place(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+pub fn write_in_place(
+    _b: &Blocking,
+    path: impl AsRef<Path>,
+    bytes: impl AsRef<[u8]>,
+) -> io::Result<()> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
     crate::write_in_place(&absolute(path.as_ref())?, bytes.as_ref()).map_err(io_of)
 }
 
+/// [`write_in_place`] for an async caller.
+pub async fn write_in_place_async(
+    path: impl AsRef<Path>,
+    bytes: impl AsRef<[u8]>,
+) -> io::Result<()> {
+    let (path, bytes) = (path.as_ref().to_path_buf(), bytes.as_ref().to_vec());
+    on_fs("eitri-write-in-place", move |b| {
+        write_in_place(b, path, bytes)
+    })
+    .await
+}
+
+/// [`write_pipe`] for an async caller: a thread of the `FS` class waits for the reader.
+pub async fn write_pipe_async(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    let (path, bytes) = (path.as_ref().to_path_buf(), bytes.as_ref().to_vec());
+    on_fs("eitri-write-pipe", move |b| write_pipe(b, path, bytes)).await
+}
+
 /// BYTES into the named pipe (FIFO) at PATH: the open waits for a reader. eitri writes regular files only, and a pipe
 /// is the one thing a test of a job that waits for a line needs to write to.
-pub fn write_pipe(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+pub fn write_pipe(
+    _b: &Blocking,
+    path: impl AsRef<Path>,
+    bytes: impl AsRef<[u8]>,
+) -> io::Result<()> {
     let fd = rustix::fs::open(
         absolute(path.as_ref())?.as_path(),
         rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::CLOEXEC,
@@ -122,6 +211,7 @@ pub fn write_pipe(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> io::Result
 
 /// BYTES to DEST through the temporary TMP the caller names (see [`crate::replace_via`]).
 pub fn write_via(
+    _b: &Blocking,
     tmp: impl AsRef<Path>,
     dest: impl AsRef<Path>,
     bytes: impl AsRef<[u8]>,
@@ -136,17 +226,57 @@ pub fn write_via(
     .map_err(io_of)
 }
 
+/// [`write_via`] for an async caller.
+pub async fn write_via_async(
+    tmp: impl AsRef<Path>,
+    dest: impl AsRef<Path>,
+    bytes: impl AsRef<[u8]>,
+) -> io::Result<()> {
+    let (tmp, dest) = (tmp.as_ref().to_path_buf(), dest.as_ref().to_path_buf());
+    let bytes = bytes.as_ref().to_vec();
+    on_fs("eitri-write-via", move |b| write_via(b, tmp, dest, bytes)).await
+}
+
 /// TEXT to PATH: a temporary file beside it, synced, then a rename (the old file is never truncated, so an editor's
 /// own atomic save cannot interleave with half of ours).
-pub fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
+pub fn write_atomic(b: &Blocking, path: &Path, text: &str) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".drgnx-tmp");
-    write_via(PathBuf::from(tmp), path, text)
+    write_via(b, PathBuf::from(tmp), path, text)
+}
+
+/// [`write_atomic`] for an async caller.
+pub async fn write_atomic_async(path: &Path, text: &str) -> io::Result<()> {
+    let (path, text) = (path.to_path_buf(), text.to_string());
+    on_fs("eitri-write-atomic", move |b| write_atomic(b, &path, &text)).await
+}
+
+/// [`append`] for an async caller, with its writes: BYTES appended to the log at PATH (made first when CREATE and
+/// absent; a link is refused), then synced. The open, the writes and the sync all run on the `FS` class, so no worker
+/// waits on the disk; a caller that writes often keeps its lines and appends them in one call.
+pub async fn append_async(
+    path: impl AsRef<Path>,
+    create: bool,
+    bytes: impl AsRef<[u8]>,
+) -> io::Result<()> {
+    use std::io::Write;
+    let (path, bytes) = (path.as_ref().to_path_buf(), bytes.as_ref().to_vec());
+    on_fs("eitri-append", move |_b| {
+        let abs = std::path::absolute(&path)?;
+        let mut file =
+            crate::open_append(&abs, create.then_some(0o644)).map_err(io::Error::from)?;
+        // a test's slow disk holds the writes here: they wait on this class's thread, never on the caller's
+        #[cfg(any(test, feature = "test-support"))]
+        disk::gate(&path);
+        file.write_all(&bytes)?;
+        file.sync_data()
+    })
+    .await
 }
 
 /// The log at PATH opened for appending, made first (mode 0o644, less the umask) when CREATE and absent; a link at
 /// PATH is refused.
-pub fn append(path: impl AsRef<Path>, create: bool) -> io::Result<std::fs::File> {
+pub fn append(_b: &Blocking, path: impl AsRef<Path>, create: bool) -> io::Result<std::fs::File> {
     #[cfg(any(test, feature = "test-support"))]
     disk::gate(path.as_ref());
     let abs = std::path::absolute(path.as_ref())?;
@@ -168,10 +298,18 @@ pub mod disk {
     static HELD: AtomicU64 = AtomicU64::new(0);
     /// 0: held, nobody waiting; 1: a call is waiting; 2: released.
     static STATE: AtomicU8 = AtomicU8::new(0);
+    /// The hash of the thread that waits on the held path (0: none yet).
+    static WAITER: AtomicU64 = AtomicU64::new(0);
 
     fn key(path: &Path) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         path.hash(&mut h);
+        h.finish() | 1
+    }
+
+    fn thread_key(id: std::thread::ThreadId) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        id.hash(&mut h);
         h.finish() | 1
     }
 
@@ -181,6 +319,7 @@ pub mod disk {
     /// Hold PATH: calls on it wait until [`Slow::release`].
     pub fn slow(path: &Path) -> Slow {
         STATE.store(0, Ordering::SeqCst);
+        WAITER.store(0, Ordering::SeqCst);
         HELD.store(key(path), Ordering::SeqCst);
         Slow(())
     }
@@ -188,6 +327,7 @@ pub mod disk {
     pub(super) fn gate(path: &Path) {
         let held = HELD.load(Ordering::SeqCst);
         if held != 0 && held == key(path) {
+            WAITER.store(thread_key(std::thread::current().id()), Ordering::SeqCst);
             STATE.fetch_max(1, Ordering::SeqCst);
             while STATE.load(Ordering::SeqCst) != 2 {
                 std::thread::yield_now();
@@ -201,6 +341,11 @@ pub mod disk {
             while STATE.load(Ordering::SeqCst) == 0 {
                 std::thread::yield_now();
             }
+        }
+
+        /// Whether the call that waits on the path waits on THREAD (call it after [`Slow::reached`]).
+        pub fn waits_on(&self, thread: std::thread::ThreadId) -> bool {
+            WAITER.load(Ordering::SeqCst) == thread_key(thread)
         }
 
         /// Let every call waiting on the path, and any later one, go on.
@@ -223,34 +368,69 @@ mod tests {
 
     #[test]
     fn a_write_is_read_back_and_replaces_what_was_there() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("a");
-        write(&file, "one").unwrap();
-        write(&file, b"two".as_slice()).unwrap();
-        assert_eq!(read_to_string(&file).unwrap(), "two");
-        assert_eq!(read(&file).unwrap(), b"two");
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("a");
+            write(b, &file, "one").unwrap();
+            write(b, &file, b"two".as_slice()).unwrap();
+            assert_eq!(read_to_string(b, &file).unwrap(), "two");
+            assert_eq!(read(b, &file).unwrap(), b"two");
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_write_replaces_a_link_and_never_follows_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let (target, link) = (dir.path().join("target"), dir.path().join("link"));
-        write(&target, "kept").unwrap();
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        write(&link, "through the link").unwrap();
-        assert_eq!(read_to_string(&target).unwrap(), "kept");
-        assert_eq!(read_to_string(&link).unwrap(), "through the link");
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let (target, link) = (dir.path().join("target"), dir.path().join("link"));
+            write(b, &target, "kept").unwrap();
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            write(b, &link, "through the link").unwrap();
+            assert_eq!(read_to_string(b, &target).unwrap(), "kept");
+            assert_eq!(read_to_string(b, &link).unwrap(), "through the link");
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_missing_file_is_not_found_and_a_rename_moves_a_file() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let e = read_to_string(b, dir.path().join("none")).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::NotFound);
+            let (from, to) = (dir.path().join("a"), dir.path().join("b"));
+            write(b, &from, "x").unwrap();
+            rename(b, &from, &to).unwrap();
+            assert_eq!(read_to_string(b, &to).unwrap(), "x");
+            assert!(read_to_string(b, &from).is_err());
+        })
+        .unwrap();
+    }
+
+    /// Under a slow disk that the test holds, the writes of an async append wait on the `FS` class's thread, never on
+    /// the thread that runs the caller's runtime.
+    #[test]
+    fn the_async_append_leaves_the_caller_free_while_it_writes() {
         let dir = tempfile::tempdir().unwrap();
-        let e = read_to_string(dir.path().join("none")).unwrap_err();
-        assert_eq!(e.kind(), io::ErrorKind::NotFound);
-        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
-        write(&a, "x").unwrap();
-        rename(&a, &b).unwrap();
-        assert_eq!(read_to_string(&b).unwrap(), "x");
-        assert!(read_to_string(&a).is_err());
+        let file = dir.path().join("log");
+        let slow = disk::slow(&file);
+        let caller = std::thread::current().id();
+        let watcher = saman::spawn_thread("eitri-append-watch", move |_| {
+            slow.reached();
+            let on_caller = slow.waits_on(caller);
+            slow.release();
+            on_caller
+        })
+        .unwrap();
+        let exec = saman::Executor::new(1).unwrap();
+        exec.block_on(append_async(&file, true, b"line\n".as_slice()))
+            .unwrap();
+        assert!(
+            !watcher.join().unwrap(),
+            "the writes waited on the caller's thread"
+        );
+        let text = saman::entry(|b| read_to_string(b, &file)).unwrap().unwrap();
+        assert_eq!(text, "line\n");
     }
 }

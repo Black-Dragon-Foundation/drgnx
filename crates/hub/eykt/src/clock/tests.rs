@@ -226,7 +226,7 @@ fn a_blocking_call_is_a_real_wait() {
         let l = log();
         let mine = l.clone();
         spawn("work:edits", async move {
-            annall::done(blocking(move || held.recv()).await, "blocking");
+            annall::done(blocking(move |_b| held.recv()).await, "blocking");
             saman::lock(&mine).push("done");
         });
         advance(Duration::ZERO).await;
@@ -248,7 +248,7 @@ fn a_saman_blocking_task_is_a_real_wait() {
         let mine = l.clone();
         spawn("predict:edited", async move {
             annall::done(
-                saman::spawn_blocking("project-observe", move || held.recv()).await,
+                saman::spawn_blocking("project-observe", move |_b| held.recv()).await,
                 "spawn_blocking",
             );
             saman::lock(&mine).push("done");
@@ -269,7 +269,7 @@ fn a_real_wait_left_at_the_settle_names_its_line_and_its_time() {
         let (hold, held) = std::sync::mpsc::channel::<()>();
         let (go, rx) = tokio::sync::oneshot::channel::<()>();
         spawn("work:edits", async move {
-            annall::done(blocking(move || held.recv()).await, "blocking");
+            annall::done(blocking(move |_b| held.recv()).await, "blocking");
         });
         let at_blocking = line!() - 2;
         spawn("job:watch", async move {
@@ -427,7 +427,7 @@ fn a_settle_after_a_block_in_place_hand_off_ends_at_once() {
         let (hold, held) = std::sync::mpsc::channel::<()>();
         let (began, begun) = tokio::sync::oneshot::channel::<()>();
         let blocked = spawn("test:in-place", async move {
-            saman::block_in_place(|| {
+            saman::block_in_place(|_b| {
                 annall::done(began.send(()), "send");
                 annall::done(held.recv(), "recv");
             });
@@ -489,17 +489,23 @@ static TABLE_T: urdr::Schema = urdr::Schema::once("a.db", || "create table t(x);
 fn a_store_threads_answer_is_a_real_wait() {
     // Pattern C: a task waits on the store thread, which the test holds: the task is inside a real wait (named after
     // the settle's limit); once the thread answers, the settle returns after what the task did with it
-    on_virtual(async {
-        let dir = tempfile::tempdir().unwrap();
-        let (_store, db) = urdr::Store::spawn(urdr::StoreSpec {
-            path: dir.path().join("a.db"),
-            mode: urdr::Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: false,
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, db) = saman::entry(|b| {
+        urdr::Store::spawn(
+            b,
+            urdr::StoreSpec {
+                path: dir.path().join("a.db"),
+                mode: urdr::Mode::ReadWrite {
+                    file_mode: 0o600,
+                    synchronous_full: false,
+                },
+                schema: Some(&TABLE_T),
             },
-            schema: Some(&TABLE_T),
-        })
-        .unwrap();
+        )
+    })
+    .unwrap()
+    .unwrap();
+    on_virtual(async move {
         let (hold, held) = std::sync::mpsc::channel::<()>();
         let l = log();
         let mine = l.clone();
@@ -562,17 +568,23 @@ fn a_barrier_waits_for_a_store_answer_that_takes_longer_than_busy_after() {
     // Pattern C: the store thread answers after more than BUSY_AFTER of real time (a commit on a loaded disk; batch
     // 34's red: a graph write at the barrier "for 5010 ms"); a store wait ends by itself, so the barrier waits for
     // it, and for what the task does with the answer, and names nothing
-    on_virtual(async {
-        let dir = tempfile::tempdir().unwrap();
-        let (_store, db) = urdr::Store::spawn(urdr::StoreSpec {
-            path: dir.path().join("a.db"),
-            mode: urdr::Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: false,
+    let dir = tempfile::tempdir().unwrap();
+    let (_store, db) = saman::entry(|b| {
+        urdr::Store::spawn(
+            b,
+            urdr::StoreSpec {
+                path: dir.path().join("a.db"),
+                mode: urdr::Mode::ReadWrite {
+                    file_mode: 0o600,
+                    synchronous_full: false,
+                },
+                schema: Some(&TABLE_T),
             },
-            schema: Some(&TABLE_T),
-        })
-        .unwrap();
+        )
+    })
+    .unwrap()
+    .unwrap();
+    on_virtual(async move {
         let l = log();
         let mine = l.clone();
         spawn("session:steps", async move {

@@ -239,11 +239,11 @@ pub(crate) fn attach_config(stack: &skipan::Settings, config_dir: &Path) {
 }
 
 /// The settings files in CONFIG_DIR with KV's last good values for the fallbacks (no file: the defaults).
-pub fn load(config_dir: &Path, kv: &Kv) -> Loaded {
+pub fn load(b: &saman::Blocking, config_dir: &Path, kv: &Kv) -> Loaded {
     let stack = build_stack(kv);
     attach_config(&stack, config_dir);
     let problems = stack
-        .reload()
+        .reload(b)
         .unwrap_or_else(|e| vec![format!("the settings did not reload: {e}")]);
     assemble(&stack, Some(&config_dir.join(FILE)), problems)
 }

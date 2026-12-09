@@ -50,10 +50,10 @@ pub struct PlatformPin {
 }
 
 /// The shipped pins (test builds: `DRGNX_TEST_PINS` names a file that replaces them).
-pub fn pins() -> Vec<Pin> {
+pub fn pins(b: &saman::Blocking) -> Vec<Pin> {
     #[cfg(feature = "test-hooks")]
     if let Some(path) = std::env::var_os("DRGNX_TEST_PINS") {
-        let text = eitri::fs::read_to_string(path).expect("DRGNX_TEST_PINS is readable");
+        let text = eitri::fs::read_to_string(b, path).expect("DRGNX_TEST_PINS is readable");
         return serde_json::from_str(&text).expect("DRGNX_TEST_PINS is a pin table");
     }
     serde_json::from_str(PINS).expect("pins.json is a pin table")
@@ -132,7 +132,12 @@ pub async fn install(
         });
     #[cfg(not(feature = "test-hooks"))]
     let base = Base::Pinned;
-    install_with(data_dir, &pins(), version, &base, Limits::default(), log).await
+    // the pins may come from a file (test builds): read on the blocking `FS` class
+    let pins = saman::blocking::FS
+        .run("kanna-pins", |b| pins(b))
+        .await
+        .map_err(|e| InstallError::Io(e.to_string()))?;
+    install_with(data_dir, &pins, version, &base, Limits::default(), log).await
 }
 
 pub(crate) async fn install_with(
@@ -159,7 +164,7 @@ pub(crate) async fn install_with(
     let root = browsers_dir(data_dir);
     let dir = root.join(&pin.version);
     let installed_json = dir.join("installed.json");
-    if let Ok(text) = eitri::fs::read_to_string(&installed_json)
+    if let Ok(text) = eitri::fs::read_to_string_async(&installed_json).await
         && let Ok(file) = serde_json::from_str::<InstalledFile>(&text)
     {
         return Ok(Installed {
@@ -174,7 +179,7 @@ pub(crate) async fn install_with(
 
     let partial = root.join(format!("{}.partial", pin.version));
     let (r2, p2) = (root.clone(), partial.clone());
-    let guard = on_pool(move || {
+    let guard = on_pool(move |_b| {
         fs::create_dir_all(&r2).map_err(|e| io_err(&r2, e))?;
         fs::set_permissions(&r2, fs::Permissions::from_mode(0o700)).map_err(|e| io_err(&r2, e))?;
         // a leftover of an earlier try is ours to replace (a link is removed, never followed)
@@ -211,12 +216,12 @@ pub(crate) async fn install_with(
         binary: binary_rel.clone(),
     };
     let (partial2, dir2, rel2) = (partial.clone(), dir.clone(), binary_rel.clone());
-    on_pool(move || {
+    on_pool(move |b| {
         // the browser is run from these files: their write descriptors kept out of the hub's other forks (hlaup)
         hlaup::private_fds(|| unpack(&zip_path, &partial2, limits))
             .map_err(|e| io_err(&partial2, e))??;
         fs::remove_file(&zip_path).map_err(|e| io_err(&zip_path, e))?;
-        finish(&partial2, &dir2, &rel2, &file)
+        finish(b, &partial2, &dir2, &rel2, &file)
     })
     .await?;
     guard.keep();
@@ -232,7 +237,7 @@ pub(crate) async fn install_with(
 
 /// F on the blocking pool: the install's file work never runs on the hub's async threads.
 async fn on_pool<T: Send + 'static>(
-    f: impl FnOnce() -> Result<T, InstallError> + Send + 'static,
+    f: impl FnOnce(&saman::Blocking) -> Result<T, InstallError> + Send + 'static,
 ) -> Result<T, InstallError> {
     crate::clock::blocking(f)
         .await
@@ -242,6 +247,7 @@ async fn on_pool<T: Send + 'static>(
 /// The unpacked PARTIAL becomes DIR: its binary is checked and made executable, the marker FILE written, an earlier
 /// crash's folder replaced, the whole moved into place.
 fn finish(
+    b: &saman::Blocking,
     partial: &Path,
     dir: &Path,
     binary_rel: &str,
@@ -266,12 +272,12 @@ fn finish(
             "the archive has an installed.json".into(),
         ));
     }
-    eitri::fs::write(&marker, text).map_err(|e| io_err(&marker, e))?;
+    eitri::fs::write(b, &marker, text).map_err(|e| io_err(&marker, e))?;
     // a folder without a marker is an earlier crash's; it is not an install
     if fs::symlink_metadata(dir).is_ok() {
         fs::remove_dir_all(dir).map_err(|e| io_err(dir, e))?;
     }
-    eitri::fs::rename(partial, dir).map_err(|e| io_err(dir, e))?;
+    eitri::fs::rename(b, partial, dir).map_err(|e| io_err(dir, e))?;
     Ok(())
 }
 
@@ -360,7 +366,7 @@ async fn download(
             .join(version)
             .join(platform)
             .join(url.rsplit('/').next().unwrap_or(url));
-        sink = on_pool(move || {
+        sink = on_pool(move |_b| {
             use std::io::Read;
             let mut src = File::open(&path).map_err(|e| io_err(&path, e))?;
             let mut buf = vec![0u8; 64 * 1024];
@@ -614,11 +620,11 @@ mod tests {
     const V: &str = "100.0.0.1";
 
     /// A fixture folder holding ZIP for version V, and the pin table that names its digest (DIGEST).
-    fn fixture(root: &Path, zip: &[u8], digest: &str) -> (Base, Vec<Pin>) {
+    fn fixture(b: &saman::Blocking, root: &Path, zip: &[u8], digest: &str) -> (Base, Vec<Pin>) {
         let platform = platform_key().unwrap();
         let dir = root.join("cft").join(V).join(platform);
         fs::create_dir_all(&dir).unwrap();
-        eitri::fs::write(dir.join("chrome-headless-shell-x.zip"), zip).unwrap();
+        eitri::fs::write(b, dir.join("chrome-headless-shell-x.zip"), zip).unwrap();
         let pin: Pin = serde_json::from_value(serde_json::json!({
             "version": V, "released": "2026-01-02",
             "platforms": { platform: {
@@ -626,6 +632,28 @@ mod tests {
         }))
         .unwrap();
         (Base::Dir(root.join("cft")), vec![pin])
+    }
+
+    /// [`fixture`] for an async test: written on the blocking `FS` class, never on the test's runtime thread.
+    async fn fixture_on_fs(root: &Path, zip: &[u8], digest: &str) -> (Base, Vec<Pin>) {
+        let (root, zip, digest) = (root.to_path_buf(), zip.to_vec(), digest.to_string());
+        saman::blocking::FS
+            .run("kanna-test-fixture", move |b| {
+                fixture(b, &root, &zip, &digest)
+            })
+            .await
+            .unwrap()
+    }
+
+    /// The installs under DATA ([`super::super::resolve::installed`]), read on the blocking `FS` class.
+    async fn installed_on_fs(data: &Path) -> usize {
+        let data = data.to_path_buf();
+        saman::blocking::FS
+            .run("kanna-test-installed", move |b| {
+                super::super::resolve::installed(b, &data).len()
+            })
+            .await
+            .unwrap()
     }
 
     fn good_zip() -> Vec<u8> {
@@ -668,30 +696,34 @@ mod tests {
 
     #[test]
     fn the_shipped_table_is_sound() {
-        let pins = pins();
-        assert!(!pins.is_empty());
-        for p in &pins {
-            assert!(version_key(&p.version).is_some(), "{}", p.version);
-            assert_eq!(p.released.len(), 10);
-            for (name, plat) in &p.platforms {
-                assert!(
-                    plat.url
-                        .starts_with("https://storage.googleapis.com/chrome-for-testing-public/")
-                );
-                assert!(
-                    plat.url.contains(&format!("/{}/{name}/", p.version)),
-                    "{name}"
-                );
-                if let Some(s) = &plat.sha256 {
+        saman::entry(|b| {
+            let pins = pins(b);
+            assert!(!pins.is_empty());
+            for p in &pins {
+                assert!(version_key(&p.version).is_some(), "{}", p.version);
+                assert_eq!(p.released.len(), 10);
+                for (name, plat) in &p.platforms {
                     assert!(
-                        s.len() == 64
-                            && s.bytes()
-                                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                        plat.url.starts_with(
+                            "https://storage.googleapis.com/chrome-for-testing-public/"
+                        )
                     );
+                    assert!(
+                        plat.url.contains(&format!("/{}/{name}/", p.version)),
+                        "{name}"
+                    );
+                    if let Some(s) = &plat.sha256 {
+                        assert!(
+                            s.len() == 64
+                                && s.bytes()
+                                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                        );
+                    }
                 }
+                assert!(p.platforms["linux64"].sha256.is_some());
             }
-            assert!(p.platforms["linux64"].sha256.is_some());
-        }
+        })
+        .unwrap();
     }
 
     #[test]
@@ -699,7 +731,7 @@ mod tests {
         saman::block_on_current(async move {
             let tmp = tempfile::tempdir().unwrap();
             let zip = good_zip();
-            let (base, pins) = fixture(tmp.path(), &zip, &sha(&zip));
+            let (base, pins) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
             let done = run(tmp.path(), &pins, &base, None).await.unwrap();
             assert!(!done.already);
             assert_eq!(done.version, V);
@@ -714,7 +746,9 @@ mod tests {
             assert!(!done.dir.join("download.zip").exists());
             assert_eq!(leftovers(tmp.path()), [V]);
             let marker: InstalledFile = serde_json::from_str(
-                &eitri::fs::read_to_string(done.dir.join("installed.json")).unwrap(),
+                &eitri::fs::read_to_string_async(done.dir.join("installed.json"))
+                    .await
+                    .unwrap(),
             )
             .unwrap();
             assert_eq!(
@@ -739,7 +773,7 @@ mod tests {
     fn digest_mismatch_leaves_nothing() {
         saman::block_on_current(async move {
             let tmp = tempfile::tempdir().unwrap();
-            let (base, pins) = fixture(tmp.path(), &good_zip(), &"ab".repeat(32));
+            let (base, pins) = fixture_on_fs(tmp.path(), &good_zip(), &"ab".repeat(32)).await;
             let err = run(tmp.path(), &pins, &base, None).await.unwrap_err();
             assert!(matches!(err, InstallError::DigestMismatch { .. }), "{err}");
             assert_eq!(leftovers(tmp.path()), Vec::<String>::new());
@@ -799,7 +833,7 @@ mod tests {
             ];
             for (what, zip) in cases {
                 let tmp = tempfile::tempdir().unwrap();
-                let (base, pins) = fixture(tmp.path(), &zip, &sha(&zip));
+                let (base, pins) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
                 let err = run(tmp.path(), &pins, &base, None).await.unwrap_err();
                 assert!(
                     matches!(
@@ -822,13 +856,13 @@ mod tests {
         saman::block_on_current(async move {
             let tmp = tempfile::tempdir().unwrap();
             let zip = zip_of(&[("chrome-headless-shell-x/other", b"x", 0o755)]);
-            let (base, pins) = fixture(tmp.path(), &zip, &sha(&zip));
+            let (base, pins) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
             let err = run(tmp.path(), &pins, &base, None).await.unwrap_err();
             assert!(matches!(err, InstallError::Archive(_)), "{err}");
             assert_eq!(leftovers(tmp.path()), Vec::<String>::new());
             // an entry larger than the limit, however it is declared
             let zip = good_zip();
-            let (base, pins) = fixture(tmp.path(), &zip, &sha(&zip));
+            let (base, pins) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
             let small = Limits {
                 entry: 8,
                 ..Limits::default()
@@ -865,28 +899,35 @@ mod tests {
             // an earlier try died halfway: a partial folder with junk, and a link where a folder would go
             let partial = browsers_dir(&data).join(format!("{V}.partial"));
             fs::create_dir_all(partial.join("chrome-headless-shell-x")).unwrap();
-            eitri::fs::write(
+            eitri::fs::write_async(
                 partial.join("chrome-headless-shell-x/chrome-headless-shell"),
                 "half",
             )
+            .await
             .unwrap();
-            eitri::fs::write(partial.join("download.zip"), "half").unwrap();
-            eitri::fs::write(partial.join("junk"), "x").unwrap();
+            eitri::fs::write_async(partial.join("download.zip"), "half")
+                .await
+                .unwrap();
+            eitri::fs::write_async(partial.join("junk"), "x")
+                .await
+                .unwrap();
             assert_eq!(
-                super::super::resolve::installed(&data).len(),
+                installed_on_fs(&data).await,
                 0,
                 "a partial folder is not an install"
             );
             let zip = good_zip();
-            let (base, pins) = fixture(tmp.path(), &zip, &sha(&zip));
+            let (base, pins) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
             let done = run(tmp.path(), &pins, &base, None).await.unwrap();
             assert_eq!(fs::read(&done.binary).unwrap(), b"#!/bin/sh\necho hi\n");
             assert!(!done.dir.join("junk").exists());
             assert_eq!(leftovers(tmp.path()), [V]);
-            assert_eq!(super::super::resolve::installed(&data).len(), 1);
+            assert_eq!(installed_on_fs(&data).await, 1);
             // and a version folder with no marker (a crash between the steps) is replaced too
             fs::remove_file(done.dir.join("installed.json")).unwrap();
-            eitri::fs::write(done.dir.join("junk"), "x").unwrap();
+            eitri::fs::write_async(done.dir.join("junk"), "x")
+                .await
+                .unwrap();
             let done = run(tmp.path(), &pins, &base, None).await.unwrap();
             assert!(!done.already && !done.dir.join("junk").exists());
         })
@@ -897,7 +938,7 @@ mod tests {
         saman::block_on_current(async move {
             let tmp = tempfile::tempdir().unwrap();
             let zip = good_zip();
-            let (base, mut pins) = fixture(tmp.path(), &zip, &sha(&zip));
+            let (base, mut pins) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
             let err = run(tmp.path(), &pins, &base, Some("1.2.3.4"))
                 .await
                 .unwrap_err();
@@ -914,7 +955,7 @@ mod tests {
             let err = run(tmp.path(), &pins, &base, None).await.unwrap_err();
             assert!(matches!(err, InstallError::PlatformNotPinned(_)), "{err}");
             // a pin whose URL is not https is refused before any request
-            let (_, mut pins) = fixture(tmp.path(), &zip, &sha(&zip));
+            let (_, mut pins) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
             pins[0]
                 .platforms
                 .values_mut()
@@ -925,7 +966,7 @@ mod tests {
             assert!(matches!(err, InstallError::NotHttps(_)), "{err}");
             assert_eq!(leftovers(tmp.path()), Vec::<String>::new());
             // the newest of several wins
-            let (base, mut two) = fixture(tmp.path(), &zip, &sha(&zip));
+            let (base, mut two) = fixture_on_fs(tmp.path(), &zip, &sha(&zip)).await;
             let mut older = two[0].clone();
             older.version = "99.0.0.1".into();
             two.insert(0, older);
@@ -1043,7 +1084,7 @@ mod tests {
             });
             for (digest, ok) in [(sha(&zip), true), ("cd".repeat(32), false)] {
                 let tmp = tempfile::tempdir().unwrap();
-                let (_, mut pins) = fixture(tmp.path(), &zip, &digest);
+                let (_, mut pins) = fixture_on_fs(tmp.path(), &zip, &digest).await;
                 pins[0].platforms.values_mut().for_each(|p| {
                     p.url = format!("http://127.0.0.1:{port}/chrome-headless-shell-x.zip")
                 });

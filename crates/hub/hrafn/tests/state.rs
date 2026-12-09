@@ -79,9 +79,15 @@ struct Fx {
 async fn store() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("code")).unwrap();
-    let s = crate::open_store(&dir.path().join("code/a.db")).unwrap();
-    let c = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
-    let c2 = VectorCache::open_writer(&dir.path().join("vectors"), FP2, "{}").unwrap();
+    let s = crate::open_store_on(&dir.path().join("code/a.db"))
+        .await
+        .unwrap();
+    let c = crate::open_writer_on(&dir.path().join("vectors"), FP, "{}")
+        .await
+        .unwrap();
+    let c2 = crate::open_writer_on(&dir.path().join("vectors"), FP2, "{}")
+        .await
+        .unwrap();
     Fx {
         _dir: dir,
         s,
@@ -617,14 +623,14 @@ proptest::proptest! {
             let dir = tempfile::tempdir().unwrap();
             std::fs::create_dir_all(dir.path().join("code")).unwrap();
             let db = dir.path().join("code/a.db");
-            let mut s = crate::open_store(&db).unwrap();
+            let mut s = crate::open_store_on(&db).await.unwrap();
             let tree = Tree::new();
             let mut version = [1u32; 4];
             let mut now = T0;
             let listing = |version: &[u32; 4]| -> Vec<Listed> {
                 (0..4).map(|i| tree.put(&format!("f{i}.el"), version[i])).collect()
             };
-            let cache = VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap();
+            let cache = crate::open_writer_on(&dir.path().join("vectors"), FP, "{}").await.unwrap();
             for e in events {
                 now += 1000;
                 match e {
@@ -650,7 +656,7 @@ proptest::proptest! {
                             state::index_state(&s).await.unwrap(),
                         );
                         drop(s);
-                        s = crate::open_store(&db).unwrap();
+                        s = crate::open_store_on(&db).await.unwrap();
                         assert_eq!(state::dirty(&s).await.unwrap(), rows, "a restart keeps the dirty rows");
                         assert_eq!(state::index_state(&s).await.unwrap(), st, "a restart keeps the state");
                     }

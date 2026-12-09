@@ -317,7 +317,7 @@ pub fn spawn(
         libc::pthread_sigmask(libc::SIG_SETMASK, &all, &mut old);
         old
     };
-    let spawned = saman::spawn_thread("nhshell-reader", move || {
+    let spawned = saman::spawn_thread("nhshell-reader", move |_b| {
         READER_THREAD.set(true);
         let outcome = catch_unwind(AssertUnwindSafe(move || {
             let waker = Waker::from(Arc::new(ReaderWaker {
@@ -502,7 +502,7 @@ mod tests {
     #[test]
     fn reader_marker_is_per_thread() {
         assert!(!is_reader_thread() && !crate::is_reader_thread());
-        let on_reader = saman::spawn_thread("skel-thread", || {
+        let on_reader = saman::spawn_thread("skel-thread", |_b| {
             READER_THREAD.set(true);
             crate::is_reader_thread()
         })

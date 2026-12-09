@@ -8,14 +8,17 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Each test is an async body run to its end on a current-thread runtime (`saman::block_on_current`).
+/// Each test is a sync body on the test's own thread, which holds the blocking token B (`saman::entry`), as the UI
+/// thread does. A body that needs a pool makes one and hands it back after its apps: the apps are dropped first.
 macro_rules! tests {
-    ($(async fn $name:ident() $body:block)*) => {
+    ($(fn $name:ident($b:ident) $body:block)*) => {
         $(
             #[test]
             fn $name() {
-                // an app owns a pool (a runtime): the body hands it back, and it is dropped after the runtime
-                let _apps = saman::block_on_current(async $body);
+                saman::entry(|$b: &saman::Blocking| {
+                    let _apps = $body;
+                })
+                .unwrap();
             }
         )*
     };
@@ -27,72 +30,73 @@ fn folder(p: &Path) -> PathBuf {
 }
 
 tests! {
-async fn remember_knows_a_root_through_a_symlink() {
+fn remember_knows_a_root_through_a_symlink(b) {
     let d = tempfile::tempdir().unwrap();
     let real = folder(&d.path().join("real"));
     let link = d.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let recent = Recent::at(d.path().join("state").join("recent.toml"));
-    recent.remember(&link).unwrap();
-    recent.remember(&real).unwrap();
-    assert_eq!(recent.list().unwrap(), vec![real.clone()], "one root, named once");
+    recent.remember(b, &link).unwrap();
+    recent.remember(b, &real).unwrap();
+    assert_eq!(recent.list(b).unwrap(), vec![real.clone()], "one root, named once");
     // a second root goes first, and the first moves to the front again when it is opened again
     let other = folder(&d.path().join("other"));
-    recent.remember(&other).unwrap();
-    assert_eq!(recent.list().unwrap(), vec![other.clone(), real.clone()]);
-    recent.remember(&link).unwrap();
-    assert_eq!(recent.list().unwrap(), vec![real, other]);
+    recent.remember(b, &other).unwrap();
+    assert_eq!(recent.list(b).unwrap(), vec![other.clone(), real.clone()]);
+    recent.remember(b, &link).unwrap();
+    assert_eq!(recent.list(b).unwrap(), vec![real, other]);
 }
 
-async fn a_broken_list_uses_the_last_good_copy() {
+fn a_broken_list_uses_the_last_good_copy(b) {
     let d = tempfile::tempdir().unwrap();
-    let (a, b) = (folder(&d.path().join("a")), folder(&d.path().join("b")));
+    let (pa, pb) = (folder(&d.path().join("a")), folder(&d.path().join("b")));
     let file = d.path().join("recent.toml");
     let recent = Recent::at(file.clone());
-    recent.remember(&a).unwrap();
-    recent.remember(&b).unwrap();
+    recent.remember(b, &pa).unwrap();
+    recent.remember(b, &pb).unwrap();
     // the file is cut short by something outside
-    eitri::fs::write(&file, "schema = 1\n[[project\npath = ").unwrap();
-    assert_eq!(recent.list().unwrap(), vec![b.clone(), a.clone()]);
+    eitri::fs::write(b, &file, "schema = 1\n[[project\npath = ").unwrap();
+    assert_eq!(recent.list(b).unwrap(), vec![pb.clone(), pa.clone()]);
     // the next write replaces the damage and keeps what was good
-    let c = folder(&d.path().join("c"));
-    recent.remember(&c).unwrap();
-    assert_eq!(recent.list().unwrap(), vec![c, b, a]);
+    let pc = folder(&d.path().join("c"));
+    recent.remember(b, &pc).unwrap();
+    assert_eq!(recent.list(b).unwrap(), vec![pc, pb, pa]);
     // with no copy at all, damage is an error that names the file
     let lone = d.path().join("lone.toml");
-    eitri::fs::write(&lone, "schema = [").unwrap();
-    let e = Recent::at(lone).list().unwrap_err();
+    eitri::fs::write(b, &lone, "schema = [").unwrap();
+    let e = Recent::at(lone).list(b).unwrap_err();
     assert!(e.detail().unwrap_or("").contains("lone.toml:1:"), "{e:?}");
 }
 
-async fn two_opens_at_once_both_land() {
+fn two_opens_at_once_both_land(b) {
     let d = tempfile::tempdir().unwrap();
     let recent = Arc::new(Recent::at(d.path().join("recent.toml")));
     let roots: Vec<PathBuf> = (0..16).map(|i| folder(&d.path().join(format!("p{i}")))).collect();
-    let tasks: Vec<_> = roots
+    // each open on a thread of its own, all at once
+    let threads: Vec<_> = roots
         .iter()
         .map(|r| {
             let (recent, r) = (recent.clone(), r.clone());
-            saman::spawn_blocking("test:remember", move || recent.remember(&r))
+            saman::spawn_thread("test:remember", move |b| recent.remember(b, &r)).unwrap()
         })
         .collect();
-    for t in tasks {
-        t.await.unwrap().unwrap();
+    for t in threads {
+        t.join().unwrap().unwrap();
     }
-    let mut got = recent.list().unwrap();
+    let mut got = recent.list(b).unwrap();
     got.sort();
     let mut want = roots;
     want.sort();
     assert_eq!(got, want, "every open landed");
 }
 
-async fn a_file_opens_its_project_and_itself() {
+fn a_file_opens_its_project_and_itself(b) {
     let d = tempfile::tempdir().unwrap();
     let repo = folder(&d.path().join("repo"));
     folder(&repo.join(".git"));
     let deep = folder(&repo.join("src").join("deep"));
     let f = deep.join("f.rs");
-    eitri::fs::write(&f, "fn main() {}\n").unwrap();
+    eitri::fs::write(b, &f, "fn main() {}\n").unwrap();
     let p = Project::open(&f).unwrap();
     assert_eq!(p.root(), repo);
     assert_eq!(p.file(), Some(f.as_path()));
@@ -100,54 +104,55 @@ async fn a_file_opens_its_project_and_itself() {
     // no .git above: the file's own folder
     let loose = folder(&d.path().join("loose"));
     let g = loose.join("g.txt");
-    eitri::fs::write(&g, "x\n").unwrap();
+    eitri::fs::write(b, &g, "x\n").unwrap();
     assert_eq!(Project::open(&g).unwrap().root(), loose);
     // a folder is its own root, and a missing path is not found
     assert_eq!(Project::open(&repo).unwrap().file(), None);
     assert!(Project::open(&d.path().join("nothing")).is_err());
 }
 
-async fn opening_never_waits_for_the_hub() {
+fn opening_never_waits_for_the_hub(b) {
     let d = tempfile::tempdir().unwrap();
-    let pool = saman::Handle::current().unwrap();
+    let rt = saman::Executor::new(1).unwrap();
+    let pool = rt.handle();
     // nobody listens on the socket: the hub link is dialling and never ready
     let hub = erindi::Hub::open_at(d.path().join("none.sock"), erindi::Opts::default(), &pool);
-    let mut app = App::open(&Files::in_dir(d.path()), hub, pool).unwrap();
+    let mut app = App::open(b, &Files::in_dir(d.path()), hub, pool).unwrap();
     app.add_window(1, (1024, 768), 120);
     let repo = folder(&d.path().join("repo"));
     folder(&repo.join(".git"));
     let f = repo.join("a.md");
-    eitri::fs::write(&f, "# a\n").unwrap();
+    eitri::fs::write(b, &f, "# a\n").unwrap();
     assert_eq!(app.title(), "drgnx");
     // the commands run at once, with no hub
     assert_eq!(
-        app.open_command("file.open", json!({"path": f.to_string_lossy()})).unwrap(),
+        app.open_command(b, "file.open", json!({"path": f.to_string_lossy()})).unwrap(),
         Changed::Redraw
     );
     assert_eq!(app.title(), "repo");
     assert_eq!(app.project().unwrap().file(), Some(f.as_path()));
     let other = folder(&d.path().join("other"));
-    app.open_command("project.open", json!({"path": other.to_string_lossy()})).unwrap();
+    app.open_command(b, "project.open", json!({"path": other.to_string_lossy()})).unwrap();
     assert_eq!(app.title(), "other");
-    assert_eq!(app.recent().unwrap(), vec![other, repo.clone()]);
+    assert_eq!(app.recent(b).unwrap(), vec![other, repo.clone()]);
     // the recent project at 1 is the repo again
-    app.open_command("project.open-recent", json!({"index": 1})).unwrap();
+    app.open_command(b, "project.open-recent", json!({"index": 1})).unwrap();
     assert_eq!(app.project().unwrap().root(), repo);
-    assert!(app.open_command("project.open-recent", json!({"index": 9})).is_err());
-    assert!(app.open_command("project.open", json!({})).is_err());
-    app
+    assert!(app.open_command(b, "project.open-recent", json!({"index": 9})).is_err());
+    assert!(app.open_command(b, "project.open", json!({})).is_err());
+    (app, rt)
 }
 
-async fn a_recent_file_of_another_schema_is_refused_with_its_line() {
+fn a_recent_file_of_another_schema_is_refused_with_its_line(b) {
     let d = tempfile::tempdir().unwrap();
     let file = d.path().join("recent.toml");
     let text = "# the list\nschema = 2\n";
-    eitri::fs::write(&file, text).unwrap();
+    eitri::fs::write(b, &file, text).unwrap();
     let recent = Recent::at(file.clone());
-    let e = recent.list().unwrap_err();
+    let e = recent.list(b).unwrap_err();
     assert!(e.detail().unwrap_or("").contains("recent.toml:2:"), "{e:?}");
     // a write never replaces a file the editor does not know
-    assert!(recent.remember(&folder(&d.path().join("p"))).is_err());
-    assert_eq!(eitri::fs::read_to_string(&file).unwrap(), text);
+    assert!(recent.remember(b, &folder(&d.path().join("p"))).is_err());
+    assert_eq!(eitri::fs::read_to_string(b, &file).unwrap(), text);
 }
 }

@@ -1,0 +1,4 @@
+pub fn three() {
+    let renamed = 3;
+    fixa::helper();
+}

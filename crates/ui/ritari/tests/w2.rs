@@ -195,7 +195,7 @@ fn foreign_target_reads_and_finishes() {
         .rec
         .control(json!({"cmd": "drag_target", "accept": "text/plain", "action": "copy"})));
     let path = r.env.rec.control_path();
-    let drop = saman::spawn_thread("ritari-test", move || {
+    let drop = saman::spawn_thread("ritari-test", move |_b| {
         send(&path, json!({"cmd": "drag_drop", "finish": true}))
     })
     .unwrap();

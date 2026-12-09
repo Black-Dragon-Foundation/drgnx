@@ -145,8 +145,9 @@ pub fn plan(owner: &Owner, seen: &Seen) -> Vec<Remove> {
 }
 
 /// The containers podman lists with our prefix and HUB's label, whatever their state, as `podman ps -a --format json`.
-pub fn containers(prefix: &str, hub: &str) -> serde_json::Value {
+pub fn containers(b: &saman::Blocking, prefix: &str, hub: &str) -> serde_json::Value {
     let out = run::limited(
+        b,
         Path::new("podman"),
         &[
             "ps",
@@ -197,24 +198,27 @@ pub fn live_slices(root: &str, list: &str) -> HashSet<String> {
 
 /// ROOT's job ids whose job slice is up, from systemd; none when it can't be asked (then no container goes for
 /// lack of its slice).
-pub fn slices(root: &str) -> Option<HashSet<String>> {
-    let out = run::systemctl(&[
-        "list-units",
-        "--all",
-        "--plain",
-        "--no-legend",
-        "--full",
-        "--type=slice",
-        &format!("{root}-work-*"),
-    ])
+pub fn slices(b: &saman::Blocking, root: &str) -> Option<HashSet<String>> {
+    let out = run::systemctl(
+        b,
+        &[
+            "list-units",
+            "--all",
+            "--plain",
+            "--no-legend",
+            "--full",
+            "--type=slice",
+            &format!("{root}-work-*"),
+        ],
+    )
     .ok()
     .filter(|o| o.status.success())?;
     Some(live_slices(root, &String::from_utf8_lossy(&out.stdout)))
 }
 
 /// Our prefix's units, loaded or not.
-pub fn units(prefix: &str) -> Vec<Unit> {
-    crate::linux::unit::list(&format!("{prefix}-"))
+pub fn units(b: &saman::Blocking, prefix: &str) -> Vec<Unit> {
+    crate::linux::unit::list(b, &format!("{prefix}-"))
         .into_iter()
         .map(|u| Unit {
             active: matches!(u.active.as_str(), "active" | "activating" | "reloading"),
@@ -285,18 +289,19 @@ pub fn register_bundles(
 }
 
 /// Carries out PLAN; what can't be removed is reported on stderr and left.
-pub fn apply(plan: &[Remove]) {
+pub fn apply(b: &saman::Blocking, plan: &[Remove]) {
     for r in plan {
         let done = match r {
             Remove::Container(name) => run::limited(
+                b,
                 Path::new("podman"),
                 &["rm", "-f", "-t", "0", name],
                 &[],
                 run::SYSTEMCTL_LIMIT,
             )
             .map(|_| ()),
-            Remove::Unit(name) => run::systemctl_ok(&["reset-failed", name]).map(|_| ()),
-            Remove::Slice(name) => run::systemctl_ok(&["stop", name]).map(|_| ()),
+            Remove::Unit(name) => run::systemctl_ok(b, &["reset-failed", name]).map(|_| ()),
+            Remove::Slice(name) => run::systemctl_ok(b, &["stop", name]).map(|_| ()),
         };
         if let Err(e) = done {
             annall::eline!("sleipnir serve: cleanup {r:?}: {e}");

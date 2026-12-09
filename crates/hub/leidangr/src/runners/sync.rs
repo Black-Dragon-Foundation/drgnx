@@ -29,8 +29,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const GIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// GIT's output for ARGS, run for WHAT; its failure as words.
-fn git_out<S: AsRef<OsStr>>(git: &Git, what: &str, args: &[S]) -> villa::Result<Vec<u8>> {
-    let out = draugr::run(git.cmd(args), GIT_LIMIT)
+fn git_out<S: AsRef<OsStr>>(
+    b: &saman::Blocking,
+    git: &Git,
+    what: &str,
+    args: &[S],
+) -> villa::Result<Vec<u8>> {
+    let out = draugr::run(b, git.cmd(args), GIT_LIMIT)
         .map_err(|e| villa::Error::invalid(format!("git ({what}): {e}")))?;
     if out.status.success() {
         Ok(out.stdout)
@@ -61,11 +66,12 @@ fn user_git(top: &Path) -> villa::Result<Git> {
 }
 
 /// The REFS this repository holds as commits.
-fn present(git: &Git, refs: &[String]) -> Vec<String> {
+fn present(b: &saman::Blocking, git: &Git, refs: &[String]) -> Vec<String> {
     refs.iter()
         .filter(|r| oid(r))
         .filter(|r| {
             draugr::run(
+                b,
                 git.cmd(["cat-file", "-e", &format!("{r}^{{commit}}")]),
                 GIT_LIMIT,
             )
@@ -116,10 +122,14 @@ pub struct Origin {
 }
 
 /// The origin of the worktree at TOP, read through the hardened git.
-pub fn origin_of(top: &Path) -> villa::Result<Origin> {
+pub fn origin_of(b: &saman::Blocking, top: &Path) -> villa::Result<Origin> {
     let git = user_git(top).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let url = draugr::run(git.cmd(["config", "--get", "remote.origin.url"]), GIT_LIMIT)
-        .map_err(|e| villa::Error::invalid(format!("git (read the origin): {e}")))?;
+    let url = draugr::run(
+        b,
+        git.cmd(["config", "--get", "remote.origin.url"]),
+        GIT_LIMIT,
+    )
+    .map_err(|e| villa::Error::invalid(format!("git (read the origin): {e}")))?;
     let url = match url.status.code() {
         Some(0) => Some(String::from_utf8_lossy(&url.stdout).trim().to_string()),
         // not set
@@ -131,6 +141,7 @@ pub fn origin_of(top: &Path) -> villa::Result<Origin> {
         }
     };
     let listed = git_out(
+        b,
         &git,
         "list the origin's refs",
         &[
@@ -153,7 +164,12 @@ pub fn origin_of(top: &Path) -> villa::Result<Origin> {
 }
 
 /// How many commits of COMMIT's history none of REFS reaches: 0 when the origin has it.
-pub fn not_on(top: &Path, commit: &str, refs: &[String]) -> villa::Result<u32> {
+pub fn not_on(
+    b: &saman::Blocking,
+    top: &Path,
+    commit: &str,
+    refs: &[String],
+) -> villa::Result<u32> {
     if !oid(commit) {
         return Err(villa::Error::invalid(format!(
             "{commit:?} is not an object id"
@@ -161,12 +177,12 @@ pub fn not_on(top: &Path, commit: &str, refs: &[String]) -> villa::Result<u32> {
     }
     let git = user_git(top).map_err(|e| villa::Error::invalid(e.to_string()))?;
     let mut args = vec!["rev-list".to_string(), "--count".into(), commit.into()];
-    let refs = present(&git, refs);
+    let refs = present(b, &git, refs);
     if !refs.is_empty() {
         args.push("--not".into());
         args.extend(refs);
     }
-    let out = git_out(&git, "count the commits the origin lacks", &args)
+    let out = git_out(b, &git, "count the commits the origin lacks", &args)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     String::from_utf8_lossy(&out).trim().parse().map_err(|e| {
         villa::Error::invalid(format!("git (count the commits the origin lacks): {e}"))
@@ -401,8 +417,9 @@ fn capture_entry(e: &ManifestEntry) -> Entry {
 }
 
 /// The bytes of the blobs of TREE in the repository of GIT (`git ls-tree -r -l`).
-fn tree_bytes(git: &Git, tree: &str) -> villa::Result<u64> {
+fn tree_bytes(b2: &saman::Blocking, git: &Git, tree: &str) -> villa::Result<u64> {
     let out = git_out(
+        b2,
         git,
         "size the tree",
         &["ls-tree", "-r", "-l", "--full-tree", tree],
@@ -440,19 +457,20 @@ impl Frozen {
 /// Freezes the inputs of the worktree at TOP with the declared EXTRAS: captured, and the overlay's bytes copied into
 /// the blob store BLOBS. A file that changes while it is copied refuses the freeze, naming it.
 pub fn freeze(
+    b: &saman::Blocking,
     top: &Path,
     extras: &[PathBuf],
     visibility: Visibility,
     shared_overlay: bool,
     blobs: &Path,
 ) -> villa::Result<Frozen> {
-    let mut inputs = capture::capture(top, extras)
+    let mut inputs = capture::capture(b, top, extras)
         .map_err(|e| villa::Error::invalid(format!("the job's inputs: {e}")))?;
     // the lock's protected paths (a check's own `--out` in `.claude/tmp`) reach no job: no input, no key
     inputs.manifest.retain(|e| !protected(e.path()));
     inputs.extras.retain(|e| !protected(e.path()));
-    let origin = origin_of(top)?;
-    let not_on_origin = not_on(top, &inputs.commit, &origin.refs)?;
+    let origin = origin_of(b, top)?;
+    let not_on_origin = not_on(b, top, &inputs.commit, &origin.refs)?;
     let store = sleipnir::sync::blobs::Store::open(blobs).map_err(|e| {
         villa::Error::invalid(format!("the hub's blob store {}: {e}", blobs.display()))
     })?;
@@ -485,6 +503,7 @@ pub fn freeze(
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
     }
     let tree_bytes = tree_bytes(
+        b,
         &user_git(top).map_err(|e| villa::Error::invalid(e.to_string()))?,
         &inputs.tree,
     )
@@ -492,7 +511,7 @@ pub fn freeze(
     Ok(Frozen {
         tree_bytes,
         worktree: top.to_path_buf(),
-        repo: repo_id(top, origin.url.as_deref())
+        repo: repo_id(b, top, origin.url.as_deref())
             .map_err(|e| villa::Error::invalid(e.to_string()))?,
         input_key: capture::input_key(&inputs),
         commit: inputs.commit,
@@ -583,13 +602,18 @@ pub fn pack_overlay_for(job: &Frozen, runner: RunnerTrust) -> villa::Result<Vec<
 }
 
 /// The files of TREE as `(path, blob id)`, from `git ls-tree -r`: what an artifact's `inputs` globs are matched on.
-pub fn tree_listing(top: &Path, tree: &str) -> villa::Result<Vec<(String, String)>> {
+pub fn tree_listing(
+    b2: &saman::Blocking,
+    top: &Path,
+    tree: &str,
+) -> villa::Result<Vec<(String, String)>> {
     if !oid(tree) {
         return Err(villa::Error::invalid(format!(
             "{tree:?} is not an object id"
         )));
     }
     let out = git_out(
+        b2,
         &user_git(top)?,
         "list the tree",
         &["ls-tree", "-r", "-z", "--full-tree", tree],
@@ -608,7 +632,12 @@ pub fn tree_listing(top: &Path, tree: &str) -> villa::Result<Vec<(String, String
 }
 
 /// The text of PATH at COMMIT (`git show COMMIT:PATH`), or none when the commit has no such file.
-pub fn show_file(top: &Path, commit: &str, path: &str) -> villa::Result<Option<String>> {
+pub fn show_file(
+    b: &saman::Blocking,
+    top: &Path,
+    commit: &str,
+    path: &str,
+) -> villa::Result<Option<String>> {
     if !oid(commit) {
         return Err(villa::Error::invalid(format!(
             "{commit:?} is not an object id"
@@ -616,12 +645,12 @@ pub fn show_file(top: &Path, commit: &str, path: &str) -> villa::Result<Option<S
     }
     let git = user_git(top)?;
     let spec = format!("{commit}:{path}");
-    let exists = draugr::run(git.cmd(["cat-file", "-e", &spec]), GIT_LIMIT)
+    let exists = draugr::run(b, git.cmd(["cat-file", "-e", &spec]), GIT_LIMIT)
         .map_err(|e| villa::Error::invalid(format!("git (look for {path}): {e}")))?;
     if !exists.status.success() {
         return Ok(None);
     }
-    let bytes = git_out(&git, "read the file", &["show", &spec])?;
+    let bytes = git_out(b, &git, "read the file", &["show", &spec])?;
     String::from_utf8(bytes)
         .map(Some)
         .map_err(|_| villa::Error::invalid(format!("{path} is not text")))
@@ -630,12 +659,13 @@ pub fn show_file(top: &Path, commit: &str, path: &str) -> villa::Result<Option<S
 /// The file PATH of COMMIT (the gate's base) as a manifest entry, its bytes copied into the blob store BLOBS: what a
 /// gate's fetch gets for a `config` path.
 pub fn base_file_entry(
+    b: &saman::Blocking,
     top: &Path,
     commit: &str,
     blobs: &Path,
     path: &str,
 ) -> villa::Result<ManifestEntry> {
-    let text = show_file(top, commit, path)?
+    let text = show_file(b, top, commit, path)?
         .ok_or_else(|| villa::Error::not_found(format!("{path} is not at the base commit")))?;
     let bytes = text.into_bytes();
     let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
@@ -673,8 +703,9 @@ fn entry(e: Entry) -> ManifestEntry {
 
 /// The repository's mirror id on runners: its name (the origin URL's last part, else its folder's) and 8 hex digits
 /// of the origin URL (else the repository's own folder), so two repositories of one name never share a mirror's refs.
-fn repo_id(top: &Path, url: Option<&str>) -> villa::Result<String> {
+fn repo_id(b: &saman::Blocking, top: &Path, url: Option<&str>) -> villa::Result<String> {
     let common = git_out(
+        b,
         &user_git(top)?,
         "find the repository",
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -782,7 +813,12 @@ pub fn plan(job: &Frozen, runner: RunnerTrust, missing: u64, origin_key: Option<
 
 /// The bytes of COMMIT's objects that none of MIRROR_REFS reaches (`git rev-list --objects --disk-usage`); a ref the
 /// hub's repository doesn't hold is left out.
-pub fn missing_bytes(top: &Path, commit: &str, mirror_refs: &[String]) -> villa::Result<u64> {
+pub fn missing_bytes(
+    b: &saman::Blocking,
+    top: &Path,
+    commit: &str,
+    mirror_refs: &[String],
+) -> villa::Result<u64> {
     if !oid(commit) {
         return Err(villa::Error::invalid(format!(
             "{commit:?} is not an object id"
@@ -795,12 +831,12 @@ pub fn missing_bytes(top: &Path, commit: &str, mirror_refs: &[String]) -> villa:
         "--disk-usage".into(),
         commit.into(),
     ];
-    let refs = present(&git, mirror_refs);
+    let refs = present(b, &git, mirror_refs);
     if !refs.is_empty() {
         args.push("--not".into());
         args.extend(refs);
     }
-    let out = git_out(&git, "measure what the mirror lacks", &args)
+    let out = git_out(b, &git, "measure what the mirror lacks", &args)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     String::from_utf8_lossy(&out)
         .trim()
@@ -911,6 +947,7 @@ impl Drop for BundleFile {
 /// file under DIR. The user's repository is only read: the bundle is made in a temporary bare repository that
 /// borrows its objects.
 pub fn make_bundle(
+    b: &saman::Blocking,
     top: &Path,
     commit: &str,
     mirror_refs: &[String],
@@ -924,6 +961,7 @@ pub fn make_bundle(
     }
     let user = user_git(top).map_err(|e| villa::Error::invalid(e.to_string()))?;
     let common = git_out(
+        b,
         &user,
         "find the repository's objects",
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -941,15 +979,17 @@ pub fn make_bundle(
             work_tree: None,
         };
         git_out(
+            b,
             &bare,
             "make the bundle's repository",
             &["init", "-q", "--bare", "--template="],
         )?;
         let mut alt = objects.into_os_string().into_vec();
         alt.push(b'\n');
-        eitri::fs::write(work.join("objects/info/alternates"), alt)
+        eitri::fs::write(b, work.join("objects/info/alternates"), alt)
             .map_err(|e| villa::Error::io(e.to_string()))?;
         git_out(
+            b,
             &bare,
             "name the commit",
             &["update-ref", "refs/hub/job", commit],
@@ -962,12 +1002,12 @@ pub fn make_bundle(
             file.clone().into_os_string(),
             "refs/hub/job".into(),
         ];
-        let refs = present(&bare, mirror_refs);
+        let refs = present(b, &bare, mirror_refs);
         if !refs.is_empty() {
             args.push("--not".into());
             args.extend(refs.into_iter().map(Into::into));
         }
-        git_out(&bare, "make the bundle", &args)?;
+        git_out(b, &bare, "make the bundle", &args)?;
         Ok::<PathBuf, villa::Error>(file)
     })();
     annall::done(std::fs::remove_dir_all(&work), "std::fs::remove_dir_all");
@@ -1033,7 +1073,7 @@ mod tests {
     use sleipnir::proto::{Nonce, Sha256};
 
     /// The user's git in DIR: no system or global config, a fixed identity.
-    fn git(dir: &Path, args: &[&str]) -> String {
+    fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
         let out = crate::proc::Command::new("git")
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -1047,7 +1087,7 @@ mod tests {
                 "init.defaultBranch=main",
             ])
             .args(args)
-            .output()
+            .output(b)
             .unwrap();
         assert!(
             out.status.success(),
@@ -1057,22 +1097,22 @@ mod tests {
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
-    fn commit(dir: &Path, file: &str, text: &str) -> String {
-        eitri::fs::write(dir.join(file), text).unwrap();
-        git(dir, &["add", "-A"]);
-        git(dir, &["commit", "-qm", file]);
-        git(dir, &["rev-parse", "HEAD"])
+    fn commit(b: &saman::Blocking, dir: &Path, file: &str, text: &str) -> String {
+        eitri::fs::write(b, dir.join(file), text).unwrap();
+        git(b, dir, &["add", "-A"]);
+        git(b, dir, &["commit", "-qm", file]);
+        git(b, dir, &["rev-parse", "HEAD"])
     }
 
     /// A bare origin in T and a clone of it with one pushed commit: (the clone, the pushed commit).
-    fn cloned(t: &Path) -> (PathBuf, String) {
+    fn cloned(b: &saman::Blocking, t: &Path) -> (PathBuf, String) {
         let origin = t.join("origin.git");
-        git(t, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+        git(b, t, &["init", "-q", "--bare", origin.to_str().unwrap()]);
         let work = t.join("work");
-        git(t, &["clone", "-q", origin.to_str().unwrap(), "work"]);
-        let a = commit(&work, "a", "a\n");
-        git(&work, &["push", "-q", "origin", "HEAD:main"]);
-        git(&work, &["fetch", "-q", "origin"]);
+        git(b, t, &["clone", "-q", origin.to_str().unwrap(), "work"]);
+        let a = commit(b, &work, "a", "a\n");
+        git(b, &work, &["push", "-q", "origin", "HEAD:main"]);
+        git(b, &work, &["fetch", "-q", "origin"]);
         (work, a)
     }
 
@@ -1284,44 +1324,47 @@ mod tests {
     // [D] pure (temp repos, real git): public needs both the project's word and the origin's refs
     #[test]
     fn public_needs_visibility_and_reachability() {
-        let t = tempfile::tempdir().unwrap();
-        let (work, a) = cloned(t.path());
-        let o = origin_of(&work).unwrap();
-        assert_eq!(o.refs, vec![a.clone()]);
-        assert!(o.url.as_deref().is_some_and(|u| u.ends_with("origin.git")));
-        assert_eq!(not_on(&work, &a, &o.refs).unwrap(), 0);
-        let b = commit(&work, "b", "b\n");
-        assert_eq!(not_on(&work, &b, &o.refs).unwrap(), 1);
-        assert_eq!(
-            not_on(&work, &b, &[]).unwrap(),
-            2,
-            "no origin: none of it is there"
-        );
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let (work, a) = cloned(b2, t.path());
+            let o = origin_of(b2, &work).unwrap();
+            assert_eq!(o.refs, vec![a.clone()]);
+            assert!(o.url.as_deref().is_some_and(|u| u.ends_with("origin.git")));
+            assert_eq!(not_on(b2, &work, &a, &o.refs).unwrap(), 0);
+            let b = commit(b2, &work, "b", "b\n");
+            assert_eq!(not_on(b2, &work, &b, &o.refs).unwrap(), 1);
+            assert_eq!(
+                not_on(b2, &work, &b, &[]).unwrap(),
+                2,
+                "no origin: none of it is there"
+            );
 
-        let none: &[String] = &[];
-        assert_eq!(job_trust(Visibility::Public, 0, none), JobTrust::Public);
-        assert_eq!(job_trust(Visibility::Private, 0, none), JobTrust::Private);
-        assert_eq!(job_trust(Visibility::Public, 1, none), JobTrust::Private);
-        assert_eq!(
-            job_trust(Visibility::Public, 0, &["K".into()]),
-            JobTrust::PrivateKeys
-        );
+            let none: &[String] = &[];
+            assert_eq!(job_trust(Visibility::Public, 0, none), JobTrust::Public);
+            assert_eq!(job_trust(Visibility::Private, 0, none), JobTrust::Private);
+            assert_eq!(job_trust(Visibility::Public, 1, none), JobTrust::Private);
+            assert_eq!(
+                job_trust(Visibility::Public, 0, &["K".into()]),
+                JobTrust::PrivateKeys
+            );
 
-        // frozen at submit: one unpushed commit keeps a public project's job private, the push makes it public
-        let blobs = t.path().join("blobs");
-        let f = freeze(&work, &[], Visibility::Public, false, &blobs).unwrap();
-        assert_eq!((f.commit.as_str(), f.not_on_origin), (b.as_str(), 1));
-        assert_eq!(f.trust(&[]), JobTrust::Private);
-        assert_eq!(f.commits_not_on_origin(), 1);
-        git(&work, &["push", "-q", "origin", "HEAD:main"]);
-        git(&work, &["fetch", "-q", "origin"]);
-        let f = freeze(&work, &[], Visibility::Public, false, &blobs).unwrap();
-        assert_eq!(f.trust(&[]), JobTrust::Public);
-        let f = freeze(&work, &[], Visibility::Private, false, &blobs).unwrap();
-        assert_eq!(
-            (f.trust(&[]), f.commits_not_on_origin()),
-            (JobTrust::Private, 0)
-        );
+            // frozen at submit: one unpushed commit keeps a public project's job private, the push makes it public
+            let blobs = t.path().join("blobs");
+            let f = freeze(b2, &work, &[], Visibility::Public, false, &blobs).unwrap();
+            assert_eq!((f.commit.as_str(), f.not_on_origin), (b.as_str(), 1));
+            assert_eq!(f.trust(&[]), JobTrust::Private);
+            assert_eq!(f.commits_not_on_origin(), 1);
+            git(b2, &work, &["push", "-q", "origin", "HEAD:main"]);
+            git(b2, &work, &["fetch", "-q", "origin"]);
+            let f = freeze(b2, &work, &[], Visibility::Public, false, &blobs).unwrap();
+            assert_eq!(f.trust(&[]), JobTrust::Public);
+            let f = freeze(b2, &work, &[], Visibility::Private, false, &blobs).unwrap();
+            assert_eq!(
+                (f.trust(&[]), f.commits_not_on_origin()),
+                (JobTrust::Private, 0)
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure (temp repos, real git; git-hook-env-leaks-into-scripts): `jobs check` run from a git hook inherits
@@ -1329,243 +1372,256 @@ mod tests {
     // freeze takes the worktree it is given, and never the one the environment names
     #[test]
     fn a_freeze_from_a_hook_environment_takes_the_named_worktree() {
-        let t = tempfile::tempdir().unwrap();
-        let (work, a) = cloned(t.path());
-        let other = t.path().join("other");
-        std::fs::create_dir_all(&other).unwrap();
-        git(&other, &["init", "-q"]);
-        let o = commit(&other, "o", "o\n");
-        assert_ne!(a, o);
-        let dot = other.join(".git");
-        let leaks: [(&str, PathBuf); 6] = [
-            ("GIT_DIR", dot.clone()),
-            ("GIT_WORK_TREE", other.clone()),
-            ("GIT_INDEX_FILE", dot.join("index")),
-            ("GIT_PREFIX", PathBuf::from("sub/")),
-            ("GIT_COMMON_DIR", dot.clone()),
-            ("GIT_OBJECT_DIRECTORY", dot.join("objects")),
-        ];
-        // the variables are put back when the freeze is done, a panic included
-        struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                for (k, v) in &self.0 {
-                    unsafe {
-                        match v {
-                            Some(v) => std::env::set_var(k, v),
-                            None => std::env::remove_var(k),
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (work, a) = cloned(b, t.path());
+            let other = t.path().join("other");
+            std::fs::create_dir_all(&other).unwrap();
+            git(b, &other, &["init", "-q"]);
+            let o = commit(b, &other, "o", "o\n");
+            assert_ne!(a, o);
+            let dot = other.join(".git");
+            let leaks: [(&str, PathBuf); 6] = [
+                ("GIT_DIR", dot.clone()),
+                ("GIT_WORK_TREE", other.clone()),
+                ("GIT_INDEX_FILE", dot.join("index")),
+                ("GIT_PREFIX", PathBuf::from("sub/")),
+                ("GIT_COMMON_DIR", dot.clone()),
+                ("GIT_OBJECT_DIRECTORY", dot.join("objects")),
+            ];
+            // the variables are put back when the freeze is done, a panic included
+            struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    for (k, v) in &self.0 {
+                        unsafe {
+                            match v {
+                                Some(v) => std::env::set_var(k, v),
+                                None => std::env::remove_var(k),
+                            }
                         }
                     }
                 }
             }
-        }
-        let frozen = {
-            let _restore = Restore(
-                leaks
-                    .iter()
-                    .map(|(k, _)| (*k, std::env::var_os(k)))
-                    .collect(),
-            );
-            for (k, v) in &leaks {
-                unsafe { std::env::set_var(k, v) };
-            }
-            freeze(
-                &work,
-                &[],
-                Visibility::Private,
-                false,
-                &t.path().join("blobs"),
-            )
-        };
-        let f = frozen.unwrap();
-        assert_eq!(f.commit, a, "the named worktree's, not the environment's");
-        assert_eq!(f.worktree, work);
+            let frozen = {
+                let _restore = Restore(
+                    leaks
+                        .iter()
+                        .map(|(k, _)| (*k, std::env::var_os(k)))
+                        .collect(),
+                );
+                for (k, v) in &leaks {
+                    unsafe { std::env::set_var(k, v) };
+                }
+                freeze(
+                    b,
+                    &work,
+                    &[],
+                    Visibility::Private,
+                    false,
+                    &t.path().join("blobs"),
+                )
+            };
+            let f = frozen.unwrap();
+            assert_eq!(f.commit, a, "the named worktree's, not the environment's");
+            assert_eq!(f.worktree, work);
+        })
+        .unwrap();
     }
 
     // [D] pure: the four cases of §6.2's table, and never to `shared` without the public origin
     #[test]
     fn plan_picks_each_of_the_four_cases() {
-        use RunnerTrust::*;
-        let url = "https://example.invalid/p.git".to_string();
-        let public = frozen(Visibility::Public, 0);
-        for r in [Mine, MyCloud, Shared] {
+        saman::entry(|b2| {
+            use RunnerTrust::*;
+            let url = "https://example.invalid/p.git".to_string();
+            let public = frozen(Visibility::Public, 0);
+            for r in [Mine, MyCloud, Shared] {
+                assert_eq!(
+                    plan(&public, r, 50 << 20, None),
+                    SyncPlan::Origin {
+                        url: url.clone(),
+                        cred: None
+                    },
+                    "{r:?}"
+                );
+            }
+            let private = frozen(Visibility::Private, 0);
+            for r in [Mine, MyCloud] {
+                assert_eq!(
+                    plan(&private, r, 50 << 20, Some("DEPLOY")),
+                    SyncPlan::Origin {
+                        url: url.clone(),
+                        cred: Some("DEPLOY".into())
+                    }
+                );
+                assert_eq!(
+                    plan(&private, r, BUNDLE_OVER + 1, None),
+                    SyncPlan::Bundle {
+                        bytes: BUNDLE_OVER + 1
+                    }
+                );
+                assert_eq!(plan(&private, r, BUNDLE_OVER, None), SyncPlan::Push);
+            }
+            // a deploy key fetches only what the origin has
+            let ahead = frozen(Visibility::Private, 2);
+            assert_eq!(plan(&ahead, Mine, 1, Some("DEPLOY")), SyncPlan::Push);
+            // shared: the public origin or never, whatever the key or the gap
+            let unpushed = frozen(Visibility::Public, 3);
             assert_eq!(
-                plan(&public, r, 50 << 20, None),
-                SyncPlan::Origin {
-                    url: url.clone(),
-                    cred: None
-                },
-                "{r:?}"
+                plan(&unpushed, Shared, 1, Some("DEPLOY")),
+                SyncPlan::Never("runs here: 3 commits not on origin".into())
             );
-        }
-        let private = frozen(Visibility::Private, 0);
-        for r in [Mine, MyCloud] {
+            assert!(matches!(
+                plan(&private, Shared, 1, Some("DEPLOY")),
+                SyncPlan::Never(w) if w.contains("private")
+            ));
+            let mut no_url = frozen(Visibility::Public, 0);
+            no_url.origin_url = None;
+            assert!(matches!(plan(&no_url, Shared, 1, None), SyncPlan::Never(_)));
             assert_eq!(
-                plan(&private, r, 50 << 20, Some("DEPLOY")),
-                SyncPlan::Origin {
-                    url: url.clone(),
-                    cred: Some("DEPLOY".into())
-                }
+                plan(&no_url, Mine, 1, None),
+                SyncPlan::Push,
+                "no origin URL: pushed to a runner of the user's"
             );
-            assert_eq!(
-                plan(&private, r, BUNDLE_OVER + 1, None),
-                SyncPlan::Bundle {
-                    bytes: BUNDLE_OVER + 1
-                }
-            );
-            assert_eq!(plan(&private, r, BUNDLE_OVER, None), SyncPlan::Push);
-        }
-        // a deploy key fetches only what the origin has
-        let ahead = frozen(Visibility::Private, 2);
-        assert_eq!(plan(&ahead, Mine, 1, Some("DEPLOY")), SyncPlan::Push);
-        // shared: the public origin or never, whatever the key or the gap
-        let unpushed = frozen(Visibility::Public, 3);
-        assert_eq!(
-            plan(&unpushed, Shared, 1, Some("DEPLOY")),
-            SyncPlan::Never("runs here: 3 commits not on origin".into())
-        );
-        assert!(matches!(
-            plan(&private, Shared, 1, Some("DEPLOY")),
-            SyncPlan::Never(w) if w.contains("private")
-        ));
-        let mut no_url = frozen(Visibility::Public, 0);
-        no_url.origin_url = None;
-        assert!(matches!(plan(&no_url, Shared, 1, None), SyncPlan::Never(_)));
-        assert_eq!(
-            plan(&no_url, Mine, 1, None),
-            SyncPlan::Push,
-            "no origin URL: pushed to a runner of the user's"
-        );
 
-        // the gap is measured against what the mirror already has
-        let t = tempfile::tempdir().unwrap();
-        let (work, a) = cloned(t.path());
-        let noise: String = (0..20_000).map(|i| format!("{i:x}")).collect();
-        let b = commit(&work, "big", &noise);
-        let all = missing_bytes(&work, &b, &[]).unwrap();
-        let gap = missing_bytes(&work, &b, std::slice::from_ref(&a)).unwrap();
-        assert!(gap > 0 && gap < all, "{gap} of {all}");
-        assert_eq!(
-            missing_bytes(&work, &b, std::slice::from_ref(&b)).unwrap(),
-            0
-        );
-        let unknown = "f".repeat(40);
-        assert_eq!(
-            missing_bytes(&work, &b, &[a, unknown]).unwrap(),
-            gap,
-            "a ref the hub lacks is left out"
-        );
+            // the gap is measured against what the mirror already has
+            let t = tempfile::tempdir().unwrap();
+            let (work, a) = cloned(b2, t.path());
+            let noise: String = (0..20_000).map(|i| format!("{i:x}")).collect();
+            let b = commit(b2, &work, "big", &noise);
+            let all = missing_bytes(b2, &work, &b, &[]).unwrap();
+            let gap = missing_bytes(b2, &work, &b, std::slice::from_ref(&a)).unwrap();
+            assert!(gap > 0 && gap < all, "{gap} of {all}");
+            assert_eq!(
+                missing_bytes(b2, &work, &b, std::slice::from_ref(&b)).unwrap(),
+                0
+            );
+            let unknown = "f".repeat(40);
+            assert_eq!(
+                missing_bytes(b2, &work, &b, &[a, unknown]).unwrap(),
+                gap,
+                "a ref the hub lacks is left out"
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure (a temp repo, real git): the lock's protected files are never sent, to any runner
     #[test]
     fn the_lock_files_are_never_in_an_overlay() {
-        let t = tempfile::tempdir().unwrap();
-        let (work, _) = cloned(t.path());
-        std::fs::create_dir_all(work.join(".claude")).unwrap();
-        std::fs::create_dir_all(work.join("src")).unwrap();
-        for (f, text) in [
-            (".envrc", "export TOKEN=x\n"),
-            ("mise.toml", "[tools]\n"),
-            (".claude/settings.json", "{}\n"),
-            ("src/a.rs", "fn a() {}\n"),
-        ] {
-            eitri::fs::write(work.join(f), text).unwrap();
-        }
-        let blobs = t.path().join("blobs");
-        let mut f = freeze(&work, &[], Visibility::Public, true, &blobs).unwrap();
-        // the freeze itself leaves the protected files out: only src/a.rs is frozen
-        assert_eq!(
-            f.manifest.len(),
-            1,
-            "protected never frozen: {:?}",
-            f.manifest
-        );
-        let path = |e: &ManifestEntry| match e {
-            ManifestEntry::File { path, .. } | ManifestEntry::Deleted { path } => path.clone(),
-        };
-        for r in [RunnerTrust::Mine, RunnerTrust::MyCloud, RunnerTrust::Shared] {
-            let sent: Vec<Vec<u8>> = overlay_for(&f, r).unwrap().iter().map(path).collect();
-            assert_eq!(sent, vec![b"src/a.rs".to_vec()], "{r:?}");
-        }
-        // only protected files changed: nothing to send, so a shared runner may take it even with the overlay off
-        std::fs::remove_file(work.join("src/a.rs")).unwrap();
-        f = freeze(&work, &[], Visibility::Public, false, &blobs).unwrap();
-        assert_eq!(overlay_for(&f, RunnerTrust::Shared).unwrap(), vec![]);
-        // the bytes of every sent file are in the hub's store, under their hash
-        eitri::fs::write(work.join("src/a.rs"), "fn a() {}\n").unwrap();
-        f = freeze(&work, &[], Visibility::Public, true, &blobs).unwrap();
-        let Some(ManifestEntry::File {
-            sha256: Sha256(sha),
-            ..
-        }) = overlay_for(&f, RunnerTrust::Mine).unwrap().first().cloned()
-        else {
-            panic!("a file")
-        };
-        assert_eq!(std::fs::read(blob_path(&f, &sha)).unwrap(), b"fn a() {}\n");
-        assert_eq!(blob_path(&f, &sha), blobs.join("blobs").join(hex(&sha)));
-        // a protected file's bytes never reach the store
-        let kept = std::fs::read_dir(blobs.join("blobs")).unwrap().count();
-        assert_eq!(kept, 1, "only src/a.rs's bytes are kept");
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (work, _) = cloned(b, t.path());
+            std::fs::create_dir_all(work.join(".claude")).unwrap();
+            std::fs::create_dir_all(work.join("src")).unwrap();
+            for (f, text) in [
+                (".envrc", "export TOKEN=x\n"),
+                ("mise.toml", "[tools]\n"),
+                (".claude/settings.json", "{}\n"),
+                ("src/a.rs", "fn a() {}\n"),
+            ] {
+                eitri::fs::write(b, work.join(f), text).unwrap();
+            }
+            let blobs = t.path().join("blobs");
+            let mut f = freeze(b, &work, &[], Visibility::Public, true, &blobs).unwrap();
+            // the freeze itself leaves the protected files out: only src/a.rs is frozen
+            assert_eq!(
+                f.manifest.len(),
+                1,
+                "protected never frozen: {:?}",
+                f.manifest
+            );
+            let path = |e: &ManifestEntry| match e {
+                ManifestEntry::File { path, .. } | ManifestEntry::Deleted { path } => path.clone(),
+            };
+            for r in [RunnerTrust::Mine, RunnerTrust::MyCloud, RunnerTrust::Shared] {
+                let sent: Vec<Vec<u8>> = overlay_for(&f, r).unwrap().iter().map(path).collect();
+                assert_eq!(sent, vec![b"src/a.rs".to_vec()], "{r:?}");
+            }
+            // only protected files changed: nothing to send, so a shared runner may take it even with the overlay off
+            std::fs::remove_file(work.join("src/a.rs")).unwrap();
+            f = freeze(b, &work, &[], Visibility::Public, false, &blobs).unwrap();
+            assert_eq!(overlay_for(&f, RunnerTrust::Shared).unwrap(), vec![]);
+            // the bytes of every sent file are in the hub's store, under their hash
+            eitri::fs::write(b, work.join("src/a.rs"), "fn a() {}\n").unwrap();
+            f = freeze(b, &work, &[], Visibility::Public, true, &blobs).unwrap();
+            let Some(ManifestEntry::File {
+                sha256: Sha256(sha),
+                ..
+            }) = overlay_for(&f, RunnerTrust::Mine).unwrap().first().cloned()
+            else {
+                panic!("a file")
+            };
+            assert_eq!(std::fs::read(blob_path(&f, &sha)).unwrap(), b"fn a() {}\n");
+            assert_eq!(blob_path(&f, &sha), blobs.join("blobs").join(hex(&sha)));
+            // a protected file's bytes never reach the store
+            let kept = std::fs::read_dir(blobs.join("blobs")).unwrap().count();
+            assert_eq!(kept, 1, "only src/a.rs's bytes are kept");
+        })
+        .unwrap();
     }
 
     // [D] pure: a bundle goes in 1 MiB chunks from the offset, each with the total and the hash; its file goes with it
     #[test]
     fn a_bundle_is_sent_in_chunks_from_its_offset() {
-        let t = tempfile::tempdir().unwrap();
-        let (work, a) = cloned(t.path());
-        // bytes no compressor shrinks (xorshift)
-        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
-        let noise: Vec<u8> = (0..3_000_000)
-            .map(|_| {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                x as u8
-            })
-            .collect();
-        eitri::fs::write(work.join("noise"), &noise).unwrap();
-        git(&work, &["add", "-A"]);
-        git(&work, &["commit", "-qm", "noise"]);
-        let b = git(&work, &["rev-parse", "HEAD"]);
-        let file = make_bundle(&work, &b, &[a], &t.path().join("bundles")).unwrap();
-        assert!(file.size > 2 << 20, "{}", file.size);
-        let r = JobRef {
-            job: "x1".into(),
-            attempt: 1,
-            nonce: Nonce([3; 16]),
-        };
-        let sent = std::cell::RefCell::new(vec![]);
-        let send = |f: Frame| {
-            sent.borrow_mut().push(f);
-            true
-        };
-        let from = (1 << 20) + 5;
-        assert!(send_bundle(&send, &r, "b1", &file, from).unwrap());
-        let mut at = from;
-        let mut bytes = vec![];
-        for f in sent.borrow().iter() {
-            let Frame::Bundle {
-                r: x,
-                id,
-                offset,
-                total,
-                sha256,
-                bytes: chunk,
-            } = f
-            else {
-                panic!("{f:?}")
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let (work, a) = cloned(b2, t.path());
+            // bytes no compressor shrinks (xorshift)
+            let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+            let noise: Vec<u8> = (0..3_000_000)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    x as u8
+                })
+                .collect();
+            eitri::fs::write(b2, work.join("noise"), &noise).unwrap();
+            git(b2, &work, &["add", "-A"]);
+            git(b2, &work, &["commit", "-qm", "noise"]);
+            let b = git(b2, &work, &["rev-parse", "HEAD"]);
+            let file = make_bundle(b2, &work, &b, &[a], &t.path().join("bundles")).unwrap();
+            assert!(file.size > 2 << 20, "{}", file.size);
+            let r = JobRef {
+                job: "x1".into(),
+                attempt: 1,
+                nonce: Nonce([3; 16]),
             };
-            assert_eq!((x, id.as_str(), *offset, *total), (&r, "b1", at, file.size));
-            assert_eq!(*sha256, Some(Sha256(file.sha256)));
-            assert!(chunk.len() <= 1 << 20 && !chunk.is_empty());
-            at += chunk.len() as u64;
-            bytes.extend_from_slice(chunk);
-        }
-        assert_eq!(at, file.size);
-        assert_eq!(bytes, std::fs::read(&file.path).unwrap()[from as usize..]);
-        let path = file.path.clone();
-        drop(file);
-        assert!(!path.exists(), "the hub's temporary file goes with it");
+            let sent = std::cell::RefCell::new(vec![]);
+            let send = |f: Frame| {
+                sent.borrow_mut().push(f);
+                true
+            };
+            let from = (1 << 20) + 5;
+            assert!(send_bundle(&send, &r, "b1", &file, from).unwrap());
+            let mut at = from;
+            let mut bytes = vec![];
+            for f in sent.borrow().iter() {
+                let Frame::Bundle {
+                    r: x,
+                    id,
+                    offset,
+                    total,
+                    sha256,
+                    bytes: chunk,
+                } = f
+                else {
+                    panic!("{f:?}")
+                };
+                assert_eq!((x, id.as_str(), *offset, *total), (&r, "b1", at, file.size));
+                assert_eq!(*sha256, Some(Sha256(file.sha256)));
+                assert!(chunk.len() <= 1 << 20 && !chunk.is_empty());
+                at += chunk.len() as u64;
+                bytes.extend_from_slice(chunk);
+            }
+            assert_eq!(at, file.size);
+            assert_eq!(bytes, std::fs::read(&file.path).unwrap()[from as usize..]);
+            let path = file.path.clone();
+            drop(file);
+            assert!(!path.exists(), "the hub's temporary file goes with it");
+        })
+        .unwrap();
     }
 }

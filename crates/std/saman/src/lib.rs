@@ -6,6 +6,8 @@
 //! - [`Handle`]: spawns on one pool from another runtime's thread.
 //! - [`Cancel`]: a cancellation token; [`Cancel::child`] is cancelled with its parent.
 //! - [`spawn_thread`]: a named OS thread, for what must own one.
+//! - [`Blocking`] and [`entry`]: the token that a call which blocks its thread takes (the helpers of `eitri`, `draugr`
+//!   and `stofn`); an async caller awaits the helper's async form instead.
 //! - [`blocking`]: the classes of blocking work (git, files, SQLite, CPU), each with its threads and a queue bound.
 //! - [`stall`]: the task names a stall watchdog reads (which task each thread polls now).
 //! - [`supervise`]: the rules of a child process the hub keeps (policies, restart intensity 3 in 60 s, one state).
@@ -21,7 +23,10 @@ pub mod blocking;
 pub mod owner;
 pub mod stall;
 pub mod supervise;
+mod token;
 pub mod wait;
+
+pub use token::{Blocking, entry};
 
 use std::future::Future;
 use std::pin::Pin;
@@ -44,11 +49,12 @@ pub fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// F on a new OS thread named NAME, for what must own a thread (a blocking read of a descriptor, a UI toolkit's own
-/// loop, a test's second thread); background work that can be a future goes on the [`Executor`]. [`villa::Kind::Unavailable`]
-/// when the system gives no thread.
+/// loop, a test's second thread); background work that can be a future goes on the [`Executor`]. F gets the thread's
+/// [`Blocking`] token: the thread is its own, so it may block. [`villa::Kind::Unavailable`] when the system gives no
+/// thread.
 pub fn spawn_thread<F, T>(name: &str, f: F) -> villa::Result<std::thread::JoinHandle<T>>
 where
-    F: FnOnce() -> T + Send + 'static,
+    F: FnOnce(&Blocking) -> T + Send + 'static,
     T: Send + 'static,
 {
     spawn_thread_with_stack(name, None, f)
@@ -62,14 +68,14 @@ pub fn spawn_thread_with_stack<F, T>(
     f: F,
 ) -> villa::Result<std::thread::JoinHandle<T>>
 where
-    F: FnOnce() -> T + Send + 'static,
+    F: FnOnce(&Blocking) -> T + Send + 'static,
     T: Send + 'static,
 {
     let mut b = std::thread::Builder::new().name(name.to_string());
     if let Some(bytes) = stack {
         b = b.stack_size(bytes);
     }
-    b.spawn(f).map_err(|e| {
+    b.spawn(move || f(&Blocking::new())).map_err(|e| {
         villa::Error::unavailable("The editor could not start a thread.")
             .with_detail(format!("starting thread {name}"))
             .with_source(e)
@@ -271,29 +277,30 @@ where
 }
 
 /// F on a blocking thread of the runtime the caller is running in, as a task named NAME. The caller is inside a wait
-/// for the thread ([`wait`]'s hook) from now until it has the result, or drops or detaches the task.
+/// for the thread ([`wait`]'s hook) from now until it has the result, or drops or detaches the task. F gets the
+/// [`Blocking`] token: a blocking thread may block.
 #[track_caller]
 pub fn spawn_blocking<F, T>(name: &'static str, f: F) -> Task<T>
 where
-    F: FnOnce() -> T + Send + 'static,
+    F: FnOnce(&Blocking) -> T + Send + 'static,
     T: Send + 'static,
 {
     Task {
         name,
         waiting: Mutex::new(wait::begin()),
-        handle: Some(tokio::task::spawn_blocking(f)),
+        handle: Some(tokio::task::spawn_blocking(move || f(&Blocking::new()))),
     }
 }
 
 /// F on this thread, from sync code inside a task on a multi-thread runtime: the runtime moves this worker's other
-/// work to a new thread while F runs, and this thread may not be a worker after it.  Panics on a current-thread
-/// runtime, as tokio's own does.  [`wait`]'s leave hook is told first.
+/// work to a new thread while F runs, and this thread may not be a worker after it. F gets the [`Blocking`] token for
+/// that reason. Panics on a current-thread runtime, as tokio's own does. [`wait`]'s leave hook is told first.
 pub fn block_in_place<F, R>(f: F) -> R
 where
-    F: FnOnce() -> R,
+    F: FnOnce(&Blocking) -> R,
 {
     wait::leave();
-    tokio::task::block_in_place(f)
+    tokio::task::block_in_place(move || f(&Blocking::new()))
 }
 
 /// A spawned task. Awaiting it gives its output, or an error: [`villa::Kind::Cancelled`] when it was cancelled,

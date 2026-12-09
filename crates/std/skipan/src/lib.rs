@@ -511,18 +511,18 @@ fn fs_error(path: &Path, e: eitri::FsError) -> villa::Error {
     .with_detail(e.to_string())
 }
 
-fn read_file(path: &Path) -> villa::Result<Option<Vec<u8>>> {
+fn read_file(b: &saman::Blocking, path: &Path) -> villa::Result<Option<Vec<u8>>> {
     use std::os::fd::AsFd;
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(villa::Error::invalid("A settings path names no file.")
             .with_detail(path.display().to_string()));
     };
-    let dir = match eitri::open_path(parent, eitri::Kind::Dir) {
+    let dir = match eitri::open_path(b, parent, eitri::Kind::Dir) {
         Ok(d) => d,
         Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(fs_error(path, e)),
     };
-    match eitri::read_regular(dir.fd.as_fd(), Path::new(name), 1 << 20) {
+    match eitri::read_regular(b, dir.fd.as_fd(), Path::new(name), 1 << 20) {
         Ok(b) => Ok(Some(b)),
         Err(eitri::FsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(fs_error(path, e)),
@@ -530,10 +530,14 @@ fn read_file(path: &Path) -> villa::Result<Option<Vec<u8>>> {
 }
 
 /// The file's text, or empty for a file that is not there yet.
-fn read_text(reader: Option<&FileReader>, path: &Path) -> villa::Result<String> {
+fn read_text(
+    b: &saman::Blocking,
+    reader: Option<&FileReader>,
+    path: &Path,
+) -> villa::Result<String> {
     let bytes = match reader {
         Some(r) => r(path)?,
-        None => read_file(path)?,
+        None => read_file(b, path)?,
     };
     match bytes {
         Some(b) => String::from_utf8(b).map_err(|_| {
@@ -767,7 +771,13 @@ impl Settings {
     /// Set KEY at LEVEL (user or machine: the file, atomically; built-in and setup are refused). A level of a project,
     /// stream, language, document or pane is set with [`Settings::set_scoped`], an override with
     /// [`Settings::set_override`].
-    pub fn set(&self, key: &str, value: Value, level: Level) -> villa::Result<()> {
+    pub fn set(
+        &self,
+        b: &saman::Blocking,
+        key: &str,
+        value: Value,
+        level: Level,
+    ) -> villa::Result<()> {
         if level.takes_id() {
             return Err(villa::Error::invalid(format!(
                 "The {level} level needs the id it applies to: use {}.",
@@ -778,13 +788,14 @@ impl Settings {
                 }
             )));
         }
-        self.set_at(key, value, level, "", Source::Runtime)
+        self.set_at(b, key, value, level, "", Source::Runtime)
     }
 
     /// Set KEY at a level that takes an id, for the project, stream, language, document or pane named SCOPE_ID. A
     /// project level with a file is written to it.
     pub fn set_scoped(
         &self,
+        b: &saman::Blocking,
         key: &str,
         value: Value,
         level: Level,
@@ -796,7 +807,7 @@ impl Settings {
             )));
         }
         check_id(scope_id)?;
-        self.set_at(key, value, level, scope_id, Source::Runtime)
+        self.set_at(b, key, value, level, scope_id, Source::Runtime)
     }
 
     /// Remove what [`Settings::set_scoped`] put for KEY at the stream, language, document or pane level LEVEL, for the id
@@ -853,6 +864,7 @@ impl Settings {
     /// asked (shown as `override (editor: ORIGIN)`).
     pub fn set_override(
         &self,
+        b: &saman::Blocking,
         key: &str,
         value: Value,
         project: Option<&str>,
@@ -862,6 +874,7 @@ impl Settings {
             check_id(p)?;
         }
         self.set_at(
+            b,
             key,
             value,
             Level::Override,
@@ -901,6 +914,7 @@ impl Settings {
     /// built-in one: that is refused.
     pub fn set_by_extension(
         &self,
+        b: &saman::Blocking,
         extension: &str,
         key: &str,
         value: Value,
@@ -916,6 +930,7 @@ impl Settings {
             return Err(villa::Error::invalid("The scope id is empty."));
         }
         self.set_at(
+            b,
             key,
             value,
             level,
@@ -926,6 +941,7 @@ impl Settings {
 
     fn set_at(
         &self,
+        b: &saman::Blocking,
         key: &str,
         value: Value,
         level: Level,
@@ -972,7 +988,11 @@ impl Settings {
         let mut next = (*g.cur).clone();
         if let Some(spec) = spec {
             // a file level is written first: a failed write leaves memory as it was
-            let text = file::edit(&read_text(g.readers.get(&level), &spec.path)?, key, &value)?;
+            let text = file::edit(
+                &read_text(b, g.readers.get(&level), &spec.path)?,
+                key,
+                &value,
+            )?;
             eitri::replace_file(&spec.path, text.as_bytes())
                 .map_err(|e| fs_error(&spec.path, e))?;
             let parsed = file::read(
@@ -1012,12 +1032,12 @@ impl Settings {
     /// Read every attached file again (a missing file is an empty level). A file that cannot be read keeps its level as
     /// it was and is reported; so is each entry that could not be read, and each entry a restriction skipped. Watchers
     /// hear of every key that changed, for the global stack and for each project.
-    pub fn reload(&self) -> villa::Result<Vec<String>> {
+    pub fn reload(&self, b: &saman::Blocking) -> villa::Result<Vec<String>> {
         let mut g = self.lock();
         let mut next = (*g.cur).clone();
         let mut problems = Vec::new();
         for ((level, tag), spec) in g.files.clone() {
-            let text = match read_text(g.readers.get(&level), &spec.path) {
+            let text = match read_text(b, g.readers.get(&level), &spec.path) {
                 Ok(t) => t,
                 Err(e) => {
                     problems.push(format!("{}: {e}", spec.path.display()));

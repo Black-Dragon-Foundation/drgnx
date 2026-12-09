@@ -619,9 +619,13 @@ impl api::settings::Api for Editor {
         };
         let value: Value = serde_json::from_str(&value)
             .map_err(|_| err(ErrorKind::Invalid, "The value is not JSON."))?;
-        self.settings
-            .set_by_extension(&caller.extension, &key, value, level, &scope_id)
-            .map_err(fail)
+        // the generated `Api` gives no token: an extension's call runs on the host's own thread, which no runtime owns
+        let settings = &mut self.settings;
+        saman::entry(|b| {
+            settings.set_by_extension(b, &caller.extension, &key, value, level, &scope_id)
+        })
+        .map_err(fail)?
+        .map_err(fail)
     }
 
     /// The level a value comes from, and no more: a file's path is the user's business.

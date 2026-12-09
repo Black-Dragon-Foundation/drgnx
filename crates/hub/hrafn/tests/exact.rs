@@ -4,7 +4,7 @@
 //!
 //! test-pattern: pure (D) over a real repository in a temp dir: git lists and hashes, the store is the real one.
 
-use hrafn::exact::{Case, Conflict, ExactAnswer, ExactQuery, Skip, check, edit_set, scan};
+use hrafn::exact::{Case, Conflict, ExactAnswer, ExactQuery, Skip, check, edit_set};
 use hrafn::files::Caller;
 use hrafn::{CodeStore, Config, GitCli, Listed, Snapshot, View, list, refresh};
 use std::path::{Path, PathBuf};
@@ -45,7 +45,9 @@ impl Repo {
         }
         git(&root, &["add", "-A", "-f"]);
         git(&root, &["commit", "-q", "--allow-empty", "-m", "one"]);
-        let store = crate::open_store(&dir.path().join("code.db")).unwrap();
+        let store = crate::open_store_on(&dir.path().join("code.db"))
+            .await
+            .unwrap();
         let r = Repo {
             _dir: dir,
             root,
@@ -55,15 +57,19 @@ impl Repo {
         r
     }
 
-    fn listed(&self) -> Vec<Listed> {
-        list(&self.root, &GitCli, &Config::default(), &ALLOW_ALL).unwrap()
+    /// The listing of the checkout, as the hub lists it, on the blocking class.
+    pub(crate) async fn listed(&self) -> Vec<Listed> {
+        let root = self.root.clone();
+        crate::on_class(move |b| list(b, &root, &GitCli, &Config::default(), &ALLOW_ALL))
+            .await
+            .unwrap()
     }
 
     pub(crate) async fn index(&self) {
         let root = self.root.clone();
         refresh(
             &self.store,
-            &self.listed(),
+            &self.listed().await,
             &move |p: &str| std::fs::read(root.join(p)),
             &[],
         )
@@ -76,7 +82,9 @@ impl Repo {
     }
 
     pub(crate) async fn scan(&self, q: &ExactQuery) -> ExactAnswer {
-        scan(&*self.snap().await, &self.root, &GitCli, &ALLOW_ALL, q).unwrap()
+        crate::scan_on(&self.snap().await, &self.root, ALLOW_ALL, q, None)
+            .await
+            .unwrap()
     }
 }
 
@@ -273,7 +281,9 @@ fn an_ignored_file_on_the_deny_list_never_answers() {
                 include_ignored: true,
                 ..text("needle")
             };
-            let a = scan(&snap, &r.root, &GitCli, &deny, &q).unwrap();
+            let a = crate::scan_on(&snap, &r.root, deny, &q, None)
+                .await
+                .unwrap();
             let paths: Vec<&str> = a.hits.iter().map(|h| h.path.as_str()).collect();
             assert_eq!(paths, ["a.rs", "build/out.txt"], "{caller:?}");
             assert!(a.complete, "a refused file is not a gap: {a:?}");
@@ -289,7 +299,9 @@ fn a_file_changed_since_the_snapshot_is_moved() {
         let r = Repo::new(&[("a.txt", b"needle\n"), ("b.txt", b"needle\n")]).await;
         let snap = r.snap().await;
         write(&r.root, "b.txt", b"other\nneedle now\n");
-        let a = scan(&snap, &r.root, &GitCli, &ALLOW_ALL, &text("needle")).unwrap();
+        let a = crate::scan_on(&snap, &r.root, ALLOW_ALL, &text("needle"), None)
+            .await
+            .unwrap();
         assert_eq!(at(&a), [("a.txt".to_string(), 1)]);
         assert_eq!(a.moved, ["b.txt"]);
         assert!(!a.complete, "a moved file leaves the answer incomplete");

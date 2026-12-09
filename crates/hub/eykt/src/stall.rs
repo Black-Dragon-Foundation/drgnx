@@ -73,6 +73,7 @@ where
 /// A stall's line, or none: the heartbeat LATE past THRESHOLD, or a poll in HELD (each already held past it), names
 /// each held thread's task, how long, and its kernel state.
 fn report(
+    b: &saman::Blocking,
     late: Duration,
     threshold: Duration,
     held: &[(String, i64, String, u128)],
@@ -88,7 +89,7 @@ fn report(
     Some(
         held.iter()
             .map(|(thread, tid, task, ms)| {
-                format!("{thread} in {task} for {ms} ms ({})", kernel(*tid))
+                format!("{thread} in {task} for {ms} ms ({})", kernel(b, *tid))
             })
             .collect::<Vec<_>>()
             .join("; "),
@@ -97,12 +98,12 @@ fn report(
 
 /// The kernel's view of thread TID: its state, wait channel and syscall line (what a sync call waits in); Linux only.
 /// `ratatoskr debug stacks` reads every thread of the hub's through it.
-pub fn kernel(tid: i64) -> String {
+pub fn kernel(b: &saman::Blocking, tid: i64) -> String {
     if !cfg!(target_os = "linux") {
         return "no kernel view off Linux".into();
     }
     let read = |f: &str| {
-        eitri::fs::read_to_string(format!("/proc/self/task/{tid}/{f}"))
+        eitri::fs::read_to_string(b, format!("/proc/self/task/{tid}/{f}"))
             .map(|s| s.trim().to_owned())
             .unwrap_or_default()
     };
@@ -119,13 +120,13 @@ pub fn kernel(tid: i64) -> String {
 
 /// LINE appended to `DRGNX_RATATOSKR_STALL_FILE` too, when set (with the hub's pid and the wall time): a run whose
 /// hubs' logs go with their folders (conformance roots, perf sessions) keeps its stalls there.
-fn also_to(line: &str) {
+fn also_to(b: &saman::Blocking, line: &str) {
     use std::io::Write;
     let Some(path) = std::env::var_os("DRGNX_RATATOSKR_STALL_FILE") else {
         return;
     };
     let at = crate::clock::wall_secs();
-    if let Ok(mut f) = eitri::fs::append(path, true) {
+    if let Ok(mut f) = eitri::fs::append(b, path, true) {
         annall::done(
             writeln!(f, "{at:.3} pid {} {line}", std::process::id()),
             "writeln",
@@ -180,8 +181,9 @@ fn start_to(
 ) -> Watchdog {
     let stopped = Arc::new(AtomicBool::new(false));
     let stop = stopped.clone();
-    let tell = move |line: String| {
-        also_to(&line);
+    // on the checking thread, with its token
+    let tell = move |b: &saman::Blocking, line: String| {
+        also_to(b, &line);
         if let Some(s) = &seen {
             lock(s).push(line);
         }
@@ -207,7 +209,7 @@ fn start_to(
         });
     }
     let watched = beats.clone();
-    let spawned = saman::spawn_thread("ratatoskr-stall", move || {
+    let spawned = saman::spawn_thread("ratatoskr-stall", move |b| {
         // since when the stall being reported began, and how many looks in a row found a canary late
         let mut stalled: Option<stund::real::Instant> = None;
         let mut late_looks = 0u32;
@@ -223,32 +225,32 @@ fn start_to(
                 .unwrap_or(Duration::ZERO);
             // a poll held past the threshold is a held worker even while the other one keeps its canary ticking
             let held = holders(threshold);
-            let verdict = report(late, threshold, &held);
+            let verdict = report(b, late, threshold, &held);
             late_looks = if verdict.is_some() { late_looks + 1 } else { 0 };
             match (stalled, verdict) {
                 // one late look is a thread that was not scheduled: a stall is two in a row
                 (None, Some(_)) if late_looks >= 2 => {
                     // every poll in progress, however short: a task waiting on a lock names the one holding it
-                    let mut line = report(Duration::MAX, threshold, &holders(Duration::ZERO))
+                    let mut line = report(b, Duration::MAX, threshold, &holders(Duration::ZERO))
                         .unwrap_or_default();
                     if frames {
                         // where each long-held thread is now: the code that holds it, not only its kernel wait
                         for (thread, tid, _, _) in holders(threshold) {
                             line.push_str(&format!(
                                 "; frames of {thread}: {}",
-                                self::frames::top(tid)
+                                self::frames::top(b, tid)
                             ));
                         }
                     }
                     stalled = Some(crate::clock::real_now());
                     let late_ms = late.as_millis();
                     tracing::warn!(late_ms = late_ms as u64, held = line, "the runtime stalled");
-                    tell(format!("stalled: late {late_ms} ms; {line}"));
+                    tell(b, format!("stalled: late {late_ms} ms; {line}"));
                 }
                 (Some(since), None) => {
                     let lasted = since.elapsed().as_millis();
                     tracing::warn!(lasted_ms = lasted as u64, "the runtime stall ended");
-                    tell(format!("ended after {lasted} ms"));
+                    tell(b, format!("ended after {lasted} ms"));
                     stalled = None;
                 }
                 _ => {}

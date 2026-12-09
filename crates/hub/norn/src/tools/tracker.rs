@@ -270,11 +270,12 @@ pub(super) async fn caller_of(
                     let dir = home.clone();
                     // git that cannot answer is an error here, never "no project" (nothing is kept: the next call
                     // asks again)
-                    let p =
-                        saman::spawn_blocking("project-resolve", move || project::resolve(&dir))
-                            .await
-                            .map_err(|e| format!("the project of {}: {e}", home.display()))?
-                            .map_err(|e| format!("the project of {}: {e}", home.display()))?;
+                    let p = saman::spawn_blocking("project-resolve", move |b| {
+                        project::resolve(b, &dir)
+                    })
+                    .await
+                    .map_err(|e| format!("the project of {}: {e}", home.display()))?
+                    .map_err(|e| format!("the project of {}: {e}", home.display()))?;
                     saman::lock(coord.projects()).insert(home.clone(), p.clone());
                     p
                 }
@@ -1315,8 +1316,8 @@ impl RichTool for NoteAdd {
 /// answers.
 async fn head_of(home: Option<&Path>) -> Option<String> {
     let dir = home?.to_path_buf();
-    saman::spawn_blocking("note-head", move || {
-        match project::git(&dir, &["rev-parse", "HEAD"]) {
+    saman::spawn_blocking("note-head", move |b| {
+        match project::git(b, &dir, &["rev-parse", "HEAD"]) {
             Ok(head) => head.map(|s| s.trim().to_owned()),
             // a note goes on without its commit, and the log says why
             Err(e) => {

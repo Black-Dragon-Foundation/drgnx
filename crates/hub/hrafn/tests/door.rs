@@ -63,38 +63,41 @@ fn s(v: &[&str]) -> Vec<String> {
 
 #[test]
 fn head_reads_symref_and_detached() {
-    for (name, d) in doors() {
-        let t = tmp();
-        let r = t.path();
-        init(r);
-        assert_eq!(
-            d.head(r).unwrap(),
-            Head {
-                id: None,
-                symref: Some("refs/heads/main".into())
-            },
-            "{name}: unborn"
-        );
-        write(r, &[("a.txt", "a\n")]);
-        let c = commit(r, "one");
-        assert_eq!(
-            d.head(r).unwrap(),
-            Head {
-                id: Some(c.clone()),
-                symref: Some("refs/heads/main".into())
-            },
-            "{name}: on a branch"
-        );
-        git(r, &["checkout", "-q", "--detach"]);
-        assert_eq!(
-            d.head(r).unwrap(),
-            Head {
-                id: Some(c),
-                symref: None
-            },
-            "{name}: detached"
-        );
-    }
+    saman::entry(|b| {
+        for (name, d) in doors() {
+            let t = tmp();
+            let r = t.path();
+            init(r);
+            assert_eq!(
+                d.head(b, r).unwrap(),
+                Head {
+                    id: None,
+                    symref: Some("refs/heads/main".into())
+                },
+                "{name}: unborn"
+            );
+            write(r, &[("a.txt", "a\n")]);
+            let c = commit(r, "one");
+            assert_eq!(
+                d.head(b, r).unwrap(),
+                Head {
+                    id: Some(c.clone()),
+                    symref: Some("refs/heads/main".into())
+                },
+                "{name}: on a branch"
+            );
+            git(r, &["checkout", "-q", "--detach"]);
+            assert_eq!(
+                d.head(b, r).unwrap(),
+                Head {
+                    id: Some(c),
+                    symref: None
+                },
+                "{name}: detached"
+            );
+        }
+    })
+    .unwrap();
 }
 
 /// A gitlink of a commit that is not in the repository (a submodule entry without its clone).
@@ -113,139 +116,148 @@ fn add_gitlink(r: &Path, path: &str) {
 
 #[test]
 fn ls_tree_lists_blobs_and_skips_gitlinks() {
-    for (name, d) in doors() {
-        let t = tmp();
-        let r = t.path();
-        init(r);
-        write(r, &[("a.txt", "a\n"), ("d/e/b.rs", "fn b() {}\n")]);
-        std::os::unix::fs::symlink("a.txt", r.join("ln")).unwrap();
-        git(r, &["add", "-A"]);
-        add_gitlink(r, "sub");
-        git(r, &["commit", "-q", "-m", "one"]);
-        let c = out(r, &["rev-parse", "HEAD"]);
-        let got = d.ls_tree(r, &c).unwrap();
-        let want: Vec<(String, u32, String)> = ["a.txt", "d/e/b.rs", "ln"]
-            .iter()
-            .map(|p| {
-                let mode = if *p == "ln" { 0o120000 } else { 0o100644 };
-                (
-                    p.to_string(),
-                    mode,
-                    out(r, &["rev-parse", &format!("HEAD:{p}")]),
-                )
-            })
-            .collect();
-        let got: Vec<(String, u32, String)> =
-            got.into_iter().map(|e| (e.path, e.mode, e.blob)).collect();
-        assert_eq!(got, want, "{name}");
-    }
+    saman::entry(|b| {
+        for (name, d) in doors() {
+            let t = tmp();
+            let r = t.path();
+            init(r);
+            write(r, &[("a.txt", "a\n"), ("d/e/b.rs", "fn b() {}\n")]);
+            std::os::unix::fs::symlink("a.txt", r.join("ln")).unwrap();
+            git(r, &["add", "-A"]);
+            add_gitlink(r, "sub");
+            git(r, &["commit", "-q", "-m", "one"]);
+            let c = out(r, &["rev-parse", "HEAD"]);
+            let got = d.ls_tree(b, r, &c).unwrap();
+            let want: Vec<(String, u32, String)> = ["a.txt", "d/e/b.rs", "ln"]
+                .iter()
+                .map(|p| {
+                    let mode = if *p == "ln" { 0o120000 } else { 0o100644 };
+                    (
+                        p.to_string(),
+                        mode,
+                        out(r, &["rev-parse", &format!("HEAD:{p}")]),
+                    )
+                })
+                .collect();
+            let got: Vec<(String, u32, String)> =
+                got.into_iter().map(|e| (e.path, e.mode, e.blob)).collect();
+            assert_eq!(got, want, "{name}");
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn gitlinks_and_renames_handled() {
-    for (name, d) in doors() {
-        let t = tmp();
-        let r = t.path();
-        init(r);
-        write(
-            r,
-            &[
-                ("a.txt", "same\n"),
-                ("d/b.txt", "one\n"),
-                ("k.txt", "keep\n"),
-            ],
-        );
-        let c1 = commit(r, "one");
-        let a = out(r, &["rev-parse", "HEAD:a.txt"]);
-        let b1 = out(r, &["rev-parse", "HEAD:d/b.txt"]);
-        git(r, &["mv", "a.txt", "c.txt"]);
-        write(r, &[("d/b.txt", "two\n")]);
-        git(r, &["add", "-A"]);
-        add_gitlink(r, "sub");
-        git(r, &["commit", "-q", "-m", "two"]);
-        let c2 = out(r, &["rev-parse", "HEAD"]);
-        let b2 = out(r, &["rev-parse", "HEAD:d/b.txt"]);
-        let f = |blob: &str| {
-            Some(Obj {
-                mode: 0o100644,
-                blob: blob.to_string(),
-            })
-        };
-        assert_eq!(
-            d.tree_diff(r, &c1, &c2).unwrap(),
-            vec![
-                TreeChange {
-                    path: "a.txt".into(),
-                    old: f(&a),
-                    new: None
-                },
-                TreeChange {
-                    path: "c.txt".into(),
-                    old: None,
-                    new: f(&a)
-                },
-                TreeChange {
-                    path: "d/b.txt".into(),
-                    old: f(&b1),
-                    new: f(&b2)
-                },
-            ],
-            "{name}: a rename is a deletion and an addition; the gitlink gives nothing"
-        );
-        assert_eq!(
-            d.tree_diff(r, &c2, &c2).unwrap(),
-            vec![],
-            "{name}: same commit"
-        );
-    }
+    saman::entry(|b| {
+        for (name, d) in doors() {
+            let t = tmp();
+            let r = t.path();
+            init(r);
+            write(
+                r,
+                &[
+                    ("a.txt", "same\n"),
+                    ("d/b.txt", "one\n"),
+                    ("k.txt", "keep\n"),
+                ],
+            );
+            let c1 = commit(r, "one");
+            let a = out(r, &["rev-parse", "HEAD:a.txt"]);
+            let b1 = out(r, &["rev-parse", "HEAD:d/b.txt"]);
+            git(r, &["mv", "a.txt", "c.txt"]);
+            write(r, &[("d/b.txt", "two\n")]);
+            git(r, &["add", "-A"]);
+            add_gitlink(r, "sub");
+            git(r, &["commit", "-q", "-m", "two"]);
+            let c2 = out(r, &["rev-parse", "HEAD"]);
+            let b2 = out(r, &["rev-parse", "HEAD:d/b.txt"]);
+            let f = |blob: &str| {
+                Some(Obj {
+                    mode: 0o100644,
+                    blob: blob.to_string(),
+                })
+            };
+            assert_eq!(
+                d.tree_diff(b, r, &c1, &c2).unwrap(),
+                vec![
+                    TreeChange {
+                        path: "a.txt".into(),
+                        old: f(&a),
+                        new: None
+                    },
+                    TreeChange {
+                        path: "c.txt".into(),
+                        old: None,
+                        new: f(&a)
+                    },
+                    TreeChange {
+                        path: "d/b.txt".into(),
+                        old: f(&b1),
+                        new: f(&b2)
+                    },
+                ],
+                "{name}: a rename is a deletion and an addition; the gitlink gives nothing"
+            );
+            assert_eq!(
+                d.tree_diff(b, r, &c2, &c2).unwrap(),
+                vec![],
+                "{name}: same commit"
+            );
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn stat_status_reports_dirty_and_untracked() {
-    for (name, d) in doors() {
-        let t = tmp();
-        let r = t.path();
-        init(r);
-        let files = ["a.txt", "b.txt", "c.txt", "e.txt", ".gitignore"];
-        write(
-            r,
-            &[
-                ("a.txt", "a\n"),
-                ("b.txt", "b\n"),
-                ("c.txt", "c\n"),
-                ("e.txt", "e\n"),
-                (".gitignore", "*.log\n"),
-            ],
-        );
-        backdate(r, &files);
-        commit(r, "one");
-        write(
-            r,
-            &[
-                ("a.txt", "a changed\n"),
-                ("u.txt", "u\n"),
-                ("i.log", "i\n"),
-                ("n/x.txt", "x\n"),
-            ],
-        );
-        std::fs::remove_file(r.join("b.txt")).unwrap();
-        write(r, &[("c.txt", "c staged\n")]);
-        git(r, &["add", "c.txt"]);
-        backdate(r, &["c.txt"]);
-        // `c.txt` is staged with a backdated stat: only index-against-HEAD finds it; a re-add keeps the index stat right
-        git(r, &["add", "c.txt"]);
-        std::fs::create_dir(r.join("inner")).unwrap();
-        init(&r.join("inner"));
-        write(r, &[("inner/z.txt", "z\n")]);
-        assert_eq!(
-            d.stat_status(r).unwrap(),
-            Status {
-                dirty: s(&["a.txt", "b.txt", "c.txt"]),
-                untracked: s(&["n/x.txt", "u.txt"])
-            },
-            "{name}"
-        );
-    }
+    saman::entry(|b| {
+        for (name, d) in doors() {
+            let t = tmp();
+            let r = t.path();
+            init(r);
+            let files = ["a.txt", "b.txt", "c.txt", "e.txt", ".gitignore"];
+            write(
+                r,
+                &[
+                    ("a.txt", "a\n"),
+                    ("b.txt", "b\n"),
+                    ("c.txt", "c\n"),
+                    ("e.txt", "e\n"),
+                    (".gitignore", "*.log\n"),
+                ],
+            );
+            backdate(r, &files);
+            commit(r, "one");
+            write(
+                r,
+                &[
+                    ("a.txt", "a changed\n"),
+                    ("u.txt", "u\n"),
+                    ("i.log", "i\n"),
+                    ("n/x.txt", "x\n"),
+                ],
+            );
+            std::fs::remove_file(r.join("b.txt")).unwrap();
+            write(r, &[("c.txt", "c staged\n")]);
+            git(r, &["add", "c.txt"]);
+            backdate(r, &["c.txt"]);
+            // `c.txt` is staged with a backdated stat: only index-against-HEAD finds it; a re-add keeps the index stat right
+            git(r, &["add", "c.txt"]);
+            std::fs::create_dir(r.join("inner")).unwrap();
+            init(&r.join("inner"));
+            write(r, &[("inner/z.txt", "z\n")]);
+            assert_eq!(
+                d.stat_status(b, r).unwrap(),
+                Status {
+                    dirty: s(&["a.txt", "b.txt", "c.txt"]),
+                    untracked: s(&["n/x.txt", "u.txt"])
+                },
+                "{name}"
+            );
+        }
+    })
+    .unwrap();
 }
 
 /// `.gitattributes` naming each conversion, and paths that have none.
@@ -254,20 +266,23 @@ const ATTRS: &str = "a.txt filter=mark\nb.txt text\nc.txt eol=crlf\nd.txt ident\
 
 #[test]
 fn filtered_names_conversion_attributes() {
-    for (name, d) in doors() {
-        let t = tmp();
-        let r = t.path();
-        init(r);
-        write(r, &[(".gitattributes", ATTRS)]);
-        let all = s(&[
-            "a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt", "h.txt", "x.rs",
-        ]);
-        assert_eq!(
-            d.filtered(r, &all).unwrap(),
-            s(&["a.txt", "b.txt", "c.txt", "d.txt", "g.txt", "h.txt"]),
-            "{name}"
-        );
-    }
+    saman::entry(|b| {
+        for (name, d) in doors() {
+            let t = tmp();
+            let r = t.path();
+            init(r);
+            write(r, &[(".gitattributes", ATTRS)]);
+            let all = s(&[
+                "a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt", "h.txt", "x.rs",
+            ]);
+            assert_eq!(
+                d.filtered(b, r, &all).unwrap(),
+                s(&["a.txt", "b.txt", "c.txt", "d.txt", "g.txt", "h.txt"]),
+                "{name}"
+            );
+        }
+    })
+    .unwrap();
 }
 
 /// A marker script: appends its name to `marker` and passes stdin through (a clean or smudge filter must answer).
@@ -301,140 +316,146 @@ fn git_dir_snapshot(r: &Path) -> Vec<(PathBuf, std::time::SystemTime, u64)> {
 
 #[test]
 fn gix_door_runs_no_filters_or_hooks() {
-    let t = tmp();
-    let r = t.path().join("repo");
-    let bin = t.path().join("bin");
-    std::fs::create_dir_all(&r).unwrap();
-    std::fs::create_dir_all(&bin).unwrap();
-    let marker = t.path().join("marker");
-    let r = r.as_path();
-    init(r);
-    write(
-        r,
-        &[
-            (".gitattributes", "*.txt filter=mark\n"),
-            ("f.txt", "x\n"),
-            ("p.rs", "fn p() {}\n"),
-        ],
-    );
-    commit(r, "one");
-    let clean = marker_script(&bin, "clean", &marker);
-    let smudge = marker_script(&bin, "smudge", &marker);
-    let process = marker_script(&bin, "process", &marker);
-    let fsmonitor = marker_script(&bin, "fsmonitor", &marker);
-    for (k, v) in [
-        ("filter.mark.clean", &clean),
-        ("filter.mark.smudge", &smudge),
-        ("filter.mark.process", &process),
-        ("core.fsmonitor", &fsmonitor),
-    ] {
-        git(r, &["config", k, v.to_str().unwrap()]);
-    }
-    git(r, &["config", "filter.mark.required", "true"]);
-    for hook in [
-        "pre-commit",
-        "post-checkout",
-        "post-index-change",
-        "reference-transaction",
-        "pre-auto-gc",
-        "fsmonitor-watchman",
-    ] {
-        marker_script(&r.join(".git/hooks"), hook, &marker);
-    }
-    // a dirty, a new and a racy file, so a status or a refresh would have to read and filter them
-    write(r, &[("f.txt", "x dirty\n"), ("n.txt", "new\n")]);
-    match std::fs::remove_file(&marker) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => panic!("the marker: {e}"),
-    }
-    let before = git_dir_snapshot(r);
-    let index_before = std::fs::read(r.join(".git/index")).unwrap();
+    saman::entry(|b| {
+        let t = tmp();
+        let r = t.path().join("repo");
+        let bin = t.path().join("bin");
+        std::fs::create_dir_all(&r).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let marker = t.path().join("marker");
+        let r = r.as_path();
+        init(r);
+        write(
+            r,
+            &[
+                (".gitattributes", "*.txt filter=mark\n"),
+                ("f.txt", "x\n"),
+                ("p.rs", "fn p() {}\n"),
+            ],
+        );
+        commit(r, "one");
+        let clean = marker_script(&bin, "clean", &marker);
+        let smudge = marker_script(&bin, "smudge", &marker);
+        let process = marker_script(&bin, "process", &marker);
+        let fsmonitor = marker_script(&bin, "fsmonitor", &marker);
+        for (k, v) in [
+            ("filter.mark.clean", &clean),
+            ("filter.mark.smudge", &smudge),
+            ("filter.mark.process", &process),
+            ("core.fsmonitor", &fsmonitor),
+        ] {
+            git(r, &["config", k, v.to_str().unwrap()]);
+        }
+        git(r, &["config", "filter.mark.required", "true"]);
+        for hook in [
+            "pre-commit",
+            "post-checkout",
+            "post-index-change",
+            "reference-transaction",
+            "pre-auto-gc",
+            "fsmonitor-watchman",
+        ] {
+            marker_script(&r.join(".git/hooks"), hook, &marker);
+        }
+        // a dirty, a new and a racy file, so a status or a refresh would have to read and filter them
+        write(r, &[("f.txt", "x dirty\n"), ("n.txt", "new\n")]);
+        match std::fs::remove_file(&marker) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => panic!("the marker: {e}"),
+        }
+        let before = git_dir_snapshot(r);
+        let index_before = std::fs::read(r.join(".git/index")).unwrap();
 
-    let d = GixDoor;
-    let head = d.head(r).unwrap();
-    let c = head.id.clone().unwrap();
-    d.ls_tree(r, &c).unwrap();
-    d.tree_diff(r, &c, &c).unwrap();
-    let st = d.stat_status(r).unwrap();
-    assert!(st.dirty.contains(&"f.txt".to_string()), "{st:?}");
-    let paths = s(&["f.txt", "n.txt", "p.rs"]);
-    let blobs = d.blobs(r, &paths).unwrap();
-    d.filtered(r, &paths).unwrap();
-    let g = d.as_git();
-    g.ls_files(r).unwrap();
-    g.blobs(r, &paths).unwrap();
-    g.nested(r).unwrap();
-    g.generated(r, &paths).unwrap();
-    g.head(r).unwrap();
+        let d = GixDoor;
+        let head = d.head(b, r).unwrap();
+        let c = head.id.clone().unwrap();
+        d.ls_tree(b, r, &c).unwrap();
+        d.tree_diff(b, r, &c, &c).unwrap();
+        let st = d.stat_status(b, r).unwrap();
+        assert!(st.dirty.contains(&"f.txt".to_string()), "{st:?}");
+        let paths = s(&["f.txt", "n.txt", "p.rs"]);
+        let blobs = d.blobs(b, r, &paths).unwrap();
+        d.filtered(b, r, &paths).unwrap();
+        let g = d.as_git();
+        g.ls_files(b, r).unwrap();
+        g.blobs(b, r, &paths).unwrap();
+        g.nested(b, r).unwrap();
+        g.generated(b, r, &paths).unwrap();
+        g.head(b, r).unwrap();
 
-    assert!(
-        !marker.exists(),
-        "ran: {}",
-        eitri::read_string(&marker, 4 << 20).unwrap_or_default()
-    );
-    assert_eq!(git_dir_snapshot(r), before, "the gitdir is unchanged");
-    assert_eq!(std::fs::read(r.join(".git/index")).unwrap(), index_before);
-    assert!(
-        blobs[0].uncertain && blobs[1].uncertain,
-        "filtered paths are uncertain: {blobs:?}"
-    );
-    assert!(!blobs[2].uncertain, "{blobs:?}");
+        assert!(
+            !marker.exists(),
+            "ran: {}",
+            eitri::read_string(&marker, 4 << 20).unwrap_or_default()
+        );
+        assert_eq!(git_dir_snapshot(r), before, "the gitdir is unchanged");
+        assert_eq!(std::fs::read(r.join(".git/index")).unwrap(), index_before);
+        assert!(
+            blobs[0].uncertain && blobs[1].uncertain,
+            "filtered paths are uncertain: {blobs:?}"
+        );
+        assert!(!blobs[2].uncertain, "{blobs:?}");
 
-    // the marker works: git itself runs the filter on the same file (and fails: the marker is no filter protocol)
-    drop(crate::gitfx::out(r, &["hash-object", "f.txt"]));
-    assert!(
-        marker.exists(),
-        "the clean filter writes the marker when git runs it"
-    );
+        // the marker works: git itself runs the filter on the same file (and fails: the marker is no filter protocol)
+        drop(crate::gitfx::out(r, &["hash-object", "f.txt"]));
+        assert!(
+            marker.exists(),
+            "the clean filter writes the marker when git runs it"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn raw_hash_equals_hash_object_no_filters() {
-    let t = tmp();
-    let r = t.path();
-    init(r);
-    git(r, &["config", "filter.up.clean", "tr a-z A-Z"]);
-    git(r, &["config", "core.autocrlf", "false"]);
-    write(
-        r,
-        &[
-            (
-                ".gitattributes",
-                "f.txt filter=up\nc.txt text eol=crlf\nk.txt ident\n",
-            ),
-            ("f.txt", "lower\n"),
-            ("c.txt", "one\r\ntwo\r\n"),
-            ("k.txt", "$Id$\n"),
-            ("p.rs", "fn p() {}\n"),
-        ],
-    );
-    std::os::unix::fs::symlink("p.rs", r.join("ln")).unwrap();
-    let paths = s(&["f.txt", "c.txt", "k.txt", "p.rs", "ln"]);
-    let got = GixDoor.blobs(r, &paths).unwrap();
-    for (p, b) in paths.iter().zip(&got) {
-        let want = if p == "ln" {
-            // a link's blob is its target, as git stores it
-            let o = crate::gitfx::out_with(
-                r,
-                &["hash-object", "--no-filters", "--stdin"],
-                &[],
-                b"p.rs".to_vec(),
-            );
-            String::from_utf8_lossy(&o.stdout).trim().to_string()
-        } else {
-            out(r, &["hash-object", "--no-filters", p])
-        };
-        assert_eq!(b.id, want, "{p}");
-    }
-    assert_eq!(
-        got.iter().map(|b| b.uncertain).collect::<Vec<_>>(),
-        [true, true, true, false, false],
-        "{got:?}"
-    );
-    // the cli door hashes with filters, as the base does; its blobs are never uncertain
-    let cli: Vec<Blob> = GitCli.blobs(r, &s(&["f.txt", "p.rs"])).unwrap();
-    assert_eq!(cli[0].id, out(r, &["hash-object", "f.txt"]));
-    assert_ne!(cli[0].id, got[0].id, "the filter changes the cli blob");
-    assert!(cli.iter().all(|b| !b.uncertain));
+    saman::entry(|b2| {
+        let t = tmp();
+        let r = t.path();
+        init(r);
+        git(r, &["config", "filter.up.clean", "tr a-z A-Z"]);
+        git(r, &["config", "core.autocrlf", "false"]);
+        write(
+            r,
+            &[
+                (
+                    ".gitattributes",
+                    "f.txt filter=up\nc.txt text eol=crlf\nk.txt ident\n",
+                ),
+                ("f.txt", "lower\n"),
+                ("c.txt", "one\r\ntwo\r\n"),
+                ("k.txt", "$Id$\n"),
+                ("p.rs", "fn p() {}\n"),
+            ],
+        );
+        std::os::unix::fs::symlink("p.rs", r.join("ln")).unwrap();
+        let paths = s(&["f.txt", "c.txt", "k.txt", "p.rs", "ln"]);
+        let got = GixDoor.blobs(b2, r, &paths).unwrap();
+        for (p, b) in paths.iter().zip(&got) {
+            let want = if p == "ln" {
+                // a link's blob is its target, as git stores it
+                let o = crate::gitfx::out_with(
+                    r,
+                    &["hash-object", "--no-filters", "--stdin"],
+                    &[],
+                    b"p.rs".to_vec(),
+                );
+                String::from_utf8_lossy(&o.stdout).trim().to_string()
+            } else {
+                out(r, &["hash-object", "--no-filters", p])
+            };
+            assert_eq!(b.id, want, "{p}");
+        }
+        assert_eq!(
+            got.iter().map(|b| b.uncertain).collect::<Vec<_>>(),
+            [true, true, true, false, false],
+            "{got:?}"
+        );
+        // the cli door hashes with filters, as the base does; its blobs are never uncertain
+        let cli: Vec<Blob> = GitCli.blobs(b2, r, &s(&["f.txt", "p.rs"])).unwrap();
+        assert_eq!(cli[0].id, out(r, &["hash-object", "f.txt"]));
+        assert_ne!(cli[0].id, got[0].id, "the filter changes the cli blob");
+        assert!(cli.iter().all(|b| !b.uncertain));
+    })
+    .unwrap();
 }

@@ -38,6 +38,8 @@ pub struct Runner<'a> {
     /// stops at its own `within_ms`).
     deadline: Instant,
     bound_s: u64,
+    /// [`Runner::end`] ran: its hubs, helpers and containers are gone.
+    ended: bool,
 }
 
 type R<T = ()> = Result<T, String>;
@@ -107,7 +109,12 @@ fn root_variable_in(obj: &Map<String, Value>) -> Option<&'static str> {
 /// Run `scenario`; the error says which step failed and why, and (a row not `pending`) when each step ran and how
 /// long it took, with the end of each hub's logs: what a red that will not come again needs, kept before every hub,
 /// helper and root is gone.
-pub(crate) fn run_scenario(cfg: &Config, s: &Scenario, perf: &mut Vec<(String, Vec<f64>)>) -> R {
+pub(crate) fn run_scenario(
+    b: &saman::Blocking,
+    cfg: &Config,
+    s: &Scenario,
+    perf: &mut Vec<(String, Vec<f64>)>,
+) -> R {
     let mut r = Runner {
         cfg,
         hubs: vec![],
@@ -121,36 +128,47 @@ pub(crate) fn run_scenario(cfg: &Config, s: &Scenario, perf: &mut Vec<(String, V
         editor: Editor::default(),
         deadline: Instant::now() + Duration::from_secs(s.bound_s),
         bound_s: s.bound_s,
+        ended: false,
     };
-    let start = Instant::now();
-    let mut timing = Vec::new();
-    for (i, step) in s.steps.iter().enumerate() {
-        let at = start.elapsed();
-        let ran = r.within_bound("").and_then(|()| r.step(step));
-        timing.push(format!(
-            "  {:>3} {:<16} at {:>7} ms, took {:>6} ms",
-            i + 1,
-            step.verb,
-            at.as_millis(),
-            (start.elapsed() - at).as_millis()
-        ));
-        if let Err(e) = ran {
-            let mut why = format!("step {} ({}): {e}", i + 1, step.verb);
-            if s.pending.is_none() {
-                why.push_str(&r.failure_notes(&timing));
-                why.push_str(&r.failure_answers(&s.on_failure));
+    let ran = r.scenario(b, s);
+    r.end(b);
+    ran
+}
+
+impl Runner<'_> {
+    /// The scenario's steps, then its hubs' stall check: [`run_scenario`]'s result, before [`Runner::end`].
+    fn scenario(&mut self, b: &saman::Blocking, s: &Scenario) -> R {
+        let r = self;
+        let start = Instant::now();
+        let mut timing = Vec::new();
+        for (i, step) in s.steps.iter().enumerate() {
+            let at = start.elapsed();
+            let ran = r.within_bound("").and_then(|()| r.step(b, step));
+            timing.push(format!(
+                "  {:>3} {:<16} at {:>7} ms, took {:>6} ms",
+                i + 1,
+                step.verb,
+                at.as_millis(),
+                (start.elapsed() - at).as_millis()
+            ));
+            if let Err(e) = ran {
+                let mut why = format!("step {} ({}): {e}", i + 1, step.verb);
+                if s.pending.is_none() {
+                    why.push_str(&r.failure_notes(b, &timing));
+                    why.push_str(&r.failure_answers(b, &s.on_failure));
+                }
+                return Err(why);
             }
-            return Err(why);
         }
-    }
-    // a hub that held a runtime thread with a task fails the scenario, even when every step passed
-    let roots = r.hubs.iter().map(|h| &h.root).chain(r.active_root.as_ref());
-    for root in roots {
-        if let Some(said) = hub::stalls(root) {
-            return Err(format!("a hub stalled: {said}"));
+        // a hub that held a runtime thread with a task fails the scenario, even when every step passed
+        let roots = r.hubs.iter().map(|h| &h.root).chain(r.active_root.as_ref());
+        for root in roots {
+            if let Some(said) = hub::stalls(b, root) {
+                return Err(format!("a hub stalled: {said}"));
+            }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 /// How many lines of each hub's logs a failure keeps.
@@ -159,13 +177,13 @@ const FAILURE_LOG_LINES: usize = 60;
 /// What the hub's threads are doing (state letter, kernel wait channel, name) and the machine's load, for a failure
 /// that names a silent hub: an expect that sees nothing within its real time is either a hub that waits on something
 /// or a machine too busy to run it, and these lines tell which.  Best effort: nothing where `/proc` is not there.
-fn proc_waits(pid: u32) -> String {
+fn proc_waits(b: &saman::Blocking, pid: u32) -> String {
     let mut out = String::new();
-    if let Ok(load) = eitri::fs::read_sys_to_string("/proc", "/proc/loadavg") {
+    if let Ok(load) = eitri::fs::read_sys_to_string(b, "/proc", "/proc/loadavg") {
         out.push_str(&format!("load average: {}\n", load.trim()));
     }
     let read = |p: String| {
-        eitri::fs::read_sys_to_string("/proc", p)
+        eitri::fs::read_sys_to_string(b, "/proc", p)
             .unwrap_or_default()
             .trim()
             .to_owned()
@@ -208,7 +226,7 @@ impl Runner<'_> {
     }
 
     /// The steps' TIMING and the end of each hub's logs (its stderr and its own `hub-*.jsonl`), for a failure.
-    fn failure_notes(&self, timing: &[String]) -> String {
+    fn failure_notes(&self, b: &saman::Blocking, timing: &[String]) -> String {
         let mut notes = format!(
             "\nthe steps (from the scenario's start):\n{}",
             timing.join("\n")
@@ -218,9 +236,9 @@ impl Runner<'_> {
                 "\nhub {} (pid {}), its stderr's last lines:\n{}\nits log's last lines:\n{}\nwhat it waits on:\n{}",
                 h.name,
                 h.pid,
-                h.log_tail_n(FAILURE_LOG_LINES),
-                h.jsonl_tail_n(FAILURE_LOG_LINES),
-                proc_waits(h.pid)
+                h.log_tail_n(b, FAILURE_LOG_LINES),
+                h.jsonl_tail_n(b, FAILURE_LOG_LINES),
+                proc_waits(b, h.pid)
             ));
         }
         // the processes the row spawned as connections (`spawn_conn`, a bridge): their stderr, which goes to the root,
@@ -233,14 +251,14 @@ impl Runner<'_> {
             let err = root
                 .as_ref()
                 .map(|r| r.path().join(format!("spawn-conn-{name}.err")))
-                .and_then(|p| eitri::fs::read_to_string(&p).ok())
+                .and_then(|p| eitri::fs::read_to_string(b, &p).ok())
                 .unwrap_or_default();
             let lines: Vec<&str> = err.lines().collect();
             let from = lines.len().saturating_sub(FAILURE_LOG_LINES);
             notes.push_str(&format!(
                 "\nconnection {name} (pid {pid}), its stderr's last lines:\n{}\nwhat it waits on:\n{}",
                 lines[from..].join("\n"),
-                proc_waits(pid)
+                proc_waits(b, pid)
             ));
         }
         notes
@@ -248,7 +266,7 @@ impl Runner<'_> {
 
     /// The hub's answers to the row's `on_failure` ASKS, each sent on its connection (default `c`) and waited for
     /// [`FAILURE_ASK_MS`] by its id; an ask that cannot be sent or is not answered says so.
-    fn failure_answers(&mut self, asks: &[Map<String, Value>]) -> String {
+    fn failure_answers(&mut self, b: &saman::Blocking, asks: &[Map<String, Value>]) -> String {
         let mut out = String::new();
         for a in asks {
             let idx = self.hub_index(None).ok();
@@ -266,6 +284,7 @@ impl Runner<'_> {
                     Ok(()) => {
                         let mut caps = Captures::default();
                         match conn.expect(
+                            b,
                             &json!({"id": json["id"]}),
                             Duration::from_millis(FAILURE_ASK_MS),
                             &mut caps,
@@ -288,18 +307,21 @@ const FAILURE_ASK_MS: u64 = 3000;
 /// How much of each `on_failure` answer a failure keeps.
 const FAILURE_ANSWER_CHARS: usize = 6000;
 
-impl Drop for Runner<'_> {
-    fn drop(&mut self) {
+impl Runner<'_> {
+    /// The scenario's end: its connections closed, its hubs (and those `ensure` started detached in its roots) stopped,
+    /// its helpers killed and reaped, and the containers its runs and hubs left in its roots' podman stores removed.
+    /// [`run_scenario`] calls it on every path; the drop only reports a runner that was not ended.
+    fn end(&mut self, b: &saman::Blocking) {
         self.conns.clear();
         for h in &mut self.hubs {
             h.terminate();
         }
         // hubs `ensure` started detached, in the roots of this scenario
         for h in &self.hubs {
-            hub::stop_detached(&h.root);
+            hub::stop_detached(b, &h.root);
         }
         if let Some(r) = &self.active_root {
-            hub::stop_detached(r);
+            hub::stop_detached(b, r);
         }
         for c in self.spawned.values_mut() {
             // a helper that already exited is the usual case at the end of a scenario
@@ -311,8 +333,26 @@ impl Drop for Runner<'_> {
         roots.extend(&self.active_root);
         for (i, r) in roots.iter().enumerate() {
             if !roots[..i].iter().any(|o| Arc::ptr_eq(o, r)) {
-                hub::remove_containers(r);
+                hub::remove_containers(b, r);
             }
+        }
+        self.ended = true;
+    }
+}
+
+impl Drop for Runner<'_> {
+    /// No blocking work here: [`Runner::end`] does it. A runner dropped without its end left its hubs, helpers and
+    /// containers behind: that is reported, and in a debug build (the harness's own tests) it panics, unless the
+    /// thread already unwinds.
+    fn drop(&mut self) {
+        if self.ended {
+            return;
+        }
+        annall::err_line(
+            "domr: a scenario's runner was dropped without its end: its hubs, helpers and containers stay",
+        );
+        if cfg!(debug_assertions) && !std::thread::panicking() {
+            panic!("a scenario's runner was dropped without Runner::end");
         }
     }
 }
@@ -387,14 +427,14 @@ fn signal_number(name: &str) -> R<i32> {
 }
 
 /// A process's start time as the system prints it (to tell a pid reused later from the process captured).
-pub fn start_time(pid: u32) -> Option<String> {
-    if let Ok(stat) = eitri::fs::read_sys_to_string("/proc", format!("/proc/{pid}/stat")) {
+pub fn start_time(b: &saman::Blocking, pid: u32) -> Option<String> {
+    if let Ok(stat) = eitri::fs::read_sys_to_string(b, "/proc", format!("/proc/{pid}/stat")) {
         let after = stat.rsplit_once(')')?.1;
         return after.split_whitespace().nth(19).map(str::to_string);
     }
     let out = Command::new("ps")
         .args(["-o", "lstart=", "-p", &pid.to_string()])
-        .output()
+        .output(b)
         .ok()?;
     let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!t.is_empty()).then_some(t)
@@ -439,7 +479,7 @@ fn query_rows(db: &urdr::Connection, sql: &str) -> urdr::Result<Value> {
 }
 
 /// PATH given to (UID, GID): root does it itself, anyone else through passwordless `$SUDO -n chown`.
-fn chown(path: &str, (uid, gid): (u32, u32)) -> R {
+fn chown(b: &saman::Blocking, path: &str, (uid, gid): (u32, u32)) -> R {
     if unsafe { libc::geteuid() } == 0 {
         return std::os::unix::fs::chown(path, Some(uid), Some(gid))
             .map_err(|e| format!("chown {path}: {e}"));
@@ -447,7 +487,7 @@ fn chown(path: &str, (uid, gid): (u32, u32)) -> R {
     let sudo = std::env::var("SUDO").unwrap_or_else(|_| "sudo".into());
     let ok = Command::new(&sudo)
         .args(["-n", "chown", &format!("{uid}:{gid}"), path])
-        .status()
+        .status(b)
         .is_ok_and(|s| s.success());
     if ok {
         Ok(())
@@ -456,15 +496,15 @@ fn chown(path: &str, (uid, gid): (u32, u32)) -> R {
     }
 }
 
-fn is_zombie(pid: u32) -> bool {
-    if let Ok(stat) = eitri::fs::read_sys_to_string("/proc", format!("/proc/{pid}/stat")) {
+fn is_zombie(b: &saman::Blocking, pid: u32) -> bool {
+    if let Ok(stat) = eitri::fs::read_sys_to_string(b, "/proc", format!("/proc/{pid}/stat")) {
         return stat
             .rsplit_once(')')
             .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'));
     }
     Command::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
-        .output()
+        .output(b)
         .is_ok_and(|o| {
             String::from_utf8_lossy(&o.stdout)
                 .trim_start()
@@ -544,9 +584,9 @@ fn proc_strings(_pid: u32, _environ: bool) -> R<Vec<String>> {
 /// non-dumpable process looks like from outside (`PR_SET_DUMPABLE 0`).  Where the harness has the capability (root on
 /// a CI host), which sees through it, `cat` reads under `setpriv` without it, as `run`'s `drop_ptrace` does.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn environ_refused(pid: u32) -> R {
+fn environ_refused(b: &saman::Blocking, pid: u32) -> R {
     let path = format!("/proc/{pid}/environ");
-    let read = if crate::scenario::ptrace_effective() {
+    let read = if crate::scenario::ptrace_effective(b) {
         let out = Command::new("setpriv")
             .args([
                 "--inh-caps=-sys_ptrace",
@@ -555,7 +595,7 @@ fn environ_refused(pid: u32) -> R {
                 "cat",
                 &path,
             ])
-            .output()
+            .output(b)
             .map_err(|e| format!("cannot run setpriv: {e}"))?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         if out.status.success() {
@@ -806,9 +846,9 @@ impl Runner<'_> {
         Ok(PathBuf::from(self.text(idx, step, key)?))
     }
 
-    fn rename(&mut self, step: &Step) -> R {
+    fn rename(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let (from, to) = (self.path_of(step, "from")?, self.path_of(step, "to")?);
-        eitri::fs::rename(&from, &to)
+        eitri::fs::rename(b, &from, &to)
             .map_err(|e| format!("{} -> {}: {e}", from.display(), to.display()))
     }
 
@@ -854,28 +894,28 @@ impl Runner<'_> {
         }
     }
 
-    fn process_alive(&mut self, name: Option<&str>, pid: u32) -> bool {
+    fn process_alive(&mut self, b: &saman::Blocking, name: Option<&str>, pid: u32) -> bool {
         if let Some(h) = self.hubs.iter_mut().find(|h| h.pid == pid) {
             return h.exited().is_none();
         }
         if let Some(c) = name.and_then(|n| self.spawned.get_mut(n)) {
             return c.try_wait().ok().flatten().is_none();
         }
-        if unsafe { libc::kill(pid as i32, 0) } != 0 || is_zombie(pid) {
+        if unsafe { libc::kill(pid as i32, 0) } != 0 || is_zombie(b, pid) {
             return false;
         }
         match name
             .and_then(|n| self.caps.0.get(&format!("{n}_start")))
             .and_then(Value::as_str)
         {
-            Some(want) => start_time(pid).is_some_and(|t| t == want),
+            Some(want) => start_time(b, pid).is_some_and(|t| t == want),
             None => true,
         }
     }
 
     // ------------------------------------------------------------ steps
 
-    fn step(&mut self, step: &Step) -> R {
+    fn step(&mut self, b: &saman::Blocking, step: &Step) -> R {
         if self.hubs.is_empty()
             && self.active_root.is_none()
             && !matches!(step.verb.as_str(), "root" | "start")
@@ -886,26 +926,26 @@ impl Runner<'_> {
             ));
         }
         match step.verb.as_str() {
-            "start" => self.start(step),
+            "start" => self.start(b, step),
             "root" => {
                 self.active_root = Some(Root::new()?);
                 Ok(())
             }
-            "rename" => self.rename(step),
+            "rename" => self.rename(b, step),
             "remove" => self.remove(step),
             "install_bin" => self.install_bin(step),
-            "run" => self.run(step),
-            "spawn" => self.spawn(step),
-            "connect" => self.connect(step),
-            "hello" => self.hello(step),
-            "chmod" => self.chmod(step),
-            "send" => self.send(step),
+            "run" => self.run(b, step),
+            "spawn" => self.spawn(b, step),
+            "connect" => self.connect(b, step),
+            "hello" => self.hello(b, step),
+            "chmod" => self.chmod(b, step),
+            "send" => self.send(b, step),
             "pause" => {
                 self.conn(step)?.pause();
                 Ok(())
             }
-            "expect" | "expect_next" => self.expect(step),
-            "poll" => self.poll(step),
+            "expect" | "expect_next" => self.expect(b, step),
+            "poll" => self.poll(b, step),
             "expect_closed" => {
                 let silent = step
                     .obj
@@ -917,20 +957,20 @@ impl Runner<'_> {
             }
             "expect_silent" => self.conn(step)?.expect_silent(ms(&step.obj, "for_ms", 300)),
             "count_events" => self.count_events(step),
-            "kill" => self.kill(step),
-            "expect_exit" => self.expect_exit(step),
-            "file" => self.file(step),
-            "proc" => self.proc(step),
-            "write_file" => self.write_file(step),
-            "journal" => self.journal(step),
-            "sqlite" => self.sqlite(step),
-            "pid" => self.pid(step),
-            "class_matrix" => self.class_matrix(step),
-            "bad_params" => self.bad_params(step),
-            "measure" => self.measure(step),
+            "kill" => self.kill(b, step),
+            "expect_exit" => self.expect_exit(b, step),
+            "file" => self.file(b, step),
+            "proc" => self.proc(b, step),
+            "write_file" => self.write_file(b, step),
+            "journal" => self.journal(b, step),
+            "sqlite" => self.sqlite(b, step),
+            "pid" => self.pid(b, step),
+            "class_matrix" => self.class_matrix(b, step),
+            "bad_params" => self.bad_params(b, step),
+            "measure" => self.measure(b, step),
             "spawn_conn" => self.spawn_conn(step),
             "sql_expect" => self.sql_expect(step),
-            "capture_file" => self.capture_file(step),
+            "capture_file" => self.capture_file(b, step),
             "db_digest" => self.db_digest(step),
             "http" => self.http(step),
             "expect_http" => self.expect_http(step),
@@ -990,7 +1030,7 @@ impl Runner<'_> {
             .ok_or_else(|| format!("no connection named {name:?}"))
     }
 
-    fn start(&mut self, step: &Step) -> R {
+    fn start(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let name = str_of(&step.obj, "hub").unwrap_or("hub").to_string();
         let same = str_of(&step.obj, "same_root_as")
             .map(|n| self.hub_index(Some(n)))
@@ -1033,22 +1073,25 @@ impl Runner<'_> {
             .map(|(k, v)| (k, pre_sub(v)))
             .collect();
         self.started += 1;
-        let mut hub = Hub::start(StartSpec {
-            name: &name,
-            root,
-            bin: &bin,
-            args,
-            env,
-            parent_pid: std::process::id(),
-            index: self.started,
-        })?;
+        let mut hub = Hub::start(
+            b,
+            StartSpec {
+                name: &name,
+                root,
+                bin: &bin,
+                args,
+                env,
+                parent_pid: std::process::id(),
+                index: self.started,
+            },
+        )?;
         let ready = if step
             .obj
             .get("wait")
             .and_then(Value::as_bool)
             .unwrap_or(true)
         {
-            hub.wait_ready(Duration::from_secs(10))
+            hub.wait_ready(b, Duration::from_secs(10))
         } else {
             Ok(())
         };
@@ -1059,6 +1102,7 @@ impl Runner<'_> {
     /// Run the program with ARGS in ROOT, COPIES at once, and wait for all (30 s): each one's exit code and output.
     fn run_copies(
         &mut self,
+        b: &saman::Blocking,
         bin: &Path,
         args: &[String],
         env: &BTreeMap<String, String>,
@@ -1107,8 +1151,8 @@ impl Runner<'_> {
             };
             done.push((
                 status.code(),
-                eitri::fs::read_to_string(&out_path).unwrap_or_default(),
-                eitri::fs::read_to_string(&err_path).unwrap_or_default(),
+                eitri::fs::read_to_string(b, &out_path).unwrap_or_default(),
+                eitri::fs::read_to_string(b, &err_path).unwrap_or_default(),
             ));
         }
         Ok(done)
@@ -1119,7 +1163,7 @@ impl Runner<'_> {
     /// `concurrent` N starts N copies at once; `retry_ms` tries again until `expect_code` and `expect_stdout` hold.
     /// `drop_ptrace` runs it without `CAP_SYS_PTRACE` when the harness has it (root on a CI host): under `setpriv`
     /// (a row with it is skipped where `setpriv` is missing, `scenario::gate`).
-    fn run(&mut self, step: &Step) -> R {
+    fn run(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let hub_name = str_of(&step.obj, "hub");
         let idx = match hub_name {
             Some(n) => Some(self.hub_index(Some(n))?),
@@ -1133,7 +1177,7 @@ impl Runner<'_> {
         let mut bin = self.bin(step, &root)?;
         let mut args = self.strings(idx, step, "args")?;
         if step.obj.get("drop_ptrace").and_then(Value::as_bool) == Some(true)
-            && crate::scenario::ptrace_effective()
+            && crate::scenario::ptrace_effective(b)
         {
             let mut wrapped: Vec<String> =
                 ["--inh-caps=-sys_ptrace", "--bounding-set=-sys_ptrace", "--"]
@@ -1148,7 +1192,7 @@ impl Runner<'_> {
             std::process::id().to_string(),
         )];
         extra.extend(self.env_pairs(idx, step)?);
-        let env = root.base_env(extra);
+        let env = root.base_env(b, extra);
         let copies = step
             .obj
             .get("concurrent")
@@ -1156,7 +1200,7 @@ impl Runner<'_> {
             .unwrap_or(1);
         let retry_until = Instant::now() + ms(&step.obj, "retry_ms", 0);
         loop {
-            let outs = self.run_copies(&bin, &args, &env, &root, copies)?;
+            let outs = self.run_copies(b, &bin, &args, &env, &root, copies)?;
             match self.check_run(idx, step, &outs) {
                 Ok(()) => return Ok(()),
                 Err(_) if Instant::now() < retry_until => {
@@ -1214,7 +1258,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn spawn(&mut self, step: &Step) -> R {
+    fn spawn(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let argv = self.strings(None, step, "argv")?;
         let (prog, rest) = argv.split_first().ok_or("\"argv\" needs a program")?;
         // capture_stdout {regex, name}: the first stdout line that matches, within 5 s, becomes the capture `name`
@@ -1253,14 +1297,14 @@ impl Runner<'_> {
             }
         }
         self.caps.0.insert(name.clone(), json!(child.id()));
-        if let Some(t) = start_time(child.id()) {
+        if let Some(t) = start_time(b, child.id()) {
             self.caps.0.insert(format!("{name}_start"), json!(t));
         }
         self.spawned.insert(name, child);
         Ok(())
     }
 
-    fn connect(&mut self, step: &Step) -> R {
+    fn connect(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(str_of(&step.obj, "hub"))?;
         let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
         let hub = &self.hubs[idx];
@@ -1283,10 +1327,10 @@ impl Runner<'_> {
         let mut conn = match who {
             "user" | "service" | "raw" => Conn::open(&path, Duration::from_secs(2))?,
             "other-uid" => {
-                if !crate::scenario::sudo_available() {
+                if !crate::scenario::sudo_available(b) {
                     return Err("\"other-uid\" needs root or passwordless sudo".into());
                 }
-                Conn::open_as_other_uid(&path, hub.root.path())?
+                Conn::open_as_other_uid(b, &path, hub.root.path())?
             }
             other => {
                 return Err(format!(
@@ -1299,12 +1343,12 @@ impl Runner<'_> {
         if who == "user" {
             let cap = self.hubs[idx].cap();
             let conn = self.conns.get_mut(&name).expect("just inserted");
-            Self::do_hello(conn, &cap, &HelloSpec::user(), &mut self.caps, None)?;
+            Self::do_hello(b, conn, &cap, &HelloSpec::user(), &mut self.caps, None)?;
         }
         Ok(())
     }
 
-    fn hello(&mut self, step: &Step) -> R {
+    fn hello(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(str_of(&step.obj, "hub")).ok();
         let proof = match str_of(&step.obj, "proof").unwrap_or("valid") {
             "valid" => Proof::Valid,
@@ -1334,20 +1378,21 @@ impl Runner<'_> {
             .conns
             .get_mut(&name)
             .ok_or_else(|| format!("no connection named {name:?}"))?;
-        Self::do_hello(conn, &cap, &spec, &mut self.caps, capture.as_deref())
+        Self::do_hello(b, conn, &cap, &spec, &mut self.caps, capture.as_deref())
     }
 
     /// The v1 hello macro: read the challenge, send `hello` with the proof, check the class and (for a valid proof) the hub's proof.
     fn do_hello(
+        b: &saman::Blocking,
         conn: &mut Conn,
         cap_file: &Path,
         spec: &HelloSpec,
         caps: &mut Captures,
         capture: Option<&str>,
     ) -> R {
-        let hub_nonce = conn.challenge(Duration::from_secs(5))?;
+        let hub_nonce = conn.challenge(b, Duration::from_secs(5))?;
         let client_nonce = random_hex(16);
-        let cap = eitri::fs::read_to_string(cap_file)
+        let cap = eitri::fs::read_to_string(b, cap_file)
             .map(|t| t.trim().to_string())
             .unwrap_or_default();
         let id = conn.next_id;
@@ -1378,6 +1423,7 @@ impl Runner<'_> {
             .ok()
             .map_or(json!(id), |v| v["id"].clone());
         let reply = conn.expect(
+            b,
             &json!({"id": reply_id}),
             Duration::from_secs(5),
             &mut Captures::default(),
@@ -1420,7 +1466,7 @@ impl Runner<'_> {
 
     /// `chmod`: `mode` (octal) and/or `owner`: `"other"` gives PATH to uid and gid 65534, `"self"` back to this
     /// process's (root does it itself; anyone else through passwordless `$SUDO chown`, so the row needs `sudo`).
-    fn chmod(&mut self, step: &Step) -> R {
+    fn chmod(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(str_of(&step.obj, "hub")).ok();
         let path = self.text(idx, step, "path")?;
         let owner = str_of(&step.obj, "owner");
@@ -1434,7 +1480,7 @@ impl Runner<'_> {
         if owner == Some("self")
             && let Some(ids) = ids
         {
-            chown(&path, ids)?;
+            chown(b, &path, ids)?;
         }
         if let Some(mode) = str_of(&step.obj, "mode") {
             let bits = u32::from_str_radix(mode, 8).map_err(|_| format!("bad mode {mode:?}"))?;
@@ -1446,12 +1492,12 @@ impl Runner<'_> {
         if owner == Some("other")
             && let Some(ids) = ids
         {
-            chown(&path, ids)?;
+            chown(b, &path, ids)?;
         }
         Ok(())
     }
 
-    fn send(&mut self, step: &Step) -> R {
+    fn send(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let (data, newline): (Vec<u8>, bool) = if let Some(j) = step.obj.get("json") {
             (
@@ -1465,15 +1511,18 @@ impl Runner<'_> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             (self.text(idx, step, "raw")?.into_bytes(), nl)
-        } else if let Some(b) = step.obj.get("bytes").and_then(Value::as_object) {
-            let fill = str_of(b, "fill").unwrap_or("a");
-            let n = b
+        } else if let Some(bytes) = step.obj.get("bytes").and_then(Value::as_object) {
+            let fill = str_of(bytes, "fill").unwrap_or("a");
+            let n = bytes
                 .get("n")
                 .and_then(Value::as_u64)
                 .ok_or("bytes needs \"n\"")? as usize;
             (
                 fill.repeat(n).into_bytes(),
-                b.get("newline").and_then(Value::as_bool).unwrap_or(true),
+                bytes
+                    .get("newline")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
             )
         } else {
             return Err("send needs one of json, raw, bytes".into());
@@ -1504,7 +1553,7 @@ impl Runner<'_> {
         let conn = self.conn(step)?;
         conn.send_bytes(&data)?;
         if let Some((id, requested)) = confirm {
-            conn.settle_pending(id, requested, within)?;
+            conn.settle_pending(b, id, requested, within)?;
         }
         if eof {
             conn.close_write()?;
@@ -1512,7 +1561,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn expect(&mut self, step: &Step) -> R {
+    fn expect(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let pattern = self.subst(
             idx,
@@ -1526,7 +1575,7 @@ impl Runner<'_> {
             .get_mut(&name)
             .ok_or_else(|| format!("no connection named {name:?}"))?;
         if step.verb == "expect" {
-            conn.expect(&pattern, within, &mut self.caps)
+            conn.expect(b, &pattern, within, &mut self.caps)
         } else {
             conn.expect_next(&pattern, within, &mut self.caps)
         }
@@ -1536,7 +1585,7 @@ impl Runner<'_> {
     /// `poll`: send the request `json` on `conn` and take its reply (by id) until one matches `expect`, every
     /// `every_ms` within `within_ms`: state the hub reaches in the background (sessions resumed after a restart),
     /// read back rather than waited for as an event that may have gone before the row subscribed.
-    fn poll(&mut self, step: &Step) -> R {
+    fn poll(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let request = self.subst(
             idx,
@@ -1567,7 +1616,7 @@ impl Runner<'_> {
             conn.send_bytes(line.as_bytes())?;
             let left = deadline.saturating_duration_since(Instant::now());
             // the reply is taken off the connection whether it matches or not, so none piles up for later steps
-            let reply = conn.expect(&json!({ "id": id }), left, &mut Captures::default())?;
+            let reply = conn.expect(b, &json!({ "id": id }), left, &mut Captures::default())?;
             let mut trial = self.caps.clone();
             match matcher::matches(&pattern, &reply, &mut trial) {
                 Ok(()) => {
@@ -1590,9 +1639,9 @@ impl Runner<'_> {
     /// `invalid-params` with a `path`: for `{}` one of the required keys, for the wrong type that key.  `hello`, which
     /// a connection says once, and a method whose classes leave out `user`, go on a fresh connection (no hello: the
     /// service class) each time.
-    fn bad_params(&mut self, step: &Step) -> R {
+    fn bad_params(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let file = self.text(None, step, "registry")?;
-        let text = eitri::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+        let text = eitri::fs::read_to_string(b, &file).map_err(|e| format!("{file}: {e}"))?;
         let reg: Value = serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
         let methods = reg
             .get("methods")
@@ -1636,14 +1685,14 @@ impl Runner<'_> {
                 let answer = if name == "hello" || !user {
                     let mut fresh = Conn::open(&socket, Duration::from_secs(2))?;
                     fresh.send_line(&line, true)?;
-                    fresh.expect(&pattern, within, &mut self.caps)
+                    fresh.expect(b, &pattern, within, &mut self.caps)
                 } else {
                     let conn = self
                         .conns
                         .get_mut(&conn_name)
                         .ok_or_else(|| format!("no connection named {conn_name:?}"))?;
                     conn.send_line(&line, true)?;
-                    conn.expect(&pattern, within, &mut self.caps)
+                    conn.expect(b, &pattern, within, &mut self.caps)
                 };
                 match answer {
                     Err(e) => failed.push(format!("{name} {p}: {e}")),
@@ -1677,9 +1726,9 @@ impl Runner<'_> {
     /// table lists must not get `not-allowed`; any other must.  The hubs are the step's own (started with `args` and
     /// `env`): one for the table, and for each method of `last` (default `restart`, `shutdown`: a user call runs them)
     /// a fresh one per class, so the matrix never ends a hub it still tests.
-    fn class_matrix(&mut self, step: &Step) -> R {
+    fn class_matrix(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let file = self.text(None, step, "table")?;
-        let text = eitri::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+        let text = eitri::fs::read_to_string(b, &file).map_err(|e| format!("{file}: {e}"))?;
         let table: BTreeMap<String, Vec<String>> =
             serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
         let agent = str_of(&step.obj, "agent").map(str::to_string);
@@ -1708,7 +1757,7 @@ impl Runner<'_> {
                 let line = json!({"id": id, "method": method, "params": {}}).to_string();
                 let answer = conn
                     .send_line(&line, true)
-                    .and_then(|()| conn.expect(&json!({ "id": id }), within, &mut r.caps));
+                    .and_then(|()| conn.expect(b, &json!({ "id": id }), within, &mut r.caps));
                 let refused = |a: &Value| a["error"]["code"] == "not-allowed";
                 match answer {
                     Err(e) => failed.push(format!("{method} as {class}: {e}")),
@@ -1721,8 +1770,8 @@ impl Runner<'_> {
                     Ok(_) => {}
                 }
             };
-        let main = self.matrix_hub(&hub_step)?;
-        let mut conns = self.matrix_conns(main, &classes, agent.as_deref())?;
+        let main = self.matrix_hub(b, &hub_step)?;
+        let mut conns = self.matrix_conns(b, main, &classes, agent.as_deref())?;
         for method in table.keys().filter(|m| !last.contains(m)) {
             for &class in &classes {
                 call(self, &mut conns, method.as_str(), class);
@@ -1732,8 +1781,8 @@ impl Runner<'_> {
         self.hubs[main].terminate();
         for method in last.iter().filter(|m| table.contains_key(*m)) {
             for &class in &classes {
-                let fresh = self.matrix_hub(&hub_step)?;
-                let mut conns = self.matrix_conns(fresh, &[class], agent.as_deref())?;
+                let fresh = self.matrix_hub(b, &hub_step)?;
+                let mut conns = self.matrix_conns(b, fresh, &[class], agent.as_deref())?;
                 call(self, &mut conns, method.as_str(), class);
                 drop(conns);
                 self.hubs[fresh].terminate();
@@ -1750,20 +1799,24 @@ impl Runner<'_> {
     }
 
     /// A hub of the class matrix's own (its step's `args` and `env`): its index.
-    fn matrix_hub(&mut self, obj: &Map<String, Value>) -> R<usize> {
+    fn matrix_hub(&mut self, b: &saman::Blocking, obj: &Map<String, Value>) -> R<usize> {
         let mut obj = obj.clone();
         obj.insert("hub".into(), json!(format!("matrix-{}", self.started + 1)));
-        self.start(&Step {
-            line: 0,
-            verb: "start".into(),
-            obj,
-        })?;
+        self.start(
+            b,
+            &Step {
+                line: 0,
+                verb: "start".into(),
+                obj,
+            },
+        )?;
         self.hub_index(None)
     }
 
     /// One connection per class to hub HUB: `user` said a valid hello, `service` nothing, `agent` is AGENT's socket.
     fn matrix_conns<'c>(
         &mut self,
+        b: &saman::Blocking,
         hub: usize,
         classes: &[&'c str],
         agent: Option<&str>,
@@ -1774,7 +1827,14 @@ impl Runner<'_> {
             let conn = match class {
                 "user" => {
                     let mut c = Conn::open(&h.socket, Duration::from_secs(2))?;
-                    Self::do_hello(&mut c, &h.cap(), &HelloSpec::user(), &mut self.caps, None)?;
+                    Self::do_hello(
+                        b,
+                        &mut c,
+                        &h.cap(),
+                        &HelloSpec::user(),
+                        &mut self.caps,
+                        None,
+                    )?;
                     c
                 }
                 "agent" => Conn::open(
@@ -1788,7 +1848,7 @@ impl Runner<'_> {
         Ok(conns)
     }
 
-    fn kill(&mut self, step: &Step) -> R {
+    fn kill(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let pid = self.pid_arg(step)?;
         let sig = signal_number(str_of(&step.obj, "signal").unwrap_or("TERM"))?;
         if unsafe { libc::kill(pid as i32, sig) } != 0 {
@@ -1806,7 +1866,7 @@ impl Runner<'_> {
             let within = Duration::from_secs(10);
             let mut deadline = hub::Deadline::new(within, Some(pid));
             while self.hubs[i].exited().is_none() {
-                if deadline.left().is_zero() {
+                if deadline.left(b).is_zero() {
                     return Err(format!(
                         "the hub {pid} is still running {} ms after a KILL",
                         within.as_millis()
@@ -1818,7 +1878,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn expect_exit(&mut self, step: &Step) -> R {
+    fn expect_exit(&mut self, b: &saman::Blocking, step: &Step) -> R {
         use std::os::unix::process::ExitStatusExt;
         let within = ms(&step.obj, "within_ms", 10000);
         let deadline = Instant::now() + within;
@@ -1835,11 +1895,11 @@ impl Runner<'_> {
                 if let Some(s) = self.hubs[i].exited() {
                     break s;
                 }
-                if hub_deadline.left().is_zero() {
+                if hub_deadline.left(b).is_zero() {
                     return Err(format!(
                         "the hub is still running after {} ms; its log:\n{}",
                         within.as_millis(),
-                        self.hubs[i].jsonl_tail()
+                        self.hubs[i].jsonl_tail(b)
                     ));
                 }
                 stund::sleep_blocking(Duration::from_millis(20));
@@ -1885,7 +1945,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn file(&mut self, step: &Step) -> R {
+    fn file(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let pattern = self.text(idx, step, "path")?;
         let want = step
@@ -1899,7 +1959,7 @@ impl Runner<'_> {
             // "count" N: at least N times
             let need = step.obj.get("count").and_then(Value::as_u64).unwrap_or(1) as usize;
             // a log is written a moment later: wait for it
-            while !eitri::fs::read_to_string(glob_file(&pattern))
+            while !eitri::fs::read_to_string(b, glob_file(&pattern))
                 .is_ok_and(|t| t.matches(text.as_str()).count() >= need)
             {
                 if Instant::now() > deadline {
@@ -1909,7 +1969,7 @@ impl Runner<'_> {
             }
             // "at_most" N: and no more than N times (a line logged once)
             if let Some(most) = step.obj.get("at_most").and_then(Value::as_u64) {
-                let n = eitri::fs::read_to_string(glob_file(&pattern))
+                let n = eitri::fs::read_to_string(b, glob_file(&pattern))
                     .map_or(0, |t| t.matches(text.as_str()).count());
                 if n > most as usize {
                     return Err(format!(
@@ -1930,7 +1990,7 @@ impl Runner<'_> {
         let meta = meta.map_err(|e| format!("{path}: {e}"))?;
         if step.obj.contains_key("lacks") {
             let text = self.text(idx, step, "lacks")?;
-            if eitri::fs::read_to_string(&path).is_ok_and(|t| t.contains(&text)) {
+            if eitri::fs::read_to_string(b, &path).is_ok_and(|t| t.contains(&text)) {
                 return Err(format!("{path} contains {text:?}"));
             }
         }
@@ -1959,7 +2019,7 @@ impl Runner<'_> {
         }
         if let Some(pattern) = step.obj.get("json") {
             let pattern = self.subst(idx, pattern, false);
-            let text = eitri::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+            let text = eitri::fs::read_to_string(b, &path).map_err(|e| format!("{path}: {e}"))?;
             let got: Value =
                 serde_json::from_str(&text).map_err(|e| format!("{path} is not JSON: {e}"))?;
             matcher::matches(&pattern, &got, &mut self.caps).map_err(|e| format!("{path}: {e}"))?;
@@ -1971,7 +2031,7 @@ impl Runner<'_> {
     /// `except_var` NAME exempts the entry `NAME=…` from `lacks`.  `launch_env` is the environment this harness gave
     /// the hub with that pid at exec (`Hub::start`: exactly those variables, nothing inherited).  `refused` (with
     /// `environ`): the read is refused to a process of the same user without `CAP_SYS_PTRACE` (`environ_refused`).
-    fn proc(&mut self, step: &Step) -> R {
+    fn proc(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let pid_text = self.text(idx, step, "pid")?;
         let pid: u32 = pid_text
@@ -1982,7 +2042,7 @@ impl Runner<'_> {
             if part != Some("environ") {
                 return Err("\"refused\" goes with \"part\": \"environ\"".into());
             }
-            return environ_refused(pid);
+            return environ_refused(b, pid);
         }
         let (part, strings) = match part {
             Some("argv") => ("argv", proc_strings(pid, false)?),
@@ -2024,7 +2084,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn write_file(&mut self, step: &Step) -> R {
+    fn write_file(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let path = PathBuf::from(self.text(idx, step, "path")?);
         // "json" writes a JSON value (with `$repeat` expanded: a multi-megabyte answer without a multi-megabyte row)
@@ -2038,9 +2098,9 @@ impl Runner<'_> {
         // An existing file is written where it stands: a row that rewrites a lock file the hub holds must keep its
         // inode (a replaced file would carry no lock), as the `std::fs::write` this step began with did.
         let written = if path.exists() {
-            eitri::fs::write_in_place(&path, text)
+            eitri::fs::write_in_place(b, &path, text)
         } else {
-            eitri::fs::write(&path, text)
+            eitri::fs::write(b, &path, text)
         };
         written.map_err(|e| format!("{}: {e}", path.display()))?;
         if let Some(mode) = str_of(&step.obj, "mode") {
@@ -2058,7 +2118,7 @@ impl Runner<'_> {
     /// none) and `inserted` (default none). A file the hub has no document of starts with a create and the file's text,
     /// `base` (the text on disk the editor opened; default none). The hub takes the
     /// journal by itself; a later row polls for what it made of it.
-    fn journal(&mut self, step: &Step) -> R {
+    fn journal(&mut self, b2: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let root = self.text(idx, step, "root")?;
         let path = self.text(idx, step, "path")?;
@@ -2081,7 +2141,7 @@ impl Runner<'_> {
             .get_mut(&name)
             .ok_or_else(|| format!("no connection named {name:?}"))?;
         conn.send_bytes(format!("{ask}\n").as_bytes())?;
-        let reply = conn.expect(&json!({ "id": id }), within, &mut Captures::default())?;
+        let reply = conn.expect(b2, &json!({ "id": id }), within, &mut Captures::default())?;
         let answer = reply
             .get("result")
             .ok_or_else(|| format!("streams/journal: {reply}"))?;
@@ -2331,7 +2391,7 @@ impl Runner<'_> {
         crate::http::file_grep_absent(&paths, absent.as_bytes())
     }
 
-    fn sqlite(&mut self, step: &Step) -> R {
+    fn sqlite(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let path = PathBuf::from(self.text(idx, step, "path")?);
         if let Some(parent) = path.parent() {
@@ -2341,7 +2401,7 @@ impl Runner<'_> {
         // "sql_file": a file of statements first (a schema's DDL, such as fixtures/work-db.sql)
         if step.obj.contains_key("sql_file") {
             let file = self.text(idx, step, "sql_file")?;
-            let sql = eitri::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
+            let sql = eitri::fs::read_to_string(b, &file).map_err(|e| format!("{file}: {e}"))?;
             urdr::run_script(&db, &sql).map_err(|e| format!("{file}: {e}"))?;
         }
         for sql in self.strings(idx, step, "sql")? {
@@ -2513,7 +2573,7 @@ impl Runner<'_> {
 
     /// `capture_file`: read a JSON file (waiting up to `within_ms`, 5000, for it to exist and parse) and capture the
     /// value at `json_path` (dot-separated keys and array indexes; absent or `$` is the whole file).
-    fn capture_file(&mut self, step: &Step) -> R {
+    fn capture_file(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let path = self.text(idx, step, "path")?;
         let name = str_of(&step.obj, "capture")
@@ -2522,7 +2582,7 @@ impl Runner<'_> {
         let jp = str_of(&step.obj, "json_path").unwrap_or("$");
         let deadline = Instant::now() + ms(&step.obj, "within_ms", 5000);
         loop {
-            let got = eitri::fs::read_to_string(&path)
+            let got = eitri::fs::read_to_string(b, &path)
                 .map_err(|e| format!("{path}: {e}"))
                 .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| format!("{path}: {e}")))
                 .and_then(|v| {
@@ -2541,7 +2601,7 @@ impl Runner<'_> {
         }
     }
 
-    fn pid(&mut self, step: &Step) -> R {
+    fn pid(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let name = str_of(&step.obj, "capture")
             .ok_or("\"capture\" names the pid")?
             .to_string();
@@ -2557,7 +2617,7 @@ impl Runner<'_> {
             .and_then(Value::as_bool)
             .unwrap_or(true);
         let deadline = Instant::now() + ms(&step.obj, "within_ms", 5000);
-        while self.process_alive(Some(&name), pid) != want {
+        while self.process_alive(b, Some(&name), pid) != want {
             if Instant::now() > deadline {
                 return Err(format!(
                     "pid {pid} ({name}) is {} after {} ms",
@@ -2571,7 +2631,7 @@ impl Runner<'_> {
         if want && let Some(stay) = step.obj.get("stays_for_ms").and_then(Value::as_u64) {
             let until = Instant::now() + Duration::from_millis(stay);
             while Instant::now() < until {
-                if !self.process_alive(Some(&name), pid) {
+                if !self.process_alive(b, Some(&name), pid) {
                     return Err(format!("pid {pid} ({name}) ended within {stay} ms"));
                 }
                 stund::sleep_blocking(Duration::from_millis(20));
@@ -2580,7 +2640,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn measure(&mut self, step: &Step) -> R {
+    fn measure(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let name = str_of(&step.obj, "name")
             .ok_or("\"name\" names the measurement")?
             .to_string();
@@ -2611,7 +2671,7 @@ impl Runner<'_> {
             }
             let t = Instant::now();
             for s in &inner {
-                self.step(s)
+                self.step(b, s)
                     .map_err(|e| format!("in {} ({}): {e}", s.verb, name))?;
             }
             samples.push(t.elapsed().as_secs_f64() * 1000.0);
@@ -2663,6 +2723,7 @@ mod tests {
 
     #[test]
     fn a_row_past_its_bound_fails_alone_with_what_it_had_done() {
+        saman::entry(|b| {
         let s = crate::scenario::parse(
             "{\"scenario\": \"t/slow\", \"bound_s\": 1}\n\
              {\"do\": \"root\"}\n\
@@ -2675,7 +2736,7 @@ mod tests {
             scenarios: PathBuf::from("/nonexistent"),
         };
         let mut perf = Vec::new();
-        let e = run_scenario(&cfg, &s, &mut perf).unwrap_err();
+        let e = run_scenario(b, &cfg, &s, &mut perf).unwrap_err();
         assert!(
             e.contains("step 2 (measure)")
                 && e.contains("bound of 1 s ran out in m after ")
@@ -2684,10 +2745,12 @@ mod tests {
             "{e}"
         );
         assert!(perf.is_empty(), "a measure cut short records nothing");
+    }).unwrap();
     }
 
     #[test]
     fn a_root_variable_before_any_root_or_hub_fails_the_row() {
+        saman::entry(|b| {
         // `$ROOT` names a root, which exists once a `root` or a `start` step made it: before that it would stay
         // literal, and a step that writes there makes a directory called `$ROOT` in the working directory
         let cfg = Config {
@@ -2699,7 +2762,7 @@ mod tests {
              {\"do\": \"run\", \"bin\": \"/bin/sh\", \"args\": [\"-c\", \"exit 0\", \"x\", \"$ROOT/a\"], \"expect_code\": 0}\n",
         )
         .unwrap();
-        let e = run_scenario(&cfg, &early, &mut Vec::new()).unwrap_err();
+        let e = run_scenario(b, &cfg, &early, &mut Vec::new()).unwrap_err();
         assert!(
             e.contains("step 1 (run)") && e.contains("$ROOT") && e.contains("`root` or `start`"),
             "{e}"
@@ -2709,7 +2772,8 @@ mod tests {
              {\"do\": \"run\", \"bin\": \"/bin/sh\", \"args\": [\"-c\", \"exit 0\", \"x\", \"$ROOT/a\"], \"expect_code\": 0}\n",
         )
         .unwrap();
-        run_scenario(&cfg, &after, &mut Vec::new()).unwrap();
+        run_scenario(b, &cfg, &after, &mut Vec::new()).unwrap();
+    }).unwrap();
     }
 
     #[test]
@@ -2748,16 +2812,22 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn a_dumpable_process_is_not_refused() {
-        let e = environ_refused(std::process::id()).unwrap_err();
-        assert!(e.contains("is dumpable"), "{e}");
+        saman::entry(|b| {
+            let e = environ_refused(b, std::process::id()).unwrap_err();
+            assert!(e.contains("is dumpable"), "{e}");
+        })
+        .unwrap();
     }
 
     /// A failure that names a silent hub says what its threads wait on and how busy the machine is.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn the_wait_report_names_the_threads_and_the_load() {
-        let r = proc_waits(std::process::id());
-        assert!(r.contains("load average: "), "{r}");
-        assert!(r.contains("  thread ") && r.contains(" wchan "), "{r}");
+        saman::entry(|b| {
+            let r = proc_waits(b, std::process::id());
+            assert!(r.contains("load average: "), "{r}");
+            assert!(r.contains("  thread ") && r.contains(" wchan "), "{r}");
+        })
+        .unwrap();
     }
 }

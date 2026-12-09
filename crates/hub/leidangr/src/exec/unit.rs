@@ -227,11 +227,12 @@ pub fn session_scope(spec: Spec, sid: &str, memory: &str) -> Spec {
 /// The process that leads job ID's scope, found by the scope's fixed name ([`unit_name`]) in the job's slice, with its
 /// start time; none when the scope does not live (its cgroup goes with its last process) or no user systemd runs here.
 #[cfg(target_os = "linux")]
-pub fn scope_leader(id: &str) -> Option<(i32, u64)> {
+pub fn scope_leader(b: &saman::Blocking, id: &str) -> Option<(i32, u64)> {
     if !systemd_user() {
         return None;
     }
-    let scope = crate::runners::local::job_slice_dir(id).join(format!("{}.scope", unit_name(id)));
+    let scope =
+        crate::runners::local::job_slice_dir(b, id).join(format!("{}.scope", unit_name(id)));
     leader_in(&scope)
 }
 
@@ -258,8 +259,8 @@ pub fn same_process(pid: i32, start_time: u64) -> bool {
 }
 
 /// The exit code the wrapper wrote, if it got that far.
-pub fn read_exit(dir: &Path) -> Option<i32> {
-    eitri::fs::read_to_string(dir.join("exit"))
+pub fn read_exit(b: &saman::Blocking, dir: &Path) -> Option<i32> {
+    eitri::fs::read_to_string(b, dir.join("exit"))
         .ok()?
         .trim()
         .parse()
@@ -359,9 +360,12 @@ mod tests {
 
     #[test]
     fn no_exit_file_is_no_exit() {
-        let d = tempfile::tempdir().unwrap();
-        assert_eq!(read_exit(d.path()), None);
-        eitri::fs::write(d.path().join("exit"), "3\n").unwrap();
-        assert_eq!(read_exit(d.path()), Some(3));
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            assert_eq!(read_exit(b, d.path()), None);
+            eitri::fs::write(b, d.path().join("exit"), "3\n").unwrap();
+            assert_eq!(read_exit(b, d.path()), Some(3));
+        })
+        .unwrap();
     }
 }

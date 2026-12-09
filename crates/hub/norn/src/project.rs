@@ -127,25 +127,26 @@ pub(crate) type GitAnswer = villa::Result<Option<String>>;
 /// naming git when git is not the trusted one, cannot start, or takes over [`GIT_TIMEOUT`] (it is killed): no answer
 /// is never read as a "no". `draugr::git`'s overrides, no terminal, stdin closed, a minimal environment. With the
 /// `test-hooks` feature, the hub's seam `DRGNX_TEST_GIT=<program>` runs PROGRAM instead (a git that hangs).
-pub(crate) fn git(dir: &Path, args: &[&str]) -> GitAnswer {
+pub(crate) fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> GitAnswer {
     #[cfg(feature = "test-hooks")]
     if let Some(program) = std::env::var_os("DRGNX_TEST_GIT") {
-        return git_at(Path::new(&program), dir, args, GIT_TIMEOUT);
+        return git_at(b, Path::new(&program), dir, args, GIT_TIMEOUT);
     }
-    let program = draugr::git::git_program().map_err(|e| {
+    let program = draugr::git::git_program(b).map_err(|e| {
         villa::Error::unavailable(format!(
             "git {} in {}: no trusted git: {e}",
             args.join(" "),
             dir.display()
         ))
     })?;
-    git_at(&program.path, dir, args, GIT_TIMEOUT)
+    git_at(b, &program.path, dir, args, GIT_TIMEOUT)
 }
 
 /// The repository DIR is in, as a merge names it: its common git dir, absolute and canonical (one per clone, whatever
 /// worktree of it asks); `Ok(None)` outside a repository. Blocking (git).
-pub fn repo_of(dir: &Path) -> villa::Result<Option<String>> {
+pub fn repo_of(b: &saman::Blocking, dir: &Path) -> villa::Result<Option<String>> {
     let Some(common) = git(
+        b,
         dir,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?
@@ -157,7 +158,13 @@ pub fn repo_of(dir: &Path) -> villa::Result<Option<String>> {
     Ok(Some(p.to_string_lossy().into_owned()))
 }
 
-fn git_at(program: &Path, dir: &Path, args: &[&str], timeout: Duration) -> GitAnswer {
+fn git_at(
+    b: &saman::Blocking,
+    program: &Path,
+    dir: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> GitAnswer {
     use draugr::git::{GitCall, Place, command};
     let fail = |what: String| {
         villa::Error::unavailable(format!(
@@ -190,7 +197,7 @@ fn git_at(program: &Path, dir: &Path, args: &[&str], timeout: Duration) -> GitAn
         new_session: false,
     };
     // draugr ends git's whole process group once the timeout has passed
-    let out = run_blocking(spec, timeout).map_err(|e| match e.kind() {
+    let out = run_blocking(b, spec, timeout).map_err(|e| match e.kind() {
         std::io::ErrorKind::TimedOut => villa::Error::timeout(format!(
             "git {} in {}: no answer within {} ms, git was killed",
             args.join(" "),
@@ -207,16 +214,14 @@ fn git_at(program: &Path, dir: &Path, args: &[&str], timeout: Duration) -> GitAn
         .map_err(|_| fail("its output is not UTF-8".into()))
 }
 
-/// SPEC run to its end by `draugr::run` on a thread of its own, which makes a runtime: this is also called from a
-/// thread that already has one (a test's, a blocking pool's).
+/// SPEC run to its end by `draugr::run` on this thread, which the [`saman::Blocking`] token shows may wait; an async
+/// caller awaits `draugr::run_async`.
 pub(crate) fn run_blocking(
+    b: &saman::Blocking,
     spec: draugr::Spec,
     timeout: Duration,
 ) -> std::io::Result<draugr::Output> {
-    saman::spawn_thread("norn-git", move || draugr::run(spec, timeout))
-        .map_err(std::io::Error::other)?
-        .join()
-        .map_err(|_| std::io::Error::other("the thread that runs the child panicked"))?
+    draugr::run(b, spec, timeout)
 }
 
 fn first_line(text: &str) -> Option<&str> {
@@ -277,8 +282,8 @@ pub fn normalise_origin(url: &str) -> String {
 /// What the folder DIR is: the repository its checkout is in, with what git shows of it, or a folder that is not one.
 /// An error, naming git, when git cannot answer (not trusted, cannot start, over its time): never read as "not a
 /// repository". Blocking (runs git): not on an async worker, never under the writer's lock.
-pub fn observe(dir: &Path) -> villa::Result<Observed> {
-    observe_by(dir, git)
+pub fn observe(b: &saman::Blocking, dir: &Path) -> villa::Result<Observed> {
+    observe_by(dir, |d, args| git(b, d, args))
 }
 
 /// [`observe`] with GIT for the trusted git.
@@ -358,8 +363,8 @@ fn observe_by(dir: &Path, git: impl Fn(&Path, &[&str]) -> GitAnswer) -> villa::R
 /// folder itself (a repository of dotfiles holds no project, as `hello` rules). An error, naming git, when git
 /// cannot answer (not trusted, cannot start, over its time): never read as "no project". Blocking (runs git): not on
 /// an async worker, never under the writer's lock.
-pub fn resolve(cwd: &Path) -> villa::Result<Option<ProjectRef>> {
-    resolve_by(cwd, git)
+pub fn resolve(b: &saman::Blocking, cwd: &Path) -> villa::Result<Option<ProjectRef>> {
+    resolve_by(cwd, |d, args| git(b, d, args))
 }
 
 /// [`resolve`] with GIT for the trusted git.
@@ -579,8 +584,8 @@ impl ProjectCache {
     /// Resolve DIR now ([`resolve`]: blocking, runs git) and keep the answer; a known `n` is kept while the
     /// resolved repository is the same one (its git dir, with a root commit in common). When git cannot answer,
     /// nothing is kept (the next look asks again) and the error is returned.
-    pub fn fill(&mut self, dir: &Path) -> villa::Result<Option<&ProjectRef>> {
-        let resolved = resolve(dir)?;
+    pub fn fill(&mut self, b: &saman::Blocking, dir: &Path) -> villa::Result<Option<&ProjectRef>> {
+        let resolved = resolve(b, dir)?;
         let n = match (self.dirs.get(dir), &resolved) {
             (Some(Some((old, n))), Some(new))
                 if old.look.key == new.look.key && !old.look.roots.is_disjoint(&new.look.roots) =>
@@ -733,18 +738,18 @@ impl Door {
     }
 
     /// [`observe`] DIR with this door's git.
-    fn observe_here(&self, dir: &Path) -> villa::Result<Observed> {
+    fn observe_here(&self, b: &saman::Blocking, dir: &Path) -> villa::Result<Observed> {
         #[cfg(feature = "test-hooks")]
         if let Some(g) = &self.git {
             return observe_by(dir, |d, a| g(d, a));
         }
-        observe(dir)
+        observe(b, dir)
     }
 
     /// A door to a project table of its own, in DIR (`work.db`, made whole when first used): what a test opens its
     /// project with. The same DIR is the same table, so a project keeps its id across a reopen.
-    pub fn in_dir(dir: &Path) -> Door {
-        Door::new(CoordDb::spawn(dir.join(crate::schema::FILE)))
+    pub fn in_dir(b: &saman::Blocking, dir: &Path) -> Door {
+        Door::new(CoordDb::spawn(b, dir.join(crate::schema::FILE)))
     }
 
     /// The project DIR is in: git is read on a blocking thread, then the table is read, and written only when DIR
@@ -764,8 +769,8 @@ impl Door {
         let at = dir.to_path_buf();
         let door = self.clone();
         let observed = saman::blocking::GIT
-            .run("project-observe", move || {
-                door.observe_here(&at).map_err(|e| {
+            .run("project-observe", move |b| {
+                door.observe_here(b, &at).map_err(|e| {
                     // the folder as git could not read it: its real path, so a known place still matches
                     (e, std::fs::canonicalize(&at).unwrap_or(at))
                 })
@@ -857,15 +862,10 @@ impl Door {
         }
     }
 
-    /// [`identify`](Self::identify) for a caller that is not async (a blocking thread). Blocking.
-    pub fn identify_blocking(&self, dir: &Path) -> villa::Result<Identity> {
-        let (door, at) = (self.clone(), dir.to_path_buf());
-        saman::spawn_thread("project-identify", move || {
-            saman::block_on_current(async move { door.identify(&at).await })
-        })
-        .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?
-        .join()
-        .map_err(|_| villa::Error::internal("the project lookup panicked"))?
+    /// [`identify`](Self::identify) for a caller that is not async (a blocking thread, which the [`saman::Blocking`]
+    /// token shows): a runtime of its own on this thread.
+    pub fn identify_blocking(&self, _b: &saman::Blocking, dir: &Path) -> villa::Result<Identity> {
+        saman::block_on_current(self.identify(dir))
     }
 
     /// The id of the project the table already holds for DIR: the one with a checkout that is DIR or a folder above it
@@ -899,7 +899,7 @@ impl Door {
     pub async fn known(&self, dir: &Path) -> villa::Result<Option<Identity>> {
         let at = dir.to_path_buf();
         let observed = saman::blocking::GIT
-            .run("project-observe", move || observe(&at))
+            .run("project-observe", move |b| observe(b, &at))
             .await
             .map_err(|e| {
                 villa::Error::internal(format!("the project of {}: {e}", dir.display()))
@@ -924,26 +924,24 @@ impl Door {
         }))
     }
 
-    /// [`known`](Self::known) for a caller that is not async. Blocking.
-    pub fn known_blocking(&self, dir: &Path) -> villa::Result<Option<Identity>> {
-        let (door, at) = (self.clone(), dir.to_path_buf());
-        saman::spawn_thread("project-known", move || {
-            saman::block_on_current(async move { door.known(&at).await })
-        })
-        .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?
-        .join()
-        .map_err(|_| villa::Error::internal("the project lookup panicked"))?
+    /// [`known`](Self::known) for a caller that is not async (the [`saman::Blocking`] token): a runtime of its own on
+    /// this thread.
+    pub fn known_blocking(
+        &self,
+        _b: &saman::Blocking,
+        dir: &Path,
+    ) -> villa::Result<Option<Identity>> {
+        saman::block_on_current(self.known(dir))
     }
 
-    /// [`holding`](Self::holding) for a caller that is not async. Blocking.
-    pub fn holding_blocking(&self, dir: &Path) -> villa::Result<Option<String>> {
-        let (door, at) = (self.clone(), dir.to_path_buf());
-        saman::spawn_thread("project-holding", move || {
-            saman::block_on_current(async move { door.holding(&at).await })
-        })
-        .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?
-        .join()
-        .map_err(|_| villa::Error::internal("the project lookup panicked"))?
+    /// [`holding`](Self::holding) for a caller that is not async (the [`saman::Blocking`] token): a runtime of its own
+    /// on this thread.
+    pub fn holding_blocking(
+        &self,
+        _b: &saman::Blocking,
+        dir: &Path,
+    ) -> villa::Result<Option<String>> {
+        saman::block_on_current(self.holding(dir))
     }
 
     /// Every live project with what is known of it.

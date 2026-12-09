@@ -301,7 +301,7 @@ fn probe_client() {
 #[ignore = "a real GPU's row"]
 fn stall_probe() {
     let client = || {
-        saman::spawn_thread("probe-client", || {
+        saman::spawn_thread("probe-client", |b| {
             let spec = draugr::Spec {
                 program: std::env::current_exe().unwrap(),
                 args: ["--ignored", "--exact", "probe_client", "--nocapture"]
@@ -317,7 +317,7 @@ fn stall_probe() {
                 pass_fds: Vec::new(),
                 new_session: false,
             };
-            draugr::run(spec, Duration::from_secs(120)).unwrap()
+            draugr::run(b, spec, Duration::from_secs(120)).unwrap()
         })
         .unwrap()
     };

@@ -88,7 +88,12 @@ fn available_mib(total: u64) -> u64 {
 }
 
 impl Platform for DarwinPlatform {
-    fn machine(&self, now: u64, _limits: &Limits) -> io::Result<MachineState> {
+    fn machine(
+        &self,
+        _b: &saman::Blocking,
+        now: u64,
+        _limits: &Limits,
+    ) -> io::Result<MachineState> {
         let (total, boot_id) = {
             let raw = saman::lock(&self.raw);
             (
@@ -138,7 +143,11 @@ impl Platform for DarwinPlatform {
         })
     }
 
-    fn fs_readings(&self, roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
+    fn fs_readings(
+        &self,
+        _b: &saman::Blocking,
+        roots: &[PathBuf],
+    ) -> Vec<forseti::disk::FsReading> {
         crate::sync::fs::machine_readings(roots)
     }
 
@@ -153,7 +162,7 @@ impl Platform for DarwinPlatform {
         saman::lock(&self.raw).boot_session.clone()
     }
 
-    fn contract(&self) -> Result<Facts, Vec<Missing>> {
+    fn contract(&self, _b: &saman::Blocking) -> Result<Facts, Vec<Missing>> {
         // read outside the lock: the probe runs commands, and the other calls read the last one meanwhile
         let fresh = probe::read(&self.root);
         *saman::lock(&self.raw) = fresh;
@@ -167,11 +176,11 @@ impl Platform for DarwinPlatform {
     }
 
     /// Always: an attempt runs in a session of its own, which outlives the link.
-    fn survives_link(&self) -> bool {
+    fn survives_link(&self, _b: &saman::Blocking) -> bool {
         true
     }
 
-    fn job_runner(&self) -> (Option<String>, Option<String>, Vec<String>) {
+    fn job_runner(&self, _b: &saman::Blocking) -> (Option<String>, Option<String>, Vec<String>) {
         (None, None, probe::features(&saman::lock(&self.raw)))
     }
 
@@ -188,7 +197,7 @@ impl Platform for DarwinPlatform {
         None
     }
 
-    fn launch(&self, req: &LaunchReq) -> villa::Result<(String, u32)> {
+    fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)> {
         let (dir, meta) = (req.dir.as_path(), &req.meta);
         let id = &meta.r.job;
         if req.image.is_some() {
@@ -232,7 +241,7 @@ impl Platform for DarwinPlatform {
         let records = tools::records_for(&self.root, &meta.spec.features)?;
         let tools_dir = self.root.join("tools");
         let bin = self.root.join("bin");
-        let shim = crate::darwin::brew::ensure_shim(&self.root, &self.exe)
+        let shim = crate::darwin::brew::ensure_shim(b, &self.root, &self.exe)
             .map_err(|e| villa::Error::unavailable(format!("the brew shim: {e}")))?;
         let spec = sandbox::spec(&sandbox::Job {
             dir,
@@ -334,7 +343,12 @@ impl Platform for DarwinPlatform {
     }
 
     /// ARGV in the attempt's source, as a host command (a Mac runs no container), within two minutes.
-    fn list_units(&self, req: &LaunchReq, argv: &[String]) -> villa::Result<String> {
+    fn list_units(
+        &self,
+        _b: &saman::Blocking,
+        req: &LaunchReq,
+        argv: &[String],
+    ) -> villa::Result<String> {
         let Some(program) = argv.first() else {
             return Err(villa::Error::invalid("the units command is empty"));
         };
@@ -361,11 +375,11 @@ impl Platform for DarwinPlatform {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    fn active(&self, unit: &str) -> bool {
+    fn active(&self, _b: &saman::Blocking, unit: &str) -> bool {
         attempt::active(Path::new(unit))
     }
 
-    fn kill(&self, id: &str) -> villa::Result<()> {
+    fn kill(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
         for d in self.dirs_of(id) {
             attempt::kill(&d)
                 .map_err(|e| villa::Error::unavailable(format!("{}: {e}", d.display())))?;
@@ -373,19 +387,25 @@ impl Platform for DarwinPlatform {
         Ok(())
     }
 
-    fn pause(&self, _id: &str) -> villa::Result<()> {
+    fn pause(&self, _b: &saman::Blocking, _id: &str) -> villa::Result<()> {
         Err(villa::Error::unavailable("a Mac runner doesn't pause jobs"))
     }
 
-    fn unpause(&self, _id: &str) -> villa::Result<()> {
+    fn unpause(&self, _b: &saman::Blocking, _id: &str) -> villa::Result<()> {
         Err(villa::Error::unavailable("a Mac runner doesn't pause jobs"))
     }
 
-    fn grow_candidate(&self, _id: &str, _cap_mib: u64, _max_mib: u64) -> Option<Sized> {
+    fn grow_candidate(
+        &self,
+        _b: &saman::Blocking,
+        _id: &str,
+        _cap_mib: u64,
+        _max_mib: u64,
+    ) -> Option<Sized> {
         None
     }
 
-    fn resize(&self, _r: &Resize) -> villa::Result<()> {
+    fn resize(&self, _b: &saman::Blocking, _r: &Resize) -> villa::Result<()> {
         Err(villa::Error::unavailable(
             "a Mac runner doesn't resize jobs",
         ))
@@ -395,7 +415,7 @@ impl Platform for DarwinPlatform {
         None
     }
 
-    fn set_weight(&self, _unit: &str, _w: u32) -> villa::Result<()> {
+    fn set_weight(&self, _b: &saman::Blocking, _unit: &str, _w: u32) -> villa::Result<()> {
         Err(villa::Error::unavailable("a Mac runner has no CPU weights"))
     }
 
@@ -408,10 +428,14 @@ impl Platform for DarwinPlatform {
 
     /// Processes left by this hub's attempts that no longer run (the start-up sweep: under setsid, nothing like
     /// launchd's group cleanup); no units or containers on a Mac. Attempt folders and bundles are the disk engine's.
-    fn cleanup_pass(&self, root: &Path, owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send> {
+    fn cleanup_pass(
+        &self,
+        root: &Path,
+        owner: &cleanup::Owner,
+    ) -> Box<dyn FnOnce(&saman::Blocking) + Send> {
         let (hub_id, root) = (self.hub_id.clone(), root.to_path_buf());
         let owner = cleanup::OwnerBuf::of(owner);
-        Box::new(move || {
+        Box::new(move |b| {
             // SAFETY: getpid has no failure
             let me = unsafe { libc::getpid() };
             let runs = |job: &str, n: u32| attempt::active(&attempts::dir(&root, job, n));
@@ -422,7 +446,7 @@ impl Platform for DarwinPlatform {
                 folders: attempts::scan(&root, &|unit: &str| attempt::active(Path::new(unit))),
                 slices: None,
             };
-            cleanup::apply(&cleanup::plan(&owner.owner(), &seen));
+            cleanup::apply(b, &cleanup::plan(&owner.owner(), &seen));
         })
     }
 

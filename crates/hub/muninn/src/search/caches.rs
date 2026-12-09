@@ -85,10 +85,11 @@ impl Caches {
     /// ([`hrafn::CodeStores::open_project`]).
     pub fn open_store(
         &self,
+        b: &saman::Blocking,
         id: &str,
         parsers: Arc<hrafn::chunk::Parsers>,
     ) -> Result<Arc<hrafn::CodeStore>, StoreError> {
-        self.stores.open_project(&self.state, id, parsers)
+        self.stores.open_project(b, &self.state, id, parsers)
     }
 
     /// `<state>/vectors/`.

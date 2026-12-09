@@ -58,9 +58,9 @@ pub fn digest_ok(d: &str) -> bool {
 /// The files of a tree, as the tag rule reads them: by path, from the tree's root.
 pub trait TreeFiles {
     /// The sha256 (hex) of the file at PATH; none when there is no such file.
-    fn sha256(&self, path: &str) -> Option<String>;
+    fn sha256(&self, b: &saman::Blocking, path: &str) -> Option<String>;
     /// The text of the file at PATH.
-    fn text(&self, path: &str) -> Option<String>;
+    fn text(&self, b: &saman::Blocking, path: &str) -> Option<String>;
     /// Whether PATH is a folder.
     fn is_dir(&self, path: &str) -> bool;
     /// Every file under the folder DIR, as paths from DIR (`a/b.txt`), in byte order.
@@ -139,16 +139,25 @@ fn join(dir: &str, rel: &str) -> String {
 
 /// CI's tag of the image built from CONTAINERFILE in TREE: `image-tag.sh`'s rule, byte for byte. Err names the source a
 /// `COPY` takes that the tree lacks (never a tag of part of the inputs).
-pub fn image_tag(tree: &dyn TreeFiles, containerfile: &str) -> villa::Result<String> {
-    tag_at(tree, containerfile, 0).map_err(villa::Error::invalid)
+pub fn image_tag(
+    b: &saman::Blocking,
+    tree: &dyn TreeFiles,
+    containerfile: &str,
+) -> villa::Result<String> {
+    tag_at(b, tree, containerfile, 0).map_err(villa::Error::invalid)
 }
 
-fn tag_at(tree: &dyn TreeFiles, containerfile: &str, depth: u8) -> Result<String, String> {
+fn tag_at(
+    b: &saman::Blocking,
+    tree: &dyn TreeFiles,
+    containerfile: &str,
+    depth: u8,
+) -> Result<String, String> {
     if depth > 8 {
         return Err(format!("{containerfile}: bases nest too deep"));
     }
     let text = tree
-        .text(containerfile)
+        .text(b, containerfile)
         .ok_or_else(|| format!("{containerfile} is not in the tree"))?;
     let ctx = dirname(containerfile);
     let mut manifest = String::new();
@@ -156,12 +165,12 @@ fn tag_at(tree: &dyn TreeFiles, containerfile: &str, depth: u8) -> Result<String
     manifest.push('\n');
     if let Some(base) = base_file(&text) {
         let path = join(ctx, &base);
-        if tree.text(&path).is_none() {
+        if tree.text(b, &path).is_none() {
             return Err(format!(
                 "{containerfile} names the base {base}, which is not in {ctx}"
             ));
         }
-        manifest.push_str(&format!("base {}\n", tag_at(tree, &path, depth + 1)?));
+        manifest.push_str(&format!("base {}\n", tag_at(b, tree, &path, depth + 1)?));
     }
     for src in sources(&text) {
         // `find base/` and `find base` print the same names
@@ -171,11 +180,11 @@ fn tag_at(tree: &dyn TreeFiles, containerfile: &str, depth: u8) -> Result<String
             for f in tree.files_under(&path) {
                 let full = join(&path, &f);
                 let sha = tree
-                    .sha256(&full)
+                    .sha256(b, &full)
                     .ok_or_else(|| format!("{full} is not in the tree"))?;
                 manifest.push_str(&format!("{sha}  {}\n", join(named, &f)));
             }
-        } else if let Some(sha) = tree.sha256(&path) {
+        } else if let Some(sha) = tree.sha256(b, &path) {
             manifest.push_str(&format!("{sha}  {src}\n"));
         } else {
             return Err(format!(
@@ -211,10 +220,10 @@ pub fn image_key(e: &ImageEntry, tag: &str, inputs: &[(String, String)]) -> Arti
 pub struct MapTree(pub BTreeMap<String, Vec<u8>>);
 
 impl TreeFiles for MapTree {
-    fn sha256(&self, path: &str) -> Option<String> {
+    fn sha256(&self, _b2: &saman::Blocking, path: &str) -> Option<String> {
         self.0.get(path).map(|b| sha_hex(b))
     }
-    fn text(&self, path: &str) -> Option<String> {
+    fn text(&self, _b2: &saman::Blocking, path: &str) -> Option<String> {
         self.0
             .get(path)
             .map(|b| String::from_utf8_lossy(b).into_owned())
@@ -285,11 +294,12 @@ const MOVE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// `podman save --format oci-archive` of image ID into the new file AT (artifact placement spec §6.2): an OCI archive
 /// keeps the image's id through a `load`, whatever format it was built in.
-pub fn save(id: &str, at: &std::path::Path) -> villa::Result<()> {
+pub fn save(b: &saman::Blocking, id: &str, at: &std::path::Path) -> villa::Result<()> {
     let at_s = at
         .to_str()
         .ok_or_else(|| villa::Error::invalid("not a UTF-8 path"))?;
     let out = crate::tool::limited(
+        b,
         std::path::Path::new("podman"),
         &["save", "--format", "oci-archive", "-o", at_s, id],
         &[],
@@ -306,11 +316,12 @@ pub fn save(id: &str, at: &std::path::Path) -> villa::Result<()> {
 }
 
 /// `podman load` of the archive AT: the id of the image it loaded.
-pub fn load(at: &std::path::Path) -> villa::Result<String> {
+pub fn load(b2: &saman::Blocking, at: &std::path::Path) -> villa::Result<String> {
     let at_s = at
         .to_str()
         .ok_or_else(|| villa::Error::invalid("not a UTF-8 path"))?;
     let out = crate::tool::limited(
+        b2,
         std::path::Path::new("podman"),
         &["load", "-q", "-i", at_s],
         &[],
@@ -329,14 +340,15 @@ pub fn load(at: &std::path::Path) -> villa::Result<String> {
     if bare.len() == 64 && bare.bytes().all(|b| b.is_ascii_hexdigit()) {
         Ok(bare.to_string())
     } else {
-        id_of(last)
+        id_of(b2, last)
     }
 }
 
 /// The label of image ID (the artifact key it was built for), read from podman; none: it has none.
-pub fn label_of(id: &str) -> villa::Result<Option<String>> {
+pub fn label_of(b: &saman::Blocking, id: &str) -> villa::Result<Option<String>> {
     let format = format!("{{{{ index .Config.Labels \"{}\" }}}}", super::LABEL);
     let out = crate::tool::limited(
+        b,
         std::path::Path::new("podman"),
         &["image", "inspect", "--format", &format, id],
         &[],
@@ -353,8 +365,9 @@ pub fn label_of(id: &str) -> villa::Result<Option<String>> {
 }
 
 /// The ID podman gives image REFERENCE (`podman image inspect`).
-pub fn id_of(reference: &str) -> villa::Result<String> {
+pub fn id_of(b: &saman::Blocking, reference: &str) -> villa::Result<String> {
     let out = crate::tool::limited(
+        b,
         std::path::Path::new("podman"),
         &["image", "inspect", "--format", "{{.Id}}", reference],
         &[],
@@ -480,7 +493,7 @@ mod tests {
     }
 
     /// `image-tag.sh`'s output for FILES written under a temporary folder (the script is the repository's own).
-    fn script_tag(files: &[(&str, &str)]) -> String {
+    fn script_tag(b: &saman::Blocking, files: &[(&str, &str)]) -> String {
         let t = tempfile::tempdir().unwrap();
         for (p, c) in files {
             let f = t.path().join(p);
@@ -491,6 +504,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/container/image-tag.sh");
         let file = t.path().join("test/container/Containerfile.rust");
         let out = crate::tool::limited(
+            b,
             Path::new("/bin/bash"),
             &[script.as_os_str(), file.as_os_str()],
             &[],
@@ -507,24 +521,27 @@ mod tests {
 
     #[test]
     fn the_hubs_tag_equals_image_tag_sh() {
-        let files = fixture();
-        let hub = image_tag(&tree(&files), "test/container/Containerfile.rust").unwrap();
-        assert_eq!(hub.len(), 16);
-        assert_eq!(hub, script_tag(&files));
-        // and after edits to each kind of input: a copied file, a file in a copied folder, the base
-        for (path, to) in [
-            ("test/container/nidhogg.sh", "echo changed\n"),
-            ("test/container/base/z/b.cfg", "B\n"),
-            ("test/container/base/dev.txt", "base image two\n"),
-        ] {
-            let edited: Vec<(&str, &str)> = files
-                .iter()
-                .map(|(p, c)| (*p, if *p == path { to } else { *c }))
-                .collect();
-            let hub2 = image_tag(&tree(&edited), "test/container/Containerfile.rust").unwrap();
-            assert_ne!(hub2, hub, "{path}");
-            assert_eq!(hub2, script_tag(&edited), "{path}");
-        }
+        saman::entry(|b| {
+            let files = fixture();
+            let hub = image_tag(&tree(&files), "test/container/Containerfile.rust").unwrap();
+            assert_eq!(hub.len(), 16);
+            assert_eq!(hub, script_tag(b, &files));
+            // and after edits to each kind of input: a copied file, a file in a copied folder, the base
+            for (path, to) in [
+                ("test/container/nidhogg.sh", "echo changed\n"),
+                ("test/container/base/z/b.cfg", "B\n"),
+                ("test/container/base/dev.txt", "base image two\n"),
+            ] {
+                let edited: Vec<(&str, &str)> = files
+                    .iter()
+                    .map(|(p, c)| (*p, if *p == path { to } else { *c }))
+                    .collect();
+                let hub2 = image_tag(&tree(&edited), "test/container/Containerfile.rust").unwrap();
+                assert_ne!(hub2, hub, "{path}");
+                assert_eq!(hub2, script_tag(b, &edited), "{path}");
+            }
+        })
+        .unwrap();
     }
 
     #[test]

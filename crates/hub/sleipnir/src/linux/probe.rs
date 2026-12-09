@@ -421,7 +421,7 @@ impl Probe {
     /// Whether systemd applies `AllowedCPUs` on our slices: set it on our own probe slice and read `cpuset.cpus`
     /// back. A user manager started before cpuset was delegated accepts the property and never writes the file (and
     /// `user@.service`'s `cgroup.subtree_control` still says `cpuset`), so only the read-back tells.
-    pub fn cpuset_by_systemd(&self) -> villa::Result<bool> {
+    pub fn cpuset_by_systemd(&self, b: &saman::Blocking) -> villa::Result<bool> {
         let first = self
             .cpus_usable()
             .map_err(|e| villa::Error::io(format!("the CPUs usable: {e}")))?
@@ -429,13 +429,16 @@ impl Probe {
             .copied()
             .ok_or_else(|| villa::Error::unavailable("no CPU usable"))?;
         let slice = format!("{}-probe.slice", self.slice_root);
-        run::systemctl_ok(&["start", &slice])?;
-        let set = run::systemctl_ok(&[
-            "set-property",
-            "--runtime",
-            &slice,
-            &format!("AllowedCPUs={first}"),
-        ]);
+        run::systemctl_ok(b, &["start", &slice])?;
+        let set = run::systemctl_ok(
+            b,
+            &[
+                "set-property",
+                "--runtime",
+                &slice,
+                &format!("AllowedCPUs={first}"),
+            ],
+        );
         let read = eitri::read_string(
             std::path::Path::new(&self.slice_dir(&slice).join("cpuset.cpus")),
             eitri::SMALL_FILE,
@@ -446,7 +449,7 @@ impl Probe {
             &["set-property", "--runtime", &slice, "AllowedCPUs="][..],
             &["stop", &slice][..],
         ] {
-            if let Err(e) = run::systemctl(undo) {
+            if let Err(e) = run::systemctl(b, undo) {
                 tracing::debug!(error = %e, "undoing the cpuset probe");
             }
         }
@@ -835,8 +838,8 @@ pub fn is_admin(groups: &str) -> bool {
 }
 
 /// The login's group names (`id -Gn`), empty when `id` fails.
-pub fn own_groups() -> String {
-    run::limited(Path::new("id"), &["-Gn"], &[], TOOL_LIMIT)
+pub fn own_groups(b: &saman::Blocking) -> String {
+    run::limited(b, Path::new("id"), &["-Gn"], &[], TOOL_LIMIT)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
@@ -1025,17 +1028,18 @@ pub fn answered(
 }
 
 /// Runs the contract on this host with PODMAN: [`judge`] over what the tools answer.
-pub fn contract(probe: &Probe, podman: &Path) -> Result<Facts, Vec<Missing>> {
+pub fn contract(b: &saman::Blocking, probe: &Probe, podman: &Path) -> Result<Facts, Vec<Missing>> {
     let mut late = vec![];
-    let systemd_user = run::systemctl_ok(&["show", "--property=Version", "--value"]).map_err(|e| {
-        if e.kind() == villa::Kind::Timeout {
-            late.push(SYSTEMCTL);
-        }
-        e.message().to_string()
-    });
+    let systemd_user =
+        run::systemctl_ok(b, &["show", "--property=Version", "--value"]).map_err(|e| {
+            if e.kind() == villa::Kind::Timeout {
+                late.push(SYSTEMCTL);
+            }
+            e.message().to_string()
+        });
     let podman_info = answered(
         PODMAN,
-        run::limited(podman, &["info", "--format", "json"], &[], TOOL_LIMIT),
+        run::limited(b, podman, &["info", "--format", "json"], &[], TOOL_LIMIT),
         &mut late,
     )
     .and_then(|s| {
@@ -1045,7 +1049,7 @@ pub fn contract(probe: &Probe, podman: &Path) -> Result<Facts, Vec<Missing>> {
     .map_err(|e| e.message().to_string());
     let git = answered(
         GIT,
-        run::limited(Path::new("git"), &["--version"], &[], TOOL_LIMIT),
+        run::limited(b, Path::new("git"), &["--version"], &[], TOOL_LIMIT),
         &mut late,
     )
     .map_err(|e| e.message().to_string());
@@ -1053,6 +1057,7 @@ pub fn contract(probe: &Probe, podman: &Path) -> Result<Facts, Vec<Missing>> {
     let linger = answered(
         "loginctl",
         run::limited(
+            b,
             Path::new("loginctl"),
             &["show-user", &uid, "--property=Linger", "--value"],
             &[],
@@ -1061,7 +1066,7 @@ pub fn contract(probe: &Probe, podman: &Path) -> Result<Facts, Vec<Missing>> {
         &mut late,
     )
     .is_ok_and(|s| s == "yes");
-    let cpuset_by_systemd = systemd_user.is_ok() && probe.cpuset_by_systemd().unwrap_or(false);
+    let cpuset_by_systemd = systemd_user.is_ok() && probe.cpuset_by_systemd(b).unwrap_or(false);
     judge(&Observed {
         uid: rustix::process::getuid().as_raw(),
         systemd_user,

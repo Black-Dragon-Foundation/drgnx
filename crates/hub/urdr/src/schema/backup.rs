@@ -60,12 +60,19 @@ fn fsync(path: &Path) -> Result<()> {
 
 /// Snapshot the file at PATH, read through CONN, into `<backup_root>/pre-<commit>/<path under the data or state root>`.
 /// A snapshot already there for this commit is kept: one per install.
-pub fn backup(conn: &Connection, s: &Schema, path: &Path, install: &Install) -> Result<Backup> {
-    backup_at(conn, s, path, &install.backup_root, install.commit)
+pub fn backup(
+    b: &saman::Blocking,
+    conn: &Connection,
+    s: &Schema,
+    path: &Path,
+    install: &Install,
+) -> Result<Backup> {
+    backup_at(b, conn, s, path, &install.backup_root, install.commit)
 }
 
 /// [`backup`] into `<backup_root>/pre-<commit>/…` for any COMMIT (the build an update installs).
 pub fn backup_at(
+    b: &saman::Blocking,
     conn: &Connection,
     s: &Schema,
     path: &Path,
@@ -96,7 +103,7 @@ pub fn backup_at(
         }
         drop(copy);
         fsync(&tmp)?;
-        eitri::fs::rename(&tmp, &dest)?;
+        eitri::fs::rename(b, &tmp, &dest)?;
         fsync(dir)?;
         Ok(())
     })();
@@ -113,7 +120,12 @@ pub fn backup_at(
 
 /// Move the unreadable file at PATH into the backup folder (a snapshot cannot be taken of it), with no `-wal` or `-shm`
 /// left behind to be taken for the next file's.
-pub(super) fn move_aside(path: &Path, install: &Install, from: u32) -> Result<Backup> {
+pub(super) fn move_aside(
+    b: &saman::Blocking,
+    path: &Path,
+    install: &Install,
+    from: u32,
+) -> Result<Backup> {
     let dest = dest_of(path, install);
     if let Some(dir) = dest.parent() {
         private_dir(dir)?;
@@ -126,7 +138,7 @@ pub(super) fn move_aside(path: &Path, install: &Install, from: u32) -> Result<Ba
     } else {
         dest
     };
-    eitri::fs::rename(path, &dest)?;
+    eitri::fs::rename(b, path, &dest)?;
     drop_wal(path)?;
     Ok(Backup {
         bytes: std::fs::metadata(&dest)?.len(),
@@ -157,7 +169,7 @@ pub(super) fn drop_wal(path: &Path) -> Result<()> {
 
 /// Put the snapshot BACKUP in place of the live file LIVE. The caller holds the hub's lock (no hub runs). The live file's
 /// `-wal` and `-shm` go first: an old WAL on a restored file corrupts it.
-pub fn restore(backup: &Path, live: &Path) -> Result<()> {
+pub fn restore(b: &saman::Blocking, backup: &Path, live: &Path) -> Result<()> {
     let source = open_readonly(backup)?;
     let ok: String = source.query_row("pragma integrity_check", [], |r| r.get(0))?;
     if ok != "ok" {
@@ -172,7 +184,7 @@ pub fn restore(backup: &Path, live: &Path) -> Result<()> {
         source.execute("vacuum into ?1", [tmp.to_string_lossy().as_ref()])?;
         fsync(&tmp)?;
         drop_wal(live)?;
-        eitri::fs::rename(&tmp, live)?;
+        eitri::fs::rename(b, &tmp, live)?;
         Ok(())
     })();
     if let Err(e) = copied {

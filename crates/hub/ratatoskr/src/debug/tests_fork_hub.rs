@@ -45,7 +45,7 @@ impl Events {
 struct OneRun(RunInfo);
 
 impl Runs for OneRun {
-    fn run(&self, id: &str) -> Option<RunInfo> {
+    fn run(&self, _b: &saman::Blocking, id: &str) -> Option<RunInfo> {
         (id == self.0.id).then(|| self.0.clone())
     }
 }
@@ -147,6 +147,7 @@ impl Launcher for OneMock {
 impl Sealer for MockSealer {
     fn launcher(
         &self,
+        _b: &saman::Blocking,
         adapter: &str,
         _: &RunInfo,
         tree: &Path,

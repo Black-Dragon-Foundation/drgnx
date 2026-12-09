@@ -363,7 +363,12 @@ impl LocalRunner {
     /// The disk guard here at NOW with PINS: the register over the jobs' folder reconciled and sized, a pass, and the
     /// report the hub's disk register takes, with what the pass did. Only a machine admitted live keeps its disk this
     /// way; none when the folder's register or file system can't be read.
-    pub fn disk_pass(&self, pins: &Pins, now: u64) -> Option<(DiskReport, Vec<Evicted>)> {
+    pub fn disk_pass(
+        &self,
+        b: &saman::Blocking,
+        pins: &Pins,
+        now: u64,
+    ) -> Option<(DiskReport, Vec<Evicted>)> {
         if self.admission != Admission::Live {
             return None;
         }
@@ -385,7 +390,7 @@ impl LocalRunner {
             classes: forseti::disk::classes(&items, now, pins, &DiskRules::standard()),
             changed: items,
             gone: reg.take_gone(),
-            fs: sleipnir::sync::fs::machine_readings(std::slice::from_ref(&self.root)),
+            fs: sleipnir::sync::fs::machine_readings(b, std::slice::from_ref(&self.root)),
             ephemeral: false,
             hosted: false,
         };
@@ -617,23 +622,23 @@ pub fn slice_used_mib(manager: &Path, slice: &str) -> Option<u64> {
 /// The reader of the hub's own jobs' use the queue counts ([`crate::runners::queue::Queue::read_local_use`]): each
 /// job's slice under this process's user manager.
 #[cfg(target_os = "linux")]
-pub fn local_use() -> crate::runners::queue::LocalUse {
-    let manager = own_manager();
+pub fn local_use(b: &saman::Blocking) -> crate::runners::queue::LocalUse {
+    let manager = own_manager(b);
     Box::new(move |id| slice_used_mib(&manager, &crate::exec::unit::job_slice_name(id)))
 }
 
 /// The cgroup folder of this process's user manager.
 #[cfg(target_os = "linux")]
-fn own_manager() -> PathBuf {
+fn own_manager(b: &saman::Blocking) -> PathBuf {
     let uid = rustix::process::getuid().as_raw();
-    let own = eitri::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let own = eitri::fs::read_to_string(b, "/proc/self/cgroup").unwrap_or_default();
     Path::new("/sys/fs/cgroup").join(sleipnir::linux::probe::manager_cgroup(&own, uid))
 }
 
 /// The cgroup folder of local job ID's slice (`drgnx-job-<id>.slice`) under this process's user manager.
 #[cfg(target_os = "linux")]
-pub fn job_slice_dir(id: &str) -> PathBuf {
-    own_manager().join(sleipnir::linux::probe::slice_path(
+pub fn job_slice_dir(b: &saman::Blocking, id: &str) -> PathBuf {
+    own_manager(b).join(sleipnir::linux::probe::slice_path(
         &crate::exec::unit::job_slice_name(id),
     ))
 }
@@ -882,35 +887,38 @@ mod tests {
     /// laptop on battery holds a job, and on mains takes it
     #[test]
     fn a_down_probe_still_holds_jobs_on_battery() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut r = LocalRunner::new(Admission::Live, dir.path());
-        #[cfg(target_os = "linux")]
-        {
-            r.probe = None;
-        }
-        let sys = dir.path().join("sys");
-        for (name, kind, online) in [("BAT0", "Battery", None), ("AC", "Mains", Some("0"))] {
-            let p = sys.join("class/power_supply").join(name);
-            std::fs::create_dir_all(&p).unwrap();
-            eitri::fs::write(p.join("type"), format!("{kind}\n")).unwrap();
-            if let Some(o) = online {
-                eitri::fs::write(p.join("online"), format!("{o}\n")).unwrap();
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut r = LocalRunner::new(Admission::Live, dir.path());
+            #[cfg(target_os = "linux")]
+            {
+                r.probe = None;
             }
-        }
-        r.sys_root = sys.clone();
-        let admit = |r: &LocalRunner| {
-            r.admit(
-                &job(),
-                Priority::P3,
-                &unknown(),
-                &[],
-                LastStart::default(),
-                1000,
-            )
-        };
-        assert_eq!(admit(&r), Err(WaitReason::OnBattery));
-        eitri::fs::write(sys.join("class/power_supply/AC/online"), "1\n").unwrap();
-        assert!(admit(&r).is_ok());
+            let sys = dir.path().join("sys");
+            for (name, kind, online) in [("BAT0", "Battery", None), ("AC", "Mains", Some("0"))] {
+                let p = sys.join("class/power_supply").join(name);
+                std::fs::create_dir_all(&p).unwrap();
+                eitri::fs::write(b, p.join("type"), format!("{kind}\n")).unwrap();
+                if let Some(o) = online {
+                    eitri::fs::write(b, p.join("online"), format!("{o}\n")).unwrap();
+                }
+            }
+            r.sys_root = sys.clone();
+            let admit = |r: &LocalRunner| {
+                r.admit(
+                    &job(),
+                    Priority::P3,
+                    &unknown(),
+                    &[],
+                    LastStart::default(),
+                    1000,
+                )
+            };
+            assert_eq!(admit(&r), Err(WaitReason::OnBattery));
+            eitri::fs::write(b, sys.join("class/power_supply/AC/online"), "1\n").unwrap();
+            assert!(admit(&r).is_ok());
+        })
+        .unwrap();
     }
 
     /// [D] pure (Review 22 second pass, nit 4): under a count the per-job ceiling caps the grant, and the reserve never
@@ -1102,55 +1110,58 @@ mod tests {
     /// use, a young one, a folder the register doesn't hold, or anything outside the root.
     #[test]
     fn the_local_disk_pass_never_removes_what_is_in_use() {
-        use forseti::disk::{DiskItem, ItemKind};
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path().join("root");
-        let outside = t.path().join("outside");
-        std::fs::create_dir_all(&outside).unwrap();
-        eitri::fs::write(outside.join("keep"), b"x").unwrap();
-        let now = 10 * 86_400;
-        let mut reg = Register::open(&root).unwrap();
-        for (rel, used) in [("idle", 0), ("busy", 0), ("young", now - 60)] {
-            let dir = root.join("slots-target").join(rel);
-            std::fs::create_dir_all(&dir).unwrap();
-            eitri::fs::write(dir.join("f"), b"bytes").unwrap();
-            let item = DiskItem {
-                id: format!("build:{rel}"),
-                kind: ItemKind::BuildDir,
-                owner: "p".into(),
-                machine: String::new(),
-                // large enough that one removal leaves drgnx above its reserve (5 % of the disk: step 3 keeps it)
-                bytes: 100 * guard::GB,
-                last_used: used,
-                created: used,
-                name: None,
-                budget_bytes: None,
-                trust: forseti::JobTrust::Private,
+        saman::entry(|b| {
+            use forseti::disk::{DiskItem, ItemKind};
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path().join("root");
+            let outside = t.path().join("outside");
+            std::fs::create_dir_all(&outside).unwrap();
+            eitri::fs::write(b, outside.join("keep"), b"x").unwrap();
+            let now = 10 * 86_400;
+            let mut reg = Register::open(&root).unwrap();
+            for (rel, used) in [("idle", 0), ("busy", 0), ("young", now - 60)] {
+                let dir = root.join("slots-target").join(rel);
+                std::fs::create_dir_all(&dir).unwrap();
+                eitri::fs::write(b, dir.join("f"), b"bytes").unwrap();
+                let item = DiskItem {
+                    id: format!("build:{rel}"),
+                    kind: ItemKind::BuildDir,
+                    owner: "p".into(),
+                    machine: String::new(),
+                    // large enough that one removal leaves drgnx above its reserve (5 % of the disk: step 3 keeps it)
+                    bytes: 100 * guard::GB,
+                    last_used: used,
+                    created: used,
+                    name: None,
+                    budget_bytes: None,
+                    trust: forseti::JobTrust::Private,
+                };
+                reg.add(item, &Path::new("slots-target").join(rel)).unwrap();
+            }
+            std::fs::create_dir_all(root.join("stray")).unwrap();
+            let mut pins = Pins::default();
+            pins.active.insert("build:busy".into());
+            // below `clean_below` (80 GB of 1 TB) and above the stop floor (20 GB) throughout: every item past its
+            // `min-age` and not in use is planned and removed
+            let mut df = || {
+                Ok(guard::Df {
+                    total: 1000 * guard::GB,
+                    avail: 50 * guard::GB,
+                })
             };
-            reg.add(item, &Path::new("slots-target").join(rel)).unwrap();
-        }
-        std::fs::create_dir_all(root.join("stray")).unwrap();
-        let mut pins = Pins::default();
-        pins.active.insert("build:busy".into());
-        // below `clean_below` (80 GB of 1 TB) and above the stop floor (20 GB) throughout: every item past its
-        // `min-age` and not in use is planned and removed
-        let mut df = || {
-            Ok(guard::Df {
-                total: 1000 * guard::GB,
-                avail: 50 * guard::GB,
-            })
-        };
-        let done = pass_on(&mut reg, &mut df, &pins, now, &mut || 0.0);
-        let removed: Vec<&str> = done
-            .iter()
-            .filter(|e| e.refused.is_none())
-            .map(|e| e.id.as_str())
-            .collect();
-        assert_eq!(removed, vec!["build:idle"]);
-        assert!(!root.join("slots-target/idle").exists());
-        assert!(root.join("slots-target/busy/f").exists());
-        assert!(root.join("slots-target/young/f").exists());
-        assert!(root.join("stray").exists());
-        assert!(outside.join("keep").exists());
+            let done = pass_on(&mut reg, &mut df, &pins, now, &mut || 0.0);
+            let removed: Vec<&str> = done
+                .iter()
+                .filter(|e| e.refused.is_none())
+                .map(|e| e.id.as_str())
+                .collect();
+            assert_eq!(removed, vec!["build:idle"]);
+            assert!(!root.join("slots-target/idle").exists());
+            assert!(root.join("slots-target/busy/f").exists());
+            assert!(root.join("slots-target/young/f").exists());
+            assert!(root.join("stray").exists());
+            assert!(outside.join("keep").exists());
+        })
+        .unwrap();
     }
 }

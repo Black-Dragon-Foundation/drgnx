@@ -1911,20 +1911,23 @@ mod tests {
     // [D] a local `sh` runs the wrapper as the runner's shell does
     #[test]
     fn a_remote_scripts_exit_status_is_its_own() {
-        for (script, out, code) in [
-            ("true", "", 0),
-            ("false", "", 1),
-            ("echo hi; exit 3", "hi", 3),
-            ("printf 'a\\nb'; false", "a\nb", 1),
-        ] {
-            let o = crate::proc::Command::new("sh")
-                .args(["-c", &wrapped(script)])
-                .output()
-                .unwrap();
-            let got = parse_out(&String::from_utf8_lossy(&o.stdout));
-            assert_eq!(got, Some((out.to_string(), code)), "{script}");
-        }
-        assert_eq!(parse_out("no marker"), None);
+        saman::entry(|b| {
+            for (script, out, code) in [
+                ("true", "", 0),
+                ("false", "", 1),
+                ("echo hi; exit 3", "hi", 3),
+                ("printf 'a\\nb'; false", "a\nb", 1),
+            ] {
+                let o = crate::proc::Command::new("sh")
+                    .args(["-c", &wrapped(script)])
+                    .output(b)
+                    .unwrap();
+                let got = parse_out(&String::from_utf8_lossy(&o.stdout));
+                assert_eq!(got, Some((out.to_string(), code)), "{script}");
+            }
+            assert_eq!(parse_out("no marker"), None);
+        })
+        .unwrap();
     }
 
     // [D] pure

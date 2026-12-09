@@ -74,7 +74,9 @@ async fn put(s: &CodeStore, path: &str, class: &str, defs: &[&str], refs: &[(&st
 /// nothing (dangling); b's own use of alpha is dropped.
 async fn four() -> (tempfile::TempDir, CodeStore) {
     let dir = tempfile::tempdir().unwrap();
-    let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+    let s = crate::open_store_on(&dir.path().join("code.db"))
+        .await
+        .unwrap();
     put(&s, "a.rs", "code", &[], &[("alpha", 4), ("beta", 1)]).await;
     put(&s, "b.rs", "code", &["alpha"], &[("beta", 1), ("alpha", 4)]).await;
     put(&s, "c.rs", "code", &["beta"], &[("alpha", 9)]).await;

@@ -160,14 +160,19 @@ pub struct RunFile {
 
 impl RunFile {
     /// A new run file at PATH, capped at CAP bytes, sealed under KEY.
-    pub fn create(path: &Path, cap: u64, key: &Key) -> std::io::Result<RunFile> {
+    pub fn create(
+        b: &saman::Blocking,
+        path: &Path,
+        cap: u64,
+        key: &Key,
+    ) -> std::io::Result<RunFile> {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
         let salt = super::runkey::new_salt();
         let mut head = MAGIC.to_vec();
         head.extend_from_slice(&salt);
-        eitri::fs::write(path, &head)?;
+        eitri::fs::write(b, path, &head)?;
         let f = RunFile {
             path: path.to_owned(),
             cap,
@@ -178,7 +183,7 @@ impl RunFile {
             full: false,
             key: Arc::new(FileKey::new(key, &salt)),
         };
-        f.write_index();
+        f.write_index(b);
         Ok(f)
     }
 
@@ -196,7 +201,7 @@ impl RunFile {
     }
 
     /// Append FRAME; a full block is written. False: a hit dropped (the file is full of stops).
-    pub fn append(&mut self, frame: Frame) -> bool {
+    pub fn append(&mut self, b: &saman::Blocking, frame: Frame) -> bool {
         match &frame {
             Frame::Hit(h) => {
                 if self.full {
@@ -211,13 +216,13 @@ impl RunFile {
         self.pending_raw += serde_json::to_vec(&frame).map(|v| v.len() + 1).unwrap_or(0);
         self.pending.push(frame);
         if self.pending_raw >= BLOCK {
-            self.flush();
+            self.flush(b);
         }
         true
     }
 
     /// Write what is pending as a block (and the index).
-    pub fn flush(&mut self) {
+    pub fn flush(&mut self, b: &saman::Blocking) {
         if self.pending.is_empty() {
             return;
         }
@@ -225,11 +230,11 @@ impl RunFile {
         self.pending_raw = 0;
         let (meta, bytes) = block(&self.key, &frames, 0);
         if self.size + bytes.len() as u64 > self.cap {
-            self.make_room(bytes.len() as u64);
+            self.make_room(b, bytes.len() as u64);
         }
         let mut meta = meta;
         meta.off = self.size;
-        match eitri::fs::append(&self.path, false) {
+        match eitri::fs::append(b, &self.path, false) {
             Ok(mut f) => {
                 if let Err(e) = f.write_all(&bytes) {
                     tracing::warn!(target: "drgnx::debug", "run file {}: {e}", self.path.display());
@@ -243,20 +248,20 @@ impl RunFile {
         }
         self.size += bytes.len() as u64;
         self.index.blocks.push(meta);
-        self.write_index();
+        self.write_index(b);
     }
 
-    fn write_index(&self) {
+    fn write_index(&self, b: &saman::Blocking) {
         let text = serde_json::to_vec(&self.index).unwrap_or_default();
         let sealed = self.key.seal(INDEX_AAD, &text);
-        if let Err(e) = write_atomic(&idx_path(&self.path), &sealed) {
+        if let Err(e) = write_atomic(b, &idx_path(&self.path), &sealed) {
             tracing::warn!(target: "drgnx::debug", "run index {}: {e}", self.path.display());
         }
     }
 
     /// Room for NEED more bytes under the cap: the oldest blocks lose their hits until the file, written again, fits
     /// three quarters of the cap with NEED added. With no hit left, new hits are dropped from now on.
-    fn make_room(&mut self, need: u64) {
+    fn make_room(&mut self, b2: &saman::Blocking, need: u64) {
         let target = self.cap / 4 * 3;
         let Ok(r) = Reader::with(&self.path, self.key.clone()) else {
             return;
@@ -298,8 +303,8 @@ impl RunFile {
             metas.push(meta);
         }
         let tmp = self.path.with_extension("drun.tmp");
-        if eitri::fs::write(&tmp, &out)
-            .and_then(|()| eitri::fs::rename(&tmp, &self.path))
+        if eitri::fs::write(b2, &tmp, &out)
+            .and_then(|()| eitri::fs::rename(b2, &tmp, &self.path))
             .is_err()
         {
             return;
@@ -321,8 +326,8 @@ impl RunFile {
     }
 
     /// Every frame, written or pending, in order.
-    pub fn frames(&mut self) -> Vec<Frame> {
-        self.flush();
+    pub fn frames(&mut self, b: &saman::Blocking) -> Vec<Frame> {
+        self.flush(b);
         Reader::with(&self.path, self.key.clone())
             .map(|r| r.frames())
             .unwrap_or_default()
@@ -330,10 +335,10 @@ impl RunFile {
 }
 
 /// PATH's bytes written whole: a file beside it, renamed over it.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_atomic(b: &saman::Blocking, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".drgnx-tmp");
-    eitri::fs::write_via(PathBuf::from(tmp), path, bytes)
+    eitri::fs::write_via(b, PathBuf::from(tmp), path, bytes)
 }
 
 /// FRAMES as one block sealed under KEY: its meta (offset OFF) and its bytes (the header and the sealed, compressed

@@ -141,10 +141,14 @@ impl Ran {
 const GIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// Runs `cmd`, feeding it `input` on stdin (the feed and the reads run together, so a full stdout pipe never blocks it).
-pub(crate) fn spawn(mut cmd: draugr::Spec, input: Option<&[u8]>) -> io::Result<Ran> {
+pub(crate) fn spawn(
+    b: &saman::Blocking,
+    mut cmd: draugr::Spec,
+    input: Option<&[u8]>,
+) -> io::Result<Ran> {
     cmd.stdin_null = input.is_none();
     // a git that exits early closes the pipe; its exit code says why
-    let out = draugr::run_with_input(cmd, input.unwrap_or_default().to_vec(), GIT_LIMIT)?;
+    let out = draugr::run_with_input(b, cmd, input.unwrap_or_default().to_vec(), GIT_LIMIT)?;
     Ok(Ran {
         code: out.status.code(),
         stdout: out.stdout,
@@ -153,8 +157,13 @@ pub(crate) fn spawn(mut cmd: draugr::Spec, input: Option<&[u8]>) -> io::Result<R
 }
 
 /// Runs `cmd` and returns its stdout, or the failure when it exits non-zero.
-pub(crate) fn run(what: &'static str, cmd: draugr::Spec, input: Option<&[u8]>) -> Result<Vec<u8>> {
-    let ran = spawn(cmd, input)?;
+pub(crate) fn run(
+    b: &saman::Blocking,
+    what: &'static str,
+    cmd: draugr::Spec,
+    input: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let ran = spawn(b, cmd, input)?;
     if ran.code == Some(0) {
         Ok(ran.stdout)
     } else {

@@ -194,9 +194,9 @@ mod tests {
         (d, home, proj)
     }
 
-    fn file(d: &Path, text: &str) -> PathBuf {
+    fn file(b: &saman::Blocking, d: &Path, text: &str) -> PathBuf {
         let f = d.join("trusted-folders.eld");
-        eitri::fs::write(&f, text).unwrap();
+        eitri::fs::write(b, &f, text).unwrap();
         f
     }
 
@@ -261,60 +261,67 @@ mod tests {
 
     #[test]
     fn a_file_the_hub_cannot_use_trusts_nothing_and_says_so_once() {
-        let (d, home, proj) = dirs();
-        let hub = Trust::default();
-        for (text, why) in [
-            ("(:version 2 :folders", "does not read"),
-            ("(:version 9 :folders (\"/x/\"))", "newer"),
-            ("(:version 2 :folders \"/x/\")", "mistake"),
-            ("(:version 2)", "mistake"),
-            ("(:version 2 :folders ()) (:version 2)", "more than one"),
-        ] {
-            let f = file(d.path(), text);
-            let a = hub.trusts(&f, &home, &proj);
-            assert!(!a.trusted, "{text}");
-            assert!(
-                a.problem.as_deref().is_some_and(|p| p.contains(why)),
-                "{text}: {a:?}"
-            );
-            // told once for this state of the file
+        saman::entry(|b| {
+            let (d, home, proj) = dirs();
+            let hub = Trust::default();
+            for (text, why) in [
+                ("(:version 2 :folders", "does not read"),
+                ("(:version 9 :folders (\"/x/\"))", "newer"),
+                ("(:version 2 :folders \"/x/\")", "mistake"),
+                ("(:version 2)", "mistake"),
+                ("(:version 2 :folders ()) (:version 2)", "more than one"),
+            ] {
+                let f = file(b, d.path(), text);
+                let a = hub.trusts(&f, &home, &proj);
+                assert!(!a.trusted, "{text}");
+                assert!(
+                    a.problem.as_deref().is_some_and(|p| p.contains(why)),
+                    "{text}: {a:?}"
+                );
+                // told once for this state of the file
+                assert_eq!(
+                    hub.trusts(&f, &home, &proj),
+                    Answer {
+                        trusted: false,
+                        problem: None
+                    }
+                );
+            }
+            // no file: nothing trusted, nothing said
+            let none = d.path().join("none.eld");
             assert_eq!(
-                hub.trusts(&f, &home, &proj),
+                hub.trusts(&none, &home, &proj),
                 Answer {
                     trusted: false,
                     problem: None
                 }
             );
-        }
-        // no file: nothing trusted, nothing said
-        let none = d.path().join("none.eld");
-        assert_eq!(
-            hub.trusts(&none, &home, &proj),
-            Answer {
-                trusted: false,
-                problem: None
-            }
-        );
+        })
+        .unwrap();
     }
 
     #[test]
     fn the_file_is_read_again_when_it_changes() {
-        let (d, home, proj) = dirs();
-        let f = file(d.path(), "(:version 2 :folders ())");
-        let hub = Trust::default();
-        assert!(!hub.trusts(&f, &home, &proj).trusted);
-        eitri::fs::write(
-            &f,
-            format!("(:version 2 :folders (\"{}/\"))", proj.display()),
-        )
-        .unwrap();
-        // a write within the same clock tick keeps the stamp: move it on, as an editor's later write does
-        let later = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(4_000_000_000);
-        eitri::open_existing(&f)
-            .map_err(std::io::Error::from)
-            .unwrap()
-            .set_modified(later)
+        saman::entry(|b| {
+            let (d, home, proj) = dirs();
+            let f = file(b, d.path(), "(:version 2 :folders ())");
+            let hub = Trust::default();
+            assert!(!hub.trusts(&f, &home, &proj).trusted);
+            eitri::fs::write(
+                b,
+                &f,
+                format!("(:version 2 :folders (\"{}/\"))", proj.display()),
+            )
             .unwrap();
-        assert!(hub.trusts(&f, &home, &proj).trusted);
+            // a write within the same clock tick keeps the stamp: move it on, as an editor's later write does
+            let later = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(4_000_000_000);
+            eitri::open_existing(&f)
+                .map_err(std::io::Error::from)
+                .unwrap()
+                .set_modified(later)
+                .unwrap();
+            assert!(hub.trusts(&f, &home, &proj).trusted);
+        })
+        .unwrap();
     }
 }

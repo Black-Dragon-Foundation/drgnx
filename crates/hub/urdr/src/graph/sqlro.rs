@@ -67,7 +67,7 @@ pub async fn run(
     row_cap: usize,
 ) -> Result<Rows, SqlRefusal> {
     let path = pool.path().to_path_buf();
-    saman::spawn_blocking("urdr-sql", move || {
+    saman::spawn_blocking("urdr-sql", move |_b| {
         let (mut conn, denied) = open(&path)?;
         query(&mut conn, &denied, &sql, &params, deadline, row_cap)
     })

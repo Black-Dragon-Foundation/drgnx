@@ -129,7 +129,7 @@ fn the_restart_reads_acked_state_for_live_units() {
         assert!(decided.phase.ended().is_some(), "{:?}", decided.phase);
         let sweep = |inner: &Arc<Inner>| {
             let inner = inner.clone();
-            crate::clock::blocking(move || (inner.unrecorded_ends(), inner.live_units()))
+            crate::clock::blocking(move |b| (inner.unrecorded_ends(b), inner.live_units(b)))
         };
         let (ends, live) = sweep(&inner).await.unwrap();
         assert!(ends.is_empty(), "no end before its ack: {ends:?}");
@@ -178,7 +178,7 @@ fn the_rebuild_finds_an_end_the_store_settled_and_no_folder_records() {
         q.release(&id).await.unwrap();
         let ids = {
             let inner = inner.clone();
-            crate::clock::blocking(move || inner.unrecorded_ends())
+            crate::clock::blocking(move |b| inner.unrecorded_ends(b))
                 .await
                 .unwrap()
         };

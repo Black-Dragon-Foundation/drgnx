@@ -41,7 +41,7 @@ fn find_program(program: &str) -> Option<PathBuf> {
 }
 
 /// Run PROBE with a limit of two seconds: its stdout, or None when the program is missing, fails or is too slow.
-pub fn run_probe(probe: &Probe) -> Option<String> {
+pub fn run_probe(b: &saman::Blocking, probe: &Probe) -> Option<String> {
     let program = find_program(probe.program)?;
     let spec = Spec {
         program,
@@ -52,7 +52,7 @@ pub fn run_probe(probe: &Probe) -> Option<String> {
         pass_fds: vec![],
         new_session: false,
     };
-    let out = run(spec, PROBE_LIMIT).ok()?;
+    let out = run(b, spec, PROBE_LIMIT).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -60,8 +60,8 @@ pub fn run_probe(probe: &Probe) -> Option<String> {
 }
 
 /// Every probe of `stig::places::PROBES`, with its answer.
-pub fn probe() -> Vec<(Place, Option<String>)> {
-    PROBES.iter().map(|p| (p.place, run_probe(p))).collect()
+pub fn probe(b: &saman::Blocking) -> Vec<(Place, Option<String>)> {
+    PROBES.iter().map(|p| (p.place, run_probe(b, p))).collect()
 }
 
 /// The program NAME in one of the system's bin folders (`stig::places`), and only there: never through `PATH`. It is a

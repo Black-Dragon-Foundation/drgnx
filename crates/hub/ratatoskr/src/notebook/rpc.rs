@@ -176,7 +176,10 @@ pub async fn serve(
             ok(nb.save(conn, &p.id, cells.as_deref()).await)
         }
         Params::NotebookKernels(_) => {
-            let (specs, skipped) = nb.kernels_with_skips();
+            let (specs, skipped) = match nb.kernels_with_skips().await {
+                Ok(found) => found,
+                Err(e) => return Ok(Err(err(e))),
+            };
             Ok(json!(NotebookKernels {
                 kernels: specs
                     .into_iter()

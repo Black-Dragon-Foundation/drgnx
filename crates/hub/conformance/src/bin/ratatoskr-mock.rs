@@ -85,21 +85,23 @@ pub(crate) fn die(why: &str) -> ! {
     std::process::exit(1)
 }
 
-/// Run F on a thread of its own that nobody joins: it ends with its connection, or with the process.
-pub(crate) fn go(f: impl FnOnce() + Send + 'static) {
+/// Run F on a thread of its own that nobody joins: it ends with its connection, or with the process. F gets that
+/// thread's own blocking token (a token is never sent to another thread).
+pub(crate) fn go(f: impl FnOnce(&saman::Blocking) + Send + 'static) {
     saman::spawn_thread("ratatoskr-mock", f)
         .unwrap_or_else(|e| die(&format!("cannot start a thread: {e}")));
 }
 
 fn main() {
+    saman::entry(|b| {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("llm") => llm(&args[1..]),
+        Some("llm") => llm(b, &args[1..]),
         Some("proxy") => proxy(&args[1..]),
-        Some("acp") => mock_acp::run(&args[1..]),
-        Some("cloud") => mock_cloud::run(&args[1..]),
+        Some("acp") => mock_acp::run(b, &args[1..]),
+        Some("cloud") => mock_cloud::run(b, &args[1..]),
         Some("hf") => hf(&args[1..]),
-        Some("embed") => embed(&args[1..]),
+        Some("embed") => embed(b, &args[1..]),
         Some("http-serve") => http_serve(&args[1..]),
         Some("cdp-drive") => cdp_drive(&args[1..]),
         Some("dbus-proxy") => dbus_proxy(&args[1..]),
@@ -107,6 +109,7 @@ fn main() {
             "usage: ratatoskr-mock embed [--dims N] [--log FILE] [--parent PID] | embed --as llama-server [--log FILE] [--dims N] [--perturb] [--crash-once FILE] ARGS... | llm --script FILE [--log FILE] [--tls CA_FILE] [--parent PID] | llm --replay DIR [--speed N] [--misses FILE] [--parent PID] | proxy [--log FILE] | acp --as claude|codex|gemini [--script FILE] [--log FILE] [--llm URL] | cloud --listen ADDR --podman-remote SOCK|none --prefix P --run R [--hub ID] [--image IMG] [--network NET] [--podman PATH] [--log FILE] [--parent PID] | hf --dir DIR [--log FILE] [--cut FILE BYTES] [--bad FILE] [--location URL] [--no-range] | http-serve PORT TEXT | cdp-drive URL...",
         ),
     }
+}).unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// The value after `flag` (n of them), or none when the flag is absent.
@@ -142,12 +145,13 @@ fn announce(what: &str, listener: &TcpListener) {
     annall::out_line(&format!("{what} {port}"));
 }
 
-fn parent_gone(pid: i32) -> bool {
+fn parent_gone(b: &saman::Blocking, pid: i32) -> bool {
     if unsafe { libc::kill(pid, 0) } != 0 {
         return true;
     }
     // a zombie still answers kill 0: its parent has not reaped it
-    eitri::fs::read_sys_to_string("/proc", format!("{pid}/stat")).is_ok_and(|s| s.contains(") Z"))
+    eitri::fs::read_sys_to_string(b, "/proc", format!("{pid}/stat"))
+        .is_ok_and(|s| s.contains(") Z"))
 }
 
 // ------------------------------------------------------------------------------------------ dbus-proxy
@@ -458,7 +462,7 @@ fn serve(mut w: Box<dyn Wire>, shared: &Shared) {
 
 /// A CA and a leaf for `localhost` and 127.0.0.1, made now (test keys are made at run time, never committed). The CA's
 /// certificate goes to CA_FILE for the hub's `SSL_CERT_FILE`; neither key leaves this process.
-fn tls_config(ca_file: &str) -> Arc<rustls::ServerConfig> {
+fn tls_config(b: &saman::Blocking, ca_file: &str) -> Arc<rustls::ServerConfig> {
     use rcgen::{
         BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
         KeyPair, KeyUsagePurpose, SanType,
@@ -483,7 +487,7 @@ fn tls_config(ca_file: &str) -> Arc<rustls::ServerConfig> {
     let cert = leaf
         .signed_by(&leaf_key, &issuer)
         .unwrap_or_else(|e| fail(e));
-    eitri::fs::write(ca_file, ca_pem)
+    eitri::fs::write(b, ca_file, ca_pem)
         .unwrap_or_else(|e| die(&format!("cannot write the CA to {ca_file}: {e}")));
     annall::out_line(&format!("MOCK-LLM-CA {ca_file}"));
     let certs = vec![CertificateDer::from(cert.der().to_vec())];
@@ -503,14 +507,16 @@ fn tls_config(ca_file: &str) -> Arc<rustls::ServerConfig> {
 fn watch_parent(args: &[String]) {
     if let Some(p) = flag(args, "--parent", 1) {
         let pid: i32 = p[0].parse().unwrap_or_else(|_| die("--parent is a pid"));
-        go(move || {
+        // the watch thread's own token: the caller's cannot leave its thread
+        saman::spawn_thread("ratatoskr-mock", move |b| {
             loop {
                 stund::sleep_blocking(Duration::from_secs(1));
-                if parent_gone(pid) {
+                if parent_gone(b, pid) {
                     std::process::exit(0);
                 }
             }
-        });
+        })
+        .unwrap_or_else(|e| die(&format!("cannot start a thread: {e}")));
     }
 }
 
@@ -541,11 +547,11 @@ struct Replay {
     misses: Option<std::path::PathBuf>,
 }
 
-fn load_replay(dir: &std::path::Path) -> Result<Vec<Recorded>, String> {
+fn load_replay(b: &saman::Blocking, dir: &std::path::Path) -> Result<Vec<Recorded>, String> {
     use runstav::recording as rec;
     let manifest = rec::read_manifest(dir).map_err(|e| e.to_string())?;
     let live = rec::Roots::from_json(&manifest["roots"]);
-    let text = match eitri::fs::read_to_string(dir.join("llm.jsonl")) {
+    let text = match eitri::fs::read_to_string(b, dir.join("llm.jsonl")) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("llm.jsonl: {e}")),
@@ -594,10 +600,10 @@ fn load_replay(dir: &std::path::Path) -> Result<Vec<Recorded>, String> {
 
 /// `llm --replay DIR [--speed N] [--misses FILE] [--parent PID]`: the recorded provider.  A request's key (the
 /// current normalizers, this run's roots) picks the first unused exchange recorded with that key; none is a miss.
-fn llm_replay(args: &[String], dir: &str) {
+fn llm_replay(b: &saman::Blocking, args: &[String], dir: &str) {
     let dir = std::path::Path::new(dir);
     let exchanges =
-        load_replay(dir).unwrap_or_else(|e| die(&format!("--replay {}: {e}", dir.display())));
+        load_replay(b, dir).unwrap_or_else(|e| die(&format!("--replay {}: {e}", dir.display())));
     let speed: f64 = flag(args, "--speed", 1).map_or(0.0, |s| {
         s[0].parse()
             .ok()
@@ -621,7 +627,7 @@ fn llm_replay(args: &[String], dir: &str) {
     announce("MOCK-LLM-PORT", &listener);
     for sock in listener.incoming().flatten() {
         let replay = replay.clone();
-        go(move || replay_serve(sock, &replay));
+        go(move |_| replay_serve(sock, &replay));
     }
 }
 
@@ -792,18 +798,18 @@ fn replay_answer(sock: &mut TcpStream, replay: &Replay, x: &Recorded) {
     }
 }
 
-fn llm(args: &[String]) {
+fn llm(b: &saman::Blocking, args: &[String]) {
     if let Some(dir) = flag(args, "--replay", 1) {
-        return llm_replay(args, &dir[0]);
+        return llm_replay(b, args, &dir[0]);
     }
     let script_path =
         flag(args, "--script", 1).map_or_else(|| die("llm needs --script FILE"), |s| &s[0]);
-    let script: Vec<Entry> = eitri::fs::read_to_string(script_path)
+    let script: Vec<Entry> = eitri::fs::read_to_string(b, script_path)
         .map_err(|e| e.to_string())
         .and_then(|t| serde_json::from_str::<Vec<Value>>(&t).map_err(|e| e.to_string()))
         .and_then(|a| a.iter().map(parse_entry).collect())
         .unwrap_or_else(|e| die(&format!("script {script_path}: {e}")));
-    let tls = flag(args, "--tls", 1).map(|t| tls_config(&t[0]));
+    let tls = flag(args, "--tls", 1).map(|t| tls_config(b, &t[0]));
     watch_parent(args);
     let shared = Arc::new(Shared {
         script: Mutex::new(script),
@@ -816,7 +822,7 @@ fn llm(args: &[String]) {
     for sock in listener.incoming().flatten() {
         let shared = shared.clone();
         let tls = tls.clone();
-        go(move || {
+        go(move |_| {
             let w: Box<dyn Wire> = match tls {
                 Some(cfg) => match rustls::ServerConnection::new(cfg) {
                     Ok(c) => Box::new(rustls::StreamOwned::new(c, sock)),
@@ -880,7 +886,7 @@ fn tunnel(mut client: TcpStream, log: &Option<Mutex<File>>) {
         return;
     };
     // a tunnel ends when either side hangs up: what is left in flight is dropped
-    let Ok(up) = saman::spawn_thread("ratatoskr-mock-tunnel", move || {
+    let Ok(up) = saman::spawn_thread("ratatoskr-mock-tunnel", move |_b| {
         annall::done(
             std::io::copy(&mut client_r, &mut upstream_w),
             "copy to the upstream",
@@ -905,7 +911,7 @@ fn proxy(args: &[String]) {
     announce("MOCK-PROXY-PORT", &listener);
     for sock in listener.incoming().flatten() {
         let log = log.clone();
-        go(move || tunnel(sock, &log));
+        go(move |_| tunnel(sock, &log));
     }
 }
 
@@ -1042,10 +1048,10 @@ const EMBED_PROBE_TEXT: &str = "drgnx fingerprint probe";
 /// The model the server stands in for now: `(model id, dims, dims of every text but the probe's)`. With
 /// `--model-file F` the file is read at each request, `MODEL [DIMS [EMBED_DIMS]]`, so a test swaps the model under the
 /// same URL by rewriting it; else `mock/embed-1` with `--dims`.
-fn embed_model(file: &Option<String>, dims: usize) -> (String, usize, usize) {
+fn embed_model(b: &saman::Blocking, file: &Option<String>, dims: usize) -> (String, usize, usize) {
     let text = file
         .as_ref()
-        .and_then(|f| eitri::fs::read_to_string(f).ok())
+        .and_then(|f| eitri::fs::read_to_string(b, f).ok())
         .unwrap_or_default();
     let mut words = text.split_whitespace();
     let model = words.next().unwrap_or("mock/embed-1").to_owned();
@@ -1059,6 +1065,7 @@ fn embed_model(file: &Option<String>, dims: usize) -> (String, usize, usize) {
 /// words of the inputs, which the gateway counts as input tokens), llama.cpp's `POST /v1/embeddings {"input"}` answers
 /// `{"data": [{"index", "embedding"}]}`. Anything else is 404.
 fn embed_serve(
+    b: &saman::Blocking,
     mut sock: TcpStream,
     dims: usize,
     model_file: &Option<String>,
@@ -1067,7 +1074,7 @@ fn embed_serve(
     let Some(req) = read_request(&mut sock) else {
         return;
     };
-    let (model, dims, embed_dims) = embed_model(model_file, dims);
+    let (model, dims, embed_dims) = embed_model(b, model_file, dims);
     // the one text the hub's probe sends: it always gets the model's real dims; with `embed_dims` set, any other text
     // gets that many (a server that lies about its dimensions)
     let dims_of = |inputs: &[String]| {
@@ -1165,9 +1172,9 @@ fn embed_serve(
 
 /// `embed [--dims N] [--log FILE] [--parent PID]`: prints `MOCK-EMBED-PORT N` and serves TEI's and Ollama's embedding
 /// requests on 127.0.0.1 only (a client that resolves `localhost` to `::1` first must fall back).
-fn embed(args: &[String]) {
+fn embed(b: &saman::Blocking, args: &[String]) {
     if flag(args, "--as", 1).is_some_and(|a| a[0] == "llama-server") {
-        return llama_server(args);
+        return llama_server(b, args);
     }
     let dims = flag(args, "--dims", 1).map_or(8, |d| {
         d[0].parse()
@@ -1181,12 +1188,12 @@ fn embed(args: &[String]) {
     announce("MOCK-EMBED-PORT", &listener);
     for sock in listener.incoming().flatten() {
         let (log, model_file) = (log.clone(), model_file.clone());
-        go(move || embed_serve(sock, dims, &model_file, &log));
+        go(move |b| embed_serve(b, sock, dims, &model_file, &log));
     }
 }
 
 /// `embed --as llama-server` (the module's doc).
-fn llama_server(args: &[String]) {
+fn llama_server(b: &saman::Blocking, args: &[String]) {
     let value = |names: &[&str]| -> Option<String> {
         let i = args.iter().position(|a| names.contains(&a.as_str()))?;
         args.get(i + 1).cloned()
@@ -1206,7 +1213,7 @@ fn llama_server(args: &[String]) {
         log_line(&log, &json!({"list": true}));
         annall::out_line("Available devices:");
         if let Some(f) = value(&["--devices"]) {
-            annall::out_text(&eitri::fs::read_to_string(f).unwrap_or_default());
+            annall::out_text(&eitri::fs::read_to_string(b, f).unwrap_or_default());
         }
         return;
     }
@@ -1235,9 +1242,20 @@ fn llama_server(args: &[String]) {
     ));
     for sock in listener.incoming().flatten() {
         let (log, crash_once, order) = (log.clone(), crash_once.clone(), order.clone());
-        go(move || {
-            llama_serve(sock, dims, ctx, perturb, &crash_once, &log, &order);
-        });
+        // each connection's thread has its own token: the caller's cannot leave its thread
+        saman::spawn_thread("ratatoskr-mock", move |b| {
+            let l = Llama {
+                b,
+                dims,
+                ctx,
+                perturb,
+                crash_once: &crash_once,
+                log: &log,
+                order: &order,
+            };
+            llama_serve(sock, &l);
+        })
+        .unwrap_or_else(|e| die(&format!("cannot start a thread: {e}")));
     }
 }
 
@@ -1287,16 +1305,30 @@ impl Order {
     }
 }
 
-/// One request to the llama-server stand-in.
-fn llama_serve(
-    mut sock: TcpStream,
+/// The llama-server stand-in as one connection's thread serves it: the thread's blocking token B, the vectors' DIMS,
+/// the context CTX, PERTURB, the CRASH_ONCE file, the LOG and the ORDER of answers. A function at the argument limit
+/// carries the token in its context.
+struct Llama<'a> {
+    b: &'a saman::Blocking,
     dims: usize,
     ctx: u64,
     perturb: bool,
-    crash_once: &Option<String>,
-    log: &Option<Mutex<File>>,
-    order: &Order,
-) {
+    crash_once: &'a Option<String>,
+    log: &'a Option<Mutex<File>>,
+    order: &'a Order,
+}
+
+/// One request on SOCK to the llama-server stand-in L.
+fn llama_serve(mut sock: TcpStream, l: &Llama<'_>) {
+    let Llama {
+        b: b2,
+        dims,
+        ctx,
+        perturb,
+        crash_once,
+        log,
+        order,
+    } = *l;
     let Some(req) = read_request(&mut sock) else {
         return;
     };
@@ -1361,7 +1393,7 @@ fn llama_serve(
             if let Some(f) = crash_once
                 && !std::path::Path::new(f).exists()
             {
-                annall::done(eitri::fs::write(f, b"crashed"), "the crash marker");
+                annall::done(eitri::fs::write(b2, f, b"crashed"), "the crash marker");
                 std::process::exit(1);
             }
             let vector = |t: &str| {
@@ -1418,15 +1450,15 @@ fn hf(args: &[String]) {
     announce("MOCK-HF-PORT", &front);
     announce("MOCK-HF-CDN-PORT", &cdn);
     let files = host.clone();
-    go(move || {
+    go(move |_| {
         for sock in cdn.incoming().flatten() {
             let host = files.clone();
-            go(move || host.serve(sock));
+            go(move |_| host.serve(sock));
         }
     });
     for sock in front.incoming().flatten() {
         let host = host.clone();
-        go(move || host.resolve(sock));
+        go(move |_| host.resolve(sock));
     }
 }
 
@@ -1445,7 +1477,7 @@ fn http_serve(args: &[String]) {
     let text: Arc<str> = text.as_str().into();
     for sock in listener.incoming().flatten() {
         let text = text.clone();
-        go(move || page(sock, &text));
+        go(move |_| page(sock, &text));
     }
 }
 
@@ -1578,7 +1610,7 @@ fn cdp_drive(urls: &[String]) {
         .unwrap_or_else(|e| die(&format!("cannot run node {PW_MCP}: {e}")));
     let (tx, rx) = std::sync::mpsc::channel();
     let out = child.stdout.take().expect("piped");
-    go(move || {
+    go(move |_| {
         use std::io::BufRead;
         for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
             if let Ok(v) = serde_json::from_str::<Value>(&line)

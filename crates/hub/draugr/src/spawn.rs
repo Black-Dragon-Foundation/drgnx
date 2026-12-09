@@ -235,7 +235,7 @@ fn spawner() -> io::Result<mpsc::Sender<Job>> {
     SPAWNER
         .get_or_init(|| {
             let (tx, rx) = mpsc::channel::<Job>();
-            saman::spawn_thread("draugr-spawner", move || {
+            saman::spawn_thread("draugr-spawner", move |_| {
                 for job in rx {
                     // a test holds this to keep the spawner from starting a job it has queued
                     #[cfg(test)]
@@ -704,7 +704,7 @@ mod tests {
     /// deadline only bounds a failure).
     fn read_to_eof(r: OwnedFd) -> Option<String> {
         let (tx, rx) = std::sync::mpsc::channel();
-        saman::spawn_thread("read-to-eof", move || {
+        saman::spawn_thread("read-to-eof", move |_| {
             let mut s = String::new();
             if let Err(e) = io::Read::read_to_string(&mut std::fs::File::from(r), &mut s) {
                 tracing::debug!(error = %e, "the read ended early");
@@ -954,7 +954,7 @@ mod tests {
                 .to_vec(),
                 ..sh("", false)
             };
-            let mut child = saman::spawn_blocking("pinned-spawn", || {
+            let mut child = saman::spawn_blocking("pinned-spawn", |_| {
                 Handle::current().block_on(spawn_pinned(spec))
             })
             .await
@@ -1297,7 +1297,9 @@ mod tests {
             pass_fds: vec![],
             new_session: false,
         };
-        let out = crate::run::run(spec, Duration::from_secs(60)).unwrap();
+        let out = saman::entry(|b| crate::run::run(b, spec, Duration::from_secs(60)))
+            .unwrap()
+            .unwrap();
         assert_eq!(out.status.code(), Some(7), "{}", out.stderr_text());
         let said = String::from_utf8_lossy(&out.stdout);
         assert!(

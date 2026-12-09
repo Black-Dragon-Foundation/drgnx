@@ -198,7 +198,7 @@ fn sync_mtimes(
 }
 
 /// Removes the files under DIR that were neither read nor written since CUTOFF (epoch seconds); links are not followed.
-fn drop_unread(root: &Path, dir: &Path, cutoff: u64) -> villa::Result<()> {
+fn drop_unread(b: &saman::Blocking, root: &Path, dir: &Path, cutoff: u64) -> villa::Result<()> {
     let Ok(rd) = fs::read_dir(dir) else {
         return Ok(());
     };
@@ -208,11 +208,11 @@ fn drop_unread(root: &Path, dir: &Path, cutoff: u64) -> villa::Result<()> {
             continue;
         };
         if m.is_dir() {
-            drop_unread(root, &p, cutoff)?;
+            drop_unread(b, root, &p, cutoff)?;
         } else if (m.atime().max(m.mtime()) as u64) < cutoff
             && let Ok(rel) = p.strip_prefix(root)
         {
-            remove_beneath(root, rel).map_err(|e| io_err("a file to trim", e))?;
+            remove_beneath(b, root, rel).map_err(|e| io_err("a file to trim", e))?;
         }
     }
     Ok(())
@@ -224,6 +224,17 @@ pub struct Pool {
     root: PathBuf,
     max: u32,
     cap: u64,
+}
+
+/// One trim of a pool folder ([`Pool::trim`]): the caller's blocking token B (a trim removes files), the output's
+/// RULE, the CAP in bytes, the UNREAD_DAYS that override the rule's (none: the rule's), and NOW. A function at the
+/// argument limit carries the token in its context.
+pub struct TrimPass<'a> {
+    pub b: &'a saman::Blocking,
+    pub rule: &'a TrimDecl,
+    pub cap: u64,
+    pub unread_days: Option<u32>,
+    pub now: u64,
 }
 
 /// A folder `select` chose and holds.
@@ -434,11 +445,12 @@ impl Pool {
     /// [`Pool::release_with`] with no cost measured.
     pub fn release(
         &mut self,
+        b: &saman::Blocking,
         l: Lease,
         worktree: &str,
         tree: &[(String, String)],
     ) -> villa::Result<()> {
-        self.release_with(l, worktree, tree, None)
+        self.release_with(b, l, worktree, tree, None)
     }
 
     /// L's job ended at TREE on WORKTREE, costing COST_S (`max(cpu_s, wall_s)`; none: not measured): the folder records
@@ -446,6 +458,7 @@ impl Pool {
     /// spec §5.1); a folder over the folder cap is trimmed by its `drop-order` now.
     pub fn release_with(
         &mut self,
+        b: &saman::Blocking,
         l: Lease,
         worktree: &str,
         tree: &[(String, String)],
@@ -473,14 +486,21 @@ impl Pool {
             reg.record_borrow(&rel.display().to_string(), l.borrow, cost)?;
         }
         if blocks_bytes(&l.dir.join("data")) > self.cap {
-            self.trim_released(&part, &l, &meta.trim, now)?;
+            self.trim_released(b, &part, &l, &meta.trim, now)?;
         }
         Ok(())
     }
 
     /// L's folder, over the cap at its release, trimmed by T: under PART's lock, and only once no job holds the folder
     /// (the released lease's own lock turns exclusive; a job-exec that still holds it keeps the folder as it is).
-    fn trim_released(&self, part: &Path, l: &Lease, t: &TrimDecl, now: u64) -> villa::Result<()> {
+    fn trim_released(
+        &self,
+        b: &saman::Blocking,
+        part: &Path,
+        l: &Lease,
+        t: &TrimDecl,
+        now: u64,
+    ) -> villa::Result<()> {
         let gate = eitri::open_lock(std::path::Path::new(&part.join("lock")), 0o600)
             .map_err(|e| io_err("its lock", e))?;
         flock(&gate, FlockOperation::LockExclusive).map_err(|e| io_err("its lock", e))?;
@@ -490,34 +510,26 @@ impl Pool {
             return Ok(());
         }
         drop(gate);
-        self.trim_held(&l.dir, t, self.cap, None, now).map(|_| ())
+        let how = TrimPass {
+            b,
+            rule: t,
+            cap: self.cap,
+            unread_days: None,
+            now,
+        };
+        self.trim_held(&l.dir, &how).map(|_| ())
     }
 
-    /// Trims folder N of K's partition, unless a job holds it: files under `t.dirs` unread for `unread_days` (the
-    /// rule's when none) go; over CAP bytes the `drop_order` entries go in order, or everything when the
-    /// output has no rule. Returns the bytes freed; the folder stays.
-    pub fn trim(
-        &mut self,
-        k: &PoolSlot,
-        n: u32,
-        t: &TrimDecl,
-        cap: u64,
-        unread_days: Option<u32>,
-        now: u64,
-    ) -> villa::Result<u64> {
+    /// Trims folder N of K's partition as HOW says, unless a job holds it: files under the rule's `dirs` unread for
+    /// HOW's `unread_days` (the rule's when none) go; over HOW's cap the `drop_order` entries go in order, or everything
+    /// when the output has no rule. Returns the bytes freed; the folder stays.
+    pub fn trim(&mut self, k: &PoolSlot, n: u32, how: &TrimPass<'_>) -> villa::Result<u64> {
         let dir = self.partition(k).join(format!("o{n}"));
-        Ok(self.trim_dir(&dir, t, cap, unread_days, now)?.unwrap_or(0))
+        Ok(self.trim_dir(&dir, how)?.unwrap_or(0))
     }
 
     /// `trim` of the folder DIR; none when a job holds it.
-    fn trim_dir(
-        &self,
-        dir: &Path,
-        t: &TrimDecl,
-        cap: u64,
-        unread_days: Option<u32>,
-        now: u64,
-    ) -> villa::Result<Option<u64>> {
+    fn trim_dir(&self, dir: &Path, how: &TrimPass<'_>) -> villa::Result<Option<u64>> {
         let part = dir.parent().unwrap_or(dir);
         let gate = eitri::open_lock(std::path::Path::new(&part.join("lock")), 0o600)
             .map_err(|e| io_err("its lock", e))?;
@@ -531,31 +543,31 @@ impl Pool {
         }
         // held now: a borrow takes another folder while this one is trimmed
         drop(gate);
-        self.trim_held(dir, t, cap, unread_days, now).map(Some)
+        self.trim_held(dir, how).map(Some)
     }
 
     /// `trim` of the folder DIR, which the caller holds exclusively: the bytes freed.
-    fn trim_held(
-        &self,
-        dir: &Path,
-        t: &TrimDecl,
-        cap: u64,
-        unread_days: Option<u32>,
-        now: u64,
-    ) -> villa::Result<u64> {
+    fn trim_held(&self, dir: &Path, how: &TrimPass<'_>) -> villa::Result<u64> {
+        let TrimPass {
+            b,
+            rule: t,
+            cap,
+            unread_days,
+            now,
+        } = *how;
         let data = dir.join("data");
         let before = blocks_bytes(&data);
         let days = u64::from(unread_days.unwrap_or(t.unread_days));
         let cutoff = now.saturating_sub(days * DAY_S);
         for d in &t.dirs {
-            drop_unread(&self.root, &data.join(d), cutoff)?;
+            drop_unread(b, &self.root, &data.join(d), cutoff)?;
         }
         let mut size = blocks_bytes(&data);
         if size > cap {
             if *t == TrimDecl::default() {
                 for c in subdirs(&data) {
                     if let Ok(rel) = c.strip_prefix(&self.root) {
-                        remove_beneath(&self.root, rel)
+                        remove_beneath(b, &self.root, rel)
                             .map_err(|e| io_err("a folder to empty", e))?;
                     }
                 }
@@ -568,7 +580,7 @@ impl Pool {
                 let Ok(rel) = rel.strip_prefix(&self.root) else {
                     continue;
                 };
-                match remove_beneath(&self.root, rel) {
+                match remove_beneath(b, &self.root, rel) {
                     Err(e) if e.kind() != io::ErrorKind::NotFound => {
                         return Err(io_err("an entry to drop", e));
                     }
@@ -794,45 +806,51 @@ mod tests {
 
     #[test]
     fn the_folder_that_built_this_worktree_comes_first_then_the_least_recently_used() {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = pool(root.path(), 3);
-        let k = key(Role::Author, None);
-        let (src, tree) = source(&[("a.rs", "1")]);
-        let a = p.borrow(&k, &target(), src.path(), "wa", &tree).unwrap();
-        let b = p.borrow(&k, &target(), src.path(), "wb", &tree).unwrap();
-        let c = p.borrow(&k, &target(), src.path(), "wc", &tree).unwrap();
-        let (an, bn, cn) = (a.n, b.n, c.n);
-        // released in the order a, b, c: a is the least recently used
-        p.release(a, "wa", &tree).unwrap();
-        p.release(b, "wb", &tree).unwrap();
-        p.release(c, "wc", &tree).unwrap();
-        let again = p.borrow(&k, &target(), src.path(), "wb", &tree).unwrap();
-        assert_eq!(again.n, bn, "the folder that built wb comes first");
-        p.release(again, "wb", &tree).unwrap();
-        // wb's folder is now the most recent; a worktree no folder built takes the least recently used
-        let other = p.borrow(&k, &target(), src.path(), "wx", &tree).unwrap();
-        assert_eq!(other.n, an, "then the least recently used");
-        assert_ne!(other.n, cn);
+        saman::entry(|b2| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(root.path(), 3);
+            let k = key(Role::Author, None);
+            let (src, tree) = source(&[("a.rs", "1")]);
+            let a = p.borrow(&k, &target(), src.path(), "wa", &tree).unwrap();
+            let b = p.borrow(&k, &target(), src.path(), "wb", &tree).unwrap();
+            let c = p.borrow(&k, &target(), src.path(), "wc", &tree).unwrap();
+            let (an, bn, cn) = (a.n, b.n, c.n);
+            // released in the order a, b, c: a is the least recently used
+            p.release(b2, a, "wa", &tree).unwrap();
+            p.release(b2, b, "wb", &tree).unwrap();
+            p.release(b2, c, "wc", &tree).unwrap();
+            let again = p.borrow(&k, &target(), src.path(), "wb", &tree).unwrap();
+            assert_eq!(again.n, bn, "the folder that built wb comes first");
+            p.release(b2, again, "wb", &tree).unwrap();
+            // wb's folder is now the most recent; a worktree no folder built takes the least recently used
+            let other = p.borrow(&k, &target(), src.path(), "wx", &tree).unwrap();
+            assert_eq!(other.n, an, "then the least recently used");
+            assert_ne!(other.n, cn);
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_new_folder_is_made_only_when_every_one_is_held_and_never_past_the_max() {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = pool(root.path(), 2);
-        let k = key(Role::Author, None);
-        let (src, tree) = source(&[("a.rs", "1")]);
-        let a = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
-        let b = p.borrow(&k, &target(), src.path(), "w2", &tree).unwrap();
-        assert_ne!(a.n, b.n);
-        p.release(a, "w1", &tree).unwrap();
-        let c = p.borrow(&k, &target(), src.path(), "w3", &tree).unwrap();
-        assert!(c.n <= 2, "o{} is past the max", c.n);
-        let folders = std::fs::read_dir(c.path.parent().unwrap().parent().unwrap())
-            .unwrap()
-            .flatten()
-            .filter(|e| e.file_type().unwrap().is_dir())
-            .count();
-        assert_eq!(folders, 2, "a free folder was there: no third is made");
+        saman::entry(|b2| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(root.path(), 2);
+            let k = key(Role::Author, None);
+            let (src, tree) = source(&[("a.rs", "1")]);
+            let a = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
+            let b = p.borrow(&k, &target(), src.path(), "w2", &tree).unwrap();
+            assert_ne!(a.n, b.n);
+            p.release(b2, a, "w1", &tree).unwrap();
+            let c = p.borrow(&k, &target(), src.path(), "w3", &tree).unwrap();
+            assert!(c.n <= 2, "o{} is past the max", c.n);
+            let folders = std::fs::read_dir(c.path.parent().unwrap().parent().unwrap())
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_type().unwrap().is_dir())
+                .count();
+            assert_eq!(folders, 2, "a free folder was there: no third is made");
+        })
+        .unwrap();
     }
 
     #[test]
@@ -881,41 +899,47 @@ mod tests {
 
     #[test]
     fn a_differing_file_is_touched_and_the_others_keep_their_mtime() {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = pool(root.path(), 1);
-        let k = key(Role::Author, None);
-        let (src, tree) = source(&[("a.rs", "1"), ("b.rs", "1")]);
-        let l = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
-        p.release(l, "w1", &tree).unwrap();
-        // the next worktree: a.rs differs, c.rs is new, b.rs is as it was
-        let (src2, tree2) = source(&[("a.rs", "2"), ("b.rs", "1"), ("c.rs", "1")]);
-        let l = p.borrow(&k, &target(), src2.path(), "w2", &tree2).unwrap();
-        assert_eq!(l.touched, 2);
-        assert!(
-            mtime(&src2.path().join("a.rs")) > 1000,
-            "the differing file"
-        );
-        assert!(mtime(&src2.path().join("c.rs")) > 1000, "the new file");
-        assert_eq!(
-            mtime(&src2.path().join("b.rs")),
-            1000,
-            "an equal file keeps its mtime"
-        );
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(root.path(), 1);
+            let k = key(Role::Author, None);
+            let (src, tree) = source(&[("a.rs", "1"), ("b.rs", "1")]);
+            let l = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
+            p.release(b, l, "w1", &tree).unwrap();
+            // the next worktree: a.rs differs, c.rs is new, b.rs is as it was
+            let (src2, tree2) = source(&[("a.rs", "2"), ("b.rs", "1"), ("c.rs", "1")]);
+            let l = p.borrow(&k, &target(), src2.path(), "w2", &tree2).unwrap();
+            assert_eq!(l.touched, 2);
+            assert!(
+                mtime(&src2.path().join("a.rs")) > 1000,
+                "the differing file"
+            );
+            assert!(mtime(&src2.path().join("c.rs")) > 1000, "the new file");
+            assert_eq!(
+                mtime(&src2.path().join("b.rs")),
+                1000,
+                "an equal file keeps its mtime"
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn no_mtime_preset_touches_nothing() {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = pool(root.path(), 1);
-        let k = key(Role::Author, None);
-        let d = decl("target", false, TrimDecl::default());
-        let (src, tree) = source(&[("a.rs", "1")]);
-        let l = p.borrow(&k, &d, src.path(), "w1", &tree).unwrap();
-        p.release(l, "w1", &tree).unwrap();
-        let (src2, tree2) = source(&[("a.rs", "2")]);
-        let l = p.borrow(&k, &d, src2.path(), "w2", &tree2).unwrap();
-        assert_eq!(l.touched, 0);
-        assert_eq!(mtime(&src2.path().join("a.rs")), 1000);
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(root.path(), 1);
+            let k = key(Role::Author, None);
+            let d = decl("target", false, TrimDecl::default());
+            let (src, tree) = source(&[("a.rs", "1")]);
+            let l = p.borrow(&k, &d, src.path(), "w1", &tree).unwrap();
+            p.release(b, l, "w1", &tree).unwrap();
+            let (src2, tree2) = source(&[("a.rs", "2")]);
+            let l = p.borrow(&k, &d, src2.path(), "w2", &tree2).unwrap();
+            assert_eq!(l.touched, 0);
+            assert_eq!(mtime(&src2.path().join("a.rs")), 1000);
+        })
+        .unwrap();
     }
 
     #[test]
@@ -940,61 +964,72 @@ mod tests {
 
     #[test]
     fn a_gate_job_never_borrows_an_author_folder() {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = pool(root.path(), 2);
-        let (src, tree) = source(&[("a.rs", "1")]);
-        let a = p
-            .borrow(&key(Role::Author, None), &target(), src.path(), "w1", &tree)
-            .unwrap();
-        let author_path = a.path.clone();
-        p.release(a, "w1", &tree).unwrap();
-        let g = p
-            .borrow(&key(Role::Gate, None), &target(), src.path(), "w1", &tree)
-            .unwrap();
-        assert_ne!(g.path, author_path, "a gate took the author's folder");
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(root.path(), 2);
+            let (src, tree) = source(&[("a.rs", "1")]);
+            let a = p
+                .borrow(&key(Role::Author, None), &target(), src.path(), "w1", &tree)
+                .unwrap();
+            let author_path = a.path.clone();
+            p.release(b, a, "w1", &tree).unwrap();
+            let g = p
+                .borrow(&key(Role::Gate, None), &target(), src.path(), "w1", &tree)
+                .unwrap();
+            assert_ne!(g.path, author_path, "a gate took the author's folder");
+        })
+        .unwrap();
     }
 
     #[test]
     fn another_lock_hash_takes_another_folder() {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = pool(root.path(), 2);
-        let (src, tree) = source(&[("a.rs", "1")]);
-        let a = p
-            .borrow(
-                &key(Role::Author, Some("lock-1")),
-                &target(),
-                src.path(),
-                "w1",
-                &tree,
-            )
-            .unwrap();
-        let first = a.path.clone();
-        p.release(a, "w1", &tree).unwrap();
-        let same = p
-            .borrow(
-                &key(Role::Author, Some("lock-1")),
-                &target(),
-                src.path(),
-                "w2",
-                &tree,
-            )
-            .unwrap();
-        assert_eq!(same.path, first, "the same lock files reuse the folder");
-        p.release(same, "w2", &tree).unwrap();
-        let other = p
-            .borrow(
-                &key(Role::Author, Some("lock-2")),
-                &target(),
-                src.path(),
-                "w3",
-                &tree,
-            )
-            .unwrap();
-        assert_ne!(other.path, first, "other lock files take their own folder");
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(root.path(), 2);
+            let (src, tree) = source(&[("a.rs", "1")]);
+            let a = p
+                .borrow(
+                    &key(Role::Author, Some("lock-1")),
+                    &target(),
+                    src.path(),
+                    "w1",
+                    &tree,
+                )
+                .unwrap();
+            let first = a.path.clone();
+            p.release(b, a, "w1", &tree).unwrap();
+            let same = p
+                .borrow(
+                    &key(Role::Author, Some("lock-1")),
+                    &target(),
+                    src.path(),
+                    "w2",
+                    &tree,
+                )
+                .unwrap();
+            assert_eq!(same.path, first, "the same lock files reuse the folder");
+            p.release(b, same, "w2", &tree).unwrap();
+            let other = p
+                .borrow(
+                    &key(Role::Author, Some("lock-2")),
+                    &target(),
+                    src.path(),
+                    "w3",
+                    &tree,
+                )
+                .unwrap();
+            assert_ne!(other.path, first, "other lock files take their own folder");
+        })
+        .unwrap();
     }
 
     /// A folder with a `deps` directory of one old file and one fresh one, released.
-    fn aged_folder(p: &mut Pool, t: &TrimDecl, now: u64) -> (PoolSlot, u32, PathBuf) {
+    fn aged_folder(
+        b: &saman::Blocking,
+        p: &mut Pool,
+        t: &TrimDecl,
+        now: u64,
+    ) -> (PoolSlot, u32, PathBuf) {
         let k = key(Role::Author, None);
         let d = decl("target", true, t.clone());
         let (src, tree) = source(&[("a.rs", "1")]);
@@ -1004,7 +1039,7 @@ mod tests {
         set_times(&l.path.join("deps/old"), (now - 30 * DAY) as i64);
         set_times(&l.path.join("deps/new"), now as i64);
         let (n, path) = (l.n, l.path.clone());
-        p.release(l, "w1", &tree).unwrap();
+        p.release(b, l, "w1", &tree).unwrap();
         (k, n, path)
     }
 
@@ -1023,146 +1058,175 @@ mod tests {
     // the plan names it once no job holds it (it was trimmed and never removed before)
     #[test]
     fn a_pool_folder_is_planned_by_value_like_any_item() {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = pool(root.path(), 1);
-        let now = epoch_s();
-        let t = TrimDecl {
-            unread_days: 7,
-            dirs: vec!["deps".into()],
-            drop_order: vec![],
-        };
-        let (_, _, path) = aged_folder(&mut p, &t, now);
-        let reg = Register::open(root.path()).unwrap();
-        let item = reg
-            .items()
-            .into_iter()
-            .find(|i| i.id.starts_with(ID_PREFIX))
-            .expect("registered");
-        assert_eq!(item.kind, ItemKind::Output);
-        let pass = forseti::disk::plan::Pass {
-            df: forseti::disk::plan::Df {
-                total: 1000 * GB,
-                avail: GB,
-            },
-            trash_pending: 0,
-            idle: false,
-            now: now + 400 * DAY,
-        };
-        let plan = crate::sync::guard::plan_pass(&reg, &policy(), &pass, &Default::default());
-        assert!(
-            plan.iter().any(|e| e.id == item.id),
-            "below the stop floor the folder may go: {plan:?}"
-        );
-        assert!(path.exists(), "a plan moves nothing");
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(root.path(), 1);
+            let now = epoch_s();
+            let t = TrimDecl {
+                unread_days: 7,
+                dirs: vec!["deps".into()],
+                drop_order: vec![],
+            };
+            let (_, _, path) = aged_folder(b, &mut p, &t, now);
+            let reg = Register::open(root.path()).unwrap();
+            let item = reg
+                .items()
+                .into_iter()
+                .find(|i| i.id.starts_with(ID_PREFIX))
+                .expect("registered");
+            assert_eq!(item.kind, ItemKind::Output);
+            let pass = forseti::disk::plan::Pass {
+                df: forseti::disk::plan::Df {
+                    total: 1000 * GB,
+                    avail: GB,
+                },
+                trash_pending: 0,
+                idle: false,
+                now: now + 400 * DAY,
+            };
+            let plan = crate::sync::guard::plan_pass(&reg, &policy(), &pass, &Default::default());
+            assert!(
+                plan.iter().any(|e| e.id == item.id),
+                "below the stop floor the folder may go: {plan:?}"
+            );
+            assert!(path.exists(), "a plan moves nothing");
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root (spec §5.1): the release records the job's cost per partition: a new or empty folder's job as
     // cold, a folder with earlier work in it as warm
     #[test]
     fn release_records_cold_and_warm() {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = pool(root.path(), 1);
-        let k = key(Role::Author, None);
-        let (src, tree) = source(&[("a.rs", "1")]);
-        let l = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
-        assert_eq!(l.borrow, Borrow::Cold, "a new folder");
-        write(&l.path, "deps/a", "built");
-        p.release_with(l, "w1", &tree, Some(100.0)).unwrap();
-        let l = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
-        assert_eq!(l.borrow, Borrow::Warm, "its earlier work is there");
-        p.release_with(l, "w1", &tree, Some(10.0)).unwrap();
-        let part = "pool/p/private/author/tc1/target";
-        let c = Register::open(root.path()).unwrap().partition(part);
-        assert_eq!((c.cold, c.warm), (vec![100.0], vec![10.0]));
-        // a release with no cost measured records nothing
-        let l = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
-        p.release(l, "w1", &tree).unwrap();
-        let c = Register::open(root.path()).unwrap().partition(part);
-        assert_eq!((c.cold.len(), c.warm.len()), (1, 1));
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(root.path(), 1);
+            let k = key(Role::Author, None);
+            let (src, tree) = source(&[("a.rs", "1")]);
+            let l = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
+            assert_eq!(l.borrow, Borrow::Cold, "a new folder");
+            write(&l.path, "deps/a", "built");
+            p.release_with(b, l, "w1", &tree, Some(100.0)).unwrap();
+            let l = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
+            assert_eq!(l.borrow, Borrow::Warm, "its earlier work is there");
+            p.release_with(b, l, "w1", &tree, Some(10.0)).unwrap();
+            let part = "pool/p/private/author/tc1/target";
+            let c = Register::open(root.path()).unwrap().partition(part);
+            assert_eq!((c.cold, c.warm), (vec![100.0], vec![10.0]));
+            // a release with no cost measured records nothing
+            let l = p.borrow(&k, &target(), src.path(), "w1", &tree).unwrap();
+            p.release(b, l, "w1", &tree).unwrap();
+            let c = Register::open(root.path()).unwrap().partition(part);
+            assert_eq!((c.cold.len(), c.warm.len()), (1, 1));
+        })
+        .unwrap();
     }
 
     // [D] tmpfs root (spec §7): a folder over the folder cap is trimmed by its drop order when its job releases it, with
     // no timer
     #[test]
     fn a_folder_over_the_cap_is_trimmed_at_release() {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = Pool::open(root.path(), 1, 100 * 1024).unwrap();
-        let t = TrimDecl {
-            unread_days: 7,
-            dirs: vec![],
-            drop_order: vec!["release".into(), "debug".into()],
-        };
-        let k = key(Role::Author, None);
-        let d = decl("target", true, t);
-        let (src, tree) = source(&[("a.rs", "1")]);
-        let l = p.borrow(&k, &d, src.path(), "w1", &tree).unwrap();
-        let big = "x".repeat(64 * 1024);
-        write(&l.path, "release/a", &big);
-        write(&l.path, "debug/a", &big);
-        let path = l.path.clone();
-        p.release_with(l, "w1", &tree, None).unwrap();
-        assert!(
-            !path.join("release").exists(),
-            "over the cap: the first of the drop order went"
-        );
-        assert!(path.join("debug/a").exists(), "under the cap after it");
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = Pool::open(root.path(), 1, 100 * 1024).unwrap();
+            let t = TrimDecl {
+                unread_days: 7,
+                dirs: vec![],
+                drop_order: vec!["release".into(), "debug".into()],
+            };
+            let k = key(Role::Author, None);
+            let d = decl("target", true, t);
+            let (src, tree) = source(&[("a.rs", "1")]);
+            let l = p.borrow(&k, &d, src.path(), "w1", &tree).unwrap();
+            let big = "x".repeat(64 * 1024);
+            write(&l.path, "release/a", &big);
+            write(&l.path, "debug/a", &big);
+            let path = l.path.clone();
+            p.release_with(b, l, "w1", &tree, None).unwrap();
+            assert!(
+                !path.join("release").exists(),
+                "over the cap: the first of the drop order went"
+            );
+            assert!(path.join("debug/a").exists(), "under the cap after it");
+        })
+        .unwrap();
     }
 
     #[test]
     fn over_the_cap_the_drop_order_goes_in_order() {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = pool(root.path(), 1);
-        let now = epoch_s();
-        let t = TrimDecl {
-            unread_days: 7,
-            dirs: vec![],
-            drop_order: vec!["release".into(), "debug".into()],
-        };
-        let k = key(Role::Author, None);
-        let d = decl("target", true, t.clone());
-        let (src, tree) = source(&[("a.rs", "1")]);
-        let l = p.borrow(&k, &d, src.path(), "w1", &tree).unwrap();
-        let big = "x".repeat(64 * 1024);
-        write(&l.path, "release/a", &big);
-        write(&l.path, "debug/a", &big);
-        let (n, path) = (l.n, l.path.clone());
-        p.release(l, "w1", &tree).unwrap();
-        // the cap holds one of them: `release` goes first, and `debug` stays once the folder is under the cap
-        p.trim(&k, n, &t, 100 * 1024, None, now).unwrap();
-        assert!(
-            !path.join("release").exists(),
-            "the first of the drop order went"
-        );
-        assert!(
-            path.join("debug/a").exists(),
-            "the second stays: the folder is under the cap"
-        );
-        // a cap nothing fits under takes both, in order
-        p.trim(&k, n, &t, 0, None, now).unwrap();
-        assert!(!path.join("debug").exists());
-        assert!(path.exists(), "never removed");
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(root.path(), 1);
+            let now = epoch_s();
+            let t = TrimDecl {
+                unread_days: 7,
+                dirs: vec![],
+                drop_order: vec!["release".into(), "debug".into()],
+            };
+            let k = key(Role::Author, None);
+            let d = decl("target", true, t.clone());
+            let (src, tree) = source(&[("a.rs", "1")]);
+            let l = p.borrow(&k, &d, src.path(), "w1", &tree).unwrap();
+            let big = "x".repeat(64 * 1024);
+            write(&l.path, "release/a", &big);
+            write(&l.path, "debug/a", &big);
+            let (n, path) = (l.n, l.path.clone());
+            p.release(b, l, "w1", &tree).unwrap();
+            // the cap holds one of them: `release` goes first, and `debug` stays once the folder is under the cap
+            let how = |cap| TrimPass {
+                b,
+                rule: &t,
+                cap,
+                unread_days: None,
+                now,
+            };
+            p.trim(&k, n, &how(100 * 1024)).unwrap();
+            assert!(
+                !path.join("release").exists(),
+                "the first of the drop order went"
+            );
+            assert!(
+                path.join("debug/a").exists(),
+                "the second stays: the folder is under the cap"
+            );
+            // a cap nothing fits under takes both, in order
+            p.trim(&k, n, &how(0)).unwrap();
+            assert!(!path.join("debug").exists());
+            assert!(path.exists(), "never removed");
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_held_folder_is_never_trimmed() {
-        let root = tempfile::tempdir().unwrap();
-        let mut p = pool(root.path(), 1);
-        let now = epoch_s();
-        let t = TrimDecl {
-            unread_days: 7,
-            dirs: vec!["deps".into()],
-            drop_order: vec![],
-        };
-        let k = key(Role::Author, None);
-        let d = decl("target", true, t.clone());
-        let (src, tree) = source(&[("a.rs", "1")]);
-        let l = p.borrow(&k, &d, src.path(), "w1", &tree).unwrap();
-        write(&l.path, "deps/old", "x");
-        set_times(&l.path.join("deps/old"), (now - 30 * DAY) as i64);
-        // a running job's folder is never trimmed
-        let freed = p.trim(&k, l.n, &t, 0, Some(1), now).unwrap();
-        assert_eq!(freed, 0);
-        assert!(l.path.join("deps/old").exists());
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let mut p = pool(root.path(), 1);
+            let now = epoch_s();
+            let t = TrimDecl {
+                unread_days: 7,
+                dirs: vec!["deps".into()],
+                drop_order: vec![],
+            };
+            let k = key(Role::Author, None);
+            let d = decl("target", true, t.clone());
+            let (src, tree) = source(&[("a.rs", "1")]);
+            let l = p.borrow(&k, &d, src.path(), "w1", &tree).unwrap();
+            write(&l.path, "deps/old", "x");
+            set_times(&l.path.join("deps/old"), (now - 30 * DAY) as i64);
+            // a running job's folder is never trimmed
+            let how = TrimPass {
+                b,
+                rule: &t,
+                cap: 0,
+                unread_days: Some(1),
+                now,
+            };
+            let freed = p.trim(&k, l.n, &how).unwrap();
+            assert_eq!(freed, 0);
+            assert!(l.path.join("deps/old").exists());
+        })
+        .unwrap();
     }
 
     #[test]

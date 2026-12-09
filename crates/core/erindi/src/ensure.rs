@@ -19,7 +19,7 @@ const FOLDERS: [Xdg; 5] = [Xdg::Runtime, Xdg::Config, Xdg::Data, Xdg::State, Xdg
 
 /// `BIN ensure`, run to its end on this thread (call it from a blocking task). A failure is logged, never raised: the
 /// link goes on dialling, and its state says why there is no hub.
-pub(crate) fn run(bin: PathBuf) {
+pub(crate) fn run(b: &saman::Blocking, bin: PathBuf) {
     let mut allow: Vec<&str> = ALLOW.to_vec();
     allow.push(stig::HOME_VAR);
     allow.extend(FOLDERS.iter().map(|x| x.var()));
@@ -37,7 +37,7 @@ pub(crate) fn run(bin: PathBuf) {
         pass_fds: Vec::new(),
         new_session: false,
     };
-    match draugr::run::run(spec, DEADLINE) {
+    match draugr::run::run(b, spec, DEADLINE) {
         Ok(out) if out.status.success() => {}
         Ok(out) => tracing::warn!(
             bin = %bin.display(),

@@ -91,13 +91,14 @@ pub struct Filter {
 impl Filter {
     /// The rules of the checkout REPO with the user's layer USER; ALLOW is the deny-list's say on a path.
     pub fn read(
+        b: &saman::Blocking,
         repo: &Path,
         user: &RuleSet,
         allow: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     ) -> std::io::Result<Filter> {
         use hrafn::Git;
-        let repo_layer = hrafn::files::read_repo(repo)?;
-        let nested = hrafn::GitCli.nested(repo).unwrap_or_default();
+        let repo_layer = hrafn::files::read_repo(b, repo)?;
+        let nested = hrafn::GitCli.nested(b, repo).unwrap_or_default();
         Ok(Filter {
             rules: Arc::new(Rules::new(
                 &hrafn::rules::builtin_rules(),
@@ -277,6 +278,7 @@ impl History {
     /// The history in DB (made, 0600, when there is none) of the repository whose checkout is REPO, reading the
     /// definitions of its commits with the set PARSERS holds.
     pub fn open(
+        b: &saman::Blocking,
         db_path: &Path,
         repo: &Path,
         parsers: Arc<hrafn::chunk::Parsers>,
@@ -289,14 +291,17 @@ impl History {
                 .create(dir)
                 .map_err(|e| villa::Error::io(format!("history: {}: {e}", dir.display())))?;
         }
-        let (store, handle) = Store::spawn(StoreSpec {
-            path: db_path.to_path_buf(),
-            mode: Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: false,
+        let (store, handle) = Store::spawn(
+            b,
+            StoreSpec {
+                path: db_path.to_path_buf(),
+                mode: Mode::ReadWrite {
+                    file_mode: 0o600,
+                    synchronous_full: false,
+                },
+                schema: Some(&store::SCHEMA_CHAIN),
             },
-            schema: Some(&store::SCHEMA_CHAIN),
-        })
+        )
         .map_err(db)?;
         let stem = db_path
             .file_stem()
@@ -350,7 +355,7 @@ impl History {
         limit: Option<usize>,
     ) -> villa::Result<SyncReport> {
         let repo = self.repo.clone();
-        let refs = joined(clock::blocking(move || read::refs(&repo)).await)?;
+        let refs = joined(clock::blocking(move |b| read::refs(b, &repo)).await)?;
         let tips: BTreeMap<String, String> = refs.into_iter().collect();
         let old = self.read(store::tips).await?;
         let shas = |m: &BTreeMap<String, String>| -> Vec<String> {
@@ -361,7 +366,7 @@ impl History {
         let repo = self.repo.clone();
         let listed = {
             let (n, o) = (new.clone(), was.clone());
-            joined(clock::blocking(move || read::rev_list(&repo, &n, &o)).await)?
+            joined(clock::blocking(move |b| read::rev_list(b, &repo, &n, &o)).await)?
         };
         let probe = listed.clone();
         let known = self.read(move |c| store::known(c, &probe)).await?;
@@ -381,13 +386,13 @@ impl History {
         for batch in todo.chunks(READ_BATCH) {
             let (repo, batch, f) = (self.repo.clone(), batch.to_vec(), filter.clone());
             let set = self.parsers.current();
-            let rows = joined(clock::blocking(move || rows_of(&set, &repo, &batch, &f)).await)?;
+            let rows = joined(clock::blocking(move |_b| rows_of(&set, &repo, &batch, &f)).await)?;
             report.read += rows.len();
             self.write(move |c| store::insert(c, &rows)).await?;
         }
         if !more && tips != old {
             let repo = self.repo.clone();
-            let reach = joined(clock::blocking(move || read::reachable(&repo, &new)).await)?;
+            let reach = joined(clock::blocking(move |_b| read::reachable(&repo, &new)).await)?;
             let t = tips.clone();
             self.write(move |c| {
                 store::mark_gone(c, &reach, now)?;
@@ -551,7 +556,7 @@ impl History {
     /// [`EXACT_CAP`].
     pub async fn exact_symbol(&self, name: &str, file: &str) -> villa::Result<Vec<String>> {
         let (repo, name, file) = (self.repo.clone(), name.to_string(), file.to_string());
-        joined(clock::blocking(move || read::line_log(&repo, &name, &file, EXACT_CAP)).await)
+        joined(clock::blocking(move |b| read::line_log(b, &repo, &name, &file, EXACT_CAP)).await)
     }
 
     /// The commits the branch or tag NAME reaches (none for a name the repository lacks, or one that reads as an
@@ -561,7 +566,7 @@ impl History {
             return Ok(HashSet::new());
         }
         let (repo, name) = (self.repo.clone(), vec![name.to_string()]);
-        joined(clock::blocking(move || read::reachable(&repo, &name)).await)
+        joined(clock::blocking(move |_b| read::reachable(&repo, &name)).await)
     }
 
     /// The newest file a definition NAME was in (from its life), for `git log -L`.
@@ -612,12 +617,13 @@ pub fn history_path(state: &Path, id: &str) -> PathBuf {
 
 /// The rows of the commits SHAS of REPO (blocking: runs git).
 fn rows_of(
+    b: &saman::Blocking,
     set: &hrafn::chunk::ParserSet,
     repo: &Path,
     shas: &[String],
     filter: &Filter,
 ) -> villa::Result<Vec<store::CommitRows>> {
-    let raws = read::commits(repo, shas)?;
+    let raws = read::commits(b, repo, shas)?;
     let mut out = Vec::with_capacity(raws.len());
     for c in raws {
         let treats: Vec<Treat> = c.files.iter().map(|f| filter.treat(&f.path)).collect();

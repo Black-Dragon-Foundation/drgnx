@@ -40,111 +40,129 @@ fn tab_width(s: &Settings, d: &Document) -> i64 {
 
 #[test]
 fn a_stream_setting_reaches_every_document_of_the_stream() {
-    let sb = raun::Sandbox::new();
-    let s = settings();
-    let a = open(&sb, "a.rs", Some(StreamId(5)));
-    let b = open(&sb, "b.rs", Some(StreamId(5)));
-    let other = open(&sb, "c.rs", Some(StreamId(6)));
-    let none = open(&sb, "d.rs", None);
-    load_stream_level(
-        &s,
-        StreamId(5),
-        &[("editor.tab-width".to_string(), json!(2))],
-        1,
-    )
-    .expect("load");
-    assert_eq!(tab_width(&s, &a), 2);
-    assert_eq!(tab_width(&s, &b), 2);
-    assert_eq!(tab_width(&s, &other), 4, "another stream is not touched");
-    assert_eq!(tab_width(&s, &none), 4, "a document with no stream neither");
+    saman::entry(|b2| {
+        let sb = raun::Sandbox::new();
+        let s = settings();
+        let a = open(&sb, "a.rs", Some(StreamId(5)));
+        let b = open(&sb, "b.rs", Some(StreamId(5)));
+        let other = open(&sb, "c.rs", Some(StreamId(6)));
+        let none = open(&sb, "d.rs", None);
+        load_stream_level(
+            b2,
+            &s,
+            StreamId(5),
+            &[("editor.tab-width".to_string(), json!(2))],
+            1,
+        )
+        .expect("load");
+        assert_eq!(tab_width(&s, &a), 2);
+        assert_eq!(tab_width(&s, &b), 2);
+        assert_eq!(tab_width(&s, &other), 4, "another stream is not touched");
+        assert_eq!(tab_width(&s, &none), 4, "a document with no stream neither");
+    })
+    .unwrap();
 }
 
 #[test]
 fn provenance_names_the_stream_level() {
-    let sb = raun::Sandbox::new();
-    let s = settings();
-    let a = open(&sb, "a.rs", Some(StreamId(5)));
-    load_stream_level(
-        &s,
-        StreamId(5),
-        &[("editor.tab-width".to_string(), json!(2))],
-        1,
-    )
-    .expect("load");
-    let p = s
-        .snapshot()
-        .provenance_in("editor.tab-width", &scope_of(&a, PANE, None))
-        .expect("provenance");
-    assert_eq!(p.level, Level::Stream);
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let s = settings();
+        let a = open(&sb, "a.rs", Some(StreamId(5)));
+        load_stream_level(
+            b,
+            &s,
+            StreamId(5),
+            &[("editor.tab-width".to_string(), json!(2))],
+            1,
+        )
+        .expect("load");
+        let p = s
+            .snapshot()
+            .provenance_in("editor.tab-width", &scope_of(&a, PANE, None))
+            .expect("provenance");
+        assert_eq!(p.level, Level::Stream);
+    })
+    .unwrap();
 }
 
 #[test]
 fn an_older_stream_settings_version_is_ignored() {
-    let sb = raun::Sandbox::new();
-    let s = settings();
-    let a = open(&sb, "a.rs", Some(StreamId(5)));
-    let load = |v: i64, version: u64| {
-        load_stream_level(
-            &s,
-            StreamId(5),
-            &[("editor.tab-width".to_string(), json!(v))],
-            version,
-        )
-        .expect("load");
-    };
-    load(8, 2);
-    assert_eq!(tab_width(&s, &a), 8);
-    load(3, 1);
-    assert_eq!(tab_width(&s, &a), 8, "an older version does not overwrite");
-    load(8, 2);
-    load(6, 3);
-    assert_eq!(tab_width(&s, &a), 6, "a newer one does");
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let s = settings();
+        let a = open(&sb, "a.rs", Some(StreamId(5)));
+        let load = |v: i64, version: u64| {
+            load_stream_level(
+                b,
+                &s,
+                StreamId(5),
+                &[("editor.tab-width".to_string(), json!(v))],
+                version,
+            )
+            .expect("load");
+        };
+        load(8, 2);
+        assert_eq!(tab_width(&s, &a), 8);
+        load(3, 1);
+        assert_eq!(tab_width(&s, &a), 8, "an older version does not overwrite");
+        load(8, 2);
+        load(6, 3);
+        assert_eq!(tab_width(&s, &a), 6, "a newer one does");
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_newer_stream_version_drops_the_keys_it_no_longer_lists() {
-    let sb = raun::Sandbox::new();
-    let s = settings();
-    s.define("editor.theme", Kind::Str, json!("light"))
-        .expect("define");
-    let a = open(&sb, "a.rs", Some(StreamId(5)));
-    let theme = |s: &Settings| -> String {
-        s.snapshot()
-            .get_in("editor.theme", &scope_of(&a, PANE, None))
-            .expect("read")
-    };
-    load_stream_level(
-        &s,
-        StreamId(5),
-        &[
-            ("editor.tab-width".to_string(), json!(2)),
-            ("editor.theme".to_string(), json!("dark")),
-        ],
-        1,
-    )
-    .expect("load");
-    assert_eq!(theme(&s), "dark");
-    load_stream_level(
-        &s,
-        StreamId(5),
-        &[("editor.tab-width".to_string(), json!(3))],
-        2,
-    )
-    .expect("load");
-    assert_eq!(tab_width(&s, &a), 3);
-    assert_eq!(
-        theme(&s),
-        "light",
-        "the key the new version drops falls back"
-    );
-    load_stream_level(
-        &s,
-        StreamId(5),
-        &[("editor.theme".to_string(), json!("dark"))],
-        1,
-    )
-    .expect("load");
-    assert_eq!(tab_width(&s, &a), 3, "an older version changes nothing");
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let s = settings();
+        s.define("editor.theme", Kind::Str, json!("light"))
+            .expect("define");
+        let a = open(&sb, "a.rs", Some(StreamId(5)));
+        let theme = |s: &Settings| -> String {
+            s.snapshot()
+                .get_in("editor.theme", &scope_of(&a, PANE, None))
+                .expect("read")
+        };
+        load_stream_level(
+            b,
+            &s,
+            StreamId(5),
+            &[
+                ("editor.tab-width".to_string(), json!(2)),
+                ("editor.theme".to_string(), json!("dark")),
+            ],
+            1,
+        )
+        .expect("load");
+        assert_eq!(theme(&s), "dark");
+        load_stream_level(
+            b,
+            &s,
+            StreamId(5),
+            &[("editor.tab-width".to_string(), json!(3))],
+            2,
+        )
+        .expect("load");
+        assert_eq!(tab_width(&s, &a), 3);
+        assert_eq!(
+            theme(&s),
+            "light",
+            "the key the new version drops falls back"
+        );
+        load_stream_level(
+            b,
+            &s,
+            StreamId(5),
+            &[("editor.theme".to_string(), json!("dark"))],
+            1,
+        )
+        .expect("load");
+        assert_eq!(tab_width(&s, &a), 3, "an older version changes nothing");
+    })
+    .unwrap();
 }
 
 #[test]
@@ -188,44 +206,48 @@ fn language_rust_and_excerpts_view_matches_a_binding() {
 
 #[test]
 fn a_feature_turned_off_cleans_up_through_its_owner() {
-    let sb = raun::Sandbox::new();
-    let s = Settings::new();
-    let d = open(&sb, "a.rs", None);
-    let told: Rc<RefCell<Vec<bool>>> = Rc::default();
-    let mut f = Features::new();
-    let log = told.clone();
-    f.define(
-        "ghost-text",
-        "the ai extension",
-        Box::new(move |on| {
-            log.borrow_mut().push(on);
-            Ok(())
-        }),
-    )
-    .expect("define");
-    let scope = scope_of(&d, PANE, None);
-    f.sync(&s, &scope).expect("sync");
-    assert_eq!(*told.borrow(), vec![true], "the owner starts it");
-    assert!(f.is_on("ghost-text"));
-    let when = lykill::When::parse("ghost-text").expect("parse");
-    assert!(
-        when.holds(&context_of(&d, ViewKind::Document, PANE, &f)),
-        "the feature is a term of the key context"
-    );
-    // the user turns it off for this document
-    s.set_scoped(
-        &feature_key("ghost-text"),
-        json!(false),
-        Level::Document,
-        &d.id.0.to_string(),
-    )
-    .expect("set");
-    f.sync(&s, &scope).expect("sync");
-    assert_eq!(*told.borrow(), vec![true, false], "the owner cleans up");
-    assert!(!f.is_on("ghost-text"));
-    f.sync(&s, &scope).expect("sync");
-    assert_eq!(told.borrow().len(), 2, "told once per change");
-    let other = Scope::default();
-    f.sync(&s, &other).expect("sync");
-    assert_eq!(*told.borrow(), vec![true, false, true], "another scope: on");
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let s = Settings::new();
+        let d = open(&sb, "a.rs", None);
+        let told: Rc<RefCell<Vec<bool>>> = Rc::default();
+        let mut f = Features::new();
+        let log = told.clone();
+        f.define(
+            "ghost-text",
+            "the ai extension",
+            Box::new(move |on| {
+                log.borrow_mut().push(on);
+                Ok(())
+            }),
+        )
+        .expect("define");
+        let scope = scope_of(&d, PANE, None);
+        f.sync(&s, &scope).expect("sync");
+        assert_eq!(*told.borrow(), vec![true], "the owner starts it");
+        assert!(f.is_on("ghost-text"));
+        let when = lykill::When::parse("ghost-text").expect("parse");
+        assert!(
+            when.holds(&context_of(&d, ViewKind::Document, PANE, &f)),
+            "the feature is a term of the key context"
+        );
+        // the user turns it off for this document
+        s.set_scoped(
+            b,
+            &feature_key("ghost-text"),
+            json!(false),
+            Level::Document,
+            &d.id.0.to_string(),
+        )
+        .expect("set");
+        f.sync(&s, &scope).expect("sync");
+        assert_eq!(*told.borrow(), vec![true, false], "the owner cleans up");
+        assert!(!f.is_on("ghost-text"));
+        f.sync(&s, &scope).expect("sync");
+        assert_eq!(told.borrow().len(), 2, "told once per change");
+        let other = Scope::default();
+        f.sync(&s, &other).expect("sync");
+        assert_eq!(*told.borrow(), vec![true, false, true], "another scope: on");
+    })
+    .unwrap();
 }

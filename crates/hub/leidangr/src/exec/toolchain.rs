@@ -9,17 +9,17 @@ use std::path::Path;
 /// Read at each call, never kept: a toolchain that changes under a running hub (an update, a switch) gives a new stamp
 /// at once, so no result is kept as fresh under the old one (fresh over cached; no cache until a measurement asks).
 /// It runs the tools and waits for them: a task of the hub reads it through [`env_stamp_ready`].
-pub fn env_stamp() -> String {
-    stamp_of(&[Path::new("rustc"), Path::new("cargo")])
+pub fn env_stamp(b: &saman::Blocking) -> String {
+    stamp_of(b, &[Path::new("rustc"), Path::new("cargo")])
 }
 
 /// The stamp of TOOLS: the first line of each one's `--version`, a line each.
-fn stamp_of(tools: &[&Path]) -> String {
+fn stamp_of(b: &saman::Blocking, tools: &[&Path]) -> String {
     let tool = |p: &Path| {
         crate::proc::Command::new(p)
             .arg("--version")
             .stdin(std::process::Stdio::null())
-            .output()
+            .output(b)
             .ok()
             .filter(|o| o.status.success())
             .and_then(|o| {
@@ -36,7 +36,7 @@ fn stamp_of(tools: &[&Path]) -> String {
 /// [`env_stamp`] for a task of the hub: it runs the tools and waits for them, so it runs on a blocking thread, never on
 /// a worker.
 pub async fn env_stamp_ready() -> String {
-    crate::clock::blocking(env_stamp)
+    crate::clock::blocking(move |b| env_stamp(b))
         .await
         .unwrap_or_else(|_| "none\nnone".into())
 }
@@ -97,20 +97,23 @@ mod tests {
     // gone reads `none`)
     #[test]
     fn a_changed_toolchain_gives_a_new_stamp() {
-        let d = tempfile::tempdir().unwrap();
-        let rustc = d.path().join("rustc");
-        let cargo = d.path().join("cargo");
-        let script = |v: &str| format!("#!/bin/sh\necho '{v}'\necho second line\n");
-        hlaup::write(&rustc, script("rustc 1.95.0")).unwrap();
-        hlaup::write(&cargo, script("cargo 1.95.0")).unwrap();
-        let tools = [rustc.as_path(), cargo.as_path()];
-        let before = stamp_of(&tools);
-        assert_eq!(before, "rustc 1.95.0\ncargo 1.95.0");
-        hlaup::write(&rustc, script("rustc 1.96.0")).unwrap();
-        let after = stamp_of(&tools);
-        assert_eq!(after, "rustc 1.96.0\ncargo 1.95.0");
-        assert_ne!(before, after);
-        let gone = stamp_of(&[d.path().join("none").as_path(), cargo.as_path()]);
-        assert_eq!(gone, "none\ncargo 1.95.0");
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let rustc = d.path().join("rustc");
+            let cargo = d.path().join("cargo");
+            let script = |v: &str| format!("#!/bin/sh\necho '{v}'\necho second line\n");
+            hlaup::write(&rustc, script("rustc 1.95.0")).unwrap();
+            hlaup::write(&cargo, script("cargo 1.95.0")).unwrap();
+            let tools = [rustc.as_path(), cargo.as_path()];
+            let before = stamp_of(b, &tools);
+            assert_eq!(before, "rustc 1.95.0\ncargo 1.95.0");
+            hlaup::write(&rustc, script("rustc 1.96.0")).unwrap();
+            let after = stamp_of(b, &tools);
+            assert_eq!(after, "rustc 1.96.0\ncargo 1.95.0");
+            assert_ne!(before, after);
+            let gone = stamp_of(b, &[d.path().join("none").as_path(), cargo.as_path()]);
+            assert_eq!(gone, "none\ncargo 1.95.0");
+        })
+        .unwrap();
     }
 }

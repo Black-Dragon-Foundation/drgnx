@@ -329,29 +329,32 @@ fn an_extension_sets_scoped_settings_only_through_either_host() {
 // 8. an extension is told the level of a value, not the file it came from
 #[test]
 fn provenance_gives_an_extension_the_level_and_never_a_path() {
-    let sb = raun::Sandbox::new();
-    let (api, _ex) = editor();
-    let path = sb.home().join("user.toml");
-    eitri::replace_file(&path, b"editor.theme = \"dark\"\n").expect("written");
-    {
-        let ed = saman::lock(&api);
-        ed.settings
-            .attach(skipan::Level::User, &path)
-            .expect("attaches");
-        ed.settings.reload().expect("reloads");
-    }
-    let h = luau(&api, "peek");
-    run(
-        &h,
-        "assert(drgnx.settings.provenance('editor.theme') == 'user')",
-    )
-    .expect("the level, nothing else");
-    let mut w = wasm_api(&api, "peek-wasm", user());
-    let got = SettingsHost::provenance(&mut w, "editor.theme".into())
-        .expect("no trap")
-        .expect("known");
-    assert_eq!(got, "user");
-    assert!(!got.contains(path.to_string_lossy().as_ref()));
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let (api, _ex) = editor();
+        let path = sb.home().join("user.toml");
+        eitri::replace_file(&path, b"editor.theme = \"dark\"\n").expect("written");
+        {
+            let ed = saman::lock(&api);
+            ed.settings
+                .attach(skipan::Level::User, &path)
+                .expect("attaches");
+            ed.settings.reload(b).expect("reloads");
+        }
+        let h = luau(&api, "peek");
+        run(
+            &h,
+            "assert(drgnx.settings.provenance('editor.theme') == 'user')",
+        )
+        .expect("the level, nothing else");
+        let mut w = wasm_api(&api, "peek-wasm", user());
+        let got = SettingsHost::provenance(&mut w, "editor.theme".into())
+            .expect("no trap")
+            .expect("known");
+        assert_eq!(got, "user");
+        assert!(!got.contains(path.to_string_lossy().as_ref()));
+    })
+    .unwrap();
 }
 
 // 3. ask.choose never waits

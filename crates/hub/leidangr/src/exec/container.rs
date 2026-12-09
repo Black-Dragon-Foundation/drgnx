@@ -116,29 +116,32 @@ pub fn argv(
 
 /// Run `podman ARGS`; kill it and say so when it outlives LIMIT.
 fn run_limited(
+    b: &saman::Blocking,
     shell: &ShellEnv,
     podman: &Path,
     args: &[&str],
     limit: Duration,
 ) -> Result<sleipnir::tool::Output, Refusal> {
-    podman::run_limited(podman, args, &podman_env(shell), limit).map_err(|e| setup(e.to_string()))
+    podman::run_limited(b, podman, args, &podman_env(shell), limit)
+        .map_err(|e| setup(e.to_string()))
 }
 
 /// Make sure REF (an image pinned by digest) is in the local store: the hub pulls it, a job never does.  A pull that
 /// takes longer than LIMIT ([`PULL_TIMEOUT`]) refuses the job.
 pub fn ensure_image(
+    b: &saman::Blocking,
     shell: &ShellEnv,
     podman: &Path,
     reference: &str,
     limit: Duration,
 ) -> Result<(), Refusal> {
-    if run_limited(shell, podman, &["image", "exists", reference], limit)?
+    if run_limited(b, shell, podman, &["image", "exists", reference], limit)?
         .status
         .success()
     {
         return Ok(());
     }
-    let pull = run_limited(shell, podman, &["pull", "--quiet", reference], limit)?;
+    let pull = run_limited(b, shell, podman, &["pull", "--quiet", reference], limit)?;
     if pull.status.success() {
         return Ok(());
     }
@@ -154,12 +157,18 @@ pub fn ensure_image(
 
 /// The artifact label of image ID ([`sleipnir::artifact::LABEL`]: the key it was built for), read with this hub's
 /// podman and its environment; none: it has none.
-pub fn label_of(shell: &ShellEnv, podman: &Path, id: &str) -> Result<Option<String>, Refusal> {
+pub fn label_of(
+    b: &saman::Blocking,
+    shell: &ShellEnv,
+    podman: &Path,
+    id: &str,
+) -> Result<Option<String>, Refusal> {
     let format = format!(
         "{{{{ index .Config.Labels \"{}\" }}}}",
         sleipnir::artifact::LABEL
     );
     let out = run_limited(
+        b,
         shell,
         podman,
         &["image", "inspect", "--format", &format, id],
@@ -178,11 +187,12 @@ pub fn label_of(shell: &ShellEnv, podman: &Path, id: &str) -> Result<Option<Stri
 /// Refuse the job unless PODMAN enforces its caps ([`limits_enforced`]), asked within LIMIT; answers the parsed
 /// `podman info`, for the networked job's checks (`sleipnir::linux::netcheck`).
 pub fn check_limits(
+    b: &saman::Blocking,
     shell: &ShellEnv,
     podman: &Path,
     limit: Duration,
 ) -> Result<serde_json::Value, Refusal> {
-    podman::check_limits(podman, &podman_env(shell), limit).map_err(|e| setup(e.to_string()))
+    podman::check_limits(b, podman, &podman_env(shell), limit).map_err(|e| setup(e.to_string()))
 }
 
 /// At hub start: remove what this hub (OWNER, its tag) left behind (a podman client killed with the hub leaves its
@@ -191,6 +201,7 @@ pub fn check_limits(
 /// sibling hub's containers carry another tag and are never touched; ones made before the labels are left (they are
 /// `--rm`).  Answers how many containers it removed.
 pub fn remove_leftovers(
+    b: &saman::Blocking,
     shell: &ShellEnv,
     podman: &Path,
     owner: &str,
@@ -200,7 +211,7 @@ pub fn remove_leftovers(
     let limit = Duration::from_secs(30);
     let label = format!("label=drgnx.owner={owner}");
     let json = |args: &[&str]| {
-        run_limited(shell, podman, args, limit)
+        run_limited(b, shell, podman, args, limit)
             .ok()
             .filter(|o| o.status.success())
             .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
@@ -209,7 +220,7 @@ pub fn remove_leftovers(
     if let Some(ps) = json(&["ps", "-a", "--filter", &label, "--format", "json"]) {
         let left = podman::leftovers(&ps, None, ("drgnx.owner", owner), running);
         for name in left.jobs.iter().chain(&left.sidecars) {
-            if run_limited(shell, podman, &["rm", "-f", name], limit)
+            if run_limited(b, shell, podman, &["rm", "-f", name], limit)
                 .is_ok_and(|o| o.status.success())
             {
                 n += 1;
@@ -228,7 +239,7 @@ pub fn remove_leftovers(
         for tag in podman::old_px_tags(&images, current) {
             // an image a sibling hub's sidecar still runs from stays: `rmi` without force refuses it
             annall::done(
-                run_limited(shell, podman, &["rmi", &tag], limit),
+                run_limited(b, shell, podman, &["rmi", &tag], limit),
                 "run_limited",
             );
         }
@@ -421,46 +432,52 @@ mod name_and_pull_tests {
     /// never busy when it is run.
     #[test]
     fn a_fake_podman_runs_while_another_thread_forks() {
-        let d = tempfile::tempdir().unwrap();
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let forks = {
-            let stop = stop.clone();
-            saman::spawn_thread("ratatoskr:container", move || {
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    annall::done(
-                        crate::proc::Command::new("true").status(),
-                        "std::process::Command::new",
-                    );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let forks = {
+                let stop = stop.clone();
+                saman::spawn_thread("ratatoskr:container", move |b| {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        annall::done(
+                            crate::proc::Command::new("true").status(b),
+                            "std::process::Command::new",
+                        );
+                    }
+                })
+                .unwrap()
+            };
+            let mut busy = vec![];
+            for i in 0..200 {
+                let dir = d.path().join(i.to_string());
+                std::fs::create_dir(&dir).unwrap();
+                let p = script(&dir, "echo ok");
+                if let Err(e) = crate::proc::Command::new(&p).output(b) {
+                    busy.push(e.to_string());
                 }
-            })
-            .unwrap()
-        };
-        let mut busy = vec![];
-        for i in 0..200 {
-            let dir = d.path().join(i.to_string());
-            std::fs::create_dir(&dir).unwrap();
-            let p = script(&dir, "echo ok");
-            if let Err(e) = crate::proc::Command::new(&p).output() {
-                busy.push(e.to_string());
             }
-        }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        forks.join().unwrap();
-        assert!(
-            busy.is_empty(),
-            "{} of 200 runs failed: {:?}",
-            busy.len(),
-            busy.first()
-        );
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            forks.join().unwrap();
+            assert!(
+                busy.is_empty(),
+                "{} of 200 runs failed: {:?}",
+                busy.len(),
+                busy.first()
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn podman_info_that_fails_refuses_the_job() {
-        let d = tempfile::tempdir().unwrap();
-        let p = script(d.path(), "echo 'no session' >&2; exit 125");
-        let e = check_limits(&ShellEnv::default(), &p, Duration::from_secs(10)).unwrap_err();
-        assert_eq!(e.rule, Rule::Setup);
-        assert!(e.message.contains("no session"), "{}", e.message);
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let p = script(d.path(), "echo 'no session' >&2; exit 125");
+            let e = check_limits(b, &ShellEnv::default(), &p, Duration::from_secs(10)).unwrap_err();
+            assert_eq!(e.rule, Rule::Setup);
+            assert!(e.message.contains("no session"), "{}", e.message);
+        })
+        .unwrap();
     }
 
     #[test]
@@ -473,23 +490,28 @@ mod name_and_pull_tests {
 
     #[test]
     fn a_pull_past_the_timeout_refuses_the_job() {
-        let d = tempfile::tempdir().unwrap();
-        let p = script(
-            d.path(),
-            "if [ \"$1\" = image ]; then exit 1; fi\nexec sleep 30",
-        );
-        let e = ensure_image(
-            &ShellEnv::default(),
-            &p,
-            "r@sha256:0",
-            Duration::from_millis(300),
-        )
-        .unwrap_err();
-        assert!(e.message.contains("longer than"), "{}", e.message);
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let p = script(
+                d.path(),
+                "if [ \"$1\" = image ]; then exit 1; fi\nexec sleep 30",
+            );
+            let e = ensure_image(
+                b,
+                &ShellEnv::default(),
+                &p,
+                "r@sha256:0",
+                Duration::from_millis(300),
+            )
+            .unwrap_err();
+            assert!(e.message.contains("longer than"), "{}", e.message);
+        })
+        .unwrap();
     }
 
     #[test]
     fn leftovers_removal_touches_only_dead_hub_names() {
+        saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("log");
         let ps = r#"[{"Names":["drgnx-job-dead"],"Labels":{"drgnx.owner":"aaaa1111","drgnx.job":"dead"}},
@@ -507,7 +529,7 @@ mod name_and_pull_tests {
             ),
         );
         let running = ["live".to_string()].into_iter().collect();
-        let n = remove_leftovers(
+        let n = remove_leftovers(b,
             &ShellEnv::default(),
             &p,
             "aaaa1111",
@@ -515,7 +537,7 @@ mod name_and_pull_tests {
             Some("localhost/drgnx-px:11bb"),
         );
         assert_eq!(n, 2);
-        let said = eitri::fs::read_to_string(&log).unwrap();
+        let said = eitri::fs::read_to_string(b, &log).unwrap();
         assert!(
             said.contains("ps -a --filter label=drgnx.owner=aaaa1111"),
             "{said}"
@@ -536,5 +558,6 @@ mod name_and_pull_tests {
                 && !said.contains("rmi localhost/drgnx-px:11bb"),
             "{said}"
         );
+    }).unwrap();
     }
 }

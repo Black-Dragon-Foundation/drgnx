@@ -28,7 +28,7 @@ static SYNCER: OnceLock<Option<Sender<Job>>> = OnceLock::new();
 pub(crate) fn queue() -> villa::Result<&'static Sender<Job>> {
     let q = SYNCER.get_or_init(|| {
         let (tx, rx) = mpsc::channel();
-        saman::spawn_thread("skra-syncer", move || run(rx))
+        saman::spawn_thread("skra-syncer", move |_b| run(rx))
             .ok()
             .map(|_| tx)
     });

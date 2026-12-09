@@ -55,6 +55,7 @@ pub fn spec<S: AsRef<OsStr>>(program: &Path, args: &[S], env: &[(&str, &str)]) -
 
 /// Runs PROGRAM ARGS with ENV added; kills it and says so when it outlives LIMIT. The error names the program.
 pub fn limited<S: AsRef<OsStr>>(
+    b: &saman::Blocking,
     program: &Path,
     args: &[S],
     env: &[(&str, &str)],
@@ -73,7 +74,7 @@ pub fn limited<S: AsRef<OsStr>>(
             format!("{name}: `{w}` is never run by the runner"),
         ));
     }
-    match draugr::run(spec(program, args, env), limit) {
+    match draugr::run(b, spec(program, args, env), limit) {
         Ok(o) => Ok(o),
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(villa::Error::timeout(format!(
             "{name} took longer than {}s",
@@ -88,8 +89,9 @@ pub fn limited<S: AsRef<OsStr>>(
 mod tests {
     use super::*;
 
-    fn env_of(extra: &[(&str, &str)]) -> String {
+    fn env_of(b: &saman::Blocking, extra: &[(&str, &str)]) -> String {
         let out = limited(
+            b,
             Path::new("/usr/bin/env"),
             &[] as &[&str],
             extra,
@@ -103,60 +105,70 @@ mod tests {
     /// (a key's, a token's) never reaches it.
     #[test]
     fn a_variable_outside_the_passed_list_never_reaches_a_tool() {
-        // SAFETY: nextest runs each test in a process of its own, and nothing else here reads the environment
-        unsafe {
-            std::env::set_var("OPENROUTER_API_KEY", "canary-secret");
-            std::env::set_var("LC_ALL", "C.UTF-8");
-        }
-        let seen = env_of(&[("SLEIPNIR_TOOL_SET", "set")]);
-        assert!(!seen.contains("canary-secret"), "{seen}");
-        assert!(seen.lines().any(|l| l.starts_with("PATH=")), "{seen}");
-        assert!(seen.contains("LC_ALL=C.UTF-8"), "{seen}");
-        assert!(seen.contains("SLEIPNIR_TOOL_SET=set"), "{seen}");
+        saman::entry(|b| {
+            // SAFETY: nextest runs each test in a process of its own, and nothing else here reads the environment
+            unsafe {
+                std::env::set_var("OPENROUTER_API_KEY", "canary-secret");
+                std::env::set_var("LC_ALL", "C.UTF-8");
+            }
+            let seen = env_of(b, &[("SLEIPNIR_TOOL_SET", "set")]);
+            assert!(!seen.contains("canary-secret"), "{seen}");
+            assert!(seen.lines().any(|l| l.starts_with("PATH=")), "{seen}");
+            assert!(seen.contains("LC_ALL=C.UTF-8"), "{seen}");
+            assert!(seen.contains("SLEIPNIR_TOOL_SET=set"), "{seen}");
+        })
+        .unwrap();
     }
 
     /// [D] The runner never runs a root command: a tool run with `sudo`, `doas`, `pkexec` or a `balance` word anywhere
     /// in its argv is refused before it starts (a notice gives the user the command; the user runs it).
     #[test]
     fn no_argv_the_runner_builds_holds_sudo_or_balance() {
-        let run = |program: &str, args: &[&str]| {
-            limited(Path::new(program), args, &[], Duration::from_secs(5))
-        };
-        for (program, args) in [
-            ("sudo", vec!["true"]),
-            ("/usr/bin/sudo", vec!["-n", "true"]),
-            ("doas", vec!["true"]),
-            ("pkexec", vec!["true"]),
-            ("btrfs", vec!["balance", "start", "-dusage=50", "/"]),
-            ("true", vec!["sudo"]),
-        ] {
-            let e = run(program, &args).unwrap_err();
-            assert_eq!(e.kind(), villa::Kind::Refused, "{program} {args:?}: {e:?}");
-        }
-        assert!(run("/usr/bin/true", &[]).unwrap().status.success());
+        saman::entry(|b| {
+            let run = |program: &str, args: &[&str]| {
+                limited(b, Path::new(program), args, &[], Duration::from_secs(5))
+            };
+            for (program, args) in [
+                ("sudo", vec!["true"]),
+                ("/usr/bin/sudo", vec!["-n", "true"]),
+                ("doas", vec!["true"]),
+                ("pkexec", vec!["true"]),
+                ("btrfs", vec!["balance", "start", "-dusage=50", "/"]),
+                ("true", vec!["sudo"]),
+            ] {
+                let e = run(program, &args).unwrap_err();
+                assert_eq!(e.kind(), villa::Kind::Refused, "{program} {args:?}: {e:?}");
+            }
+            assert!(run("/usr/bin/true", &[]).unwrap().status.success());
+        })
+        .unwrap();
     }
 
     /// [D] A tool that outlives its limit is killed with everything it started, and the error says it timed out.
     #[test]
     fn a_tool_over_its_limit_is_killed_with_its_whole_group() {
-        let d = tempfile::tempdir().unwrap();
-        let pid_file = d.path().join("grandchild.pid");
-        let script = format!("sleep 600 & echo $! > {}; wait", pid_file.display());
-        let e = limited(
-            Path::new("/bin/sh"),
-            &["-c", script.as_str()],
-            &[],
-            Duration::from_millis(500),
-        )
-        .unwrap_err();
-        assert_eq!(e.kind(), villa::Kind::Timeout, "{e:?}");
-        let pid: i32 = eitri::read_string(std::path::Path::new(&pid_file), eitri::SMALL_FILE)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        skuld::wait_until("the grandchild is gone", 30, || {
-            (!draugr::alive(pid)).then_some(())
-        });
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let pid_file = d.path().join("grandchild.pid");
+            let script = format!("sleep 600 & echo $! > {}; wait", pid_file.display());
+            let e = limited(
+                b,
+                Path::new("/bin/sh"),
+                &["-c", script.as_str()],
+                &[],
+                Duration::from_millis(500),
+            )
+            .unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Timeout, "{e:?}");
+            let pid: i32 = eitri::read_string(std::path::Path::new(&pid_file), eitri::SMALL_FILE)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            skuld::wait_until("the grandchild is gone", 30, || {
+                (!draugr::alive(pid)).then_some(())
+            });
+        })
+        .unwrap();
     }
 }

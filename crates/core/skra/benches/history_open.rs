@@ -10,6 +10,11 @@ use std::path::Path;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    saman::entry(scene_run).unwrap_or_else(|e| fail(e.to_string()))
+}
+
+/// The scene, measured and removed, on the main thread, which holds the blocking token B.
+fn scene_run(b: &saman::Blocking) -> ExitCode {
     let dir = std::env::current_dir()
         .unwrap_or_default()
         .join("target")
@@ -18,10 +23,10 @@ fn main() -> ExitCode {
         return fail(format!("cannot make {}: {e}", dir.display()));
     }
     let result = run(&dir);
-    let removed = eitri::open_path(&dir, eitri::Kind::Dir).and_then(|d| {
+    let removed = eitri::open_path(b, &dir, eitri::Kind::Dir).and_then(|d| {
         let fd = std::os::fd::AsFd::as_fd(&d.fd);
-        eitri::remove_beneath(fd, Path::new("doc.txt"))?;
-        eitri::remove_beneath(fd, Path::new("s.seg"))
+        eitri::remove_beneath(b, fd, Path::new("doc.txt"))?;
+        eitri::remove_beneath(b, fd, Path::new("s.seg"))
     });
     if let Err(e) = removed {
         return fail(format!("cannot remove the scene: {e}"));

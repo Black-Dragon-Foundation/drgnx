@@ -72,9 +72,9 @@ pub struct Handle {
 
 impl Store {
     /// Open the file (migrating a read-write one) on the caller, then move the connection to its own thread.
-    pub fn spawn(spec: StoreSpec) -> Result<(Store, Handle)> {
+    pub fn spawn(b: &saman::Blocking, spec: StoreSpec) -> Result<(Store, Handle)> {
         let writable = !matches!(spec.mode, Mode::ReadOnly);
-        let conn = open_store(&spec)?;
+        let conn = open_store(b, &spec)?;
         let (tx, mut rx) = mpsc::channel::<Job>(QUEUE);
         let running: Running = Arc::default();
         let seen = running.clone();
@@ -82,7 +82,7 @@ impl Store {
         let done = ended.clone();
         let beat = beat_of(spec.schema.map_or("urdr-store", |s| s.file));
         let mine = beat.clone();
-        let thread = saman::spawn_thread("urdr", move || {
+        let thread = saman::spawn_thread("urdr", move |_b| {
             // a panic of a request reads as `Dead`, a quiet end as `Idle`
             let _alive = mine.guard();
             while let Some(Job::Run(at, job)) = rx.blocking_recv() {
@@ -292,7 +292,7 @@ mod tests {
     /// when nothing runs.
     #[test]
     fn the_thread_says_what_it_runs_and_since_when() {
-        saman::block_on_current(async {
+        saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let spec = StoreSpec {
                 path: dir.path().join("t.db"),
@@ -302,89 +302,98 @@ mod tests {
                 },
                 schema: Some(&TABLE_T),
             };
-            let (store, h) = Store::spawn(spec).unwrap();
-            assert!(h.running().is_none(), "idle at first");
-            let (held, holding) = std::sync::mpsc::channel::<()>();
-            let (release, released) = std::sync::mpsc::channel::<()>();
-            let h2 = h.clone();
-            let job = saman::spawn("urdr-test", async move {
-                h2.read(move |_| {
-                    saman::delivered(held.send(()), "test: the job started");
-                    released.recv().expect("the test releases the job");
-                    Ok(())
+            let (store, h) = Store::spawn(b, spec).unwrap();
+            saman::block_on_current(async {
+                assert!(h.running().is_none(), "idle at first");
+                let (held, holding) = std::sync::mpsc::channel::<()>();
+                let (release, released) = std::sync::mpsc::channel::<()>();
+                let h2 = h.clone();
+                let job = saman::spawn("urdr-test", async move {
+                    h2.read(move |_| {
+                        saman::delivered(held.send(()), "test: the job started");
+                        released.recv().expect("the test releases the job");
+                        Ok(())
+                    })
+                    .await
+                });
+                saman::spawn_blocking("urdr-test", move |_b| holding.recv().unwrap())
+                    .await
+                    .unwrap();
+                let (at, age) = h.running().expect("the job runs");
+                // the request came from this file (`file!()` is the path `Location` reports, wherever the crate sits)
+                assert!(at.starts_with(concat!(file!(), ":")), "{at}");
+                assert!(age < std::time::Duration::from_secs(60));
+                release.send(()).unwrap();
+                job.await.unwrap().unwrap();
+                // idle again once it ended (the thread notes it just after the reply)
+                let h = saman::spawn_blocking("urdr-test", move |_b| {
+                    skuld::wait_until("the thread is idle again", 30, || {
+                        h.running().is_none().then_some(())
+                    });
+                    h
                 })
                 .await
-            });
-            saman::spawn_blocking("urdr-test", move || holding.recv().unwrap())
-                .await
                 .unwrap();
-            let (at, age) = h.running().expect("the job runs");
-            // the request came from this file (`file!()` is the path `Location` reports, wherever the crate sits)
-            assert!(at.starts_with(concat!(file!(), ":")), "{at}");
-            assert!(age < std::time::Duration::from_secs(60));
-            release.send(()).unwrap();
-            job.await.unwrap().unwrap();
-            // idle again once it ended (the thread notes it just after the reply)
-            let h = saman::spawn_blocking("urdr-test", move || {
-                skuld::wait_until("the thread is idle again", 30, || {
-                    h.running().is_none().then_some(())
-                });
-                h
+                drop(h);
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
             })
-            .await
-            .unwrap();
-            drop(h);
-            saman::spawn_blocking("urdr-test", move || store.shutdown())
-                .await
-                .unwrap();
         })
+        .unwrap();
     }
 
     /// A store dropped off a runtime thread waits for its thread (a request that runs, then the close), so a store
     /// opened on the file after the drop never meets the old thread. The wait for "not yet" is a short real bound.
     #[test]
     fn a_store_dropped_off_a_runtime_waits_for_its_thread() {
-        use std::time::Duration;
-        let dir = tempfile::tempdir().unwrap();
-        let (store, h) = Store::spawn(StoreSpec {
-            path: dir.path().join("t.db"),
-            mode: Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: false,
-            },
-            schema: Some(&TABLE_T),
-        })
-        .unwrap();
-        let (held, holding) = std::sync::mpsc::channel::<()>();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        let request = saman::spawn_thread("urdr-test-request", move || {
-            saman::block_on_current(async move {
-                h.read(move |_| {
-                    saman::delivered(held.send(()), "test: the job started");
-                    released.recv().expect("the test releases the job");
-                    Ok(())
+        saman::entry(|b| {
+            use std::time::Duration;
+            let dir = tempfile::tempdir().unwrap();
+            let (store, h) = Store::spawn(
+                b,
+                StoreSpec {
+                    path: dir.path().join("t.db"),
+                    mode: Mode::ReadWrite {
+                        file_mode: 0o600,
+                        synchronous_full: false,
+                    },
+                    schema: Some(&TABLE_T),
+                },
+            )
+            .unwrap();
+            let (held, holding) = std::sync::mpsc::channel::<()>();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let request = saman::spawn_thread("urdr-test-request", move |_b| {
+                saman::block_on_current(async move {
+                    h.read(move |_| {
+                        saman::delivered(held.send(()), "test: the job started");
+                        released.recv().expect("the test releases the job");
+                        Ok(())
+                    })
+                    .await
                 })
-                .await
             })
+            .unwrap();
+            holding.recv_timeout(Duration::from_secs(30)).unwrap();
+            let (dropped_tx, dropped) = std::sync::mpsc::channel::<()>();
+            let dropper = saman::spawn_thread("urdr-test-drop", move |_b| {
+                drop(store);
+                saman::delivered(dropped_tx.send(()), "test: dropped");
+            })
+            .unwrap();
+            let early = dropped.recv_timeout(Duration::from_millis(300));
+            release.send(()).unwrap();
+            let late = dropped.recv_timeout(Duration::from_secs(30));
+            request.join().unwrap().unwrap();
+            dropper.join().unwrap();
+            assert!(
+                early.is_err(),
+                "the drop returned while the thread ran its request"
+            );
+            assert!(late.is_ok(), "the drop ends once the thread has");
         })
         .unwrap();
-        holding.recv_timeout(Duration::from_secs(30)).unwrap();
-        let (dropped_tx, dropped) = std::sync::mpsc::channel::<()>();
-        let dropper = saman::spawn_thread("urdr-test-drop", move || {
-            drop(store);
-            saman::delivered(dropped_tx.send(()), "test: dropped");
-        })
-        .unwrap();
-        let early = dropped.recv_timeout(Duration::from_millis(300));
-        release.send(()).unwrap();
-        let late = dropped.recv_timeout(Duration::from_secs(30));
-        request.join().unwrap().unwrap();
-        dropper.join().unwrap();
-        assert!(
-            early.is_err(),
-            "the drop returned while the thread ran its request"
-        );
-        assert!(late.is_ok(), "the drop ends once the thread has");
     }
 
     use crate::{Mode, Schema, Store, StoreSpec};
@@ -398,7 +407,7 @@ mod tests {
 
     #[test]
     fn reads_never_run_on_the_caller_thread() {
-        saman::block_on_current(async {
+        saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let spec = StoreSpec {
                 path: dir.path().join("a.db"),
@@ -408,51 +417,54 @@ mod tests {
                 },
                 schema: Some(&TABLE_T),
             };
-            let (store, handle) = Store::spawn(spec).unwrap();
-            let me = std::thread::current().id();
-            let r = handle
-                .read(|_| Ok(std::thread::current().id()))
-                .await
-                .unwrap();
-            let w = handle
-                .write(|c| {
-                    c.execute("insert into t values (1)", [])?;
-                    Ok(std::thread::current().id())
-                })
-                .await
-                .unwrap();
-            assert_ne!(r, me);
-            assert_eq!(r, w, "one store thread owns the connection");
-            let n: i64 = handle
-                .read(|c| Ok(c.query_row("select count(*) from t", [], |r| r.get(0))?))
-                .await
-                .unwrap();
-            assert_eq!(n, 1);
-            // A failing write rolls back.
-            let e = handle
-                .write(|c| {
-                    c.execute("insert into t values (2)", [])?;
-                    Err::<(), _>(crate::Error::Closed)
-                })
-                .await;
-            assert!(e.is_err());
-            let n: i64 = handle
-                .read(|c| Ok(c.query_row("select count(*) from t", [], |r| r.get(0))?))
-                .await
-                .unwrap();
-            assert_eq!(n, 1);
-            saman::spawn_blocking("urdr-test", move || store.shutdown())
-                .await
-                .unwrap();
-            assert!(handle.read(|_| Ok(())).await.is_err());
+            let (store, handle) = Store::spawn(b, spec).unwrap();
+            saman::block_on_current(async {
+                let me = std::thread::current().id();
+                let r = handle
+                    .read(|_| Ok(std::thread::current().id()))
+                    .await
+                    .unwrap();
+                let w = handle
+                    .write(|c| {
+                        c.execute("insert into t values (1)", [])?;
+                        Ok(std::thread::current().id())
+                    })
+                    .await
+                    .unwrap();
+                assert_ne!(r, me);
+                assert_eq!(r, w, "one store thread owns the connection");
+                let n: i64 = handle
+                    .read(|c| Ok(c.query_row("select count(*) from t", [], |r| r.get(0))?))
+                    .await
+                    .unwrap();
+                assert_eq!(n, 1);
+                // A failing write rolls back.
+                let e = handle
+                    .write(|c| {
+                        c.execute("insert into t values (2)", [])?;
+                        Err::<(), _>(crate::Error::Closed)
+                    })
+                    .await;
+                assert!(e.is_err());
+                let n: i64 = handle
+                    .read(|c| Ok(c.query_row("select count(*) from t", [], |r| r.get(0))?))
+                    .await
+                    .unwrap();
+                assert_eq!(n, 1);
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+                assert!(handle.read(|_| Ok(())).await.is_err());
+            })
         })
+        .unwrap();
     }
 
     /// Review m3: a COMMIT that fails with the transaction still open (SQLite keeps it open on a deferred
     /// foreign-key violation, as on BUSY) is rolled back, so the next write starts and commits.
     #[test]
     fn a_failed_commit_leaves_no_open_transaction() {
-        saman::block_on_current(async {
+        saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
             let spec = StoreSpec {
                 path: dir.path().join("a.db"),
@@ -462,34 +474,37 @@ mod tests {
                 },
                 schema: Some(&DEFERRED),
             };
-            let (store, handle) = Store::spawn(spec).unwrap();
-            handle
-                .read(|c| Ok(c.execute_batch("pragma foreign_keys = on")?))
-                .await
-                .unwrap();
-            let e = handle
-                .write(|c| Ok(c.execute("insert into c values (9)", [])?))
-                .await;
-            assert!(e.is_err(), "the COMMIT must fail: {e:?}");
-            assert!(handle.read(|c| Ok(c.is_autocommit())).await.unwrap());
-            handle
-                .write(|c| Ok(c.execute("insert into p values (1)", [])?))
-                .await
-                .unwrap();
-            let n: i64 = handle
-                .read(|c| Ok(c.query_row("select count(*) from p", [], |r| r.get(0))?))
-                .await
-                .unwrap();
-            assert_eq!(n, 1);
-            let n: i64 = handle
-                .read(|c| Ok(c.query_row("select count(*) from c", [], |r| r.get(0))?))
-                .await
-                .unwrap();
-            assert_eq!(n, 0, "the refused write is gone");
-            saman::spawn_blocking("urdr-test", move || store.shutdown())
-                .await
-                .unwrap();
+            let (store, handle) = Store::spawn(b, spec).unwrap();
+            saman::block_on_current(async {
+                handle
+                    .read(|c| Ok(c.execute_batch("pragma foreign_keys = on")?))
+                    .await
+                    .unwrap();
+                let e = handle
+                    .write(|c| Ok(c.execute("insert into c values (9)", [])?))
+                    .await;
+                assert!(e.is_err(), "the COMMIT must fail: {e:?}");
+                assert!(handle.read(|c| Ok(c.is_autocommit())).await.unwrap());
+                handle
+                    .write(|c| Ok(c.execute("insert into p values (1)", [])?))
+                    .await
+                    .unwrap();
+                let n: i64 = handle
+                    .read(|c| Ok(c.query_row("select count(*) from p", [], |r| r.get(0))?))
+                    .await
+                    .unwrap();
+                assert_eq!(n, 1);
+                let n: i64 = handle
+                    .read(|c| Ok(c.query_row("select count(*) from c", [], |r| r.get(0))?))
+                    .await
+                    .unwrap();
+                assert_eq!(n, 0, "the refused write is gone");
+                saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
+                    .await
+                    .unwrap();
+            })
         })
+        .unwrap();
     }
 
     // a COMMIT the disk holds is `Slow` with the label `commit` (no stall, whatever its age), and the request is `Busy`
@@ -518,7 +533,7 @@ mod tests {
         beat.busy(0);
         let mine = beat.clone();
         let committing =
-            saman::spawn_thread("urdr-test-commit", move || commit(&conn, &mine)).unwrap();
+            saman::spawn_thread("urdr-test-commit", move |_b| commit(&conn, &mine)).unwrap();
         holding.recv().unwrap();
         let now = beat.now();
         assert_eq!((now.state, now.label), (saman::beat::State::Slow, "commit"));

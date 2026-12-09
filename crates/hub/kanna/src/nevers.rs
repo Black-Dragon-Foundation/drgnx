@@ -113,7 +113,7 @@ fn address_changes() -> Option<tokio::sync::mpsc::UnboundedReceiver<()>> {
     let groups = (libc::RTMGRP_IPV4_IFADDR | libc::RTMGRP_IPV6_IFADDR) as u32;
     bind(&fd, &netlink::SocketAddrNetlink::new(0, groups)).ok()?;
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    saman::spawn_thread("host-addrs", move || {
+    saman::spawn_thread("host-addrs", move |_b| {
         let mut buf = [0u8; 4096];
         while recv(&fd, &mut buf, RecvFlags::empty()).is_ok() {
             if tx.send(()).is_err() {
@@ -199,9 +199,9 @@ impl NeverSetWatch {
 
     /// On a Mac, reads podman machine's control ports again ([`machine_ports`] over `podman machine inspect` and the
     /// machine's config file); a failed read keeps the last ports.  Elsewhere nothing.
-    pub fn read_machine(&self) {
+    pub async fn read_machine(&self) {
         #[cfg(target_os = "macos")]
-        if let Ok(ports) = read_machine_ports() {
+        if let Ok(ports) = read_machine_ports().await {
             self.set_machine_ports(ports);
         }
     }
@@ -225,7 +225,7 @@ impl NeverSetWatch {
             MACHINE_EVERY,
         );
         loop {
-            self.read_machine();
+            self.read_machine().await;
             due.next().await;
         }
     }
@@ -265,11 +265,12 @@ pub fn machine_ports(
 
 /// `podman machine inspect` of the default machine and its config file (`<ConfigDir.Path>/<Name>.json`), read now.
 #[cfg(target_os = "macos")]
-fn read_machine_ports() -> Result<Vec<u16>, String> {
+async fn read_machine_ports() -> Result<Vec<u16>, String> {
     let out = crate::proc::Command::new("podman")
         .args(["machine", "inspect"])
         .stdin(std::process::Stdio::null())
-        .output()
+        .output_async()
+        .await
         .map_err(|e| format!("podman machine inspect: {e}"))?;
     let all: serde_json::Value =
         serde_json::from_slice(&out.stdout).map_err(|e| format!("podman machine inspect: {e}"))?;
@@ -328,7 +329,7 @@ mod tests {
     #[ignore = "a Mac with podman machine"]
     fn the_machines_ports_are_held() {
         let w = NeverSetWatch::default();
-        w.read_machine();
+        saman::block_on_current(w.read_machine());
         let held = w.shared().read().unwrap().loopback_ports.clone();
         assert!(held.len() >= 2, "{held:?}");
     }
@@ -375,19 +376,22 @@ mod tests {
 
     #[test]
     fn host_addrs_include_every_interface() {
-        let a = interface_addrs().unwrap();
-        assert!(a.0.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)), "{:?}", a.0);
-        // every IPv6 address the kernel lists (/proc/net/if_inet6: 32 hex digits first on each line)
-        if let Ok(text) = eitri::fs::read_to_string("/proc/net/if_inet6") {
-            for line in text.lines() {
-                let hex = &line[..32];
-                let v6 = Ipv6Addr::from(u128::from_str_radix(hex, 16).unwrap());
-                assert!(a.0.contains(&IpAddr::V6(v6)), "{v6} not in {:?}", a.0);
+        saman::entry(|b| {
+            let a = interface_addrs().unwrap();
+            assert!(a.0.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)), "{:?}", a.0);
+            // every IPv6 address the kernel lists (/proc/net/if_inet6: 32 hex digits first on each line)
+            if let Ok(text) = eitri::fs::read_to_string(b, "/proc/net/if_inet6") {
+                for line in text.lines() {
+                    let hex = &line[..32];
+                    let v6 = Ipv6Addr::from(u128::from_str_radix(hex, 16).unwrap());
+                    assert!(a.0.contains(&IpAddr::V6(v6)), "{v6} not in {:?}", a.0);
+                }
             }
-        }
-        // and the watch publishes them
-        let w = HostAddrsWatch::default();
-        w.refresh();
-        assert_eq!(*read(&w.shared()), a);
+            // and the watch publishes them
+            let w = HostAddrsWatch::default();
+            w.refresh();
+            assert_eq!(*read(&w.shared()), a);
+        })
+        .unwrap();
     }
 }

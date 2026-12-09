@@ -25,6 +25,9 @@ pub enum StoreError {
     Busy(String),
     /// The vector cache's file is of another fingerprint than the one asked for.
     Mismatch(String),
+    /// A blocking class did not run the work (`saman::blocking`: its queue was full, or the task ended): the villa
+    /// error, kind and context kept.
+    Blocking(villa::Error),
 }
 
 impl fmt::Display for StoreError {
@@ -35,6 +38,7 @@ impl fmt::Display for StoreError {
             StoreError::Io(e) => write!(f, "code store: {e}"),
             StoreError::Busy(why) => write!(f, "vector cache: {why}"),
             StoreError::Mismatch(why) => write!(f, "vector cache: {why}"),
+            StoreError::Blocking(e) => write!(f, "code store: {e}"),
         }
     }
 }
@@ -50,6 +54,12 @@ impl From<urdr::Error> for StoreError {
 impl From<std::io::Error> for StoreError {
     fn from(e: std::io::Error) -> Self {
         StoreError::Io(e)
+    }
+}
+
+impl From<villa::Error> for StoreError {
+    fn from(e: villa::Error) -> Self {
+        StoreError::Blocking(e)
     }
 }
 
@@ -294,13 +304,14 @@ impl CodeStore {
     /// This is the text-only open: its parser set has no grammar, so every file reads as text. It stays `pub` for the
     /// integration tests (ten files open a store this way); product code opens through [`CodeStore::open_with`], which
     /// takes the hub's shared parsers.
-    pub fn open(path: &Path) -> Result<CodeStore, StoreError> {
-        CodeStore::open_with(path, Arc::new(crate::chunk::Parsers::text_only()))
+    pub fn open(b: &saman::Blocking, path: &Path) -> Result<CodeStore, StoreError> {
+        CodeStore::open_with(b, path, Arc::new(crate::chunk::Parsers::text_only()))
     }
 
     /// [`CodeStore::open`] with PARSERS, the holder of the parser set its passes chunk with (the hub's, shared by every
     /// store; a store opened without one reads every file as text).
     pub fn open_with(
+        b: &saman::Blocking,
         path: &Path,
         parsers: Arc<crate::chunk::Parsers>,
     ) -> Result<CodeStore, StoreError> {
@@ -314,10 +325,10 @@ impl CodeStore {
         };
         // a merge a kill cut left a `building` segment: it was never live, and it is gone before anything reads
         {
-            let c = urdr::open_store(&spec())?;
+            let c = urdr::open_store(b, &spec())?;
             crate::snapshot::drop_building(&c)?;
         }
-        let (store, handle) = Store::spawn(spec())?;
+        let (store, handle) = Store::spawn(b, spec())?;
         let shared = Arc::new(crate::reads::Shared::open(path)?);
         Ok(CodeStore {
             store: Mutex::new(Some(store)),
@@ -570,6 +581,7 @@ impl CodeStores {
     /// Project ID's store under STATE as [`CodeStore::open_project`] opens it, or the one already open on that file.
     pub fn open_project(
         &self,
+        b: &saman::Blocking,
         state: &Path,
         id: &str,
         parsers: Arc<crate::chunk::Parsers>,
@@ -581,7 +593,7 @@ impl CodeStores {
         if let Some(store) = open.get(&path).and_then(std::sync::Weak::upgrade) {
             return Ok(store);
         }
-        let store = Arc::new(CodeStore::open_project(state, id, parsers)?);
+        let store = Arc::new(CodeStore::open_project(b, state, id, parsers)?);
         open.insert(path, Arc::downgrade(&store));
         Ok(store)
     }

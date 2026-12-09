@@ -55,6 +55,7 @@ pub enum As {
 /// GIT ARGS in ROOT, run AS, with STDIN, stopped at DEADLINE (none: until it ends) or once CANCEL is set (with its
 /// group: a push's ssh goes with it). Its output, or git's complaint.
 pub fn git(
+    b: &saman::Blocking,
     root: &Path,
     how: As,
     args: &[&str],
@@ -62,7 +63,7 @@ pub fn git(
     deadline: Option<Duration>,
     cancel: Option<&AtomicBool>,
 ) -> Result<Vec<u8>, GitError> {
-    let program = git_program().map_err(|e| villa::Error::refused(e.to_string()))?;
+    let program = git_program(b).map_err(|e| villa::Error::refused(e.to_string()))?;
     let mut cmd = crate::proc::Command::new(&program.path);
     match how {
         As::Reader => {
@@ -105,14 +106,14 @@ pub fn run(
     if let (Some(text), Some(mut w)) = (stdin, child.stdin.take()) {
         let text = text.to_vec();
         annall::done(
-            saman::spawn_thread("ratatoskr:run", move || {
+            saman::spawn_thread("ratatoskr:run", move |_| {
                 annall::done(w.write_all(&text), "run");
             }),
             "thread",
         );
     }
     let drain = |r: Option<Box<dyn Read + Send>>| {
-        saman::spawn_thread("ratatoskr:run", move || {
+        saman::spawn_thread("ratatoskr:run", move |_| {
             let mut buf = Vec::new();
             if let Some(mut r) = r {
                 annall::done(r.read_to_end(&mut buf), "run");

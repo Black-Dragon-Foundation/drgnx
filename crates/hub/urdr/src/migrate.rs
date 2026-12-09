@@ -41,38 +41,44 @@ mod tests {
 
     #[test]
     fn a_new_file_is_0600_wal_and_made() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("runtime.db");
-        let conn = open_store(&spec(&file)).unwrap();
-        assert_eq!(
-            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        let mode: String = conn
-            .pragma_query_value(None, "journal_mode", |r| r.get(0))
-            .unwrap();
-        assert_eq!(mode, "wal");
-        assert_eq!(meta(&conn, "schema").unwrap().as_deref(), Some("1"));
-        conn.execute("insert into b values (1)", []).unwrap();
-        // Opening again migrates nothing and keeps the data.
-        drop(conn);
-        let again = open_store(&spec(&file)).unwrap();
-        assert_eq!(meta(&again, "schema").unwrap().as_deref(), Some("1"));
-        let n: i64 = again
-            .query_row("select count(*) from b", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(n, 1);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("runtime.db");
+            let conn = open_store(b, &spec(&file)).unwrap();
+            assert_eq!(
+                std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            let mode: String = conn
+                .pragma_query_value(None, "journal_mode", |r| r.get(0))
+                .unwrap();
+            assert_eq!(mode, "wal");
+            assert_eq!(meta(&conn, "schema").unwrap().as_deref(), Some("1"));
+            conn.execute("insert into b values (1)", []).unwrap();
+            // Opening again migrates nothing and keeps the data.
+            drop(conn);
+            let again = open_store(b, &spec(&file)).unwrap();
+            assert_eq!(meta(&again, "schema").unwrap().as_deref(), Some("1"));
+            let n: i64 = again
+                .query_row("select count(*) from b", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 1);
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_file_of_the_same_schema_is_kept_with_its_instance() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("runtime.db");
-        let first = open_store(&spec(&file)).unwrap();
-        let instance = meta(&first, "instance").unwrap();
-        drop(first);
-        let again = open_store(&spec(&file)).unwrap();
-        assert_eq!(meta(&again, "instance").unwrap(), instance);
-        assert_eq!(meta(&again, "rebuilt").unwrap(), None);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("runtime.db");
+            let first = open_store(b, &spec(&file)).unwrap();
+            let instance = meta(&first, "instance").unwrap();
+            drop(first);
+            let again = open_store(b, &spec(&file)).unwrap();
+            assert_eq!(meta(&again, "instance").unwrap(), instance);
+            assert_eq!(meta(&again, "rebuilt").unwrap(), None);
+        })
+        .unwrap();
     }
 }

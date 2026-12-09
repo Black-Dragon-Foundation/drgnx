@@ -25,44 +25,49 @@ fn need(var: &str) -> String {
 #[test]
 #[ignore = "bundle"]
 fn bundle_binaries_are_static_and_run_in_a_foreign_libc_image() {
-    let bundle = PathBuf::from(need("DRGNX_TEST_BUNDLE"));
-    let image = need("DRGNX_TEST_FOREIGN_IMAGE");
-    let px = format!("drgnx-px-{}-linux-musl", std::env::consts::ARCH);
-    for b in ["sleipnir", "drgnx-key", px.as_str()] {
+    saman::entry(|b2| {
+        let bundle = PathBuf::from(need("DRGNX_TEST_BUNDLE"));
+        let image = need("DRGNX_TEST_FOREIGN_IMAGE");
+        let px = format!("drgnx-px-{}-linux-musl", std::env::consts::ARCH);
+        for b in ["sleipnir", "drgnx-key", px.as_str()] {
+            let out = limited(
+                b2,
+                Path::new("file"),
+                &[std::ffi::OsString::from("-L"), bundle.join(b).into()],
+                &[],
+                LIMIT,
+            )
+            .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                text.contains("statically linked") || text.contains("static-pie linked"),
+                "{b}: {text}"
+            );
+        }
+        let mounted = format!("{}:/run/drgnx/key:ro,Z", bundle.join("drgnx-key").display());
         let out = limited(
-            Path::new("file"),
-            &[std::ffi::OsString::from("-L"), bundle.join(b).into()],
+            b2,
+            Path::new("podman"),
+            &[
+                "run",
+                "--rm",
+                "--pull=never",
+                "--network=none",
+                "-v",
+                mounted.as_str(),
+                "--entrypoint",
+                "/run/drgnx/key",
+                image.as_str(),
+                "get",
+                "NONE",
+            ],
             &[],
             LIMIT,
         )
         .unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            text.contains("statically linked") || text.contains("static-pie linked"),
-            "{b}: {text}"
-        );
-    }
-    let mounted = format!("{}:/run/drgnx/key:ro,Z", bundle.join("drgnx-key").display());
-    let out = limited(
-        Path::new("podman"),
-        &[
-            "run",
-            "--rm",
-            "--pull=never",
-            "--network=none",
-            "-v",
-            mounted.as_str(),
-            "--entrypoint",
-            "/run/drgnx/key",
-            image.as_str(),
-            "get",
-            "NONE",
-        ],
-        &[],
-        LIMIT,
-    )
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(75), "{err}");
+        assert!(err.contains("drgnx-key: the key socket"), "{err}");
+    })
     .unwrap();
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(75), "{err}");
-    assert!(err.contains("drgnx-key: the key socket"), "{err}");
 }

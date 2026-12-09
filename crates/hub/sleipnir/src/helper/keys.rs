@@ -267,10 +267,10 @@ fn append(path: &Path, text: &str) -> io::Result<()> {
 
 /// Takes keys on L for STORE (`serve`'s side), one thread per connection.
 pub fn serve_hub(l: UnixListener, store: Arc<KeyStore>) {
-    let accept = saman::spawn_thread("job-helper-keys", move || {
+    let accept = saman::spawn_thread("job-helper-keys", move |_b| {
         for s in l.incoming().flatten() {
             let store = store.clone();
-            if let Err(e) = saman::spawn_thread("job-helper-key", move || take_key(s, &store)) {
+            if let Err(e) = saman::spawn_thread("job-helper-key", move |_b| take_key(s, &store)) {
                 annall::eline!("sleipnir job-helper: a key connection: {e}");
             }
         }

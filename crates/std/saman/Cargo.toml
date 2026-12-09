@@ -28,6 +28,7 @@ tokio = { workspace = true, features = ["taskdump"] }
 
 [dev-dependencies]
 stund = { workspace = true, features = ["test-hooks"] }
+trybuild.workspace = true
 annall = { workspace = true, features = ["test-support"] }  # the conformance test's log capture (annall depends on saman: a dev-dependency cycle)
 
 [lints]

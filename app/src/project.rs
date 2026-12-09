@@ -100,21 +100,21 @@ impl Recent {
     }
 
     /// The roots, the newest first.
-    pub fn list(&self) -> villa::Result<Vec<PathBuf>> {
+    pub fn list(&self, b: &saman::Blocking) -> villa::Result<Vec<PathBuf>> {
         match &self.file {
-            Some(file) => read(file),
+            Some(file) => read(b, file),
             None => Ok(Vec::new()),
         }
     }
 
     /// ROOT is now the newest root. A link to a root is the root; a root already in the list moves to the front.
-    pub fn remember(&self, root: &Path) -> villa::Result<()> {
+    pub fn remember(&self, b: &saman::Blocking, root: &Path) -> villa::Result<()> {
         let Some(file) = &self.file else {
             return Ok(());
         };
         let root = std::fs::canonicalize(root).map_err(villa::Error::from)?;
         let _one = saman::lock(&self.write);
-        let mut rows = read(file)?;
+        let mut rows = read(b, file)?;
         rows.retain(|r| *r != root);
         rows.insert(0, root);
         rows.truncate(MAX_RECENT);
@@ -212,8 +212,8 @@ fn good(file: &Path) -> PathBuf {
 }
 
 /// The roots in FILE: none when there is no file; a file that is not TOML reads from the last-good copy.
-fn read(file: &Path) -> villa::Result<Vec<PathBuf>> {
-    let text = match eitri::fs::read_to_string(file) {
+fn read(b: &saman::Blocking, file: &Path) -> villa::Result<Vec<PathBuf>> {
+    let text = match eitri::fs::read_to_string(b, file) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => {
@@ -227,7 +227,7 @@ fn read(file: &Path) -> villa::Result<Vec<PathBuf>> {
     match parse(&text, file) {
         Err(e) if e.kind() == villa::Kind::Invalid && !is_schema(&text) => {
             // the file is damaged: the last-good copy is the list, and the next write replaces the damage
-            match eitri::fs::read_to_string(good(file)) {
+            match eitri::fs::read_to_string(b, good(file)) {
                 Ok(t) => parse(&t, &good(file)).or(Err(e)),
                 Err(_) => Err(e),
             }

@@ -64,12 +64,16 @@ impl Store {
     }
 
     /// The documents of stream `s` that a merge would judge by lines now, and why (the setting, then the memory budget).
-    pub fn coarse_modes(&mut self, s: StreamId) -> villa::Result<Vec<(DocId, CoarseWhy)>> {
-        let paths: Vec<(PathBuf, DocId)> = self.paths(s)?.into_iter().collect();
+    pub fn coarse_modes(
+        &mut self,
+        b2: &saman::Blocking,
+        s: StreamId,
+    ) -> villa::Result<Vec<(DocId, CoarseWhy)>> {
+        let paths: Vec<(PathBuf, DocId)> = self.paths(b2, s)?.into_iter().collect();
         let above = self.coarse_above(s);
         let mut out = Vec::new();
         for (path, doc) in paths {
-            let bytes = self.text(s, &path)?.map_or(0, |b| b.len() as u64);
+            let bytes = self.text(b2, s, &path)?.map_or(0, |b| b.len() as u64);
             if let MergeMode::Lines(why) = merge_mode(bytes, above, &self.budget) {
                 out.push((doc, why));
             }

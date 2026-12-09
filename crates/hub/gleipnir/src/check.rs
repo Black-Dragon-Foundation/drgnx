@@ -530,10 +530,27 @@ where
         "sh".to_string(),
         canary.to_string_lossy().into_owned(),
     ];
+    // the prepare opens every source, which waits on the disk: it runs on a blocking class, never on this worker
+    let probe = sandbox.clone();
     #[cfg(feature = "test-hooks")]
-    let prepared = sandbox.prepare(valid, command, None, crate::backend::TestHooks::default())?;
+    let prepared = saman::blocking::FS
+        .run("gleipnir-check-prepare", move |b| {
+            probe.prepare(
+                b,
+                valid,
+                command,
+                None,
+                crate::backend::TestHooks::default(),
+            )
+        })
+        .await;
     #[cfg(not(feature = "test-hooks"))]
-    let prepared = sandbox.prepare(valid, command, None)?;
+    let prepared = saman::blocking::FS
+        .run("gleipnir-check-prepare", move |b| {
+            probe.prepare(b, valid, command, None)
+        })
+        .await;
+    let prepared = prepared.map_err(|e| setup(format!("cannot prepare the probe: {e}")))??;
     Ok(run(prepared, timeout).await)
 }
 

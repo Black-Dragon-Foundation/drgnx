@@ -87,17 +87,29 @@ impl DoorKind {
 /// entries) are never reported: the overlay skips them.
 pub trait TreeGit {
     fn kind(&self) -> DoorKind;
-    fn head(&self, root: &Path) -> io::Result<Head>;
+    fn head(&self, b: &saman::Blocking, root: &Path) -> io::Result<Head>;
     /// The blobs and links that differ between commits `a` and `b`, sorted by path.
-    fn tree_diff(&self, root: &Path, a: &str, b: &str) -> io::Result<Vec<TreeChange>>;
-    fn stat_status(&self, root: &Path) -> io::Result<Status>;
+    fn tree_diff(
+        &self,
+        b2: &saman::Blocking,
+        root: &Path,
+        a: &str,
+        b: &str,
+    ) -> io::Result<Vec<TreeChange>>;
+    fn stat_status(&self, b: &saman::Blocking, root: &Path) -> io::Result<Status>;
     /// Every blob and link of `commit`'s tree, sorted by path.
-    fn ls_tree(&self, root: &Path, commit: &str) -> io::Result<Vec<TreeEntry>>;
+    fn ls_tree(&self, b: &saman::Blocking, root: &Path, commit: &str)
+    -> io::Result<Vec<TreeEntry>>;
     /// The blob of each path's working-tree content, in order.
-    fn blobs(&self, root: &Path, paths: &[String]) -> io::Result<Vec<Blob>>;
+    fn blobs(&self, b: &saman::Blocking, root: &Path, paths: &[String]) -> io::Result<Vec<Blob>>;
     /// The subset of `paths` for which `.gitattributes` (or `core.autocrlf`) names a conversion: a `filter`, `text`,
     /// `eol`, `ident` or `working-tree-encoding`.
-    fn filtered(&self, root: &Path, paths: &[String]) -> io::Result<Vec<String>>;
+    fn filtered(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        paths: &[String],
+    ) -> io::Result<Vec<String>>;
     /// The same door as the file list's `Git` (the fallback listing runs on it).
     fn as_git(&self) -> &dyn Git;
 }
@@ -161,18 +173,26 @@ mod cli_door {
             DoorKind::Cli
         }
 
-        fn head(&self, root: &Path) -> io::Result<Head> {
+        fn head(&self, b: &saman::Blocking, root: &Path) -> io::Result<Head> {
             Ok(Head {
                 id: trimmed(try_run(
+                    b,
                     root,
                     &["rev-parse", "-q", "--verify", "HEAD^{commit}"],
                 )?),
-                symref: trimmed(try_run(root, &["symbolic-ref", "-q", "HEAD"])?),
+                symref: trimmed(try_run(b, root, &["symbolic-ref", "-q", "HEAD"])?),
             })
         }
 
-        fn tree_diff(&self, root: &Path, a: &str, b: &str) -> io::Result<Vec<TreeChange>> {
+        fn tree_diff(
+            &self,
+            b2: &saman::Blocking,
+            root: &Path,
+            a: &str,
+            b: &str,
+        ) -> io::Result<Vec<TreeChange>> {
             let out = run(
+                b2,
                 root,
                 &[
                     "diff-tree",
@@ -215,8 +235,9 @@ mod cli_door {
             Ok(changes)
         }
 
-        fn stat_status(&self, root: &Path) -> io::Result<Status> {
+        fn stat_status(&self, b: &saman::Blocking, root: &Path) -> io::Result<Status> {
             let out = run(
+                b,
                 root,
                 &[
                     "status",
@@ -253,8 +274,14 @@ mod cli_door {
             Ok(st)
         }
 
-        fn ls_tree(&self, root: &Path, commit: &str) -> io::Result<Vec<TreeEntry>> {
+        fn ls_tree(
+            &self,
+            b: &saman::Blocking,
+            root: &Path,
+            commit: &str,
+        ) -> io::Result<Vec<TreeEntry>> {
             let out = run(
+                b,
                 root,
                 &["ls-tree", "-r", "-z", "--full-tree", commit],
                 vec![],
@@ -278,9 +305,14 @@ mod cli_door {
             Ok(v)
         }
 
-        fn blobs(&self, root: &Path, paths: &[String]) -> io::Result<Vec<Blob>> {
+        fn blobs(
+            &self,
+            b: &saman::Blocking,
+            root: &Path,
+            paths: &[String],
+        ) -> io::Result<Vec<Blob>> {
             // with the repository's filters, as the base's blobs: never uncertain
-            Ok(Git::blobs(self, root, paths)?
+            Ok(Git::blobs(self, b, root, paths)?
                 .into_iter()
                 .map(|id| Blob {
                     id,
@@ -289,12 +321,17 @@ mod cli_door {
                 .collect())
         }
 
-        fn filtered(&self, root: &Path, paths: &[String]) -> io::Result<Vec<String>> {
+        fn filtered(
+            &self,
+            b: &saman::Blocking,
+            root: &Path,
+            paths: &[String],
+        ) -> io::Result<Vec<String>> {
             if paths.is_empty() {
                 return Ok(vec![]);
             }
             let autocrlf = autocrlf_on(
-                trimmed(try_run(root, &["config", "--get", "core.autocrlf"])?).as_deref(),
+                trimmed(try_run(b, root, &["config", "--get", "core.autocrlf"])?).as_deref(),
             );
             let mut input = Vec::new();
             for p in paths {
@@ -303,7 +340,7 @@ mod cli_door {
             }
             let mut args = vec!["check-attr", "-z", "--stdin"];
             args.extend(CONVERSIONS);
-            let out = run(root, &args, input)?;
+            let out = run(b, root, &args, input)?;
             // path NUL attribute NUL value NUL, the attributes in the order asked, per path
             let f = nul_list(&out);
             let mut hit = Vec::new();

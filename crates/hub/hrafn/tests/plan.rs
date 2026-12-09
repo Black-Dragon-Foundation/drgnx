@@ -4,11 +4,11 @@
 //! test-pattern: pure (D) for the plan and the sets; a real repository in a temp dir for the store's counts and reads.
 
 use crate::exact::Repo;
-use hrafn::exact::{ExactQuery, need, scan_with};
+use hrafn::View;
+use hrafn::exact::{ExactQuery, need};
 use hrafn::ngram::plan::{DROP_SHARE, GALLOP, STOP_AT, keep_reading, order};
 use hrafn::ngram::sets::{intersect, union};
 use hrafn::snapshot::PlanRead;
-use hrafn::{GitCli, View};
 use proptest::prelude::*;
 use std::collections::BTreeSet;
 
@@ -256,15 +256,9 @@ fn candidates_are_ids_and_the_answer_is_the_same() {
         );
         let narrow = n.narrow.as_ref().expect("narrows");
         assert_eq!(narrow.len(), 1);
-        let with = scan_with(
-            &n.snap,
-            &r.root,
-            &GitCli,
-            &|_| true,
-            &q("zanzibar"),
-            Some(narrow),
-        )
-        .unwrap();
+        let with = crate::scan_on(&n.snap, &r.root, |_| true, &q("zanzibar"), Some(narrow))
+            .await
+            .unwrap();
         assert_eq!(with.hits.len(), 1);
         assert_eq!(with, r.scan(&q("zanzibar")).await);
     });

@@ -157,25 +157,35 @@ enum Pending {
 
 /// L's rows from BYTES: its chunks, symbols and references, none for a file listed unparsed (its bytes are not looked
 /// at).
-pub(crate) fn build(set: &ParserSet, l: &Listed, bytes: &[u8]) -> Built {
-    build_with(set, l, bytes, BUDGET)
+pub(crate) fn build(b: &saman::Blocking, set: &ParserSet, l: &Listed, bytes: &[u8]) -> Built {
+    build_with(b, set, l, bytes, BUDGET)
 }
 
 /// [`build`] with a chunk budget of BUDGET non-whitespace characters, then every chunk that is embedded fitted to the
 /// model's tokens (`tokens.rs`): a file with a chunk over the limit is chunked again with half the budget, until each
-/// fits (or the budget is [`MIN_BUDGET`] characters, which fits any limit).
+/// fits (or the budget is [`MIN_BUDGET`] characters, which fits any limit). Each chunking runs on the `CPU` class (a
+/// parse may ask a parser worker); an error is the class's.
 pub(crate) async fn build_fitted(
-    set: &ParserSet,
+    set: &std::sync::Arc<ParserSet>,
     l: &Listed,
     bytes: &[u8],
     counter: Option<&dyn crate::tokens::TokenCount>,
-) -> Built {
+) -> Result<Built, StoreError> {
     let limit = counter.map_or(crate::tokens::DEFAULT_LIMIT, |c| c.limit());
     let mut budget = BUDGET;
+    let (l, bytes) = (
+        std::sync::Arc::new(l.clone()),
+        std::sync::Arc::<[u8]>::from(bytes),
+    );
     loop {
-        let b = build_with(set, l, bytes, budget);
+        let (set, l, bytes) = (set.clone(), l.clone(), bytes.clone());
+        let b = saman::blocking::CPU
+            .run("hrafn-chunk", move |t| {
+                build_with(t, &set, &l, &bytes, budget)
+            })
+            .await?;
         if budget <= crate::tokens::MIN_BUDGET {
-            return b;
+            return Ok(b);
         }
         let mut all = true;
         for c in b.chunks.iter().filter(|c| c.embed) {
@@ -185,16 +195,30 @@ pub(crate) async fn build_fitted(
             }
         }
         if all {
-            return b;
+            return Ok(b);
         }
         budget /= 2;
     }
 }
 
-fn build_with(set: &ParserSet, l: &Listed, bytes: &[u8], budget: usize) -> Built {
+fn build_with(
+    b: &saman::Blocking,
+    set: &ParserSet,
+    l: &Listed,
+    bytes: &[u8],
+    budget: usize,
+) -> Built {
     let (chunks, symbols, refs) = if l.parsed {
         let text = String::from_utf8_lossy(bytes);
-        chunk_file_refs(set, &l.path, l.lang, l.generated || !l.embed, &text, budget)
+        chunk_file_refs(
+            b,
+            set,
+            &l.path,
+            l.lang,
+            l.generated || !l.embed,
+            &text,
+            budget,
+        )
     } else {
         Default::default()
     };
@@ -249,18 +273,24 @@ fn build_with(set: &ParserSet, l: &Listed, bytes: &[u8], budget: usize) -> Built
 }
 
 /// A listed file's chunks and symbols as tier 1 writes them (what a worktree's overlay writes too).
-pub fn built(set: &ParserSet, l: &Listed, bytes: &[u8]) -> (Vec<ChunkIn>, Vec<SymbolIn>) {
-    let b = build(set, l, bytes);
+pub fn built(
+    b2: &saman::Blocking,
+    set: &ParserSet,
+    l: &Listed,
+    bytes: &[u8],
+) -> (Vec<ChunkIn>, Vec<SymbolIn>) {
+    let b = build(b2, set, l, bytes);
     (b.chunks, b.symbols)
 }
 
 /// [`built`] with the file's references.
 pub fn built_refs(
+    b2: &saman::Blocking,
     set: &ParserSet,
     l: &Listed,
     bytes: &[u8],
 ) -> (Vec<ChunkIn>, Vec<SymbolIn>, Vec<RefIn>) {
-    let b = build(set, l, bytes);
+    let b = build(b2, set, l, bytes);
     (b.chunks, b.symbols, b.refs)
 }
 
@@ -391,9 +421,9 @@ async fn refresh_files(
     };
     let counter = store.token_count();
     let built = async |l: &Listed, bytes: &[u8]| {
-        let mut b = build_fitted(&set, l, bytes, counter.as_deref()).await;
+        let mut b = build_fitted(&set, l, bytes, counter.as_deref()).await?;
         b.force = flipped(l);
-        b
+        Ok::<_, StoreError>(b)
     };
     let changed: Vec<&Listed> = listed
         .iter()
@@ -444,11 +474,11 @@ async fn refresh_files(
             }
             // a file listed unparsed is its row alone: nothing of it is read
             if !l.parsed {
-                pending.push(Pending::Built(built(l, &[]).await));
+                pending.push(Pending::Built(built(l, &[]).await?));
                 continue;
             }
             match read(&l.path).map(|b| take(l, b)) {
-                Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes).await)),
+                Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes).await?)),
                 Ok(None) => {
                     let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);
                     marks.push((l.path.clone(), cause));
@@ -494,7 +524,7 @@ async fn refresh_files(
             });
             for l in batch.iter().filter(|l| missed.contains(&l.path)) {
                 match read(&l.path).map(|b| take(l, b)) {
-                    Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes).await)),
+                    Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes).await?)),
                     Ok(None) => {
                         let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);
                         marks.push((l.path.clone(), cause));

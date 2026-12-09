@@ -154,7 +154,12 @@ impl Fake {
 }
 
 impl Platform for Fake {
-    fn machine(&self, now: u64, _limits: &Limits) -> io::Result<forseti::MachineState> {
+    fn machine(
+        &self,
+        _b: &saman::Blocking,
+        now: u64,
+        _limits: &Limits,
+    ) -> io::Result<forseti::MachineState> {
         Ok(forseti::MachineState {
             name: "fake".into(),
             profile: Profile::Dedicated,
@@ -188,7 +193,7 @@ impl Platform for Fake {
     fn boot_id(&self) -> String {
         self.boot_id.clone()
     }
-    fn contract(&self) -> Result<Facts, Vec<Missing>> {
+    fn contract(&self, _b: &saman::Blocking) -> Result<Facts, Vec<Missing>> {
         self.at("contract");
         if !self.missing.is_empty() {
             return Err(self.missing.clone());
@@ -203,10 +208,10 @@ impl Platform for Fake {
             ..Facts::default()
         })
     }
-    fn survives_link(&self) -> bool {
+    fn survives_link(&self, _b: &saman::Blocking) -> bool {
         true
     }
-    fn job_runner(&self) -> (Option<String>, Option<String>, Vec<String>) {
+    fn job_runner(&self, _b: &saman::Blocking) -> (Option<String>, Option<String>, Vec<String>) {
         let mut features = vec!["fake-feature".to_string()];
         features.extend(self.features.iter().cloned());
         (None, None, features)
@@ -221,14 +226,19 @@ impl Platform for Fake {
     fn current_mib(&self, _job: &str) -> Option<u64> {
         Some(10)
     }
-    fn list_units(&self, _req: &LaunchReq, argv: &[String]) -> villa::Result<String> {
+    fn list_units(
+        &self,
+        _b: &saman::Blocking,
+        _req: &LaunchReq,
+        argv: &[String],
+    ) -> villa::Result<String> {
         let mut c = saman::lock(&self.calls);
         c.listed.push(argv.to_vec());
         c.units
             .clone()
             .ok_or_else(|| villa::Error::unavailable("the fake's units command fails"))
     }
-    fn launch(&self, req: &LaunchReq) -> villa::Result<(String, u32)> {
+    fn launch(&self, _b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)> {
         self.at("launch");
         let unit = format!("fake-{}", req.meta.r.job);
         {
@@ -278,32 +288,38 @@ impl Platform for Fake {
         saman::lock(&self.up).insert(unit.clone());
         Ok((unit, 4242))
     }
-    fn active(&self, unit: &str) -> bool {
+    fn active(&self, _b: &saman::Blocking, unit: &str) -> bool {
         saman::lock(&self.up).contains(unit)
     }
-    fn kill(&self, id: &str) -> villa::Result<()> {
+    fn kill(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
         self.at("kill");
         saman::lock(&self.calls).killed.push(id.to_string());
         Ok(())
     }
-    fn pause(&self, id: &str) -> villa::Result<()> {
+    fn pause(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
         saman::lock(&self.calls).paused.push(id.to_string());
         Ok(())
     }
-    fn unpause(&self, id: &str) -> villa::Result<()> {
+    fn unpause(&self, _b: &saman::Blocking, id: &str) -> villa::Result<()> {
         saman::lock(&self.calls).unpaused.push(id.to_string());
         Ok(())
     }
-    fn grow_candidate(&self, _id: &str, _cap_mib: u64, _max_mib: u64) -> Option<resize::Sized> {
+    fn grow_candidate(
+        &self,
+        _b: &saman::Blocking,
+        _id: &str,
+        _cap_mib: u64,
+        _max_mib: u64,
+    ) -> Option<resize::Sized> {
         None
     }
-    fn resize(&self, _r: &resize::Resize) -> villa::Result<()> {
+    fn resize(&self, _b: &saman::Blocking, _r: &resize::Resize) -> villa::Result<()> {
         Ok(())
     }
     fn weight_unit(&self, _id: &str) -> Option<String> {
         None
     }
-    fn set_weight(&self, _unit: &str, _w: u32) -> villa::Result<()> {
+    fn set_weight(&self, _b: &saman::Blocking, _unit: &str, _w: u32) -> villa::Result<()> {
         Ok(())
     }
     fn hand_key(&self, _dir: &Path, _name: &str, _value: &[u8]) -> io::Result<()> {
@@ -312,19 +328,23 @@ impl Platform for Fake {
     fn island_check(&self, _island: &str) -> villa::Result<()> {
         Ok(())
     }
-    fn island(&self, on: Option<&str>) -> villa::Result<()> {
+    fn island(&self, _b: &saman::Blocking, on: Option<&str>) -> villa::Result<()> {
         saman::lock(&self.calls)
             .islands
             .push(on.map(str::to_string));
         Ok(())
     }
-    fn cleanup_pass(&self, _root: &Path, _owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send> {
+    fn cleanup_pass(
+        &self,
+        _root: &Path,
+        _owner: &cleanup::Owner,
+    ) -> Box<dyn FnOnce(&saman::Blocking) + Send> {
         // made on the loop itself: a test holds it here to hold the loop
         self.at("cleanup-pass");
         let mut c = saman::lock(&self.calls);
         c.cleanups += 1;
         let threads = c.cleanup_threads.clone();
-        Box::new(move || {
+        Box::new(move |_b| {
             let name = std::thread::current().name().unwrap_or("").to_string();
             saman::lock(&threads).push(name);
         })
@@ -350,7 +370,11 @@ impl Platform for Fake {
     fn disk_quota_gb(&self) -> Option<u64> {
         saman::lock(&self.calls).quota_gb
     }
-    fn fs_readings(&self, _roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
+    fn fs_readings(
+        &self,
+        _b: &saman::Blocking,
+        _roots: &[PathBuf],
+    ) -> Vec<forseti::disk::FsReading> {
         saman::lock(&self.calls).fs.clone()
     }
     fn storage(&self) -> Storage {

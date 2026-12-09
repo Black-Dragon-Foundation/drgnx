@@ -75,7 +75,7 @@ fn version_output(program: &Path, deadline: Duration) -> Result<String, Refusal>
         new_session: false,
     };
     // on a thread of its own with its own pool: the caller may be on a runtime's thread
-    let answer = saman::spawn_thread("bwrap-version", move || version_run(spec, deadline))
+    let answer = saman::spawn_thread("bwrap-version", move |_b| version_run(spec, deadline))
         .map_err(|e| failed(format!("cannot run it ({e})")))?
         .join()
         .map_err(|_| failed("cannot run it (its thread panicked)".into()))?
@@ -163,7 +163,11 @@ fn drain_now(out: &tokio::process::ChildStdout, buf: &mut Vec<u8>, max: usize) -
 /// Opens every source of `spec` (home, reads, writes, run, binds) and the helper with `eitri::open_path`, which
 /// follows no link, checks each one's kind, and lstats each `hide` entry the same way. Only a spec validated for
 /// `Target::LinuxBwrap` is accepted.
-pub fn open_sources(spec: &ValidSpec, helper: &InnerCommand) -> Result<Opened, Refusal> {
+pub fn open_sources(
+    b: &saman::Blocking,
+    spec: &ValidSpec,
+    helper: &InnerCommand,
+) -> Result<Opened, Refusal> {
     if spec.target() != Target::LinuxBwrap {
         return Err(malformed(format!(
             "a spec validated for {:?} cannot run under bwrap",
@@ -173,7 +177,7 @@ pub fn open_sources(spec: &ValidSpec, helper: &InnerCommand) -> Result<Opened, R
     let s = spec.spec();
     let mounts = planned(s)
         .into_iter()
-        .map(|p| pin(&p.key, p.source, p.kind, p.mode, p.dest))
+        .map(|p| pin(b, &p.key, p.source, p.kind, p.mode, p.dest))
         .collect::<Result<Vec<_>, _>>()?;
     let hides = s
         .hide
@@ -181,7 +185,7 @@ pub fn open_sources(spec: &ValidSpec, helper: &InnerCommand) -> Result<Opened, R
         .enumerate()
         .map(|(i, p)| {
             let pinned =
-                open_path(p, Kind::Any).map_err(|e| refused(&format!("hide[{i}]"), p, e))?;
+                open_path(b, p, Kind::Any).map_err(|e| refused(&format!("hide[{i}]"), p, e))?;
             Ok(Hidden {
                 path: p.clone(),
                 is_dir: pinned.is_dir,
@@ -189,6 +193,7 @@ pub fn open_sources(spec: &ValidSpec, helper: &InnerCommand) -> Result<Opened, R
         })
         .collect::<Result<Vec<_>, Refusal>>()?;
     let helper_mount = pin(
+        b,
         "helper",
         &helper.source,
         Kind::File,
@@ -290,8 +295,15 @@ fn root_entries(root: &Path, missing: &[&Path]) -> Result<Vec<RootEntry>, Refusa
 }
 
 /// Opens `source` following no link, as `kind`, to be bound at `dest` with `mode`.
-fn pin(key: &str, source: &Path, kind: Kind, mode: Mode, dest: &Path) -> Result<Mount, Refusal> {
-    let p = open_path(source, kind).map_err(|e| refused(key, source, e))?;
+fn pin(
+    b: &saman::Blocking,
+    key: &str,
+    source: &Path,
+    kind: Kind,
+    mode: Mode,
+    dest: &Path,
+) -> Result<Mount, Refusal> {
+    let p = open_path(b, source, kind).map_err(|e| refused(key, source, e))?;
     Ok(Mount {
         source: source.to_path_buf(),
         dest: dest.to_path_buf(),
@@ -652,186 +664,205 @@ mod tests {
     /// what that fd is (review focus 3).
     #[test]
     fn sources_are_opened_once_and_passed_by_fd() {
-        let fx = Fx::new();
-        let valid = fx.valid();
-        let opened = open_sources(&valid, &fx.helper()).expect("opens");
-        let want = [
-            ("home/u/tools", "read"),
-            ("home/u/proj", "write"),
-            ("state/J1/out", "bind"),
-            ("state/J1/home-1", "home"),
-            ("rt/s/S1", "run"),
-        ];
-        assert_eq!(opened.mounts().len(), want.len());
-        for (rel, what) in want {
-            let m = opened
-                .mounts()
-                .iter()
-                .find(|m| m.source == fx.p(rel))
-                .unwrap_or_else(|| panic!("{what} is opened"));
-            assert_eq!((m.dev, m.ino), id(&fx.p(rel)), "{what}");
-            assert_eq!(fd_id(&m.fd), id(&fx.p(rel)), "{what}: the fd is the source");
-        }
-        assert_eq!(fd_id(&opened.helper().fd), id(&fx.p("bin/ratatoskr")));
-
-        // The write is swapped for a link to the canary after the open: the fd still holds the original.
-        let task = fx.p("home/u/proj");
-        let before = id(&task);
-        eitri::rename_dir(&task, &fx.p("home/u/proj.old")).unwrap();
-        std::os::unix::fs::symlink(fx.p("canary"), &task).unwrap();
-        let w = opened.mounts().iter().find(|m| m.source == task).unwrap();
-        assert_eq!(fd_id(&w.fd), before);
-        assert_ne!(fd_id(&w.fd), id(&fx.p("canary")));
-
-        let n = opened.mounts().len() + 1 + usize::from(opened.resolver.is_some());
-        let (argv, fds) = argv(&valid, opened, &["/bin/true".into()]);
-        let argv = strings(&argv);
-        let opts = options(&argv);
-        let mut allowed: Vec<String> = SYSTEM_READS.iter().map(|s| s.to_string()).collect();
-        allowed.extend(USR_MERGED.iter().map(|x| format!("/{x}")));
-        allowed.extend(["/usr".into(), "/dev/null".into()]);
-        allowed.extend(
-            host_layout()
-                .resolver
-                .map(|r| r.to_str().unwrap().to_owned()),
-        );
-        let mut numbers = Vec::new();
-        for (i, a) in opts.iter().enumerate() {
-            match a.as_str() {
-                "--bind" | "--ro-bind" | "--bind-try" | "--ro-bind-try" | "--dev-bind"
-                | "--dev-bind-try" => {
-                    assert!(allowed.contains(&opts[i + 1]), "{a} {}", opts[i + 1]);
-                }
-                "--bind-fd" | "--ro-bind-fd" => numbers.push(opts[i + 1].parse::<i32>().unwrap()),
-                _ => {}
+        saman::entry(|b| {
+            let fx = Fx::new();
+            let valid = fx.valid();
+            let opened = open_sources(b, &valid, &fx.helper()).expect("opens");
+            let want = [
+                ("home/u/tools", "read"),
+                ("home/u/proj", "write"),
+                ("state/J1/out", "bind"),
+                ("state/J1/home-1", "home"),
+                ("rt/s/S1", "run"),
+            ];
+            assert_eq!(opened.mounts().len(), want.len());
+            for (rel, what) in want {
+                let m = opened
+                    .mounts()
+                    .iter()
+                    .find(|m| m.source == fx.p(rel))
+                    .unwrap_or_else(|| panic!("{what} is opened"));
+                assert_eq!((m.dev, m.ino), id(&fx.p(rel)), "{what}");
+                assert_eq!(fd_id(&m.fd), id(&fx.p(rel)), "{what}: the fd is the source");
             }
-        }
-        let mut passed: Vec<i32> = fds.iter().map(|(_, n)| *n).collect();
-        assert_eq!(numbers, passed, "each fd bind has its fd");
-        passed.dedup();
-        assert_eq!(passed.len(), n, "one fd per source and the helper");
-        // The fixture's paths appear only as places inside (a write, a read or a hide is seen at its own path).
-        let base = fx.b.to_str().unwrap();
-        for (i, a) in opts.iter().enumerate().filter(|(_, a)| a.starts_with(base)) {
-            let flag = opts[i - 1].as_str();
-            let ok = matches!(flag, "--tmpfs" | "--chdir")
-                || (opts[i - 2] == "--ro-bind" && opts[i - 1] == "/dev/null")
-                || matches!(opts[i - 2].as_str(), "--bind-fd" | "--ro-bind-fd");
-            assert!(ok, "{a} after {flag}");
-        }
+            assert_eq!(fd_id(&opened.helper().fd), id(&fx.p("bin/ratatoskr")));
+
+            // The write is swapped for a link to the canary after the open: the fd still holds the original.
+            let task = fx.p("home/u/proj");
+            let before = id(&task);
+            eitri::rename_dir(&task, &fx.p("home/u/proj.old")).unwrap();
+            std::os::unix::fs::symlink(fx.p("canary"), &task).unwrap();
+            let w = opened.mounts().iter().find(|m| m.source == task).unwrap();
+            assert_eq!(fd_id(&w.fd), before);
+            assert_ne!(fd_id(&w.fd), id(&fx.p("canary")));
+
+            let n = opened.mounts().len() + 1 + usize::from(opened.resolver.is_some());
+            let (argv, fds) = argv(&valid, opened, &["/bin/true".into()]);
+            let argv = strings(&argv);
+            let opts = options(&argv);
+            let mut allowed: Vec<String> = SYSTEM_READS.iter().map(|s| s.to_string()).collect();
+            allowed.extend(USR_MERGED.iter().map(|x| format!("/{x}")));
+            allowed.extend(["/usr".into(), "/dev/null".into()]);
+            allowed.extend(
+                host_layout()
+                    .resolver
+                    .map(|r| r.to_str().unwrap().to_owned()),
+            );
+            let mut numbers = Vec::new();
+            for (i, a) in opts.iter().enumerate() {
+                match a.as_str() {
+                    "--bind" | "--ro-bind" | "--bind-try" | "--ro-bind-try" | "--dev-bind"
+                    | "--dev-bind-try" => {
+                        assert!(allowed.contains(&opts[i + 1]), "{a} {}", opts[i + 1]);
+                    }
+                    "--bind-fd" | "--ro-bind-fd" => {
+                        numbers.push(opts[i + 1].parse::<i32>().unwrap())
+                    }
+                    _ => {}
+                }
+            }
+            let mut passed: Vec<i32> = fds.iter().map(|(_, n)| *n).collect();
+            assert_eq!(numbers, passed, "each fd bind has its fd");
+            passed.dedup();
+            assert_eq!(passed.len(), n, "one fd per source and the helper");
+            // The fixture's paths appear only as places inside (a write, a read or a hide is seen at its own path).
+            let base = fx.b.to_str().unwrap();
+            for (i, a) in opts.iter().enumerate().filter(|(_, a)| a.starts_with(base)) {
+                let flag = opts[i - 1].as_str();
+                let ok = matches!(flag, "--tmpfs" | "--chdir")
+                    || (opts[i - 2] == "--ro-bind" && opts[i - 1] == "/dev/null")
+                    || matches!(opts[i - 2].as_str(), "--bind-fd" | "--ro-bind-fd");
+                assert!(ok, "{a} after {flag}");
+            }
+        })
+        .unwrap();
     }
 
     /// A link swapped in between validation and the open is refused, never followed.
     #[test]
     fn a_link_swapped_in_before_the_open_is_refused() {
-        let fx = Fx::new();
-        let valid = fx.valid();
-        let task = fx.p("home/u/proj");
-        eitri::rename_dir(&task, &fx.p("home/u/proj.old")).unwrap();
-        std::os::unix::fs::symlink(fx.p("canary"), &task).unwrap();
-        let r = open_sources(&valid, &fx.helper()).expect_err("a link");
-        assert_eq!(r.rule, Rule::NotCanonical, "{}", r.message);
-        assert!(r.message.contains("write[0]"), "{}", r.message);
+        saman::entry(|b| {
+            let fx = Fx::new();
+            let valid = fx.valid();
+            let task = fx.p("home/u/proj");
+            eitri::rename_dir(&task, &fx.p("home/u/proj.old")).unwrap();
+            std::os::unix::fs::symlink(fx.p("canary"), &task).unwrap();
+            let r = open_sources(b, &valid, &fx.helper()).expect_err("a link");
+            assert_eq!(r.rule, Rule::NotCanonical, "{}", r.message);
+            assert!(r.message.contains("write[0]"), "{}", r.message);
+        })
+        .unwrap();
     }
 
     /// Task 2 refuses the home, a parent of it and the user's runtime dir in every source key; asserted again here,
     /// and no fd of a valid spec is the home, `/` or `/run/user`.
     #[test]
     fn never_binds_run_user_or_home() {
-        let fx = Fx::new();
-        let home = fx.p("home/u");
-        for bad in [home.clone(), fx.p("home"), PathBuf::from("/run/user")] {
-            let mut s = fx.spec();
-            s.read.push(bad.clone());
-            let r = validate(s, &fx.ctx(), Target::LinuxBwrap).expect_err("refused");
-            assert!(
-                matches!(r.rule, Rule::ExposesUser | Rule::Closed),
-                "{bad:?}: {r:?}"
-            );
-        }
-        let opened = open_sources(&fx.valid(), &fx.helper()).unwrap();
-        let mut never = vec![id(&home), id(Path::new("/"))];
-        if Path::new("/run/user").exists() {
-            never.push(id(Path::new("/run/user")));
-        }
-        for m in opened.mounts().iter().chain([opened.helper()]) {
-            assert!(!never.contains(&fd_id(&m.fd)), "{:?}", m.source);
-        }
-        let (argv, _) = argv(&fx.valid(), opened, &["/bin/true".into()]);
-        let argv = strings(&argv);
-        let opts = options(&argv);
-        // Sources bound by path: none is the home, above it, or the user's runtime dir.
-        for w in opts.windows(2) {
-            if matches!(
-                w[0].as_str(),
-                "--bind"
-                    | "--ro-bind"
-                    | "--bind-try"
-                    | "--ro-bind-try"
-                    | "--dev-bind"
-                    | "--dev-bind-try"
-            ) {
-                let src = Path::new(&w[1]);
-                assert!(!home.starts_with(src), "{src:?} is the home or above it");
-                assert!(!src.starts_with("/run/user"), "{src:?}");
-                assert!(!Path::new("/run/user").starts_with(src), "{src:?}");
+        saman::entry(|b| {
+            let fx = Fx::new();
+            let home = fx.p("home/u");
+            for bad in [home.clone(), fx.p("home"), PathBuf::from("/run/user")] {
+                let mut s = fx.spec();
+                s.read.push(bad.clone());
+                let r = validate(s, &fx.ctx(), Target::LinuxBwrap).expect_err("refused");
+                assert!(
+                    matches!(r.rule, Rule::ExposesUser | Rule::Closed),
+                    "{bad:?}: {r:?}"
+                );
             }
-        }
+            let opened = open_sources(b, &fx.valid(), &fx.helper()).unwrap();
+            let mut never = vec![id(&home), id(Path::new("/"))];
+            if Path::new("/run/user").exists() {
+                never.push(id(Path::new("/run/user")));
+            }
+            for m in opened.mounts().iter().chain([opened.helper()]) {
+                assert!(!never.contains(&fd_id(&m.fd)), "{:?}", m.source);
+            }
+            let (argv, _) = argv(&fx.valid(), opened, &["/bin/true".into()]);
+            let argv = strings(&argv);
+            let opts = options(&argv);
+            // Sources bound by path: none is the home, above it, or the user's runtime dir.
+            for w in opts.windows(2) {
+                if matches!(
+                    w[0].as_str(),
+                    "--bind"
+                        | "--ro-bind"
+                        | "--bind-try"
+                        | "--ro-bind-try"
+                        | "--dev-bind"
+                        | "--dev-bind-try"
+                ) {
+                    let src = Path::new(&w[1]);
+                    assert!(!home.starts_with(src), "{src:?} is the home or above it");
+                    assert!(!src.starts_with("/run/user"), "{src:?}");
+                    assert!(!Path::new("/run/user").starts_with(src), "{src:?}");
+                }
+            }
+        })
+        .unwrap();
     }
 
     /// A hide's kind comes from an lstat that follows no link: a directory → `--tmpfs`, a file → `/dev/null`, and a
     /// link swapped in after validation is refused.
     #[test]
     fn hide_kind_by_lstat() {
-        let fx = Fx::new();
-        let valid = fx.valid();
-        let (argv, _) = argv(&valid, open_sources(&valid, &fx.helper()).unwrap(), &[]);
-        let opts = options(&strings(&argv)).join(" ");
-        let env = fx.p("home/u/proj/.env");
-        let cache = fx.p("home/u/proj/cache");
-        assert!(
-            opts.contains(&format!("--ro-bind /dev/null {}", env.display())),
-            "{opts}"
-        );
-        assert!(
-            opts.contains(&format!("--tmpfs {}", cache.display())),
-            "{opts}"
-        );
-        fs::remove_dir(&cache).unwrap();
-        std::os::unix::fs::symlink(fx.p("canary"), &cache).unwrap();
-        let r = open_sources(&valid, &fx.helper()).expect_err("a link");
-        assert_eq!(r.rule, Rule::NotCanonical, "{}", r.message);
-        assert!(r.message.contains("hide[1]"), "{}", r.message);
+        saman::entry(|b| {
+            let fx = Fx::new();
+            let valid = fx.valid();
+            let (argv, _) = argv(&valid, open_sources(b, &valid, &fx.helper()).unwrap(), &[]);
+            let opts = options(&strings(&argv)).join(" ");
+            let env = fx.p("home/u/proj/.env");
+            let cache = fx.p("home/u/proj/cache");
+            assert!(
+                opts.contains(&format!("--ro-bind /dev/null {}", env.display())),
+                "{opts}"
+            );
+            assert!(
+                opts.contains(&format!("--tmpfs {}", cache.display())),
+                "{opts}"
+            );
+            fs::remove_dir(&cache).unwrap();
+            std::os::unix::fs::symlink(fx.p("canary"), &cache).unwrap();
+            let r = open_sources(b, &valid, &fx.helper()).expect_err("a link");
+            assert_eq!(r.rule, Rule::NotCanonical, "{}", r.message);
+            assert!(r.message.contains("hide[1]"), "{}", r.message);
+        })
+        .unwrap();
     }
 
     /// The home and run must be directories and the helper a regular file; a mismatch is `Malformed`. A spec for
     /// another target is refused.
     #[test]
     fn kinds_are_checked() {
-        let fx = Fx::new();
-        let mut s = fx.spec();
-        s.home.as_mut().unwrap().source = fx.p("home/u/proj/.env");
-        let r = open_sources(
-            &ValidSpec::assume_valid(s, Target::LinuxBwrap),
-            &fx.helper(),
-        )
-        .expect_err("home is a file");
-        assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
-        let mut h = fx.helper();
-        h.source = fx.p("bin");
-        let r = open_sources(&fx.valid(), &h).expect_err("the helper is a dir");
-        assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
-        let reduced = ValidSpec::assume_valid(fx.spec(), Target::LinuxReduced);
-        let r = open_sources(&reduced, &fx.helper()).expect_err("not a bwrap spec");
-        assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
-        let mut gone = fx.spec();
-        gone.write = vec![fx.p("home/u/nothing")];
-        let r = open_sources(
-            &ValidSpec::assume_valid(gone, Target::LinuxBwrap),
-            &fx.helper(),
-        )
-        .expect_err("missing");
-        assert_eq!(r.rule, Rule::Missing, "{}", r.message);
+        saman::entry(|b| {
+            let fx = Fx::new();
+            let mut s = fx.spec();
+            s.home.as_mut().unwrap().source = fx.p("home/u/proj/.env");
+            let r = open_sources(
+                b,
+                &ValidSpec::assume_valid(s, Target::LinuxBwrap),
+                &fx.helper(),
+            )
+            .expect_err("home is a file");
+            assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
+            let mut h = fx.helper();
+            h.source = fx.p("bin");
+            let r = open_sources(b, &fx.valid(), &h).expect_err("the helper is a dir");
+            assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
+            let reduced = ValidSpec::assume_valid(fx.spec(), Target::LinuxReduced);
+            let r = open_sources(b, &reduced, &fx.helper()).expect_err("not a bwrap spec");
+            assert_eq!(r.rule, Rule::Malformed, "{}", r.message);
+            let mut gone = fx.spec();
+            gone.write = vec![fx.p("home/u/nothing")];
+            let r = open_sources(
+                b,
+                &ValidSpec::assume_valid(gone, Target::LinuxBwrap),
+                &fx.helper(),
+            )
+            .expect_err("missing");
+            assert_eq!(r.rule, Rule::Missing, "{}", r.message);
+        })
+        .unwrap();
     }
 
     /// A fake bwrap that would leave a marker if run; owned by a user, so it is never run.
@@ -967,9 +998,12 @@ mod tests {
     /// The helper's bind: read-only at `HELPER_INSIDE`, whatever else the spec holds.
     #[test]
     fn helper_is_bound_read_only_inside() {
-        let fx = Fx::new();
-        let opened = open_sources(&fx.valid(), &fx.helper()).unwrap();
-        assert_eq!(opened.helper().mode, Mode::Ro);
-        assert_eq!(opened.helper().dest, Path::new(HELPER_INSIDE));
+        saman::entry(|b| {
+            let fx = Fx::new();
+            let opened = open_sources(b, &fx.valid(), &fx.helper()).unwrap();
+            assert_eq!(opened.helper().mode, Mode::Ro);
+            assert_eq!(opened.helper().dest, Path::new(HELPER_INSIDE));
+        })
+        .unwrap();
     }
 }

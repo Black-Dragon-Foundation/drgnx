@@ -82,6 +82,7 @@ fn two_documents_of_one_writer_never_draw_the_same_number() {
 
 #[test]
 fn a_restart_numbers_above_the_journals_of_documents_it_did_not_open() {
+    saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let root = sb.home().join("journals");
     let (a, c) = (file(&sb, "a.txt", "aa"), file(&sb, "c.txt", "cc"));
@@ -112,7 +113,7 @@ fn a_restart_numbers_above_the_journals_of_documents_it_did_not_open() {
         .max()
         .expect("events");
     let mut docs = Docs::new();
-    docs.insert(Document::restore(&root, ia, Some(&a)).expect("replays"));
+    docs.insert(Document::restore(b, &root, ia, Some(&a)).expect("replays"));
     docs.get_mut(ia)
         .expect("a")
         .edit(ME, ins(0, ">"))
@@ -123,6 +124,7 @@ fn a_restart_numbers_above_the_journals_of_documents_it_did_not_open() {
         newest > top,
         "the new number {newest} is above every number the journals hold ({top}), also document c's"
     );
+}).unwrap();
 }
 
 #[test]
@@ -180,6 +182,8 @@ proptest::proptest! {
     fn event_ids_are_unique_across_documents_over_edits_saves_and_restarts(
         steps in proptest::collection::vec(step(), 1..24),
     ) {
+        // the case runs with the test thread's blocking token B
+        saman::entry(|b| -> Result<(), proptest::test_runner::TestCaseError> {
         let sb = raun::Sandbox::new();
         let root = sb.home().join("journals");
         let paths: Vec<PathBuf> = (0..3).map(|i| file(&sb, &format!("{i}.txt"), "x")).collect();
@@ -203,7 +207,7 @@ proptest::proptest! {
                     }
                     let mut next = Docs::new();
                     for (p, id) in paths.iter().zip(&ids) {
-                        next.insert(Document::restore(&root, *id, Some(p)).expect("replays"));
+                        next.insert(Document::restore(b, &root, *id, Some(p)).expect("replays"));
                     }
                     docs = next;
                 }
@@ -217,5 +221,8 @@ proptest::proptest! {
         sorted.sort();
         sorted.dedup();
         proptest::prop_assert_eq!(sorted.len(), all.len(), "an event id was used twice: {:?}", all);
+        Ok(())
+        })
+        .expect("the test thread takes the token")?;
     }
 }

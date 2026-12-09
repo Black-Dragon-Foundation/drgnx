@@ -192,10 +192,10 @@ pub async fn watch_memory_events(file: &std::path::Path, stop: impl Fn() -> bool
 use std::ffi::OsString;
 
 /// `ratatoskr browser-host …` ([`host::main`]); its exit code. Not Linux: 1, as there is no browser host there.
-pub fn host_main(args: Vec<OsString>) -> i32 {
+pub fn host_main(b: &saman::Blocking, args: Vec<OsString>) -> i32 {
     #[cfg(target_os = "linux")]
     {
-        host::main(args)
+        host::main(b, args)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -262,7 +262,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<BrowserC
 }
 
 /// Run the command; the exit code.
-pub fn run(env: &Env, cmd: BrowserCommand) -> i32 {
+pub fn run(b: &saman::Blocking, env: &Env, cmd: BrowserCommand) -> i32 {
     let data = data_dir(env);
     match cmd.sub {
         Sub::Install { version } => {
@@ -310,10 +310,10 @@ pub fn run(env: &Env, cmd: BrowserCommand) -> i32 {
             }
         }
         Sub::List => {
-            let values = Settings::load(&config_dir(env), &Kv::default()).values;
-            let found = resolve::resolve(&values, &data);
-            let downloads = resolve::installed(&data);
-            let pins = install::pins();
+            let values = Settings::load(b, &config_dir(env), &Kv::default()).values;
+            let found = resolve::resolve(b, &values, &data);
+            let downloads = resolve::installed(b, &data);
+            let pins = install::pins(b);
             let platform = install::platform_key();
             if cmd.json {
                 let pinned: Vec<_> = pins
@@ -442,16 +442,29 @@ mod tests {
             let file = dir.path().join("memory.events");
             // the whole file, as the kernel gives it: made again by a rename
             let count = Arc::new(AtomicU64::new(0));
+            // the file is written on the blocking class, never on the test's runtime thread
             let set = {
                 let (dir, count) = (dir.path().to_path_buf(), count.clone());
                 move |high: u64| {
                     count.store(high, Ordering::SeqCst);
-                    let tmp = dir.join("memory.tmp");
-                    eitri::fs::write(&tmp, format!("low 0\nhigh {high}\nmax 0\noom 0\n")).unwrap();
-                    eitri::fs::rename(&tmp, dir.join("memory.events")).unwrap();
+                    let dir = dir.clone();
+                    async move {
+                        crate::clock::blocking(move |b| {
+                            let tmp = dir.join("memory.tmp");
+                            eitri::fs::write(
+                                b,
+                                &tmp,
+                                format!("low 0\nhigh {high}\nmax 0\noom 0\n"),
+                            )
+                            .unwrap();
+                            eitri::fs::rename(b, &tmp, dir.join("memory.events")).unwrap();
+                        })
+                        .await
+                        .unwrap();
+                    }
                 }
             };
-            set(0);
+            set(0).await;
             let stops = Arc::new(AtomicUsize::new(0));
             let seen = stops.clone();
             let watch = crate::clock::spawn_untracked(module_path!(), {
@@ -475,7 +488,7 @@ mod tests {
                             if stops.load(Ordering::SeqCst) >= n {
                                 return Some(());
                             }
-                            set(count.load(Ordering::SeqCst) + 1);
+                            set(count.load(Ordering::SeqCst) + 1).await;
                             None
                         }
                     })
@@ -485,7 +498,7 @@ mod tests {
             until(1).await;
             // nothing written, nothing stopped
             let after_first = stops.load(Ordering::SeqCst);
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |_b| {
                 skuld::window(Duration::from_millis(200), "no stop while the count stays")
             })
             .await

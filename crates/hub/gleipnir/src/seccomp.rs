@@ -2222,7 +2222,7 @@ mod tests {
             .chunks(CASES.len().div_ceil(LANES))
             .map(|chunk| {
                 let exe = exe.clone();
-                saman::spawn_thread("seccomp-cases", move || {
+                saman::spawn_thread("seccomp-cases", move |b| {
                     let (mut passed, mut skipped, mut failed) =
                         (Vec::new(), Vec::new(), Vec::new());
                     for case in chunk {
@@ -2230,6 +2230,7 @@ mod tests {
                             continue;
                         }
                         let out = draugr::run(
+                            b,
                             draugr::Spec {
                                 program: exe.clone(),
                                 args: [

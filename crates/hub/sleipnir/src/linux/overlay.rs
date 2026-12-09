@@ -45,9 +45,9 @@ pub fn at(dir: &Path, name: &str) -> Overlay {
 
 /// A new layer NAME under the attempt folder DIR (`DIR/NAME.upper`, `DIR/NAME.work`), empty: what an earlier try of
 /// the same attempt left there goes first.
-pub fn make(dir: &Path, name: &str) -> villa::Result<Overlay> {
+pub fn make(b: &saman::Blocking, dir: &Path, name: &str) -> villa::Result<Overlay> {
     let o = at(dir, name);
-    remove(&o);
+    remove(b, &o);
     for d in [&o.upper, &o.work] {
         std::fs::create_dir_all(d)
             .map_err(|e| villa::Error::io(format!("{}: {e}", d.display())))?;
@@ -59,7 +59,7 @@ pub fn make(dir: &Path, name: &str) -> villa::Result<Overlay> {
 /// first, and the kernel's work folder of a rootless overlay (`work/work`, a sub-uid's, mode 0) is removed inside
 /// podman's user namespace (`podman unshare rm -r`). A failure is said, never fatal: the runner's cleanup removes the
 /// attempt folder later.
-pub fn remove(o: &Overlay) {
+pub fn remove(b: &saman::Blocking, o: &Overlay) {
     for d in [&o.upper, &o.work] {
         if std::fs::symlink_metadata(d).is_err() {
             continue;
@@ -75,7 +75,7 @@ pub fn remove(o: &Overlay) {
             "--".as_ref(),
             d.as_os_str(),
         ];
-        match crate::tool::limited(Path::new("podman"), &args, &[], UNSHARE_LIMIT) {
+        match crate::tool::limited(b, Path::new("podman"), &args, &[], UNSHARE_LIMIT) {
             Ok(out) if out.status.success() => {}
             Ok(out) => annall::eline!(
                 "sleipnir: the layer {}: {}",
@@ -320,17 +320,20 @@ mod tests {
     /// at mode 0
     #[test]
     fn a_layer_is_made_under_the_attempt_and_removed_whole() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = tempfile::tempdir().unwrap();
-        let o = make(d.path(), "tree").unwrap();
-        assert!(o.upper.starts_with(d.path()) && o.work.starts_with(d.path()));
-        assert!(o.upper.is_dir() && o.work.is_dir());
-        std::fs::create_dir_all(o.upper.join("packages/app/node_modules")).unwrap();
-        let locked = o.work.join("work");
-        std::fs::create_dir_all(locked.join("x")).unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        remove(&o);
-        assert!(!o.upper.exists() && !o.work.exists(), "the layer is gone");
+        saman::entry(|b| {
+            use std::os::unix::fs::PermissionsExt;
+            let d = tempfile::tempdir().unwrap();
+            let o = make(b, d.path(), "tree").unwrap();
+            assert!(o.upper.starts_with(d.path()) && o.work.starts_with(d.path()));
+            assert!(o.upper.is_dir() && o.work.is_dir());
+            std::fs::create_dir_all(o.upper.join("packages/app/node_modules")).unwrap();
+            let locked = o.work.join("work");
+            std::fs::create_dir_all(locked.join("x")).unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            remove(b, &o);
+            assert!(!o.upper.exists() && !o.work.exists(), "the layer is gone");
+        })
+        .unwrap();
     }
 
     /// [D] the disk cap is written in bytes for a job with `disk_gib`, and not at all without

@@ -12,12 +12,14 @@ build = "build.rs"
 villa.workspace = true
 kvardi.workspace = true
 eitri = { path = "../../hub/eitri", version = "0.1.0" }
+saman.workspace = true  # a theme file's read takes the blocking token
 
 # the generator reads themes/tokens.eld (build.rs), as sattr's does the WIT
 [build-dependencies]
 villa.workspace = true
 annall.workspace = true
 eitri = { path = "../../hub/eitri", version = "0.1.0" }
+saman.workspace = true  # the build's thread takes the blocking token for its reads
 
 [dev-dependencies]
 raun.workspace = true

@@ -309,7 +309,7 @@ struct Kept {
 }
 
 impl LineTap for Kept {
-    fn line(&self, dir: Dir, line: &str, at: stund::real::Instant) {
+    fn line(&self, _b: &saman::Blocking, dir: Dir, line: &str, at: stund::real::Instant) {
         saman::lock(&self.lines).push((dir, line.to_owned(), at));
     }
     fn exit(&self, code: Option<i32>, _signal: Option<i32>, stderr: &str) {
@@ -722,7 +722,7 @@ fn stderr_is_readable_while_the_child_runs() {
     saman::block_on_current(async {
         let (conn, _rx) = start("echo 'bwrap: no permission' >&2; cat >/dev/null", opts()).await;
         let tail = conn.stderr();
-        saman::spawn_blocking("wait-for-stderr", move || {
+        saman::spawn_blocking("wait-for-stderr", move |_b| {
             skuld::wait_until("the child's stderr holds its complaint", 10, || {
                 tail.get().contains("bwrap: no permission").then_some(())
             });
@@ -758,7 +758,7 @@ fn the_agent_survives_its_callers_thread() {
         args.append(&mut spec.args);
         spec.program = "/usr/bin/setpriv".into();
         spec.args = args;
-        let (conn, _rx) = saman::spawn_blocking("pinned-spawn", || {
+        let (conn, _rx) = saman::spawn_blocking("pinned-spawn", |_b| {
             tokio::runtime::Handle::current().block_on(Conn::spawn(spec, opts()))
         })
         .await

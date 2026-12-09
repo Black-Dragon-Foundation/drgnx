@@ -69,27 +69,30 @@ mod tests {
     // [D] pure (a file)
     #[test]
     fn a_file_made_again_has_a_new_instance_and_a_version_that_survives_a_reopen() {
-        let dir = tempfile::tempdir().unwrap();
-        let spec = crate::StoreSpec {
-            path: dir.path().join("x.db"),
-            mode: crate::Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: false,
-            },
-            schema: Some(&VERSIONED),
-        };
-        let c = crate::open_store(&spec).unwrap();
-        let first = instance(&c).unwrap();
-        assert!(!first.is_empty());
-        bump(&c, "jobs").unwrap();
-        drop(c);
-        let c = crate::open_store(&spec).unwrap();
-        assert_eq!(
-            instance(&c).unwrap(),
-            first,
-            "the same file keeps its instance"
-        );
-        assert_eq!(current(&c, "jobs").unwrap(), 1, "the version is durable");
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let spec = crate::StoreSpec {
+                path: dir.path().join("x.db"),
+                mode: crate::Mode::ReadWrite {
+                    file_mode: 0o600,
+                    synchronous_full: false,
+                },
+                schema: Some(&VERSIONED),
+            };
+            let c = crate::open_store(b, &spec).unwrap();
+            let first = instance(&c).unwrap();
+            assert!(!first.is_empty());
+            bump(&c, "jobs").unwrap();
+            drop(c);
+            let c = crate::open_store(b, &spec).unwrap();
+            assert_eq!(
+                instance(&c).unwrap(),
+                first,
+                "the same file keeps its instance"
+            );
+            assert_eq!(current(&c, "jobs").unwrap(), 1, "the version is durable");
+        })
+        .unwrap();
     }
 
     // [D] pure

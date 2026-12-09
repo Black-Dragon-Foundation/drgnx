@@ -175,32 +175,35 @@ fn a_slow_follower_on_a_ring_of_two_ends_with_the_right_text() {
 
 #[test]
 fn an_extension_edit_while_a_save_runs_is_replayed_once_after_a_restart() {
-    let (sb, _e) = engine();
-    let store = DocStore::new();
-    let (d, path) = file_doc(sb.home(), "s.txt", "hello\n");
-    let doc = store.open(d);
-    store.edit(doc, ME, ins(0, "a ")).expect("the user's edit");
-    let job = store.save_job(doc).expect("the save's job");
-    store
-        .edit(doc, EXT, ins(0, "b "))
-        .expect("the extension's edit while the save runs");
-    let receipt = job.run().expect("the file write");
-    store.saved(doc, receipt).expect("the save point");
-    assert_eq!(
-        eitri::read_string(&path, 1 << 20).expect("read the file"),
-        "a hello\n",
-        "the file does not hold the text the job took"
-    );
-    let now = text_of(&store, doc);
-    assert_eq!(now, "b a hello\n");
-    store.sync_journals().expect("the journals on disk");
-    let back =
-        Document::restore(&sb.home().join("journal"), doc, Some(&path)).expect("the restart");
-    assert_eq!(
-        back.buffer().slice(0..back.buffer().len_chars()),
-        now,
-        "the edit made while the save ran was not replayed exactly once"
-    );
+    saman::entry(|b| {
+        let (sb, _e) = engine();
+        let store = DocStore::new();
+        let (d, path) = file_doc(sb.home(), "s.txt", "hello\n");
+        let doc = store.open(d);
+        store.edit(doc, ME, ins(0, "a ")).expect("the user's edit");
+        let job = store.save_job(doc).expect("the save's job");
+        store
+            .edit(doc, EXT, ins(0, "b "))
+            .expect("the extension's edit while the save runs");
+        let receipt = job.run().expect("the file write");
+        store.saved(doc, receipt).expect("the save point");
+        assert_eq!(
+            eitri::read_string(&path, 1 << 20).expect("read the file"),
+            "a hello\n",
+            "the file does not hold the text the job took"
+        );
+        let now = text_of(&store, doc);
+        assert_eq!(now, "b a hello\n");
+        store.sync_journals().expect("the journals on disk");
+        let back = Document::restore(b, &sb.home().join("journal"), doc, Some(&path))
+            .expect("the restart");
+        assert_eq!(
+            back.buffer().slice(0..back.buffer().len_chars()),
+            now,
+            "the edit made while the save ran was not replayed exactly once"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
@@ -294,7 +297,10 @@ proptest! {
         prop_assert_eq!(store.version(), (a.len() + b.len()) as u64);
         let now = text_of(&store, doc);
         store.sync_journals().expect("the journals on disk");
-        let back = Document::restore(&sb.home().join("journal"), doc, Some(&path)).expect("the restart");
+        let journal = sb.home().join("journal");
+        let back = saman::entry(|tok| Document::restore(tok, &journal, doc, Some(&path)))
+            .expect("the test thread takes the token")
+            .expect("the restart");
         prop_assert_eq!(back.buffer().slice(0..back.buffer().len_chars()), now);
     }
 }

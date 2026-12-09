@@ -193,13 +193,14 @@ pub(crate) fn blob_id(bytes: &[u8]) -> String {
 /// and, when Q includes ignored files, for the files git ignores that the one admission lets in (ALLOW is the hub's
 /// deny-list, as the listing takes it). The hits are in path order, each file's in file order.
 pub fn scan(
+    b: &saman::Blocking,
     snap: &Snapshot,
     root: &Path,
     door: &dyn TreeGit,
     allow: &dyn Fn(&str) -> bool,
     q: &ExactQuery,
 ) -> Result<ExactAnswer, ExactError> {
-    scan_with(snap, root, door, allow, q, None)
+    scan_with(b, snap, root, door, allow, q, None)
 }
 
 /// What a file must hold to be a match of Q: the input of [`crate::CodeStore::snapshot_narrowed`]. Smart case reads as
@@ -212,6 +213,7 @@ pub fn need(q: &ExactQuery) -> crate::ngram::Need {
 /// [`scan`] reading only the files NARROW admits (the index's candidates for [`need`]`(q)`; none: every file). The
 /// answer is the one a scan of every file gives: the index only decides which files are not worth reading.
 pub fn scan_with(
+    b: &saman::Blocking,
     snap: &Snapshot,
     root: &Path,
     door: &dyn TreeGit,
@@ -221,6 +223,7 @@ pub fn scan_with(
 ) -> Result<ExactAnswer, ExactError> {
     let m = matcher(q)?;
     over(
+        b,
         &Reads {
             snap,
             root,
@@ -254,54 +257,40 @@ pub fn scan_with(
     )
 }
 
-/// The structural PATTERN's matches (`hrafn::structural`) over SNAP's files of its language, read as [`scan`] reads
-/// them; Q gives the visibility and the limit (its pattern and matcher fields are not read). Each hit's one capture is
-/// the whole match.
+/// The structural PATTERN's matches (`hrafn::structural`) over the files of its language that READS names, read as
+/// [`scan`] reads them; Q gives the visibility and the limit (its pattern and matcher fields are not read). Each hit's
+/// one capture is the whole match.
 pub fn scan_pattern(
-    snap: &Snapshot,
-    root: &Path,
-    door: &dyn TreeGit,
-    allow: &dyn Fn(&str) -> bool,
+    b: &saman::Blocking,
+    reads: &Reads<'_>,
     pattern: &crate::structural::Pattern,
     q: &ExactQuery,
-    narrow: Option<&Candidates>,
 ) -> Result<ExactAnswer, ExactError> {
     let lang = pattern.lang();
     let of_lang = |path: &str, e: Option<&crate::snapshot::Entry>| match e {
         Some(e) => e.lang == lang.as_str(),
         None => crate::files::classify(path, b"").0 == lang,
     };
-    over(
-        &Reads {
-            snap,
-            root,
-            door,
-            allow,
-            narrow,
-        },
-        q,
-        &of_lang,
-        &|path, blob, bytes, room| {
-            let found = match pattern.find(bytes) {
-                Ok(f) => f,
-                Err(_) => return Ok(Err(Skip::NotParsed)),
-            };
-            Ok(Ok(found
-                .into_iter()
-                .take(room)
-                .map(|m| ExactHit {
-                    path: path.to_string(),
-                    blob: blob.to_string(),
-                    line: m.line,
-                    text: first_line(bytes, m.start),
-                    captures: vec![Some(
-                        String::from_utf8_lossy(&bytes[m.start..m.end]).into_owned(),
-                    )],
-                    range: m.start..m.end,
-                })
-                .collect()))
-        },
-    )
+    over(b, reads, q, &of_lang, &|path, blob, bytes, room| {
+        let found = match pattern.find(bytes) {
+            Ok(f) => f,
+            Err(_) => return Ok(Err(Skip::NotParsed)),
+        };
+        Ok(Ok(found
+            .into_iter()
+            .take(room)
+            .map(|m| ExactHit {
+                path: path.to_string(),
+                blob: blob.to_string(),
+                line: m.line,
+                text: first_line(bytes, m.start),
+                captures: vec![Some(
+                    String::from_utf8_lossy(&bytes[m.start..m.end]).into_owned(),
+                )],
+                range: m.start..m.end,
+            })
+            .collect()))
+    })
 }
 
 /// The text of the line of BYTES holding byte AT, without its line end (lossy where it is not UTF-8).
@@ -327,12 +316,12 @@ type SearchFile<'a> = dyn Fn(&str, &str, &[u8], usize) -> FileHits + Sync + 'a;
 /// What a scan reads: the snapshot, the checkout its files are read under, the door for the blobs of files that differ,
 /// the hub's deny-list and the index's candidates (none: every file).
 #[derive(Clone, Copy)]
-struct Reads<'a> {
-    snap: &'a Snapshot,
-    root: &'a Path,
-    door: &'a dyn TreeGit,
-    allow: &'a dyn Fn(&str) -> bool,
-    narrow: Option<&'a Candidates>,
+pub struct Reads<'a> {
+    pub snap: &'a Snapshot,
+    pub root: &'a Path,
+    pub door: &'a dyn TreeGit,
+    pub allow: &'a dyn Fn(&str) -> bool,
+    pub narrow: Option<&'a Candidates>,
 }
 
 /// The scan's core: the files of SNAP that Q lets its caller see and WANT keeps (by path, and the snapshot's entry;
@@ -342,6 +331,7 @@ struct Reads<'a> {
 /// bytes differ waits, holding its bytes, for one question to DOOR at the end; the others are not held. The scan stops
 /// once more than Q's limit is found, and the answer is the first `limit` hits in path order.
 fn over(
+    b: &saman::Blocking,
     reads: &Reads<'_>,
     q: &ExactQuery,
     want: &dyn Fn(&str, Option<&crate::snapshot::Entry>) -> bool,
@@ -354,7 +344,7 @@ fn over(
         allow,
         narrow,
     } = *reads;
-    let root_fd = eitri::open_path(root, eitri::Kind::Dir)
+    let root_fd = eitri::open_path(b, root, eitri::Kind::Dir)
         .map_err(|e| ExactError::Io(std::io::Error::other(format!("search root: {e}"))))?;
     let kept = |p: &str| q.paths.as_ref().is_none_or(|g| g.allows(p));
     let mut items: Vec<Item<'_>> = snap
@@ -372,7 +362,7 @@ fn over(
         })
         .collect();
     let ignored: Vec<String> = if q.include_ignored {
-        crate::files::ignored_admitted(root, door.as_git(), allow)
+        crate::files::ignored_admitted(b, root, door.as_git(), allow)
             .map_err(ExactError::Io)?
             .into_iter()
             .filter(|p| {
@@ -480,7 +470,7 @@ fn over(
             .iter()
             .map(|(i, _)| items[*i].path.to_string())
             .collect();
-        let now = door.blobs(root, &paths).map_err(ExactError::Io)?;
+        let now = door.blobs(b, root, &paths).map_err(ExactError::Io)?;
         for ((i, bytes), b) in differ.into_iter().zip(now) {
             let path = items[i].path;
             // the door's blob applies git's conversions: the same blob is the snapshot's text, converted

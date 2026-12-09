@@ -14,8 +14,8 @@ pub fn key() -> Secret<[u8; 32]> {
 }
 
 /// A store in `dir` with no sync at each commit (the tests make many).
-pub fn open(dir: &Path, bus: &Bus) -> Store {
-    Store::open_with(dir, key(), bus.clone(), false).expect("the store opens")
+pub fn open(b: &saman::Blocking, dir: &Path, bus: &Bus) -> Store {
+    Store::open_with(b, dir, key(), bus.clone(), false).expect("the store opens")
 }
 
 pub fn bus() -> Bus {
@@ -45,8 +45,8 @@ pub fn fresh_writer(st: &mut Store, next: &mut u64) -> WriterId {
     writer(st, &name)
 }
 
-pub fn take(st: &mut Store, s: StreamId, evs: &[Event]) -> spor::Taken {
-    st.take(s, evs, &Cause::default(), TakeFrom::Tool)
+pub fn take(b: &saman::Blocking, st: &mut Store, s: StreamId, evs: &[Event]) -> spor::Taken {
+    st.take(b, s, evs, &Cause::default(), TakeFrom::Tool)
         .expect("a take")
 }
 
@@ -180,9 +180,9 @@ impl Author {
 }
 
 /// The text of the document at `path` in stream `s` now.
-pub fn text_of(st: &mut Store, s: StreamId, path: &str) -> String {
+pub fn text_of(b: &saman::Blocking, st: &mut Store, s: StreamId, path: &str) -> String {
     let bytes = st
-        .text(s, Path::new(path))
+        .text(b, s, Path::new(path))
         .expect("a read")
         .unwrap_or_default();
     String::from_utf8(bytes).expect("UTF-8")
@@ -368,7 +368,7 @@ pub struct Offline {
 /// the even ones, B the odd ones; three untouched lines between). At three moments each also inserts on a planted line between
 /// the blocks (A at its start, B at its end): exactly three pairs of overlapping lines. A's events go to the trunk and B's to
 /// a fork of it; nothing is merged yet.
-pub fn offline_hour(st: &mut Store, each: usize, seed: u64) -> Offline {
+pub fn offline_hour(b: &saman::Blocking, st: &mut Store, each: usize, seed: u64) -> Offline {
     let base = base_lines(5000, seed);
     let wa = writer(st, "a");
     let wb = writer(st, "b");
@@ -376,8 +376,8 @@ pub fn offline_hour(st: &mut Store, each: usize, seed: u64) -> Offline {
     let trunk = st.trunk("main").expect("a trunk");
     let mut origin = Author::new(wo);
     let (doc, evs) = origin.create("src/big.rs", &join(&base));
-    take(st, trunk, &evs);
-    let fork = st.fork(trunk, TaskId(1)).expect("a fork");
+    take(b, st, trunk, &evs);
+    let fork = st.fork(b, trunk, TaskId(1)).expect("a fork");
     let owned = |odd: usize| -> Vec<usize> {
         (0..base.len())
             .filter(|l| (l / 50) % 2 == odd && l % 50 < 47)
@@ -409,14 +409,14 @@ pub fn offline_hour(st: &mut Store, each: usize, seed: u64) -> Offline {
         batch_a.push(event(&mut aa, oa));
         batch_b.push(event(&mut ab, ob));
         if batch_a.len() == 4000 {
-            take(st, trunk, &batch_a);
-            take(st, fork, &batch_b);
+            take(b, st, trunk, &batch_a);
+            take(b, st, fork, &batch_b);
             batch_a.clear();
             batch_b.clear();
         }
     }
-    take(st, trunk, &batch_a);
-    take(st, fork, &batch_b);
+    take(b, st, trunk, &batch_a);
+    take(b, st, fork, &batch_b);
     Offline {
         trunk,
         fork,

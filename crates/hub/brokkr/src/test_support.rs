@@ -177,11 +177,13 @@ fn build(
         new_session: false,
     };
     // on a thread of its own: `fixture` is also called from inside a test's runtime, which `draugr::run` cannot start in
-    let run = saman::spawn_thread("fixtures-build", move || draugr::run(spec, BUILD_DEADLINE))
-        .map_err(|e| format!("starting the build: {e}"))?
-        .join()
-        .map_err(|_| "the fixtures' build thread panicked".to_string())?
-        .map_err(|e| format!("running cargo: {e}"))?;
+    let run = saman::spawn_thread("fixtures-build", move |b| {
+        draugr::run(b, spec, BUILD_DEADLINE)
+    })
+    .map_err(|e| format!("starting the build: {e}"))?
+    .join()
+    .map_err(|_| "the fixtures' build thread panicked".to_string())?
+    .map_err(|e| format!("running cargo: {e}"))?;
     if !run.status.success() {
         return Err(format!(
             "cargo build of {label} failed ({}); is the wasm32-wasip2 target installed?\n{}",
@@ -249,58 +251,64 @@ mod tests {
     // result.
     #[test]
     fn fixtures_build_once() {
-        let folders: Vec<PathBuf> = std::thread::scope(|s| {
-            let hs: Vec<_> = (0..8)
-                .map(|i| {
-                    s.spawn(move || {
-                        fixture(if i % 2 == 0 {
-                            "echo-ability"
-                        } else {
-                            "slow-hook"
+        saman::entry(|b| {
+            let folders: Vec<PathBuf> = std::thread::scope(|s| {
+                let hs: Vec<_> = (0..8)
+                    .map(|i| {
+                        s.spawn(move || {
+                            fixture(if i % 2 == 0 {
+                                "echo-ability"
+                            } else {
+                                "slow-hook"
+                            })
                         })
                     })
-                })
-                .collect();
-            hs.into_iter().map(|h| h.join().unwrap()).collect()
-        });
-        assert_eq!(BUILDS.load(Ordering::SeqCst), 1, "built more than once");
-        assert!(folders.iter().all(|f| f.join("plugin.wasm").is_file()));
-        // every fixture is a component, and `scan` reads the folder it was installed to
-        let root = out_dir().join("plugins");
-        let found = scan(&root);
-        let manifests = fs::read_dir(fixtures_dir().join("manifests"))
-            .unwrap()
-            .count();
-        assert_eq!(
-            found.len(),
-            manifests,
-            "{:?}",
-            found
-                .iter()
-                .filter_map(|r| r.as_ref().err())
-                .collect::<Vec<_>>()
-        );
-        for r in found {
-            let installed = r.unwrap();
-            let wasm = fs::read(installed.dir.join("plugin.wasm")).unwrap();
-            // magic, version 0x0d, layer 1: a component, not a core module
+                    .collect();
+                hs.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            assert_eq!(BUILDS.load(Ordering::SeqCst), 1, "built more than once");
+            assert!(folders.iter().all(|f| f.join("plugin.wasm").is_file()));
+            // every fixture is a component, and `scan` reads the folder it was installed to
+            let root = out_dir().join("plugins");
+            let found = scan(b, &root);
+            let manifests = fs::read_dir(fixtures_dir().join("manifests"))
+                .unwrap()
+                .count();
             assert_eq!(
-                wasm[..8],
-                [0, b'a', b's', b'm', 0x0d, 0, 0x01, 0],
-                "{}",
-                installed.dir.display()
+                found.len(),
+                manifests,
+                "{:?}",
+                found
+                    .iter()
+                    .filter_map(|r| r.as_ref().err())
+                    .collect::<Vec<_>>()
             );
-        }
+            for r in found {
+                let installed = r.unwrap();
+                let wasm = fs::read(installed.dir.join("plugin.wasm")).unwrap();
+                // magic, version 0x0d, layer 1: a component, not a core module
+                assert_eq!(
+                    wasm[..8],
+                    [0, b'a', b's', b'm', 0x0d, 0, 0x01, 0],
+                    "{}",
+                    installed.dir.display()
+                );
+            }
+        })
+        .unwrap();
     }
 
     #[test]
     fn the_template_builds() {
-        let folder = template();
-        let found = scan(folder.parent().unwrap());
-        assert_eq!(found.len(), 1);
-        assert_eq!(
-            found[0].as_ref().unwrap().manifest.name.as_str(),
-            "my-plugin"
-        );
+        saman::entry(|b| {
+            let folder = template();
+            let found = scan(b, folder.parent().unwrap());
+            assert_eq!(found.len(), 1);
+            assert_eq!(
+                found[0].as_ref().unwrap().manifest.name.as_str(),
+                "my-plugin"
+            );
+        })
+        .unwrap();
     }
 }

@@ -170,13 +170,13 @@ impl SaveJob {
     /// segments the hub has and the file no longer needs (`Journal::retire`, which syncs the journal first). All of it is on
     /// this thread, the job's worker, never the owner. A hub that does not answer gives no position and nothing is retired,
     /// and the save is the same. A disk error in the retire is returned (the file and its save point are already written).
-    pub fn run_on(self, port: &dyn StreamPort) -> villa::Result<SaveReceipt> {
+    pub fn run_on(self, b: &saman::Blocking, port: &dyn StreamPort) -> villa::Result<SaveReceipt> {
         let (doc, journal) = (self.doc, self.journal.clone());
         let receipt = self.run()?;
         if let Some(j) = journal
             && let Some(taken) = port.taken(doc)
         {
-            j.retire(taken)?;
+            j.retire(b, taken)?;
         }
         Ok(receipt)
     }
@@ -289,8 +289,8 @@ impl Document {
     }
 
     /// [`Self::save`], and the job asks `port` how far the hub has taken the journal ([`SaveJob::run_on`]).
-    pub fn save_on(&mut self, port: &dyn StreamPort) -> villa::Result<()> {
-        let receipt = self.save_job()?.run_on(port)?;
+    pub fn save_on(&mut self, b: &saman::Blocking, port: &dyn StreamPort) -> villa::Result<()> {
+        let receipt = self.save_job()?.run_on(b, port)?;
         self.saved(receipt)
     }
 
@@ -317,7 +317,12 @@ impl Document {
     /// The document as it was before a restart: the file at BINDING (an empty text for an untitled document) with the
     /// events typed since its last save replayed on it, from its journal under ROOT. No hub is asked. The journal stays
     /// open for what is typed next.
-    pub fn restore(root: &Path, id: DocId, binding: Option<&Path>) -> villa::Result<Document> {
+    pub fn restore(
+        b: &saman::Blocking,
+        root: &Path,
+        id: DocId,
+        binding: Option<&Path>,
+    ) -> villa::Result<Document> {
         let mut d = match binding {
             Some(p) => Document::open_file(p, false)?,
             None => Document::untitled(id),
@@ -325,7 +330,7 @@ impl Document {
         d.id = id;
         d.journal_root = Some(root.to_path_buf());
         let unsaved = Journal::read_unsaved(root, id, &|hash| match binding {
-            Some(p) => Ok(skra::content_hash(&eitri::fs::read(p)?) == *hash),
+            Some(p) => Ok(skra::content_hash(&eitri::fs::read(b, p)?) == *hash),
             None => Ok(false),
         })?;
         for ev in &unsaved.events {
@@ -391,10 +396,12 @@ impl Document {
     /// Saves the document's language as its document-level setting `language`.
     pub fn set_language(
         &mut self,
+        b: &saman::Blocking,
         settings: &skipan::Settings,
         language: LanguageId,
     ) -> villa::Result<()> {
         settings.set_scoped(
+            b,
             LANGUAGE_KEY,
             Value::String(language.0.clone()),
             skipan::Level::Document,

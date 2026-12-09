@@ -286,7 +286,7 @@ impl Model {
             #[cfg(test)]
             let probe = self.probe.launch();
             let mine = cancel.clone();
-            let h = saman::spawn_thread("hlidskjalf-build", move || {
+            let h = saman::spawn_thread("hlidskjalf-build", move |_b| {
                 #[cfg(test)]
                 probe.wait_for_gate();
                 let parts = split_lines(&owned, BUILD_PART);

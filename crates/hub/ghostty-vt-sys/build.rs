@@ -9,6 +9,10 @@ use std::time::Duration;
 use std::{env, fs};
 
 fn main() -> villa::Result<()> {
+    saman::entry(build)?
+}
+
+fn build(b: &saman::Blocking) -> villa::Result<()> {
     annall::cli_out("cargo:rerun-if-changed=build.rs")?;
     annall::cli_out("cargo:rerun-if-changed=pin.toml")?;
     for v in ["GHOSTTY_VT_LIB", "GHOSTTY_VT_TARBALLS", "ZIG"] {
@@ -74,6 +78,7 @@ fn main() -> villa::Result<()> {
     fs::create_dir_all(&src).unwrap();
     for (file, _) in [&pin.source, &pin.deps] {
         run(
+            b,
             spec(
                 "tar",
                 &src,
@@ -91,8 +96,12 @@ fn main() -> villa::Result<()> {
     let tree = src.join(format!("libghostty-vt-{}", pin.version));
     let deps = src.join(format!("libghostty-vt-{}-deps", pin.version));
     let zig = env::var("ZIG").unwrap_or_else(|_| "zig".into());
-    let version = draugr::run(spec(&zig, &out, &[], vec!["version".into()]), STEP_DEADLINE)
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    let version = draugr::run(
+        b,
+        spec(&zig, &out, &[], vec!["version".into()]),
+        STEP_DEADLINE,
+    )
+    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
     match version {
         Ok(v) if v.starts_with(&format!("{}.", pin.zig)) => {}
         Ok(v) => panic!(
@@ -131,7 +140,7 @@ fn main() -> villa::Result<()> {
         ],
         args,
     );
-    run(cmd, "zig build")?;
+    run(b, cmd, "zig build")?;
     assert!(
         prefix.join("lib/libghostty-vt.a").is_file(),
         "zig build left no libghostty-vt.a in {}",
@@ -176,9 +185,9 @@ fn spec(
     }
 }
 
-fn run(spec: draugr::Spec, what: &str) -> villa::Result<()> {
+fn run(b: &saman::Blocking, spec: draugr::Spec, what: &str) -> villa::Result<()> {
     let out =
-        draugr::run(spec, STEP_DEADLINE).map_err(|e| villa::Error::from(e).with_detail(what))?;
+        draugr::run(b, spec, STEP_DEADLINE).map_err(|e| villa::Error::from(e).with_detail(what))?;
     if out.status.success() {
         return Ok(());
     }

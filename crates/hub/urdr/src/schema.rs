@@ -84,11 +84,12 @@ pub enum Refill {
     OwnerPass,
 }
 
-/// One forward step: SQL, or a Rust function that runs in the migration's transaction.
+/// One forward step: SQL, or a Rust function that runs in the migration's transaction, on the opener's thread (its
+/// token: a step may open another store or read files).
 #[derive(Clone, Copy, Debug)]
 pub enum Up {
     Sql(&'static str),
-    Rust(fn(&rusqlite::Transaction<'_>) -> Result<()>),
+    Rust(fn(&saman::Blocking, &rusqlite::Transaction<'_>) -> Result<()>),
 }
 
 /// A step to number `to`.
@@ -237,18 +238,24 @@ impl Default for Cfg {
 
 /// Open the file at PATH for writing under schema S: made, kept, migrated or made again (design §4.3, §4.4). The
 /// connection is None only when the store is [`Opened::Refused`]. `Err` is for a failure the table has no row for.
-pub fn open(s: &Schema, path: &Path, install: &Install) -> Result<(Option<Connection>, Opened)> {
-    open_with(s, path, install, Cfg::default())
+pub fn open(
+    b: &saman::Blocking,
+    s: &Schema,
+    path: &Path,
+    install: &Install,
+) -> Result<(Option<Connection>, Opened)> {
+    open_with(b, s, path, install, Cfg::default())
 }
 
 /// [`open`] with the file's mode and sync setting (`open_store`).
 pub fn open_with(
+    b: &saman::Blocking,
     s: &Schema,
     path: &Path,
     install: &Install,
     cfg: Cfg,
 ) -> Result<(Option<Connection>, Opened)> {
-    run::open_with(s, path, install, cfg)
+    run::open_with(b, s, path, install, cfg)
 }
 
 /// The schema S at its target on CONN, an empty database (a fixture's, a unit test's, a file put in place while the hub
@@ -287,6 +294,12 @@ pub fn make_on(conn: &mut Connection, s: &Schema) -> Result<()> {
 }
 
 /// `ratatoskr store reset`: back up (source and live), drop and make the store again, whatever it holds.
-pub fn reset(s: &Schema, path: &Path, install: &Install, cfg: Cfg) -> Result<(Connection, Opened)> {
-    run::reset(s, path, install, cfg)
+pub fn reset(
+    b: &saman::Blocking,
+    s: &Schema,
+    path: &Path,
+    install: &Install,
+    cfg: Cfg,
+) -> Result<(Connection, Opened)> {
+    run::reset(b, s, path, install, cfg)
 }

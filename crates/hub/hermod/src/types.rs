@@ -67,12 +67,12 @@ pub enum Dir {
     Out,
 }
 
-/// Sees a connection's lines as they pass (a recording).  `line` runs on the connection's own writer or reader task,
-/// before the line is written or handled, so the order of one direction is the wire's and an answer is never seen
-/// before its request; it must not wait long.  `exit` runs once, after the last line, with the child's status and
+/// Sees a connection's lines as they pass (a recording).  `line` runs on the blocking `FS` class with its token,
+/// awaited by the connection's own writer or reader task before the line is written or handled, so the order of one
+/// direction is the wire's and an answer is never seen before its request; the task waits for it.  `exit` runs once, after the last line, with the child's status and
 /// the stderr tail that [`Event::Exit`] carries.
 pub trait LineTap: Send + Sync {
-    fn line(&self, dir: Dir, line: &str, at: Instant);
+    fn line(&self, b: &saman::Blocking, dir: Dir, line: &str, at: Instant);
     fn exit(&self, _code: Option<i32>, _signal: Option<i32>, _stderr: &str) {}
 }
 

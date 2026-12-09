@@ -27,8 +27,9 @@ The hub calls `push_mirror` only as the `PushMirror` effect of the stream's stat
 
 ## In
 
-- `ingest_dir(store, stream, root, paths, writer, seen)` reads the files `paths` (relative to `root`) and writes the
-  difference to the stream as events of `writer`.
+- `ingest_dir(b, store, stream, root, paths, by)` reads the files `paths` (relative to `root`) and writes the
+  difference to the stream as events of `by.writer`, against the text at `by.seen`, with the cause `by.cause`.
+  `ingest_files` takes the bytes from the caller in place of `root` and `paths`.
 - `ingest_commit(store, stream, repo, commit)` does the same for the files of a commit, against the stream now. Each
   file of the stream that the commit has not is removed. A commit that the stream already holds adds no event.
 - The diff is by lines first (Myers, `similar`), then trimmed to the chars that differ, so an edit is as small as the

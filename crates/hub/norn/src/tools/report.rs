@@ -307,7 +307,12 @@ const GIT_ENV: [&str; 6] = [
 /// environment.
 async fn git(dir: &Path, args: &[&str]) -> Option<String> {
     use draugr::git::{GitCall, Place, command, git_program};
-    let program = git_program().ok()?;
+    // the probe of the trusted git blocks: it runs on the git class, never on this worker
+    let program = saman::blocking::GIT
+        .run("report-git-program", git_program)
+        .await
+        .ok()?
+        .ok()?;
     let (argv, extra) = command(&GitCall {
         place: Place::Trusted { read_only: true },
         allow_protocols: Vec::new(),

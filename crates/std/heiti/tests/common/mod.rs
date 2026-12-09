@@ -196,7 +196,7 @@ done
 
 /// Run PROGRAM with ARGS in DIR (the fake `prog` first in PATH, HOME and the config folders in DIR); the stdout and the
 /// stderr. A shell's own failure is a test failure.
-pub fn run(program: &str, args: &[&str], dir: &Path) -> (String, String) {
+pub fn run(b: &saman::Blocking, program: &str, args: &[&str], dir: &Path) -> (String, String) {
     let mut path = vec![install_fake_prog(dir)];
     path.extend(std::env::split_paths(
         &std::env::var_os("PATH").unwrap_or_default(),
@@ -222,7 +222,7 @@ pub fn run(program: &str, args: &[&str], dir: &Path) -> (String, String) {
         pass_fds: vec![],
         new_session: false,
     };
-    let out = draugr::run(spec, Duration::from_secs(60)).unwrap();
+    let out = draugr::run(b, spec, Duration::from_secs(60)).unwrap();
     (
         String::from_utf8_lossy(&out.stdout).into_owned(),
         out.stderr_text(),

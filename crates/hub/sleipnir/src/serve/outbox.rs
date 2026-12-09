@@ -42,7 +42,7 @@ pub fn start<W: Write + Send + 'static>(
     frames: usize,
 ) -> villa::Result<(Outbox, std::thread::JoinHandle<()>)> {
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(frames);
-    let writer = saman::spawn_thread("serve-write", move || {
+    let writer = saman::spawn_thread("serve-write", move |_b| {
         let mut w = w;
         for frame in rx {
             if let Err(e) = w.write_all(&frame).and_then(|()| w.flush()) {

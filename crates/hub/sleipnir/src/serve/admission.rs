@@ -70,7 +70,7 @@ fn refuse(r: JobRef, why: impl Into<String>, reason: Option<forseti::WaitReason>
 impl Ctx {
     /// The work of offer O, in the order the checks have always run: the slot family's holders, the same offer again,
     /// the output pool, the ladder's stop, the disk, then the admission under the machine's lock.
-    fn offer(&self, o: OfferIn) -> OfferOut {
+    fn offer(&self, b: &saman::Blocking, o: OfferIn) -> OfferOut {
         let family = SlotFamily::of(&o.spec).id();
         if !o.input_key.is_empty() {
             let holders: Vec<(&str, &str)> = o
@@ -147,15 +147,15 @@ impl Ctx {
             }) => units.iter().map(|u| u.1).collect(),
             _ => vec![],
         };
-        let admitted = admit::admit(
-            &*self.platform,
-            &self.limits,
-            &self.scheduler,
-            &ours,
-            o.last_start,
-            now_s(),
-            &offer,
-        );
+        let here = admit::Here {
+            b,
+            probe: &*self.platform,
+            limits: &self.limits,
+            scheduler: &self.scheduler,
+            ours: &ours,
+            now: now_s(),
+        };
+        let admitted = admit::admit(&here, o.last_start, &offer);
         let admitted = match admitted {
             Err(no) => {
                 return OfferOut::Waited {
@@ -282,12 +282,17 @@ impl<W: Write + 'static> Serve<W> {
             let (ctx, ours) = (self.ctx(), ours.to_vec());
             let (dir, mut meta) = (l.dir.clone(), l.meta.clone());
             let k = key.clone();
-            let work = move || {
+            let work = move |b: &saman::Blocking| {
                 let p = &ctx.platform;
-                let grown =
-                    admit::grow(&**p, &ctx.limits, &ctx.scheduler, &ours, now_s(), &g, |r| {
-                        p.resize(r)
-                    });
+                let here = admit::Here {
+                    b,
+                    probe: &**p,
+                    limits: &ctx.limits,
+                    scheduler: &ctx.scheduler,
+                    ours: &ours,
+                    now: now_s(),
+                };
+                let grown = admit::grow(&here, &g, |r| p.resize(b, r));
                 match grown {
                     Ok(Some(r)) => {
                         annall::eline!(
@@ -309,7 +314,9 @@ impl<W: Write + 'static> Serve<W> {
                     }
                 }
             };
-            let then = move |s: &mut Serve<W>, done: villa::Result<Option<(u64, u64)>>| {
+            let then = move |s: &mut Serve<W>,
+                             _b: &saman::Blocking,
+                             done: villa::Result<Option<(u64, u64)>>| {
                 match done {
                     Ok(Some((to, delta))) => {
                         if let Some(l) = s.live.get_mut(&k) {
@@ -342,8 +349,8 @@ impl<W: Write + 'static> Serve<W> {
             &calls::ADMIT,
             "offer",
             Some(key),
-            move || ctx.offer(o),
-            move |s, done| match done {
+            move |b| ctx.offer(b, o),
+            move |s, _b, done| match done {
                 Ok(out) => s.offered(out),
                 // the class is full: the hub hears so and offers it again
                 Err(e) => s.refuse(r, e.to_string()),

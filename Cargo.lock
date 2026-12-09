@@ -678,6 +678,7 @@ dependencies = [
  "eitri",
  "gix",
  "hulda",
+ "saman",
  "similar",
  "skra",
  "spor",
@@ -1596,6 +1597,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "trybuild",
  "villa",
 ]
 
@@ -2450,6 +2452,7 @@ dependencies = [
  "annall",
  "draugr",
  "eitri",
+ "saman",
  "sha2 0.11.1",
  "stig",
  "tracing",
@@ -3556,6 +3559,7 @@ dependencies = [
  "eitri",
  "inventory",
  "proptest",
+ "saman",
  "stig",
  "tempfile",
  "villa",
@@ -4422,6 +4426,7 @@ dependencies = [
  "hermod",
  "norn",
  "runstav",
+ "saman",
  "serde_json",
  "sha2 0.11.1",
  "sleipnir",
@@ -4616,6 +4621,7 @@ dependencies = [
  "bod",
  "eitri",
  "raun",
+ "saman",
  "skel",
  "stund",
  "toml_edit",
@@ -4828,6 +4834,7 @@ dependencies = [
  "eitri",
  "kvardi",
  "raun",
+ "saman",
  "villa",
 ]
 
@@ -6647,6 +6654,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "trybuild",
  "villa",
 ]
 
@@ -8609,6 +8617,7 @@ dependencies = [
  "proptest",
  "raun",
  "rayon",
+ "saman",
  "stund",
  "vag",
  "villa",
@@ -9743,6 +9752,7 @@ dependencies = [
  "annall",
  "eitri",
  "proc-macro2",
+ "saman",
  "serde",
  "serde_json",
  "stig",

@@ -14,9 +14,9 @@ pub fn after_turn(_sid: &str, _turn: u64, _prompt_len: usize) -> Vec<(&'static s
 
 /// What `session/new` and `session/load` log for Gemini: nothing the CLI reads is advertised; `admin_policy` is
 /// `loaded`, `dropped: WHY` or null (no `--admin-policy`).
-pub fn note(argv: &[String]) -> Value {
+pub fn note(b: &saman::Blocking, argv: &[String]) -> Value {
     let policy = argv.windows(2).find(|w| w[0] == "--admin-policy").map(|w| {
-        match eitri::fs::read_to_string(&w[1]) {
+        match eitri::fs::read_to_string(b, &w[1]) {
             Ok(text) => match problem(&text) {
                 None => "loaded".to_string(),
                 Some(why) => format!("dropped: {why}"),
@@ -33,7 +33,7 @@ pub fn note(argv: &[String]) -> Value {
 /// (`packages/cli/src/acp/acpDrgnxPanel.ts:92-106`): `adminPolicy {loaded, rules}`, the rules Gemini holds from the
 /// `--admin-policy` files, a file dropped by its loader holding none (`acpDrgnxPanel.ts:74-86`); `short` reports one
 /// rule fewer.  Each `[[rule]]` counts once: the hub's rules name one tool each.
-pub fn panel(argv: &[String], params: &Value) -> Option<Value> {
+pub fn panel(b: &saman::Blocking, argv: &[String], params: &Value) -> Option<Value> {
     let how = argv.windows(2).find(|w| w[0] == "--panel-policy")?[1].clone();
     if params.pointer("/clientCapabilities/_meta/_drgnx~1panel/version") != Some(&json!(1)) {
         return None;
@@ -41,7 +41,7 @@ pub fn panel(argv: &[String], params: &Value) -> Option<Value> {
     let mut rules: u64 = argv
         .windows(2)
         .filter(|w| w[0] == "--admin-policy")
-        .filter_map(|w| eitri::fs::read_to_string(&w[1]).ok())
+        .filter_map(|w| eitri::fs::read_to_string(b, &w[1]).ok())
         .filter(|text| problem(text).is_none())
         .map(|text| text.lines().filter(|l| l.trim() == "[[rule]]").count() as u64)
         .sum();

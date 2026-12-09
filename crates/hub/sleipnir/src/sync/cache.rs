@@ -186,6 +186,7 @@ pub fn for_network(caches: Vec<SuiteCache>) -> Vec<SuiteCache> {
 /// Removes the private caches of JOB's attempt (those of SUITE_CACHES that are `private`; every one for a networked job)
 /// with their items in REG: a private cache's `keep` is `0s`, so it is gone with its job, never kept for another.
 pub fn remove_private(
+    b: &saman::Blocking,
     reg: &mut Register,
     job: &CacheJob,
     suite_caches: &[SuiteCache],
@@ -207,7 +208,7 @@ pub fn remove_private(
         let id = format!("cache:{}", rel.display());
         if reg.state(&id).is_none() {
             // never registered (the job ended before its caches were): only its folder, if any
-            match super::guard::remove_beneath(reg.root(), &rel) {
+            match super::guard::remove_beneath(b, reg.root(), &rel) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(failed(&m, e)),
                 _ => continue,
             }
@@ -220,8 +221,8 @@ pub fn remove_private(
             score: None,
             rule: "disk.kinds.cache.keep".into(),
         };
-        super::guard::trash(reg, &id, &evict)
-            .and_then(|_| super::guard::empty(reg, &id))
+        super::guard::trash(b, reg, &id, &evict)
+            .and_then(|_| super::guard::empty(b, reg, &id))
             .map_err(|e| failed(&m, e))?;
     }
     Ok(())
@@ -397,31 +398,34 @@ mod tests {
     // its folders are gone when the attempt ends; a shared cache of another job stays
     #[test]
     fn a_networked_stages_cache_is_empty_at_start_and_gone_at_end() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().join("runner");
-        let target = root.join("jobs/a.1/outputs");
-        let mut shared = caches();
-        shared.remove(1);
-        assert_eq!(shared[0].sharing, Sharing::Shared);
-        let nets = for_network(shared.clone());
-        assert!(
-            nets.iter().all(|c| c.sharing == Sharing::Private),
-            "{nets:?}"
-        );
-        let job = job(&root, JobTrust::Private, "a.1", &target);
-        let mounts = mounts_for(&job, &nets);
-        let host = &mounts.last().unwrap().host;
-        assert!(host.ends_with("cargo-home@a.1"), "{host:?}");
-        std::fs::create_dir_all(host).unwrap();
-        assert!(std::fs::read_dir(host).unwrap().next().is_none());
-        eitri::fs::write(host.join("pkg"), "x").unwrap();
-        // another job's shared cache, in the same project
-        let other = dir(&root, "drgnx", JobTrust::Private, Role::Gate, "cargo-home");
-        std::fs::create_dir_all(&other).unwrap();
-        let mut reg = Register::open(&root).unwrap();
-        remove_private(&mut reg, &job, &nets).unwrap();
-        assert!(!host.exists(), "the private cache outlived its attempt");
-        assert!(other.exists());
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("runner");
+            let target = root.join("jobs/a.1/outputs");
+            let mut shared = caches();
+            shared.remove(1);
+            assert_eq!(shared[0].sharing, Sharing::Shared);
+            let nets = for_network(shared.clone());
+            assert!(
+                nets.iter().all(|c| c.sharing == Sharing::Private),
+                "{nets:?}"
+            );
+            let job = job(&root, JobTrust::Private, "a.1", &target);
+            let mounts = mounts_for(&job, &nets);
+            let host = &mounts.last().unwrap().host;
+            assert!(host.ends_with("cargo-home@a.1"), "{host:?}");
+            std::fs::create_dir_all(host).unwrap();
+            assert!(std::fs::read_dir(host).unwrap().next().is_none());
+            eitri::fs::write(b, host.join("pkg"), "x").unwrap();
+            // another job's shared cache, in the same project
+            let other = dir(&root, "drgnx", JobTrust::Private, Role::Gate, "cargo-home");
+            std::fs::create_dir_all(&other).unwrap();
+            let mut reg = Register::open(&root).unwrap();
+            remove_private(b, &mut reg, &job, &nets).unwrap();
+            assert!(!host.exists(), "the private cache outlived its attempt");
+            assert!(other.exists());
+        })
+        .unwrap();
     }
 
     // [D] pure: a gate's fetch has a cache seed only where its pins are checked after it
@@ -739,29 +743,32 @@ mod tests {
     // ends, whether the job had a network or not; a shared cache stays
     #[test]
     fn a_private_cache_goes_when_its_job_ends() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().join("runner");
-        std::fs::create_dir_all(&root).unwrap();
-        let target = root.join("jobs/a.1/outputs");
-        let all = caches();
-        let job = job(&root, JobTrust::Private, "a.1", &target);
-        let mounts = mounts_for(&job, &all);
-        for m in &mounts {
-            std::fs::create_dir_all(&m.host).unwrap();
-            eitri::fs::write(m.host.join("pkg"), "x").unwrap();
-        }
-        let mut reg = Register::open(&root).unwrap();
-        register(&mut reg, &job, &all, &mounts, 100).unwrap();
-        let ids = item_ids("drgnx", JobTrust::Private, Role::Gate, "a.1", &all);
-        assert!(ids.iter().all(|i| reg.get(i).is_some()), "{ids:?}");
-        remove_private(&mut reg, &job, &all).unwrap();
-        let private = &mounts.last().unwrap().host;
-        assert!(!private.exists(), "the private cache outlived its job");
-        assert!(reg.get(&ids[1]).is_none(), "its item went with it");
-        assert!(
-            mounts[1].host.join("pkg").exists(),
-            "the shared cache stays"
-        );
-        assert!(reg.get(&ids[0]).is_some());
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("runner");
+            std::fs::create_dir_all(&root).unwrap();
+            let target = root.join("jobs/a.1/outputs");
+            let all = caches();
+            let job = job(&root, JobTrust::Private, "a.1", &target);
+            let mounts = mounts_for(&job, &all);
+            for m in &mounts {
+                std::fs::create_dir_all(&m.host).unwrap();
+                eitri::fs::write(b, m.host.join("pkg"), "x").unwrap();
+            }
+            let mut reg = Register::open(&root).unwrap();
+            register(&mut reg, &job, &all, &mounts, 100).unwrap();
+            let ids = item_ids("drgnx", JobTrust::Private, Role::Gate, "a.1", &all);
+            assert!(ids.iter().all(|i| reg.get(i).is_some()), "{ids:?}");
+            remove_private(b, &mut reg, &job, &all).unwrap();
+            let private = &mounts.last().unwrap().host;
+            assert!(!private.exists(), "the private cache outlived its job");
+            assert!(reg.get(&ids[1]).is_none(), "its item went with it");
+            assert!(
+                mounts[1].host.join("pkg").exists(),
+                "the shared cache stays"
+            );
+            assert!(reg.get(&ids[0]).is_some());
+        })
+        .unwrap();
     }
 }

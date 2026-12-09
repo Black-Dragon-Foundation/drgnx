@@ -262,7 +262,7 @@ fn the_65th_connection_waits_for_a_free_stream() {
             assert_eq!(px.next().await, Frame::empty(2 * i + 1, Kind::Open));
         }
         let _waiting = connect_from("127.0.0.3", px.listen).await;
-        saman::spawn_blocking("window-65th", || {
+        saman::spawn_blocking("window-65th", |_b| {
             skuld::window(Duration::from_millis(300), "no OPEN for the 65th")
         })
         .await
@@ -484,17 +484,21 @@ fn a_full_stderr_never_stalls_the_relay() {
 /// `drgnx-px --version` names itself and the crate's version, and starts no relay.
 #[test]
 fn it_prints_its_version() {
-    let out = run_px(&["--version"]);
-    assert!(out.status.success(), "{}", out.stderr_text());
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout),
-        concat!("drgnx-px ", env!("CARGO_PKG_VERSION"), "\n")
-    );
+    saman::entry(|b| {
+        let out = run_px(b, &["--version"]);
+        assert!(out.status.success(), "{}", out.stderr_text());
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            concat!("drgnx-px ", env!("CARGO_PKG_VERSION"), "\n")
+        );
+    })
+    .unwrap();
 }
 
 /// `drgnx-px ARGS` to its end, for the tests that only look at what it printed and how it ended.
-fn run_px(args: &[&str]) -> draugr::Output {
+fn run_px(b: &saman::Blocking, args: &[&str]) -> draugr::Output {
     draugr::run(
+        b,
         draugr::Spec {
             program: PX.into(),
             args: args.iter().map(OsString::from).collect(),

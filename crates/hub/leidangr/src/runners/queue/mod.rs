@@ -1249,9 +1249,9 @@ pub fn returned_file(dir: &std::path::Path, what: &str, ext: &str) -> PathBuf {
 }
 
 /// Appends BYTES at the end of the file at PATH.
-fn append_end(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+fn append_end(b: &saman::Blocking, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    eitri::fs::append(path, true)?.write_all(bytes)
+    eitri::fs::append(b, path, true)?.write_all(bytes)
 }
 
 fn nonce() -> Nonce {
@@ -1560,12 +1560,15 @@ impl Queue {
     /// The queue, and the receiver of its runners' link events (the job layer pumps them into [`Queue::on_link`]). A
     /// store or an owner thread that does not open is an error, never a panic: the hub's start goes on with its runners
     /// down and says why ([`crate::exec::Runner::open`]).
-    pub fn open(cfg: QueueCfg) -> villa::Result<(Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>)> {
+    pub fn open(
+        b2: &saman::Blocking,
+        cfg: QueueCfg,
+    ) -> villa::Result<(Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>)> {
         let (links, rx) = mpsc::unbounded_channel();
         // the hub opened (and migrated) this file before the queue: a store that can't open is no queue at all
         let (mail, inbox) = saman::owner::Mailbox::new("runners-queue", MAILBOX);
         let ack_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let store = jb::Store::open_writer(&cfg.store).map_err(|e| {
+        let store = jb::Store::open_writer(b2, &cfg.store).map_err(|e| {
             villa::Error::unavailable(format!(
                 "the job store at {}: {}",
                 cfg.store.display(),
@@ -1625,7 +1628,7 @@ impl Queue {
         let clock = saman::owner::inherit_clock();
         #[cfg(test)]
         let counted = OwnerCount::new();
-        let thread = saman::spawn_thread("runners-queue", move || {
+        let thread = saman::spawn_thread("runners-queue", move |_b| {
             #[cfg(test)]
             let _counted = counted;
             clock();

@@ -48,8 +48,8 @@ async fn index(s: &CodeStore, files: &[(&str, &str, bool)]) {
     .unwrap();
 }
 
-fn open(p: &Path) -> CodeStore {
-    crate::open_store(&p.join("code.db")).unwrap()
+async fn open(p: &Path) -> CodeStore {
+    crate::open_store_on(p.join("code.db")).await.unwrap()
 }
 
 /// Pattern D. The epoch moves with each published write, is the snapshot's, survives a reopen and never goes back,
@@ -58,7 +58,7 @@ fn open(p: &Path) -> CodeStore {
 fn epoch_is_durable_and_monotonic() {
     saman::block_on_current(async {
         let d = tempfile::tempdir().unwrap();
-        let s = open(d.path());
+        let s = open(d.path()).await;
         assert_eq!(s.epoch().await.unwrap(), 0, "a new store");
         index(&s, &[("src/a.rs", RS, true)]).await;
         let e1 = s.epoch().await.unwrap();
@@ -70,7 +70,7 @@ fn epoch_is_durable_and_monotonic() {
             Some(listed("src/a.rs", RS, true).blob)
         );
         drop(s);
-        let s = open(d.path());
+        let s = open(d.path()).await;
         assert_eq!(s.epoch().await.unwrap(), e1, "read back from the store");
         hrafn::reset(&s).await.unwrap();
         let e2 = s.epoch().await.unwrap();
@@ -84,12 +84,12 @@ fn epoch_is_durable_and_monotonic() {
 fn instance_id_is_new_only_at_a_rebuild() {
     saman::block_on_current(async {
         let d = tempfile::tempdir().unwrap();
-        let s = open(d.path());
+        let s = open(d.path()).await;
         let a = s.instance_id().await.unwrap();
         assert_eq!(a.len(), 36, "a UUID: {a:?}");
         assert_eq!(a.as_bytes()[14], b'4', "version 4: {a}");
         drop(s);
-        let s = open(d.path());
+        let s = open(d.path()).await;
         assert_eq!(s.instance_id().await.unwrap(), a, "kept across a reopen");
         hrafn::reset(&s).await.unwrap();
         let b = s.instance_id().await.unwrap();
@@ -104,7 +104,7 @@ fn instance_id_is_new_only_at_a_rebuild() {
 fn unparsed_files_are_in_the_snapshot_without_symbols() {
     saman::block_on_current(async {
         let d = tempfile::tempdir().unwrap();
-        let s = open(d.path());
+        let s = open(d.path()).await;
         index(&s, &[("src/a.rs", RS, true), ("gen/b.rs", RS, false)]).await;
         let snap = s.snapshot(View::Base).await.unwrap();
         let b = snap.get("gen/b.rs").expect("listed");
@@ -130,7 +130,7 @@ fn unparsed_files_are_in_the_snapshot_without_symbols() {
 fn answers_carry_their_epoch_and_blob() {
     saman::block_on_current(async {
         let d = tempfile::tempdir().unwrap();
-        let s = open(d.path());
+        let s = open(d.path()).await;
         index(&s, &[("src/a.rs", RS, true)]).await;
         let snap = s.snapshot(View::Base).await.unwrap();
         let blob = snap.get("src/a.rs").unwrap().blob.clone();

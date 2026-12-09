@@ -1148,6 +1148,7 @@ pub fn pull_argv(reference: &str) -> Result<Vec<OsString>, Refusal> {
 
 /// Runs `podman ARGS` with exactly ENV; kills it and says so when it outlives LIMIT.
 pub fn run_limited(
+    b: &saman::Blocking,
     podman: &Path,
     args: &[&str],
     env: &[(OsString, OsString)],
@@ -1162,7 +1163,7 @@ pub fn run_limited(
         pass_fds: vec![],
         new_session: false,
     };
-    match draugr::run(spec, limit) {
+    match draugr::run(b, spec, limit) {
         Ok(o) => Ok(o),
         Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(villa::Error::timeout(format!(
             "podman {} took longer than {}s; the job is refused",
@@ -1219,13 +1220,14 @@ pub fn limits_enforced(info: &serde_json::Value) -> villa::Result<()> {
 /// ([`limits_enforced`]), asked within LIMIT. Answers the parsed `podman info`, which a networked job's checks read
 /// too ([`super::netcheck::net_ready`]).
 pub fn check_limits(
+    b: &saman::Blocking,
     podman: &Path,
     env: &[(OsString, OsString)],
     limit: Duration,
 ) -> villa::Result<serde_json::Value> {
     let refused =
         |m: String| villa::Error::unavailable(format!("container jobs are refused here: {m}"));
-    let out = run_limited(podman, &["info", "--format", "json"], env, limit)?;
+    let out = run_limited(b, podman, &["info", "--format", "json"], env, limit)?;
     if !out.status.success() {
         return Err(refused(format!(
             "podman info failed: {}",
@@ -2567,14 +2569,17 @@ mod tests {
     /// [D]
     #[test]
     fn podman_info_that_fails_refuses_the_job() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("podman");
-        hlaup::write(&p, "#!/bin/sh\necho 'no session' >&2; exit 125\n").unwrap();
-        let e = check_limits(&p, &[], Duration::from_secs(10)).unwrap_err();
-        assert!(
-            e.message().contains("no session") && e.message().contains("refused"),
-            "{e}"
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path().join("podman");
+            hlaup::write(&p, "#!/bin/sh\necho 'no session' >&2; exit 125\n").unwrap();
+            let e = check_limits(b, &p, &[], Duration::from_secs(10)).unwrap_err();
+            assert!(
+                e.message().contains("no session") && e.message().contains("refused"),
+                "{e}"
+            );
+        })
+        .unwrap();
     }
 
     const KEY: &str = "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12";

@@ -92,7 +92,7 @@ impl Theme {
     }
 
     /// Read the theme file at PATH.
-    pub fn load(path: &Path) -> villa::Result<Theme> {
+    pub fn load(b: &saman::Blocking, path: &Path) -> villa::Result<Theme> {
         let io = |e: eitri::FsError| {
             villa::Error::io(format!("The theme {} could not be read.", path.display()))
                 .with_detail(e.to_string())
@@ -100,8 +100,8 @@ impl Theme {
         let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
             return Err(villa::Error::invalid("A theme path names no file."));
         };
-        let dir = eitri::open_path(parent, eitri::Kind::Dir).map_err(io)?;
-        let bytes = eitri::read_regular(dir.fd.as_fd(), Path::new(name), 1 << 20).map_err(io)?;
+        let dir = eitri::open_path(b, parent, eitri::Kind::Dir).map_err(io)?;
+        let bytes = eitri::read_regular(b, dir.fd.as_fd(), Path::new(name), 1 << 20).map_err(io)?;
         Theme::parse(&String::from_utf8_lossy(&bytes))
     }
 

@@ -139,7 +139,7 @@ pub(super) struct DiskState {
 
 impl DiskState {
     /// The state at `serve`'s start in ROOT: the pins the hub sent last, read back.
-    pub fn load(root: &Path, now: Instant) -> DiskState {
+    pub fn load(b: &saman::Blocking, root: &Path, now: Instant) -> DiskState {
         let pins: Pins =
             eitri::read_string(std::path::Path::new(&root.join(PINS)), eitri::SMALL_FILE)
                 .ok()
@@ -153,7 +153,7 @@ impl DiskState {
         // what the last run left half done (a removal, an item being made) ends or goes back, read from the register
         match Register::open(root) {
             Ok(mut reg) => {
-                let n = sg::restart(&mut reg);
+                let n = sg::restart(b, &mut reg);
                 if n > 0 {
                     annall::eline!(
                         "sleipnir serve: the disk register: {n} item(s) finished after a restart"
@@ -435,14 +435,14 @@ impl Ctx {
     }
 
     /// Every filesystem the runner's folders live on: the runner folder's first, then the image store's graph root.
-    fn fs_now(&self) -> Vec<forseti::disk::FsReading> {
+    fn fs_now(&self, b: &saman::Blocking) -> Vec<forseti::disk::FsReading> {
         self.platform
-            .fs_readings(std::slice::from_ref(&self.cfg.root))
+            .fs_readings(b, std::slice::from_ref(&self.cfg.root))
     }
 
     /// What the `disk` report reads now; none, said on stderr, when the register can't be read: a torn register is
     /// never reported as empty.
-    fn disk_read(&self) -> Option<DiskRead> {
+    fn disk_read(&self, b: &saman::Blocking) -> Option<DiskRead> {
         let root = &self.cfg.root;
         let reg = match Register::open(root) {
             Ok(r) => r,
@@ -457,7 +457,7 @@ impl Ctx {
             df,
             quota: self.disk_policy_for(df.total).quota,
             btrfs_unallocated: self.platform.btrfs_unallocated(root),
-            fs: self.fs_now(),
+            fs: self.fs_now(b),
             storage: self.platform.storage(),
             rules: self.report_rules(),
         })
@@ -627,7 +627,7 @@ impl Ctx {
 
     /// One pass: G's order, or the plan for the register now, carried out. None: nothing to do, or the register or
     /// the disk can't be read.
-    fn guard(&self, g: GuardIn) -> Option<GuardOut> {
+    fn guard(&self, b: &saman::Blocking, g: GuardIn) -> Option<GuardOut> {
         let GuardIn {
             order,
             idle,
@@ -640,7 +640,7 @@ impl Ctx {
         let (number, plan, policy) = match order {
             Some((n, p)) => (Some(n), p, self.disk_policy()),
             None => {
-                let (plan, policy) = self.plan(&hub_pins, &live, idle)?;
+                let (plan, policy) = self.plan(b, &hub_pins, &live, idle)?;
                 (None, plan, policy)
             }
         };
@@ -665,9 +665,13 @@ impl Ctx {
                     &plan,
                     (&live, &planned),
                     &mut evicting,
-                    &mut || sg::df(&root),
-                    &mut io_full10_now,
-                    &policy,
+                    &mut sg::Means {
+                        b,
+                        df: &mut || sg::df(&root).map_err(statvfs_error),
+                        io_full10: &mut io_full10_now,
+                        policy: &policy,
+                        log: &mut log_outcome,
+                    },
                 )
             }
             None => run_pass(
@@ -675,13 +679,17 @@ impl Ctx {
                 &plan,
                 (&live, &planned),
                 &mut |items: &[sg::Going]| going.extend_from_slice(items),
-                &mut || self.platform.df(&root),
-                &mut || {
-                    self.platform
-                        .machine(epoch_s(), &self.limits)
-                        .map_or(0.0, |m| m.psi.io_full10)
+                &mut sg::Means {
+                    b,
+                    df: &mut || self.platform.df(&root).map_err(statvfs_error),
+                    io_full10: &mut || {
+                        self.platform
+                            .machine(b, epoch_s(), &self.limits)
+                            .map_or(0.0, |m| m.psi.io_full10)
+                    },
+                    policy: &policy,
+                    log: &mut log_outcome,
                 },
-                &policy,
             ),
         };
         Some(GuardOut {
@@ -695,6 +703,7 @@ impl Ctx {
     /// runs here). None when the register or the disk can't be read.
     fn plan(
         &self,
+        b2: &saman::Blocking,
         hub_pins: &Pins,
         live: &BTreeSet<String>,
         idle: bool,
@@ -720,12 +729,12 @@ impl Ctx {
                 .map(|_| ()),
         );
         // a running attempt's folder is active; an uncollected one a queued job's pin, for `keep-uncollected`
-        let folders = super::attempts::scan(root, &|u| self.platform.active(u));
+        let folders = super::attempts::scan(root, &|u| self.platform.active(b2, u));
         let (running, uncollected) = job_folder_holds(root, &folders, policy.keep_uncollected_s);
         let keep_newest = policy.kind(ItemKind::Version).keep_newest.unwrap_or(1);
         let old = old_bundles(&self.bundle, &bundles, &folders, keep_newest);
         // btrfs under 16 GiB unallocated plans as if below the stop floor, whatever `df` says
-        let forced = self.fs_now().iter().any(|r| {
+        let forced = self.fs_now(b2).iter().any(|r| {
             r.btrfs
                 .as_ref()
                 .is_some_and(|b| forseti::disk::btrfs_level(b) >= forseti::disk::BtrfsLevel::Floor)
@@ -826,13 +835,13 @@ impl<W: Write + 'static> Serve<W> {
             &calls::CONTROL,
             "pins",
             None,
-            move || {
+            move |_b| {
                 super::note(
                     "pins",
                     eitri::replace_file(std::path::Path::new(&path), AsRef::<[u8]>::as_ref(&body)),
                 )
             },
-            |_, done| {
+            |_, _b, done| {
                 if let Err(e) = done {
                     annall::eline!("sleipnir serve: the pins: {e}");
                 }
@@ -875,8 +884,8 @@ impl<W: Write + 'static> Serve<W> {
             &calls::PROBE,
             "disk-event",
             None,
-            move || ctx.pass_due(),
-            |s, due| match due {
+            move |_b| ctx.pass_due(),
+            |s, _b, due| match due {
                 Ok(true) if !s.disk.guarding => s.guard_pass(None),
                 Ok(_) => Next::Go,
                 Err(e) => {
@@ -900,12 +909,12 @@ impl<W: Write + 'static> Serve<W> {
             &calls::GUARD,
             "guard-timer",
             None,
-            move || {
+            move |_b| {
                 let read = ctx.guard_read();
                 let policy = read.df.map(|df| ctx.disk_policy_for(df.total));
                 (read, policy)
             },
-            |s, done| match done {
+            |s, _b, done| match done {
                 Ok((read, policy)) => s.guard_timed(read, policy),
                 Err(e) => {
                     annall::eline!("sleipnir serve: the free-space check: {e}");
@@ -955,8 +964,8 @@ impl<W: Write + 'static> Serve<W> {
             &calls::GUARD,
             "guard",
             None,
-            move || ctx.guard(g),
-            |s, done| match done {
+            move |b| ctx.guard(b, g),
+            |s, _b, done| match done {
                 Ok(Some(g)) => {
                     if !g.going.is_empty()
                         && s.send(&Frame::Evicting { items: g.going }) == Next::Stop
@@ -1018,8 +1027,8 @@ impl<W: Write + 'static> Serve<W> {
             &calls::PROBE,
             "inventory",
             None,
-            move || ctx.inventory(),
-            |s, done| match done {
+            move |_b| ctx.inventory(),
+            |s, _b, done| match done {
                 Ok(Some(f)) => s.send(&f),
                 Ok(None) => Next::Go,
                 Err(e) => {
@@ -1040,8 +1049,8 @@ impl<W: Write + 'static> Serve<W> {
             &calls::PROBE,
             "disk-report",
             None,
-            move || ctx.disk_read(),
-            |s, done| match done {
+            move |b| ctx.disk_read(b),
+            |s, _b, done| match done {
                 Ok(Some(read)) => {
                     let report = s.disk_now(read);
                     s.send(&Frame::Disk(report))
@@ -1100,17 +1109,37 @@ impl<W: Write + 'static> Serve<W> {
     }
 }
 
-/// PLAN carried out on ROOT's register, LIVE kept. The hub hears the artifacts that go first (EVICTING, artifact
-/// placement spec §7.2), and the pins it sent meanwhile (`pins.json`, which the loop writes at each `pins`) are read
-/// again at each removal.
+/// A `statvfs` that failed, as the guard's `df` reports it.
+fn statvfs_error(e: std::io::Error) -> villa::Error {
+    villa::Error::io(format!("statvfs: {e}"))
+}
+
+/// The log line of one outcome of the disk guard.
+fn log_outcome(e: &Evicted) {
+    match &e.refused {
+        None => annall::eline!(
+            "sleipnir serve: the disk guard removed {} ({} bytes, {})",
+            e.id,
+            e.bytes,
+            e.why.text()
+        ),
+        Some(why) => annall::eline!(
+            "sleipnir serve: the disk guard kept {} ({}): {why}",
+            e.id,
+            e.why.text()
+        ),
+    }
+}
+
+/// PLAN carried out on ROOT's register with M, LIVE kept. The hub hears the artifacts that go first (EVICTING,
+/// artifact placement spec §7.2), and the pins it sent meanwhile (`pins.json`, which the loop writes at each `pins`)
+/// are read again at each removal.
 fn run_pass(
     root: &Path,
     plan: &[fplan::Evict],
     (live, planned): (&BTreeSet<String>, &PlanPins),
     evicting: &mut dyn FnMut(&[sg::Going]),
-    df: &mut dyn FnMut() -> std::io::Result<Df>,
-    io: &mut dyn FnMut() -> f64,
-    policy: &DiskPolicy,
+    m: &mut sg::Means<'_>,
 ) -> Vec<Evicted> {
     let Ok(mut reg) = Register::open(root) else {
         return vec![];
@@ -1138,27 +1167,7 @@ fn run_pass(
         pins: &added,
         evicting,
     };
-    sg::carry_out_told(
-        &mut reg,
-        plan,
-        &mut told,
-        &mut || df().map_err(|e| villa::Error::io(format!("statvfs: {e}"))),
-        io,
-        policy,
-        &mut |e| match &e.refused {
-            None => annall::eline!(
-                "sleipnir serve: the disk guard removed {} ({} bytes, {})",
-                e.id,
-                e.bytes,
-                e.why.text()
-            ),
-            Some(why) => annall::eline!(
-                "sleipnir serve: the disk guard kept {} ({}): {why}",
-                e.id,
-                e.why.text()
-            ),
-        },
-    )
+    sg::carry_out_told(&mut reg, plan, &mut told, m)
 }
 
 #[cfg(test)]
@@ -1449,37 +1458,40 @@ mod tests {
     // days) goes at any free space, a newer one stays
     #[test]
     fn telemetry_day_files_go_by_max_age() {
-        // 2026-11-01 and 2026-12-01, 00:00 UTC; the pass runs on 2026-12-06
-        const NOV1: u64 = 1_793_491_200;
-        const DEC1: u64 = 1_796_083_200;
-        let t = tempfile::tempdir().unwrap();
-        let dir = t.path().join("telemetry");
-        std::fs::create_dir_all(&dir).unwrap();
-        for f in ["2026-11-01.bin", "2026-12-01.bin"] {
-            eitri::fs::write(dir.join(f), "x").unwrap();
-        }
-        let mut reg = Register::open(t.path()).unwrap();
-        let n = super::super::telemetry_store::Store::at(&dir)
-            .register_days(&mut reg)
-            .unwrap();
-        assert_eq!(n, 2);
-        let (old, rel) = reg.get("telemetry:2026-11-01.bin").expect("registered");
-        // last used at its day's end
-        assert_eq!(
-            (old.kind, old.last_used),
-            (ItemKind::Telemetry, NOV1 + 86_400)
-        );
-        assert_eq!(rel, Path::new("telemetry/2026-11-01.bin"));
-        let pass = forseti::disk::plan::Pass {
-            df: df(400 * GB),
-            trash_pending: 0,
-            idle: true,
-            now: DEC1 + 5 * 86_400,
-        };
-        let plan = sg::plan_pass(&reg, &builtin(500 * GB), &pass, &Default::default());
-        let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["telemetry:2026-11-01.bin"]);
-        assert_eq!(plan[0].why, forseti::disk::plan::Why::Age);
+        saman::entry(|b| {
+            // 2026-11-01 and 2026-12-01, 00:00 UTC; the pass runs on 2026-12-06
+            const NOV1: u64 = 1_793_491_200;
+            const DEC1: u64 = 1_796_083_200;
+            let t = tempfile::tempdir().unwrap();
+            let dir = t.path().join("telemetry");
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in ["2026-11-01.bin", "2026-12-01.bin"] {
+                eitri::fs::write(b, dir.join(f), "x").unwrap();
+            }
+            let mut reg = Register::open(t.path()).unwrap();
+            let n = super::super::telemetry_store::Store::at(&dir)
+                .register_days(&mut reg)
+                .unwrap();
+            assert_eq!(n, 2);
+            let (old, rel) = reg.get("telemetry:2026-11-01.bin").expect("registered");
+            // last used at its day's end
+            assert_eq!(
+                (old.kind, old.last_used),
+                (ItemKind::Telemetry, NOV1 + 86_400)
+            );
+            assert_eq!(rel, Path::new("telemetry/2026-11-01.bin"));
+            let pass = forseti::disk::plan::Pass {
+                df: df(400 * GB),
+                trash_pending: 0,
+                idle: true,
+                now: DEC1 + 5 * 86_400,
+            };
+            let plan = sg::plan_pass(&reg, &builtin(500 * GB), &pass, &Default::default());
+            let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(ids, ["telemetry:2026-11-01.bin"]);
+            assert_eq!(plan[0].why, forseti::disk::plan::Why::Age);
+        })
+        .unwrap();
     }
 
     // [D] pure (spec §12): of the sidecar's images the current one, every newer one and the newest older one stay;

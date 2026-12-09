@@ -245,7 +245,7 @@ fn private(target: &str) -> ProxyEvent {
 /// A job's loop for session s1 on a fresh web state; answers the event sender and the step count.
 async fn job_loop(f: &Front, held: bool) -> (mpsc::Sender<ProxyEvent>, watch::Receiver<u64>) {
     let (tx, rx) = mpsc::channel(16);
-    let web = crate::exec::net::job_web(Some(&f.browser_nevers));
+    let web = crate::exec::net::job_web(Some(&f.browser_nevers)).await;
     let (_task, steps, _seen) = start(hub(f, held), "j1", "s1", web, rx).await;
     (tx, steps)
 }
@@ -401,7 +401,7 @@ fn a_settled_card_opens_the_port_for_the_next_request() {
         let up = echo().await;
         let target = format!("host.drgnx.internal:{}", up.port());
         // the job's proxy under the job policy, on a socket in place of the relay's streams
-        let web = crate::exec::net::job_web(Some(&f.browser_nevers));
+        let web = crate::exec::net::job_web(Some(&f.browser_nevers)).await;
         let (ptx, prx) = mpsc::channel(16);
         let handle = proxy::start(
             crate::exec::net::proxy_config(vec![], &[], web.clone()),

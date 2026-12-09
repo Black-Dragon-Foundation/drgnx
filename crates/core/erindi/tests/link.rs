@@ -59,6 +59,23 @@ fn later_socket(dir: &std::path::Path) -> std::path::PathBuf {
     dir.join("drgnx").join("hub-x.sock")
 }
 
+/// TEXT as the file at PATH, written on the `FS` class.
+async fn write_file(path: std::path::PathBuf, text: String) {
+    saman::blocking::FS
+        .run("test:write", move |b| eitri::fs::write(b, path, text))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+/// The text of the file at PATH, read on the `FS` class.
+async fn read_file(path: std::path::PathBuf) -> std::io::Result<String> {
+    saman::blocking::FS
+        .run("test:read", move |b| eitri::fs::read_to_string(b, path))
+        .await
+        .unwrap()
+}
+
 fn method(v: &Value) -> &str {
     v["method"].as_str().unwrap()
 }
@@ -84,7 +101,7 @@ tests! {
 async fn queued_calls_go_in_order_after_hello_keys_only_when_proven() {
     let clock = Manual::default();
     let _on = clock.on_this_thread();
-    let mut stub = Stub::start(false);
+    let mut stub = Stub::start(false).await;
     let hub = open(&stub, opts());
     // queued at once, before the hello can have been answered
     let a = hub.call::<_, Echo>("one", &json!({}), LONG);
@@ -155,7 +172,7 @@ async fn the_editor_reconnects_at_once_when_the_socket_appears_after_the_give_up
         (clock.sleepers() == 0).then_some(())
     })
     .await;
-    let stub = Stub::start_at(&socket, false);
+    let stub = Stub::start_at(&socket, false).await;
     ready(&hub).await;
     assert_eq!(stub.connections(), 1, "one connection, with no timer advanced");
 }
@@ -172,7 +189,7 @@ async fn the_editor_reconnects_at_once_when_the_socket_appears_before_the_give_u
         (clock.sleepers() >= 1).then_some(())
     })
     .await;
-    let stub = Stub::start_at(&socket, false);
+    let stub = Stub::start_at(&socket, false).await;
     ready(&hub).await;
     assert_eq!(stub.connections(), 1);
 }
@@ -194,12 +211,12 @@ async fn an_idle_editor_with_no_hub_wakes_zero_times_after_the_give_up() {
     let folder = socket.parent().unwrap().to_path_buf();
     std::fs::create_dir_all(&folder).unwrap();
     for i in 0..5 {
-        eitri::fs::write(folder.join(format!("other-{i}.txt")), "x").unwrap();
+        write_file(folder.join(format!("other-{i}.txt")), "x".into()).await;
     }
     clock.advance(Duration::from_secs(86_400));
     assert!(matches!(hub.state(), State::GaveUp { .. }), "{:?}", hub.state());
     assert_eq!(hub.dials(), dialled, "a change that is not the socket woke the link");
-    let stub = Stub::start_at(&socket, false);
+    let stub = Stub::start_at(&socket, false).await;
     ready(&hub).await;
     assert_eq!(stub.connections(), 1);
     assert_eq!(hub.dials(), dialled + 1, "one dial, for the socket only");
@@ -208,7 +225,7 @@ async fn an_idle_editor_with_no_hub_wakes_zero_times_after_the_give_up() {
 async fn a_wrong_hub_proof_gets_no_keys() {
     let clock = Manual::default();
     let _on = clock.on_this_thread();
-    let mut stub = Stub::start(true);
+    let mut stub = Stub::start(true).await;
     let hub = open(&stub, opts());
     let queued = hub.call::<_, Echo>("secret", &json!({"key": "k"}), LONG);
     until(&hub, "the proof refused", |s| {
@@ -233,7 +250,7 @@ async fn a_wrong_hub_proof_gets_no_keys() {
 async fn a_call_ends_once_by_its_deadline_and_a_disconnect_ends_the_rest() {
     let clock = Manual::default();
     let _on = clock.on_this_thread();
-    let mut stub = Stub::start(false);
+    let mut stub = Stub::start(false).await;
     let hub = open(&stub, opts());
     ready(&hub).await;
     let slow = hub.call::<_, Echo>("hang", &json!({}), Duration::from_secs(5));
@@ -261,7 +278,7 @@ async fn a_call_ends_once_by_its_deadline_and_a_disconnect_ends_the_rest() {
 async fn one_bad_message_keeps_the_rest() {
     let clock = Manual::default();
     let _on = clock.on_this_thread();
-    let stub = Stub::start(false);
+    let stub = Stub::start(false).await;
     let hub = open(&stub, opts());
     let r = hub
         .call::<_, Echo>("noisy", &json!({}), LONG)
@@ -275,7 +292,7 @@ async fn one_bad_message_keeps_the_rest() {
 async fn eof_without_newline() {
     let clock = Manual::default();
     let _on = clock.on_this_thread();
-    let mut stub = Stub::start(false);
+    let mut stub = Stub::start(false).await;
     let hub = open(&stub, opts());
     ready(&hub).await;
     let call = hub.call::<_, Echo>("hang", &json!({}), LONG);
@@ -292,7 +309,7 @@ async fn eof_without_newline() {
 async fn an_answer_decodes_into_runstav_types_and_an_unknown_key_is_a_typed_error() {
     let clock = Manual::default();
     let _on = clock.on_this_thread();
-    let stub = Stub::start(false);
+    let stub = Stub::start(false).await;
     let hub = open(&stub, opts());
     let heads: Heads = hub.call("bus/heads", &json!({}), LONG).await.unwrap();
     assert!(heads.heads.is_empty());
@@ -333,7 +350,7 @@ async fn a_full_queue_refuses_at_the_caller_and_never_blocks() {
 async fn a_redial_resubscribes_from_the_kept_cursors_before_any_call() {
     let clock = Manual::default();
     let _on = clock.on_this_thread();
-    let mut stub = Stub::start(false);
+    let mut stub = Stub::start(false).await;
     let hub = open(&stub, opts());
     let mut rx = hub.follow(&["settings"]);
     let sub = stub.next().await;
@@ -376,7 +393,7 @@ async fn a_redial_resubscribes_from_the_kept_cursors_before_any_call() {
 async fn an_idle_connection_wakes_zero_times() {
     let clock = Manual::default();
     let _on = clock.on_this_thread();
-    let mut stub = Stub::start(false);
+    let mut stub = Stub::start(false).await;
     let hub = open(&stub, opts());
     let one = hub.call::<_, Echo>("one", &json!({}), LONG);
     one.await.unwrap();
@@ -402,11 +419,11 @@ async fn no_hub_runs_ensure_once_and_never_delays_the_first_frame() {
     let log = dir.join("ensure.log");
     let bins = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let bin = bins.path().join("ratatoskr");
-    eitri::fs::write(
-        &bin,
+    write_file(
+        bin.clone(),
         format!("#!/bin/sh\necho \"$1\" >> '{}'\n", log.display()),
     )
-    .unwrap();
+    .await;
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let hub = Hub::open_at(
         dir.join("none.sock"),
@@ -432,7 +449,7 @@ async fn no_hub_runs_ensure_once_and_never_delays_the_first_frame() {
     assert_eq!(first.1, DialFailure::NoSocket, "{:?}", first.1);
     let first = first.0;
     let text = skuld::wait_until_async("ensure ran", 30, || async {
-        eitri::fs::read_to_string(&log).ok().filter(|t| !t.is_empty())
+        read_file(log.clone()).await.ok().filter(|t| !t.is_empty())
     })
     .await;
     assert_eq!(text, "ensure\n");
@@ -449,6 +466,6 @@ async fn no_hub_runs_ensure_once_and_never_delays_the_first_frame() {
         }
     })
     .await;
-    assert_eq!(eitri::fs::read_to_string(&log).unwrap(), "ensure\n");
+    assert_eq!(read_file(log.clone()).await.unwrap(), "ensure\n");
 }
 }

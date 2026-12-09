@@ -477,7 +477,7 @@ pub(super) async fn wait_owned(port: u16, group: i32, within: Duration) -> villa
         within,
     );
     loop {
-        let owned = crate::clock::blocking(move || super::ports::owned(port, &[group]))
+        let owned = crate::clock::blocking(move |b| super::ports::owned(b, port, &[group]))
             .await
             .map_err(|e| villa::Error::invalid(e.to_string()))??;
         if owned {

@@ -132,7 +132,7 @@ impl LinuxPlatform {
 
     /// The relay sidecar's image, imported from the bundle's `drgnx-px-<arch>-linux-musl` beside this binary if it
     /// isn't there yet (tagged by content: a new bundle is a new image).
-    fn px_image(&self) -> villa::Result<String> {
+    fn px_image(&self, b: &saman::Blocking) -> villa::Result<String> {
         let arch = if std::env::consts::ARCH == "aarch64" {
             "arm64"
         } else {
@@ -148,6 +148,7 @@ impl LinuxPlatform {
         })?;
         let env: Vec<_> = std::env::vars_os().collect();
         ferja::image::ensure_image(
+            b,
             Path::new("podman"),
             &env,
             &ferja::image::image_tar(&px),
@@ -160,10 +161,10 @@ impl LinuxPlatform {
 }
 
 impl Platform for LinuxPlatform {
-    fn machine(&self, now: u64, limits: &Limits) -> io::Result<MachineState> {
+    fn machine(&self, b: &saman::Blocking, now: u64, limits: &Limits) -> io::Result<MachineState> {
         let mut state = self.probe.machine(now, limits)?;
         // what admission reads of the work disk: a read-only flip, a network filesystem, btrfs's unallocated bytes
-        state.disk_health = crate::sync::fs::machine_readings(std::slice::from_ref(&self.root))
+        state.disk_health = crate::sync::fs::machine_readings(b, std::slice::from_ref(&self.root))
             .first()
             .map(|r| r.health())
             .unwrap_or_default();
@@ -184,14 +185,15 @@ impl Platform for LinuxPlatform {
         self.probe.boot_id().unwrap_or_default()
     }
 
-    fn contract(&self) -> Result<Facts, Vec<Missing>> {
-        probe::contract(&self.probe, Path::new("podman"))
+    fn contract(&self, b: &saman::Blocking) -> Result<Facts, Vec<Missing>> {
+        probe::contract(b, &self.probe, Path::new("podman"))
     }
 
     /// Whether linger is on for this user (logind's live answer), so its jobs outlive the link.
-    fn survives_link(&self) -> bool {
+    fn survives_link(&self, b: &saman::Blocking) -> bool {
         let uid = rustix::process::getuid().as_raw().to_string();
         run::limited(
+            b,
             Path::new("loginctl"),
             &["show-user", &uid, "--property=Linger", "--value"],
             &[],
@@ -203,11 +205,11 @@ impl Platform for LinuxPlatform {
     /// podman's caps check (a container's memory, CPU and pid limits take), and `podman` as the feature once they do;
     /// then `gpu` and `kvm` where this user can open them ([`Probe::devices`]), and `account:admin` for an
     /// administrator's login.
-    fn job_runner(&self) -> (Option<String>, Option<String>, Vec<String>) {
+    fn job_runner(&self, b: &saman::Blocking) -> (Option<String>, Option<String>, Vec<String>) {
         let env = crate::tool::tool_env_os(&[]);
         // a `podman info` that took longer than its bound is not known to refuse the caps: it is late, not a refusal
         let (limits, late) =
-            match podman::check_limits(Path::new("podman"), &env, run::SYSTEMCTL_LIMIT) {
+            match podman::check_limits(b, Path::new("podman"), &env, run::SYSTEMCTL_LIMIT) {
                 Ok(_) => (None, None),
                 Err(e) if e.kind() == villa::Kind::Timeout => (None, Some(e.to_string())),
                 Err(e) => (Some(e.to_string()), None),
@@ -225,7 +227,7 @@ impl Platform for LinuxPlatform {
             features.push("build-net-off".into());
         }
         // an administrator's login is taken as any other; the runner list shows what that exposes
-        if probe::is_admin(&probe::own_groups()) {
+        if probe::is_admin(&probe::own_groups(b)) {
             features.push("account:admin".into());
         }
         (limits, late, features)
@@ -246,7 +248,7 @@ impl Platform for LinuxPlatform {
 
     /// The attempt's job slice, its `job.json` (its container's `podman run`), `sleipnir job-exec` in a transient
     /// service.
-    fn launch(&self, req: &LaunchReq) -> villa::Result<(String, u32)> {
+    fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)> {
         let (dir, meta) = (req.dir.as_path(), &req.meta);
         let id = &meta.r.job;
         if !req.env.is_empty() {
@@ -279,6 +281,7 @@ impl Platform for LinuxPlatform {
             },
             (None, Some(host)) => host,
             (None, None) => super::artifacts::prepare(
+                b,
                 &self.root,
                 dir,
                 &req.src,
@@ -370,7 +373,7 @@ impl Platform for LinuxPlatform {
         };
         let parser =
             Parser::from_name(&req.parser).map_err(|e| villa::Error::unavailable(e.message()))?;
-        slices::ensure_tree(SLICE_ROOT, self.profile)?;
+        slices::ensure_tree(b, SLICE_ROOT, self.profile)?;
         // a timing job runs on the island: its slice is under the timing slice, out of the work slice's CPUs
         let slice = if matches!(meta.spec.lane, forseti::Lane::Timing { pinned: Some(_) }) {
             slices::timing_job_slice(SLICE_ROOT, id)?
@@ -379,6 +382,7 @@ impl Platform for LinuxPlatform {
         };
         // the job's slice throttles past its reservation and is killed at its cap, whatever runs in it (§3 #3)
         slices::set(
+            b,
             &slice,
             &slices::job_props(meta.grant.reserve_mib, meta.grant.mem_cap_mib),
         )?;
@@ -403,7 +407,7 @@ impl Platform for LinuxPlatform {
         let relay = if hub_allow.is_none() && keys.is_none() {
             None
         } else {
-            Some(net_helper(&ra, id, &self.px_image()?, keys.is_some())?)
+            Some(net_helper(&ra, id, &self.px_image(b)?, keys.is_some())?)
         };
         let proxy = relay.as_ref().map(|r| r.0.clone());
         let caps = Caps {
@@ -420,7 +424,7 @@ impl Platform for LinuxPlatform {
         // writes itself, or a host stage); the preset's report is read from that layer or from its output folder
         let (overlay, report) = match &plan {
             super::artifacts::Plan::Run(r) if !meta.spec.writes_tree => {
-                let o = crate::linux::overlay::make(dir, "tree")?;
+                let o = crate::linux::overlay::make(b, dir, "tree")?;
                 let report = meta.spec.derived.report.as_deref().map(|rel| {
                     crate::linux::overlay::report_file(
                         rel,
@@ -540,22 +544,25 @@ impl Platform for LinuxPlatform {
         .write(dir)
         .map_err(|e| villa::Error::unavailable(format!("job.json: {e}")))?;
         let name = format!("{}-{id}-{}", self.prefix, meta.r.attempt);
-        let unit = unit::start(&unit::UnitReq {
-            unit: name,
-            id: id.clone(),
-            attempt: meta.r.attempt,
-            slice,
-            runtime_max_s: meta.spec.timeout_s + UNIT_SLACK_S,
-            log,
-            env: vec![],
-            argv: vec![
-                self.exe.display().to_string(),
-                "job-exec".into(),
-                dir.display().to_string(),
-            ],
-            binds_to: None,
-        })?;
-        let pid = run::systemctl_ok(&["show", "--property=MainPID", "--value", &unit])
+        let unit = unit::start(
+            b,
+            &unit::UnitReq {
+                unit: name,
+                id: id.clone(),
+                attempt: meta.r.attempt,
+                slice,
+                runtime_max_s: meta.spec.timeout_s + UNIT_SLACK_S,
+                log,
+                env: vec![],
+                argv: vec![
+                    self.exe.display().to_string(),
+                    "job-exec".into(),
+                    dir.display().to_string(),
+                ],
+                binds_to: None,
+            },
+        )?;
+        let pid = run::systemctl_ok(b, &["show", "--property=MainPID", "--value", &unit])
             .ok()
             .and_then(|p| p.parse::<u32>().ok())
             .unwrap_or(0);
@@ -564,7 +571,12 @@ impl Platform for LinuxPlatform {
 
     /// ARGV in the attempt's own container (its image, source, caches and outputs; no keys, no network), to completion:
     /// its output. A host stage runs it in its folder. Bounded by [`UNITS_LIMIT`].
-    fn list_units(&self, req: &LaunchReq, argv: &[String]) -> villa::Result<String> {
+    fn list_units(
+        &self,
+        b: &saman::Blocking,
+        req: &LaunchReq,
+        argv: &[String],
+    ) -> villa::Result<String> {
         let (dir, meta) = (req.dir.as_path(), &req.meta);
         let id = &meta.r.job;
         let mut m = meta.clone();
@@ -578,6 +590,7 @@ impl Platform for LinuxPlatform {
             self.build_net_off,
         );
         let plan = super::artifacts::prepare(
+            b,
             &self.root,
             dir,
             &req.src,
@@ -607,9 +620,9 @@ impl Platform for LinuxPlatform {
                             program.clone(),
                         ];
                         args.extend(rest.iter().cloned());
-                        run::limited(Path::new("sh"), &args, &env, UNITS_LIMIT)?
+                        run::limited(b, Path::new("sh"), &args, &env, UNITS_LIMIT)?
                     }
-                    None => run::limited(Path::new(program), rest, &env, UNITS_LIMIT)?,
+                    None => run::limited(b, Path::new(program), rest, &env, UNITS_LIMIT)?,
                 }
             }
             super::artifacts::Plan::Run(r) => {
@@ -620,7 +633,7 @@ impl Platform for LinuxPlatform {
                 };
                 let caps = job_caps(&m.grant, image, req.pins.clone());
                 // the listing writes its tree as the stage does (`cargo metadata` may make a lock): its own layer
-                let units_layer = crate::linux::overlay::make(dir, "units")?;
+                let units_layer = crate::linux::overlay::make(b, dir, "units")?;
                 let creq = ContainerReq {
                     features: vec![],
                     image: r.image.clone(),
@@ -657,9 +670,10 @@ impl Platform for LinuxPlatform {
                 }
                 let name = podman::name_of(&ra.name_prefix, id)
                     .map_err(|r| villa::Error::invalid(r.message))?;
-                let out = run::limited(Path::new("podman"), &args, &[], UNITS_LIMIT);
+                let out = run::limited(b, Path::new("podman"), &args, &[], UNITS_LIMIT);
                 // the listing's container is gone before the job's own starts under the same name
                 if let Err(e) = run::limited(
+                    b,
                     Path::new("podman"),
                     &["rm", "-f", &name],
                     &[],
@@ -667,7 +681,7 @@ impl Platform for LinuxPlatform {
                 ) {
                     annall::eline!("sleipnir serve: the units container {name}: {e}");
                 }
-                crate::linux::overlay::remove(&units_layer);
+                crate::linux::overlay::remove(b, &units_layer);
                 out?
             }
         };
@@ -689,13 +703,14 @@ impl Platform for LinuxPlatform {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    fn active(&self, unit: &str) -> bool {
-        unit::active(unit)
+    fn active(&self, b: &saman::Blocking, unit: &str) -> bool {
+        unit::active(b, unit)
     }
 
-    fn kill(&self, id: &str) -> villa::Result<()> {
+    fn kill(&self, b: &saman::Blocking, id: &str) -> villa::Result<()> {
         let name = self.container(id);
         run::limited(
+            b,
             Path::new("podman"),
             &["kill", &name],
             &[],
@@ -705,17 +720,23 @@ impl Platform for LinuxPlatform {
         .map_err(|e| villa::Error::unavailable(format!("podman kill {name}: {e}")))
     }
 
-    fn pause(&self, id: &str) -> villa::Result<()> {
-        resize::pause(&self.container(id))
+    fn pause(&self, b: &saman::Blocking, id: &str) -> villa::Result<()> {
+        resize::pause(b, &self.container(id))
     }
 
-    fn unpause(&self, id: &str) -> villa::Result<()> {
-        resize::unpause(&self.container(id))
+    fn unpause(&self, b: &saman::Blocking, id: &str) -> villa::Result<()> {
+        resize::unpause(b, &self.container(id))
     }
 
     /// The slice's `memory.current` (its container and job-exec) sorts out the jobs well under the cap; the
     /// container's own reading is what a grow judges.
-    fn grow_candidate(&self, id: &str, cap_mib: u64, max_mib: u64) -> Option<Sized> {
+    fn grow_candidate(
+        &self,
+        b: &saman::Blocking,
+        id: &str,
+        cap_mib: u64,
+        max_mib: u64,
+    ) -> Option<Sized> {
         let near = self
             .slice_of(id)
             .ok()
@@ -725,7 +746,7 @@ impl Platform for LinuxPlatform {
             return None;
         }
         let container = self.container(id);
-        let current_mib = resize::container_cgroup(&container)
+        let current_mib = resize::container_cgroup(b, &container)
             .and_then(|cg| resize::current_mib(&cg))
             .ok()?;
         Some(Sized {
@@ -738,23 +759,23 @@ impl Platform for LinuxPlatform {
         })
     }
 
-    fn resize(&self, r: &Resize) -> villa::Result<()> {
-        resize::apply(r)
+    fn resize(&self, b: &saman::Blocking, r: &Resize) -> villa::Result<()> {
+        resize::apply(b, r)
     }
 
     fn weight_unit(&self, id: &str) -> Option<String> {
         self.slice_of(id).ok()
     }
 
-    fn set_weight(&self, unit: &str, w: u32) -> villa::Result<()> {
-        resize::set_weight(unit, w)
+    fn set_weight(&self, b: &saman::Blocking, unit: &str, w: u32) -> villa::Result<()> {
+        resize::set_weight(b, unit, w)
     }
 
-    fn set_io_weight(&self, unit: &str, w: u32) -> villa::Result<()> {
-        crate::linux::slices::set(unit, &[("IOWeight", w.to_string())])
+    fn set_io_weight(&self, b: &saman::Blocking, unit: &str, w: u32) -> villa::Result<()> {
+        crate::linux::slices::set(b, unit, &[("IOWeight", w.to_string())])
     }
 
-    fn io_cap(&self, id: &str, mbps: Option<f64>) -> villa::Result<()> {
+    fn io_cap(&self, b: &saman::Blocking, id: &str, mbps: Option<f64>) -> villa::Result<()> {
         let mountinfo = eitri::read_string(
             std::path::Path::new("/proc/self/mountinfo"),
             eitri::SMALL_FILE,
@@ -768,7 +789,7 @@ impl Platform for LinuxPlatform {
         let dev = crate::linux::io::device_of(&sys, &self.root).ok_or_else(|| {
             villa::Error::unavailable("the runner's folder is on no block device".to_string())
         })?;
-        let (max, _) = crate::linux::io::files(&resize::container_cgroup(&self.container(id))?);
+        let (max, _) = crate::linux::io::files(&resize::container_cgroup(b, &self.container(id))?);
         let line = match mbps {
             Some(m) => crate::linux::io::max_line(&dev, m),
             None => crate::linux::io::lift_line(&dev),
@@ -802,8 +823,8 @@ impl Platform for LinuxPlatform {
         Ok(())
     }
 
-    fn island(&self, on: Option<&str>) -> villa::Result<()> {
-        let by_systemd = self.probe.cpuset_by_systemd()?;
+    fn island(&self, b: &saman::Blocking, on: Option<&str>) -> villa::Result<()> {
+        let by_systemd = self.probe.cpuset_by_systemd(b)?;
         let rest = match on {
             None => String::new(),
             Some(island) => {
@@ -817,6 +838,7 @@ impl Platform for LinuxPlatform {
             }
         };
         slices::island_on(
+            b,
             &self.probe.manager,
             SLICE_ROOT,
             on.map(|i| (i, rest.as_str())),
@@ -826,17 +848,21 @@ impl Platform for LinuxPlatform {
         .map(|_| ())
     }
 
-    fn cleanup_pass(&self, root: &Path, owner: &cleanup::Owner) -> Box<dyn FnOnce() + Send> {
+    fn cleanup_pass(
+        &self,
+        root: &Path,
+        owner: &cleanup::Owner,
+    ) -> Box<dyn FnOnce(&saman::Blocking) + Send> {
         let (prefix, hub_id, root) = (self.prefix.clone(), self.hub_id.clone(), root.to_path_buf());
         let owner = cleanup::OwnerBuf::of(owner);
-        Box::new(move || {
+        Box::new(move |b| {
             let seen = cleanup::Seen {
-                containers: cleanup::containers(&prefix, &hub_id),
-                units: cleanup::units(&prefix),
-                folders: attempts::scan(&root, &unit::active),
-                slices: cleanup::slices(crate::serve::SLICE_ROOT),
+                containers: cleanup::containers(b, &prefix, &hub_id),
+                units: cleanup::units(b, &prefix),
+                folders: attempts::scan(&root, &|u| unit::active(b, u)),
+                slices: cleanup::slices(b, crate::serve::SLICE_ROOT),
             };
-            cleanup::apply(&cleanup::plan(&owner.owner(), &seen));
+            cleanup::apply(b, &cleanup::plan(&owner.owner(), &seen));
         })
     }
 
@@ -870,8 +896,8 @@ impl Platform for LinuxPlatform {
         unallocated(Path::new("/sys/fs/btrfs"), name)
     }
 
-    fn fs_readings(&self, roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
-        crate::sync::fs::machine_readings(roots)
+    fn fs_readings(&self, b: &saman::Blocking, roots: &[PathBuf]) -> Vec<forseti::disk::FsReading> {
+        crate::sync::fs::machine_readings(b, roots)
     }
 
     fn storage(&self) -> super::Storage {
@@ -884,20 +910,22 @@ impl Platform for LinuxPlatform {
 
     fn artifact_done(
         &self,
+        b: &saman::Blocking,
         dir: &Path,
         spec: &forseti::JobSpec,
         passed: bool,
     ) -> villa::Result<super::ArtifactEnd> {
-        super::artifacts::done(&self.root, dir, spec, passed)
+        super::artifacts::done(b, &self.root, dir, spec, passed)
     }
 
     fn attempt_ended(
         &self,
+        b: &saman::Blocking,
         dir: &Path,
         spec: &forseti::JobSpec,
         attempt: &str,
     ) -> villa::Result<()> {
-        super::artifacts::attempt_ended(&self.root, dir, spec, attempt)
+        super::artifacts::attempt_ended(b, &self.root, dir, spec, attempt)
     }
 
     fn max_slots(&self) -> u32 {

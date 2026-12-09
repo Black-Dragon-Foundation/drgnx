@@ -228,7 +228,7 @@ mod tests {
     fn a_panicked_owner_reads_dead() {
         let beat = Beat::new("t-dead", &["work"], Duration::from_secs(1), true);
         let b = beat.clone();
-        let owner = crate::spawn_thread("t-owner", move || {
+        let owner = crate::spawn_thread("t-owner", move |_| {
             let _guard = b.guard();
             b.busy(0);
             panic!("the owner panics on purpose");
@@ -239,7 +239,7 @@ mod tests {
 
         let fine = Beat::new("t-fine", &["work"], Duration::from_secs(1), true);
         let f = fine.clone();
-        let owner = crate::spawn_thread("t-owner", move || {
+        let owner = crate::spawn_thread("t-owner", move |_| {
             let _guard = f.guard();
             f.busy(0);
         })

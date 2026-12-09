@@ -28,7 +28,7 @@ pub struct Host {
 
 impl Host {
     /// This machine's facts.
-    pub fn read() -> Host {
+    pub fn read(b: &saman::Blocking) -> Host {
         let mut render_nodes: Vec<(PathBuf, bool)> = std::fs::read_dir("/dev/dri")
             .into_iter()
             .flatten()
@@ -55,7 +55,7 @@ impl Host {
             .count();
         let groups = Command::new("id")
             .arg("-Gn")
-            .output()
+            .output(b)
             .ok()
             .map(|o| {
                 String::from_utf8_lossy(&o.stdout)
@@ -163,10 +163,13 @@ pub fn lib_path(server: &Path) -> std::ffi::OsString {
 }
 
 /// The text of `SERVER --list-devices` (stdout and stderr), empty when it did not run.
-pub fn list_devices(server: &Path) -> String {
-    ask(Command::new(server)
-        .arg("--list-devices")
-        .env("LD_LIBRARY_PATH", lib_path(server)))
+pub fn list_devices(b: &saman::Blocking, server: &Path) -> String {
+    ask(
+        b,
+        Command::new(server)
+            .arg("--list-devices")
+            .env("LD_LIBRARY_PATH", lib_path(server)),
+    )
     .map(|(o, e)| format!("{o}\n{e}"))
     .unwrap_or_default()
 }
@@ -307,8 +310,8 @@ pub fn section_lines(v: &Value) -> String {
 
 /// Runs CMD with a limit of [`ASK_WAIT`]: its stdout and (the tail of) its stderr, or none when it could not start or
 /// did not finish (its process group is ended at the limit).
-fn ask(cmd: &mut Command) -> Option<(String, String)> {
-    let out = cmd.deadline(ASK_WAIT).output().ok()?;
+fn ask(b: &saman::Blocking, cmd: &mut Command) -> Option<(String, String)> {
+    let out = cmd.deadline(ASK_WAIT).output(b).ok()?;
     Some((
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -333,24 +336,26 @@ fn software(line: &str) -> bool {
 
 /// Checks SERVER (a `llama-server`) built for BACKEND (`vulkan`, `rocm`, `cuda`, `metal`) against HOST. LDD is the
 /// program that lists libraries.
-pub fn check(server: &Path, backend: &str, ldd: &Path, host: &Host) -> Report {
+pub fn check(b: &saman::Blocking, server: &Path, backend: &str, ldd: &Path, host: &Host) -> Report {
     let mut r = Report::default();
     let missing = |name: &str, r: &mut Report| {
         if !r.missing_libs.iter().any(|m| m == name) {
             r.missing_libs.push(name.to_owned());
         }
     };
-    if let Some((out, _)) = ask(Command::new(ldd)
-        .arg(server)
-        .env("LD_LIBRARY_PATH", lib_path(server)))
-    {
+    if let Some((out, _)) = ask(
+        b,
+        Command::new(ldd)
+            .arg(server)
+            .env("LD_LIBRARY_PATH", lib_path(server)),
+    ) {
         for l in out.lines().filter(|l| l.contains("=> not found")) {
             if let Some(name) = l.split_whitespace().next() {
                 missing(name, &mut r);
             }
         }
     }
-    let text = list_devices(server);
+    let text = list_devices(b, server);
     for l in text.lines() {
         if let Some(rest) = l.split_once("error while loading shared libraries: ")
             && let Some((name, _)) = rest.1.split_once(':')
@@ -438,9 +443,9 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     /// A script named NAME in DIR that prints BODY's lines (a fake engine or `ldd`).
-    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    fn script(b: &saman::Blocking, dir: &Path, name: &str, body: &str) -> PathBuf {
         let p = dir.join(name);
-        eitri::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        eitri::fs::write(b, &p, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }
@@ -458,41 +463,46 @@ mod tests {
 
     #[test]
     fn a_missing_library_is_named() {
+        saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let ldd = script(
+        let ldd = script(b,
             d.path(),
             "ldd",
             "echo '\tlibssl.so.3 => not found'; echo '\tlibc.so.6 => /lib64/libc.so.6 (0x1)'; echo '\tlibcrypto.so.3 => not found'",
         );
-        let server = script(d.path(), "llama-server", "echo 'Available devices:'");
-        let r = check(&server, "vulkan", &ldd, &gpu_host());
+        let server = script(b, d.path(), "llama-server", "echo 'Available devices:'");
+        let r = check(b, &server, "vulkan", &ldd, &gpu_host());
         assert_eq!(r.missing_libs, ["libssl.so.3", "libcrypto.so.3"]);
+    }).unwrap();
     }
 
     #[test]
     fn a_loader_error_names_the_library_too() {
+        saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let ldd = script(d.path(), "ldd", CLEAN_LDD);
-        let server = script(
+        let ldd = script(b, d.path(), "ldd", CLEAN_LDD);
+        let server = script(b,
             d.path(),
             "llama-server",
             "echo 'llama-server: error while loading shared libraries: libssl.so.3: cannot open shared object file: No such file or directory' >&2; exit 127",
         );
-        let r = check(&server, "vulkan", &ldd, &gpu_host());
+        let r = check(b, &server, "vulkan", &ldd, &gpu_host());
         assert_eq!(r.missing_libs, ["libssl.so.3"]);
         assert!(!r.gpu);
+    }).unwrap();
     }
 
     #[test]
     fn the_device_and_backend_in_use_are_named() {
+        saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let ldd = script(d.path(), "ldd", CLEAN_LDD);
-        let server = script(
+        let ldd = script(b, d.path(), "ldd", CLEAN_LDD);
+        let server = script(b,
             d.path(),
             "llama-server",
             "echo 'Available devices:'; echo '  ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 24400 MiB free)'",
         );
-        let r = check(&server, "rocm", &ldd, &gpu_host());
+        let r = check(b, &server, "rocm", &ldd, &gpu_host());
         assert!(r.gpu, "{r:?}");
         assert_eq!(r.backend.as_deref(), Some("ROCm"));
         assert_eq!(
@@ -501,124 +511,145 @@ mod tests {
         );
         assert!(r.why_not.is_empty());
         assert!(r.lines().contains("ROCm on ROCm0: AMD Radeon RX 7900 XTX"));
+    }).unwrap();
     }
 
     #[test]
     fn the_engine_runs_with_its_own_folder_on_the_library_path() {
-        let d = tempfile::tempdir().unwrap();
-        let ldd = script(d.path(), "ldd", CLEAN_LDD);
-        let server = script(
-            d.path(),
-            "llama-server",
-            "echo 'Available devices:'; echo \"  Vulkan0: seen via $LD_LIBRARY_PATH\"",
-        );
-        let r = check(&server, "vulkan", &ldd, &gpu_host());
-        assert_eq!(
-            r.devices,
-            [format!("Vulkan0: seen via {}", d.path().display())]
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let ldd = script(b, d.path(), "ldd", CLEAN_LDD);
+            let server = script(
+                b,
+                d.path(),
+                "llama-server",
+                "echo 'Available devices:'; echo \"  Vulkan0: seen via $LD_LIBRARY_PATH\"",
+            );
+            let r = check(b, &server, "vulkan", &ldd, &gpu_host());
+            assert_eq!(
+                r.devices,
+                [format!("Vulkan0: seen via {}", d.path().display())]
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_software_rasteriser_is_not_a_gpu() {
+        saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let ldd = script(d.path(), "ldd", CLEAN_LDD);
-        let server = script(
+        let ldd = script(b, d.path(), "ldd", CLEAN_LDD);
+        let server = script(b,
             d.path(),
             "llama-server",
             "echo 'Available devices:'; echo '  Vulkan0: llvmpipe (LLVM 19.1.0, 256 bits) (31000 MiB)'",
         );
-        let r = check(&server, "vulkan", &ldd, &gpu_host());
+        let r = check(b, &server, "vulkan", &ldd, &gpu_host());
         assert!(!r.gpu);
         assert_eq!(r.backend, None);
         assert!(!r.why_not.is_empty());
+    }).unwrap();
     }
 
     #[test]
     fn no_kfd_is_why_rocm_has_no_gpu() {
-        let d = tempfile::tempdir().unwrap();
-        let ldd = script(d.path(), "ldd", CLEAN_LDD);
-        let server = script(d.path(), "llama-server", "echo 'Available devices:'");
-        let host = Host {
-            kfd: false,
-            ..gpu_host()
-        };
-        let r = check(&server, "rocm", &ldd, &host);
-        assert!(!r.gpu);
-        assert!(
-            r.why_not.iter().any(|w| w.contains("/dev/kfd")),
-            "{:?}",
-            r.why_not
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let ldd = script(b, d.path(), "ldd", CLEAN_LDD);
+            let server = script(b, d.path(), "llama-server", "echo 'Available devices:'");
+            let host = Host {
+                kfd: false,
+                ..gpu_host()
+            };
+            let r = check(b, &server, "rocm", &ldd, &host);
+            assert!(!r.gpu);
+            assert!(
+                r.why_not.iter().any(|w| w.contains("/dev/kfd")),
+                "{:?}",
+                r.why_not
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn no_vulkan_driver_is_why_vulkan_has_no_gpu() {
-        let d = tempfile::tempdir().unwrap();
-        let ldd = script(d.path(), "ldd", CLEAN_LDD);
-        let server = script(d.path(), "llama-server", "echo 'Available devices:'");
-        let host = Host {
-            vulkan_icds: 0,
-            ..gpu_host()
-        };
-        let r = check(&server, "vulkan", &ldd, &host);
-        assert!(
-            r.why_not.iter().any(|w| w.contains("Vulkan driver")),
-            "{:?}",
-            r.why_not
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let ldd = script(b, d.path(), "ldd", CLEAN_LDD);
+            let server = script(b, d.path(), "llama-server", "echo 'Available devices:'");
+            let host = Host {
+                vulkan_icds: 0,
+                ..gpu_host()
+            };
+            let r = check(b, &server, "vulkan", &ldd, &host);
+            assert!(
+                r.why_not.iter().any(|w| w.contains("Vulkan driver")),
+                "{:?}",
+                r.why_not
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_node_the_user_cannot_open_names_the_groups() {
-        let d = tempfile::tempdir().unwrap();
-        let ldd = script(d.path(), "ldd", CLEAN_LDD);
-        let server = script(d.path(), "llama-server", "echo 'Available devices:'");
-        let host = Host {
-            render_nodes: vec![(PathBuf::from("/dev/dri/renderD128"), false)],
-            groups: vec!["users".into()],
-            ..gpu_host()
-        };
-        let r = check(&server, "vulkan", &ldd, &host);
-        let w = r.why_not.join("\n");
-        assert!(
-            w.contains("renderD128") && w.contains("render") && w.contains("video"),
-            "{w}"
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let ldd = script(b, d.path(), "ldd", CLEAN_LDD);
+            let server = script(b, d.path(), "llama-server", "echo 'Available devices:'");
+            let host = Host {
+                render_nodes: vec![(PathBuf::from("/dev/dri/renderD128"), false)],
+                groups: vec!["users".into()],
+                ..gpu_host()
+            };
+            let r = check(b, &server, "vulkan", &ldd, &host);
+            let w = r.why_not.join("\n");
+            assert!(
+                w.contains("renderD128") && w.contains("render") && w.contains("video"),
+                "{w}"
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn no_render_node_is_named() {
-        let d = tempfile::tempdir().unwrap();
-        let ldd = script(d.path(), "ldd", CLEAN_LDD);
-        let server = script(d.path(), "llama-server", "echo 'Available devices:'");
-        let host = Host {
-            render_nodes: vec![],
-            ..gpu_host()
-        };
-        let r = check(&server, "vulkan", &ldd, &host);
-        assert!(
-            r.why_not.iter().any(|w| w.contains("/dev/dri")),
-            "{:?}",
-            r.why_not
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let ldd = script(b, d.path(), "ldd", CLEAN_LDD);
+            let server = script(b, d.path(), "llama-server", "echo 'Available devices:'");
+            let host = Host {
+                render_nodes: vec![],
+                ..gpu_host()
+            };
+            let r = check(b, &server, "vulkan", &ldd, &host);
+            assert!(
+                r.why_not.iter().any(|w| w.contains("/dev/dri")),
+                "{:?}",
+                r.why_not
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_driver_too_old_is_named_from_the_engine_log() {
+        saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let ldd = script(d.path(), "ldd", CLEAN_LDD);
-        let server = script(
+        let ldd = script(b, d.path(), "ldd", CLEAN_LDD);
+        let server = script(b,
             d.path(),
             "llama-server",
             "echo 'ggml_cuda_init: failed to initialize CUDA: CUDA driver version is insufficient for CUDA runtime version' >&2; echo 'Available devices:'",
         );
-        let r = check(&server, "cuda", &ldd, &gpu_host());
+        let r = check(b, &server, "cuda", &ldd, &gpu_host());
         assert!(!r.gpu);
         assert!(
             r.why_not.iter().any(|w| w.contains("driver is too old")),
             "{:?}",
             r.why_not
         );
+    }).unwrap();
     }
 }

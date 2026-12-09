@@ -11,12 +11,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// A bundle folder whose `sleipnir` appends `PID ARGS` to a marker and then runs BODY; the marker's path.
-fn bundle(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
+fn bundle(b: &saman::Blocking, dir: &Path, body: &str) -> (PathBuf, PathBuf) {
     let arch = dir.join("bundles").join(std::env::consts::ARCH);
     std::fs::create_dir_all(&arch).unwrap();
     let marker = dir.join("marker");
     let sleipnir = arch.join("sleipnir");
     eitri::fs::write(
+        b,
         &sleipnir,
         format!(
             "#!/bin/sh\necho \"$$ $*\" >> '{}'\n{body}\n",
@@ -29,8 +30,8 @@ fn bundle(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
 }
 
 /// The lines of the marker (one per start of the child).
-fn starts(marker: &Path) -> Vec<String> {
-    eitri::fs::read_to_string(marker)
+fn starts(b: &saman::Blocking, marker: &Path) -> Vec<String> {
+    eitri::fs::read_to_string(b, marker)
         .unwrap_or_default()
         .lines()
         .map(str::to_string)

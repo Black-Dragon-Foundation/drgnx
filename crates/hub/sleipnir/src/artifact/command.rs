@@ -133,8 +133,9 @@ mod tests {
     use std::time::Duration;
 
     /// Runs ARGV (its first word a program) as the container would, and says how it ended.
-    fn run(argv: &[String]) -> std::process::ExitStatus {
+    fn run(b: &saman::Blocking, argv: &[String]) -> std::process::ExitStatus {
         crate::tool::limited(
+            b,
             Path::new(&argv[0]),
             &argv[1..],
             &[],
@@ -161,51 +162,57 @@ mod tests {
     // [D] tmpfs root
     #[test]
     fn a_failed_step_stops_the_rest_and_commits_nothing() {
-        let t = tempfile::tempdir().unwrap();
-        let d = |n: &str| t.path().join(n).display().to_string();
-        let steps = vec![
-            step(&["touch", &d("one")]),
-            step(&["false"]),
-            step(&["touch", &d("three")]),
-        ];
-        let argv = container_argv(&steps, &ctx()).unwrap();
-        assert_eq!(&argv[..2], ["/bin/sh", "-ec"]);
-        let status = run(&argv);
-        assert_eq!(
-            status.code(),
-            Some(1),
-            "the failing step's status is the job's"
-        );
-        assert!(t.path().join("one").exists(), "the step before it ran");
-        assert!(
-            !t.path().join("three").exists(),
-            "the step after it never ran"
-        );
-        // and the build commits nothing
-        let root = t.path().join("runner");
-        fs::create_dir_all(&root).unwrap();
-        let store = Store::at(&root);
-        let mut reg = Register::open(&root).unwrap();
-        let k = ArtifactKey("e".repeat(64));
-        let part = store
-            .begin("p", Variant::Gate, "command", &k)
-            .unwrap()
-            .part()
-            .unwrap();
-        let got = finish(part, false, t.path(), None, &mut reg, 1).unwrap();
-        assert_eq!(got, None);
-        assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
-        assert!(reg.items().is_empty());
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let d = |n: &str| t.path().join(n).display().to_string();
+            let steps = vec![
+                step(&["touch", &d("one")]),
+                step(&["false"]),
+                step(&["touch", &d("three")]),
+            ];
+            let argv = container_argv(&steps, &ctx()).unwrap();
+            assert_eq!(&argv[..2], ["/bin/sh", "-ec"]);
+            let status = run(b, &argv);
+            assert_eq!(
+                status.code(),
+                Some(1),
+                "the failing step's status is the job's"
+            );
+            assert!(t.path().join("one").exists(), "the step before it ran");
+            assert!(
+                !t.path().join("three").exists(),
+                "the step after it never ran"
+            );
+            // and the build commits nothing
+            let root = t.path().join("runner");
+            fs::create_dir_all(&root).unwrap();
+            let store = Store::at(&root);
+            let mut reg = Register::open(&root).unwrap();
+            let k = ArtifactKey("e".repeat(64));
+            let part = store
+                .begin("p", Variant::Gate, "command", &k)
+                .unwrap()
+                .part()
+                .unwrap();
+            let got = finish(part, false, t.path(), None, &mut reg, 1).unwrap();
+            assert_eq!(got, None);
+            assert_eq!(store.path("p", Variant::Gate, "command", &k), None);
+            assert!(reg.items().is_empty());
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_step_is_an_argv_never_shell_text() {
-        let t = tempfile::tempdir().unwrap();
-        let hit = t.path().join("injected");
-        let word = format!("a'; touch {}; echo '", hit.display());
-        let argv = container_argv(&[step(&["echo", &word])], &ctx()).unwrap();
-        assert!(run(&argv).success());
-        assert!(!hit.exists(), "a quote in a word closed nothing");
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let hit = t.path().join("injected");
+            let word = format!("a'; touch {}; echo '", hit.display());
+            let argv = container_argv(&[step(&["echo", &word])], &ctx()).unwrap();
+            assert!(run(b, &argv).success());
+            assert!(!hit.exists(), "a quote in a word closed nothing");
+        })
+        .unwrap();
     }
 
     #[test]

@@ -13,14 +13,19 @@ pub async fn detect() -> Result<Sandbox, Refusal> {
     // asked at every launch (fresh over cached: a bubblewrap installed or lost since is seen); the probe's status is read
     // blocking: on a thread and a runtime of its own, never a hub worker
     let tier = pick(|tier| async move {
-        clock::blocking(move || check_blocking(tier, None, CHECK_TIMEOUT))
+        clock::blocking(move |_b| check_blocking(tier, None, CHECK_TIMEOUT))
             .await
             .unwrap_or_else(|e| gleipnir::check::Check::failed(format!("the check: {e}"), None))
     })
     .await?;
     let sb = Sandbox::detect(tier, helper, None)?;
     #[cfg(target_os = "macos")]
-    let sb = sb.with_mac(crate::mac_context());
+    let sb = sb.with_mac(
+        saman::blocking::FS
+            .run("dromi-mac-context", |b| crate::mac_context(b))
+            .await
+            .unwrap_or_default(),
+    );
     Ok(sb)
 }
 

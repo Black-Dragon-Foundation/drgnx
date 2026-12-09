@@ -167,7 +167,9 @@ impl StreamPort for NoHub {
 fn folding_calls_no_hub_method() {
     let sb = raun::Sandbox::new();
     let path = sb.home().join("a.rs");
-    eitri::fs::write(&path, CODE.as_bytes()).expect("a file in the sandbox");
+    saman::entry(|b| eitri::fs::write(b, &path, CODE.as_bytes()))
+        .expect("a thread no runtime owns")
+        .expect("a file in the sandbox");
     let hub = NoHub {
         calls: AtomicUsize::new(0),
         root: sb.home().join("journals"),

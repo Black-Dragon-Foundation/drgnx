@@ -76,7 +76,7 @@ impl Mock {
         let (ready, started) = std::sync::mpsc::channel();
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
         // the child lives on a thread of its own: `TestChild` runs a reactor, which a test's runtime cannot host
-        let keeper = saman::spawn_thread("mock-child", move || {
+        let keeper = saman::spawn_thread("mock-child", move |_b| {
             let mut child = raun::proc::TestChild::start(
                 &mock_bin(),
                 &[
@@ -109,7 +109,7 @@ impl Mock {
             .unwrap_or_else(|| panic!("ratatoskr-mock said {line:?}"));
         // the rest of its stdout, line by line, until it ends with the process
         let (tx, said) = mpsc::unbounded_channel();
-        saman::spawn_thread("mock-stdout", move || {
+        saman::spawn_thread("mock-stdout", move |_b| {
             for line in out.lines().map_while(Result::ok) {
                 if tx.send(line).is_err() {
                     break;

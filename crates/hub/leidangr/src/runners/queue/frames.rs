@@ -294,7 +294,13 @@ impl Queue {
     }
 
     /// The link event EV of [`Msg::Link`] over ST at NOW: what it ended is the outcomes.
-    pub(super) fn link_in(&self, st: &mut Core, ev: LinkEvent, now: u64) -> Vec<Outcome> {
+    pub(super) fn link_in(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        ev: LinkEvent,
+        now: u64,
+    ) -> Vec<Outcome> {
         let mut out = vec![];
         // any event of a link is the runner heard (a `Lost` or `Bye` too: it was heard until then)
         let heard = match &ev {
@@ -329,9 +335,9 @@ impl Queue {
             }
             LinkEvent::Lost { runner, why } => {
                 tracing::info!("runners: {runner}: the link is lost ({why})");
-                self.link_lost(st, &runner, now, &mut out);
+                self.link_lost(b, st, &runner, now, &mut out);
             }
-            LinkEvent::Bye { runner } => self.link_lost(st, &runner, now, &mut out),
+            LinkEvent::Bye { runner } => self.link_lost(b, st, &runner, now, &mut out),
             LinkEvent::Frame {
                 runner,
                 link,
@@ -339,7 +345,7 @@ impl Queue {
             } => {
                 // an artifact's frame is the copies' ([`Queue::artifact_frame`]); the rest are the jobs' and the runner's
                 if let Some(f) = self.artifact_frame(st, &runner, link, frame, now) {
-                    self.frame(st, &runner, f, now, &mut out);
+                    self.frame(b, st, &runner, f, now, &mut out);
                 }
             }
         }
@@ -427,7 +433,14 @@ impl Queue {
         st.refresh_routes(job);
     }
 
-    fn link_lost(&self, st: &mut Core, runner: &str, now: u64, out: &mut Vec<Outcome>) {
+    fn link_lost(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        runner: &str,
+        now: u64,
+        out: &mut Vec<Outcome>,
+    ) {
         st.telemetry.lost(runner);
         Self::probe_may_end(st, runner);
         Self::never_may_end(st, runner);
@@ -479,7 +492,7 @@ impl Queue {
             },
         );
         let jobs = jobs_of(&effects);
-        self.apply(st, effects, now, out);
+        self.apply(b, st, effects, now, out);
         if let Some(job) = canary {
             self.dropped_canary(st, &job, now);
         }
@@ -496,7 +509,15 @@ impl Queue {
         }
     }
 
-    fn frame(&self, st: &mut Core, runner: &str, f: Frame, now: u64, out: &mut Vec<Outcome>) {
+    fn frame(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        runner: &str,
+        f: Frame,
+        now: u64,
+        out: &mut Vec<Outcome>,
+    ) {
         self.watch.frame(runner, &f, now);
         let ev = match f {
             Frame::HelloOk {
@@ -606,7 +627,7 @@ impl Queue {
                 if current && !is_canary(&job) {
                     tracing::info!("runners: {runner} refused job {job}: {why}");
                 }
-                self.apply(st, effects, now, out);
+                self.apply(b, st, effects, now, out);
                 Self::put_attempts(st, &job);
                 if is_canary(&job) {
                     // a check's canary refused (the runner busy): offered again
@@ -638,7 +659,7 @@ impl Queue {
                 refs,
             } => {
                 if st.attempts.frame_ok(runner, &r) == Some(false) {
-                    self.sync_need(st, runner, &r, &blobs, commit, &refs, now);
+                    self.sync_need(b, st, runner, &r, &blobs, commit, &refs, now);
                 }
                 return;
             }
@@ -694,7 +715,7 @@ impl Queue {
                         r,
                     },
                 );
-                self.apply(st, effects, now, out);
+                self.apply(b, st, effects, now, out);
                 // the attempt runs: the store says so, so a restart reads `running`, never `offered`
                 self.sync_phase(st, &job, now, out);
                 Self::put_attempts(st, &job);
@@ -759,7 +780,7 @@ impl Queue {
                 let job = r.job.clone();
                 // a probe may have ended there: what it refused for full probe slots is offered again
                 Self::probe_may_end(st, runner);
-                self.end_redaction(st, runner, &r);
+                self.end_redaction(b, st, runner, &r);
                 let late = st.attempts.frame_ok(runner, &r) == Some(true)
                     || st
                         .attempts
@@ -783,7 +804,7 @@ impl Queue {
                         st,
                         "a late result kept",
                         move || {
-                            if let Err(e) = eitri::fs::write(&path, text) {
+                            if let Err(e) = eitri::fs::write(b, &path, text) {
                                 tracing::warn!("runners: {}: {e}", path.display());
                             }
                         },
@@ -803,7 +824,7 @@ impl Queue {
                     rr.session.send(Frame::Done { r });
                 }
                 Self::put_attempts(st, &job);
-                self.apply(st, effects, now, out);
+                self.apply(b, st, effects, now, out);
                 return;
             }
             Frame::Returned {
@@ -827,7 +848,7 @@ impl Queue {
                         kept,
                         bytes: &bytes,
                     };
-                    if let Err(e) = self.returned_piece(&r, piece) {
+                    if let Err(e) = self.returned_piece(b, &r, piece) {
                         tracing::warn!("runners: {runner}: {} returned {what}: {e}", r.job);
                     }
                 }
@@ -917,7 +938,7 @@ impl Queue {
         let whole = matches!(ev, AEvent::Hello { .. } | AEvent::Preempting { .. });
         let effects = st.attempts.step(now, ev);
         let jobs = jobs_of(&effects);
-        self.apply(st, effects, now, out);
+        self.apply(b, st, effects, now, out);
         // a hello reattaches the runner's attempts, a frame of one may be its admission
         if whole {
             self.sync_runner(st, runner, now, out);
@@ -1171,7 +1192,7 @@ impl Queue {
     /// A piece of what attempt R returned, written at its offset into the job's [`returned_file`]: the first piece
     /// starts it afresh (and writes what was left out, or that it was kept on the runner), the last is checked against
     /// its size and sha256 before it becomes the whole. A piece that doesn't follow on is refused.
-    fn returned_piece(&self, r: &JobRef, p: Piece<'_>) -> std::io::Result<()> {
+    fn returned_piece(&self, b: &saman::Blocking, r: &JobRef, p: Piece<'_>) -> std::io::Result<()> {
         use sha2::Digest;
         use std::io::{Error, ErrorKind};
         if !matches!(p.what, "patch" | "outputs") {
@@ -1194,10 +1215,10 @@ impl Queue {
                     .iter()
                     .map(|(path, why)| format!("{path}: {why}\n"))
                     .collect();
-                eitri::fs::write(file(".left"), lines)?;
+                eitri::fs::write(b, file(".left"), lines)?;
             }
             if p.kept {
-                return eitri::fs::write(file(".kept"), format!("{}\n", p.total));
+                return eitri::fs::write(b, file(".kept"), format!("{}\n", p.total));
             }
         }
         let part = file(".part");
@@ -1211,7 +1232,7 @@ impl Queue {
                 ),
             ));
         }
-        append_end(&part, p.bytes)?;
+        append_end(b, &part, p.bytes)?;
         if p.offset + (p.bytes.len() as u64) < p.total {
             return Ok(());
         }
@@ -1223,7 +1244,7 @@ impl Queue {
                 "its size or sha256 isn't what the runner announced",
             ));
         }
-        eitri::fs::rename(&part, file(""))
+        eitri::fs::rename(b, &part, file(""))
     }
 
     /// The second transition of a requeue whose job's suite reads rows (the first kept and read attempt N's LOG on the
@@ -1233,6 +1254,7 @@ impl Queue {
     /// with its batch, after the ack of the rows' write and the transition, never at a later tick.
     fn requeued_with_rows(
         &self,
+        b: &saman::Blocking,
         st: &mut Core,
         job: &str,
         n: u32,
@@ -1274,7 +1296,7 @@ impl Queue {
                     evidence,
                     oom: None,
                 };
-                self.ended_there(st, job, ran, now, &mut out);
+                self.ended_there(b, st, job, ran, now, &mut out);
                 // the jobs that waited for it may start
                 self.tick_soon();
                 return out;
@@ -1289,7 +1311,7 @@ impl Queue {
 
     /// Attempt R on RUNNER sent its result: its log's redactor gives back what it held, and the heuristic's notices
     /// (never a change to the log) go to the user, read off the queue's lock.
-    fn end_redaction(&self, st: &mut Core, runner: &str, r: &JobRef) {
+    fn end_redaction(&self, b: &saman::Blocking, st: &mut Core, runner: &str, r: &JobRef) {
         st.keyed.remove(&(r.job.clone(), r.attempt));
         let Some(late) = st.attempts.frame_ok(runner, r) else {
             return;
@@ -1314,7 +1336,7 @@ impl Queue {
             "a redacted log's end",
             move || {
                 if !tail.is_empty()
-                    && let Err(e) = append_end(&path, &tail)
+                    && let Err(e) = append_end(b, &path, &tail)
                 {
                     tracing::warn!("runners: {}: {e}", path.display());
                 }
@@ -1586,6 +1608,7 @@ impl Queue {
     #[allow(clippy::too_many_arguments)]
     fn sync_need(
         &self,
+        b2: &saman::Blocking,
         st: &mut Core,
         runner: &str,
         r: &JobRef,
@@ -1639,7 +1662,7 @@ impl Queue {
         if commit {
             let missing = match trust {
                 RunnerTrust::Shared => Ok(0),
-                _ => sync::missing_bytes(&f.worktree, &f.commit, refs),
+                _ => sync::missing_bytes(b2, &f.worktree, &f.commit, refs),
             };
             let key_name = origin_cred.as_ref().map(|(n, _)| n.clone());
             let done = missing.and_then(|m| match sync::plan(&f, trust, m, key_name.as_deref()) {
@@ -1678,8 +1701,13 @@ impl Queue {
                 }
                 // a push goes as a bundle too, until the hub pushes over the runner's master
                 SyncPlan::Bundle { .. } | SyncPlan::Push => {
-                    let b =
-                        sync::make_bundle(&f.worktree, &f.commit, refs, &f.blobs.join("bundles"))?;
+                    let b = sync::make_bundle(
+                        b2,
+                        &f.worktree,
+                        &f.commit,
+                        refs,
+                        &f.blobs.join("bundles"),
+                    )?;
                     let id = format!("{}.{}", r.job, r.attempt);
                     sync::send_bundle(&send, r, &id, &b, 0)?;
                     Ok(Some(b))
@@ -1771,7 +1799,15 @@ impl Queue {
 
     /// Job ID's attempt on a runner ended as RAN says (its rows merged into the result): the store's end (a job the user
     /// stopped ends cancelled, whatever its runner said), and the job layer is told with that result, the runner named.
-    fn ended_there(&self, st: &mut Core, id: &str, ran: Ran, now: u64, out: &mut Vec<Outcome>) {
+    fn ended_there(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        id: &str,
+        ran: Ran,
+        now: u64,
+        out: &mut Vec<Outcome>,
+    ) {
         st.keep_counts(id, &ran.result);
         let fx = st.apply_ended(id, ran.verdict, &ran.evidence, ran.oom, now);
         // a job that ended before (its stop wait ran out) was told then
@@ -1797,7 +1833,7 @@ impl Queue {
                     "the oom attempt's log kept",
                     move || {
                         annall::done(
-                            eitri::fs::rename(dir.join("log"), &kept),
+                            eitri::fs::rename(b, dir.join("log"), &kept),
                             "eitri::fs::rename",
                         )
                     },
@@ -1875,6 +1911,7 @@ impl Queue {
     /// what the job layer hears into OUT.
     pub(super) fn apply(
         &self,
+        b2: &saman::Blocking,
         st: &mut Core,
         effects: Vec<Effect>,
         now: u64,
@@ -1961,7 +1998,7 @@ impl Queue {
                         evidence,
                         oom,
                     };
-                    self.ended_there(st, &job, ran, now, out);
+                    self.ended_there(b2, st, &job, ran, now, out);
                 }
                 // a refused canary never ran: it ends cancelled (the check offers a new one), never back in the queue
                 Effect::Requeue { job, .. } if is_canary(&job) => {
@@ -1982,7 +2019,7 @@ impl Queue {
                     let why = requeue_of(&reason);
                     let rename = move || {
                         annall::done(
-                            eitri::fs::rename(dir.join("log"), &kept),
+                            eitri::fs::rename(b2, dir.join("log"), &kept),
                             "eitri::fs::rename",
                         );
                         kept
@@ -2006,7 +2043,7 @@ impl Queue {
                             log
                         },
                         Some(Box::new(move |q: &Queue, st: &mut Core, log: Vec<u8>| {
-                            q.requeued_with_rows(st, &job, n, &suite, why, &log)
+                            q.requeued_with_rows(b2, st, &job, n, &suite, why, &log)
                         })),
                     );
                 }

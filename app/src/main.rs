@@ -3,7 +3,10 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let ran = drgnx::Args::parse(std::env::args_os().skip(1)).and_then(drgnx::run);
+    let ran = saman::entry(|b| {
+        drgnx::Args::parse(std::env::args_os().skip(1)).and_then(|args| drgnx::run(b, args))
+    })
+    .and_then(|r| r);
     match ran {
         Ok(code) => code,
         Err(e) => {

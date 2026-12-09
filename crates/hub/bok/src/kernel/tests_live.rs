@@ -12,12 +12,12 @@ use super::*;
 use crate::spec::{Transport, private_folder};
 
 /// The python of the pinned kernel venv.
-fn kernel_python() -> String {
+fn kernel_python(b: &saman::Blocking) -> String {
     let python = std::env::var("DRGNX_NB_KERNEL_PYTHON")
         .unwrap_or_else(|_| "/opt/nb-kernel/bin/python3".into());
     let ok = stofn::proc::Command::new(&python)
         .args(["-c", "import ipykernel_launcher"])
-        .output()
+        .output(b)
         .is_ok_and(|o| o.status.success());
     assert!(
         ok,
@@ -26,13 +26,13 @@ fn kernel_python() -> String {
     python
 }
 
-fn live_spec(transport: Transport) -> Kernelspec {
+fn live_spec(b: &saman::Blocking, transport: Transport) -> Kernelspec {
     Kernelspec {
         name: "python3-live".into(),
         display_name: "Python (live test)".into(),
         language: "python".into(),
         argv: vec![
-            kernel_python(),
+            kernel_python(b),
             "-m".into(),
             "ipykernel_launcher".into(),
             "-f".into(),
@@ -136,12 +136,17 @@ async fn run(k: &mut Kernel, code: &str, input: Option<&str>) -> Run {
 async fn a_real_kernel_lives(transport: Transport) -> (tempfile::TempDir, PathBuf) {
     let d = tmp();
     let folder = private_folder(&d.path().join("s")).unwrap();
-    let mut k = Kernel::start(&live_spec(transport), &folder, "live", d.path(), timeouts())
+    // the spec runs the kernel's python once to check it: on a blocking thread
+    let spec = crate::clock::blocking(move |b| live_spec(b, transport))
+        .await
+        .unwrap();
+    let mut k = Kernel::start(&spec, &folder, "live", d.path(), timeouts())
         .await
         .unwrap_or_else(|e| panic!("the kernel did not start: {e}"));
     let pid = k.pid();
     let file = folder.join("kernel-live.json");
-    let body: Value = serde_json::from_str(&eitri::fs::read_to_string(&file).unwrap()).unwrap();
+    let body: Value =
+        serde_json::from_str(&eitri::fs::read_to_string_async(&file).await.unwrap()).unwrap();
     assert_eq!(
         body["transport"],
         if transport == Transport::Tcp {
@@ -164,11 +169,11 @@ async fn a_real_kernel_lives(transport: Transport) -> (tempfile::TempDir, PathBu
         // hub made before it connected, and that this run proves can say yes)
         for ch in ["shell", "iopub", "stdin", "control"] {
             let port = u16::try_from(body[format!("{ch}_port")].as_u64().unwrap()).unwrap();
-            assert_eq!(
-                stofn::ports::exclusively_owned(port, &[pid]),
-                Ok(true),
-                "{ch} port {port}"
-            );
+            let owned =
+                crate::clock::blocking(move |b| stofn::ports::exclusively_owned(b, port, &[pid]))
+                    .await
+                    .unwrap();
+            assert_eq!(owned, Ok(true), "{ch} port {port}");
         }
         assert_eq!(body["ip"], "127.0.0.1");
     }

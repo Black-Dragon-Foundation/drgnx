@@ -14,7 +14,7 @@ use crate::{FsError, Meta};
 /// The open is `O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY` with the same resolution as `open_beneath`, so a FIFO
 /// opens at once and is then refused by `fstat` (`NotRegular`), never read. At most `cap + 1` bytes are read; the
 /// one past `cap` means `TooLarge`.
-pub fn read_regular(dir: BorrowedFd<'_>, rel: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
+pub(crate) fn read_regular(dir: BorrowedFd<'_>, rel: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
     checked_rel(rel)?;
     let (fd, st) = open_regular(dir, rel)?;
     read_all(&fd, &st, cap)
@@ -71,7 +71,7 @@ pub fn read_file(abs: &Path, cap: u64) -> Result<Vec<u8>, FsError> {
             "the path names no file",
         )));
     };
-    let parent = crate::open_path(parent, crate::Kind::Dir)?;
+    let parent = crate::open::open_path(parent, crate::Kind::Dir)?;
     read_regular(parent.fd.as_fd(), Path::new(name), cap)
 }
 
@@ -165,10 +165,10 @@ mod tests {
         // SAFETY: a valid NUL-terminated path.
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         let (tx, rx) = mpsc::channel();
-        saman::spawn_thread("fifo-reader", move || {
+        saman::spawn_thread("fifo-reader", move |_| {
             let read = read_regular(fd.as_fd(), Path::new("p"), 16).map(drop);
             let pin = crate::open_beneath(fd.as_fd(), Path::new("p"), crate::Kind::File).map(drop);
-            let pin_abs = crate::open_path(&fifo, crate::Kind::File).map(drop);
+            let pin_abs = crate::open::open_path(&fifo, crate::Kind::File).map(drop);
             tx.send((read, pin, pin_abs)).unwrap();
         })
         .unwrap();
@@ -193,7 +193,7 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         let (tx, rx) = mpsc::channel();
         let path = fifo.clone();
-        let writer = saman::spawn_thread("fifo-writer", move || {
+        let writer = saman::spawn_thread("fifo-writer", move |_b| {
             let f = fs::OpenOptions::new().write(true).open(&path); // blocks until a reader opens
             tx.send(f.is_ok()).unwrap();
         })

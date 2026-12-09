@@ -218,7 +218,7 @@ fn is_migration(rel: &str, migrations: &BTreeSet<&str>) -> bool {
 }
 
 /// The `schema-*` findings of the tree under ROOT.
-pub fn check(root: &Path, stores: &[Store]) -> Vec<Finding> {
+pub fn check(b: &saman::Blocking, root: &Path, stores: &[Store]) -> Vec<Finding> {
     let files = crates_files(root);
     let dbs: BTreeSet<&str> = stores.iter().filter_map(|s| s.db.as_deref()).collect();
     let migrations: BTreeSet<&str> = stores
@@ -234,7 +234,7 @@ pub fn check(root: &Path, stores: &[Store]) -> Vec<Finding> {
         if r.contains("/tests/") || r.contains("/target/") {
             continue;
         }
-        let Ok(src) = eitri::fs::read_to_string(f) else {
+        let Ok(src) = eitri::fs::read_to_string(b, f) else {
             continue;
         };
         if !src.contains("Schema {") && !src.contains("Step {") {
@@ -329,7 +329,7 @@ pub fn check(root: &Path, stores: &[Store]) -> Vec<Finding> {
         }
     }
     for (_, slug, n, path) in dumps(root, &files) {
-        let Ok(text) = eitri::fs::read_to_string(&path) else {
+        let Ok(text) = eitri::fs::read_to_string(b, &path) else {
             continue;
         };
         let at = text

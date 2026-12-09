@@ -34,7 +34,7 @@ fn several_writers_and_a_checkpointer_keep_the_wal_whole() {
     for w in 0..WRITERS {
         let (path, go) = (path.clone(), go.clone());
         all.push(
-            saman::spawn_thread("urdr-test-writer", move || {
+            saman::spawn_thread("urdr-test-writer", move |_b| {
                 let c = open(&path);
                 go.wait();
                 for i in 0..ROWS {
@@ -50,7 +50,7 @@ fn several_writers_and_a_checkpointer_keep_the_wal_whole() {
     }
     let checkpointer = {
         let (path, go) = (path.clone(), go.clone());
-        saman::spawn_thread("urdr-test-checkpointer", move || {
+        saman::spawn_thread("urdr-test-checkpointer", move |_b| {
             let c = open(&path);
             go.wait();
             for _ in 0..60 {

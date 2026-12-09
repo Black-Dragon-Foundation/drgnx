@@ -279,20 +279,28 @@ impl Settings {
 
     /// The project of FOLDER by the door: its minted id and its main checkout. Blocking: runs git, and reads or writes
     /// the project table.
-    fn identify(&self, folder: &Path) -> std::io::Result<norn::project::Identity> {
+    fn identify(
+        &self,
+        b: &saman::Blocking,
+        folder: &Path,
+    ) -> std::io::Result<norn::project::Identity> {
         let door = self.door.get().ok_or_else(|| {
             std::io::Error::other("the settings have no project door: the hub binds one at start")
         })?;
-        door.identify_blocking(folder)
+        door.identify_blocking(b, folder)
             .map_err(|e| std::io::Error::other(e.to_string()))
     }
 
     /// The project of FOLDER when the table already has it (a read never makes a project). Blocking: runs git.
-    fn known(&self, folder: &Path) -> std::io::Result<Option<norn::project::Identity>> {
+    fn known(
+        &self,
+        b: &saman::Blocking,
+        folder: &Path,
+    ) -> std::io::Result<Option<norn::project::Identity>> {
         let door = self.door.get().ok_or_else(|| {
             std::io::Error::other("the settings have no project door: the hub binds one at start")
         })?;
-        door.known_blocking(folder)
+        door.known_blocking(b, folder)
             .map_err(|e| std::io::Error::other(e.to_string()))
     }
 
@@ -311,8 +319,8 @@ impl Settings {
     }
 
     /// The settings files in CONFIG_DIR as KV's last good values allow (no file: the defaults).
-    pub fn load(config_dir: &std::path::Path, kv: &Kv) -> Loaded {
-        load::load(config_dir, kv)
+    pub fn load(b: &saman::Blocking, config_dir: &std::path::Path, kv: &Kv) -> Loaded {
+        load::load(b, config_dir, kv)
     }
 
     /// Read from CONFIG_DIR, keeping the last good values in RUNTIME (`runtime.db`).
@@ -391,8 +399,8 @@ impl Settings {
     /// the notices of the problems this read found.  Another worktree of one repository shares the id and the
     /// project-local file; the `project` level follows the worktree served last.  Blocking: runs git and reads the
     /// files.
-    pub fn serve(&self, root: &Path) -> std::io::Result<(String, Vec<Value>)> {
-        let who = self.identify(root)?;
+    pub fn serve(&self, b: &saman::Blocking, root: &Path) -> std::io::Result<(String, Vec<Value>)> {
+        let who = self.identify(b, root)?;
         let (main, id) = (who.root, who.id);
         let served = Served {
             worktree: std::fs::canonicalize(root)?,
@@ -416,7 +424,7 @@ impl Settings {
         let before = self.current().loaded.problems.clone();
         let problems = self
             .stack
-            .reload()
+            .reload(b)
             .unwrap_or_else(|e| vec![format!("the settings did not reload: {e}")]);
         *saman::lock(&self.reload_problems) = problems;
         *saman::lock(&self.stamps) = self.file_stamps();
@@ -480,7 +488,13 @@ impl Settings {
 
     /// Set KEY at the `project-local` level of the served project PROJECT (its id).  The file is made on the first
     /// set, with a `# root = "…"` comment that tells the folders apart.
-    pub fn set_project_local(&self, project: &str, key: &str, value: Value) -> villa::Result<()> {
+    pub fn set_project_local(
+        &self,
+        b: &saman::Blocking,
+        project: &str,
+        key: &str,
+        value: Value,
+    ) -> villa::Result<()> {
         let served = saman::lock(&self.served).get(project).cloned();
         let Some(Served {
             main,
@@ -502,7 +516,7 @@ impl Settings {
                 .map_err(|e| villa::Error::refused(format!("{}: {e}", local.display())))?;
         }
         self.stack
-            .set_scoped(key, value, skipan::Level::ProjectLocal, project)
+            .set_scoped(b, key, value, skipan::Level::ProjectLocal, project)
     }
 
     /// The project-local file of the project with ID (none: the hub has no config folder).
@@ -520,20 +534,26 @@ impl Settings {
 
     /// KEY in the project-local file of the project of ROOT (a folder that is gone is its own project), read from the
     /// file itself. Blocking: runs git.
-    pub fn project_local_value(&self, root: &Path, key: &str) -> Option<Value> {
-        self.local_value_of(&self.known(root).ok()??.id, key)
+    pub fn project_local_value(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        key: &str,
+    ) -> Option<Value> {
+        self.local_value_of(&self.known(b, root).ok()??.id, key)
     }
 
     /// Set KEY at the `project-local` level of the project of ROOT, serving that level first when no worktree of the
     /// project was served (the folder need not exist: a deleted root's settings are kept by its own path). Blocking.
     pub fn set_project_local_for_root(
         &self,
+        b: &saman::Blocking,
         root: &Path,
         key: &str,
         value: Value,
     ) -> villa::Result<()> {
         let who = self
-            .identify(root)
+            .identify(b, root)
             .map_err(|e| villa::Error::refused(format!("{}: {e}", root.display())))?;
         let (main, id) = (who.root, who.id);
         if !saman::lock(&self.served).contains_key(&id) {
@@ -552,7 +572,7 @@ impl Settings {
                 },
             );
         }
-        self.set_project_local(&id, key, value)
+        self.set_project_local(b, &id, key, value)
     }
 
     /// The folders whose project-local file turns `records.adopt` off, by the `# root = "…"` line the file starts with.
@@ -587,9 +607,9 @@ impl Settings {
 
     /// Whether ROOT is not for adoption: `records.adopt` is off for its project (any level, when the project is served)
     /// or for a folder above it (the project-local files' `# root` lines). Blocking: runs git and reads the files.
-    pub fn adopt_off(&self, root: &Path) -> bool {
+    pub fn adopt_off(&self, b: &saman::Blocking, root: &Path) -> bool {
         // a project the door cannot name has no served levels: only the folders above it count
-        let who = self.known(root).ok().flatten();
+        let who = self.known(b, root).ok().flatten();
         if let Some(who) = &who
             && saman::lock(&self.served).contains_key(&who.id)
             && !self.values_for(Some(&who.id)).records_adopt
@@ -604,13 +624,13 @@ impl Settings {
 
     /// What is in effect now for no project: read again from the stack.
     /// The id of FOLDER's project, served when it was not (so its project files count). Blocking: runs git.
-    fn serve_folder(&self, folder: &Path) -> villa::Result<String> {
+    fn serve_folder(&self, b: &saman::Blocking, folder: &Path) -> villa::Result<String> {
         let id = self
-            .identify(folder)
+            .identify(b, folder)
             .map_err(|e| villa::Error::invalid(format!("{}: {e}", folder.display())))?
             .id;
         if !saman::lock(&self.served).contains_key(&id) {
-            self.serve(folder)
+            self.serve(b, folder)
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", folder.display())))?;
         }
         Ok(id)
@@ -619,13 +639,18 @@ impl Settings {
     /// Setting KEY's value in effect for FOLDER's project (none: the user's levels only), where it comes from, and
     /// every level whose file sets it, the winner first (`ratatoskr settings get`). A key a repository may not set
     /// is not listed at `project`: the loader skips it. Blocking.
-    pub fn explain(&self, key: &str, folder: Option<&Path>) -> villa::Result<Explained> {
+    pub fn explain(
+        &self,
+        b: &saman::Blocking,
+        key: &str,
+        folder: Option<&Path>,
+    ) -> villa::Result<Explained> {
         if !super::RUNTIME.iter().any(|s| s.name == key) && !self.stack.is_defined(key) {
             return Err(villa::Error::not_found(format!(
                 "There is no setting `{key}`."
             )));
         }
-        let id = folder.map(|f| self.serve_folder(f)).transpose()?;
+        let id = folder.map(|f| self.serve_folder(b, f)).transpose()?;
         let scope = scope(id.as_deref());
         let snap = self.stack.snapshot();
         let value = snap.value_in(key, &scope)?;
@@ -685,6 +710,7 @@ impl Settings {
     /// a key a repository may not set, with the reason. Blocking.
     pub fn set_level(
         &self,
+        b: &saman::Blocking,
         key: &str,
         value: Value,
         level: &str,
@@ -726,19 +752,19 @@ impl Settings {
         match level {
             "user" => {
                 let dir = made(dir()?)?;
-                self.stack.set(key, value, skipan::Level::User)?;
+                self.stack.set(b, key, value, skipan::Level::User)?;
                 Ok(dir.join(load::FILE))
             }
             "machine" => {
                 let dir = made(dir()?)?;
-                self.stack.set(key, value, skipan::Level::Machine)?;
+                self.stack.set(b, key, value, skipan::Level::Machine)?;
                 Ok(dir.join(load::MACHINE_FILE))
             }
             "project-local" => {
                 let folder = need_folder()?;
-                self.set_project_local_for_root(folder, key, value)?;
+                self.set_project_local_for_root(b, folder, key, value)?;
                 let id = self
-                    .identify(folder)
+                    .identify(b, folder)
                     .map_err(|e| villa::Error::refused(format!("{}: {e}", folder.display())))?
                     .id;
                 self.local_file(&id)
@@ -753,7 +779,7 @@ impl Settings {
                         "{key} may not be set in a repository's file ({why}); set it at the project-local level, which is yours."
                     )));
                 }
-                let id = self.serve_folder(folder)?;
+                let id = self.serve_folder(b, folder)?;
                 let worktree = saman::lock(&self.served)
                     .get(&id)
                     .map(|s| s.worktree.clone())
@@ -764,7 +790,7 @@ impl Settings {
                         .map_err(|e| villa::Error::refused(format!("{}: {e}", parent.display())))?;
                 }
                 self.stack
-                    .set_scoped(key, value, skipan::Level::Project, &id)?;
+                    .set_scoped(b, key, value, skipan::Level::Project, &id)?;
                 Ok(file)
             }
             other => Err(villa::Error::invalid(format!(
@@ -784,7 +810,7 @@ impl Settings {
             && let Some(door) = self.door.get()
         {
             let real = saman::blocking::FS
-                .run("settings-folder", move || {
+                .run("settings-folder", move |_b| {
                     f.canonicalize().unwrap_or_else(|_| f.clone())
                 })
                 .await;
@@ -793,7 +819,7 @@ impl Settings {
             {
                 let me = self.clone();
                 let local = saman::blocking::FS
-                    .run("settings-local", move || me.local_value_of(&id, KEY))
+                    .run("settings-local", move |_b| me.local_value_of(&id, KEY))
                     .await;
                 if let Ok(Some(Value::Bool(on))) = local {
                     return on;
@@ -809,7 +835,12 @@ impl Settings {
     }
 
     /// Set whether only the user closes tasks: at the `user` level, or in the project-local file of FOLDER's project.
-    pub fn set_only_user_closes(&self, on: bool, folder: Option<&Path>) -> villa::Result<()> {
+    pub fn set_only_user_closes(
+        &self,
+        b: &saman::Blocking,
+        on: bool,
+        folder: Option<&Path>,
+    ) -> villa::Result<()> {
         const KEY: &str = "work.only-user-closes";
         match (folder, self.store.get()) {
             (None, None) => Err(villa::Error::refused(
@@ -819,9 +850,9 @@ impl Settings {
             (None, Some((dir, _))) => {
                 std::fs::create_dir_all(dir)
                     .map_err(|e| villa::Error::refused(format!("{}: {e}", dir.display())))?;
-                self.stack.set(KEY, json!(on), skipan::Level::User)
+                self.stack.set(b, KEY, json!(on), skipan::Level::User)
             }
-            (Some(f), _) => self.set_project_local_for_root(f, KEY, json!(on)),
+            (Some(f), _) => self.set_project_local_for_root(b, f, KEY, json!(on)),
         }
     }
 
@@ -927,15 +958,22 @@ impl Settings {
     }
 
     /// LIST as the `override` level of the stack for PROJECT (none: every project): the whole set replaces the last.
-    fn mirror(&self, project: Option<&str>, list: &[Override]) {
-        self.stack.clear_overrides(project);
-        for o in list {
-            if let Err(e) = self
-                .stack
-                .set_override(&o.name, o.value.clone(), project, &o.source)
-            {
-                tracing::warn!("the override of {} does not apply: {e}", o.name);
+    /// The stack's write runs on the `FS` class.
+    async fn mirror(&self, project: Option<&str>, list: &[Override]) {
+        let stack = self.stack.clone();
+        let (project, list) = (project.map(str::to_owned), list.to_vec());
+        let put = saman::blocking::FS.run("hattr-mirror", move |b| {
+            stack.clear_overrides(project.as_deref());
+            for o in &list {
+                if let Err(e) =
+                    stack.set_override(b, &o.name, o.value.clone(), project.as_deref(), &o.source)
+                {
+                    tracing::warn!("the override of {} does not apply: {e}", o.name);
+                }
             }
+        });
+        if let Err(e) = put.await {
+            tracing::warn!("the overrides do not apply: {e}");
         }
     }
 
@@ -970,7 +1008,7 @@ impl Settings {
             ));
         }
         let n = list.len() as u64;
-        self.mirror(project, &list);
+        self.mirror(project, &list).await;
         saman::lock(&self.overrides).set(project, list);
         self.recompute();
         Ok(n)
@@ -1135,7 +1173,7 @@ impl Settings {
                 // a set sent before the first read stays
                 let sent = saman::lock(&self.overrides).scope(scope).is_some();
                 if !sent && let Some(list) = kept.scope(scope) {
-                    self.mirror(scope, list);
+                    self.mirror(scope, list).await;
                     saman::lock(&self.overrides).set(scope, list.to_vec());
                 }
             }
@@ -1162,7 +1200,7 @@ impl Settings {
             return Vec::new();
         }
         let stack = self.stack.clone();
-        let problems = match eykt::clock::blocking(move || stack.reload()).await {
+        let problems = match eykt::clock::blocking(move |b| stack.reload(b)).await {
             Ok(Ok(p)) => p,
             Ok(Err(e)) => vec![format!("the settings did not reload: {e}")],
             Err(e) => {

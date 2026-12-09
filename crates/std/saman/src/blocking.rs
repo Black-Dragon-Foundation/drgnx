@@ -80,10 +80,11 @@ impl Class {
     }
 
     /// F on a blocking thread of this class, as the task TASK ([`crate::spawn_blocking`]: the virtual clock's wait hook
-    /// holds). Refused with [`villa::Kind::Unavailable`] when QUEUE callers wait already.
+    /// holds). F gets the [`crate::Blocking`] token: it runs on a blocking thread, so it may call the blocking helpers.
+    /// Refused with [`villa::Kind::Unavailable`] when QUEUE callers wait already.
     pub async fn run<F, T>(&'static self, task: &'static str, f: F) -> villa::Result<T>
     where
-        F: FnOnce() -> T + Send + 'static,
+        F: FnOnce(&crate::Blocking) -> T + Send + 'static,
         T: Send + 'static,
     {
         let permits = self
@@ -119,10 +120,10 @@ impl Class {
         };
         self.running.fetch_add(1, Ordering::Relaxed);
         let running = Count(&self.running);
-        crate::spawn_blocking(task, move || {
+        crate::spawn_blocking(task, move |b| {
             let _held = permit;
             let _running = running;
-            f()
+            f(b)
         })
         .await
     }

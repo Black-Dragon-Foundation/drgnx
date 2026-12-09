@@ -44,15 +44,16 @@ impl Home {
         }
     }
 
-    fn write(&self, rel: &str, text: &str) -> PathBuf {
+    fn write(&self, b: &saman::Blocking, rel: &str, text: &str) -> PathBuf {
         let p = self.home.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::fs::write(&p, text).unwrap();
+        eitri::fs::write(b, &p, text).unwrap();
         p
     }
 
-    fn claude(&self, id: &str, said: &str) -> PathBuf {
+    fn claude(&self, b: &saman::Blocking, id: &str, said: &str) -> PathBuf {
         self.write(
+            b,
             &format!("{CLAUDE_PROJECTS}/-w-orchard/{id}.jsonl"),
             &claude_lines(id, "/w/orchard", said),
         )
@@ -82,92 +83,108 @@ fn codex_text() -> String {
 
 #[test]
 fn a_scan_finds_the_three_clis_under_their_roots() {
-    let h = Home::new();
-    h.claude("5f0c", "count the apples");
-    h.write(
-        ".gemini/tmp/ab12/chats/session-2026-11-02T09-00-9a1b2c3d.jsonl",
-        &gemini_text(),
-    );
-    h.write(
-        "codex-home/sessions/2026/11/03/rollout-2026-11-03T07-00-00-0199-c0de.jsonl",
-        &codex_text(),
-    );
-    // not sessions: another folder of the CLI, a file of the wrong name
-    h.write(".claude/todos/x.jsonl", "{}\n");
-    h.write("codex-home/sessions/2026/11/03/notes.jsonl", &codex_text());
-    assert_eq!(h.history.scan().unwrap(), 3);
-    let mut got: Vec<(PastProvider, String, String)> = h
-        .list()
-        .into_iter()
-        .map(|s| (s.provider, s.id, s.title))
-        .collect();
-    got.sort_by(|a, b| a.1.cmp(&b.1));
-    assert_eq!(
-        got,
-        [
-            (
-                PastProvider::Codex,
-                "0199-c0de".into(),
-                "sort the plums".into()
-            ),
-            (
-                PastProvider::Claude,
-                "5f0c".into(),
-                "count the apples".into()
-            ),
-            (
-                PastProvider::Gemini,
-                "9a1b2c3d".into(),
-                "weigh the pears".into()
-            ),
-        ]
-    );
+    saman::entry(|b2| {
+        let h = Home::new();
+        h.claude(b2, "5f0c", "count the apples");
+        h.write(
+            b2,
+            ".gemini/tmp/ab12/chats/session-2026-11-02T09-00-9a1b2c3d.jsonl",
+            &gemini_text(),
+        );
+        h.write(
+            b2,
+            "codex-home/sessions/2026/11/03/rollout-2026-11-03T07-00-00-0199-c0de.jsonl",
+            &codex_text(),
+        );
+        // not sessions: another folder of the CLI, a file of the wrong name
+        h.write(b2, ".claude/todos/x.jsonl", "{}\n");
+        h.write(
+            b2,
+            "codex-home/sessions/2026/11/03/notes.jsonl",
+            &codex_text(),
+        );
+        assert_eq!(h.history.scan(b2).unwrap(), 3);
+        let mut got: Vec<(PastProvider, String, String)> = h
+            .list()
+            .into_iter()
+            .map(|s| (s.provider, s.id, s.title))
+            .collect();
+        got.sort_by(|a, b| a.1.cmp(&b.1));
+        assert_eq!(
+            got,
+            [
+                (
+                    PastProvider::Codex,
+                    "0199-c0de".into(),
+                    "sort the plums".into()
+                ),
+                (
+                    PastProvider::Claude,
+                    "5f0c".into(),
+                    "count the apples".into()
+                ),
+                (
+                    PastProvider::Gemini,
+                    "9a1b2c3d".into(),
+                    "weigh the pears".into()
+                ),
+            ]
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_index_is_the_users_alone() {
-    let h = Home::new();
-    h.claude("5f0c", "count the apples");
-    h.history.scan().unwrap();
-    let mode = std::fs::metadata(h.state.join(DB))
-        .unwrap()
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o600);
+    saman::entry(|b| {
+        let h = Home::new();
+        h.claude(b, "5f0c", "count the apples");
+        h.history.scan(b).unwrap();
+        let mode = std::fs::metadata(h.state.join(DB))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_scan_changes_no_byte_and_no_time_of_the_files() {
-    let h = Home::new();
-    let a = h.claude("5f0c", "count the apples");
-    let b = h.write(".gemini/tmp/ab12/chats/session-x.jsonl", &gemini_text());
-    let look = |p: &Path| {
-        let m = std::fs::metadata(p).unwrap();
-        (
-            std::fs::read(p).unwrap(),
-            mtime_of(&m),
-            m.permissions().mode(),
-        )
-    };
-    let before = (look(&a), look(&b));
-    h.history.scan().unwrap();
-    h.history.scan().unwrap();
-    assert_eq!((look(&a), look(&b)), before);
+    saman::entry(|b2| {
+        let h = Home::new();
+        let a = h.claude(b2, "5f0c", "count the apples");
+        let b = h.write(b2, ".gemini/tmp/ab12/chats/session-x.jsonl", &gemini_text());
+        let look = |p: &Path| {
+            let m = std::fs::metadata(p).unwrap();
+            (
+                std::fs::read(p).unwrap(),
+                mtime_of(&m),
+                m.permissions().mode(),
+            )
+        };
+        let before = (look(&a), look(&b));
+        h.history.scan(b2).unwrap();
+        h.history.scan(b2).unwrap();
+        assert_eq!((look(&a), look(&b)), before);
+    })
+    .unwrap();
 }
 
 #[test]
 fn an_append_is_read_on_from_its_offset_and_found() {
+    saman::entry(|b| {
     let h = Home::new();
-    let p = h.claude("5f0c", "count the apples");
-    h.history.scan().unwrap();
-    assert!(h.history.search("pears").unwrap().is_empty());
+    let p = h.claude(b, "5f0c", "count the apples");
+    h.history.scan(b).unwrap();
+    assert!(h.history.search(b, "pears").unwrap().is_empty());
     let more = json!({"type":"user","uuid":"u3","sessionId":"5f0c","timestamp":"2026-11-01T10:01:00Z",
                       "message":{"role":"user","content":"and the pears"}});
-    let mut f = eitri::fs::append(&p, false).unwrap();
+    let mut f = eitri::fs::append(b, &p, false).unwrap();
     writeln!(f, "{more}").unwrap();
     drop(f);
-    h.history.scan().unwrap();
-    let hits = h.history.search("pears").unwrap();
+    h.history.scan(b).unwrap();
+    let hits = h.history.search(b, "pears").unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].session.id, "5f0c");
     assert_eq!(hits[0].session.turns, 2);
@@ -175,100 +192,113 @@ fn an_append_is_read_on_from_its_offset_and_found() {
     let i = lock(&h.history.state);
     let (_, rd) = i.readers.iter().find(|(q, _)| *q == p).unwrap();
     assert_eq!(rd.offset(), std::fs::metadata(&p).unwrap().len());
+}).unwrap();
 }
 
 #[test]
 fn a_shrunk_file_is_read_again_and_a_deleted_one_goes() {
+    saman::entry(|b| {
     let h = Home::new();
-    let p = h.claude("5f0c", "count the apples");
-    h.claude("77aa", "peel the oranges");
-    h.history.scan().unwrap();
+    let p = h.claude(b, "5f0c", "count the apples");
+    h.claude(b, "77aa", "peel the oranges");
+    h.history.scan(b).unwrap();
     assert_eq!(h.list().len(), 2);
     // rewritten shorter, with other words: the old ones are gone from the index
     let short = json!({"type":"user","uuid":"u1","sessionId":"5f0c","cwd":"/w/orchard","timestamp":"2026-11-01T10:00:00Z",
                        "message":{"role":"user","content":"rake"}});
-    eitri::fs::write(&p, format!("{short}\n")).unwrap();
-    h.history.scan().unwrap();
+    eitri::fs::write(b, &p, format!("{short}\n")).unwrap();
+    h.history.scan(b).unwrap();
     assert!(
         h.history
-            .search("apples")
+            .search(b, "apples")
             .unwrap()
             .iter()
             .all(|x| x.session.id != "5f0c")
     );
-    assert_eq!(h.history.search("rake").unwrap().len(), 1);
+    assert_eq!(h.history.search(b, "rake").unwrap().len(), 1);
     std::fs::remove_file(&p).unwrap();
-    h.history.scan().unwrap();
+    h.history.scan(b).unwrap();
     assert_eq!(h.list().len(), 1);
-    assert!(h.history.search("rake").unwrap().is_empty());
+    assert!(h.history.search(b, "rake").unwrap().is_empty());
+}).unwrap();
 }
 
 #[test]
 fn search_finds_every_word_and_the_index_holds_no_key() {
-    let h = Home::new();
-    h.claude("5f0c", &format!("count the apples with {}", key()));
-    h.claude("77aa", "count the oranges");
-    h.history.scan().unwrap();
-    let ids = |q: &str| -> Vec<String> {
-        h.history
-            .search(q)
-            .unwrap()
-            .into_iter()
-            .map(|x| x.session.id)
-            .collect()
-    };
-    assert_eq!(ids("count apples"), ["5f0c"]);
-    assert_eq!(ids("coun").len(), 2, "the last word is a prefix");
-    h.history.search("\"unbalanced").unwrap();
-    // the key never reached the index: not as text, not in the file
-    assert!(ids("Zk3Qw9Lm2Xv8Rt5Yp7Hn4Bd6Fg1Jc0Ua").is_empty());
-    let raw = std::fs::read(h.state.join(DB)).unwrap();
-    assert!(!raw.windows(10).any(|w| w == b"Zk3Qw9Lm2X"));
+    saman::entry(|b| {
+        let h = Home::new();
+        h.claude(b, "5f0c", &format!("count the apples with {}", key()));
+        h.claude(b, "77aa", "count the oranges");
+        h.history.scan(b).unwrap();
+        let ids = |q: &str| -> Vec<String> {
+            h.history
+                .search(b, q)
+                .unwrap()
+                .into_iter()
+                .map(|x| x.session.id)
+                .collect()
+        };
+        assert_eq!(ids("count apples"), ["5f0c"]);
+        assert_eq!(ids("coun").len(), 2, "the last word is a prefix");
+        h.history.search(b, "\"unbalanced").unwrap();
+        // the key never reached the index: not as text, not in the file
+        assert!(ids("Zk3Qw9Lm2Xv8Rt5Yp7Hn4Bd6Fg1Jc0Ua").is_empty());
+        let raw = std::fs::read(h.state.join(DB)).unwrap();
+        assert!(!raw.windows(10).any(|w| w == b"Zk3Qw9Lm2X"));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_grant_is_one_regular_file_under_its_root() {
-    let h = Home::new();
-    let p = h.claude("5f0c", "count the apples");
-    let root = h.home.join(".claude");
-    assert_eq!(checked_file(&root, &p).unwrap(), p.canonicalize().unwrap());
-    // a link to it, a folder, a file outside the root
-    let link = p.with_file_name("link.jsonl");
-    std::os::unix::fs::symlink(&p, &link).unwrap();
-    assert!(checked_file(&root, &link).is_err());
-    assert!(checked_file(&root, p.parent().unwrap()).is_err());
-    let out = h.write("elsewhere/x.jsonl", "{}\n");
-    assert!(checked_file(&root, &out).is_err());
-    let dotted = root.join("projects/-w-orchard/../-w-orchard/5f0c.jsonl");
-    assert!(
-        checked_file(&root, &dotted).is_err(),
-        "a path with .. is not its true name"
-    );
+    saman::entry(|b| {
+        let h = Home::new();
+        let p = h.claude(b, "5f0c", "count the apples");
+        let root = h.home.join(".claude");
+        assert_eq!(checked_file(&root, &p).unwrap(), p.canonicalize().unwrap());
+        // a link to it, a folder, a file outside the root
+        let link = p.with_file_name("link.jsonl");
+        std::os::unix::fs::symlink(&p, &link).unwrap();
+        assert!(checked_file(&root, &link).is_err());
+        assert!(checked_file(&root, p.parent().unwrap()).is_err());
+        let out = h.write(b, "elsewhere/x.jsonl", "{}\n");
+        assert!(checked_file(&root, &out).is_err());
+        let dotted = root.join("projects/-w-orchard/../-w-orchard/5f0c.jsonl");
+        assert!(
+            checked_file(&root, &dotted).is_err(),
+            "a path with .. is not its true name"
+        );
+    })
+    .unwrap();
 }
 
 /// A link above the root is the machine's (macOS's `/var` is `/private/var`): the file is granted whichever way the
 /// root and the file name it; a link below the root is still refused.
 #[test]
 fn a_link_above_the_root_is_the_machines_and_one_below_it_is_refused() {
-    let h = Home::new();
-    let p = h.claude("5f0c", "count the apples");
-    let linked = h.home.with_file_name("linked-home");
-    std::os::unix::fs::symlink(&h.home, &linked).unwrap();
-    let via_link = linked.join(p.strip_prefix(&h.home).unwrap());
-    let real = p.canonicalize().unwrap();
-    assert_eq!(
-        checked_file(&linked.join(".claude"), &via_link),
-        Ok(real.clone())
-    );
-    assert_eq!(
-        checked_file(&h.home.join(".claude"), &via_link),
-        Ok(real.clone())
-    );
-    assert_eq!(checked_file(&linked.join(".claude"), &p), Ok(real));
-    // a folder below the root that is a link to another folder of the root
-    let root = h.home.join(".claude");
-    std::os::unix::fs::symlink(p.parent().unwrap(), root.join("projects/-w-elsewhere")).unwrap();
-    assert!(checked_file(&root, &root.join("projects/-w-elsewhere/5f0c.jsonl")).is_err());
+    saman::entry(|b| {
+        let h = Home::new();
+        let p = h.claude(b, "5f0c", "count the apples");
+        let linked = h.home.with_file_name("linked-home");
+        std::os::unix::fs::symlink(&h.home, &linked).unwrap();
+        let via_link = linked.join(p.strip_prefix(&h.home).unwrap());
+        let real = p.canonicalize().unwrap();
+        assert_eq!(
+            checked_file(&linked.join(".claude"), &via_link),
+            Ok(real.clone())
+        );
+        assert_eq!(
+            checked_file(&h.home.join(".claude"), &via_link),
+            Ok(real.clone())
+        );
+        assert_eq!(checked_file(&linked.join(".claude"), &p), Ok(real));
+        // a folder below the root that is a link to another folder of the root
+        let root = h.home.join(".claude");
+        std::os::unix::fs::symlink(p.parent().unwrap(), root.join("projects/-w-elsewhere"))
+            .unwrap();
+        assert!(checked_file(&root, &root.join("projects/-w-elsewhere/5f0c.jsonl")).is_err());
+    })
+    .unwrap();
 }
 
 #[test]
@@ -303,202 +333,233 @@ fn fts_queries_are_phrases_with_a_prefix_last() {
 
 #[test]
 fn a_cli_taken_out_leaves_the_index_and_off_deletes_it() {
-    let h = Home::new();
-    h.claude("5f0c", "count the apples");
-    h.write(".gemini/tmp/ab12/chats/session-x.jsonl", &gemini_text());
-    h.history.scan().unwrap();
-    assert_eq!(h.list().len(), 2);
-    let roots = h.history.roots().unwrap().only(&["gemini".to_owned()]);
-    assert_eq!(roots.claude, None);
-    h.history.configure(h.state.join(DB), roots);
-    h.history.scan().unwrap();
-    assert_eq!(
-        h.list().iter().map(|s| s.provider).collect::<Vec<_>>(),
-        [PastProvider::Gemini]
-    );
-    assert!(h.history.search("apples").unwrap().is_empty());
-    h.history.off(&h.state.join(DB));
-    assert!(!h.state.join(DB).exists());
-    assert!(h.list().is_empty());
-    assert_eq!(h.history.scan().unwrap(), 0, "nothing is read while off");
-    assert!(!h.state.join(DB).exists());
+    saman::entry(|b| {
+        let h = Home::new();
+        h.claude(b, "5f0c", "count the apples");
+        h.write(b, ".gemini/tmp/ab12/chats/session-x.jsonl", &gemini_text());
+        h.history.scan(b).unwrap();
+        assert_eq!(h.list().len(), 2);
+        let roots = h.history.roots().unwrap().only(&["gemini".to_owned()]);
+        assert_eq!(roots.claude, None);
+        h.history.configure(h.state.join(DB), roots);
+        h.history.scan(b).unwrap();
+        assert_eq!(
+            h.list().iter().map(|s| s.provider).collect::<Vec<_>>(),
+            [PastProvider::Gemini]
+        );
+        assert!(h.history.search(b, "apples").unwrap().is_empty());
+        h.history.off(&h.state.join(DB));
+        assert!(!h.state.join(DB).exists());
+        assert!(h.list().is_empty());
+        assert_eq!(h.history.scan(b).unwrap(), 0, "nothing is read while off");
+        assert!(!h.state.join(DB).exists());
+    })
+    .unwrap();
 }
 
 #[test]
 fn an_unchanged_scan_opens_no_file_and_writes_nothing() {
-    let h = Home::new();
-    h.claude("c1", "count the apples");
-    h.claude("c2", "count the pears");
-    assert_eq!(h.history.scan_changed().unwrap(), (2, true));
-    let reads = h.history.reads();
-    assert_eq!(reads, 2);
-    let db = h.state.join(DB);
-    // the index's mtime moved into the past, so a write would show without waiting for a clock tick
-    let past =
-        std::fs::metadata(&db).unwrap().modified().unwrap() - std::time::Duration::from_secs(3600);
-    eitri::open_existing(&db)
-        .map_err(std::io::Error::from)
-        .unwrap()
-        .set_modified(past)
-        .unwrap();
-    let before = std::fs::metadata(&db).unwrap().modified().unwrap();
-    let (n, changed) = h.history.scan_changed().unwrap();
-    assert_eq!((n, changed), (2, false), "nothing changed");
-    assert_eq!(h.history.reads(), reads, "no file was opened");
-    assert_eq!(
-        std::fs::metadata(&db).unwrap().modified().unwrap(),
-        before,
-        "the index was not written"
-    );
-    // a changed file is read again, and only that one
-    let p = h.claude("c1", "count the apples and the plums");
-    eitri::fs::append(&p, false)
-        .unwrap()
-        .write_all(b"\n")
-        .unwrap();
-    assert!(h.history.scan_changed().unwrap().1);
-    assert_eq!(h.history.reads(), reads + 1);
-    // a file gone is dropped and reported
-    std::fs::remove_file(&p).unwrap();
-    assert_eq!(h.history.scan_changed().unwrap(), (1, true));
+    saman::entry(|b| {
+        let h = Home::new();
+        h.claude(b, "c1", "count the apples");
+        h.claude(b, "c2", "count the pears");
+        assert_eq!(h.history.scan_changed(b).unwrap(), (2, true));
+        let reads = h.history.reads();
+        assert_eq!(reads, 2);
+        let db = h.state.join(DB);
+        // the index's mtime moved into the past, so a write would show without waiting for a clock tick
+        let past = std::fs::metadata(&db).unwrap().modified().unwrap()
+            - std::time::Duration::from_secs(3600);
+        eitri::open_existing(&db)
+            .map_err(std::io::Error::from)
+            .unwrap()
+            .set_modified(past)
+            .unwrap();
+        let before = std::fs::metadata(&db).unwrap().modified().unwrap();
+        let (n, changed) = h.history.scan_changed(b).unwrap();
+        assert_eq!((n, changed), (2, false), "nothing changed");
+        assert_eq!(h.history.reads(), reads, "no file was opened");
+        assert_eq!(
+            std::fs::metadata(&db).unwrap().modified().unwrap(),
+            before,
+            "the index was not written"
+        );
+        // a changed file is read again, and only that one
+        let p = h.claude(b, "c1", "count the apples and the plums");
+        eitri::fs::append(b, &p, false)
+            .unwrap()
+            .write_all(b"\n")
+            .unwrap();
+        assert!(h.history.scan_changed(b).unwrap().1);
+        assert_eq!(h.history.reads(), reads + 1);
+        // a file gone is dropped and reported
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(h.history.scan_changed(b).unwrap(), (1, true));
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_session_older_than_the_cap_is_neither_listed_nor_searchable() {
-    let h = Home::new();
-    let old = h.claude("old1", "count the quinces");
-    let fresh = h.claude("new1", "count the quinces");
-    let back = |p: &Path, days: u64| {
-        // from the file's own mtime (just made), so no clock is read
-        let t = std::fs::metadata(p).unwrap().modified().unwrap()
-            - std::time::Duration::from_secs(days * 86_400);
-        eitri::open_existing(p)
-            .map_err(std::io::Error::from)
-            .unwrap()
-            .set_modified(t)
-            .unwrap();
-    };
-    back(&old, 200);
-    back(&fresh, 10);
-    // no cap: both
-    assert_eq!(h.history.scan().unwrap(), 2);
-    // the cap of 180 days: the old one leaves the index, the 10-day one stays
-    let roots = h.history.roots().unwrap().within(180);
-    h.history.configure(h.state.join(DB), roots);
-    assert_eq!(h.history.scan().unwrap(), 1);
-    let ids: Vec<String> = h.list().into_iter().map(|s| s.id).collect();
-    assert_eq!(ids, ["new1"]);
-    let hits = h.history.search("quinces").unwrap();
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].session.id, "new1");
-    // 0 is no cap
-    let roots = h.history.roots().unwrap().within(0);
-    h.history.configure(h.state.join(DB), roots);
-    assert_eq!(h.history.scan().unwrap(), 2);
+    saman::entry(|b| {
+        let h = Home::new();
+        let old = h.claude(b, "old1", "count the quinces");
+        let fresh = h.claude(b, "new1", "count the quinces");
+        let back = |p: &Path, days: u64| {
+            // from the file's own mtime (just made), so no clock is read
+            let t = std::fs::metadata(p).unwrap().modified().unwrap()
+                - std::time::Duration::from_secs(days * 86_400);
+            eitri::open_existing(p)
+                .map_err(std::io::Error::from)
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        };
+        back(&old, 200);
+        back(&fresh, 10);
+        // no cap: both
+        assert_eq!(h.history.scan(b).unwrap(), 2);
+        // the cap of 180 days: the old one leaves the index, the 10-day one stays
+        let roots = h.history.roots().unwrap().within(180);
+        h.history.configure(h.state.join(DB), roots);
+        assert_eq!(h.history.scan(b).unwrap(), 1);
+        let ids: Vec<String> = h.list().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["new1"]);
+        let hits = h.history.search(b, "quinces").unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session.id, "new1");
+        // 0 is no cap
+        let roots = h.history.roots().unwrap().within(0);
+        h.history.configure(h.state.join(DB), roots);
+        assert_eq!(h.history.scan(b).unwrap(), 2);
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_file_of_unknown_line_types_is_drift_and_ignored_types_are_not() {
-    let h = Home::new();
-    // 12 lines: 2 known, 10 of a type no reader has heard of
-    let mut odd = claude_lines("odd1", "/w/orchard", "count the apples");
-    for i in 0..10 {
-        odd.push_str(&format!("{}\n", json!({"type":"brand-new-kind","n":i})));
-    }
-    h.write(&format!("{CLAUDE_PROJECTS}/-w-orchard/odd1.jsonl"), &odd);
-    // 12 lines of types skipped on purpose
-    let mut quiet = claude_lines("quiet1", "/w/orchard", "count the pears");
-    for i in 0..10 {
-        quiet.push_str(&format!(
-            "{}\n",
-            json!({"type":"file-history-snapshot","n":i})
-        ));
-    }
-    h.write(
-        &format!("{CLAUDE_PROJECTS}/-w-orchard/quiet1.jsonl"),
-        &quiet,
-    );
-    // few lines: too small to say
-    h.write(
-        &format!("{CLAUDE_PROJECTS}/-w-orchard/tiny1.jsonl"),
-        &format!("{}\n", json!({"type":"brand-new-kind"})),
-    );
-    h.history.scan().unwrap();
-    let d = h.history.drift().unwrap();
-    assert_eq!(
-        d,
-        vec![PastDrift {
-            provider: PastProvider::Claude,
-            files: 1,
-            unknown_pct: 83
-        }]
-    );
+    saman::entry(|b| {
+        let h = Home::new();
+        // 12 lines: 2 known, 10 of a type no reader has heard of
+        let mut odd = claude_lines("odd1", "/w/orchard", "count the apples");
+        for i in 0..10 {
+            odd.push_str(&format!("{}\n", json!({"type":"brand-new-kind","n":i})));
+        }
+        h.write(b, &format!("{CLAUDE_PROJECTS}/-w-orchard/odd1.jsonl"), &odd);
+        // 12 lines of types skipped on purpose
+        let mut quiet = claude_lines("quiet1", "/w/orchard", "count the pears");
+        for i in 0..10 {
+            quiet.push_str(&format!(
+                "{}\n",
+                json!({"type":"file-history-snapshot","n":i})
+            ));
+        }
+        h.write(
+            b,
+            &format!("{CLAUDE_PROJECTS}/-w-orchard/quiet1.jsonl"),
+            &quiet,
+        );
+        // few lines: too small to say
+        h.write(
+            b,
+            &format!("{CLAUDE_PROJECTS}/-w-orchard/tiny1.jsonl"),
+            &format!("{}\n", json!({"type":"brand-new-kind"})),
+        );
+        h.history.scan(b).unwrap();
+        let d = h.history.drift(b).unwrap();
+        assert_eq!(
+            d,
+            vec![PastDrift {
+                provider: PastProvider::Claude,
+                files: 1,
+                unknown_pct: 83
+            }]
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_touched_scan_reads_only_the_folders_the_os_named_and_a_full_scan_reads_all() {
-    let h = Home::new();
-    let line = |sid: &str, text: &str| claude_lines(sid, "/w/orchard", text);
-    let pa = h.write(
-        &format!("{CLAUDE_PROJECTS}/-w-one/a1.jsonl"),
-        &line("a1", "count the apples"),
-    );
-    let pb = h.write(
-        &format!("{CLAUDE_PROJECTS}/-w-two/b1.jsonl"),
-        &line("b1", "count the pears"),
-    );
-    // the first scan reads every folder, touched or not
-    assert_eq!(h.history.scan_touched(&[]).unwrap(), (2, true));
-    let reads = h.history.reads();
-    // an append to a file of a folder nobody named is not seen...
-    let append = |p: &Path| {
-        let mut f = eitri::fs::append(p, false).unwrap();
-        f.write_all(b"{\"type\":\"user\",\"message\":{\"content\":\"more\"}}\n")
-            .unwrap();
-    };
-    append(&pa);
-    append(&pb);
-    assert!(!h.history.scan_touched(&[]).unwrap().1);
-    assert_eq!(h.history.reads(), reads);
-    // ...the folder the OS named is read again, and only that one
-    assert!(h.history.scan_touched(std::slice::from_ref(&pa)).unwrap().1);
-    assert_eq!(h.history.reads(), reads + 1);
-    // a full scan (events lost) reads them all
-    assert!(h.history.scan_changed().unwrap().1);
-    assert_eq!(h.history.reads(), reads + 2);
-    // a file taken away is seen when its folder is named
-    std::fs::remove_file(&pb).unwrap();
-    assert_eq!(h.history.scan_touched(&[pb]).unwrap(), (1, true));
+    saman::entry(|b| {
+        let h = Home::new();
+        let line = |sid: &str, text: &str| claude_lines(sid, "/w/orchard", text);
+        let pa = h.write(
+            b,
+            &format!("{CLAUDE_PROJECTS}/-w-one/a1.jsonl"),
+            &line("a1", "count the apples"),
+        );
+        let pb = h.write(
+            b,
+            &format!("{CLAUDE_PROJECTS}/-w-two/b1.jsonl"),
+            &line("b1", "count the pears"),
+        );
+        // the first scan reads every folder, touched or not
+        assert_eq!(h.history.scan_touched(b, &[]).unwrap(), (2, true));
+        let reads = h.history.reads();
+        // an append to a file of a folder nobody named is not seen...
+        let append = |p: &Path| {
+            let mut f = eitri::fs::append(b, p, false).unwrap();
+            f.write_all(b"{\"type\":\"user\",\"message\":{\"content\":\"more\"}}\n")
+                .unwrap();
+        };
+        append(&pa);
+        append(&pb);
+        assert!(!h.history.scan_touched(b, &[]).unwrap().1);
+        assert_eq!(h.history.reads(), reads);
+        // ...the folder the OS named is read again, and only that one
+        assert!(
+            h.history
+                .scan_touched(b, std::slice::from_ref(&pa))
+                .unwrap()
+                .1
+        );
+        assert_eq!(h.history.reads(), reads + 1);
+        // a full scan (events lost) reads them all
+        assert!(h.history.scan_changed(b).unwrap().1);
+        assert_eq!(h.history.reads(), reads + 2);
+        // a file taken away is seen when its folder is named
+        std::fs::remove_file(&pb).unwrap();
+        assert_eq!(h.history.scan_touched(b, &[pb]).unwrap(), (1, true));
+    })
+    .unwrap();
 }
 
 /// A scan holds what it needs for as long as it runs. Every call a handler makes on a runtime worker still answers
 /// meanwhile: none of them waits for the scan.
 #[test]
 fn a_held_scan_does_not_stop_the_calls_of_the_handlers() {
-    let h = Home::new();
-    h.claude("5f0c", "count the apples");
-    h.history.scan().unwrap();
-    let (done, answered) = std::sync::mpsc::channel();
-    let held = h.history.hold_scan();
-    std::thread::scope(|s| {
-        s.spawn(|| {
-            let roots = h.history.roots().unwrap();
-            h.history.configure(h.state.join(DB), roots);
-            assert!(!h.history.dirs().is_empty());
-            assert_eq!(h.history.count(), 1);
-            assert_eq!(h.history.sessions().len(), 1);
-            let hits = h.history.search("apples").unwrap();
-            let found = h.history.find(PastProvider::Claude, "5f0c").is_ok();
-            let drift = h.history.drift().is_ok();
-            done.send((hits.len(), found, drift)).unwrap();
+    saman::entry(|b| {
+        let h = Home::new();
+        h.claude(b, "5f0c", "count the apples");
+        h.history.scan(b).unwrap();
+        let (done, answered) = std::sync::mpsc::channel();
+        let held = h.history.hold_scan();
+        std::thread::scope(|s| {
+            // the scoped thread takes its own token: the test thread's cannot cross to it
+            s.spawn(|| {
+                saman::entry(|b| {
+                    let roots = h.history.roots().unwrap();
+                    h.history.configure(h.state.join(DB), roots);
+                    assert!(!h.history.dirs().is_empty());
+                    assert_eq!(h.history.count(), 1);
+                    assert_eq!(h.history.sessions().len(), 1);
+                    let hits = h.history.search(b, "apples").unwrap();
+                    let found = h.history.find(b, PastProvider::Claude, "5f0c").is_ok();
+                    let drift = h.history.drift(b).is_ok();
+                    done.send((hits.len(), found, drift)).unwrap();
+                })
+                .unwrap();
+            });
+            let got = answered.recv_timeout(std::time::Duration::from_secs(10));
+            // released first, so that a call that waited ends and the scope can join it
+            drop(held);
+            assert_eq!(
+                got.ok(),
+                Some((1, true, true)),
+                "the calls answered while the scan ran"
+            );
         });
-        let got = answered.recv_timeout(std::time::Duration::from_secs(10));
-        // released first, so that a call that waited ends and the scope can join it
-        drop(held);
-        assert_eq!(
-            got.ok(),
-            Some((1, true, true)),
-            "the calls answered while the scan ran"
-        );
-    });
+    })
+    .unwrap();
 }

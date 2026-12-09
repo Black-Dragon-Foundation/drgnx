@@ -26,6 +26,18 @@ pub struct Ingested {
     pub became_bytes: Vec<PathBuf>,
 }
 
+/// Who an ingest's edits are of and what they answer: `writer`'s edits against the text at `seen`, the take carrying
+/// `cause` (`Cause::default()` says there is none).
+#[derive(Clone, Copy, Debug)]
+pub struct By<'a> {
+    /// The writer the events are of.
+    pub writer: WriterId,
+    /// The version the writer read: the events' parents.
+    pub seen: &'a Version,
+    /// What the take answers.
+    pub cause: &'a Cause,
+}
+
 fn registered(st: &mut Store, kind: WriterKind, name: String) -> villa::Result<WriterId> {
     st.writer(WriterSpec {
         kind,
@@ -120,27 +132,31 @@ fn read_error(path: &Path) -> impl FnOnce(std::io::Error) -> villa::Error + '_ {
     move |e| villa::Error::io(format!("reading {} failed", path.display())).with_source(e)
 }
 
-/// Brings stream `s` to `files` (path and bytes; none: the file is gone), as `writer`'s edits against the text at `seen`.
+/// Brings stream `s` to `files` (path and bytes; none: the file is gone), as `by`'s edits.
 fn apply(
+    b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
-    writer: WriterId,
-    seen: &Version,
     files: BTreeMap<PathBuf, Option<Vec<u8>>>,
-    cause: &Cause,
+    by: By<'_>,
     from: TakeFrom,
 ) -> villa::Result<Ingested> {
+    let By {
+        writer,
+        seen,
+        cause,
+    } = by;
     let mut e = Emit {
         writer,
-        seq: st.next_seq(s, writer)?,
+        seq: st.next_seq(b, s, writer)?,
         task: st.stream(s)?.task,
         time_ms: stund::wall()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0)),
         evs: Vec::new(),
     };
-    let docs = st.paths(s)?;
-    let mut front = st.path_parents(s)?;
+    let docs = st.paths(b, s)?;
+    let mut front = st.path_parents(b, s)?;
     let mut out = Ingested::default();
     for (path, content) in files {
         match (docs.get(&path).copied(), content) {
@@ -150,15 +166,15 @@ fn apply(
                 out.files += 1;
             }
             (Some(doc), None) => {
-                if st.doc_at(s, doc, seen)?.exists {
+                if st.doc_at(b, s, doc, seen)?.exists {
                     let id = e.push(std::mem::take(&mut front), Op::Remove { doc });
                     front = vec![id];
                     out.files += 1;
                 }
             }
             (Some(doc), Some(bytes)) => {
-                let at = st.doc_at(s, doc, seen)?;
-                let new = if st.doc_is_bytes(s, doc)? {
+                let at = st.doc_at(b, s, doc, seen)?;
+                let new = if st.doc_is_bytes(b, s, doc)? {
                     Some(chars_of_bytes(&bytes))
                 } else {
                     chars_of_text(&bytes)
@@ -206,56 +222,55 @@ fn apply(
         }
     }
     if !e.evs.is_empty() {
-        let taken = st.take(s, &e.evs, cause, from)?;
+        let taken = st.take(b, s, &e.evs, cause, from)?;
         out.events = taken.added;
     }
     Ok(out)
 }
 
-/// The files `paths` under `root`, as `writer`'s edits against the text of stream `s` at `seen`. A path with no file
-/// under `root` is a file that is gone. The take carries `cause` (`Cause::default()` says there is none).
+/// The files `paths` under `root`, as `by`'s edits against the text of stream `s`. A path with no file under `root` is
+/// a file that is gone.
 pub fn ingest_dir(
+    b2: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
     root: &Path,
     paths: &[PathBuf],
-    writer: WriterId,
-    seen: &Version,
-    cause: &Cause,
+    by: By<'_>,
 ) -> villa::Result<Ingested> {
     let mut files = BTreeMap::new();
     for path in paths {
         plain(path)?;
         let abs = root.join(path);
-        let content = match eitri::fs::read(&abs) {
+        let content = match eitri::fs::read(b2, &abs) {
             Ok(b) => Some(b),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(read_error(&abs)(e)),
         };
         files.insert(path.clone(), content);
     }
-    apply(st, s, writer, seen, files, cause, TakeFrom::Ingest)
+    apply(b2, st, s, files, by, TakeFrom::Ingest)
 }
 
-/// The files `files` (path and bytes; none: the file is gone) as `writer`'s edits against the text of stream `s` at `seen`:
+/// The files `files` (path and bytes; none: the file is gone) as `by`'s edits against the text of stream `s`:
 /// [`ingest_dir`] for bytes the caller holds already (a change that is not on disk yet).
 pub fn ingest_files(
+    b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
     files: BTreeMap<PathBuf, Option<Vec<u8>>>,
-    writer: WriterId,
-    seen: &Version,
-    cause: &Cause,
+    by: By<'_>,
 ) -> villa::Result<Ingested> {
     for path in files.keys() {
         plain(path)?;
     }
-    apply(st, s, writer, seen, files, cause, TakeFrom::Ingest)
+    apply(b, st, s, files, by, TakeFrom::Ingest)
 }
 
 /// The files of commit `c` as the git writer's edits against the stream now. A file of the stream that the commit has
 /// not is removed.
 pub fn ingest_commit(
+    b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
     repo: &gix::Repository,
@@ -267,7 +282,7 @@ pub fn ingest_commit(
         .tree()
         .map_err(io_err("reading a git tree failed"))?;
     let mut files: BTreeMap<PathBuf, Option<Vec<u8>>> =
-        st.paths(s)?.into_keys().map(|p| (p, None)).collect();
+        st.paths(b, s)?.into_keys().map(|p| (p, None)).collect();
     let entries = tree
         .traverse()
         .breadthfirst
@@ -287,14 +302,17 @@ pub fn ingest_commit(
         }
     }
     let writer = git_writer(st, c)?;
-    let seen = st.stream_version(s)?;
+    let seen = st.stream_version(b, s)?;
     apply(
+        b,
         st,
         s,
-        writer,
-        &seen,
         files,
-        &Cause::default(),
+        By {
+            writer,
+            seen: &seen,
+            cause: &Cause::default(),
+        },
         TakeFrom::Git,
     )
 }

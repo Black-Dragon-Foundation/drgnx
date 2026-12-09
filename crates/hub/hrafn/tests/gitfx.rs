@@ -35,8 +35,8 @@ pub fn run(
         pass_fds: vec![],
         new_session: false,
     };
-    saman::spawn_thread("hrafn-fixture", move || {
-        draugr::run_with_input(spec, input, DEADLINE)
+    saman::spawn_thread("hrafn-fixture", move |b| {
+        draugr::run_with_input(b, spec, input, DEADLINE)
     })
     .unwrap()
     .join()

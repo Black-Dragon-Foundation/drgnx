@@ -236,8 +236,13 @@ fn now_ms() -> u64 {
 impl Store {
     /// Opens the store in `root` (made when missing). A restart cuts what no commit holds, and ends the at-most-once
     /// effects that were never acknowledged.
-    pub fn open(root: &Path, key: Secret<[u8; 32]>, bus: Bus) -> villa::Result<Store> {
-        Store::open_with(root, key, bus, true)
+    pub fn open(
+        b: &saman::Blocking,
+        root: &Path,
+        key: Secret<[u8; 32]>,
+        bus: Bus,
+    ) -> villa::Result<Store> {
+        Store::open_with(b, root, key, bus, true)
     }
 
     /// Makes the next compaction, redaction or write stop at `at`, as a crash would: the call returns an error and the
@@ -264,20 +269,24 @@ impl Store {
 
     /// [`Store::open`], with `synchronous_full` for the SQL file chosen (a test's store skips the sync at each commit).
     pub fn open_with(
+        b: &saman::Blocking,
         root: &Path,
         key: Secret<[u8; 32]>,
         bus: Bus,
         synchronous_full: bool,
     ) -> villa::Result<Store> {
         std::fs::create_dir_all(root)?;
-        let conn = urdr::open_store(&StoreSpec {
-            path: root.join("streams.db"),
-            mode: Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full,
+        let conn = urdr::open_store(
+            b,
+            &StoreSpec {
+                path: root.join("streams.db"),
+                mode: Mode::ReadWrite {
+                    file_mode: 0o600,
+                    synchronous_full,
+                },
+                schema: Some(&crate::SCHEMA_CHAIN),
             },
-            schema: Some(&crate::SCHEMA_CHAIN),
-        })
+        )
         .map_err(db)?;
         let signer = Signer::new(key.expose())?;
         let hub = writers::register(&conn, &hub_spec())?;
@@ -513,8 +522,13 @@ impl Store {
     }
 
     /// A task's fork of `parent`: a pointer to the parent's version, with no copy of its events.
-    pub fn fork(&mut self, parent: StreamId, task: TaskId) -> villa::Result<StreamId> {
-        let base = self.stream_version(parent)?;
+    pub fn fork(
+        &mut self,
+        b: &saman::Blocking,
+        parent: StreamId,
+        task: TaskId,
+    ) -> villa::Result<StreamId> {
+        let base = self.stream_version(b, parent)?;
         let id = self.next_stream_id()?;
         self.run(
             id,
@@ -527,7 +541,12 @@ impl Store {
 
     /// The stream an edit goes to: the task's open fork (made from the branch's trunk when it has none), or, with no task,
     /// the branch's trunk.
-    pub fn stream_for(&mut self, task: Option<TaskId>, branch: &str) -> villa::Result<StreamId> {
+    pub fn stream_for(
+        &mut self,
+        b: &saman::Blocking,
+        task: Option<TaskId>,
+        branch: &str,
+    ) -> villa::Result<StreamId> {
         let Some(task) = task else {
             return self.trunk(branch);
         };
@@ -540,7 +559,7 @@ impl Store {
             }
         }
         let trunk = self.trunk(branch)?;
-        self.fork(trunk, task)
+        self.fork(b, trunk, task)
     }
 
     /// Ends a stream's edits: it stays for review and retention.
@@ -568,22 +587,22 @@ impl Store {
     }
 
     /// Loads stream `s`'s log, and its prefix when it is a fork.
-    pub(crate) fn ensure_view(&mut self, s: StreamId) -> villa::Result<()> {
+    pub(crate) fn ensure_view(&mut self, b: &saman::Blocking, s: StreamId) -> villa::Result<()> {
         if !self.logs.contains_key(&s) {
             let committed = self.committed_of(s)?;
-            let log = Log::load(&self.stream_dir(s), committed, self.seg_max, &|events| {
+            let log = Log::load(b, &self.stream_dir(s), committed, self.seg_max, &|events| {
                 self.seals_hold(s, events)
             })?;
             self.logs.insert(s, log);
         }
         if !self.prefixes.contains_key(&s) {
-            let prefix = self.build_prefix(s)?;
+            let prefix = self.build_prefix(b, s)?;
             self.prefixes.insert(s, Arc::new(prefix));
         }
         Ok(())
     }
 
-    fn build_prefix(&mut self, s: StreamId) -> villa::Result<Prefix> {
+    fn build_prefix(&mut self, b2: &saman::Blocking, s: StreamId) -> villa::Result<Prefix> {
         let empty = Prefix {
             snapshot: None,
             events: Vec::new(),
@@ -595,7 +614,7 @@ impl Store {
             return Ok(empty);
         };
         let base = read_base(&self.conn, s)?;
-        self.ensure_view(parent)?;
+        self.ensure_view(b2, parent)?;
         let (Some(pl), Some(pp)) = (self.logs.get(&parent), self.prefixes.get(&parent)) else {
             return Err(villa::Error::internal("a parent stream is not loaded"));
         };
@@ -654,8 +673,12 @@ impl Store {
     }
 
     /// The whole logical list of a loaded stream, as pointers.
-    pub(crate) fn list(&mut self, s: StreamId) -> villa::Result<Vec<Arc<Event>>> {
-        self.ensure_view(s)?;
+    pub(crate) fn list(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+    ) -> villa::Result<Vec<Arc<Event>>> {
+        self.ensure_view(b, s)?;
         let (p, l) = self.parts(s)?;
         Ok(p.events.iter().chain(l.events.iter()).cloned().collect())
     }
@@ -684,8 +707,8 @@ impl Store {
     }
 
     /// The maximal events of the stream's logical list: its version.
-    pub fn stream_version(&mut self, s: StreamId) -> villa::Result<Version> {
-        self.ensure_view(s)?;
+    pub fn stream_version(&mut self, b: &saman::Blocking, s: StreamId) -> villa::Result<Version> {
+        self.ensure_view(b, s)?;
         let (p, l) = self.parts(s)?;
         Ok(maximal(
             p.events.iter().chain(l.events.iter()).map(|e| &**e),
@@ -693,8 +716,13 @@ impl Store {
     }
 
     /// The next free number of `w` in stream `s`.
-    pub fn next_seq(&mut self, s: StreamId, w: WriterId) -> villa::Result<u64> {
-        self.ensure_view(s)?;
+    pub fn next_seq(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        w: WriterId,
+    ) -> villa::Result<u64> {
+        self.ensure_view(b, s)?;
         let floor = self.floors(s)?.get(&w).copied().unwrap_or(0);
         let (p, l) = self.parts(s)?;
         let top = p
@@ -714,17 +742,19 @@ impl Store {
     /// already is a duplicate and is left out.
     pub fn stage(
         &mut self,
+        b: &saman::Blocking,
         s: StreamId,
         evs: &[Event],
         cause: &Cause,
         from: TakeFrom,
     ) -> villa::Result<Staged> {
-        self.stage_inner(s, evs, cause, from, true)
+        self.stage_inner(b, s, evs, cause, from, true)
     }
 
     /// [`Store::stage`]; an annotation of the hub (a redaction) is also written to a stream that is not open.
     pub(crate) fn stage_inner(
         &mut self,
+        b: &saman::Blocking,
         s: StreamId,
         evs: &[Event],
         cause: &Cause,
@@ -738,7 +768,7 @@ impl Store {
                 s.0
             )));
         }
-        self.ensure_view(s)?;
+        self.ensure_view(b, s)?;
         let floors = self.floors(s)?;
         let (prefix, log) = self.parts(s)?;
         let has = |id: &EventId| {
@@ -865,12 +895,13 @@ impl Store {
     /// Stages and commits `evs` as one batch.
     pub fn take(
         &mut self,
+        b: &saman::Blocking,
         s: StreamId,
         evs: &[Event],
         cause: &Cause,
         from: TakeFrom,
     ) -> villa::Result<Taken> {
-        let staged = self.stage(s, evs, cause, from)?;
+        let staged = self.stage(b, s, evs, cause, from)?;
         self.commit(staged)
     }
 
@@ -880,11 +911,12 @@ impl Store {
     /// stream's order.
     pub fn events(
         &mut self,
+        b: &saman::Blocking,
         s: StreamId,
         doc: Option<DocId>,
         after: &Version,
     ) -> villa::Result<Vec<Event>> {
-        let all = self.list(s)?;
+        let all = self.list(b, s)?;
         let past = past_of(&all, after);
         Ok(all
             .iter()
@@ -895,8 +927,13 @@ impl Store {
     }
 
     /// The batch's cause that holds the event.
-    pub fn cause_of(&mut self, s: StreamId, id: EventId) -> villa::Result<Option<Cause>> {
-        self.ensure_view(s)?;
+    pub fn cause_of(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        id: EventId,
+    ) -> villa::Result<Option<Cause>> {
+        self.ensure_view(b, s)?;
         let (_, log) = self.parts(s)?;
         let Some(at) = log.events.iter().position(|e| e.id == id) else {
             return Ok(None);
@@ -978,8 +1015,13 @@ impl Store {
     /// Splits `evs` (in order) for stream `s` into the events it can take now and those that wait: an event with a parent
     /// that the stream does not have and an earlier ready event of `evs` does not make. A waiting event comes with its first
     /// missing parent. An event the stream has is ready (the take counts it as a duplicate).
-    pub fn split_ready(&mut self, s: StreamId, evs: &[Event]) -> villa::Result<Split> {
-        self.ensure_view(s)?;
+    pub fn split_ready(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        evs: &[Event],
+    ) -> villa::Result<Split> {
+        self.ensure_view(b, s)?;
         let floors = self.floors(s)?;
         let (prefix, log) = self.parts(s)?;
         let has = |id: &EventId| {
@@ -1024,8 +1066,8 @@ impl Store {
 
     /// Checks every seal of stream `s` against the segment files as they are on disk now: a flipped byte, a record that does
     /// not frame and events no seal names are `Invalid`.
-    pub fn verify(&mut self, s: StreamId) -> villa::Result<()> {
-        self.ensure_view(s)?;
+    pub fn verify(&mut self, b: &saman::Blocking, s: StreamId) -> villa::Result<()> {
+        self.ensure_view(b, s)?;
         let files = self
             .logs
             .get(&s)

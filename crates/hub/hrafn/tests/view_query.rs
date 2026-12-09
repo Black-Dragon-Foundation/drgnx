@@ -14,9 +14,11 @@ use std::io;
 const FP: &str = "7ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee5";
 const DIMS: usize = 4;
 
-/// The vector cache of [`FP`] under DIR.
-fn cache(dir: &tempfile::TempDir) -> VectorCache {
-    VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap()
+/// The vector cache of [`FP`] under DIR, opened on the blocking class.
+async fn cache(dir: &tempfile::TempDir) -> VectorCache {
+    crate::open_writer_on(dir.path().join("vectors"), FP, "{}")
+        .await
+        .unwrap()
 }
 
 /// The base's files: path and text.
@@ -45,7 +47,9 @@ fn listed(path: &str, text: &str) -> Listed {
 /// A store with the base built from BASE, and two trees.
 async fn store() -> (tempfile::TempDir, CodeStore, TreeId, TreeId) {
     let dir = tempfile::tempdir().unwrap();
-    let s = crate::open_store(&dir.path().join("code.db")).unwrap();
+    let s = crate::open_store_on(&dir.path().join("code.db"))
+        .await
+        .unwrap();
     let l: Vec<Listed> = BASE.iter().map(|(p, t)| listed(p, t)).collect();
     let texts: HashMap<&str, &str> = BASE.iter().copied().collect();
     refresh(
@@ -75,14 +79,19 @@ async fn store() -> (tempfile::TempDir, CodeStore, TreeId, TreeId) {
 /// TREE's version of PATH with TEXT, written the way the overlay writes it (tier 1's own chunker).
 async fn put(s: &CodeStore, tree: TreeId, path: &str, text: &str) {
     let l = listed(path, text);
-    let (chunks, symbols) = hrafn::chunk::chunk_file(
-        crate::set(),
-        path,
-        Lang::Rust,
-        false,
-        text,
-        hrafn::chunk::BUDGET,
-    );
+    let (p, t) = (path.to_string(), text.to_string());
+    let (chunks, symbols) = crate::on_class(move |b| {
+        hrafn::chunk::chunk_file(
+            b,
+            crate::set(),
+            &p,
+            Lang::Rust,
+            false,
+            &t,
+            hrafn::chunk::BUDGET,
+        )
+    })
+    .await;
     let chunks: Vec<hrafn::ChunkIn> = chunks
         .into_iter()
         .map(|c| {
@@ -298,7 +307,7 @@ fn ranks_basename_prefix_first() {
 fn vector_hit_resolves_to_a_visible_chunk() {
     saman::block_on_current(async {
         let (d, s, t, _t2) = store().await;
-        let c = cache(&d);
+        let c = cache(&d).await;
         put(&s, t, "src/p.rs", "fn tree_only_fn() {\n    yak();\n}\n").await;
         let keys: Vec<([u8; 32], Vec<f32>)> = hrafn::missing(&s, &c, 100)
             .await
@@ -367,7 +376,7 @@ fn reanchor_reads_the_tree_root() {
 fn view_lag_counts_the_views_content() {
     saman::block_on_current(async {
         let (d, s, t, _t2) = store().await;
-        let c = cache(&d);
+        let c = cache(&d).await;
         // every base chunk embedded
         let keys: Vec<([u8; 32], Vec<f32>)> = hrafn::missing(&s, &c, 100)
             .await
@@ -437,7 +446,7 @@ fn overlay_predicates_use_indexes() {
         let (d, s, t, _t2) = store().await;
         put(&s, t, "src/new.rs", "fn brand_new_fn() {}\n").await;
         // the lag's SQL reads the vectors of the cache attached as `vc` (it stays attached on the store's connection)
-        let c = cache(&d);
+        let c = cache(&d).await;
         s.attach_cache(c.path(), |_| Ok(())).await.unwrap();
         let routes = [
             hrafn::query::PINNED_SQL,

@@ -96,18 +96,21 @@ impl Ctx {
     /// (attempt, job, cap and most, MiB).
     pub(super) fn sample(
         &self,
+        b: &saman::Blocking,
         started: &[Meta],
         near: Vec<(AttemptKey, String, u64, u64)>,
     ) -> Sample {
         let sampled_ms = now_ms();
         let m = self
             .platform
-            .machine(now_s(), &self.limits)
+            .machine(b, now_s(), &self.limits)
             .map_err(|e| e.to_string());
         let running = running_of(started, |id| self.platform.current_mib(id));
         let candidates = near
             .into_iter()
-            .filter_map(|(k, id, cap, max)| Some((k, self.platform.grow_candidate(&id, cap, max)?)))
+            .filter_map(|(k, id, cap, max)| {
+                Some((k, self.platform.grow_candidate(b, &id, cap, max)?))
+            })
             .collect();
         let units = running
             .iter()
@@ -125,9 +128,13 @@ impl Ctx {
     }
 
     /// This hub's attempts in the folder; one this `serve` admitted and holds (HELD) is running, launched or not.
-    pub(super) fn ours(&self, held: &BTreeSet<AttemptKey>) -> Vec<attempts::Found> {
+    pub(super) fn ours(
+        &self,
+        b: &saman::Blocking,
+        held: &BTreeSet<AttemptKey>,
+    ) -> Vec<attempts::Found> {
         let held = |r: &JobRef| held.contains(&(r.job.clone(), r.attempt));
-        attempts::scan_held(&self.cfg.root, &|u| self.platform.active(u), &held)
+        attempts::scan_held(&self.cfg.root, &|u| self.platform.active(b, u), &held)
             .into_iter()
             .filter(|f| f.meta.hub_id == self.cfg.hub_id)
             .collect()
@@ -144,11 +151,11 @@ impl Ctx {
 
     /// Writes REASON in DIR, then kills job ID's command: job-exec sees it end and writes the verdict the reason
     /// names.
-    pub(super) fn kill(&self, dir: &Path, id: &str, reason: &str) {
+    pub(super) fn kill(&self, b: &saman::Blocking, dir: &Path, id: &str, reason: &str) {
         if let Err(e) = jobexec::kill_reason(dir, reason) {
             annall::eline!("sleipnir serve: the kill reason of {id}: {e}");
         }
-        if let Err(e) = self.platform.kill(id) {
+        if let Err(e) = self.platform.kill(b, id) {
             annall::eline!("sleipnir serve: {e}");
         }
     }
@@ -161,6 +168,7 @@ impl Ctx {
     /// `git = "ro"` job.
     pub(super) fn checkout(
         &self,
+        b: &saman::Blocking,
         dir: &Path,
         meta: &Meta,
         s: &SyncIn,
@@ -168,7 +176,7 @@ impl Ctx {
         let root = &self.cfg.root;
         let key = SlotFamily::of(&meta.spec);
         let sync_err = |e: crate::sync::SyncError| format!("the checkout: {e}");
-        let m = Mirror::ensure(root, &s.repo).map_err(sync_err)?;
+        let m = Mirror::ensure(b, root, &s.repo).map_err(sync_err)?;
         crate::sync::mirror::used(root, &s.repo);
         let store = Store::open(root).map_err(|e| format!("the blob store: {e}"))?;
         let overlay = Overlay {
@@ -183,14 +191,14 @@ impl Ctx {
             &meta.input_key,
             worktree,
             self.slot_limit(),
-            |p| slot::update(p, &m.git_dir, &s.commit, &overlay),
+            |p| slot::update(b, p, &m.git_dir, &s.commit, &overlay),
         )
         .map_err(sync_err)?
         .ok_or("the checkout: every slot of its family is in use by jobs at other inputs")?;
         let (p, held, id) = (lease.paths, lease.held, key.instance_id(lease.n));
         // the files the job reads, for the output pool's manifests
         let tree = if outputs::pooled(&meta.spec.derived, meta.spec.trust) {
-            slot::tree_blobs(&p).map_err(sync_err)?
+            slot::tree_blobs(b, &p).map_err(sync_err)?
         } else {
             vec![]
         };
@@ -295,7 +303,12 @@ impl Ctx {
 
     /// The attempt ended with RESULT: a pass or a red leaves its folders' manifests as built; any other end leaves them
     /// unknown (the next borrow touches them whole).
-    pub(super) fn release_pool(&self, p: PoolLent, result: &serde_json::Value) {
+    pub(super) fn release_pool(
+        &self,
+        b: &saman::Blocking,
+        p: PoolLent,
+        result: &serde_json::Value,
+    ) {
         if !matches!(result["verdict"].as_str(), Some("Pass" | "Red")) {
             return;
         }
@@ -304,7 +317,7 @@ impl Ctx {
         for l in p.leases {
             note(
                 "the output pool",
-                pool.release_with(l, &p.worktree, &p.tree, cost),
+                pool.release_with(b, l, &p.worktree, &p.tree, cost),
             );
         }
     }

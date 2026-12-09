@@ -558,13 +558,13 @@ fn gguf_bytes(spec: &EngineSpec) -> u64 {
 async fn device_free(spec: &EngineSpec, device: &str) -> Option<u64> {
     let (exe, native, d) = (spec.exe.clone(), spec.free.clone(), device.to_owned());
     spec.devices
-        .reading(device, move || {
+        .reading(device, move |b| {
             if let Some(read) = native
                 && let Some(free) = read(&d)
             {
                 return Some(free);
             }
-            let text = super::engine_doctor::list_devices(&exe);
+            let text = super::engine_doctor::list_devices(b, &exe);
             super::engine_pick::parse_devices(&text)
                 .into_iter()
                 .find(|x| x.id == d)
@@ -590,7 +590,7 @@ async fn look(
     if let Some(look) = spec.hold.clone() {
         let own: Vec<i32> = running.map(|(p, _)| p).into_iter().collect();
         let d = device.clone();
-        if let Ok(Some(why)) = crate::clock::blocking(move || look(&d, &own)).await {
+        if let Ok(Some(why)) = crate::clock::blocking(move |_b| look(&d, &own)).await {
             return Some(why);
         }
     }

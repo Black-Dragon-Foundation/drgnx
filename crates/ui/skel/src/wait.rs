@@ -898,7 +898,7 @@ mod tests {
             true
         }
         let (t2, h2) = (tokens.clone(), hand.clone());
-        let waiter = saman::spawn_thread("skel-thread", move || {
+        let waiter = saman::spawn_thread("skel-thread", move |_b| {
             for round in 1..=ROUNDS {
                 count.fetch_add(1, Ordering::SeqCst);
                 park.wake(|| {

@@ -221,8 +221,14 @@ fn repo(manifest: &[(&str, &str)]) -> tempfile::TempDir {
     dir
 }
 
-fn run(dir: &Path, cfg: &Config) -> std::io::Result<Vec<Listed>> {
-    list(dir, &GitCli, cfg, &allow_all)
+fn run(b: &saman::Blocking, dir: &Path, cfg: &Config) -> std::io::Result<Vec<Listed>> {
+    list(b, dir, &GitCli, cfg, &allow_all)
+}
+
+/// [`run`] for an async test, on the blocking class.
+async fn run_on(dir: &Path, cfg: &Config) -> std::io::Result<Vec<Listed>> {
+    let (dir, cfg) = (dir.to_path_buf(), cfg.clone());
+    crate::on_class(move |b| run(b, &dir, &cfg)).await
 }
 
 /// The parsed paths (dot paths and marked-generated files are listed unparsed, outside the rules these tests set).
@@ -242,31 +248,42 @@ fn user(rules: RuleSet) -> Config {
 
 #[test]
 fn linguist_generated_is_ignored_by_default() {
-    let d = repo(&[
-        ("a.rs", "fn a() {}\n"),
-        ("gen.rs", "fn g() {}\n"),
-        ("vend/v.rs", "fn v() {}\n"),
-        (
-            ".gitattributes",
-            "gen.rs linguist-generated\nvend/* linguist-vendored\n",
-        ),
-    ]);
-    let l = run(d.path(), &Config::default()).unwrap();
-    assert_eq!(names(&l), ["a.rs"], "not a generated mark: out of the list");
-    let w = files::why(d.path(), &GitCli, &Config::default(), &allow_all, "gen.rs").unwrap();
-    assert_eq!(vl(&w), (Verdict::Ignored, Layer::Builtin));
-    assert_eq!(w.list, List::Ignore);
-    assert!(w.rule.unwrap().contains("linguist"));
-    assert_eq!(
-        files::why(d.path(), &GitCli, &Config::default(), &allow_all, "a.rs")
-            .unwrap()
-            .verdict,
-        Verdict::Index
-    );
+    saman::entry(|b| {
+        let d = repo(&[
+            ("a.rs", "fn a() {}\n"),
+            ("gen.rs", "fn g() {}\n"),
+            ("vend/v.rs", "fn v() {}\n"),
+            (
+                ".gitattributes",
+                "gen.rs linguist-generated\nvend/* linguist-vendored\n",
+            ),
+        ]);
+        let l = run(b, d.path(), &Config::default()).unwrap();
+        assert_eq!(names(&l), ["a.rs"], "not a generated mark: out of the list");
+        let w = files::why(
+            b,
+            d.path(),
+            &GitCli,
+            &Config::default(),
+            &allow_all,
+            "gen.rs",
+        )
+        .unwrap();
+        assert_eq!(vl(&w), (Verdict::Ignored, Layer::Builtin));
+        assert_eq!(w.list, List::Ignore);
+        assert!(w.rule.unwrap().contains("linguist"));
+        assert_eq!(
+            files::why(b, d.path(), &GitCli, &Config::default(), &allow_all, "a.rs")
+                .unwrap()
+                .verdict,
+            Verdict::Index
+        );
+    })
+    .unwrap();
 }
 
 async fn store_of(d: &Path) -> CodeStore {
-    crate::open_store(&d.join(".git/code.db")).unwrap()
+    crate::open_store_on(&d.join(".git/code.db")).await.unwrap()
 }
 
 async fn index(s: &CodeStore, d: &Path, l: &[Listed]) {
@@ -303,7 +320,7 @@ fn no_embed_is_listed_without_vectors() {
             ),
         ]);
         let cfg = user(set(&[], &[], &["*.json"]));
-        let l = run(d.path(), &cfg).unwrap();
+        let l = run_on(d.path(), &cfg).await.unwrap();
         assert_eq!(
             names(&l),
             ["a.rs", "data/table.json"],
@@ -315,11 +332,12 @@ fn no_embed_is_listed_without_vectors() {
         assert!(n > 0, "keyword and symbol search have its chunks");
         assert_eq!(embedded, 0, "no vectors wanted");
         assert!(chunk_counts(&s, "a.rs").await.1 > 0);
-        let cache = hrafn::VectorCache::open_writer(
-            &d.path().join(".git/vectors"),
+        let cache = crate::open_writer_on(
+            d.path().join(".git/vectors"),
             "7ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee5",
             "{}",
         )
+        .await
         .unwrap();
         let wanted = missing(&s, &cache, 100).await.unwrap();
         assert!(!wanted.is_empty());
@@ -339,15 +357,17 @@ fn a_no_embed_rule_added_later_rewrites_the_chunks() {
             "{\"words\": \"several words of plain text for one chunk\"}\n",
         )]);
         let s = store_of(d.path()).await;
-        let l = run(d.path(), &Config::default()).unwrap();
+        let l = run_on(d.path(), &Config::default()).await.unwrap();
         index(&s, d.path(), &l).await;
         let (n, embedded) = chunk_counts(&s, "data/table.json").await;
         assert!(n > 0 && embedded == n, "embedded at first");
-        let l = run(d.path(), &user(set(&[], &[], &["*.json"]))).unwrap();
+        let l = run_on(d.path(), &user(set(&[], &[], &["*.json"])))
+            .await
+            .unwrap();
         index(&s, d.path(), &l).await;
         assert_eq!(chunk_counts(&s, "data/table.json").await.1, 0);
         // and taken away again
-        let l = run(d.path(), &Config::default()).unwrap();
+        let l = run_on(d.path(), &Config::default()).await.unwrap();
         index(&s, d.path(), &l).await;
         let (n, embedded) = chunk_counts(&s, "data/table.json").await;
         assert!(n > 0 && embedded == n);
@@ -356,39 +376,46 @@ fn a_no_embed_rule_added_later_rewrites_the_chunks() {
 
 #[test]
 fn toml_that_cannot_be_read_turns_search_off() {
-    let d = repo(&[("a.rs", "fn a() {}\n")]);
-    let toml = d.path().join(".drgnx/search.toml");
-    // a directory where the file should be
-    std::fs::create_dir_all(&toml).unwrap();
-    let e = run(d.path(), &Config::default()).unwrap_err();
-    assert!(e.to_string().contains("search.toml cannot be read"), "{e}");
-    std::fs::remove_dir(&toml).unwrap();
-    // the other ways a file is unreadable: empty, not TOML, a key that is none of the three, a list that holds a
-    // number, a value that is no list, over 64 KiB
-    let big = format!("ignore = [\"{}\"]\n", "x".repeat(70 * 1024));
-    for bad in [
-        "",
-        "ignore = [",
-        "exclude = [\"a\"]\n",
-        "ignore = [1]\n",
-        "ignore = \"a\"\n",
-        big.as_str(),
-    ] {
-        eitri::replace_file(&toml, bad.as_bytes()).unwrap();
-        let e = run(d.path(), &Config::default()).expect_err(bad);
+    saman::entry(|b| {
+        let d = repo(&[("a.rs", "fn a() {}\n")]);
+        let toml = d.path().join(".drgnx/search.toml");
+        // a directory where the file should be
+        std::fs::create_dir_all(&toml).unwrap();
+        let e = run(b, d.path(), &Config::default()).unwrap_err();
         assert!(e.to_string().contains("search.toml cannot be read"), "{e}");
-        assert!(
-            files::why(d.path(), &GitCli, &Config::default(), &allow_all, "a.rs").is_err(),
-            "why says so too"
+        std::fs::remove_dir(&toml).unwrap();
+        // the other ways a file is unreadable: empty, not TOML, a key that is none of the three, a list that holds a
+        // number, a value that is no list, over 64 KiB
+        let big = format!("ignore = [\"{}\"]\n", "x".repeat(70 * 1024));
+        for bad in [
+            "",
+            "ignore = [",
+            "exclude = [\"a\"]\n",
+            "ignore = [1]\n",
+            "ignore = \"a\"\n",
+            big.as_str(),
+        ] {
+            eitri::replace_file(&toml, bad.as_bytes()).unwrap();
+            let e = run(b, d.path(), &Config::default()).expect_err(bad);
+            assert!(e.to_string().contains("search.toml cannot be read"), "{e}");
+            assert!(
+                files::why(b, d.path(), &GitCli, &Config::default(), &allow_all, "a.rs").is_err(),
+                "why says so too"
+            );
+        }
+        // readable: fine
+        eitri::replace_file(&toml, b"ignore = []\n").unwrap();
+        assert_eq!(
+            names(&run(b, d.path(), &Config::default()).unwrap()),
+            ["a.rs"]
         );
-    }
-    // readable: fine
-    eitri::replace_file(&toml, b"ignore = []\n").unwrap();
-    assert_eq!(names(&run(d.path(), &Config::default()).unwrap()), ["a.rs"]);
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_repo_file_is_a_layer_read_at_every_listing() {
+    saman::entry(|b| {
     let d = repo(&[
         ("a.rs", "fn a() {}\n"),
         ("notes/n.md", "notes\n"),
@@ -401,7 +428,7 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
     .unwrap();
     let mut snap = Snapshot::default();
     let cfg = Config::default();
-    let l = files::list_with(d.path(), &GitCli, &cfg, &allow_all, &mut snap).unwrap();
+    let l = files::list_with(b, d.path(), &GitCli, &cfg, &allow_all, &mut snap).unwrap();
     let rows: Vec<(&str, bool)> = l
         .iter()
         .filter(|x| x.parsed)
@@ -417,51 +444,55 @@ fn the_repo_file_is_a_layer_read_at_every_listing() {
     );
     // an edit of the file takes effect at the next listing, with the same snapshot
     eitri::replace_file(&toml, b"ignore = [\"a.rs\"]\n").unwrap();
-    let l = files::list_with(d.path(), &GitCli, &cfg, &allow_all, &mut snap).unwrap();
+    let l = files::list_with(b, d.path(), &GitCli, &cfg, &allow_all, &mut snap).unwrap();
     assert_eq!(names(&l), ["data/t.json", "notes/n.md"]);
+}).unwrap();
 }
 
 #[test]
 fn why_names_the_layer_that_decided() {
-    let d = repo(&[
-        ("a.rs", "fn a() {}\n"),
-        ("vendor/v.rs", "fn v() {}\n"),
-        ("src/r.rs", "fn r() {}\n"),
-        ("src/u.rs", "fn u() {}\n"),
-        ("data/t.json", "{}\n"),
-    ]);
-    std::fs::create_dir_all(d.path().join(".drgnx")).unwrap();
-    eitri::replace_file(
-        &d.path().join(".drgnx/search.toml"),
-        b"ignore = [\"src/r.rs\"]\n",
-    )
+    saman::entry(|b2| {
+        let d = repo(&[
+            ("a.rs", "fn a() {}\n"),
+            ("vendor/v.rs", "fn v() {}\n"),
+            ("src/r.rs", "fn r() {}\n"),
+            ("src/u.rs", "fn u() {}\n"),
+            ("data/t.json", "{}\n"),
+        ]);
+        std::fs::create_dir_all(d.path().join(".drgnx")).unwrap();
+        eitri::replace_file(
+            &d.path().join(".drgnx/search.toml"),
+            b"ignore = [\"src/r.rs\"]\n",
+        )
+        .unwrap();
+        let cfg = user(set(&[], &["src/u.rs"], &["*.json"]));
+        let why = |p: &str| files::why(b2, d.path(), &GitCli, &cfg, &allow_all, p).unwrap();
+        let b = why("vendor/v.rs");
+        assert_eq!(vl(&b), (Verdict::Ignored, Layer::Builtin));
+        assert_eq!(
+            (b.list, b.rule.as_deref()),
+            (List::Ignore, Some("vendor/**"))
+        );
+        let r = why("src/r.rs");
+        assert_eq!(vl(&r), (Verdict::Ignored, Layer::Repo));
+        assert_eq!(
+            (r.list, r.rule.as_deref()),
+            (List::Ignore, Some("src/r.rs"))
+        );
+        let u = why("src/u.rs");
+        assert_eq!(vl(&u), (Verdict::Ignored, Layer::User));
+        assert_eq!(
+            (u.list, u.rule.as_deref()),
+            (List::Ignore, Some("src/u.rs"))
+        );
+        let n = why("data/t.json");
+        assert_eq!(vl(&n), (Verdict::NoEmbed, Layer::User));
+        assert_eq!(n.list, List::NoEmbed);
+        let a = why("a.rs");
+        assert_eq!(vl(&a), (Verdict::Index, Layer::Builtin));
+        assert_eq!((a.list, a.rule), (List::Default, None));
+        // a file that is not there is not indexed either
+        assert_eq!(why("nope.rs").verdict, Verdict::Ignored);
+    })
     .unwrap();
-    let cfg = user(set(&[], &["src/u.rs"], &["*.json"]));
-    let why = |p: &str| files::why(d.path(), &GitCli, &cfg, &allow_all, p).unwrap();
-    let b = why("vendor/v.rs");
-    assert_eq!(vl(&b), (Verdict::Ignored, Layer::Builtin));
-    assert_eq!(
-        (b.list, b.rule.as_deref()),
-        (List::Ignore, Some("vendor/**"))
-    );
-    let r = why("src/r.rs");
-    assert_eq!(vl(&r), (Verdict::Ignored, Layer::Repo));
-    assert_eq!(
-        (r.list, r.rule.as_deref()),
-        (List::Ignore, Some("src/r.rs"))
-    );
-    let u = why("src/u.rs");
-    assert_eq!(vl(&u), (Verdict::Ignored, Layer::User));
-    assert_eq!(
-        (u.list, u.rule.as_deref()),
-        (List::Ignore, Some("src/u.rs"))
-    );
-    let n = why("data/t.json");
-    assert_eq!(vl(&n), (Verdict::NoEmbed, Layer::User));
-    assert_eq!(n.list, List::NoEmbed);
-    let a = why("a.rs");
-    assert_eq!(vl(&a), (Verdict::Index, Layer::Builtin));
-    assert_eq!((a.list, a.rule), (List::Default, None));
-    // a file that is not there is not indexed either
-    assert_eq!(why("nope.rs").verdict, Verdict::Ignored);
 }

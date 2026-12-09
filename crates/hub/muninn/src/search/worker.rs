@@ -170,14 +170,14 @@ fn lower_priority() {
 }
 
 /// The device `auto` chooses, and the cache written when it was measured.
-fn auto(spec: &'static ModelSpec, args: &WorkerArgs) -> Choice {
+fn auto(b: &saman::Blocking, spec: &'static ModelSpec, args: &WorkerArgs) -> Choice {
     let root = args
         .test
         .power_root
         .clone()
         .unwrap_or_else(|| PathBuf::from(power::SYS));
-    let battery = power::on_battery(&root);
-    let cached = eitri::fs::read_to_string(&args.device_cache)
+    let battery = power::on_battery(b, &root);
+    let cached = eitri::fs::read_to_string(b, &args.device_cache)
         .ok()
         .and_then(|t| Choice::parse(&t));
     let order = device::order(&adapters());
@@ -197,8 +197,8 @@ fn auto(spec: &'static ModelSpec, args: &WorkerArgs) -> Choice {
             .device_cache
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| eitri::fs::write(&tmp, choice.to_json()))
-            .and_then(|()| eitri::fs::rename(&tmp, &args.device_cache));
+            .and_then(|()| eitri::fs::write(b, &tmp, choice.to_json()))
+            .and_then(|()| eitri::fs::rename(b, &tmp, &args.device_cache));
         if let Err(e) = written {
             annall::err_line(&format!(
                 "embed-worker: the device choice was not cached: {e}"
@@ -216,7 +216,7 @@ fn device_name(d: &Device) -> (&'static str, String) {
 }
 
 /// The worker: what `main` runs for `embed-worker`, before any tokio runtime. Its exit code.
-pub fn run(args: WorkerArgs) -> i32 {
+pub fn run(b2: &saman::Blocking, args: WorkerArgs) -> i32 {
     lower_priority();
     let Some(spec) = super::model(&args.model) else {
         annall::err_line(&format!("embed-worker: no model {:?}", args.model));
@@ -247,7 +247,7 @@ pub fn run(args: WorkerArgs) -> i32 {
             },
             true,
         ),
-        DeviceArg::Auto => (auto(spec, &args), false),
+        DeviceArg::Auto => (auto(b2, spec, &args), false),
     };
     let mut embedder = if choice.usable {
         match LocalEmbedder::load(spec, &args.dir, &choice.device) {
@@ -285,7 +285,7 @@ pub fn run(args: WorkerArgs) -> i32 {
 
     let (tx, rx) = channel();
     annall::done(
-        saman::spawn_thread("ratatoskr:worker", move || {
+        saman::spawn_thread("ratatoskr:worker", move |_b| {
             for line in BufReader::new(std::io::stdin()).lines() {
                 let Ok(line) = line else { break };
                 let msg = match serde_json::from_str::<Value>(&line) {
@@ -333,7 +333,7 @@ pub fn run(args: WorkerArgs) -> i32 {
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return 0,
             },
         };
-        if !w.serve(r) {
+        if !w.serve(b2, r) {
             return 0;
         }
     }
@@ -378,9 +378,9 @@ impl Work<'_> {
     }
 
     /// Serves one request; false when the hub is gone.
-    fn serve(&mut self, r: Request) -> bool {
+    fn serve(&mut self, b: &saman::Blocking, r: Request) -> bool {
         if !r.query {
-            self.crash_hooks();
+            self.crash_hooks(b);
         }
         let answer = match self.vectors(&r) {
             Ok(Some(v)) => json!({"id": r.id, "vectors": v}),
@@ -392,14 +392,17 @@ impl Work<'_> {
         self.out.line(&answer) && !self.over_cap
     }
 
-    fn crash_hooks(&self) {
+    fn crash_hooks(&self, b: &saman::Blocking) {
         if self.test.crash_always {
             std::process::abort();
         }
         if let Some(marker) = &self.test.crash_once
             && !marker.exists()
         {
-            annall::done(eitri::fs::write(marker, b"crashed\n"), "eitri::fs::write");
+            annall::done(
+                eitri::fs::write(b, marker, b"crashed\n"),
+                "eitri::fs::write",
+            );
             std::process::abort();
         }
     }
@@ -466,7 +469,7 @@ impl Work<'_> {
 
     /// Between two batches of a doc request: the queries that arrived meanwhile are answered first. False when the hub
     /// went away.
-    fn between_batches(&mut self, batch_no: u64) -> bool {
+    fn between_batches(&mut self, b: &saman::Blocking, batch_no: u64) -> bool {
         if self.test.park {
             if !self.out.line(&json!({ "parked": batch_no })) {
                 return false;
@@ -487,7 +490,7 @@ impl Work<'_> {
         }
         while let Some(i) = self.queue.iter().position(|q| q.query) {
             let q = self.queue.remove(i).expect("found");
-            if !self.serve(q) {
+            if !self.serve(b, q) {
                 return false;
             }
         }
@@ -660,8 +663,8 @@ impl WorkerEmbedder {
         }
     }
 
-    fn power_mode(&self) -> Mode {
-        if power::on_battery(&self.spec.power_root) {
+    fn power_mode(&self, b: &saman::Blocking) -> Mode {
+        if power::on_battery(b, &self.spec.power_root) {
             Mode::Cpu
         } else {
             Mode::Auto
@@ -709,7 +712,7 @@ impl WorkerEmbedder {
         let (theirs, facts, sup) = (pending.clone(), self.facts.clone(), self.sup.clone());
         // A thread, not a task: it waits on the child's pipe, outside the hub's clock, and ends with the child.
         annall::done(
-            saman::spawn_thread("ratatoskr:worker", move || {
+            saman::spawn_thread("ratatoskr:worker", move |_b| {
                 for line in BufReader::new(stdout).lines() {
                     let Ok(line) = line else { break };
                     let Ok(v) = serde_json::from_str::<Value>(&line) else {

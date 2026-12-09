@@ -192,7 +192,7 @@ fn watchdog_reports_slow_handler() {
 
 #[test]
 fn a_spawned_thread_has_its_name_and_gives_its_result() {
-    let t = saman::spawn_thread("saman-test-thread", || {
+    let t = saman::spawn_thread("saman-test-thread", |_| {
         std::thread::current().name().map(str::to_owned)
     })
     .unwrap();
@@ -217,7 +217,7 @@ fn a_pool_ended_with_a_timeout_has_dropped_its_tasks() {
 fn a_thread_gets_the_stack_it_asked_for() {
     // 3 MiB of frame (a debug build copies it a time or two) does not fit the default 2 MiB stack of a spawned thread,
     // and does in 16 MiB
-    let t = saman::spawn_thread_with_stack("saman-test-stack", Some(16 << 20), || {
+    let t = saman::spawn_thread_with_stack("saman-test-stack", Some(16 << 20), |_| {
         let frame = std::hint::black_box([1u8; 3 << 20]);
         frame.iter().map(|b| u64::from(*b)).sum::<u64>()
     })
@@ -232,7 +232,7 @@ fn an_ambient_task_runs_on_the_callers_runtime_and_is_cancelled_when_dropped() {
     let out = ex.block_on(async {
         let task = saman::spawn("ambient", async { 7 });
         assert_eq!(task.name(), "ambient");
-        let blocking = saman::spawn_blocking("ambient-blocking", || 8);
+        let blocking = saman::spawn_blocking("ambient-blocking", |_| 8);
         let flag = Flag(tx);
         let held = saman::spawn("held", async move {
             let _flag = flag;
@@ -338,7 +338,7 @@ fn shutting_a_pool_down_does_not_wait_for_a_task_that_never_yields() {
     .detach("the test ends it through the channel");
     assert_eq!(started_rx.recv_timeout(WAIT), Ok(()));
     let (done_tx, done_rx) = mpsc::channel();
-    saman::spawn_thread("shutter", move || {
+    saman::spawn_thread("shutter", move |_| {
         pool.shutdown_background();
         done_tx.send(()).unwrap_or_default();
     })

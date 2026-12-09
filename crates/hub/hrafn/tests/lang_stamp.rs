@@ -71,6 +71,18 @@ async fn hits(s: &CodeStore) -> usize {
         .unwrap_or(0)
 }
 
+/// The store `DIR/code.db` chunking with PARSERS, opened on the blocking `SQLITE` class.
+async fn open(dir: &std::path::Path, parsers: &Arc<Parsers>) -> CodeStore {
+    let (path, parsers) = (dir.join("code.db"), parsers.clone());
+    saman::blocking::SQLITE
+        .run("hrafn-test", move |b| {
+            CodeStore::open_with(b, &path, parsers)
+        })
+        .await
+        .expect("the SQLITE class runs the open")
+        .unwrap()
+}
+
 async fn keys(s: &CodeStore) -> Vec<Vec<u8>> {
     s.handle()
         .read(|c| {
@@ -87,7 +99,7 @@ fn a_grammar_built_later_re_parses_the_files_without_an_edit() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         let parsers = Arc::new(Parsers::text_only());
-        let s = CodeStore::open_with(&dir.path().join("code.db"), parsers.clone()).unwrap();
+        let s = open(dir.path(), &parsers).await;
 
         // the Python pack's grammar is not built: the file reads as text, no symbol
         index(&s).await;
@@ -113,7 +125,7 @@ fn a_store_parsed_without_a_grammar_is_stale_once_the_grammar_is_built() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         let parsers = Arc::new(Parsers::text_only());
-        let s = CodeStore::open_with(&dir.path().join("code.db"), parsers.clone()).unwrap();
+        let s = open(dir.path(), &parsers).await;
 
         // never built: not stale (its first pass runs anyway)
         assert!(!hrafn::index::langs_stale(&s).await.unwrap());

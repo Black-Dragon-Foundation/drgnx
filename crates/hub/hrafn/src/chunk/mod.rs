@@ -142,6 +142,7 @@ pub(crate) fn signature(text: &str, start: usize, end: usize, name: &str) -> Str
 
 /// Chunks and symbols of one file, parsed by the set SET.
 pub fn chunk_file(
+    b: &saman::Blocking,
     set: &ParserSet,
     path: &str,
     lang: Lang,
@@ -149,12 +150,13 @@ pub fn chunk_file(
     text: &str,
     budget: usize,
 ) -> (Vec<Chunk>, Vec<Symbol>) {
-    let (chunks, symbols, _) = chunk_file_refs(set, path, lang, generated, text, budget);
+    let (chunks, symbols, _) = chunk_file_refs(b, set, path, lang, generated, text, budget);
     (chunks, symbols)
 }
 
 /// Chunks, symbols and references of one file, from one parse by the set SET.
 pub fn chunk_file_refs(
+    b: &saman::Blocking,
     set: &ParserSet,
     path: &str,
     lang: Lang,
@@ -166,7 +168,7 @@ pub fn chunk_file_refs(
     if lang == Lang::Text
         && let Some(pack) = set.claims(path)
     {
-        match pack.chunk(path, generated, text, budget) {
+        match pack.chunk(b, path, generated, text, budget) {
             Ok(done) => return done,
             Err(e) => set.say(pack.pack(), Unavailable::Worker(e.to_string())),
         }
@@ -200,7 +202,7 @@ pub fn chunk_file_refs(
             text,
             budget,
         ))),
-        Lang::Notebook => crate::notebook::chunk(set, path, generated, text, budget),
+        Lang::Notebook => crate::notebook::chunk(b, set, path, generated, text, budget),
         Lang::Text => None,
     }
     .unwrap_or_else(|| none(text::chunk(path, generated, text, budget)))
@@ -208,9 +210,15 @@ pub fn chunk_file_refs(
 
 /// The name of the innermost symbol PATH's TEXT defines that holds LINE (from 1), or none: the language from the
 /// path (and a `#!` line), the symbols as [`chunk_file`] finds them.
-pub fn symbol_at_line(set: &ParserSet, path: &str, text: &str, line: u32) -> Option<String> {
+pub fn symbol_at_line(
+    b: &saman::Blocking,
+    set: &ParserSet,
+    path: &str,
+    text: &str,
+    line: u32,
+) -> Option<String> {
     let (lang, _) = crate::files::classify(path, text.as_bytes());
-    let (_, symbols) = chunk_file(set, path, lang, false, text, BUDGET);
+    let (_, symbols) = chunk_file(b, set, path, lang, false, text, BUDGET);
     symbol_at(text, &symbols, line)
 }
 

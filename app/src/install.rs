@@ -18,8 +18,8 @@ pub const OWN_COMMIT: Option<&str> = option_env!("DRGNX_BUILD_COMMIT");
 pub const RESTART: &str = "app.restart";
 
 /// The notice for the last update of the install under DATA, when that update was rolled back.
-pub fn rolled_back(data: &Path) -> Option<Notice> {
-    let text = eitri::fs::read_to_string(data.join("last-update.toml")).ok()?;
+pub fn rolled_back(b: &saman::Blocking, data: &Path) -> Option<Notice> {
+    let text = eitri::fs::read_to_string(b, data.join("last-update.toml")).ok()?;
     let doc: toml_edit::DocumentMut = text.parse().ok()?;
     let get = |k: &str| doc.get(k).and_then(|v| v.as_str()).map(str::to_owned);
     if get("result")? != "rolled-back" {
@@ -65,8 +65,8 @@ pub fn restart_notice(own: Option<&str>, hub: Option<&str>) -> Option<Notice> {
 }
 
 /// Say the rolled-back update of the install under DATA, when there is one.
-pub fn say_last_update(data: &Path, notices: &Notices) {
-    if let Some(n) = rolled_back(data) {
+pub fn say_last_update(b: &saman::Blocking, data: &Path, notices: &Notices) {
+    if let Some(n) = rolled_back(b, data) {
         notices.post(n);
     }
 }
@@ -114,24 +114,26 @@ mod tests {
 
     #[test]
     fn a_rolled_back_update_is_said_and_a_good_one_is_not() {
+        saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        assert!(rolled_back(d.path()).is_none());
-        eitri::fs::write(
+        assert!(rolled_back(b, d.path()).is_none());
+        eitri::fs::write(b,
             d.path().join("last-update.toml"),
             "schema = 1\nversion = \"abc\"\nresult = \"rolled-back\"\nstep = \"rollback\"\nwhy = \"it failed\"\n",
         )
         .unwrap();
-        let n = rolled_back(d.path()).unwrap();
+        let n = rolled_back(b, d.path()).unwrap();
         assert!(
             n.text.contains("abc") && n.text.contains("rollback"),
             "{}",
             n.text
         );
-        eitri::fs::write(
+        eitri::fs::write(b,
             d.path().join("last-update.toml"),
             "schema = 1\nresult = \"done\"\nwarnings = 0\n",
         )
         .unwrap();
-        assert!(rolled_back(d.path()).is_none());
+        assert!(rolled_back(b, d.path()).is_none());
+    }).unwrap();
     }
 }

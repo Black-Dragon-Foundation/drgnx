@@ -9,22 +9,28 @@ use stig::places::{Place, Probe};
 
 #[test]
 fn a_probe_answers_its_stdout_and_none_on_failure() {
-    let ok = Probe {
-        place: Place::ManDir,
-        program: "sh",
-        args: &["-c", "echo /a/man:/b/man"],
-    };
-    assert_eq!(places::run_probe(&ok).as_deref(), Some("/a/man:/b/man\n"));
-    let fails = Probe {
-        args: &["-c", "exit 3"],
-        ..ok
-    };
-    assert_eq!(places::run_probe(&fails), None);
-    let missing = Probe {
-        program: "no-such-program-for-a-probe",
-        ..ok
-    };
-    assert_eq!(places::run_probe(&missing), None);
+    saman::entry(|b| {
+        let ok = Probe {
+            place: Place::ManDir,
+            program: "sh",
+            args: &["-c", "echo /a/man:/b/man"],
+        };
+        assert_eq!(
+            places::run_probe(b, &ok).as_deref(),
+            Some("/a/man:/b/man\n")
+        );
+        let fails = Probe {
+            args: &["-c", "exit 3"],
+            ..ok
+        };
+        assert_eq!(places::run_probe(b, &fails), None);
+        let missing = Probe {
+            program: "no-such-program-for-a-probe",
+            ..ok
+        };
+        assert_eq!(places::run_probe(b, &missing), None);
+    })
+    .unwrap();
 }
 
 #[test]

@@ -1060,7 +1060,7 @@ impl hrafn::Watch for OneTree {
     fn events(&self) -> Receiver<hrafn::WatchEvent> {
         channel().1
     }
-    fn add_tree(&self, spec: hrafn::TreeSpec) -> Result<(), hrafn::AddError> {
+    fn add_tree(&self, _b: &saman::Blocking, spec: hrafn::TreeSpec) -> Result<(), hrafn::AddError> {
         let mut t = saman::lock(&self.trees);
         if spec.key != hrafn::MAIN_TREE && t.iter().any(|k| k != hrafn::MAIN_TREE) {
             return Err(hrafn::AddError::NoSpace("the double's budget".into()));

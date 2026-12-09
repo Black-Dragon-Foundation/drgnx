@@ -43,6 +43,7 @@ pub trait Sealer: Send + Sync {
     /// files bound read-only; CONFIG is the resolved configuration, moved into the tree.
     fn launcher(
         &self,
+        b: &saman::Blocking,
         adapter: &str,
         run: &RunInfo,
         tree: &Path,
@@ -186,16 +187,16 @@ impl Forks {
     }
 
     /// Recorded run ID.
-    pub fn recorded(&self, id: &str) -> Option<RunInfo> {
-        self.inner.runs.run(id)
+    pub fn recorded(&self, b: &saman::Blocking, id: &str) -> Option<RunInfo> {
+        self.inner.runs.run(b, id)
     }
 
     /// The fork ASK makes: checked, its tree made and run in the background (`debug-fork` says how it goes).
-    pub fn fork(&self, ask: Ask) -> villa::Result<Made> {
+    pub fn fork(&self, b: &saman::Blocking, ask: Ask) -> villa::Result<Made> {
         let run = self
             .inner
             .runs
-            .run(&ask.run)
+            .run(b, &ask.run)
             .ok_or_else(|| villa::Error::invalid(format!("no recorded run {}", ask.run)))?;
         match fork::check(&run, &ask.at, self.inner.sealed, ask.confirm) {
             Ok(_) => {}
@@ -279,7 +280,8 @@ impl Forks {
                         .map_err(|e| format!("{}: {e}", d.display()))
                         .map_err(|e| villa::Error::invalid(e.to_string()))?;
                 }
-                eitri::fs::write(&at, bytes)
+                eitri::fs::write_async(&at, bytes)
+                    .await
                     .map_err(|e| format!("{}: {e}", at.display()))
                     .map_err(|e| villa::Error::invalid(e.to_string()))?;
             }
@@ -510,7 +512,8 @@ impl Forks {
                             .map_err(|e| format!("{rel}: {e}"))
                             .map_err(|e| villa::Error::invalid(e.to_string()))?;
                     }
-                    eitri::fs::write(&at, text)
+                    eitri::fs::write_async(&at, text)
+                        .await
                         .map_err(|e| format!("{rel}: {e}"))
                         .map_err(|e| villa::Error::invalid(e.to_string()))?;
                 }

@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "engine_test_false"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# a test target that is not tested: `--all-targets` never builds it (its `bench` is off by default too)
+[[test]]
+name = "t"
+path = "tests/t.rs"
+test = false

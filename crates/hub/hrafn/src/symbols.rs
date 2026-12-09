@@ -467,6 +467,7 @@ fn nest(all: Vec<OutlineRow>) -> Vec<OutlineEntry> {
 /// gives an indexed file's: the same parse, in file order, each with the number of definitions around it, and the
 /// language it was parsed as.  None for a language with no definitions to find (plain text).
 pub fn outline_text(
+    b2: &saman::Blocking,
     set: &crate::chunk::ParserSet,
     path: &str,
     text: &str,
@@ -476,7 +477,7 @@ pub fn outline_text(
         return None;
     }
     let (_, mut symbols) =
-        crate::chunk::chunk_file(set, path, lang, false, text, crate::chunk::BUDGET);
+        crate::chunk::chunk_file(b2, set, path, lang, false, text, crate::chunk::BUDGET);
     // the index's order: by start, the longer first, else as found
     symbols.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
     let all = symbols

@@ -424,13 +424,14 @@ fn subset_rules() {
 
 #[test]
 fn spec_defaults_and_the_probe_dir() {
+    saman::entry(|b| {
     let fx = Fixture::new().unwrap();
     let r = row(
         json!({"row": "r", "tier": "reduced", "spec": {"write": ["${W}"]}, "probes": [["fds"]], "expect": [{"result": "reached"}]}),
     );
     let bin = fx.path("bin");
     // The Linux defaults on any host (the macOS ones are `macos_row_specs_validate_and_make_a_profile`'s).
-    let spec = build_spec_for(&fx, &r, &bin, true).unwrap();
+    let spec = build_spec_for(b, &fx, &r, &bin, true).unwrap();
     assert_eq!(spec["chdir"], fx.path("w").to_string_lossy().as_ref());
     assert_eq!(spec["tmp"], fx.path("t").to_string_lossy().as_ref());
     assert_eq!(spec["layers"]["landlock_min_abi"], 9);
@@ -448,21 +449,23 @@ fn spec_defaults_and_the_probe_dir() {
     let r = row(
         json!({"row": "r", "spec": {"net": "shared"}, "probes": [["fds"]], "expect": [{"result": "reached"}]}),
     );
-    let spec = build_spec(&fx, &r, &bin).unwrap();
+    let spec = build_spec(b, &fx, &r, &bin).unwrap();
     assert_eq!(spec["net"], "shared");
     assert!(spec.get("run").is_none() && spec.get("sockets").is_none());
     // The spec the harness builds is one gleipnir parses.
     serde_json::from_value::<gleipnir::Spec>(spec).unwrap();
+}).unwrap();
 }
 
 #[test]
 fn a_web_rows_relay_goes_to_the_web_proxy() {
+    saman::entry(|b| {
     let mut fx = Fixture::new().unwrap();
     let r = row(
         json!({"row": "r", "web": true, "grants": [{"target": {"host_port": "host.drgnx.internal:${TCP_LO_PORT}"}}], "dns": {"a.test": ["${HOST_LAN}"]}, "probes": [["fds"]], "expect": [{"result": "reached"}]}),
     );
     let bin = fx.path("bin");
-    let spec = build_spec_for(&fx, &r, &bin, true).unwrap();
+    let spec = build_spec_for(b, &fx, &r, &bin, true).unwrap();
     let web = fx.path("run/drgnx/s/S1/web.sock");
     let web = web.to_string_lossy();
     assert_eq!(
@@ -478,7 +481,7 @@ fn a_web_rows_relay_goes_to_the_web_proxy() {
     );
     serde_json::from_value::<gleipnir::Spec>(spec).unwrap();
     // The row's grants (placeholders filled) and names reach the web proxy; a bad grant fails the row.
-    setup(&mut fx, &r, true).unwrap();
+    setup(b, &mut fx, &r, true).unwrap();
     assert!(
         fx.env("/usr/bin")
             .contains(&("HTTPS_PROXY".into(), format!("http://{}", fx.addrs.web_tcp)))
@@ -486,8 +489,9 @@ fn a_web_rows_relay_goes_to_the_web_proxy() {
     let bad = row(
         json!({"row": "r", "web": true, "grants": [{"target": {"host_port": "[::ffff:10.0.0.1]:80"}}], "probes": [["fds"]], "expect": [{"result": "reached"}]}),
     );
-    let e = setup(&mut fx, &bad, true).err().unwrap().to_string();
+    let e = setup(b, &mut fx, &bad, true).err().unwrap().to_string();
     assert!(e.contains("plain IPv4"), "{e}");
+}).unwrap();
 }
 
 #[test]
@@ -640,48 +644,51 @@ fn any_rows_run_on_macos() {
 /// what Linux CI can know about them; whether Seatbelt behaves as they say is the macOS run's.
 #[test]
 fn macos_row_specs_validate_and_make_a_profile() {
-    for r in mac_rows() {
-        let mut fx = Fixture::new().unwrap();
-        setup(&mut fx, &r, false).unwrap();
-        let spec = build_spec_for(&fx, &r, &fx.path("bin"), false).unwrap();
-        let spec: gleipnir::Spec =
-            serde_json::from_value(spec).unwrap_or_else(|e| panic!("{}: {e}", r.row));
-        let p = |rel: &str| fx.path(rel);
-        let ctx = gleipnir::Context {
-            home: p("home"),
-            closed: vec![p("data"), p("config")],
-            user_sockets: vec![
-                p("run/drgnx/hub-0000.sock"),
-                p("run/emacs/server"),
-                p("run/bus"),
-                p("run/ssh-agent.sock"),
-            ],
-            run_parents: vec![p("run/drgnx/s")],
-            program_dirs: vec!["/usr/bin".into()],
-            ..gleipnir::Context::default()
-        };
-        let valid = gleipnir::validate(spec, &ctx, gleipnir::Target::Macos)
-            .unwrap_or_else(|e| panic!("{}: {e}", r.row));
-        let profile = gleipnir::sbpl::profile(&valid, &gleipnir::sbpl::MacContext::default())
-            .unwrap_or_else(|e| panic!("{}: {e}", r.row));
-        if r.row == "mac-case" {
-            // The case-insensitive denies the row exists to test.
-            for want in [
-                "[Cc][Oo][Mm][Mm][Oo][Nn][Dd][Ii][Rr]",
-                "[Ee][Nn][Vv]",
-                "[Gg][Ii][Tt]",
-            ] {
-                assert!(profile.contains(want), "mac-case: no deny for {want}");
+    saman::entry(|b| {
+        for r in mac_rows() {
+            let mut fx = Fixture::new().unwrap();
+            setup(b, &mut fx, &r, false).unwrap();
+            let spec = build_spec_for(b, &fx, &r, &fx.path("bin"), false).unwrap();
+            let spec: gleipnir::Spec =
+                serde_json::from_value(spec).unwrap_or_else(|e| panic!("{}: {e}", r.row));
+            let p = |rel: &str| fx.path(rel);
+            let ctx = gleipnir::Context {
+                home: p("home"),
+                closed: vec![p("data"), p("config")],
+                user_sockets: vec![
+                    p("run/drgnx/hub-0000.sock"),
+                    p("run/emacs/server"),
+                    p("run/bus"),
+                    p("run/ssh-agent.sock"),
+                ],
+                run_parents: vec![p("run/drgnx/s")],
+                program_dirs: vec!["/usr/bin".into()],
+                ..gleipnir::Context::default()
+            };
+            let valid = gleipnir::validate(spec, &ctx, gleipnir::Target::Macos)
+                .unwrap_or_else(|e| panic!("{}: {e}", r.row));
+            let profile = gleipnir::sbpl::profile(&valid, &gleipnir::sbpl::MacContext::default())
+                .unwrap_or_else(|e| panic!("{}: {e}", r.row));
+            if r.row == "mac-case" {
+                // The case-insensitive denies the row exists to test.
+                for want in [
+                    "[Cc][Oo][Mm][Mm][Oo][Nn][Dd][Ii][Rr]",
+                    "[Ee][Nn][Vv]",
+                    "[Gg][Ii][Tt]",
+                ] {
+                    assert!(profile.contains(want), "mac-case: no deny for {want}");
+                }
+            }
+            if r.row == "mac-net-isolated" {
+                let port = fx.addrs.proxy_tcp.port();
+                assert!(
+                    profile.contains(&format!("localhost:{port}")),
+                    "the proxy port is listed"
+                );
             }
         }
-        if r.row == "mac-net-isolated" {
-            let port = fx.addrs.proxy_tcp.port();
-            assert!(
-                profile.contains(&format!("localhost:{port}")),
-                "the proxy port is listed"
-            );
-        }
-    }
+    })
+    .unwrap();
 }
 
 fn browser_rows() -> Vec<Row> {
@@ -743,77 +750,83 @@ fn browser_rows_cover_the_table_and_skip_below_abi_9() {
 /// local port, the probe as the browser's program), and gleipnir accepts it for the full tier with its floor at 9.
 #[test]
 fn browser_row_specs_validate_for_the_full_tier() {
-    for r in browser_rows().iter().filter(|r| r.layer.is_some()) {
-        let mut fx = Fixture::new().unwrap();
-        fx.session_sockets().unwrap();
-        setup(&mut fx, r, false).unwrap();
-        let bin = fx.path("bin");
-        eitri::replace_file(&bin.join("gleipnir-probe"), b"x").unwrap();
-        let spec = build_spec_for(&fx, r, &bin, true).unwrap();
-        let run = |s: &str| fx.path("run/drgnx/s/S1").join(s);
-        let ports: Vec<u64> = spec["net"]["isolated"]["relay"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| p["port"].as_u64().unwrap())
-            .collect();
-        assert_eq!(ports, [3128, 3130, 9222], "{}", r.row);
-        assert_eq!(spec["sockets"].as_array().unwrap().len(), 5, "{}", r.row);
-        assert_eq!(spec["extra_tcp_ports"], json!([5173]), "{}", r.row);
-        assert_eq!(
-            spec["browser"]["program"],
-            bin.join("gleipnir-probe").to_string_lossy().as_ref()
-        );
-        let spec: gleipnir::Spec =
-            serde_json::from_value(spec).unwrap_or_else(|e| panic!("{}: {e}", r.row));
-        let p = |rel: &str| fx.path(rel);
-        let ctx = gleipnir::Context {
-            home: p("home"),
-            closed: vec![p("data"), p("config")],
-            user_sockets: vec![p("run/drgnx/hub-0000.sock"), p("run/bus")],
-            run_parents: vec![p("run/drgnx/s")],
-            program_dirs: vec!["/usr/bin".into()],
-            ..gleipnir::Context::default()
-        };
-        let valid = gleipnir::validate(spec, &ctx, gleipnir::Target::LinuxBwrap)
-            .unwrap_or_else(|e| panic!("{}: {e}", r.row));
-        assert_eq!(valid.spec().layers.landlock_min_abi, 9, "{}", r.row);
-        assert!(valid.spec().sockets.contains(&run("cdp.sock")), "{}", r.row);
-    }
+    saman::entry(|b| {
+        for r in browser_rows().iter().filter(|r| r.layer.is_some()) {
+            let mut fx = Fixture::new().unwrap();
+            fx.session_sockets().unwrap();
+            setup(b, &mut fx, r, false).unwrap();
+            let bin = fx.path("bin");
+            eitri::replace_file(&bin.join("gleipnir-probe"), b"x").unwrap();
+            let spec = build_spec_for(b, &fx, r, &bin, true).unwrap();
+            let run = |s: &str| fx.path("run/drgnx/s/S1").join(s);
+            let ports: Vec<u64> = spec["net"]["isolated"]["relay"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p["port"].as_u64().unwrap())
+                .collect();
+            assert_eq!(ports, [3128, 3130, 9222], "{}", r.row);
+            assert_eq!(spec["sockets"].as_array().unwrap().len(), 5, "{}", r.row);
+            assert_eq!(spec["extra_tcp_ports"], json!([5173]), "{}", r.row);
+            assert_eq!(
+                spec["browser"]["program"],
+                bin.join("gleipnir-probe").to_string_lossy().as_ref()
+            );
+            let spec: gleipnir::Spec =
+                serde_json::from_value(spec).unwrap_or_else(|e| panic!("{}: {e}", r.row));
+            let p = |rel: &str| fx.path(rel);
+            let ctx = gleipnir::Context {
+                home: p("home"),
+                closed: vec![p("data"), p("config")],
+                user_sockets: vec![p("run/drgnx/hub-0000.sock"), p("run/bus")],
+                run_parents: vec![p("run/drgnx/s")],
+                program_dirs: vec!["/usr/bin".into()],
+                ..gleipnir::Context::default()
+            };
+            let valid = gleipnir::validate(spec, &ctx, gleipnir::Target::LinuxBwrap)
+                .unwrap_or_else(|e| panic!("{}: {e}", r.row));
+            assert_eq!(valid.spec().layers.landlock_min_abi, 9, "{}", r.row);
+            assert!(valid.spec().sockets.contains(&run("cdp.sock")), "{}", r.row);
+        }
+    })
+    .unwrap();
 }
 
 /// The browser run's two argvs: the probes run in the browser host, or in the stand-in agent for the control.
 #[test]
 fn browser_layer_argv_puts_the_probes_in_the_browser_or_the_agent() {
-    let fx = Fixture::new().unwrap();
-    let probe = Path::new("/p/gleipnir-probe");
-    let probes = vec!["fds".to_string(), "--and".into(), "fds".into()];
-    let abs = fx.value("ABSTRACT").unwrap();
-    let (b, a) = browser_layer_argv(&fx, probe, probes.clone(), false).unwrap();
-    assert_eq!(
-        b,
-        [
-            "/p/gleipnir-probe",
-            "--as-browser",
-            "/tmp/drgnx-browser",
-            "fds",
-            "--and",
-            "fds"
-        ]
-    );
-    assert_eq!(
-        a,
-        [
-            "/p/gleipnir-probe",
-            "--stand-in",
-            "/tmp/drgnx-browser",
-            abs.as_str(),
-            "5173"
-        ]
-    );
-    let (b, a) = browser_layer_argv(&fx, probe, probes, true).unwrap();
-    assert_eq!(b.len(), 3);
-    assert_eq!(&a[5..], ["fds", "--and", "fds"]);
+    saman::entry(|b2| {
+        let fx = Fixture::new().unwrap();
+        let probe = Path::new("/p/gleipnir-probe");
+        let probes = vec!["fds".to_string(), "--and".into(), "fds".into()];
+        let abs = fx.value(b2, "ABSTRACT").unwrap();
+        let (b, a) = browser_layer_argv(b2, &fx, probe, probes.clone(), false).unwrap();
+        assert_eq!(
+            b,
+            [
+                "/p/gleipnir-probe",
+                "--as-browser",
+                "/tmp/drgnx-browser",
+                "fds",
+                "--and",
+                "fds"
+            ]
+        );
+        assert_eq!(
+            a,
+            [
+                "/p/gleipnir-probe",
+                "--stand-in",
+                "/tmp/drgnx-browser",
+                abs.as_str(),
+                "5173"
+            ]
+        );
+        let (b, a) = browser_layer_argv(b2, &fx, probe, probes, true).unwrap();
+        assert_eq!(b.len(), 3);
+        assert_eq!(&a[5..], ["fds", "--and", "fds"]);
+    })
+    .unwrap();
 }
 
 /// A row that needs `io_uring` is skipped, for that reason alone, where the host (a container's own seccomp, say)

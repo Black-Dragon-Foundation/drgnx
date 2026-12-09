@@ -15,17 +15,22 @@ macro_rules! schema_tests {
         #[test]
         fn migrated_equals_fresh_from_every_dump() {
             let tmp = tempfile::tempdir().expect("a temp folder");
-            $crate::schema::testing::migrated_equals_fresh(
-                &$s,
-                env!("CARGO_MANIFEST_DIR"),
-                tmp.path(),
-            );
+            $crate::schema::testing::with_token(|b| {
+                $crate::schema::testing::migrated_equals_fresh(
+                    b,
+                    &$s,
+                    env!("CARGO_MANIFEST_DIR"),
+                    tmp.path(),
+                )
+            });
         }
 
         #[test]
         fn a_second_open_is_current() {
             let tmp = tempfile::tempdir().expect("a temp folder");
-            $crate::schema::testing::second_open_is_current(&$s, tmp.path());
+            $crate::schema::testing::with_token(|b| {
+                $crate::schema::testing::second_open_is_current(b, &$s, tmp.path())
+            });
         }
     };
 }

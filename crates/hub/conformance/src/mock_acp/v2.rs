@@ -221,7 +221,7 @@ impl Agent {
     }
 
     /// A v2 turn: the prompt is acknowledged at insertion, the work runs between `running` and `idle`.
-    pub(super) fn prompt_v2(&mut self, id: &Value, params: &Value) {
+    pub(super) fn prompt_v2(&mut self, b: &saman::Blocking, id: &Value, params: &Value) {
         let Some(sid) = params["sessionId"]
             .as_str()
             .map(String::from)
@@ -267,7 +267,7 @@ impl Agent {
             if head.starts_with("bg:") && self.bg_word(&sid, head, rest) {
                 continue;
             }
-            if self.word(&sid, turn, line) {
+            if self.word(b, &sid, turn, line) {
                 stop = "cancelled";
                 break;
             }

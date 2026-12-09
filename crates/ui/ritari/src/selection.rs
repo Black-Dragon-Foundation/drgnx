@@ -95,7 +95,7 @@ pub fn send(state: &mut State, ty: SelectionTarget, mime_type: String, fd: Owned
     let Some(text) = offer.types.get(&mime_type).cloned() else {
         return;
     };
-    let writer = saman::spawn_thread("ritari-offer-writer", move || {
+    let writer = saman::spawn_thread("ritari-offer-writer", move |_b| {
         let mut file = std::fs::File::from(fd);
         if let Err(e) = file.write_all(text.as_bytes()) {
             tracing::debug!("the reader of an offer went away: {e}");

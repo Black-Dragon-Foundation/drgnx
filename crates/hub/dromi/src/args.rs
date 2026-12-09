@@ -13,7 +13,7 @@ pub struct SandboxCheckArgs {
 
 /// `sandbox run`'s arguments (test-hooks only).
 #[cfg(feature = "test-hooks")]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SandboxRunArgs {
     /// The spec, as `gleipnir::Spec` JSON.
     pub spec: PathBuf,

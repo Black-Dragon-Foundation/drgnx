@@ -6,7 +6,7 @@
 //! matcher the regex crate's); the store rows use a real repository in a temp dir, as `exact.rs` does.
 
 use crate::exact::Repo;
-use hrafn::exact::{Case, ExactQuery, need, scan_with};
+use hrafn::exact::{Case, ExactQuery, need};
 use hrafn::ngram::{Grams, Need, build_all, covering, need_of_pattern, need_of_text};
 use hrafn::{FileRow, View};
 use proptest::prelude::*;
@@ -345,15 +345,9 @@ fn a_scan_with_the_index_answers_what_a_scan_without_it_answers() {
             if narrow.is_some() {
                 narrowed += 1;
             }
-            let with = scan_with(
-                &snap,
-                &r.root,
-                &hrafn::GitCli,
-                &|_| true,
-                query,
-                narrow.as_ref(),
-            )
-            .unwrap();
+            let with = crate::scan_on(&snap, &r.root, |_| true, query, narrow.as_ref())
+                .await
+                .unwrap();
             let without = r.scan(query).await;
             assert_eq!(with, without, "{:?}", query.pattern);
         }
@@ -445,15 +439,9 @@ fn a_blob_the_index_does_not_hold_is_always_read() {
             "the rare word narrows, so the unindexed blob is what keeps the file"
         );
         assert!(!snap.get("new.txt").unwrap().indexed);
-        let with = scan_with(
-            &snap,
-            &r.root,
-            &hrafn::GitCli,
-            &|_| true,
-            &query,
-            narrow.as_ref(),
-        )
-        .unwrap();
+        let with = crate::scan_on(&snap, &r.root, |_| true, &query, narrow.as_ref())
+            .await
+            .unwrap();
         assert_eq!(with.hits.len(), 1, "{with:?}");
         assert_eq!(with.hits[0].path, "new.txt");
     });
@@ -486,15 +474,9 @@ fn segments_merge_and_the_answers_stay() {
                 .snapshot_narrowed(View::Base, need(&query))
                 .await
                 .unwrap();
-            let with = scan_with(
-                &snap,
-                &r.root,
-                &hrafn::GitCli,
-                &|_| true,
-                &query,
-                narrow.as_ref(),
-            )
-            .unwrap();
+            let with = crate::scan_on(&snap, &r.root, |_| true, &query, narrow.as_ref())
+                .await
+                .unwrap();
             // the one blob, through the merged segments, and the fixture's `wild` blob every folded need admits
             let n = narrow.as_ref().map(hrafn::ngram::Candidates::len);
             assert!(

@@ -322,96 +322,107 @@ fn the_view_is_what_the_buffer_holds_a_boundary_a_source_a_boundary_for_each_cel
 
 #[test]
 fn ipynb_is_a_notebook_and_its_cells_are_chunked_by_their_languages_in_the_views_lines() {
-    assert_eq!(classify("work/cache.ipynb", b"").0, Lang::Notebook);
-    assert_eq!(Lang::Notebook.as_str(), "notebook");
-    assert_eq!(Lang::parse("notebook"), Lang::Notebook);
-    let text = fixture("with-code.ipynb");
-    let (chunks, symbols, refs) = chunk_file_refs(
-        crate::set(),
-        "work/cache.ipynb",
-        Lang::Notebook,
-        false,
-        &text,
-        BUDGET,
-    );
-    let nb = Notebook::parse(text.clone(), &mut ids("m")).unwrap();
-    let view = nb.view();
-    let names: Vec<(&str, &str)> = symbols
-        .iter()
-        .map(|s| (s.name.as_str(), s.kind.as_str()))
-        .collect();
-    assert!(names.contains(&("add", "function")), "{names:?}");
-    // a symbol's lines and bytes are the view's: the text at its span is its definition
-    let add = symbols.iter().find(|s| s.name == "add").unwrap();
-    assert!(
-        view.text[add.start as usize..add.end as usize].starts_with("def add"),
-        "{:?}",
-        &view.text[add.start as usize..add.end as usize]
-    );
-    let line = view.text[..add.start as usize].matches('\n').count() as u32 + 1;
-    assert_eq!(add.line_start, line);
-    // the chunk says which cell it is
-    let c = &chunks[add.chunk as usize];
-    assert!(
-        c.fts.path.contains("work/cache.ipynb#code-cell-1"),
-        "{:?}",
-        c.fts.path
-    );
-    // markdown cells chunk as markdown, a reference counts across cells
-    assert!(chunks.iter().any(|c| c.fts.path.contains("#md-cell-1")));
-    assert!(refs.iter().any(|r| r.name == "add"), "{refs:?}");
-    // a file that is not a notebook reads as text
-    let (tc, ts, _) = chunk_file_refs(
-        crate::set(),
-        "x.ipynb",
-        Lang::Notebook,
-        false,
-        "not json at all\n",
-        BUDGET,
-    );
-    assert!(ts.is_empty() && !tc.is_empty());
+    saman::entry(|b| {
+        assert_eq!(classify("work/cache.ipynb", b"").0, Lang::Notebook);
+        assert_eq!(Lang::Notebook.as_str(), "notebook");
+        assert_eq!(Lang::parse("notebook"), Lang::Notebook);
+        let text = fixture("with-code.ipynb");
+        let (chunks, symbols, refs) = chunk_file_refs(
+            b,
+            crate::set(),
+            "work/cache.ipynb",
+            Lang::Notebook,
+            false,
+            &text,
+            BUDGET,
+        );
+        let nb = Notebook::parse(text.clone(), &mut ids("m")).unwrap();
+        let view = nb.view();
+        let names: Vec<(&str, &str)> = symbols
+            .iter()
+            .map(|s| (s.name.as_str(), s.kind.as_str()))
+            .collect();
+        assert!(names.contains(&("add", "function")), "{names:?}");
+        // a symbol's lines and bytes are the view's: the text at its span is its definition
+        let add = symbols.iter().find(|s| s.name == "add").unwrap();
+        assert!(
+            view.text[add.start as usize..add.end as usize].starts_with("def add"),
+            "{:?}",
+            &view.text[add.start as usize..add.end as usize]
+        );
+        let line = view.text[..add.start as usize].matches('\n').count() as u32 + 1;
+        assert_eq!(add.line_start, line);
+        // the chunk says which cell it is
+        let c = &chunks[add.chunk as usize];
+        assert!(
+            c.fts.path.contains("work/cache.ipynb#code-cell-1"),
+            "{:?}",
+            c.fts.path
+        );
+        // markdown cells chunk as markdown, a reference counts across cells
+        assert!(chunks.iter().any(|c| c.fts.path.contains("#md-cell-1")));
+        assert!(refs.iter().any(|r| r.name == "add"), "{refs:?}");
+        // a file that is not a notebook reads as text
+        let (tc, ts, _) = chunk_file_refs(
+            b,
+            crate::set(),
+            "x.ipynb",
+            Lang::Notebook,
+            false,
+            "not json at all\n",
+            BUDGET,
+        );
+        assert!(ts.is_empty() && !tc.is_empty());
+    })
+    .unwrap();
 }
 
 #[test]
 fn notebook_chunks_and_their_vector_keys_stay_as_designed() {
-    let text = fixture("with-code.ipynb");
-    let (chunks, symbols, _) = chunk_file_refs(
-        crate::set(),
-        "work/cache.ipynb",
-        Lang::Notebook,
-        false,
-        &text,
-        BUDGET,
-    );
-    let mut out = String::new();
-    for c in &chunks {
-        let key: String = embed_text_and_key(c)
-            .1
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        writeln!(
-            out,
-            "chunk {} {} {} {} {:?} {} {}",
-            c.start, c.end, c.line_start, c.line_end, c.symbol, c.embed, key
-        )
-        .unwrap();
-    }
-    for s in &symbols {
-        writeln!(
-            out,
-            "symbol {} {} {} {} {} {} {:?}",
-            s.name, s.kind, s.start, s.end, s.chunk, s.definer, s.doc1
-        )
-        .unwrap();
-    }
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/golden/chunks-notebook.golden");
-    if !path.exists() {
-        eitri::replace_file(&path, out.as_bytes()).unwrap();
-        panic!("chunks-notebook.golden was missing and is written now: read it, then commit it");
-    }
-    assert_eq!(eitri::read_string(&path, 4 << 20).unwrap(), out);
+    saman::entry(|b2| {
+        let text = fixture("with-code.ipynb");
+        let (chunks, symbols, _) = chunk_file_refs(
+            b2,
+            crate::set(),
+            "work/cache.ipynb",
+            Lang::Notebook,
+            false,
+            &text,
+            BUDGET,
+        );
+        let mut out = String::new();
+        for c in &chunks {
+            let key: String = embed_text_and_key(c)
+                .1
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            writeln!(
+                out,
+                "chunk {} {} {} {} {:?} {} {}",
+                c.start, c.end, c.line_start, c.line_end, c.symbol, c.embed, key
+            )
+            .unwrap();
+        }
+        for s in &symbols {
+            writeln!(
+                out,
+                "symbol {} {} {} {} {} {} {:?}",
+                s.name, s.kind, s.start, s.end, s.chunk, s.definer, s.doc1
+            )
+            .unwrap();
+        }
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/golden/chunks-notebook.golden");
+        if !path.exists() {
+            eitri::replace_file(&path, out.as_bytes()).unwrap();
+            panic!(
+                "chunks-notebook.golden was missing and is written now: read it, then commit it"
+            );
+        }
+        assert_eq!(eitri::read_string(&path, 4 << 20).unwrap(), out);
+    })
+    .unwrap();
 }
 
 #[test]

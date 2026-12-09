@@ -111,8 +111,8 @@ impl Script {
 }
 
 impl Prober for Script {
-    fn run(&self, dir: &Path) -> BoxFut<'static, Outcome> {
-        let state = eitri::fs::read_to_string(dir.join("state")).unwrap_or_default();
+    fn run(&self, b: &saman::Blocking, dir: &Path) -> BoxFut<'static, Outcome> {
+        let state = eitri::fs::read_to_string(b, dir.join("state")).unwrap_or_default();
         let state = state.trim().to_owned();
         let n = {
             let mut r = saman::lock(&self.runs);
@@ -140,19 +140,24 @@ impl Prober for Script {
 
 /// Nine states as trees in a shadow repository: a `state` file naming each, `app.py` changing at every state, a file
 /// that comes at state 4.
-fn history(d: &Path) -> (PathBuf, PathBuf, Vec<Candidate>) {
+fn history(b: &saman::Blocking, d: &Path) -> (PathBuf, PathBuf, Vec<Candidate>) {
     let (root, src) = (d.join("cp"), d.join("src"));
     std::fs::create_dir_all(&src).unwrap();
     let mut out = Vec::new();
     for i in 0..9 {
-        eitri::fs::write(src.join("state"), format!("s{i}\n")).unwrap();
-        eitri::fs::write(src.join("app.py"), format!("LIMIT = {i}\n")).unwrap();
+        eitri::fs::write(b, src.join("state"), format!("s{i}\n")).unwrap();
+        eitri::fs::write(b, src.join("app.py"), format!("LIMIT = {i}\n")).unwrap();
         if i == 4 {
-            eitri::fs::write(src.join("extra.py"), "x = 1\n").unwrap();
+            eitri::fs::write(b, src.join("extra.py"), "x = 1\n").unwrap();
         }
-        let tree =
-            crate::timeline::snapshot::take_kept(&root, &src, "t", &format!("refs/drgnx/test/{i}"))
-                .unwrap();
+        let tree = crate::timeline::snapshot::take_kept(
+            b,
+            &root,
+            &src,
+            "t",
+            &format!("refs/drgnx/test/{i}"),
+        )
+        .unwrap();
         out.push(Candidate {
             id: format!("s{i}"),
             kind: if i % 2 == 0 {
@@ -235,7 +240,9 @@ fn nine_states_one_bad_step_one_that_does_not_build() {
         assert!(dirs.iter().all(|d| d.starts_with(&work)));
         // a slot holds the files of the last state it ran, nothing stale
         for (dir, state) in runs.iter().rev().take(1) {
-            let app = eitri::fs::read_to_string(dir.join("app.py")).unwrap();
+            let app = eitri::fs::read_to_string_async(dir.join("app.py"))
+                .await
+                .unwrap();
             assert_eq!(app, format!("LIMIT = {}\n", &state[1..]));
         }
         // the card's events: the estimate first, a dot per finished run, the result last
@@ -319,21 +326,27 @@ fn narrowing_a_step_of_several_hunks_on_real_trees() {
         let d = tempfile::tempdir().unwrap();
         let (root, src) = (d.path().join("cp"), d.path().join("src"));
         std::fs::create_dir_all(&src).unwrap();
-        eitri::fs::write(
+        eitri::fs::write_async(
             src.join("a.py"),
             "a = 1\nb = 2\nc = 3\nd = 4\ne = 5\nf = 6\ng = 7\nh = 8\n",
         )
+        .await
         .unwrap();
-        eitri::fs::write(src.join("b.py"), "z = 0\n").unwrap();
+        eitri::fs::write_async(src.join("b.py"), "z = 0\n")
+            .await
+            .unwrap();
         let good =
             crate::timeline::snapshot::take_kept(&root, &src, "t", "refs/drgnx/test/g").unwrap();
         // three hunks: two in a.py, one in b.py; only `LIMIT` in b.py breaks it
-        eitri::fs::write(
+        eitri::fs::write_async(
             src.join("a.py"),
             "a = 10\nb = 2\nc = 3\nd = 4\ne = 5\nf = 6\ng = 70\nh = 8\n",
         )
+        .await
         .unwrap();
-        eitri::fs::write(src.join("b.py"), "z = 0\nLIMIT = 0\n").unwrap();
+        eitri::fs::write_async(src.join("b.py"), "z = 0\nLIMIT = 0\n")
+            .await
+            .unwrap();
         let bad =
             crate::timeline::snapshot::take_kept(&root, &src, "t", "refs/drgnx/test/b").unwrap();
         let stage = Stage::new(root, src, d.path().join("bisect"));
