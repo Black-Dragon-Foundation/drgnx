@@ -62,6 +62,11 @@ the edits that do not overlap and checks the tree again.
   first round whose edits were all reverted (the next round would find the same sites), or at a safety cap of 30
   rounds; the report says which (`ended`). A rule that has a clippy fix of its own gets
   `cargo clippy --fix` before the first round. `cargo fmt` runs on the changed packages at the end.
+- **Every crate in one check.** The check runs with `--keep-going`: a crate that fails does not stop the others, so one
+  round sees the sites of every crate whose dependencies build.
+- **Every edit formats.** Before the check, the tree's rustfmt reads each file the round edits. A group whose edits
+  leave code that rustfmt refuses (a blank at a line's end that it cannot lay out again) is reverted and reported, so
+  that `cargo fmt` at the end never fails. A file that rustfmt refused before the round is not judged.
 - **The tree always compiles.** An edit that makes a new compile error is reverted, and goes into the report. A run on a
   tree that does not compile (apart from the errors a rule is made for) stops. The revert is per group, never the
   whole round:
@@ -93,8 +98,10 @@ the edits that do not overlap and checks the tree again.
 - **The `blocking` rule's edits.** In sync code the call takes the token in scope; without one, the enclosing function
   takes a parameter (a trait method as one unit, above), and its callers follow in the next round. Three cases are
   decided as follows:
-  - **An async caller.** A helper that has an async form (`NAME_async`, or the form the concurrency page names, found
-    as a function of the workspace) becomes that form, awaited. The fixer never writes a name that does not exist.
+  - **An async caller.** A helper that has an async form (`NAME_async`, or the form the concurrency page names)
+    defined beside it becomes that form, awaited. Beside it means in the same module, impl or trait, and of the same
+    kind: a method's form is a method. A function of that name elsewhere is not its form (eitri's free
+    `open_path_async` is not the form of a method `App::open_path`). The fixer never writes a name that does not exist.
     A function of our own with no async form runs on a blocking class:
     `saman::blocking::CLASS.run("NAME", move |b| NAME(b, …)).await?`, where the call was followed by `?` (the class
     call adds one more `Result`). The class is taken from the helpers that the callee reaches (its body, and the
@@ -109,7 +116,11 @@ the edits that do not overlap and checks the tree again.
     - the closure is `move` and `'static`, so the call captures no borrow: no parameter of the caller that is a
       reference, has a lifetime, or is `impl` or `dyn`, and not `self` of a `&self` method.
   - **A path-form call of a method** (`Trait::m(self, …)`, `Type::m(x, …)`). The token goes after the receiver, as in
-    the method's signature: `Git::blobs(self, b, root, paths)`.
+    the method's signature: `Git::blobs(self, b, root, paths)`. An associated function (`Settings::open(files, link)`)
+    takes it first. The compiler's note on the callee ("method defined here", "associated function defined here")
+    decides which; a type of the same name elsewhere never does.
+  - **Arguments on the next line.** A token put before arguments that start on the next line is followed by `,` alone,
+    never by a blank at the line's end.
   - **A name that is taken.** The token's name is `b`, or the first of `b2`, `b3`, … that no parameter or binding of
     the function already uses; the same for the closure of a root's `saman::entry` and of a class call. An unused
     token is `_` and that name, and it loses the `_` when a call starts to use it.

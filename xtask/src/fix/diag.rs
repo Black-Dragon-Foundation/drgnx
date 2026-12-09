@@ -24,6 +24,9 @@ pub struct Diag {
     pub level: String,
     /// The span lies in the expansion of a macro: the text there is not the user's.
     pub from_macro: bool,
+    /// What the compiler says the callee is, from its note "… defined here" (`method`, `associated function`,
+    /// `function`): a callee of our own, with its signature in the tree. None when the note is not there.
+    pub defined: Option<String>,
 }
 
 impl Diag {
@@ -44,6 +47,14 @@ struct Msg {
     message: String,
     code: Option<Code>,
     spans: Vec<Span>,
+    #[serde(default)]
+    children: Vec<Child>,
+}
+
+/// A note or help under a message.
+#[derive(Deserialize)]
+struct Child {
+    message: String,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +115,10 @@ pub fn parse(out: &str, root: &Path) -> Vec<Diag> {
             message: m.message,
             level: m.level,
             from_macro: s.expansion.is_some(),
+            defined: m
+                .children
+                .iter()
+                .find_map(|c| c.message.strip_suffix(" defined here").map(str::to_string)),
         };
         // the same span comes once for each target of the package (library and test build)
         let key = (

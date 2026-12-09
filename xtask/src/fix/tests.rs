@@ -104,6 +104,54 @@ impl Rule for RenameHelper {
     }
 }
 
+/// [`Rename`], and a site under the comment "also leaves a blank" puts a blank at the end of the next line that ends
+/// in `,` too: a form that rustfmt refuses where it cannot lay the line out again (pass 8's `put(b, ` before a long
+/// argument).
+struct RenameBlank;
+
+impl Rule for RenameBlank {
+    fn name(&self) -> &'static str {
+        "rename"
+    }
+
+    fn lints(&self) -> &[&'static str] {
+        &["clippy::disallowed_names"]
+    }
+
+    fn clippy_fix(&self) -> bool {
+        false
+    }
+
+    fn edits(
+        &self,
+        d: &Diag,
+        all: &[Diag],
+        file: &syn::File,
+        text: &str,
+        tree: &super::Tree<'_>,
+    ) -> Outcome {
+        let Outcome::Edit(mut edits) = Rename.edits(d, all, file, text, tree) else {
+            return Outcome::Skip;
+        };
+        let above = text[..d.byte_start]
+            .lines()
+            .rev()
+            .nth(1)
+            .unwrap_or_default();
+        if above.contains("also leaves a blank")
+            && let Some(at) = text[d.byte_end..].find(",\n")
+        {
+            let at = d.byte_end + at + 1;
+            edits.push(Edit {
+                file: d.file.clone(),
+                range: at..at,
+                text: " ".into(),
+            });
+        }
+        Outcome::Edit(edits)
+    }
+}
+
 /// The folder of a case: `engine/NAME` for a bare name, else the given path under `tests/fix` (`blocking/NAME`).
 fn case_dir(case: &str) -> PathBuf {
     let rel = if case.contains('/') {
@@ -459,6 +507,85 @@ fn a_closure_parameter_that_is_not_the_token_is_never_passed_as_it() {
         squash(&expected("blocking/closure_param")),
         "{text}"
     );
+    assert!(report.left.is_empty(), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+}
+
+#[test]
+fn an_edit_that_rustfmt_refuses_is_reverted_and_reported() {
+    let dir = copy_case("unformatted");
+    let report = run(&[&RenameBlank], dir.path(), &[]);
+    assert!(report.is_ok(), "{report:?}");
+    let report = report.unwrap_or_default();
+    let lib = lib_of(dir.path());
+    assert_eq!(squash(&lib), squash(&expected("unformatted")), "{lib}");
+    assert_eq!(report.applied.len(), 1, "{report:?}");
+    assert_eq!(report.left.len(), 1, "{report:?}");
+    let (_, file, line, why) = &report.left[0];
+    assert_eq!((file.as_path(), *line), (Path::new("src/lib.rs"), 11));
+    assert!(why.contains("rustfmt"), "{why}");
+    assert!(report.errors.is_empty(), "{report:?}");
+}
+
+#[test]
+fn one_check_sees_every_crate_that_fails() {
+    let dir = copy_case("keep_going");
+    let diags = saman::entry(|b| super::check(b, dir.path(), &[], &[]))
+        .unwrap()
+        .unwrap();
+    let files: std::collections::BTreeSet<PathBuf> = diags
+        .iter()
+        .filter(|d| d.is_error())
+        .map(|d| super::relative(dir.path(), &d.file))
+        .collect();
+    assert_eq!(
+        files,
+        ["fixa/src/lib.rs", "fixb/src/lib.rs"]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect(),
+        "{diags:?}"
+    );
+}
+
+#[test]
+fn a_call_is_never_given_a_form_that_is_not_defined_beside_its_callee() {
+    let (text, report) = run_blocking("blocking/no_invented_form");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/no_invented_form")),
+        "{text}"
+    );
+    assert_eq!(report.left.len(), 1, "{report:?}");
+    let why = &report.left[0].3;
+    assert!(why.contains("`open`") && why.contains("no helper"), "{why}");
+}
+
+#[test]
+fn an_associated_function_takes_the_token_first() {
+    let (text, report) = run_blocking("blocking/assoc_call");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/assoc_call")),
+        "{text}"
+    );
+    assert!(report.left.is_empty(), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+}
+
+#[test]
+fn a_token_before_arguments_on_the_next_line_leaves_no_blank() {
+    let dir = copy_case("blocking/long_args");
+    let report = run(&[&super::rules::blocking()], dir.path(), &[]);
+    assert!(report.is_ok(), "{report:?}");
+    let report = report.unwrap_or_default();
+    let lib = lib_of(dir.path());
+    assert_eq!(
+        squash(&lib),
+        squash(&expected("blocking/long_args")),
+        "{lib}"
+    );
+    assert!(!lib.contains(", \n"), "{lib}");
     assert!(report.left.is_empty(), "{report:?}");
     assert!(report.errors.is_empty(), "{report:?}");
 }

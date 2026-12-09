@@ -3,8 +3,10 @@
 //!
 //! The compiler finds the sites and a rule turns each into a text edit:
 //! 1. a rule that has a clippy fix of its own (`Rule::clippy_fix`) first gets `cargo clippy --fix`;
-//! 2. a round runs `cargo clippy --message-format=json` with the rules' lints at `warn`, hands each diagnostic to its
-//!    rule, applies the edits that do not overlap, and checks the tree again;
+//! 2. a round runs `cargo clippy --message-format=json --keep-going` with the rules' lints at `warn` (a crate that
+//!    fails does not hide the others), hands each diagnostic to its rule, applies the edits that do not overlap, and
+//!    checks the tree again. Before the check, the tree's rustfmt reads each edited file: a group whose edits leave
+//!    code that rustfmt refuses is reverted and reported (a file that rustfmt refused before the round is not judged);
 //! 3. a group that a later check shows to break the build is reverted and reported, never the whole round: a group
 //!    with an edit at the error, or, when no edit is at it, the one group that a search by halves finds ([`search`]);
 //!    a span from a macro expansion is reported, never edited; code that this target does not compile is listed in the
@@ -205,6 +207,8 @@ impl Group {
 struct Package {
     name: String,
     dir: PathBuf,
+    /// Its Rust edition, as rustfmt reads its files.
+    edition: String,
 }
 
 fn cargo() -> Command {
@@ -221,6 +225,7 @@ fn workspace_packages(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<Pac
     struct P {
         name: String,
         manifest_path: PathBuf,
+        edition: String,
     }
     let out = cargo()
         .args(["metadata", "--no-deps", "--format-version", "1"])
@@ -240,6 +245,7 @@ fn workspace_packages(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<Pac
             Some(Package {
                 dir: p.manifest_path.parent()?.to_path_buf(),
                 name: p.name,
+                edition: p.edition,
             })
         })
         .collect())
@@ -276,7 +282,8 @@ fn lint_flags(rules: &[&dyn Rule]) -> Vec<String> {
     flags
 }
 
-/// The diagnostics of one clippy run over the tree.
+/// The diagnostics of one clippy run over the tree. `--keep-going`: a crate that fails does not stop the others, so
+/// one check sees every crate whose dependencies build (else each round saw only the first crates that failed).
 fn check(
     b: &saman::Blocking,
     root: &Path,
@@ -284,7 +291,7 @@ fn check(
     flags: &[String],
 ) -> villa::Result<Vec<Diag>> {
     let out = cargo()
-        .args(["clippy", "--message-format=json"])
+        .args(["clippy", "--message-format=json", "--keep-going"])
         .args(scope(root, packages))
         .arg("--")
         .args(flags)
@@ -525,7 +532,7 @@ fn write_groups(
     Ok(placed)
 }
 
-/// What a search by halves needs to write the tree and check it.
+/// What a trial of the round's groups (a search by halves, a rustfmt pass) needs to write the tree and check it.
 struct Search<'a> {
     b: &'a saman::Blocking,
     root: &'a Path,
@@ -584,6 +591,73 @@ fn search(
         };
     }
     Ok(suspects.first().copied())
+}
+
+/// Whether rustfmt (the tree's, as `cargo fmt` runs it) formats FILE as it is now, with the edition of its package.
+/// Nothing is written (`--emit stdout`).
+fn formats(b: &saman::Blocking, root: &Path, pkgs: &[Package], file: &Path) -> villa::Result<bool> {
+    let edition = pkgs
+        .iter()
+        .filter(|p| file.starts_with(&p.dir))
+        .max_by_key(|p| p.dir.components().count())
+        .map_or("2024", |p| p.edition.as_str());
+    let out = Command::new(std::env::var("RUSTFMT").unwrap_or_else(|_| "rustfmt".into()))
+        .args(["--edition", edition, "--emit", "stdout"])
+        .arg(file)
+        .current_dir(root)
+        .output(b)
+        .map_err(|e| villa::Error::unavailable("rustfmt did not start").with_source(e))?;
+    Ok(out.status.success())
+}
+
+/// GROUPS without the ones whose edits leave code that rustfmt refuses (a blank left at a line's end that rustfmt
+/// cannot lay out again: `cargo fmt` at the end would fail the run). BEFORE holds the files as they were, and
+/// UNFORMATTED the files that rustfmt refused before any edit (they say nothing of an edit). Such a group is reverted,
+/// reported in LEFT and never made again (REJECTED); the files are left as BEFORE with the groups that stay.
+fn drop_unformatted(
+    s: &Search<'_>,
+    unformatted: &BTreeSet<PathBuf>,
+    groups: Vec<Group>,
+    rejected: &mut HashSet<(PathBuf, &'static str, usize, String)>,
+    left: &mut Vec<(String, PathBuf, usize, String)>,
+) -> villa::Result<Vec<Group>> {
+    let (b, root, before) = (s.b, s.root, s.before);
+    let checked = |b: &saman::Blocking, files: &mut dyn Iterator<Item = &PathBuf>| {
+        let mut bad = BTreeSet::new();
+        for f in files.filter(|f| !unformatted.contains(*f)) {
+            if !formats(b, root, s.pkgs, f)? {
+                bad.insert(f.clone());
+            }
+        }
+        villa::Result::Ok(bad)
+    };
+    write_groups(b, before, &groups.iter().collect::<Vec<_>>())?;
+    let bad = checked(b, &mut before.keys())?;
+    if bad.is_empty() {
+        return Ok(groups);
+    }
+    // each group that edits a refused file is tried alone
+    let mut keep = Vec::new();
+    for g in groups {
+        let suspect = g.edits.iter().any(|e| bad.contains(&e.file));
+        let refused = suspect && {
+            write_groups(b, before, &[&g])?;
+            !checked(b, &mut g.edits.iter().map(|e| &e.file))?.is_empty()
+        };
+        if refused {
+            rejected.insert(g.key());
+            left.push((
+                g.rule.into(),
+                relative(root, &g.file),
+                g.line,
+                "the edit leaves code that rustfmt refuses".into(),
+            ));
+        } else {
+            keep.push(g);
+        }
+    }
+    write_groups(b, before, &keep.iter().collect::<Vec<_>>())?;
+    Ok(keep)
 }
 
 /// Run the RULES over the workspace at ROOT, in PACKAGES (all of them when empty). See the module's text.
@@ -678,7 +752,33 @@ pub fn run_with(
                 }
             }
         }
-        let mut kept = groups;
+        // the files as they are now: one that rustfmt refuses before any edit says nothing of an edit
+        let mut unformatted = BTreeSet::new();
+        for f in before.keys() {
+            if !formats(b, root, &pkgs, f)? {
+                unformatted.insert(f.clone());
+            }
+        }
+        let trial = Search {
+            b,
+            root,
+            packages,
+            flags: &flags,
+            pkgs: &pkgs,
+            before: &before,
+        };
+        let mut kept = drop_unformatted(
+            &trial,
+            &unformatted,
+            groups,
+            &mut rejected,
+            &mut report.left,
+        )?;
+        if kept.is_empty() {
+            report.ended = NO_PROGRESS.into();
+            report.left.extend(left);
+            break;
+        }
         loop {
             let placed = write_groups(b, &before, &kept.iter().collect::<Vec<_>>())?;
             diags = check(b, root, packages, &flags)?;
@@ -715,18 +815,7 @@ pub fn run_with(
             } else {
                 // no edit is at the error: search the groups by halves, never revert the round
                 let target = (first.file.clone(), first.message.clone());
-                let culprit = search(
-                    &Search {
-                        b,
-                        root,
-                        packages,
-                        flags: &flags,
-                        pkgs: &pkgs,
-                        before: &before,
-                    },
-                    &kept,
-                    &target,
-                )?;
+                let culprit = search(&trial, &kept, &target)?;
                 culprit.map_or_else(Vec::new, |i| vec![(i, target.1.clone())])
             };
             if bad.is_empty() {

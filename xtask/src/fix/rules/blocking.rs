@@ -2,7 +2,9 @@
 //! concurrency.md, "The `&Blocking` token"). The compiler drives it, after a helper's signature gained the token:
 //! - E0061 ("this function takes N arguments but N-1 were supplied") at a call of a helper:
 //!   - in `async` code the call becomes the callee's async form, awaited (`write(p, t)` becomes
-//!     `write_async(p, t).await`), when the workspace defines that form; else a function of our own runs on the
+//!     `write_async(p, t).await`), when that form is defined beside the callee (in the same module, impl or trait, a
+//!     method beside a method); a name defined elsewhere (a free `open_path_async` for a method `open_path`) is not
+//!     its form. Else a function of our own runs on the
 //!     blocking class of the helpers it reaches (`saman::blocking::FS.run("load", move |b| load(b, p)).await?`, for a
 //!     call followed by `?`, in an async function whose error converts from `villa::Error`, capturing no borrow);
 //!     else the site is reported ([`class`]). The fixer never writes a name that does not exist;
@@ -13,7 +15,11 @@
 //!     every impl of the method in the run's packages take the parameter in the same group (`_b` where it is not used
 //!     yet, `b` in a declaration without a body), so the group applies whole or is reverted whole; never an impl alone.
 //!     No single declaration in the workspace (a foreign trait, two traits of one name): the site is reported;
-//!   - a path-form call of a method (`Git::blobs(self, root, paths)`) takes the token after its receiver;
+//!   - a path-form call of a method (`Git::blobs(self, root, paths)`) takes the token after its receiver; an
+//!     associated function (`Settings::open(files, link)`) takes it first. The compiler's note on the callee says
+//!     which ("method defined here"); a type of the same name elsewhere never decides it;
+//!   - a token put before arguments that go on on the next line is followed by `,` alone, never by a blank at a line's
+//!     end;
 //!   - the token's name is `b`, or the first free of `b2`, `b3`, … where a parameter or a binding already uses `b`;
 //!   - a closure's first parameter is the token only when it has the token's type, the compiler named its callee as
 //!     one that gives the token (E0593 in the same check), or it has a token's name (`b`, `b2`, `_b`, …); any other
@@ -217,6 +223,8 @@ struct Call {
     /// A path-form call (`Owner::name(first, …)`): the owner (the path's segment before the name), where the first
     /// argument ends, and whether that argument is `self`.
     path_form: Option<(String, usize, bool)>,
+    /// A method call (`x.name(…)`): its async form must be a method beside it.
+    method_call: bool,
 }
 
 struct Found {
@@ -308,12 +316,28 @@ fn sig_place(sig: &Signature, lines: &Lines<'_>) -> Place {
     )
 }
 
-/// The edit that gives the function at PLACE (see [`sig_place`]) in FILE the token parameter NAME.
-fn param_edit(file: &Path, place: Place, name: &str) -> Edit {
+/// What follows a new first item put at AT in TEXT, before the items already there: `, `, or `,` alone where the list
+/// goes on on the next line (a blank before a line break is a form that `cargo fmt` refuses when it cannot lay the
+/// list out again).
+fn list_sep(text: &str, at: usize) -> &'static str {
+    let rest = text.get(at..).unwrap_or_default();
+    if rest
+        .trim_start_matches([' ', '\t'])
+        .starts_with(['\n', '\r'])
+    {
+        ","
+    } else {
+        ", "
+    }
+}
+
+/// The edit that gives the function at PLACE (see [`sig_place`]) in FILE, whose text is SOURCE, the token parameter
+/// NAME.
+fn param_edit(file: &Path, source: &str, place: Place, name: &str) -> Edit {
     let param = format!("{name}: &{TOKEN_TYPE}");
     let (at, text) = match place {
         (_, Some(at), _) => (at, format!(", {param}")),
-        (open, None, true) => (open, format!("{param}, ")),
+        (open, None, true) => (open, format!("{param}{}", list_sep(source, open))),
         (open, None, false) => (open, param),
     };
     Edit {
@@ -511,6 +535,7 @@ impl<'ast> Visit<'ast> for Locator<'_> {
                         start: self.lines.range(c.span()).start,
                         end: self.lines.range(c.span()).end,
                         path_form,
+                        method_call: false,
                     },
                     frames: self.stack.clone(),
                 });
@@ -533,6 +558,7 @@ impl<'ast> Visit<'ast> for Locator<'_> {
                     start: self.lines.range(m.span()).start,
                     end: self.lines.range(m.span()).end,
                     path_form: None,
+                    method_call: true,
                 },
                 frames: self.stack.clone(),
             });
@@ -601,17 +627,25 @@ fn call_site(
         Frame::Closure(c) => c.is_async,
         Frame::Async => true,
     };
-    // where the token goes: first, or after the receiver of a path-form method call
+    // where the token goes: first, or after the receiver of a path-form method call. The compiler's note says what the
+    // callee is (`method defined here`, `associated function defined here`): a name alone can be another type's
     let after_first = match &call.path_form {
         Some((owner, first_end, is_self)) => {
-            (*is_self || receiver_method(tree, owner, &call.name)).then_some(*first_end)
+            let receiver = match d.defined.as_deref() {
+                Some(kind) => kind == "method",
+                None => *is_self || receiver_method(tree, owner, &call.name),
+            };
+            receiver.then_some(*first_end)
         }
         None => None,
     };
     let insert = |name: &str| -> (usize, String) {
         match after_first {
             Some(at) => (at, format!(", {name}")),
-            None if call.has_args => (call.open, format!("{name}, ")),
+            None if call.has_args => (
+                call.open,
+                format!("{name}{}", list_sep(lines.text(), call.open)),
+            ),
             None => (call.open, name.to_string()),
         }
     };
@@ -703,7 +737,12 @@ fn call_site(
     }
     // a function that has no token takes one: its callers report it in the next round
     let name = free_name(&f.taken);
-    let add = param_edit(&d.file, (f.open, f.receiver_end, f.has_inputs), &name);
+    let add = param_edit(
+        &d.file,
+        lines.text(),
+        (f.open, f.receiver_end, f.has_inputs),
+        &name,
+    );
     let Some((trait_name, method)) = &f.owner else {
         return Outcome::Edit(vec![add, arg(&name)]);
     };
@@ -729,7 +768,13 @@ fn async_call(
     tree: &Tree<'_>,
     insert: &dyn Fn(&str) -> (usize, String),
 ) -> Outcome {
-    let class = match class::choose(tree, &d.file, &call.name, &async_name(&call.name)) {
+    let class = match class::choose(
+        tree,
+        &d.file,
+        &call.name,
+        &async_name(&call.name),
+        call.method_call,
+    ) {
         class::Choice::AsyncForm(name) => {
             return Outcome::Edit(vec![
                 edit(d, call.name_range.clone(), name),
@@ -937,7 +982,7 @@ fn trait_unit(
             if has_token || (here && place.0 == open) {
                 continue;
             }
-            edits.push(param_edit(path, place, &name));
+            edits.push(param_edit(path, &src.text, place, &name));
         }
     }
     if declarations != 1 {
