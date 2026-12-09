@@ -95,13 +95,21 @@ fn a_requeue_runs_only_the_rows_without_a_result() {
 }
 
 /// A queue over DIR whose job `x1` (a suite of three rows) runs on runner `r1`, and whose log holds every row, ready for
-/// the link to be lost. RESTORE: the restore runs first, as in a hub (until it has, the owner holds every message that is
-/// not a setup, and the file thread's answer `Msg::FileDone` is one).
+/// the link to be lost. RESTORE: the restore story runs first, as in a hub (until it has, the owner holds every message
+/// that is not a setup, and the file thread's answer `Msg::FileDone` is one). The clock (kept by the caller) is a
+/// `stund::Manual` at the test's time 100, so the owner's own ticks are at the test's time too.
 async fn a_rows_job_on_r1(
     dir: &std::path::Path,
     restore: bool,
-) -> (Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>) {
+) -> (
+    Arc<Queue>,
+    mpsc::UnboundedReceiver<LinkEvent>,
+    stund::ThreadClock,
+) {
     use super::super::super::transport::{Channel, Channels};
+    let clock =
+        stund::Manual::with_wall(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
+            .on_this_thread();
     let (q, rx) = Queue::new(QueueCfg {
         hub_id: "h".into(),
         exec_root: dir.to_path_buf(),
@@ -109,7 +117,9 @@ async fn a_rows_job_on_r1(
         store: dir.join("jobs.db"),
     });
     if restore {
-        q.restore_kept_on_owner(kept(&q, None).await);
+        q.restore_owned(kept(&q, None).await, Default::default())
+            .await
+            .expect("the restore");
     }
     q.adopt_on_owner("xbusy", Priority::P1, 100);
     let idle = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
@@ -187,7 +197,7 @@ async fn a_rows_job_on_r1(
     std::fs::create_dir_all(dir.join("x1")).unwrap();
     let rows = "ok 1 - t1\nok 2 - t2 # SKIP\nok 3 - t3\n";
     eitri::fs::write(dir.join("x1/log"), rows).unwrap();
-    (q, rx)
+    (q, rx, clock)
 }
 
 /// The link of `a_rows_job_on_r1`'s runner, lost.
@@ -204,7 +214,7 @@ fn r1_lost() -> LinkEvent {
 fn a_link_event_before_the_restore_that_files_work_is_refused() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = a_rows_job_on_r1(dir.path(), false).await;
+        let (q, _rx, _clock) = a_rows_job_on_r1(dir.path(), false).await;
         let e = q
             .try_on_link(r1_lost(), 110)
             .expect_err("refused before the restore");
@@ -222,7 +232,7 @@ fn a_link_event_before_the_restore_that_files_work_is_refused() {
 fn a_requeue_with_every_row_done_finishes_from_the_rows() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = a_rows_job_on_r1(dir.path(), true).await;
+        let (q, _rx, _clock) = a_rows_job_on_r1(dir.path(), true).await;
         let mut outs = q.take_out().expect("the queue's output");
         let mut out = q.on_link(r1_lost(), 110);
         // the log is kept and read on the queue's file thread, and the rows decide the job on the owner after it
