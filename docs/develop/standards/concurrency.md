@@ -104,6 +104,16 @@ worker, a pack's parse worker) has one state, `ChildState` (`Starting`, `Running
   has its own inner one: each restart counts once), and asks `refusal()` before a start.
 - Nothing is persisted: every child is `Starting` at the hub's start.
 
+**Stop tree** (`saman::tree`). Every owner of a task, thread, store or child process is one entry of a `Tree`, with a
+`Spec` (name, `Kind`) and a stop function that returns an `End`. `Kind::Task`, `Thread` and `Child` wait 5 s; `Kind::Store`
+has no limit and logs a note every 5 s, and only `abandon` (the user's second signal) cuts it. The stop runs in reverse
+start order (`Mode::InOrder`) or all at once (`Mode::Together`, for a sub-tree). `End` is `Stopped`, `Finished`, `Failed`,
+`Panicked`, `Stuck`, `Kept` (an owner that stays on purpose, with its reason in code) or `Abandoned`. A strict tree
+panics at drop with a live owner; an `add` after the stop logs an error and asks the owner to stop at once.
+`eykt::clock::spawn_in(tree, name, fut)` spawns a task into a tree; `eykt::clock::Shots` is the one owner for a kind of
+one-shot tasks. `saman::live_threads()` lists the named threads that still run. No other stop path exists: a new owner
+goes into the tree.
+
 **Enforced by:** clippy's `disallowed-methods` on `std::thread::spawn`, `std::thread::Builder::spawn`, `tokio::spawn`,
 `tokio::task::spawn`, `tokio::task::spawn_blocking`, `tokio::runtime::Builder::new_*` and `std::sync::Mutex::lock`, and
 the scan rule `no-blocking-recv-on-ui` (`.recv()`, `.recv_timeout()` and `blocking_*` calls in crates marked `ui`; an

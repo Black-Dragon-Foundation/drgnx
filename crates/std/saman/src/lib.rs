@@ -9,6 +9,8 @@
 //! - [`blocking`]: the classes of blocking work (git, files, SQLite, CPU), each with its threads and a queue bound.
 //! - [`stall`]: the task names a stall watchdog reads (which task each thread polls now).
 //! - [`supervise`]: the rules of a child process the hub keeps (policies, restart intensity 3 in 60 s, one state).
+//! - [`tree`]: the stop tree: every long-lived owner starts through it, ends in reverse start order within a bound, and
+//!   ends with a typed [`tree::End`]. [`live_threads`] names the threads still running.
 //! - [`wait`]: the hook told of each wait for a [`spawn_blocking`] thread (the hub's test clock counts it as a real wait).
 //! - [`ui`]: [`ui::UiQueue::post`], the only way back to the UI thread, and the [`ui::Watchdog`] that times every UI
 //!   handler.
@@ -21,11 +23,13 @@ pub mod blocking;
 pub mod owner;
 pub mod stall;
 pub mod supervise;
+pub mod tree;
 pub mod wait;
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
@@ -69,11 +73,45 @@ where
     if let Some(bytes) = stack {
         b = b.stack_size(bytes);
     }
-    b.spawn(f).map_err(|e| {
+    // counted from before the spawn to the end of F (a failed spawn drops the closure, and with it the count)
+    let live = LiveThread::enter(name);
+    b.spawn(move || {
+        let _live = live;
+        f()
+    })
+    .map_err(|e| {
         villa::Error::unavailable("The editor could not start a thread.")
             .with_detail(format!("starting thread {name}"))
             .with_source(e)
     })
+}
+
+/// The threads [`spawn_thread`] started that still run, by name, sorted: what a stop reads to say which thread outlived
+/// it (the stop tree's test), exact once a thread's `join` returned.
+pub fn live_threads() -> Vec<String> {
+    let mut names: Vec<String> = lock(&LIVE).values().cloned().collect();
+    names.sort();
+    names
+}
+
+static LIVE: Mutex<BTreeMap<u64, String>> = Mutex::new(BTreeMap::new());
+static LIVE_NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// A thread of [`spawn_thread`] in [`live_threads`] until this drops.
+struct LiveThread(u64);
+
+impl LiveThread {
+    fn enter(name: &str) -> LiveThread {
+        let id = LIVE_NEXT.fetch_add(1, Ordering::Relaxed);
+        lock(&LIVE).insert(id, name.to_string());
+        LiveThread(id)
+    }
+}
+
+impl Drop for LiveThread {
+    fn drop(&mut self) {
+        lock(&LIVE).remove(&self.0);
+    }
 }
 
 /// The work pool's runtime.

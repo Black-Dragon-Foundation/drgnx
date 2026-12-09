@@ -100,6 +100,77 @@ impl<T> Future for Spawned<T> {
     }
 }
 
+/// FUT as a task NAME on the hub's clock, owned by TREE: the tree's stop ends it (its future dropped, and with it all it
+/// holds) and waits for that, in the tree's order. A task that ended before is `Finished`.
+pub fn spawn_in<F>(tree: &saman::tree::Tree, name: &'static str, fut: F)
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let task = spawn(name, async move {
+        drop(fut.await);
+    });
+    tree.add(
+        saman::tree::Spec::new(name, saman::tree::Kind::Task),
+        move || Box::pin(async move { saman::tree::End::of_task(task.stop().await) }),
+    );
+}
+
+/// The one-shot tasks of a kind (a write queued off the caller's thread, a backup copy): one owner of a tree for all of
+/// them, so the tree holds no entry for each. The stop ends every one still running; a task asked for after the stop is
+/// refused (its future is dropped), so nothing queues a write behind a store's stop.
+#[derive(Clone)]
+pub struct Shots {
+    open: std::sync::Arc<std::sync::Mutex<Option<Vec<Spawned<()>>>>>,
+}
+
+impl Shots {
+    /// The owner NAME of TREE for the one-shot tasks started through the returned handle.
+    pub fn new(tree: &saman::tree::Tree, name: &'static str) -> Shots {
+        let open = std::sync::Arc::new(std::sync::Mutex::new(Some(Vec::<Spawned<()>>::new())));
+        let held = open.clone();
+        tree.add(
+            saman::tree::Spec::new(name, saman::tree::Kind::Task),
+            move || {
+                let tasks = saman::lock(&held).take().unwrap_or_default();
+                Box::pin(async move {
+                    let mut end = saman::tree::End::Stopped;
+                    for t in &tasks {
+                        match t.stop().await {
+                            Ok(()) => {}
+                            Err(e) if e.kind() == villa::Kind::Cancelled => {}
+                            Err(e) => end = saman::tree::End::of_error(&e),
+                        }
+                    }
+                    end
+                })
+            },
+        );
+        Shots { open }
+    }
+
+    /// FUT as a task NAME; false (the future dropped) when the tree's stop has begun.
+    pub fn spawn<F>(&self, name: &'static str, fut: F) -> bool
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let mut open = saman::lock(&self.open);
+        let Some(tasks) = open.as_mut() else {
+            tracing::warn!(
+                task = name,
+                "a one-shot task after its tree's stop: not started"
+            );
+            return false;
+        };
+        tasks.retain(|t| !t.is_finished());
+        tasks.push(spawn(name, async move {
+            drop(fut.await);
+        }));
+        true
+    }
+}
+
 /// A [`timeout`] that ran out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Elapsed;
