@@ -541,20 +541,19 @@ mod tests {
         let file = work_db_at_19(&env);
         let path = lock_dir(&env);
         let before = std::fs::read(&file).unwrap();
-        // another file
+        // a hub holds the lock; the descriptor is another file (nobody holds that one's lock: only the file check refuses)
+        let hub = crate::lock::acquire(&path, &crate::lock::System).unwrap();
         let other = std::fs::File::open(&file).unwrap().into_raw_fd();
         assert_eq!(apply_with_fd(&env, other), 1, "not the lock file");
-        // the lock file, open, but held by nobody
-        drop(crate::lock::acquire(&path, &crate::lock::System).unwrap());
-        let unheld = std::fs::File::open(&path).unwrap().into_raw_fd();
-        assert_eq!(apply_with_fd(&env, unheld), 1, "nothing holds the lock");
         // the lock file, open, while a hub holds it through another open file
-        let hub = crate::lock::acquire(&path, &crate::lock::System).unwrap();
         let not_held = std::fs::File::open(&path).unwrap().into_raw_fd();
         assert_eq!(apply_with_fd(&env, not_held), 1, "another file holds it");
         // no such descriptor
         assert_eq!(apply_with_fd(&env, 999), 1, "not open");
         drop(hub);
+        // the lock file, open, but held by nobody
+        let unheld = std::fs::File::open(&path).unwrap().into_raw_fd();
+        assert_eq!(apply_with_fd(&env, unheld), 1, "nothing holds the lock");
         assert_eq!(std::fs::read(&file).unwrap(), before, "nothing changed");
     }
 
