@@ -65,6 +65,7 @@ impl std::error::Error for GitRefusal {}
 /// - macOS: `<developer dir>/usr/bin/git`, the developer dir read from the root-owned link
 ///   `/private/var/db/xcode_select_link`, never the `/usr/bin/git` shim (it runs whatever developer dir is selected).
 ///   Xcode under the admin-writable `/Applications` is refused; the Command Line Tools pass.
+///
 /// The checks open and stat files, so the caller shows the [`saman::Blocking`] token.
 pub fn git_program(b: &saman::Blocking) -> Result<TrustedProgram, FsError> {
     platform_git(b)
