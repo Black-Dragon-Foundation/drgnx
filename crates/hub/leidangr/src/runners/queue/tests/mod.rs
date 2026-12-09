@@ -564,10 +564,16 @@ fn a_started_attempt_is_kept_running_in_jobs_db() {
         admitted(&q, "r1", &r, 64, 101);
         started(&q, "r1", &r, 102);
         q.flush().await;
-        let file = urdr::open_store(&urdr::StoreSpec {
-            path: dir.path().join("jobs.db"),
-            mode: urdr::Mode::ReadOnly,
-            schema: Some(&crate::jobs_db::SCHEMA),
+        let path = dir.path().join("jobs.db");
+        let file = crate::blocking(move |b| {
+            urdr::open_store(
+                b,
+                &urdr::StoreSpec {
+                    path,
+                    mode: urdr::Mode::ReadOnly,
+                    schema: Some(&crate::jobs_db::SCHEMA),
+                },
+            )
         })
         .unwrap();
         let state: String = file
@@ -630,7 +636,7 @@ fn a_hello_without_linger_ends_its_attempts_with_the_link() {
 }
 
 /// A Mac runner `m1` running a job, whose last `ready` said ON_BATTERY; then its link is lost.
-fn mac_goes_quiet(b: &saman::Blocking, on_battery: bool) -> (tempfile::TempDir, TestQueue) {
+fn mac_goes_quiet(on_battery: bool) -> (tempfile::TempDir, TestQueue) {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, true);
     prove(&q, "m1");
@@ -706,7 +712,7 @@ fn a_job_needing_a_missing_package_waits_with_the_install_line() {
 }
 
 /// A container job `x1` (any job may leave this machine) on a queue whose machine is free and has no podman.
-fn container_job_without_local_podman(b: &saman::Blocking, dir: &std::path::Path) -> TestQueue {
+fn container_job_without_local_podman(dir: &std::path::Path) -> TestQueue {
     let (q, _rx) = test_queue(dir, None, false);
     let mut s = job("x1", Priority::P3, 64);
     s.spec.derived.container = true;
@@ -806,7 +812,6 @@ fn a_linux_runner_has_only_its_probes_features() {
 /// A queue with runner `r1` whose probe found PROBED, and a job `x1` of project "drgnx" that needs FEATURES; the
 /// machine here is busy, so the runner is the only place the job can go.
 fn feature_queue(
-    b: &saman::Blocking,
     probed: &[&str],
     features: &[&str],
     project: &str,
@@ -2328,7 +2333,8 @@ fn move_on_a_session_sets_its_next_jobs_machine() {
 fn a_sessions_machine_comes_back_after_a_restart() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        let (_store, db) = crate::runtime_db::open(dir.path()).unwrap();
+        let at = dir.path().to_owned();
+        let (_store, db) = crate::blocking(move |b| crate::runtime_db::open(b, &at)).unwrap();
         db.write(|c| {
             Ok(c.execute(
                 "insert into asession(sid, name, profile, at) values ('s1', 'a', 'p', 1.0)",
@@ -2863,7 +2869,7 @@ fn the_graph_has_cache_artifact_lease_and_evicts_nodes() {
     saman::block_on_current(async move { graph_nodes_body(dir) })
 }
 
-fn graph_nodes_body(b: &saman::Blocking, dir: tempfile::TempDir) {
+fn graph_nodes_body(dir: tempfile::TempDir) {
     use forseti::disk::{DiskItem, DiskReport, ItemKind};
     let (q, _rx) = test_queue(dir.path(), None, true);
     add(&q, "r1", 600);

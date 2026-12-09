@@ -73,17 +73,17 @@ impl Inner {
                     _ = c.wait() => {}
                     stop = stuck => {
                         // the report and the log line, then the reason; the job's group goes, and its slice at the end
-                        let slice = self.guard_slice_dir(id);
+                        let slice = self.guard_slice_dir(id).await;
                         let (d, s) = (dir.clone(), stop);
-                        annall::done(crate::clock::blocking(move || {
-                            if let Err(e) = pguard::stuck_report(&d, &s, slice.as_deref(), &d.join("log")) {
+                        annall::done(crate::clock::blocking(move |b| {
+                            if let Err(e) = pguard::stuck_report(b, &d, &s, slice.as_deref(), &d.join("log")) {
                                 tracing::warn!("the stuck report: {e}");
                             }
                             use std::io::Write;
-                            if let Ok(mut f) = eitri::fs::append(d.join("log"), false) {
+                            if let Ok(mut f) = eitri::fs::append(b, d.join("log"), false) {
                                 annall::done(writeln!(f, "{}", pguard::log_line(&s)), "writeln");
                             }
-                            annall::done(eitri::fs::write(d.join("why"), format!("infra: {}", pguard::verdict_text(&s))), "the why of an infra stop");
+                            annall::done(eitri::fs::write(b, d.join("why"), format!("infra: {}", pguard::verdict_text(&s))), "the why of an infra stop");
                         })
                         .await, "crate::clock::blocking");
                         crate::clock::real(async {
@@ -104,7 +104,7 @@ impl Inner {
                                 why.to_string()
                             }
                         };
-                        write_infra(&dir, &reason);
+                        write_infra(&dir, &reason).await;
                         crate::clock::real(async {
                             draugr::kill_group(c.id(), Duration::from_secs(2), &draugr::RealSignaller).await;
                             annall::done(c.wait().await, "mod");
@@ -112,7 +112,7 @@ impl Inner {
                         .await;
                     }
                     () = time_up => {
-                        annall::done(eitri::fs::write(dir.join("why"), "timed-out"), "the why of a time box");
+                        write_why(&dir, "timed-out", "the why of a time box").await;
                         // the kill ends by itself, within its grace: an advance past the time box waits for it
                         crate::clock::real(async {
                             draugr::kill_group(c.id(), Duration::from_secs(2), &draugr::RealSignaller).await;
@@ -131,7 +131,7 @@ impl Inner {
                 tokio::select! {
                     () = gone => {}
                     () = time_up => {
-                        annall::done(eitri::fs::write(dir.join("why"), "timed-out"), "the why of a time box");
+                        write_why(&dir, "timed-out", "the why of a time box").await;
                         if let Some(p) = meta.pid {
                             crate::clock::real(draugr::kill_group(
                                 p,
@@ -185,7 +185,11 @@ impl Inner {
                 .site()
                 .is_none_or(|s| matches!(s, crate::runners::job::Site::Local))
         });
-        crate::sandbox::remove_made(&dir.join(STUBS));
+        let stubs = dir.join(STUBS);
+        annall::done(
+            crate::clock::blocking(move |b| crate::sandbox::remove_made(b, &stubs)).await,
+            "the job's stubs",
+        );
         // the job's slice goes with it (what is left in it, and the limit set on it)
         #[cfg(target_os = "linux")]
         if self.hooks.systemd && here {
@@ -207,7 +211,7 @@ impl Inner {
             // the files that changed: what a user adds to .gitignore when a run writes them
             let moved = crate::clock::blocking(move |b| {
                 let (top, now, snap) = tree_key_at(b, &cwd)?;
-                (now != key).then(|| before.map(|b| b.moved(b, &snap, &top)).unwrap_or_default())
+                (now != key).then(|| before.map(|s| s.moved(b, &snap, &top)).unwrap_or_default())
             })
             .await
             .ok()
@@ -238,7 +242,11 @@ impl Inner {
             .flatten()
             .is_some_and(|j| j.phase.ended().is_none())
         {
-            let exit = unit::read_exit(&dir);
+            let at = dir.clone();
+            let exit = crate::clock::blocking(move |b| unit::read_exit(b, &at))
+                .await
+                .ok()
+                .flatten();
             let why = eitri::fs::read_to_string_async(dir.join("why")).await.ok();
             let verdict = match (why.as_deref(), exit) {
                 (Some("stopped"), _) => forseti::Verdict::Cancelled,
@@ -253,8 +261,14 @@ impl Inner {
             let wall_s = (now() - meta.started).max(0.0);
             // a red here failed its one step: its exit and the last lines of its log (a time out or an infra end is
             // filled from its verdict by the store)
+            let log = if verdict == forseti::Verdict::Red {
+                eitri::fs::read_to_string_async(dir.join("log"))
+                    .await
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
             let failure = (verdict == forseti::Verdict::Red).then(|| {
-                let log = eitri::fs::read_to_string(dir.join("log")).unwrap_or_default();
                 let lines: Vec<String> = log.lines().map(String::from).collect();
                 crate::runners::job::Failure::Step {
                     step: 1,
@@ -293,9 +307,11 @@ impl Inner {
             .await
             .map_or(0, |m| m.len());
         saman::lock(&self.log_watches).remove(id);
-        self.queue
-            .feed()
-            .ended(id, &dir.join("log"), log_len, status);
+        let (q, job, log) = (self.queue.clone(), id.to_owned(), dir.join("log"));
+        annall::done(
+            crate::clock::blocking(move |b| q.feed().ended(b, &job, &log, log_len, status)).await,
+            "the log's followers",
+        );
         let mut summary = summary::summarise(
             CheckKind::from_name(&meta.kind),
             exit,
@@ -306,7 +322,7 @@ impl Inner {
         if let Ok(line) = eitri::fs::read_to_string_async(dir.join(SPLIT)).await {
             summary.lines.insert(0, line);
         }
-        if let Some(files) = self.moved(id) {
+        if let Some(files) = self.moved_async(id).await {
             summary.lines.push(moved_line(&files));
         }
         // what a runner returned, and where it went
@@ -354,7 +370,11 @@ impl Inner {
         let written =
             eitri::fs::write_async(&tmp, serde_json::to_vec(&recorded).unwrap_or_default())
                 .await
-                .and_then(|()| eitri::fs::rename(&tmp, dir.join(RECORDED)));
+                .map(|()| tmp);
+        let written = match written {
+            Ok(tmp) => eitri::fs::rename_async(&tmp, dir.join(RECORDED)).await,
+            Err(e) => Err(e),
+        };
         if let Err(e) = written {
             tracing::warn!("job {id}: summary not written: {e}");
         }
@@ -610,9 +630,16 @@ impl Inner {
     /// Records the end of every job the store ended whose folder has no record: the one place that settles what a hub
     /// that stopped between the store's end and [`Inner::finish`] left. Returns how many it recorded; a second call, with
     /// nothing left, returns 0.
-    pub(super) async fn finish_unrecorded(&self) -> usize {
+    pub(super) async fn finish_unrecorded(self: &Arc<Self>) -> usize {
         let mut recorded = 0;
-        for id in self.unrecorded_ends() {
+        let me = self.clone();
+        let ids = crate::clock::blocking(move |b| me.unrecorded_ends(b))
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("exec: the ended jobs' folders were not read: {e}");
+                vec![]
+            });
+        for id in ids {
             self.finish(&id).await;
             if self.end(&id).await.is_some() {
                 recorded += 1;
@@ -711,7 +738,7 @@ impl Inner {
                                 "crate::clock::blocking",
                             );
                         }
-                        write_infra(&me.dir(&id), net::HUB_RESTARTED);
+                        write_infra(&me.dir(&id), net::HUB_RESTARTED).await;
                         me.finish(&id).await;
                     });
                     continue;

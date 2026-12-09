@@ -216,7 +216,7 @@ fn batches(
                     sent.clear();
                     // after every output of the old state (the same file thread, in order)
                     let out = out.clone();
-                    q.files.run(Box::new(move || {
+                    q.files.run(Box::new(move |_b| {
                         saman::delivered(
                             out.send(Out {
                                 fx: Ticked::default(),
@@ -315,7 +315,7 @@ fn run(
             Msg::FileDone { what, then } => {
                 tracing::trace!("runners: file work done: {what}");
                 // the second transition is the owner's: its outcomes go out with this batch, after its ack
-                fx.outcomes.append(&mut then(q, core));
+                fx.outcomes.append(&mut then(b, q, core));
             }
             Msg::Told(checks) => {
                 for c in checks {
@@ -354,7 +354,7 @@ fn run(
             }
         }
         // the turn of this message ends: its batch is sent and what it made waits for the ack of it
-        core.end_turn(q);
+        core.end_turn(b, q);
     }
     let mut ends = vec![];
     // the owner ends: no tick. A submit that entered the store is answered "it waits", as the store holds it (a restart
@@ -363,7 +363,7 @@ fn run(
         tick = false;
         for (_, reply) in waiting.drain(..) {
             // the store holds it as far as the owner decided: the answer waits for the ack like any other
-            core.gate.push(Box::new(move |_, _| {
+            core.gate.push(Box::new(move |_, _, _| {
                 saman::delivered(reply.send(Ok(None)), "submit answer at the stop");
             }));
         }
@@ -393,7 +393,7 @@ fn run(
         }
         let out = out.clone();
         core.gate
-            .push(Box::new(move |q, _| match reply.send(Ok(slot)) {
+            .push(Box::new(move |_, q, _| match reply.send(Ok(slot)) {
                 Ok(()) => {}
                 Err(Ok(Some(slot))) => {
                     slot.disarm();
@@ -408,7 +408,7 @@ fn run(
                         rebuilt: false,
                     };
                     // every output goes through the file thread, in order
-                    q.files.run(Box::new(move || {
+                    q.files.run(Box::new(move |_b| {
                         saman::delivered(out.send(made), "the queue's output");
                     }));
                 }
@@ -437,8 +437,8 @@ fn run(
         // what the job layer gets is carried out after the ack of what it follows, and after the file work decided before
         // it (one file thread, in order): the job layer never reads a file the hub has not written yet
         let out = out.clone();
-        core.gate.push(Box::new(move |q, _| {
-            q.files.run(Box::new(move || {
+        core.gate.push(Box::new(move |_, q, _| {
+            q.files.run(Box::new(move |_b| {
                 saman::delivered(out.send(made), "the queue's output");
             }));
         }));
@@ -448,19 +448,19 @@ fn run(
     // the restore is answered when what it decided is on the disk, and after what it gave the job layer (the same file
     // thread, in order): the job layer then runs its restart story over it
     for r in restores {
-        core.gate.push(Box::new(move |q, _| {
-            q.files.run(Box::new(move || {
+        core.gate.push(Box::new(move |_, q, _| {
+            q.files.run(Box::new(move |_b| {
                 saman::delivered(r.send(()), "restore reply");
             }));
         }));
     }
-    core.end_turn(q);
+    core.end_turn(b, q);
     if stop {
         // the owner ends: what the writer has is acknowledged and carried out, and what it has not is dropped. A writer
         // stuck past the bound takes the forced end, and the owner does not end before it: the hub's stop (which joins
         // the owner before it lets the hub's lock go) never lets a next hub open `jobs.db` beside this writer
         let state = core.store.close(jb::CLOSE_BOUND);
-        core.end_turn(q);
+        core.end_turn(b, q);
         core.gate.drop_all();
         if matches!(state, jb::WriterState::Stuck { .. }) {
             q.writer_stuck(core, &state);
@@ -692,7 +692,7 @@ impl Queue {
         // moment, never the old and the fresh one side by side. What waited for those batches is carried out over the
         // old state, once, and what is left is dropped.
         let state = st.store.close(jb::CLOSE_BOUND);
-        st.end_turn(self);
+        st.end_turn(b, self);
         st.gate.drop_all();
         // a writer stuck past the bound: no rebuild in this process. The forced end ends it, and the next start rebuilds
         // from the store

@@ -794,7 +794,7 @@ mod tests {
             ops in proptest::collection::vec(op(), 1..30)
         ) {
             let dir = tempfile::tempdir().unwrap();
-            let mut s = store(dir.path());
+            let mut s = opened(dir.path());
             let ids = ["xj0", "xj1", "xj2", "xj3"];
             for id in ids {
                 s.submit(job(id, &[]), &ctx(100)).unwrap();
@@ -831,7 +831,7 @@ mod tests {
                     }
                     Op::Restart => {
                         let before: Vec<_> = (0..2).map(|c| s.check(&format!("c{c}"))).collect();
-                        s = reload(dir.path());
+                        s = reopened(dir.path());
                         let after: Vec<_> = (0..2).map(|c| s.check(&format!("c{c}"))).collect();
                         prop_assert_eq!(before, after);
                     }

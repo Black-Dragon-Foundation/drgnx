@@ -364,7 +364,7 @@ fn the_queue_stop_joins_its_file_thread() {
     assert!(before >= 1, "the queue's file thread runs");
     let done = Arc::new(AtomicUsize::new(0));
     let d = done.clone();
-    q.files.run(Box::new(move || {
+    q.files.run(Box::new(move |_b| {
         d.fetch_add(1, Ordering::SeqCst);
     }));
     assert!(q.end().is_some());
@@ -1010,7 +1010,7 @@ struct Run {
 }
 
 impl Run {
-    fn new(b: &saman::Blocking) -> Run {
+    fn new() -> Run {
         let dir = tempfile::tempdir().unwrap();
         let (q, rx) = test_queue(dir.path(), None, false);
         // the limit on rebuilds is not this property's concern
@@ -1077,7 +1077,7 @@ impl Run {
         );
     }
 
-    fn step(&mut self, b2: &saman::Blocking, op: &Op) {
+    fn step(&mut self, op: &Op) {
         match op {
             Op::Submit(i) => {
                 let id = IDS[*i];
@@ -1095,9 +1095,9 @@ impl Run {
             Op::Restart => {
                 let here = self.here();
                 let alive: std::collections::HashSet<String> = here.iter().cloned().collect();
-                self.q.restart_on_owner(b2, alive.clone(), self.now);
+                self.q.restart_on_owner(alive.clone(), self.now);
                 let once = self.snapshot();
-                self.q.restart_on_owner(b2, alive, self.now);
+                self.q.restart_on_owner(alive, self.now);
                 assert_eq!(self.snapshot(), once, "a second restart changes nothing");
                 for id in &here {
                     assert!(

@@ -375,9 +375,13 @@ pub struct Hooks {
 }
 
 /// [`Hooks::log_watch`]: watches the file at PATH and calls TELL at once (the file may have grown before the watch) and
-/// at each change of it; the answer is the watch, which ends when it is dropped. None: the file cannot be watched.
+/// at each change of it; the answer is the watch, which ends when it is dropped. None: the file cannot be watched. It
+/// runs on a blocking thread (its token is the first tell's); each later tell gets the token of the watch's own thread.
 pub type LogWatcher =
-    Arc<dyn Fn(&Path, Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Send>> + Send + Sync>;
+    Arc<dyn Fn(&saman::Blocking, &Path, LogTell) -> Option<Box<dyn Send>> + Send + Sync>;
+
+/// What a [`LogWatcher`] calls when the log may have grown, with its thread's token (the feed reads the new bytes).
+pub type LogTell = Box<dyn Fn(&saman::Blocking) + Send + Sync>;
 
 /// [`Hooks::scope_of`]: job ID's unit's leading process and its start time; none when the unit does not live.
 pub type ScopeOf = Arc<dyn Fn(&str) -> Option<(i32, u64)> + Send + Sync>;
@@ -595,16 +599,29 @@ const DRAIN: Duration = Duration::from_secs(5);
 
 /// Ends job DIR `infra: proxy` for REASON: the reason line goes to its log, and `why` says so (before the job's
 /// process is ended, so its result reads it).
-fn write_infra(b: &saman::Blocking, dir: &Path, reason: &str) {
-    use std::io::Write;
-    let line = format!("{}: {reason}", net::INFRA);
-    if let Ok(mut f) = eitri::fs::append(b, dir.join("log"), true) {
-        annall::done(writeln!(f, "drgnx: {line}"), "writeln");
+/// TEXT as job DIR's `why`, from a task (WHAT names it in a failure's log line).
+async fn write_why(dir: &Path, text: impl Into<String>, what: &str) {
+    let (file, text) = (dir.join("why"), text.into());
+    match crate::clock::blocking(move |b| eitri::fs::write(b, file, text)).await {
+        Ok(r) => annall::done(r, what),
+        Err(e) => tracing::warn!("{what}: {e}"),
     }
-    annall::done(
-        eitri::fs::write(b, dir.join("why"), line),
-        "eitri::fs::write",
-    );
+}
+
+async fn write_infra(dir: &Path, reason: &str) {
+    let (dir, line) = (dir.to_owned(), format!("{}: {reason}", net::INFRA));
+    let wrote = crate::clock::blocking(move |b| {
+        use std::io::Write;
+        if let Ok(mut f) = eitri::fs::append(b, dir.join("log"), true) {
+            annall::done(writeln!(f, "drgnx: {line}"), "writeln");
+        }
+        eitri::fs::write(b, dir.join("why"), line)
+    })
+    .await;
+    match wrote {
+        Ok(r) => annall::done(r, "eitri::fs::write"),
+        Err(e) => tracing::warn!("the why of an infra stop was not written: {e}"),
+    }
 }
 
 /// What a queued job is started from, kept with it in the job store (its `job` row's `pending`; an older hub wrote it as
@@ -1315,7 +1332,8 @@ impl Runner {
         }
         if row.machine.as_deref().is_some_and(|m| m != queue::LOCAL) {
             let outs = i.queue.restart_on(id, to, now() as u64).await?;
-            i.outcomes(outs);
+            let me = i.clone();
+            crate::clock::blocking(move |b| me.outcomes(b, outs)).await?;
             i.pump();
             return Ok(id.to_owned());
         }
@@ -1567,20 +1585,31 @@ impl Runner {
         };
         let path = i.dir(id).join("log");
         let ended = |s: ExecStatus| !matches!(s, ExecStatus::Queued | ExecStatus::Running);
-        let feed = i.queue.feed();
         let status = ended(row.status).then_some(row.status);
-        let subscribed = feed
-            .subscribe(conn, id, &path, at, status, sink)
-            .map_err(|e| error(ErrorCode::Internal, e.message()))?;
-        // a running job's process writes its log itself: the OS tells the feed when it grew
+        // the feed reads the log's bytes: on a blocking thread
+        let (q, job, p) = (i.queue.clone(), id.to_string(), path.clone());
+        let subscribed = crate::clock::blocking(move |b| {
+            q.feed().subscribe(b, conn, &job, &p, at, status, sink)
+        })
+        .await
+        .and_then(|r| r)
+        .map_err(|e| error(ErrorCode::Internal, e.message()))?;
+        // a running job's process writes its log itself: the OS tells the feed when it grew (the watch's first tell
+        // reads the log, so it starts on a blocking thread too)
         if status.is_none()
             && let Some(watch) = i.hooks.log_watch.clone()
+            && !saman::lock(&i.log_watches).contains_key(id)
         {
-            let mut watches = saman::lock(&i.log_watches);
-            if !watches.contains_key(id)
-                && let Some(guard) = watch(&path, log_tell(i.queue.clone(), id, path.clone()))
-            {
-                watches.insert(id.to_string(), guard);
+            let (tell, p) = (log_tell(i.queue.clone(), id, path.clone()), path.clone());
+            let guard = crate::clock::blocking(move |b| watch(b, &p, tell))
+                .await
+                .ok()
+                .flatten();
+            if let Some(guard) = guard {
+                // a second follow that won the race keeps its watch; this one ends here
+                saman::lock(&i.log_watches)
+                    .entry(id.to_string())
+                    .or_insert(guard);
             }
         }
         // the job may have ended between the row and the registration: its end was told to no one then
@@ -1590,7 +1619,11 @@ impl Runner {
         {
             saman::lock(&i.log_watches).remove(id);
             let len = tokio::fs::metadata(&path).await.map_or(0, |m| m.len());
-            feed.ended(id, &path, len, now.status);
+            let (q, job, st) = (i.queue.clone(), id.to_string(), now.status);
+            annall::done(
+                crate::clock::blocking(move |b| q.feed().ended(b, &job, &path, len, st)).await,
+                "the log's followers",
+            );
         }
         Ok(subscribed)
     }
@@ -1615,15 +1648,11 @@ impl Runner {
     }
 }
 
-/// What a watch of job ID's log at LOG calls when the file may have grown: the feed hears the log's new end.
-fn log_tell(
-    b: &saman::Blocking,
-    queue: Arc<Queue>,
-    id: &str,
-    log: PathBuf,
-) -> Box<dyn Fn() + Send + Sync> {
+/// What a watch of job ID's log at LOG calls when the file may have grown: the feed hears the log's new end. The
+/// watch's thread gives its token: the feed reads the new bytes.
+fn log_tell(queue: Arc<Queue>, id: &str, log: PathBuf) -> LogTell {
     let job = id.to_string();
-    Box::new(move || {
+    Box::new(move |b| {
         let len = std::fs::metadata(&log).map_or(0, |m| m.len());
         queue
             .feed()

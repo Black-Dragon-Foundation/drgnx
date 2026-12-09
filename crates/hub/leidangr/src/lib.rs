@@ -44,15 +44,20 @@ pub mod runners;
 
 /// F, a blocking step of a test (a store's open, a repository's commits), on a thread of its own, which gives it its
 /// token; the calling thread waits for it. An async test calls it inside its own `block_on`, as it calls the queue's
-/// hand-fed methods: the wait blocks the test's thread, never a runtime the hub shares.
+/// hand-fed methods: the wait blocks the test's thread, never a runtime the hub shares. The test's runtime, when it has
+/// one, is the step thread's too, so a step that starts tasks (a runner's open) starts them there.
 #[cfg(test)]
 pub(crate) fn blocking<T: Send + 'static>(
     f: impl FnOnce(&saman::Blocking) -> T + Send + 'static,
 ) -> T {
-    saman::spawn_thread("leidangr-test-step", f)
-        .expect("the step's thread")
-        .join()
-        .expect("the step ended")
+    let pool = saman::Handle::current().ok();
+    saman::spawn_thread("leidangr-test-step", move |b| {
+        let _in = pool.as_ref().map(saman::Handle::enter);
+        f(b)
+    })
+    .expect("the step's thread")
+    .join()
+    .expect("the step ended")
 }
 
 /// What an async caller asks of the disk: each runs on the blocking pool, never on an async worker.

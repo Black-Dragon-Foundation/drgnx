@@ -11,8 +11,8 @@
 use super::*;
 use std::collections::VecDeque;
 
-/// What waits: run on the owner thread over the queue and its state, once the ack comes.
-pub(crate) type Thunk = Box<dyn FnOnce(&Queue, &mut Core) + Send>;
+/// What waits: run on the owner thread over the queue and its state, once the ack comes, with the owner thread's token.
+pub(crate) type Thunk = Box<dyn FnOnce(&saman::Blocking, &Queue, &mut Core) + Send>;
 
 #[derive(Default)]
 pub(crate) struct Gate {
@@ -86,7 +86,7 @@ impl Gate {
 impl Core {
     /// The turn ends: the open batch is numbered and sent, what the turn made is bound to it, and what the writer has
     /// acknowledged runs (and what that makes, until nothing more is ready).
-    pub(super) fn end_turn(&mut self, q: &Queue) {
+    pub(super) fn end_turn(&mut self, b: &saman::Blocking, q: &Queue) {
         loop {
             self.store.seal();
             self.gate.bind(self.store.seq());
@@ -96,7 +96,7 @@ impl Core {
                 break;
             }
             for f in ready {
-                f(q, self);
+                f(b, q, self);
             }
         }
     }
@@ -113,7 +113,7 @@ impl Core {
         if self.store.touched() == touched {
             saman::delivered(reply.send(answer), what);
         } else {
-            self.gate.push(Box::new(move |_, _| {
+            self.gate.push(Box::new(move |_, _, _| {
                 saman::delivered(reply.send(answer), what);
             }));
         }

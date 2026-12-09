@@ -6,22 +6,31 @@ use notify::{EventKind, RecursiveMode, Watcher};
 use std::path::Path;
 use std::sync::Arc;
 
-/// Calls TELL now (the file may have grown before the watch began) and at each change of the file at PATH, until the
-/// returned watch is dropped. None: the folder cannot be watched (it is gone, or the OS refuses): the log is pushed at the
-/// job's end then.
-pub fn watch(path: &Path, tell: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Send>> {
+/// Calls TELL now, with B (the file may have grown before the watch began), and at each change of the file at PATH,
+/// until the returned watch is dropped; the watch's own thread (no runtime owns it) gives the later tells their token.
+/// None: the folder cannot be watched (it is gone, or the OS refuses): the log is pushed at the job's end then.
+pub fn watch(
+    b: &saman::Blocking,
+    path: &Path,
+    tell: crate::exec::LogTell,
+) -> Option<Box<dyn Send>> {
     let dir = path.parent()?;
     let file = path.to_path_buf();
-    let tell: Arc<dyn Fn() + Send + Sync> = Arc::from(tell);
+    let tell: Arc<dyn Fn(&saman::Blocking) + Send + Sync> = Arc::from(tell);
     let on_event = tell.clone();
+    let told = move || {
+        if let Err(e) = saman::entry(|b| on_event(b)) {
+            tracing::warn!("jobs: a log's growth was not told: {e}");
+        }
+    };
     let mut watcher =
         match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             match res {
                 Ok(ev) if matches!(ev.kind, EventKind::Access(_)) => {}
-                Ok(ev) if ev.paths.contains(&file) => on_event(),
+                Ok(ev) if ev.paths.contains(&file) => told(),
                 Ok(_) => {}
                 // events were lost: the file may have grown
-                Err(_) => on_event(),
+                Err(_) => told(),
             }
         }) {
             Ok(w) => w,
@@ -34,7 +43,7 @@ pub fn watch(path: &Path, tell: Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn S
         tracing::info!(dir = %dir.display(), "jobs: the log's folder is not watched: {e}");
         return None;
     }
-    tell();
+    tell(b);
     Some(Box::new(watcher))
 }
 

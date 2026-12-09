@@ -1042,7 +1042,8 @@ mod tests {
         ) {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("jobs.db");
-            let mut s = Store::open_writer(&file).unwrap();
+            let at = file.clone();
+            let mut s = crate::blocking(move |b| Store::open_writer(b, &at)).unwrap();
             let c = ctx(100);
             let ids = ["xa", "xb", "xc", "xd"];
             for st in &steps {
@@ -1089,7 +1090,8 @@ mod tests {
                 closed
             );
             drop(s);
-            let again = Store::open_writer(&file).unwrap();
+            let at = file.clone();
+            let again = crate::blocking(move |b| Store::open_writer(b, &at)).unwrap();
             prop_assert_eq!(again.derived(), live);
             prop_assert!(again.epoch() > epoch, "the epoch is one more");
         }

@@ -190,7 +190,7 @@ fn the_row_of_a_detached_job_carries_the_unreachable_mark() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         {
-            let mut s = testkit::store(d.path());
+            let mut s = testkit::opened(d.path());
             let mut j = testkit::job("xin", &[]);
             j.kind = crate::runners::job::Kind::Build;
             s.submit(j, &testkit::ctx(100)).unwrap();

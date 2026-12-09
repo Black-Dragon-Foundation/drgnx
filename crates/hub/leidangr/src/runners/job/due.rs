@@ -172,8 +172,8 @@ mod tests {
         ) {
             let a_dir = tempfile::tempdir().unwrap();
             let b_dir = tempfile::tempdir().unwrap();
-            let mut polled = store(a_dir.path());
-            let mut due = store(b_dir.path());
+            let mut polled = opened(a_dir.path());
+            let mut due = opened(b_dir.path());
             let mut now = 100u64;
             for op in ops {
                 let id = |i: u8| format!("xj{i}");

@@ -1113,7 +1113,7 @@ impl Queue {
         // and its start acknowledged (in the gate, after the offer's send: one gate, in order)
         let (started, on) = (id.clone(), Site::Runner(name.into()));
         st.gate
-            .push(Box::new(move |q, st| q.started_in(st, &started, &on)));
+            .push(Box::new(move |b, q, st| q.started_in(b, st, &started, &on)));
         self.carry(b, st, fx, None, now, out);
     }
 }

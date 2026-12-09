@@ -499,39 +499,45 @@ proptest! {
     // [D] property (temp runtime.db per case): the store's seven invariants hold after every step
     #[test]
     fn the_stores_invariants_hold_over_any_sequence(ops in proptest::collection::vec(op(), 1..40)) {
-        let t = tempfile::tempdir().unwrap();
-        let mut run = Run {
-            store: store(t.path()),
-            dir: t,
-            now: 100,
-            ends: BTreeMap::new(),
-            stopped: BTreeSet::new(),
-            ran_here: BTreeSet::new(),
-        };
-        for op in &ops {
-            run.step(op);
-            run.check();
-        }
-        run.settle();
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut run = Run {
+                store: store(b, t.path()),
+                dir: t,
+                now: 100,
+                ends: BTreeMap::new(),
+                stopped: BTreeSet::new(),
+                ran_here: BTreeSet::new(),
+            };
+            for op in &ops {
+                run.step(b, op);
+                run.check();
+            }
+            run.settle(b);
+        })
+        .unwrap();
     }
 
     // [D] property (temp runtime.db per case): over the same sequences, every job that ran and did not pass has its
     // failure, restarts included (D1)
     #[test]
     fn every_ended_ran_job_that_did_not_pass_has_a_failure(ops in proptest::collection::vec(op(), 1..40)) {
-        let t = tempfile::tempdir().unwrap();
-        let mut run = Run {
-            store: store(t.path()),
-            dir: t,
-            now: 100,
-            ends: BTreeMap::new(),
-            stopped: BTreeSet::new(),
-            ran_here: BTreeSet::new(),
-        };
-        for op in &ops {
-            run.step(op);
-            run.failures();
-        }
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut run = Run {
+                store: store(b, t.path()),
+                dir: t,
+                now: 100,
+                ends: BTreeMap::new(),
+                stopped: BTreeSet::new(),
+                ran_here: BTreeSet::new(),
+            };
+            for op in &ops {
+                run.step(b, op);
+                run.failures();
+            }
+        })
+        .unwrap();
     }
 }
 
@@ -549,31 +555,34 @@ proptest! {
         at in proptest::collection::vec(any::<bool>(), 30),
         points in proptest::collection::vec(0u8..4, 30),
     ) {
-        let t = tempfile::tempdir().unwrap();
-        let mut run = Run {
-            store: Store::open_writer(&t.path().join("jobs.db")).unwrap(),
-            dir: t,
-            now: 100,
-            ends: BTreeMap::new(),
-            stopped: BTreeSet::new(),
-            ran_here: BTreeSet::new(),
-        };
-        for (n, op) in ops.iter().enumerate() {
-            match op {
-                // a restart of this sequence is a crash after the ack, and the store's restart
-                Op::Restart(_) => run.crash(&Op::Clock(0), 2),
-                _ if at[n] && points[n] == 3 => run.stuck(op),
-                _ if at[n] => run.crash(op, points[n]),
-                _ => {
-                    run.step(op);
-                    run.store.seal();
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mut run = Run {
+                store: Store::open_writer(b, &t.path().join("jobs.db")).unwrap(),
+                dir: t,
+                now: 100,
+                ends: BTreeMap::new(),
+                stopped: BTreeSet::new(),
+                ran_here: BTreeSet::new(),
+            };
+            for (n, op) in ops.iter().enumerate() {
+                match op {
+                    // a restart of this sequence is a crash after the ack, and the store's restart
+                    Op::Restart(_) => run.crash(b, &Op::Clock(0), 2),
+                    _ if at[n] && points[n] == 3 => run.stuck(b, op),
+                    _ if at[n] => run.crash(b, op, points[n]),
+                    _ => {
+                        run.step(b, op);
+                        run.store.seal();
+                    }
                 }
+                run.check();
             }
-            run.check();
-        }
-        run.store.seal();
-        run.store.flush();
-        run.settle();
+            run.store.seal();
+            run.store.flush();
+            run.settle(b);
+        })
+        .unwrap();
     }
 }
 

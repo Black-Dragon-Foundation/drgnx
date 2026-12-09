@@ -490,7 +490,7 @@ fn a_restart_rebuilds_the_room_from_the_store_alone() {
             granted
         };
         let (q, _rx) = test_queue(dir.path(), None, false);
-        q.restart_on_owner(b, ["x1".to_string()].into(), 200);
+        q.restart_on_owner(["x1".to_string()].into(), 200);
         let back = here(&q, "x1");
         assert_eq!(
             (back.reserve_mib, back.cores, back.started),
@@ -518,7 +518,7 @@ fn an_adopted_job_counts_once_with_its_placings_room() {
             granted
         };
         let (q, _rx) = test_queue(dir.path(), None, false);
-        q.restart_on_owner(b, ["x1".to_string()].into(), 200);
+        q.restart_on_owner(["x1".to_string()].into(), 200);
         q.adopt_on_owner("x1", Priority::P3, 200);
         let room = q.core(|st| st.local_running_now());
         assert_eq!(room.len(), 1, "{room:?}");
@@ -940,7 +940,7 @@ fn image_build_entered(q: &Queue, c: char, machine: &str) -> bool {
 
 /// A queue whose machine here is busy, with runner `r9` added but never heard (a refusal that passes: the consumers
 /// wait, never end) and the runners NAMES linked and ready, their probes finding podman.
-fn build_net_queue(b: &saman::Blocking, dir: &std::path::Path, names: &[&str]) -> TestQueue {
+fn build_net_queue(dir: &std::path::Path, names: &[&str]) -> TestQueue {
     let (q, _rx) = test_queue(dir, None, true);
     add(&q, "r9", 600);
     for n in names {

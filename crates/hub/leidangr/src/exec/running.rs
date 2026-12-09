@@ -5,13 +5,17 @@ impl Inner {
     /// the hub pulls the image first, the job never does.
     /// The cgroup folder of local job ID's slice, for the progress guard: the test hook's, else its
     /// `drgnx-job-<id>.slice` when systemd runs the jobs; none: no slice to read.
-    pub(super) fn guard_slice_dir(&self, b: &saman::Blocking, id: &str) -> Option<PathBuf> {
+    pub(super) async fn guard_slice_dir(&self, id: &str) -> Option<PathBuf> {
         if let Some(f) = &self.hooks.guard_slice {
             return f(id);
         }
         #[cfg(target_os = "linux")]
         if self.hooks.systemd {
-            return Some(crate::runners::local::job_slice_dir(b, id));
+            let job = id.to_owned();
+            return crate::clock::blocking(move |b| crate::runners::local::job_slice_dir(b, &job))
+                .await
+                .inspect_err(|e| tracing::warn!("exec: job {id}: its slice was not found: {e}"))
+                .ok();
         }
         None
     }
@@ -31,7 +35,7 @@ impl Inner {
     /// The progress guard over local job ID (its slice and log) under limits L: the stop, when a rule is hit; it
     /// reads every [`pguard::period_s`].
     pub(super) async fn guard(&self, id: &str, l: GuardLimits) -> pguard::Stop {
-        let slice = self.guard_slice_dir(id);
+        let slice = self.guard_slice_dir(id).await;
         let logs = vec![self.dir(id).join("log")];
         let t0 = crate::clock::now();
         let period = Duration::from_secs(pguard::period_s(&l));
@@ -327,7 +331,11 @@ impl Inner {
         } else if spec.container.is_some() {
             Some(self.container_keys(id, dir, &spec)?)
         } else {
-            let k = self.key_socket(id, dir, &spec)?;
+            // the socket is bound on a blocking thread of the runtime (its answering task starts there)
+            let (me, job, at, of) = (self.clone(), id.to_owned(), dir.to_owned(), spec.clone());
+            let k = crate::clock::blocking(move |b| me.key_socket(b, &job, &at, &of))
+                .await
+                .map_err(|e| setup(format!("the job's key socket: {e}")))??;
             spec.argv = keys::wrapped_argv(&k.bin, &spec.place.keys, &spec.argv);
             Some(k)
         };
@@ -378,7 +386,12 @@ impl Inner {
                 };
                 // the protected files the launch makes empty to pin them go at the job's end (`finish`), before its
                 // tree's key is read again: they were never the agent's
-                crate::sandbox::note_missing(&dir.join(STUBS), &worktree, &plan.protected_ro)
+                let (list, tree, ro) =
+                    (dir.join(STUBS), worktree.clone(), plan.protected_ro.clone());
+                crate::clock::blocking(move |b| crate::sandbox::note_missing(b, &list, &tree, &ro))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|e| e.to_string()))
                     .map_err(|e| setup(format!("the job's stub list: {e}")))?;
                 // a keyed job reads drgnx-key (the file alone) and reaches its key socket (the path alone)
                 let shape = SessionShape {
@@ -480,10 +493,10 @@ impl Inner {
             let told = log.clone();
             let pump = crate::clock::spawn(
                 "exec:key-log",
-                keys::pump(out, log, k.keys.redactor(), move |to| {
+                keys::pump(out, log, k.keys.redactor(), move |b, to| {
                     queue
                         .feed()
-                        .wrote(&job, 1, &told, to, crate::runners::link::wall_ms())
+                        .wrote(b, &job, 1, &told, to, crate::runners::link::wall_ms())
                 }),
             );
             Keyed {

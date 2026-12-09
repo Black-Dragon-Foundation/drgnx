@@ -66,10 +66,7 @@ async fn heard_now(q: &Queue, runner: &str, lines: &mut Heard, mark: u64) -> Vec
 }
 
 /// A queue whose local slot is busy, so a job goes to runner `r1`, which is heard, ready and idle.
-fn one_runner(
-    b: &saman::Blocking,
-    dir: &std::path::Path,
-) -> (TestQueue, Heard, tokio::io::DuplexStream) {
+fn one_runner(dir: &std::path::Path) -> (TestQueue, Heard, tokio::io::DuplexStream) {
     let (q, _rx) = test_queue(dir, None, true);
     let (heard, answer) = add_heard(&q, "r1");
     hello(&q, "r1", true, 100);
@@ -349,14 +346,16 @@ fn a_file_effect_runs_only_after_its_ack() {
             Queue::file_effect(
                 st,
                 "a test's file work",
-                move || {
+                move |_b| {
                     saman::delivered(ran.send(()), "the file work ran");
                     7u64
                 },
-                Some(Box::new(move |_: &Queue, st: &mut Core, n: u64| {
-                    saman::delivered(back.send(n + st.store.seq()), "the file work's result");
-                    vec![]
-                })),
+                Some(Box::new(
+                    move |_b: &saman::Blocking, _: &Queue, st: &mut Core, n: u64| {
+                        saman::delivered(back.send(n + st.store.seq()), "the file work's result");
+                        vec![]
+                    },
+                )),
             );
         });
         q.job_on_owner("xe");
@@ -680,11 +679,11 @@ fn the_ack_reaches_a_full_mailbox() {
         // unconstrained: tokio's per-task budget would make a free permit read as pending after a hundred polls
         for _ in 0..MAILBOX {
             let mut send = Box::pin(tokio::task::unconstrained(
-                q.mail.send(Msg::Ask(Box::new(|_, _| {}))),
+                q.mail.send(Msg::Ask(Box::new(|_, _, _| {}))),
             ));
             assert!(polled(&mut send).is_some(), "a permit is free");
         }
-        let mut extra = Box::pin(q.mail.send(Msg::Ask(Box::new(|_, _| {}))));
+        let mut extra = Box::pin(q.mail.send(Msg::Ask(Box::new(|_, _, _| {}))));
         assert!(polled(&mut extra).is_none(), "every permit is taken");
         let full = q.owner_report().depth;
         hold.release();

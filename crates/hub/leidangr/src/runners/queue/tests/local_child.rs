@@ -11,27 +11,26 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// A bundle folder whose `sleipnir` appends `PID ARGS` to a marker and then runs BODY; the marker's path.
-fn bundle(b: &saman::Blocking, dir: &Path, body: &str) -> (PathBuf, PathBuf) {
+fn bundle(dir: &Path, body: &str) -> (PathBuf, PathBuf) {
     let arch = dir.join("bundles").join(std::env::consts::ARCH);
     std::fs::create_dir_all(&arch).unwrap();
     let marker = dir.join("marker");
     let sleipnir = arch.join("sleipnir");
-    eitri::fs::write(
-        b,
-        &sleipnir,
+    let (at, text) = (
+        sleipnir.clone(),
         format!(
             "#!/bin/sh\necho \"$$ $*\" >> '{}'\n{body}\n",
             marker.display()
         ),
-    )
-    .unwrap();
+    );
+    crate::blocking(move |b| eitri::fs::write(b, &at, text)).unwrap();
     std::fs::set_permissions(&sleipnir, std::fs::Permissions::from_mode(0o755)).unwrap();
     (dir.join("bundles"), marker)
 }
 
 /// The lines of the marker (one per start of the child).
-fn starts(b: &saman::Blocking, marker: &Path) -> Vec<String> {
-    eitri::fs::read_to_string(b, marker)
+fn starts(marker: &Path) -> Vec<String> {
+    eitri::read_string(marker, eitri::SMALL_FILE)
         .unwrap_or_default()
         .lines()
         .map(str::to_string)
@@ -154,8 +153,8 @@ fn a_killed_local_runner_comes_back() {
 }
 
 /// Whether process PID runs (a zombie does not: it is dead and waits for its parent's wait).
-fn runs(b: &saman::Blocking, pid: i32) -> bool {
-    eitri::fs::read_to_string(b, format!("/proc/{pid}/stat")).is_ok_and(|s| {
+fn runs(pid: i32) -> bool {
+    eitri::read_string(Path::new(&format!("/proc/{pid}/stat")), eitri::SMALL_FILE).is_ok_and(|s| {
         s.rsplit_once(')')
             .and_then(|(_, rest)| rest.split_whitespace().next().map(|st| st != "Z"))
             .unwrap_or(false)

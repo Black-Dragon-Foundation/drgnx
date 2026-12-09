@@ -1907,7 +1907,7 @@ impl Queue {
             .setup_ask(|b, _, st| {
                 Queue::write_disk_rows(st);
                 let (tx, rx) = tokio::sync::oneshot::channel::<()>();
-                st.gate.push(Box::new(move |_, _| {
+                st.gate.push(Box::new(move |_, _, _| {
                     saman::delivered(tx.send(()), "queue flush");
                 }));
                 rx

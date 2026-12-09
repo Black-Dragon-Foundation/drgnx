@@ -190,7 +190,7 @@ fn a_queue_that_does_not_open_leaves_the_runners_down_with_the_reason() {
         let d = tempfile::tempdir().unwrap();
         // a folder where the file belongs: SQLite cannot open it
         std::fs::create_dir(d.path().join("jobs.db")).unwrap();
-        let r = open(d.path());
+        let r = Arc::new(open(d.path()));
         assert!(!r.is_open(), "the queue did not open");
         let why = r.down().expect("the runners are down").to_string();
         assert!(why.contains("the job store"), "{why}");
@@ -201,7 +201,8 @@ fn a_queue_that_does_not_open_leaves_the_runners_down_with_the_reason() {
             refusal.message
         );
         // a second open changes nothing
-        r.open(d.path().join("exec"), hooks());
+        let (again, exec) = (r.clone(), d.path().join("exec"));
+        blocking(move |b| again.open(b, exec, hooks()));
         assert_eq!(r.down(), Some(why.as_str()));
     })
 }
@@ -815,9 +816,8 @@ fn a_user_job_gets_the_shells_environment_and_an_agents_the_list() {
             ],
             &[],
         );
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
+        let r = open_with(
+            d.path(),
             Hooks {
                 shell_env: shell,
                 key_envs: Arc::new(|| vec!["ACME_ACCESS".to_string()]),
@@ -976,9 +976,8 @@ fn container_spec(cwd: &Path) -> ExecSpec {
 fn a_container_job_on_a_hub_without_podman_ends_at_placement_with_a_doctor_hint() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
+        let r = open_with(
+            d.path(),
             Hooks {
                 platform: Some(fake_platform(&[])),
                 ..hooks()
@@ -1029,9 +1028,8 @@ fn a_container_job_whose_caps_podman_cannot_enforce_is_refused() {
         ),
     )
     .unwrap();
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
+        let r = open_with(
+            d.path(),
             Hooks {
                 podman: Some(fake),
                 ..hooks()
@@ -1069,9 +1067,8 @@ fn a_launch_refused_in_the_start_itself_ends_the_job_the_same() {
             ),
         )
         .unwrap();
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
+        let r = open_with(
+            d.path(),
             Hooks {
                 podman: Some(fake),
                 ..hooks()
@@ -1097,9 +1094,8 @@ fn a_container_job_runs_the_fixed_podman_line() {
         hlaup::write(&fake,
         format!("#!/bin/sh\n{INFO_ENFORCES}if [ \"$1\" = image ]; then exit 0; fi\nprintf '%s\\n' \"$@\"\n"),
     ).unwrap();
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
+        let r = open_with(
+            d.path(),
             Hooks {
                 podman: Some(fake),
                 ..hooks()
@@ -1126,8 +1122,7 @@ fn a_toolchain_stage_and_its_image_job_run_through_this_machines_own_runner() {
         let d = tempfile::tempdir().unwrap();
         let w = d.path().join("w");
         repo_with_a_commit(&w);
-        let r = Runner::default();
-        r.open(d.path().join("exec"), hooks());
+        let r = open(d.path());
         let digest = format!("sha256:{}", "c".repeat(64));
         let key = forseti::ArtifactKey("d".repeat(64));
         let build = forseti::ArtifactBuild {
@@ -1686,14 +1681,14 @@ fn info_net(version: &str, rootless: bool) -> String {
 /// A stand-in podman for networked jobs in D: `info` per INFO; images exist; `rm` is recorded in `D/ran`; the sidecar's
 /// `run -i` sends its READY (from `D/ready`) and then reads until its stdin closes, or (with `D/die`) exits 4 at once;
 /// the job's `run` sleeps.  Answers the hooks with it and a relay binary folder.
-fn net_hooks(b: &saman::Blocking, d: &Path, info: &str) -> Hooks {
+fn net_hooks(d: &Path, info: &str) -> Hooks {
     let mut ready = Vec::new();
     ferja::frame::encode(&ferja::frame::Frame::ready(net::LISTEN), &mut ready);
-    eitri::fs::write(b, d.join("ready"), ready).unwrap();
+    hlaup::write(&d.join("ready"), ready).unwrap();
     let px = d.join("px");
     std::fs::create_dir_all(&px).unwrap();
     for arch in ["amd64", "arm64"] {
-        eitri::fs::write(b, ferja::image::binary_for(&px, arch), b"px").unwrap();
+        hlaup::write(&ferja::image::binary_for(&px, arch), b"px").unwrap();
     }
     let fake = d.join("podman");
     let d = d.display();
@@ -1719,8 +1714,8 @@ fn net_spec(cwd: &Path) -> ExecSpec {
     s
 }
 
-fn ran(b: &saman::Blocking, d: &Path) -> Vec<String> {
-    eitri::fs::read_to_string(b, d.join("ran"))
+fn ran(d: &Path) -> Vec<String> {
+    eitri::read_string(&d.join("ran"), eitri::SMALL_FILE)
         .unwrap_or_default()
         .lines()
         .map(str::to_string)
@@ -1733,11 +1728,7 @@ fn ran(b: &saman::Blocking, d: &Path) -> Vec<String> {
 fn a_graceful_stop_ends_networked_jobs() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
-            net_hooks(d.path(), &info_net("5.4.2", true)),
-        );
+        let r = open_with(d.path(), net_hooks(d.path(), &info_net("5.4.2", true)));
         let networked = r.start(net_spec(d.path())).await.unwrap();
         let plain = r.start(container_spec(d.path())).await.unwrap();
         // both launch after the starts answer (the queue starts each once this machine's probe is in): the networked
@@ -1802,11 +1793,7 @@ fn a_sidecar_exit_ends_the_job_infra() {
         eitri::fs::write_async(d.path().join("die"), "")
             .await
             .unwrap();
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
-            net_hooks(d.path(), &info_net("5.4.2", true)),
-        );
+        let r = open_with(d.path(), net_hooks(d.path(), &info_net("5.4.2", true)));
         let id = r.start(net_spec(d.path())).await.unwrap();
         let row = ended(&r, &id).await;
         assert_eq!(row.status, ExecStatus::Infra);
@@ -1830,8 +1817,7 @@ fn a_refused_check_names_the_fix() {
         }
         for (info, want) in cases {
             let d = tempfile::tempdir().unwrap();
-            let r = Runner::default();
-            r.open(d.path().join("exec"), net_hooks(d.path(), &info));
+            let r = open_with(d.path(), net_hooks(d.path(), &info));
             let id = r.start(net_spec(d.path())).await.unwrap();
             let row = ended(&r, &id).await;
             assert_eq!(row.status, ExecStatus::Infra, "{row:?}");
@@ -1934,9 +1920,8 @@ fn a_restart_finds_a_starting_jobs_unit_by_its_name() {
         drop(left_starting(d.path(), "xfound", &[]));
         drop(left_starting(d.path(), "xkeyed", &["K"]));
         drop(left_starting(d.path(), "xgone", &[]));
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
+        let r = open_with(
+            d.path(),
             Hooks {
                 scope_of: Some(Arc::new(move |id| match id {
                     "xfound" => Some((pid, start)),
@@ -2054,7 +2039,7 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
 fn reattach_ends_a_networked_job() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let hooks = net_hooks(b, d.path(), &info_net("5.4.2", true));
+        let hooks = net_hooks(d.path(), &info_net("5.4.2", true));
         let mut adopted = crate::proc::Command::new("sleep")
             .arg("30")
             .spawn(
@@ -2077,7 +2062,7 @@ fn reattach_ends_a_networked_job() {
             );
             left_running(d.path(), "xplain", None, false, pid, start);
             let r = Runner::default();
-            r.open(d.path().join("exec"), hooks);
+            r.open(b, d.path().join("exec"), hooks);
             let row = ended(&r, "xnet").await;
             assert_eq!(row.status, ExecStatus::Infra);
             let log = eitri::fs::read_to_string_async(d.path().join("exec/xnet/log"))
@@ -2131,8 +2116,7 @@ fn a_read_after_a_restart_waits_for_the_queue_to_be_put_back() {
 fn a_hub_with_no_jobs_folder_is_restored_at_once() {
     let d = tempfile::tempdir().unwrap();
     saman::block_on_current(async move {
-        let r = Runner::default();
-        r.open(d.path().join("exec"), hooks());
+        let r = open(d.path());
         r.restored().await;
     });
 }
@@ -2506,9 +2490,8 @@ fn a_keyed_jobs_output_reaches_its_log_only_redacted() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let value = "kv-Zr81q3";
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
+        let r = open_with(
+            d.path(),
             Hooks {
                 key_bin: Some(fake_key(d.path(), value)),
                 ..hooks()
@@ -2561,9 +2544,8 @@ fn a_keyed_jobs_output_reaches_its_log_only_redacted() {
 fn a_keyed_job_without_drgnx_key_is_refused() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
+        let r = open_with(
+            d.path(),
             Hooks {
                 key_bin: Some(d.path().join("nowhere")),
                 ..hooks()
@@ -2605,8 +2587,7 @@ fn a_keyed_container_job_reads_its_keys_through_its_sidecar() {
         )
         .unwrap();
         let px = h.px_dir.clone().unwrap();
-        let r = Runner::default();
-        r.open(d.path().join("exec"), h);
+        let r = open_with(d.path(), h);
         let keyed = || {
             let mut s = container_spec(d.path());
             s.place.keys = vec!["CANARY_TOKEN".into()];

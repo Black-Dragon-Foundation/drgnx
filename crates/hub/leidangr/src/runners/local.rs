@@ -110,6 +110,7 @@ pub fn ladder_text(level: forseti::Level, running: usize) -> String {
 /// One disk pass over REG at NOW: the plan for DF's reading and PINS, carried out with the pins' active items as what
 /// is in use (re-checked before each removal), DF re-read for the floor and IO for the pacing. What it did.
 pub fn pass_on(
+    b: &saman::Blocking,
     reg: &mut Register,
     df: &mut dyn FnMut() -> villa::Result<guard::Df>,
     pins: &Pins,
@@ -133,20 +134,24 @@ pub fn pass_on(
         user: Default::default(),
     };
     let plan = guard::plan_pass(reg, &policy, &pass, &plan_pins);
+    let mut log = |e: &guard::Evicted| match &e.refused {
+        None => tracing::info!(
+            "runners: the disk guard removed {} ({})",
+            e.id,
+            e.why.text()
+        ),
+        Some(why) => tracing::info!("runners: the disk guard kept {}: {why}", e.id),
+    };
     guard::carry_out(
         reg,
         &plan,
         &|id| pins.active.contains(id),
-        df,
-        io,
-        &policy,
-        &mut |e| match &e.refused {
-            None => tracing::info!(
-                "runners: the disk guard removed {} ({})",
-                e.id,
-                e.why.text()
-            ),
-            Some(why) => tracing::info!("runners: the disk guard kept {}: {why}", e.id),
+        &mut guard::Means {
+            b,
+            df,
+            io_full10: io,
+            policy: &policy,
+            log: &mut log,
         },
     )
 }
@@ -378,7 +383,7 @@ impl LocalRunner {
         let root = self.root.clone();
         let mut read = || guard::df(&root).map_err(|e| villa::Error::io(format!("statvfs: {e}")));
         let mut io = || self.io_full10(now);
-        let done = pass_on(&mut reg, &mut read, pins, now, &mut io);
+        let done = pass_on(b, &mut reg, &mut read, pins, now, &mut io);
         let df = read().ok()?;
         let items = reg.items();
         let report = DiskReport {
@@ -1149,7 +1154,7 @@ mod tests {
                     avail: 50 * guard::GB,
                 })
             };
-            let done = pass_on(&mut reg, &mut df, &pins, now, &mut || 0.0);
+            let done = pass_on(b, &mut reg, &mut df, &pins, now, &mut || 0.0);
             let removed: Vec<&str> = done
                 .iter()
                 .filter(|e| e.refused.is_none())

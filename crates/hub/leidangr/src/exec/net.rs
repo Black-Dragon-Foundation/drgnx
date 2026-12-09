@@ -271,10 +271,10 @@ pub async fn prepare_net(
     let checks_shell = shell.clone();
     let (started, checked) = tokio::join!(
         Sidecar::start(podman, argv, &env),
-        crate::clock::blocking(move || -> Result<(), Refusal> {
-            let info = container::check_limits(&checks_shell, &p, Duration::from_secs(30))?;
+        crate::clock::blocking(move |b| -> Result<(), Refusal> {
+            let info = container::check_limits(b, &checks_shell, &p, Duration::from_secs(30))?;
             sleipnir::linux::netcheck::net_ready(&info).map_err(|e| setup(e.to_string()))?;
-            container::ensure_image(&checks_shell, &p, &reference, container::PULL_TIMEOUT)
+            container::ensure_image(b, &checks_shell, &p, &reference, container::PULL_TIMEOUT)
         })
     );
     let mut sidecar = started.map_err(|e| setup(format!("the job's proxy: {e}")))?;
@@ -318,12 +318,15 @@ pub async fn prepare_net(
     );
     handle.listen(proxy::Listener::Streams(streams_rx), 1);
     let px_log = ferja::shell::Log::default();
-    let log_file = eitri::fs::append_async(log, true)
+    let at = log.to_path_buf();
+    let log_file = crate::clock::blocking(move |b| eitri::fs::append(b, &at, true))
         .await
+        .ok()
+        .and_then(Result::ok)
         .map(tokio::fs::File::from_std);
     let drained = px_log.clone();
     let log = crate::clock::spawn_untracked(module_path!(), async move {
-        if let Ok(f) = log_file {
+        if let Some(f) = log_file {
             drained.drain_to(f).await;
         }
     });

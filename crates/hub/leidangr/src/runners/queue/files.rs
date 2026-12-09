@@ -9,15 +9,17 @@
 
 use super::*;
 
-/// One piece of file work.
-pub(crate) type Work = Box<dyn FnOnce() + Send>;
+/// One piece of file work, with the file thread's token (it runs there, never on the caller's thread).
+pub(crate) type Work = Box<dyn FnOnce(&saman::Blocking) + Send>;
 
 /// What takes a piece of file work's result R on the owner: the transition that needed it, and the outcomes it gives the
-/// job layer (in that turn's output, after the ack of the batch that holds the transition).
-pub(crate) type Then<R> = Box<dyn FnOnce(&Queue, &mut Core, R) -> Vec<Outcome> + Send>;
+/// job layer (in that turn's output, after the ack of the batch that holds the transition). It gets the owner thread's
+/// token.
+pub(crate) type Then<R> =
+    Box<dyn FnOnce(&saman::Blocking, &Queue, &mut Core, R) -> Vec<Outcome> + Send>;
 
-/// [`Then`] with its result bound: what [`Msg::FileDone`] runs on the owner.
-pub(crate) type Done = Box<dyn FnOnce(&Queue, &mut Core) -> Vec<Outcome> + Send>;
+/// [`Then`] with its result bound: what [`Msg::FileDone`] runs on the owner, with the owner thread's token.
+pub(crate) type Done = Box<dyn FnOnce(&saman::Blocking, &Queue, &mut Core) -> Vec<Outcome> + Send>;
 
 /// The thread that does the queue's file work, in order.
 pub(crate) struct Files {
@@ -32,10 +34,10 @@ impl Files {
     pub(crate) fn start() -> villa::Result<Files> {
         let (tx, rx) = std::sync::mpsc::channel::<Work>();
         let clock = saman::owner::inherit_clock();
-        let thread = saman::spawn_thread("queue-files", move |_b| {
+        let thread = saman::spawn_thread("queue-files", move |b| {
             clock();
             while let Ok(w) = rx.recv() {
-                w();
+                w(b);
             }
         })?;
         Ok(Files {
@@ -65,25 +67,28 @@ impl Files {
 
 impl Queue {
     /// WORK, file work WHAT, runs on the queue's file thread after the ack of the batch this turn ends with. THEN, when
-    /// given, takes its result on the owner (`Msg::FileDone`): the transition that needs the file's answer.
+    /// given, takes its result on the owner (`Msg::FileDone`): the transition that needs the file's answer. WORK gets the
+    /// file thread's token.
     pub(super) fn file_effect<R: Send + 'static>(
         st: &mut Core,
         what: &'static str,
-        work: impl FnOnce() -> R + Send + 'static,
+        work: impl FnOnce(&saman::Blocking) -> R + Send + 'static,
         then: Option<Then<R>>,
     ) {
         // before the restore the owner holds the answer: only a hand-fed test can get here, and its door refuses the turn
         if then.is_some() && !st.restored {
             st.answer_held = true;
         }
-        st.gate.push(Box::new(move |q, _| {
+        st.gate.push(Box::new(move |_, q, _| {
             let mail = q.mail.clone();
-            q.files.run(Box::new(move || {
-                let r = work();
+            q.files.run(Box::new(move |b| {
+                let r = work(b);
                 if let Some(then) = then {
                     mail.tell(Msg::FileDone {
                         what,
-                        then: Box::new(move |q: &Queue, st: &mut Core| then(q, st, r)),
+                        then: Box::new(move |b: &saman::Blocking, q: &Queue, st: &mut Core| {
+                            then(b, q, st, r)
+                        }),
                     });
                 }
             }));

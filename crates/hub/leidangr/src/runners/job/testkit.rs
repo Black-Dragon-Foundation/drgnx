@@ -123,3 +123,15 @@ pub fn store(b: &saman::Blocking, dir: &Path) -> Store {
 pub fn reload(b: &saman::Blocking, dir: &Path) -> Store {
     Store::open(b, &dir.join("jobs.db")).unwrap()
 }
+
+/// [`store`] for a test with no token at hand (a property's body): opened on a thread of its own.
+pub fn opened(dir: &Path) -> Store {
+    let dir = dir.to_owned();
+    crate::blocking(move |b| store(b, &dir))
+}
+
+/// [`reload`] for a test with no token at hand.
+pub fn reopened(dir: &Path) -> Store {
+    let dir = dir.to_owned();
+    crate::blocking(move |b| reload(b, &dir))
+}

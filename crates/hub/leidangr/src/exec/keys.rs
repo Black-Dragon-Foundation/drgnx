@@ -85,7 +85,7 @@ impl JobKeys {
         }
         let Some(value) = self.keys.wait_for(name, self.wait).await else {
             // recorded first: by the time drgnx-key exits 75, the result reads it
-            self.not_delivered(name);
+            self.not_delivered(name).await;
             return Zeroizing::new(keyline::TIMEOUT.to_vec());
         };
         let v = value.expose_secret().as_bytes();
@@ -116,26 +116,23 @@ impl JobKeys {
 
     /// Key NAME didn't come: the job's result is `infra: key not delivered` (unless it already ended otherwise), and
     /// its log says which key.
-    fn not_delivered(&self, b: &saman::Blocking, name: &str) {
+    async fn not_delivered(&self, name: &str) {
         let why = self.dir.join("why");
         if !why.exists() {
             annall::done(
-                eitri::fs::write(b, &why, not_delivered()),
+                eitri::fs::write_async(&why, not_delivered()).await,
                 "eitri::fs::write",
             );
         }
-        use std::io::Write;
-        if let Ok(mut f) = eitri::fs::append(b, self.dir.join("log"), true) {
-            annall::done(
-                writeln!(
-                    f,
-                    "drgnx: {}: {name} (the hub didn't hold it within {} s)",
-                    not_delivered(),
-                    self.wait.as_secs()
-                ),
-                "writeln",
-            );
-        }
+        let line = format!(
+            "drgnx: {}: {name} (the hub didn't hold it within {} s)\n",
+            not_delivered(),
+            self.wait.as_secs()
+        );
+        annall::done(
+            eitri::fs::append_async(self.dir.join("log"), true, line).await,
+            "the log's line",
+        );
     }
 }
 
@@ -239,21 +236,26 @@ async fn one(s: tokio::net::UnixStream, keys: &JobKeys) {
 }
 
 /// Copies a keyed job's output OUT into its LOG (appended: a relay's lines may be there already), each chunk through
-/// REDACT, and what it held back at the end. WROTE is told the log's length after each write (the log feed's tell).
+/// REDACT, and what it held back at the end. WROTE is told the log's length after each write (the log feed's tell, on
+/// a blocking thread: the feed reads the new bytes).
 pub async fn pump(
     mut out: impl tokio::io::AsyncRead + Unpin,
     log: PathBuf,
     redact: Arc<Mutex<Redactor>>,
-    wrote: impl Fn(u64),
+    wrote: impl Fn(&saman::Blocking, u64) + Send + Sync + 'static,
 ) {
     use zeroize::Zeroize;
-    let Ok(mut f) = eitri::fs::append_async(&log, true)
-        .await
-        .map(tokio::fs::File::from_std)
-    else {
-        return;
+    let wrote = Arc::new(wrote);
+    let tell = |len: u64| {
+        let w = wrote.clone();
+        async move {
+            if let Err(e) = crate::clock::blocking(move |b| w(b, len)).await {
+                tracing::warn!("exec: a keyed job's log growth was not told: {e}");
+            }
+        }
     };
-    let mut len = f.metadata().await.map_or(0, |m| m.len());
+    // each chunk is appended (and synced) on the FS class: no worker waits on the disk
+    let mut len = tokio::fs::metadata(&log).await.map_or(0, |m| m.len());
     let mut buf = vec![0u8; 16 << 10];
     loop {
         let n = match out.read(&mut buf).await {
@@ -262,17 +264,16 @@ pub async fn pump(
         };
         let masked = lock(&redact).redact(&buf[..n]);
         buf[..n].zeroize();
-        if f.write_all(&masked).await.is_err() || f.flush().await.is_err() {
+        if eitri::fs::append_async(&log, true, &masked).await.is_err() {
             break;
         }
         len += masked.len() as u64;
-        wrote(len);
+        tell(len).await;
     }
     let rest = lock(&redact).finish();
-    annall::done(f.write_all(&rest).await, "keys");
-    annall::done(f.flush().await, "keys");
+    annall::done(eitri::fs::append_async(&log, true, &rest).await, "keys");
     if !rest.is_empty() {
-        wrote(len + rest.len() as u64);
+        tell(len + rest.len() as u64).await;
     }
 }
 
@@ -353,7 +354,11 @@ mod tests {
                 Duration::from_secs(5),
             );
             let path = d.path().join("key.sock");
-            let sock = serve(&path, jk.clone()).unwrap();
+            let (at, served) = (path.clone(), jk.clone());
+            let sock = crate::clock::blocking(move |b| serve(b, &at, served))
+                .await
+                .unwrap()
+                .unwrap();
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
             let p = path.clone();

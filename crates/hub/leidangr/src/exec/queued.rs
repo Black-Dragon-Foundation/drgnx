@@ -35,7 +35,7 @@ impl Inner {
     /// and between the store's end and that record, so a reader never sees an end without its summary.
     pub(super) async fn end(&self, id: &str) -> Option<End> {
         let j = self.queue.job(id).await.ok()??;
-        self.end_from(&j)
+        self.end_from_async(&j).await
     }
 
     /// [`Inner::end`] of job J, as the store holds it.
@@ -45,7 +45,20 @@ impl Inner {
         j: &crate::runners::job::Job,
     ) -> Option<End> {
         let text = eitri::fs::read_to_string(b, self.dir(&j.id).join(RECORDED)).ok()?;
-        let rec: Recorded = serde_json::from_str(&text).ok()?;
+        Self::end_of(j, &text)
+    }
+
+    /// [`Inner::end_from`] for an async caller.
+    pub(super) async fn end_from_async(&self, j: &crate::runners::job::Job) -> Option<End> {
+        let text = eitri::fs::read_to_string_async(self.dir(&j.id).join(RECORDED))
+            .await
+            .ok()?;
+        Self::end_of(j, &text)
+    }
+
+    /// The end of job J with the record TEXT ([`Recorded`]).
+    fn end_of(j: &crate::runners::job::Job, text: &str) -> Option<End> {
+        let rec: Recorded = serde_json::from_str(text).ok()?;
         let e = j.phase.ended()?;
         Some(End {
             status: status_of(e),
@@ -75,6 +88,14 @@ impl Inner {
     /// The files [`MOVED`] names, when job ID's tree moved while it ran.
     pub(super) fn moved(&self, b: &saman::Blocking, id: &str) -> Option<Vec<String>> {
         let text = eitri::fs::read_to_string(b, self.dir(id).join(MOVED)).ok()?;
+        Some(text.lines().map(String::from).collect())
+    }
+
+    /// [`Inner::moved`] for an async caller.
+    pub(super) async fn moved_async(&self, id: &str) -> Option<Vec<String>> {
+        let text = eitri::fs::read_to_string_async(self.dir(id).join(MOVED))
+            .await
+            .ok()?;
         Some(text.lines().map(String::from).collect())
     }
 
@@ -118,7 +139,7 @@ impl Inner {
         // the status is the store's phase, never whether the job layer wrote its record: the record only gives the
         // summary and the rows
         let store_end = j.phase.ended().cloned();
-        let end = self.end_from(&j);
+        let end = self.end_from_async(&j).await;
         let status = match &store_end {
             Some(e) => status_of(e),
             None if j.phase.queued() => ExecStatus::Queued,
@@ -721,7 +742,10 @@ impl Inner {
             };
             while let Some(o) = out.recv().await {
                 let Some(i) = inner.upgrade() else { return };
-                i.carry_out(o);
+                // in the batch's order: each is carried out before the next is taken
+                if let Err(e) = crate::clock::blocking(move |b| i.carry_out(b, o)).await {
+                    tracing::warn!("exec: a batch of the queue was not carried out: {e}");
+                }
             }
         });
     }

@@ -520,7 +520,8 @@ mod openssh_impl {
             match clock::timeout(LOGIN_POLL, &mut connect).await {
                 Ok(r) => return r.map_err(from_ssh),
                 Err(_) => {
-                    if let Some(e) = waiting_on_login(dir) {
+                    let d = dir.to_owned();
+                    if let Ok(Some(e)) = clock::blocking(move |b| waiting_on_login(b, &d)).await {
                         return Err(e);
                     }
                     if start.elapsed() > DIAL_BOUND {
@@ -612,9 +613,18 @@ mod openssh_impl {
                             LinkError::Refused(format!("{}'s sessions are open already", r.name))
                         })?;
                 l.cfg = r.clone();
-                ssh_config::write(&self.runtime_dir, &r.name, &ssh_config::render(r)).map_err(
-                    |e| LinkError::Refused(format!("writing {}'s ssh config: {e}", r.name)),
-                )?;
+                let (dir, name, text) = (
+                    self.runtime_dir.clone(),
+                    r.name.clone(),
+                    ssh_config::render(r),
+                );
+                clock::blocking(move |b| ssh_config::write(b, &dir, &name, &text))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|w| w.map_err(|e| e.to_string()))
+                    .map_err(|e| {
+                        LinkError::Refused(format!("writing {}'s ssh config: {e}", r.name))
+                    })?;
                 let handle = self.master(&mut l).await.map_err(|e| for_runner(r, e))?;
                 // the link answers, and no login stands in the way, before any session of ours starts
                 noop(&handle).await.map_err(|e| for_runner(r, e))?;

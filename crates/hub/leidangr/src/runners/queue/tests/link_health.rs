@@ -197,11 +197,13 @@ fn a_runner_jobs_log_is_pushed() {
             })
         };
         let log = dir.path().join("x1").join("log");
-        q.feed()
-            .subscribe(7, "x1", &log, 0, None, sink)
+        let (fq, l) = (Arc::clone(&*q), log.clone());
+        crate::blocking(move |b| fq.feed().subscribe(b, 7, "x1", &l, 0, None, sink))
             .expect("a subscription");
-        let route = q.route();
-        let written = route.write_log("r1", &r, 0, 1_700_000_000_000, b"hello\n");
+        let (route, rr) = (q.route(), r.clone());
+        let written = crate::blocking(move |b| {
+            route.write_log(b, "r1", &rr, 0, 1_700_000_000_000, b"hello\n")
+        });
         assert!(matches!(written, Some(Ok(_))), "{written:?}");
         let events = saman::lock(&got).clone();
         assert!(
@@ -217,7 +219,8 @@ fn a_runner_jobs_log_is_pushed() {
                 .len(),
             16
         );
-        q.feed().ended("x1", &log, 6, ExecStatus::Done);
+        let (fq, l) = (Arc::clone(&*q), log.clone());
+        crate::blocking(move |b| fq.feed().ended(b, "x1", &l, 6, ExecStatus::Done));
         let events = saman::lock(&got).clone();
         assert!(
             matches!(events.last(), Some(FeedEvent::End(e)) if e.end == 6),

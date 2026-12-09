@@ -860,7 +860,14 @@ impl Registry {
         let name = format!("probe-{:.8}", hex(&Sha256::digest(host.as_bytes())));
         let rc = self.base_cfg(&name, host);
         rc.check().map_err(|e| refused(e.message()))?;
-        let config = ssh_config::write(&self.cfg.runtime_dir, &name, &ssh_config::render(&rc))
+        let (dir, at, text) = (
+            self.cfg.runtime_dir.clone(),
+            name.clone(),
+            ssh_config::render(&rc),
+        );
+        let config = crate::clock::blocking(move |b| ssh_config::write(b, &dir, &at, &text))
+            .await
+            .map_err(|e| failed(format!("writing the ssh config: {e}")))?
             .map_err(|e| failed(format!("writing the ssh config: {e}")))?;
         let effective = super::transport::effective(&config, host).await?;
         let effective = Effective {

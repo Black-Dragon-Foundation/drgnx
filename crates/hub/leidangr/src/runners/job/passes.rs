@@ -630,7 +630,7 @@ mod tests {
             ops in proptest::collection::vec(op(), 1..12)
         ) {
             let dir = tempfile::tempdir().unwrap();
-            let mut s = store(dir.path());
+            let mut s = opened(dir.path());
             let id = stage(Role::Gate);
             let trees = [files("a1", "b1"), files("a2", "b2")];
             // the model: (tree, unit) -> the time of its pass; and the trees with a listing
@@ -652,7 +652,7 @@ mod tests {
                         if a { model.insert((t, "a"), now); }
                         if b { model.insert((t, "b"), now); }
                     }
-                    Op::Restart => s = reload(dir.path()),
+                    Op::Restart => s = reopened(dir.path()),
                     Op::Prune => {
                         // nothing is old enough to go: the cutoff is before the first run
                         s.prune(500).unwrap();

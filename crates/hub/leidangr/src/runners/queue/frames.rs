@@ -805,7 +805,7 @@ impl Queue {
                     Self::file_effect(
                         st,
                         "a late result kept",
-                        move || {
+                        move |b| {
                             if let Err(e) = eitri::fs::write(b, &path, text) {
                                 tracing::warn!("runners: {}: {e}", path.display());
                             }
@@ -1336,7 +1336,7 @@ impl Queue {
         Self::file_effect(
             st,
             "a redacted log's end",
-            move || {
+            move |b| {
                 if !tail.is_empty()
                     && let Err(e) = append_end(b, &path, &tail)
                 {
@@ -1432,9 +1432,11 @@ impl Queue {
             let digest = id.digest();
             let have = |u: &str, k: &str| jb::passes::pass_in(c, &digest, u, k).map(|(_, at)| at);
             let ans = super::unitcache::answer(&uc, &id, &text, fresh, now, &have);
-            mail.tell(Msg::Setup(Box::new(move |q: &Queue, st: &mut Core| {
-                q.units_planned(st, &runner, &r, ans)
-            })));
+            mail.tell(Msg::Setup(Box::new(
+                move |_b: &saman::Blocking, q: &Queue, st: &mut Core| {
+                    q.units_planned(st, &runner, &r, ans)
+                },
+            )));
         });
     }
 
@@ -1833,7 +1835,7 @@ impl Queue {
                 Self::file_effect(
                     st,
                     "the oom attempt's log kept",
-                    move || {
+                    move |b| {
                         annall::done(
                             eitri::fs::rename(b, dir.join("log"), &kept),
                             "eitri::fs::rename",
@@ -2034,9 +2036,9 @@ impl Queue {
                     let (dir, n) = (self.exec_root.join(&job), j.attempt);
                     let kept = dir.join(format!("log.{n}"));
                     let why = requeue_of(&reason);
-                    let rename = move || {
+                    let rename = move |b: &saman::Blocking| {
                         annall::done(
-                            eitri::fs::rename(b2, dir.join("log"), &kept),
+                            eitri::fs::rename(b, dir.join("log"), &kept),
                             "eitri::fs::rename",
                         );
                         kept
@@ -2052,16 +2054,18 @@ impl Queue {
                     Self::file_effect(
                         st,
                         "a requeued attempt's rows",
-                        move || {
-                            let mut log = std::fs::read(rename()).unwrap_or_default();
+                        move |b| {
+                            let mut log = std::fs::read(rename(b)).unwrap_or_default();
                             log.truncate(
                                 log.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1),
                             );
                             log
                         },
-                        Some(Box::new(move |q: &Queue, st: &mut Core, log: Vec<u8>| {
-                            q.requeued_with_rows(b2, st, &job, n, &suite, why, &log)
-                        })),
+                        Some(Box::new(
+                            move |b: &saman::Blocking, q: &Queue, st: &mut Core, log: Vec<u8>| {
+                                q.requeued_with_rows(b, st, &job, n, &suite, why, &log)
+                            },
+                        )),
                     );
                 }
                 Effect::Lost { job } if is_canary(&job) => {

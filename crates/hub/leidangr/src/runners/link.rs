@@ -192,7 +192,7 @@ impl Session {
             Some(gate) if f.job().is_some() => {
                 let ended = self.0.tasks().first().is_none_or(|t| t.is_finished());
                 let this = self.clone();
-                gate.push(Box::new(move |_, _| {
+                gate.push(Box::new(move |_, _, _| {
                     this.send_now(f);
                 }));
                 !ended

@@ -200,6 +200,12 @@ impl Handle {
             })
     }
 
+    /// This handle's pool is the calling thread's while the guard lives: a thread of its own (a test's blocking step)
+    /// may then start tasks there with [`spawn`]. It does not run them: the pool's own threads do.
+    pub fn enter(&self) -> tokio::runtime::EnterGuard<'_> {
+        self.0.enter()
+    }
+
     /// FUT on this handle's pool, as a task named NAME. Dropping the [`Task`] cancels it.
     pub fn spawn<F>(&self, name: &'static str, fut: F) -> Task<F::Output>
     where

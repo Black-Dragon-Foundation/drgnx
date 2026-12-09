@@ -482,7 +482,8 @@ mod tests {
     fn write_records_the_spend_in_the_graph_and_it_reads_back() {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = norn::store::CoordDb::spawn(dir.path().join("work.db"));
+            let path = dir.path().join("work.db");
+            let db = crate::blocking(move |b| norn::store::CoordDb::spawn(b, path));
             let mut m = Meter::new(NO_EXTRAS, 0.0);
             m.start(started("i-a", 0.36, 0));
             let hour = m.tick(3600);

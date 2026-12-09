@@ -73,9 +73,8 @@ fn a_keyed_local_jobs_log_is_pushed_redacted() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
         let value = "kv-Zr81q3";
-        let r = Runner::default();
-        r.open(
-            d.path().join("exec"),
+        let r = super::open_with(
+            d.path(),
             Hooks {
                 key_bin: Some(fake_key(d.path(), value)),
                 ..hooks()

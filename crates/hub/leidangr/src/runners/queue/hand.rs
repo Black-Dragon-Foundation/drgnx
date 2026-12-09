@@ -126,7 +126,7 @@ impl Queue {
         self.hand(move |b, q, st| q.stop_in(b, st, &id, &by, now))
     }
 
-    pub fn cloud_gone_on_owner(&self, b: &saman::Blocking, runner: &str, now: u64) -> Vec<Outcome> {
+    pub fn cloud_gone_on_owner(&self, runner: &str, now: u64) -> Vec<Outcome> {
         let runner = runner.to_string();
         self.hand(move |b, q, st| q.cloud_gone_in(b, st, &runner, now))
     }
@@ -134,7 +134,6 @@ impl Queue {
     /// The store's restart at NOW over the jobs ALIVE says still run here.
     pub fn restart_on_owner(
         &self,
-        b: &saman::Blocking,
         alive: std::collections::HashSet<String>,
         now: u64,
     ) -> Vec<Outcome> {
@@ -186,7 +185,6 @@ impl Queue {
 
     pub fn restart_on_on_owner(
         &self,
-        b: &saman::Blocking,
         id: &str,
         to: Machine,
         now: u64,
@@ -511,7 +509,7 @@ impl Queue {
     #[cfg(test)]
     pub(super) fn files_idle(&self) {
         let (tx, rx) = std::sync::mpsc::channel();
-        self.files.run(Box::new(move || {
+        self.files.run(Box::new(move |_b| {
             saman::delivered(tx.send(()), "the file thread's turn");
         }));
         assert!(
