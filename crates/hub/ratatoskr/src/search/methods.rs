@@ -104,6 +104,15 @@ async fn close_all(projects: &Projects) -> Vec<PathBuf> {
     roots
 }
 
+/// The hub's stop for search: every open project ends, then the vector caches (the projects hold them, so they end
+/// after the projects), each with what is queued to it written.
+async fn end_search(projects: &Projects, caches: Option<&super::caches::Caches>) {
+    close_all(projects).await;
+    if let Some(caches) = caches {
+        caches.close().await;
+    }
+}
+
 /// An install has finished: the open projects are dropped (their embedders are formed again) and each root is opened
 /// again at once, so tier 2 starts with the new engine or model rather than at the next call that names the root.
 async fn reopen(projects: &Projects, front: Option<Weak<Front>>) {
@@ -413,11 +422,7 @@ impl Hub {
     /// The hub is stopping: every open project ends and its store is closed and awaited, so no code store's write is
     /// dropped at the exit.
     pub async fn close_projects(&self) {
-        close_all(&self.projects).await;
-        // the projects hold the vector caches: they end after them, with what is queued to them written
-        if let Some(dirs) = self.dirs.get() {
-            dirs.caches.close().await;
-        }
+        end_search(&self.projects, self.dirs.get().map(|d| &*d.caches)).await;
     }
 
     /// The front the hub was bound to, while it lives.
@@ -2666,4 +2671,25 @@ pub async fn serve(
         Params::EmbedServeToken(_) => hub.serve_token().await.map(|a| json!(a)),
         other => return Err(Box::new(other)),
     })
+}
+
+#[cfg(all(test, feature = "test-hooks"))]
+mod end_tests {
+    use super::{Projects, end_search};
+    use crate::search::caches::Caches;
+    use crate::search::{TEST_TINY, builtin_identity};
+
+    /// Pattern D. The hub's stop for search ends the vector caches: a cache opened before it is closed after it. Without
+    /// the caches' end the cache is open still (its thread runs to the process's exit).
+    #[test]
+    fn the_stop_for_search_ends_the_vector_caches() {
+        saman::block_on_current(async move {
+            let state = tempfile::tempdir().unwrap();
+            let caches = Caches::new(state.path());
+            let c = caches.get(&builtin_identity(&TEST_TINY)).await.unwrap();
+            assert!(!c.is_closed());
+            end_search(&Projects::default(), Some(&caches)).await;
+            assert!(c.is_closed(), "the stop ended the cache");
+        })
+    }
 }
