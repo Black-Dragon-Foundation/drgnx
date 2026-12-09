@@ -184,7 +184,7 @@ fn changed_since(
     }
     let newest = newest?;
     let stat = base
-        .and_then(|b| git_out(b, repo, &["diff", "--shortstat", &b, "HEAD", "--", rel]))
+        .and_then(|from| git_out(b2, repo, &["diff", "--shortstat", &from, "HEAD", "--", rel]))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "the file is new since then".to_owned());
     Some((newest, stat))
@@ -460,20 +460,24 @@ pub async fn memory_check(
     now: f64,
 ) -> villa::Result<Vec<(String, Finding)>> {
     let root = root.to_path_buf();
-    memory_check_with(db, now, move |work| anchor_findings(&root, &work, now)).await
+    memory_check_with(db, now, move |b, work| {
+        anchor_findings(b, &root, &work, now)
+    })
+    .await
 }
 
 /// [`memory_check`] with FILES as the work on the anchors (a test holds it): the store is read in one short read, and
-/// FILES runs on the `git` blocking class, so the store's one read thread answers the hub meanwhile.
+/// FILES runs on the `git` blocking class, with that thread's token, so the store's one read thread answers the hub
+/// meanwhile.
 async fn memory_check_with(
     db: &CoordDb,
     now: f64,
-    files: impl FnOnce(Vec<AnchorWork>) -> Vec<(String, Finding)> + Send + 'static,
+    files: impl FnOnce(&saman::Blocking, Vec<AnchorWork>) -> Vec<(String, Finding)> + Send + 'static,
 ) -> villa::Result<Vec<(String, Finding)>> {
     let (mut found, work) = db.read(move |c| check_in(c, now)).await.map_err(vil)?;
     found.extend(
         saman::blocking::GIT
-            .run("health-anchors", move |_b| files(work))
+            .run("health-anchors", move |b| files(b, work))
             .await?,
     );
     Ok(settled(found))

@@ -166,7 +166,11 @@ pub async fn write(f: &dyn Host, _: &Caller, p: MemoryWrite) -> Result<MemoryWri
                 .ok_or_else(|| refused("no memory or research mirror is adopted yet"))?;
             let kind = memories::mirror_kind_of(&root, &path)
                 .ok_or_else(|| refused("the file is no memory or research"))?;
-            let text = made_text(&path, content, old, new, replace_all)?;
+            let at = path.clone();
+            let text =
+                crate::clock::blocking(move |b| made_text(b, &at, content, old, new, replace_all))
+                    .await
+                    .map_err(villa_wire)??;
             let shown = path.to_string_lossy().into_owned();
             let rel = path
                 .strip_prefix(&root)

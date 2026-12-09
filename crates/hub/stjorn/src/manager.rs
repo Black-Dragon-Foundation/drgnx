@@ -1301,7 +1301,8 @@ async fn merge(
             .map_err(|e| villa::Error::invalid(e.to_string()))?,
     };
     // the job tree's commit before the merge: the history records what the merge changed
-    let old = eykt::snapshot::head_of(&job_tree);
+    let at = job_tree.to_path_buf();
+    let old = crate::clock::blocking(move |b| eykt::snapshot::head_of(b, &at)).await?;
     match answer {
         Gate::Ask(card) => {
             f.manager().st().gates.insert(tree.branch.clone(), card);

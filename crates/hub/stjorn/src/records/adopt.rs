@@ -238,7 +238,9 @@ pub async fn readopt(
     }
     let ign = super::Ignore::load(root)?;
     let git = super::GitIgnore::load(root)?;
-    let (found, _skipped) = super::discover(root, None, &ign, &git);
+    let at = root.to_path_buf();
+    let (found, _skipped) =
+        crate::clock::blocking(move |b| super::discover(b, &at, None, &ign, &git)).await?;
     let mut paths: Vec<(bool, PathBuf)> = found
         .into_iter()
         .filter(|f| {

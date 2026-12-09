@@ -354,7 +354,12 @@ impl Live {
         };
         let mut same: Vec<Other> = Vec::new();
         for o in others {
-            let Some(their_top) = crate::checkout::checkout_top(&o.tree.join(".git")) else {
+            let dot_git = o.tree.join(".git");
+            let found = crate::clock::blocking(move |b| crate::checkout::checkout_top(b, &dot_git))
+                .await
+                .ok()
+                .flatten();
+            let Some(their_top) = found else {
                 tracing::debug!(
                     sid,
                     other = o.id,
@@ -403,7 +408,7 @@ impl Live {
                 );
                 continue;
             };
-            let (main, a, b, rel2, my_base) = (
+            let (main, mine, theirs, rel2, my_base) = (
                 main.clone(),
                 tree.clone(),
                 o.tree.clone(),
@@ -411,7 +416,8 @@ impl Live {
                 my_base.clone(),
             );
             let n = crate::clock::blocking(move |b| {
-                let (base, at, bt) = texts(b, &main, (&a, &my_base), (&b, &their_base), &rel2)?;
+                let (base, at, bt) =
+                    texts(b, &main, (&mine, &my_base), (&theirs, &their_base), &rel2)?;
                 check(&base, &at, &bt).ok()
             })
             .await

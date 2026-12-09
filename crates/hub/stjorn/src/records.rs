@@ -97,6 +97,14 @@ fn meta() -> TxMeta {
     TxMeta::new("hub", Class::System, "records")
 }
 
+/// F, a blocking step of an async caller, on a blocking thread with that thread's token; the class's refusal as the
+/// wire's internal error.
+async fn on_fs<R: Send + 'static>(
+    f: impl FnOnce(&saman::Blocking) -> R + Send + 'static,
+) -> Result<R, Error> {
+    crate::clock::blocking(f).await.map_err(err)
+}
+
 fn kind_name(k: RecordKind) -> String {
     serde_json::to_value(k)
         .ok()
@@ -850,7 +858,8 @@ async fn forget_gone(
         }
         forget_file(lane, db, &path).await?;
         // the plan beside a ledger that went is read again
-        if let Some((plan, ledger)) = plan_and_ledger(&path)
+        let at = path.clone();
+        if let Some((plan, ledger)) = on_fs(move |b| plan_and_ledger(b, &at)).await?
             && ledger == path
             && !path.exists()
         {
@@ -1058,7 +1067,8 @@ fn plan_and_ledger(b: &saman::Blocking, path: &Path) -> Option<(PathBuf, PathBuf
 /// ledger does not mark has none.  It is data beside the task, never its status: the status is the plan's steps, which
 /// the sync writes back into the plan's text, and a ledger must not tick a plan's boxes.  The map reads both.
 async fn ledger_marks(db: &CoordDb, path: &Path, branches: &[String]) -> Result<(), Error> {
-    let Some((plan, ledger)) = plan_and_ledger(path) else {
+    let at = path.to_path_buf();
+    let Some((plan, ledger)) = on_fs(move |b| plan_and_ledger(b, &at)).await? else {
         // a plan with no ledger now: what a ledger that went said of its tasks goes with it
         return clear_ledger_marks(db, path).await;
     };
@@ -1146,7 +1156,8 @@ async fn ledger_commit_links(
     ledger_commits(db, plan, ledger, marks, tasks).await?;
     // a link has one source: when this ledger stopped naming a commit another ledger of the plan still names, that
     // ledger's link is made again (a commit two ledgers name stays when either goes)
-    for other in other_ledgers(plan, ledger) {
+    let (p, l) = (plan.to_path_buf(), ledger.to_path_buf());
+    for other in on_fs(move |b| other_ledgers(b, &p, &l)).await? {
         let text = eitri::fs::read_to_string_async(&other)
             .await
             .unwrap_or_default();
@@ -1200,16 +1211,24 @@ fn plan_spec_of(b2: &saman::Blocking, plan: &Path) -> Option<PathBuf> {
 /// A plan is `derives`-linked to its spec (plan head to spec head, source: the plan's file); a spec that is gone, or no
 /// longer named, takes its link with it.  Nothing is written while the link is what the plan says.
 async fn plan_spec_links(db: &CoordDb, path: &Path) -> Result<(), Error> {
-    if !path.to_string_lossy().contains("/plans/")
-        || plan_and_ledger(path).is_some_and(|(_, l)| l == path)
-    {
+    if !path.to_string_lossy().contains("/plans/") {
+        return Ok(());
+    }
+    // one hop to the files: whether PATH is a ledger, and the spec it names
+    let at = path.to_path_buf();
+    let (ledger, spec) = on_fs(move |b| {
+        let ledger = plan_and_ledger(b, &at).is_some_and(|(_, l)| l == at);
+        (ledger, plan_spec_of(b, &at))
+    })
+    .await?;
+    if ledger {
         return Ok(());
     }
     let head = |ps: Vec<Piece>| ps.into_iter().find(|p| p.role == "head").map(|p| p.n);
     let Some(plan_n) = head(pieces(db, path).await?) else {
         return Ok(());
     };
-    let spec_n = match plan_spec_of(path) {
+    let spec_n = match spec {
         Some(spec) => head(pieces(db, &spec).await?),
         None => None,
     };
@@ -2076,7 +2095,12 @@ pub async fn import_core(
     // opted in (`personal-notes-allow.json`) is
     let ign = Ignore::load(root).map_err(err)?;
     let git = GitIgnore::load(root).map_err(err)?;
-    let (mut found, mut skips) = discover(root, only, &ign, &git);
+    let at = root.to_path_buf();
+    let (ign, mut found, mut skips) = on_fs(move |b| {
+        let (found, skips) = discover(b, &at, only, &ign, &git);
+        (ign, found, skips)
+    })
+    .await?;
     // a folder below the root that was forgotten stays forgotten: nothing under it is adopted or listed as skipped
     let forgotten = forgotten_below(mirrors, root).await?;
     found.retain(|f| !forgotten.iter().any(|g| f.path.starts_with(g)));
@@ -2160,7 +2184,12 @@ pub async fn import_core(
             });
         }
     }
-    let warnings = status_warnings(&found);
+    let plans: Vec<PathBuf> = found
+        .iter()
+        .filter(|f| f.kind == RecordKind::Plans)
+        .map(|f| f.path.clone())
+        .collect();
+    let warnings = on_fs(move |b| status_warnings(b, &plans)).await?;
     if dry {
         return Ok(ImportReport {
             dry_run: true,
@@ -2203,16 +2232,16 @@ pub async fn import_core(
 }
 
 /// A plan task's status line with a word that is no status: the file, the task and the word, so it is never silent.
-fn status_warnings(b: &saman::Blocking, found: &[Found]) -> Vec<String> {
+fn status_warnings(b: &saman::Blocking, plans: &[PathBuf]) -> Vec<String> {
     let mut out = Vec::new();
-    for f in found.iter().filter(|f| f.kind == RecordKind::Plans) {
-        let Ok(text) = eitri::fs::read_to_string(b, &f.path) else {
+    for path in plans {
+        let Ok(text) = eitri::fs::read_to_string(b, path) else {
             continue;
         };
         for (task, word) in status::unknown_status_words(&text) {
             out.push(format!(
                 "{}: task {task}: status line word {word:?} is no status; kept as text, the ticks decide",
-                f.path.display()
+                path.display()
             ));
         }
     }
