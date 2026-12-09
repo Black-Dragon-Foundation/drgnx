@@ -492,21 +492,21 @@ fn over(
             .map(|(i, _)| items[*i].path.to_string())
             .collect();
         let now = door.blobs(root, &paths).map_err(ExactError::Io)?;
-        for ((i, bytes), b) in differ.into_iter().zip(now) {
+        for (n, ((i, bytes), b)) in differ.into_iter().zip(now).enumerate() {
             let path = items[i].path;
-            // the door's blob applies git's conversions: the same blob is the snapshot's text, converted
-            match items[i].blob {
-                Some(want) if b.id == want => {
-                    let f = search_bytes(search, path, want, &bytes, room);
-                    let mut again = Vec::new();
-                    if let Some(hits) = settle(path, f, &mut out, &mut again, i)? {
-                        by_file.insert(path, hits);
-                    }
-                }
-                _ => {
-                    out.moved.push(path.to_string());
-                    out.complete = false;
-                }
+            if n >= q.newer_max {
+                // past the read budget: named, not searched, and the answer is not complete
+                out.moved.push(path.to_string());
+                out.complete = false;
+                continue;
+            }
+            // a file that changed after the snapshot is searched in the bytes read now, and its hits carry the blob of
+            // those bytes (the door's blob applies git's conversions): a later check finds the file moved again
+            out.newer.push(path.to_string());
+            let f = search_bytes(search, path, &b.id, &bytes, room);
+            let mut again = Vec::new();
+            if let Some(hits) = settle(path, f, &mut out, &mut again, i)? {
+                by_file.insert(path, hits);
             }
         }
     }
@@ -516,6 +516,7 @@ fn over(
         out.complete = false;
     }
     out.moved.sort();
+    out.newer.sort();
     out.skipped.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }
