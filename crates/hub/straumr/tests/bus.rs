@@ -20,8 +20,29 @@ fn job(version: u64, id: &str) -> Change {
         "i1".into(),
         version,
         None,
-        Delta::Jobs { ids: ids(&[id]) },
+        Delta::Jobs {
+            ids: ids(&[id]),
+            checks: ids(&[]),
+        },
     )
+}
+
+fn job_delta(jobs: &[&str], checks: &[&str]) -> Delta {
+    Delta::Jobs {
+        ids: ids(jobs),
+        checks: ids(checks),
+    }
+}
+
+// [D] pure (D8): two job deltas join into one that names both sets of jobs and both sets of checks, and the checks are
+// entities of it too
+#[test]
+fn joins_checks_of_two_job_deltas() {
+    let mut a = job_delta(&["j1"], &["c1"]);
+    let b = job_delta(&["j2"], &["c2"]);
+    assert!(a.join(&b));
+    assert_eq!(a, job_delta(&["j1", "j2"], &["c1", "c2"]));
+    assert_eq!(a.entities().count(), 4, "jobs and checks are named");
 }
 
 fn at(s: &str, instance: &str, version: u64) -> Cursor {
@@ -104,11 +125,11 @@ fn a_cursor_behind_the_ring_gets_a_behind_resync_and_the_owner_is_never_blocked(
     let mut sub = bus.subscribe([at("jobs", "i1", 0)]);
     // changes of other kinds cannot be joined, so the ring has to drop
     let kinds = [
-        Delta::Jobs { ids: ids(&["a"]) },
+        job_delta(&["a"], &[]),
         Delta::Sessions { ids: ids(&["b"]) },
-        Delta::Jobs { ids: ids(&["c"]) },
+        job_delta(&["c"], &[]),
         Delta::Sessions { ids: ids(&["d"]) },
-        Delta::Jobs { ids: ids(&["e"]) },
+        job_delta(&["e"], &[]),
     ];
     for (i, delta) in kinds.into_iter().enumerate() {
         let pushed = bus.publish(Change::new(
@@ -453,7 +474,7 @@ fn streams_deltas_join_by_stream() {
         "the union of both sets"
     );
     assert_eq!(a.entities().count(), 4, "streams and documents are named");
-    let mut jobs = Delta::Jobs { ids: ids(&["j"]) };
+    let mut jobs = job_delta(&["j"], &[]);
     assert!(!jobs.join(&b), "another kind never joins");
     assert!(!a.join(&Delta::Snapshot));
 }
@@ -471,7 +492,7 @@ fn docs_deltas_join_and_a_full_ring_of_them_never_waits() {
         "the union"
     );
     assert_eq!(a.entities().count(), 2, "the documents are named");
-    assert!(!a.join(&Delta::Jobs { ids: ids(&["1"]) }));
+    assert!(!a.join(&job_delta(&["1"], &[])));
     // the editor's document store: a ring of 2 and 10 edits, published with no reader
     let bus = Bus::new(Limits {
         max_changes: 2,

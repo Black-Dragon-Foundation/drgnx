@@ -49,6 +49,7 @@
     "agents.trace-opens",
     "ai.providers",
     "ai.roles",
+    "jobs.checks-shown",
     "jobs.quiet-minutes",
     "jobs.wait-limit",
     "recordings.root",

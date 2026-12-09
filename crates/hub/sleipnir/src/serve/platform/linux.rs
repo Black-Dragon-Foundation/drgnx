@@ -507,6 +507,7 @@ impl Platform for LinuxPlatform {
                 container: (!is_host).then_some(container),
                 ..HelperSpec::default()
             }),
+            cache_stats: None,
         }
         .write(dir)
         .map_err(|e| villa::Error::unavailable(format!("job.json: {e}")))?;

@@ -1508,6 +1508,7 @@ impl Queue {
                 })
                 .collect(),
             failure: None,
+            cache: None,
         }
     }
 
@@ -1939,6 +1940,8 @@ impl Queue {
                     }
                     // the units it ran that passed go with its end, in the store's one transaction
                     let mut evidence = Self::evidence_of(st, &job, &result, runner.as_deref());
+                    // what its compiler cache did for it, as the runner read it after the job
+                    evidence.cache = cache_of(&result);
                     // what it failed with, from the runner's result (a verdict it says nothing of is filled by the
                     // store's transition)
                     if let Some(j) = st.job(&job) {

@@ -4,7 +4,7 @@
 use super::phase::{End, Failure, How};
 use super::transition::passed;
 use forseti::Verdict;
-use runstav::methods::runners::EndReason;
+use runstav::methods::runners::{CacheHits, EndReason};
 
 /// A verdict as one lower-case word.
 fn verdict_word(v: &Verdict) -> String {
@@ -20,6 +20,11 @@ fn verdict_word(v: &Verdict) -> String {
         Verdict::Cancelled => "cancelled",
     }
     .to_string()
+}
+
+/// What END's compiler cache did for the job, as the wire says it: none when the end has none.
+pub fn cache_hits(_e: &End) -> Option<CacheHits> {
+    None
 }
 
 /// The reason END gives.

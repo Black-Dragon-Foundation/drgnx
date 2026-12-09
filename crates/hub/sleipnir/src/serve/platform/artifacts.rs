@@ -1086,6 +1086,7 @@ mod tests {
             env: vec![],
             readonly_env: vec![],
             size_env: None,
+            stats: None,
         }];
         spec.derived.outputs = vec![decl("target")];
         let pooled = [("target".to_string(), PathBuf::from("/r/pool/p/o1/data"))];
@@ -1129,6 +1130,7 @@ mod tests {
             env: vec![],
             readonly_env: vec![],
             size_env: Some("SCCACHE_CACHE_SIZE".into()),
+            stats: None,
         }];
         spec
     }

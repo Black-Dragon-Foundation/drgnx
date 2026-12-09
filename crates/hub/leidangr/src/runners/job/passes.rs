@@ -44,6 +44,8 @@ pub struct Evidence {
     pub units: Vec<UnitResult>,
     /// What the attempt failed with, for a verdict that is not a pass ([`Event::Verdict`]).
     pub failure: Option<super::phase::Failure>,
+    /// What the attempt's compiler cache did for it, as its runner read it ([`Event::Verdict`]).
+    pub cache: Option<super::phase::CacheStats>,
 }
 
 /// The passes of EV's units that passed, written for job JOB of stage STAGE, ended at AT (in the transaction that ends it).
@@ -83,6 +85,7 @@ impl Store {
             _ => Event::Verdict {
                 verdict,
                 failure: ev.failure.clone(),
+                cache: ev.cache,
             },
         };
         Ok(self

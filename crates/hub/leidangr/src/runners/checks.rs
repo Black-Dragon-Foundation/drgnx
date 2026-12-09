@@ -58,6 +58,9 @@ pub struct StageRec {
     /// The selector the stage word asked for (`STAGE=SELECTOR`).
     #[serde(default)]
     pub filter: Option<String>,
+    /// The stages it needs, by name (its plan's edges: the critical path of a check follows them).
+    #[serde(default)]
+    pub needs: Vec<String>,
 }
 
 /// A check under way.
@@ -72,6 +75,13 @@ pub struct CheckRec {
     pub role: CheckRole,
     pub stages: Vec<StageRec>,
     pub artifacts: Vec<String>,
+    /// Who asked for it: the session's id, or `user`; empty for a check an older hub wrote.
+    #[serde(default)]
+    pub submitter: String,
+    /// The stages of the project file's pipeline in order, the ones this check did not ask for among them; empty for a
+    /// check an older hub wrote (its asked stages are then all there is).
+    #[serde(default)]
+    pub pipeline: Vec<String>,
 }
 
 /// A job that has waited long enough to be said.

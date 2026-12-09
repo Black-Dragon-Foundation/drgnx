@@ -522,6 +522,7 @@ pub(super) fn transition(
             None,
             straumr::Delta::Jobs {
                 ids: ids.into_iter().collect(),
+                checks: Default::default(),
             },
         ));
     }

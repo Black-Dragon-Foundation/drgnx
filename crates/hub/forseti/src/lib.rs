@@ -53,7 +53,7 @@ pub use artifact::{
     ArtifactBuild, ArtifactKey, Canon, ImageBuild, Keep, KeyInputs, SCHEDULING_ONLY, artifact_key,
     image_allowed, image_entry_ok, period_index, period_of, toolchain_identity,
 };
-pub use caches::{CacheSpec, Sharing};
+pub use caches::{CacheSpec, Sharing, StatsSpec};
 pub use dialect::{Dialect, DialectSpec};
 pub use history::{Predicted, RowSizing};
 pub use ladder::{Ladder, LadderIn, LadderJob, LadderWhy, Psi3, Signals, StepOut};

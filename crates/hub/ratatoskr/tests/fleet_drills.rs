@@ -1911,6 +1911,7 @@ mod artifact_rows {
             env: vec![],
             readonly_env: vec![],
             size_env: None,
+            stats: None,
         }];
         s
     }

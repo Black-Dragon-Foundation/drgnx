@@ -40,6 +40,7 @@ pub const SCHEDULING_ONLY: &[&str] = &[
     "sharing",
     "tmp",
     "progress",
+    "stats",
 ];
 
 /// Every field of a pack's stages, artifacts, toolchains and caches (their TOML names): what `vordr::jobs` accepts, and
@@ -114,6 +115,7 @@ pub const FIELDS: &[&str] = &[
     "refresh",
     "pinned",
     "deps",
+    "stats",
 ];
 
 /// An artifact's key: 64 hex digits.

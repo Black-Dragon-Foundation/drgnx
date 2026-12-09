@@ -46,6 +46,18 @@ fn quiet_minutes_is_a_setting() {
     );
 }
 
+// [D] pure (D8): `jobs.checks-shown` takes a whole number of checks from 1 to 200, and ships as 20
+#[test]
+fn checks_shown_is_a_setting() {
+    let mut v = defaults().values.clone();
+    assert_eq!(v.jobs_checks_shown, 20);
+    assert!(overrides::from_json("jobs.checks-shown", &json!(0), &mut v).is_err());
+    assert!(overrides::from_json("jobs.checks-shown", &json!(201), &mut v).is_err());
+    overrides::from_json("jobs.checks-shown", &json!(50), &mut v).unwrap();
+    assert_eq!(v.jobs_checks_shown, 50);
+    assert_eq!(overrides::to_json("jobs.checks-shown", &v), Some(json!(50)));
+}
+
 #[test]
 fn defaults_parse() {
     let d = defaults();

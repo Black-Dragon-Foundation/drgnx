@@ -393,9 +393,12 @@ mod tests {
                     job: j.to_string(),
                     command: None,
                     filter: None,
+                    needs: vec![],
                 })
                 .collect(),
             artifacts: vec![],
+            submitter: "user".into(),
+            pipeline: vec![],
         }
     }
 
@@ -415,6 +418,51 @@ mod tests {
             CheckState::Open { waiting } => Some(waiting),
             CheckState::Ended(_) => None,
         }
+    }
+
+    // [D] pure (a file, D8): the change a stage job's commit publishes names its check too, the end of the last stage
+    // included; a job of no check names none
+    #[test]
+    fn a_check_change_names_the_check_on_the_bus() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = store(dir.path());
+        let bus = straumr::Bus::new(straumr::Limits::default());
+        s.publish_to(bus.clone());
+        let mut sub = bus.subscribe([straumr::Cursor {
+            store: straumr::StoreId::from(super::super::publish::STORE),
+            instance_id: s.instance_id(),
+            version: 0,
+        }]);
+        let checks_heard = |sub: &mut straumr::Subscription| -> Vec<Vec<String>> {
+            std::iter::from_fn(|| sub.try_next())
+                .filter_map(|d| match d {
+                    straumr::Delivery::Change(c) => match c.delta {
+                        straumr::Delta::Jobs { checks, .. } => Some(checks.into_iter().collect()),
+                        _ => None,
+                    },
+                    straumr::Delivery::Resync(_) => None,
+                })
+                .collect()
+        };
+        ready(&mut s, &["xj0", "xj1"]);
+        assert!(
+            checks_heard(&mut sub).iter().all(Vec::is_empty),
+            "no check yet"
+        );
+        s.open_check(&rec("c1", &["xj0"]), &BTreeMap::new(), &ctx(101))
+            .unwrap();
+        end(&mut s, "xj0", Verdict::Pass, 110);
+        let got = checks_heard(&mut sub);
+        assert!(
+            got.iter().any(|c| c == &["c1".to_string()]),
+            "the end of its stage names the check: {got:?}"
+        );
+        end(&mut s, "xj1", Verdict::Pass, 111);
+        let got = checks_heard(&mut sub);
+        assert!(
+            got.iter().all(Vec::is_empty),
+            "a job of no check names none: {got:?}"
+        );
     }
 
     // [D] pure (a file): the state is a view of the stages' ends, written with the end of the last one

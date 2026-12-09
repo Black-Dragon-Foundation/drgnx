@@ -786,6 +786,91 @@ pub struct CheckState {
     pub ended: Option<CheckEnded>,
 }
 
+/// `jobs/checks`' params: how many ended checks to list besides the open ones.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChecksParams {
+    /// 1 to 200; none: the `jobs.checks-shown` setting.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// How a stage stands in a check's line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum StageWord {
+    /// It ended and passed.
+    Pass,
+    /// It ended red (a failed test or step, a timeout, a stop).
+    Red,
+    /// It ended for a reason of the machine or the hub, not of the job.
+    RedInfra,
+    /// It runs.
+    Running,
+    /// It waits for a machine or for a stage it needs.
+    Waiting,
+    /// An earlier pass answered it: it did not run.
+    Cached,
+    /// The check did not ask for it (a stage of the pipeline that it left out, or one a failed stage stopped).
+    NotAsked,
+}
+
+/// One stage in a check's line (`jobs/checks`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StageCell {
+    pub stage: String,
+    /// Its job; none for a stage not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+    pub word: StageWord,
+    /// How far a running stage is, whole percent (0 to 99), when its units or tests say it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u8>,
+    /// Seconds it ran, or has run; for a waiting stage, the seconds its history expects; none when nothing says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secs: Option<u64>,
+    /// It is on the check's critical path: the chain of stages that sets the time the check takes.
+    #[serde(default)]
+    pub critical: bool,
+}
+
+/// One check in `jobs/checks`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckLine {
+    pub check: String,
+    /// Who asked for it: the session's id, or `user`.
+    pub submitter: String,
+    pub project: String,
+    /// Seconds since the epoch.
+    pub started: u64,
+    /// When its last stage ended; none while it is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u64>,
+    /// The pipeline's stages in order, each with how it stands.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub stages: Vec<StageCell>,
+}
+
+/// `jobs/checks`' answer: the open checks, then the last ended ones, newest first.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Checks {
+    /// The `jobs` store's place when the lines were read: a client that applies bus changes drops each change at or
+    /// below `at.version`.
+    pub at: straumr::Cursor,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub checks: Vec<CheckLine>,
+}
+
+fn check_checks(p: &ChecksParams) -> Result<(), Error> {
+    match p.limit {
+        Some(n) if !(1..=200).contains(&n) => Err(invalid("limit", "1 to 200")),
+        _ => Ok(()),
+    }
+}
+
 /// One machine's line in `jobs/status`: what `slot-status.sh` showed.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1015,6 +1100,21 @@ pub struct JobEnd {
     /// The last lines of its log (at most 20, at most 4 KiB).
     #[serde(default, deserialize_with = "null_as_empty")]
     pub log_tail: Vec<String>,
+    /// What the job's compiler cache did for it; none: the job has no cache with stats, or the cache did nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<CacheHits>,
+}
+
+/// What a job's compiler cache did for it, in an ended job's row (`jobs/why`, `exec/get`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CacheHits {
+    /// The compile steps the cache answered.
+    pub hits: u64,
+    /// The compile steps it did not have.
+    pub misses: u64,
+    /// `hits` of both, in whole percent (0 to 100, rounded).
+    pub rate_pct: u8,
 }
 
 /// `jobs/why`'s answer: the job, then what it waits for, to the end of the chain; for a job that ended, its end.
@@ -1580,6 +1680,12 @@ pub(crate) fn methods() -> Vec<Method> {
             "jobs/check-state", JobsCheckState(CheckRef) -> CheckState,
             classes: [User, Agent], writes: false,
             doc: "where a check stands: each stage's state and, once every stage ended, the check's end",
+        ),
+        method!(
+            "jobs/checks", JobsChecks(ChecksParams) -> Checks,
+            classes: [User, Agent], writes: false,
+            doc: "the open checks and the last ended ones (limit 1 to 200, default the jobs.checks-shown setting), newest first: each with its stages in order, how each stands (pass, red, red-infra, running with its percent, waiting, cached, not asked), the seconds, and the critical path",
+            check: check_checks,
         ),
         method!(
             "jobs/status", JobsStatus(Empty) -> JobsStatus,

@@ -66,6 +66,18 @@ pub struct CacheSpec {
     /// sets it to the cache's budget, so the tool trims at write time in its own order (runner disk spec §5.3).
     #[serde(default)]
     pub size_env: Option<String>,
+    /// How to read what the cache did for the job: the command the runner runs in the job's container after the job's own,
+    /// and the reader of its output. None: the cache reports nothing.
+    #[serde(default)]
+    pub stats: Option<StatsSpec>,
+}
+
+/// A cache's `stats`, resolved: the command that prints its counts (an argv, no placeholders) and the name of the
+/// reader of its output (`sleipnir::linux::cachestats::READERS`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatsSpec {
+    pub command: Vec<String>,
+    pub reader: String,
 }
 
 impl CacheSpec {
@@ -107,6 +119,7 @@ mod tests {
             env: vec![],
             readonly_env: vec![],
             size_env: None,
+            stats: None,
         }
     }
 

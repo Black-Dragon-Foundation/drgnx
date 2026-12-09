@@ -7,9 +7,9 @@ use crate::front::Front;
 use runstav::methods::Empty;
 use runstav::methods::exec::{ById, ExecStatus};
 use runstav::methods::runners::{
-    Artifacts, ArtifactsParams, CheckParams, CheckRef, CheckRole, CheckStarted, CheckState,
-    History, HistoryParams, JobsPinParams, JobsStatus, PeakLine, Peaks, PeaksParams, Pins,
-    RetireParams, Retired, TestsAnswer, TestsParams, TestsSubscribe, TestsSubscribed,
+    Artifacts, ArtifactsParams, CheckParams, CheckRef, CheckRole, CheckStarted, CheckState, Checks,
+    ChecksParams, History, HistoryParams, JobsPinParams, JobsStatus, PeakLine, Peaks, PeaksParams,
+    Pins, RetireParams, Retired, TestsAnswer, TestsParams, TestsSubscribe, TestsSubscribed,
     TestsUnsubscribed, Why,
 };
 use runstav::wire::{Error, ErrorCode};
@@ -73,6 +73,11 @@ pub async fn check_state(f: &Front, _: &Caller, p: CheckRef) -> Result<CheckStat
                 format!("no check {}", p.check.as_str()),
             )
         })
+}
+
+/// `jobs/checks`: the open checks and the last ended ones.
+pub async fn checks(_: &Front, _: &Caller, _: ChecksParams) -> Result<Checks, Error> {
+    Err(error(ErrorCode::Internal, "jobs/checks is not built"))
 }
 
 /// `jobs/status`: the jobs waiting or running, and the machines.

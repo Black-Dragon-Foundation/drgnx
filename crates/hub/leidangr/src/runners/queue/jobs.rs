@@ -258,6 +258,7 @@ impl Queue {
             st.apply(id, jb::Event::Exited(e.exit), now);
             let mut ev = Self::evidence_of(st, id, &result, None);
             ev.failure = e.failure.clone();
+            ev.cache = e.cache;
             let fx = st.apply_ended(id, e.verdict.clone(), &ev, None, now);
             let mut out = vec![];
             self.carry(st, fx, Some(id), now, &mut out);
@@ -292,7 +293,15 @@ impl Queue {
             },
             now,
         );
-        fx.extend(st.apply(id, jb::Event::Verdict { verdict, failure }, now));
+        fx.extend(st.apply(
+            id,
+            jb::Event::Verdict {
+                verdict,
+                failure,
+                cache: None,
+            },
+            now,
+        ));
         let mut out = vec![];
         self.carry(st, fx, Some(id), now, &mut out);
     }

@@ -172,6 +172,7 @@ impl Inner {
             unreachable: job.as_ref().and_then(unreachable_of),
             tests: live.tests,
             quiet_since: live.quiet_since,
+            cache: store_end.as_ref().and_then(crate::runners::job::cache_hits),
         })
     }
 

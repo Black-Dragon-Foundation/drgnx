@@ -677,6 +677,7 @@ fn a_failed_fetch_job_keeps_its_typed_reason() {
         Event::Verdict {
             verdict: Verdict::Red,
             failure: Some(failure.clone()),
+            cache: None,
         },
         &ctx(102),
     )

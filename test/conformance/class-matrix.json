@@ -202,6 +202,7 @@
   "jobs/project-remove": ["user"],
   "jobs/records-prune": ["user"],
   "jobs/retire": ["user"],
+  "jobs/checks": ["user", "agent"],
   "jobs/status": ["user", "agent"],
   "jobs/tests": ["user", "agent"],
   "jobs/tests/subscribe": ["user"],

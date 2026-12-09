@@ -2,7 +2,8 @@
 //! transaction; nothing else changes a job's phase.
 
 use super::phase::{
-    Class, End, Failure, Held, How, Job, Kind, Phase, Proc, Requeue, Room, Site, Stop, Why,
+    CacheStats, Class, End, Failure, Held, How, Job, Kind, Phase, Proc, Requeue, Room, Site, Stop,
+    Why,
 };
 use forseti::Verdict;
 
@@ -70,6 +71,8 @@ pub enum Event {
     Verdict {
         verdict: Verdict,
         failure: Option<Failure>,
+        /// What its compiler cache did for it, as its runner read it; kept in the end.
+        cache: Option<CacheStats>,
     },
     /// Its current attempt ended `oom` ([`OomRun`]): it goes back to the queue larger, or it ends `oom` for its reason.
     Oom(OomRun),
@@ -107,6 +110,7 @@ impl Event {
         Event::Verdict {
             verdict,
             failure: None,
+            cache: None,
         }
     }
 }
@@ -190,7 +194,11 @@ fn failure_of_end(
 pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec<Effect>)> {
     let now = ctx.now;
     let attempt = job.attempt;
-    let end_with = |verdict: Verdict, how: How, given: Option<Failure>| -> (Phase, Vec<Effect>) {
+    let end_with = |verdict: Verdict,
+                    how: How,
+                    given: Option<Failure>,
+                    cache: Option<CacheStats>|
+     -> (Phase, Vec<Effect>) {
         let mut fx = vec![Effect::Ended(verdict.clone())];
         if attempt > 0 {
             fx.push(Effect::Forget { attempt });
@@ -202,11 +210,12 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
                 at: now,
                 how,
                 failure,
+                cache,
             }),
             fx,
         )
     };
-    let end = |verdict: Verdict, how: How| end_with(verdict, how, None);
+    let end = |verdict: Verdict, how: How| end_with(verdict, how, None, None);
     let requeue = |r: Requeue| -> (Phase, Vec<Effect>) {
         (
             ready(job, Why::New(Some(r)), ctx),
@@ -499,22 +508,28 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         (
             Phase::Running { site, .. } | Phase::Starting { site, .. },
             Event::Verdict {
-                verdict, failure, ..
+                verdict,
+                failure,
+                cache,
             },
         ) => Ok(end_with(
             verdict.clone(),
             How::Ran(site.clone()),
             failure.clone(),
+            *cache,
         )),
         (
             Phase::Offered { runner, .. } | Phase::Detached { runner, .. },
             Event::Verdict {
-                verdict, failure, ..
+                verdict,
+                failure,
+                cache,
             },
         ) => Ok(end_with(
             verdict.clone(),
             How::Ran(Site::Runner(runner.clone())),
             failure.clone(),
+            *cache,
         )),
         (Phase::Stopping { stop, .. }, Event::Verdict { .. }) => {
             Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone())))

@@ -329,6 +329,7 @@ pub async fn serve(
         Params::RunnersPin(p) => arm!(answer(runners::methods::pin(f, c, p).await)),
         Params::JobsCheck(p) => arm!(answer(runners::jobs::check(f, c, p).await)),
         Params::JobsCheckState(p) => arm!(answer(runners::jobs::check_state(f, c, p).await)),
+        Params::JobsChecks(p) => arm!(answer(runners::jobs::checks(f, c, p).await)),
         Params::JobsStatus(p) => arm!(answer(runners::jobs::status(f, c, p).await)),
         Params::JobsWhy(p) => arm!(answer(runners::jobs::why(f, c, p).await)),
         Params::JobsTests(p) => arm!(answer(runners::jobs::tests(f, c, p).await)),

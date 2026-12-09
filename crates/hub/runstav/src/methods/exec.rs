@@ -142,6 +142,9 @@ pub struct ExecRow {
     /// epoch; none: it is not quiet, or it does not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quiet_since: Option<u64>,
+    /// What an ended job's compiler cache did for it; none while it waits or runs, and for a job with no cache stats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<super::runners::CacheHits>,
 }
 
 /// A runner that cannot be heard: its name, and since when (seconds since the epoch).

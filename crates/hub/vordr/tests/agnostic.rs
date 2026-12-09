@@ -32,7 +32,12 @@ const DENY: [&str; 10] = [
 /// The overlay: the files that may name a tool, each with the reason and its owner (path under `crates/hub/`). The
 /// runner's own formats are generic (`exit`, `regex`, `tap`, `junit`, the `args` template, the `lines` unit listing);
 /// a tool's output, selection and unit listing are turned into them by its preset.
-const PLUGINS: [(&str, &str); 10] = [
+const PLUGINS: [(&str, &str); 11] = [
+    (
+        "sleipnir/src/linux/cachestats.rs",
+        "names the readers of a compiler cache's `stats` output, one per tool (owner: the jobs panel, J4; the next reader \
+         goes in a file of its own beside it)",
+    ),
     (
         "sleipnir/src/linux/testrun.rs",
         "names the test-output readers a stage's `progress` picks, one per tool (owner: the jobs panel, J3; the next \
@@ -60,7 +65,8 @@ const PLUGINS: [(&str, &str); 10] = [
     ),
     (
         "vordr/src/jobs.rs",
-        "the same refusal of the removed parser names, for a pack and a preset (owner: runners B4)",
+        "the same refusal of the removed parser names, for a pack and a preset (owner: runners B4), and the name of a \
+         cache's `stats` reader (owner: the jobs panel, J4)",
     ),
     (
         "vordr/src/units.rs",

@@ -1132,6 +1132,7 @@ impl Front {
             | Params::RunnersPin(_)
             | Params::JobsCheck(_)
             | Params::JobsCheckState(_)
+            | Params::JobsChecks(_)
             | Params::JobsStatus(_)
             | Params::JobsWhy(_)
             | Params::JobsTests(_)
