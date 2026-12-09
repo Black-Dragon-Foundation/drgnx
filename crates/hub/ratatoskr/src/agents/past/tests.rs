@@ -67,7 +67,7 @@ async fn resume_through_the_mock(route: PastRoute) {
         fx.logged("a.log", "session/new").await.is_empty(),
         "never a fresh session"
     );
-    saman::block_on_current(fx.front.end_now());
+    fx.front.end_now().await;
 }
 
 #[test]
