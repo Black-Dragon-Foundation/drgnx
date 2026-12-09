@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::search::{fts_optimize, fts_put};
 use super::tx::{Class, Tx, TxMeta};
-use super::writer::{Maintenance, ScrubReport, WriteError, WriterHandle};
+use super::writer::{ScrubReport, WriteError, WriterHandle};
 
 /// What to excise.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,9 +130,11 @@ pub async fn excise(
     Ok(written.value)
 }
 
-/// `VACUUM` and `wal_checkpoint(TRUNCATE)` through the writer's `maintain`, never a connection of its own.
+/// `wal_checkpoint(TRUNCATE)` through the writer's `checkpoint`, never a connection of its own. The excised text is
+/// already zeroed in the file (`secure_delete=ON`, and the FTS rows are put again and optimized in the excise's own
+/// tx): the checkpoint moves the WAL's pages into the file and empties it. No `VACUUM`: that holds every queued write.
 pub async fn scrub(writer: &WriterHandle) -> Result<ScrubReport, WriteError> {
-    writer.maintain(Maintenance::Scrub).await
+    writer.checkpoint().await
 }
 
 /// One stored version: the current row (`ver: None`) or an `entity_hist` row, with the tx that wrote it.
@@ -1361,7 +1363,6 @@ mod tests {
             assert_eq!(
                 report,
                 ScrubReport {
-                    vacuumed: true,
                     wal_truncated: true,
                     blocked_by: None
                 }

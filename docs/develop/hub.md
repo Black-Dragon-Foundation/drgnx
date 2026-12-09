@@ -408,6 +408,12 @@ User page: `docs/guide/update.md`. Code: `crates/hub/ratatoskr/src/update/`.
   rolled back.
 - **`store apply`** is run by the new binary after the backup and before the swap, so the migration is the new build's
   own code. `HubStatus.busy` lists the sessions in a turn, for the idle wait.
+- **The hub's lock** is held by the update itself from the moment the stopped hub lets it go (`Host::hold_lock`) to
+  the next `start`: across the backup, the apply, the swap and a restore, so no `ensure` starts a hub meanwhile. The
+  update gives the held lock to `store apply` as an inherited descriptor (`--held-lock-fd N`, hidden; the number is
+  3). The child takes no lock and lets none go; it refuses when that descriptor is not the open hub lock file
+  (same device and inode as the lock path), when nothing holds the lock, or when the descriptor's open file is not the
+  one that holds it (`lock::inherited`). A user's own `store apply` takes the lock itself.
 - **The idle watch** (`idle::watch_path`) watches the stable path when it resolves to the running executable, so a swap
   of `current` is seen as a change of the binary.
 - **Clean** (`update::clean`): keeps `current`, `previous` and 3 more versions, 3 backup sets, and drops the oldest set
@@ -851,7 +857,7 @@ socket never serves these methods, and the registry lists the main socket's meth
 workers) has a `saman::beat::Beat`: atomics only, an idle, busy or dead state, a label and a progress counter. A beat
 is critical when its owner stopping means the hub is stuck. The control thread looks at the beats every 100 ms
 (`control::watch::Watch`, a pure function of the beats and the clock). A critical beat that is busy and does not move
-for its budget, or is dead, is a stall. A beat that is `slow` (a store thread inside a `COMMIT`, the work.db writer in `VACUUM` or the checkpoint) is never a stall,
+for its budget, or is dead, is a stall. A beat that is `slow` (a store thread inside a `COMMIT`, the work.db writer in its start's `VACUUM` or the checkpoint) is never a stall,
 however old: `status` shows it with its label and age. One stall gives one stack dump, one warning and one notice
 (`hub-stall`), and one stall record, `<hub dir>/last-stall.txt` (the time, the dump's path and the beats as `status`
 shows them), written by the record thread before systemd acts. A gap of more than 5 s between two looks (the machine
@@ -1684,7 +1690,7 @@ The `notebook/*` methods and the events they come with (`notebook-tail`, `notebo
 | `graph/put-parsed` | user | `{collected?: [string], gone?: [{kind: "file" \| "spec" \| "commit" \| "branch", path?: AbsPath}], root?: AbsPath, sources?: [{entities?: [{data?: JsonObject, id: string, kind: string, status?: Status, title?: Text}], links?: [{dst: string, kind: string, origin?: "parsed" \| "inferred", src: string}], mtime?: number, source: {kind: "file" \| "spec" \| "commit" \| "branch", path?: AbsPath}}], updates?: [{data_patch?: JsonObject, id: string, status?: Status}]}` | `{changed: natnum, refused?: [Refusal], retired: natnum}` | yes |
 | `graph/record` | user | `{collected?: string, commits: [{date: number, seq?: integer, sha: string, subject: Text}], repo: AbsPath, task: string}` | `{ids?: [string]}` | yes |
 | `graph/revert` | user | `{cascade?: boolean, entity?: string, tx?: natnum, ver?: natnum}` | `{blocked?: [integer], listed?: boolean, reverted?: Reverted}` | yes |
-| `graph/scrub` | user | `{}` | `{blocked_by?: string, vacuumed: boolean, wal_truncated: boolean}` | yes |
+| `graph/scrub` | user | `{}` | `{blocked_by?: string, wal_truncated: boolean}` | yes |
 | `graph/settings` | user | `{get?: Empty, set?: {only_user_closes?: boolean, project?: string}}` | `{only_user_closes: boolean}` | yes |
 | `graph/sql` | user | `{deadline_ms?: natnum, params?: [SqlParam], rows?: natnum, sql: string}` | `{columns?: [string], rows?: [[any]], truncated: boolean}` | no |
 | `hello` | user, agent, service | `{client?: string, cwd?: AbsPath, drgnx_version?: string, nonce: Nonce, proof?: Hex64, proto: natnum, records?: natnum, schema?: natnum, session?: string}` | `HelloReply` | no |

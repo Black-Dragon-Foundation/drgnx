@@ -85,6 +85,24 @@ fn ending_a_project_closes_its_store_under_a_held_clone_before_a_reopen() {
     })
 }
 
+/// [D] A project's end ends its history too: the history's thread is joined when `close` returns, so the file is free for
+/// a project opened on it next.
+#[test]
+fn ending_a_project_ends_its_history() {
+    saman::block_on_current(async move {
+        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let root = repo(home.path());
+        let p = open(home.path(), state.path(), &root).await;
+        let h = p.history().await.unwrap();
+        assert!(h.counts().await.is_ok(), "open before the end");
+        p.close().await;
+        assert!(
+            h.counts().await.is_err(),
+            "the project's end ended the history's thread"
+        );
+    })
+}
+
 /// The projects the hub ended so far (`__test_projects_ended`).
 fn ended(c: &mut crate::support::Client, id: u64) -> u64 {
     c.send(serde_json::json!({"id": id, "method": "__test_projects_ended"}));

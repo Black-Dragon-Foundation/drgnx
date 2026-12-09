@@ -23,6 +23,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 use urdr::{Handle, Mode, Store, StoreSpec};
 
@@ -221,8 +222,8 @@ fn next_used(c: &Connection) -> rusqlite::Result<i64> {
 
 /// One fingerprint's cache file.
 pub struct VectorCache {
-    // dropped before the lock: the connection's thread is told to stop first
-    store: Option<Store>,
+    // dropped before the lock: the connection's thread is told to stop first; taken by [`VectorCache::close`]
+    store: Mutex<Option<Store>>,
     handle: Handle,
     path: PathBuf,
     fp_hex: String,
@@ -252,7 +253,7 @@ impl VectorCache {
             schema: None,
         })?;
         Ok(VectorCache {
-            store: Some(store),
+            store: Mutex::new(Some(store)),
             handle,
             path,
             fp_hex: fp_hex.to_string(),
@@ -294,7 +295,7 @@ impl VectorCache {
         }
         let (store, handle) = Store::spawn(spec())?;
         Ok(VectorCache {
-            store: Some(store),
+            store: Mutex::new(Some(store)),
             handle,
             path,
             fp_hex: fp_hex.to_string(),
@@ -687,8 +688,9 @@ impl VectorCache {
 
     /// Stop the cache's thread and close it (and its writer lock). Blocking: not for an async worker (it is safe in
     /// one, the thread is joined from another).
-    pub fn shutdown(mut self) {
-        if let Some(store) = self.store.take() {
+    pub fn shutdown(self) {
+        let taken = saman::lock(&self.store).take();
+        if let Some(store) = taken {
             match saman::spawn_thread("hrafn-cache-shutdown", move || store.shutdown()) {
                 Ok(thread) => {
                     if thread.join().is_err() {
@@ -698,6 +700,24 @@ impl VectorCache {
                 Err(e) => tracing::warn!("the cache could not be shut down: {e}"),
             }
         }
+    }
+
+    /// The cache's thread ends whoever else holds the cache: what is queued to it is written first, then the connection
+    /// closes, and this returns once the thread is gone (the hub's stop). After it every call on the cache is `Closed`.
+    /// A second call finds nothing to do.
+    pub async fn close(&self) {
+        let taken = saman::lock(&self.store).take();
+        if let Some(store) = taken
+            && let Err(e) =
+                saman::spawn_blocking("a vector cache ends", move || store.shutdown()).await
+        {
+            tracing::warn!("a vector cache's end: {e}");
+        }
+    }
+
+    /// Whether [`VectorCache::close`] ended the cache's thread.
+    pub fn is_closed(&self) -> bool {
+        saman::lock(&self.store).is_none()
     }
 }
 

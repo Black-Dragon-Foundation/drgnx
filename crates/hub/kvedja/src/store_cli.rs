@@ -21,7 +21,13 @@ pub enum StoreCommand {
     /// `plan [--json]`: what each store file would do at this binary's numbers; writes nothing.
     Plan { json: bool },
     /// `apply [--accept-loss] [--json]`: open every store file as the update does (the update's step; no hub may run).
-    Apply { accept_loss: bool, json: bool },
+    /// HELD_LOCK_FD (`--held-lock-fd N`, the update's own): the update holds the hub's lock and passed it as descriptor
+    /// N, so this command takes none and lets none go.
+    Apply {
+        accept_loss: bool,
+        json: bool,
+        held_lock_fd: Option<i32>,
+    },
 }
 
 /// `reset NAME [--yes]`, `restore NAME FILE [--yes]`, `plan [--json]` or `apply [--accept-loss] [--json]`.
@@ -30,7 +36,9 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand
     let mut yes = false;
     let mut json = false;
     let mut accept_loss = false;
-    for a in args {
+    let mut held_lock_fd = None;
+    let mut args = args;
+    while let Some(a) = args.next() {
         let a = a
             .into_string()
             .map_err(|_| villa::Error::invalid("store: an argument is not text"))?;
@@ -38,6 +46,17 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand
             "--yes" => yes = true,
             "--json" => json = true,
             "--accept-loss" => accept_loss = true,
+            "--held-lock-fd" => {
+                held_lock_fd = Some(
+                    args.next()
+                        .and_then(|n| n.into_string().ok())
+                        .and_then(|n| n.parse::<i32>().ok())
+                        .filter(|n| *n >= 3)
+                        .ok_or_else(|| {
+                            villa::Error::invalid("store: --held-lock-fd takes a descriptor number")
+                        })?,
+                );
+            }
             w if w.starts_with("--") => {
                 return Err(villa::Error::invalid(format!("store: unknown option {w}")));
             }
@@ -52,7 +71,11 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> villa::Result<StoreCommand
         words.next(),
     ) {
         (Some("plan"), None, None, None) => Ok(StoreCommand::Plan { json }),
-        (Some("apply"), None, None, None) => Ok(StoreCommand::Apply { accept_loss, json }),
+        (Some("apply"), None, None, None) => Ok(StoreCommand::Apply {
+            accept_loss,
+            json,
+            held_lock_fd,
+        }),
         (Some("reset"), Some(name), None, None) => Ok(StoreCommand::Reset { name, yes }),
         (Some("restore"), Some(name), Some(file), None) => Ok(StoreCommand::Restore {
             name,
@@ -131,10 +154,25 @@ pub fn run_with(env: &Env, command: &StoreCommand, terminal: bool) -> i32 {
     let (name, yes) = match command {
         StoreCommand::Reset { name, yes } | StoreCommand::Restore { name, yes, .. } => (name, *yes),
         StoreCommand::Plan { json } => return crate::update::plan::run_plan(env, *json),
-        StoreCommand::Apply { accept_loss, json } => {
-            let _hub = match hold_hub_lock(env, "apply the stores") {
-                Ok(l) => l,
-                Err(why) => return failed(&why),
+        StoreCommand::Apply {
+            accept_loss,
+            json,
+            held_lock_fd,
+        } => {
+            // the update's own: its lock, held across stop, backup, apply and swap, is passed in; ours is a copy of the
+            // descriptor, dropped without an unlock
+            let (_taken, _passed) = match held_lock_fd {
+                Some(fd) => {
+                    let lock = paths::lock_path(&paths::socket_path(env));
+                    match crate::lock::inherited(&lock, *fd) {
+                        Ok(f) => (None, Some(f)),
+                        Err(why) => return failed(&format!("the passed lock: {why}")),
+                    }
+                }
+                None => match hold_hub_lock(env, "apply the stores") {
+                    Ok(l) => (Some(l), None),
+                    Err(why) => return failed(&why),
+                },
             };
             return crate::update::plan::run_apply(env, *accept_loss, *json);
         }
@@ -277,9 +315,25 @@ mod tests {
             words(&["apply", "--accept-loss"]).unwrap(),
             StoreCommand::Apply {
                 accept_loss: true,
-                json: false
+                json: false,
+                held_lock_fd: None
             }
         );
+        assert_eq!(
+            words(&["apply", "--held-lock-fd", "7"]).unwrap(),
+            StoreCommand::Apply {
+                accept_loss: false,
+                json: false,
+                held_lock_fd: Some(7)
+            }
+        );
+        for bad in [
+            &["apply", "--held-lock-fd"][..],
+            &["apply", "--held-lock-fd", "x"],
+            &["apply", "--held-lock-fd", "1"],
+        ] {
+            assert!(words(bad).is_err(), "{bad:?}");
+        }
         assert!(words(&["plan", "work.db"]).is_err());
     }
 
@@ -396,6 +450,7 @@ mod tests {
             &StoreCommand::Apply {
                 accept_loss: true,
                 json: false,
+                held_lock_fd: None,
             },
             false,
         );
@@ -412,7 +467,8 @@ mod tests {
                 &env,
                 &StoreCommand::Apply {
                     accept_loss: true,
-                    json: false
+                    json: false,
+                    held_lock_fd: None
                 },
                 false
             ),
@@ -420,6 +476,85 @@ mod tests {
         );
         crate::lock::acquire(&runstav::paths::lock_path(&socket), &crate::lock::System)
             .expect("the lock is free after the command");
+    }
+
+    fn lock_dir(env: &Env) -> PathBuf {
+        let socket = runstav::paths::socket_path(env);
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        std::fs::set_permissions(
+            socket.parent().unwrap(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        runstav::paths::lock_path(&socket)
+    }
+
+    fn apply_with_fd(env: &Env, fd: i32) -> i32 {
+        run_with(
+            env,
+            &StoreCommand::Apply {
+                accept_loss: true,
+                json: false,
+                held_lock_fd: Some(fd),
+            },
+            false,
+        )
+    }
+
+    #[test]
+    fn an_apply_with_the_updates_lock_takes_none_and_lets_none_go() {
+        use std::os::fd::IntoRawFd;
+        let d = tempfile::tempdir().unwrap();
+        let env = data_env(d.path());
+        let file = work_db_at_19(&env);
+        let path = lock_dir(&env);
+        // the update's lock, held by the parent; the child gets a copy of the descriptor
+        let update = crate::lock::acquire(&path, &crate::lock::System).expect("the update's lock");
+        let fd = update.share().unwrap().into_raw_fd();
+        assert_eq!(apply_with_fd(&env, fd), 0, "the passed lock is the hub's");
+        let schema: String = urdr::Connection::open(&file)
+            .unwrap()
+            .query_row("select value from kv where key = 'schema'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_ne!(schema, "19", "the file went forward");
+        assert!(
+            matches!(
+                crate::lock::holder(&path, &crate::lock::System).unwrap(),
+                crate::lock::Holder::Ratatoskr { .. }
+            ),
+            "the command let the update's lock stay"
+        );
+        drop(update);
+        assert_eq!(
+            crate::lock::holder(&path, &crate::lock::System).unwrap(),
+            crate::lock::Holder::Nobody
+        );
+    }
+
+    #[test]
+    fn an_apply_refuses_a_passed_descriptor_that_is_not_the_held_hub_lock() {
+        use std::os::fd::IntoRawFd;
+        let d = tempfile::tempdir().unwrap();
+        let env = data_env(d.path());
+        let file = work_db_at_19(&env);
+        let path = lock_dir(&env);
+        let before = std::fs::read(&file).unwrap();
+        // a hub holds the lock; the descriptor is another file (nobody holds that one's lock: only the file check refuses)
+        let hub = crate::lock::acquire(&path, &crate::lock::System).unwrap();
+        let other = std::fs::File::open(&file).unwrap().into_raw_fd();
+        assert_eq!(apply_with_fd(&env, other), 1, "not the lock file");
+        // the lock file, open, while a hub holds it through another open file
+        let not_held = std::fs::File::open(&path).unwrap().into_raw_fd();
+        assert_eq!(apply_with_fd(&env, not_held), 1, "another file holds it");
+        // no such descriptor
+        assert_eq!(apply_with_fd(&env, 999), 1, "not open");
+        drop(hub);
+        // the lock file, open, but held by nobody
+        let unheld = std::fs::File::open(&path).unwrap().into_raw_fd();
+        assert_eq!(apply_with_fd(&env, unheld), 1, "nothing holds the lock");
+        assert_eq!(std::fs::read(&file).unwrap(), before, "nothing changed");
     }
 
     #[test]

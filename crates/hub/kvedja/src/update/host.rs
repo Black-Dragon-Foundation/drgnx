@@ -21,9 +21,14 @@ const START: Duration = Duration::from_secs(60);
 /// How long `runner upgrade NAME` may take: the drain, the copy and the canary.
 const UPGRADE: Duration = Duration::from_secs(3600);
 
+/// The descriptor number the hub's lock has in the `store apply` child ([`Host::hold_lock`]).
+const LOCK_FD: i32 = 3;
+
 pub struct RealHost<'a> {
     env: &'a Env,
     json: bool,
+    /// The hub's lock, from [`Host::hold_lock`] to the `start` of a hub: the update is the files' one writer until then.
+    held: std::sync::Mutex<Option<crate::lock::Lock>>,
 }
 
 impl RealHost<'_> {
@@ -147,12 +152,47 @@ impl Host for RealHost<'_> {
     }
 
     fn apply(&self, bin: &Path, accept_loss: bool) -> villa::Result<Vec<Applied>> {
-        let mut args = vec!["store", "apply", "--json"];
+        let lock_fd = LOCK_FD.to_string();
+        let mut args = vec!["store", "apply", "--json", "--held-lock-fd", &lock_fd];
         if accept_loss {
             args.push("--accept-loss");
         }
-        let v = self.json_of(bin, &args, Duration::from_secs(3600), &[0])?;
+        // the child gets the update's lock as it is, and takes none: no hub can start between the backup and the swap
+        let held = {
+            let held = saman::lock(&self.held);
+            let lock = held
+                .as_ref()
+                .ok_or_else(|| villa::Error::invalid("the update does not hold the hub's lock"))?;
+            lock.share()
+                .map_err(|e| villa::Error::io(format!("the hub's lock: {e}")))?
+        };
+        let mut cmd = stofn::proc::Command::new(bin);
+        cmd.args(&args)
+            .deadline(Duration::from_secs(3600))
+            .pass_fd(std::sync::Arc::new(held), LOCK_FD);
+        let out = cmd
+            .output()
+            .map_err(|e| villa::Error::io(format!("{}: {e}", bin.display())))?;
+        if !out.status.success() {
+            return Err(villa::Error::invalid(format!(
+                "{} {} failed: {}",
+                bin.display(),
+                args.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| {
+            villa::Error::invalid(format!("{} {}: {e}", bin.display(), args.join(" ")))
+        })?;
         serde_json::from_value(v).map_err(|e| villa::Error::invalid(format!("store apply: {e}")))
+    }
+
+    fn hold_lock(&self) -> villa::Result<()> {
+        let path = paths::lock_path(&paths::socket_path(self.env));
+        let lock = crate::lock::acquire(&path, &crate::lock::System)
+            .map_err(|e| villa::Error::invalid(format!("the hub's lock cannot be taken: {e:?}")))?;
+        *saman::lock(&self.held) = Some(lock);
+        Ok(())
     }
 
     fn hub(&self) -> Option<HubNow> {
@@ -175,6 +215,8 @@ impl Host for RealHost<'_> {
     }
 
     fn start(&self, layout: &Layout) -> villa::Result<()> {
+        // the files are final: the lock goes, so the hub that starts can take it
+        saman::lock(&self.held).take();
         let out = self.output(
             &self.me(Some(layout)),
             &["ensure", "--timeout", &START.as_secs().to_string()],
@@ -333,6 +375,7 @@ pub fn run(env: &Env, args: &Args) -> i32 {
     let host = RealHost {
         env,
         json: args.json,
+        held: Default::default(),
     };
     let end = super::run(&host, env, &layout, args);
     if args.json {
