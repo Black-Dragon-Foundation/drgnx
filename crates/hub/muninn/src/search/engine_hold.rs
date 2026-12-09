@@ -151,8 +151,9 @@ pub fn busy_reason(names: &[String]) -> Option<String> {
     })
 }
 
-/// Reads a device's free video memory in MiB; none when this way cannot tell.
-pub type FreeFn = std::sync::Arc<dyn Fn(&str) -> Option<u64> + Send + Sync>;
+/// Reads a device's free video memory in MiB; none when this way cannot tell. It runs on a blocking thread, whose token
+/// it gets.
+pub type FreeFn = std::sync::Arc<dyn Fn(&saman::Blocking, &str) -> Option<u64> + Send + Sync>;
 
 /// The free MiB in `nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits` output.
 pub fn parse_nvidia_free(text: &str) -> Option<u64> {

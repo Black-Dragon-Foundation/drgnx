@@ -412,6 +412,16 @@ mod tests {
     //! test-pattern: pure (files in a temp dir).
     use super::*;
 
+    /// Project ID's store of CACHES (text parsers), opened on a blocking thread.
+    async fn opened(caches: &Arc<Caches>, id: &str) -> Arc<CodeStore> {
+        let (c, id) = (caches.clone(), id.to_owned());
+        let parsers = Arc::new(hrafn::chunk::Parsers::text_only());
+        crate::clock::blocking(move |b| c.open_store(b, &id, parsers))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
     /// A store the registry holds open, and the caller's `open` list does not name, is reported through that one open
     /// handle. No second opener runs on its file: that would delete the `building` segment of a merge in flight.
     #[test]
@@ -419,9 +429,7 @@ mod tests {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let caches = Caches::new(dir.path());
-            let store = caches
-                .open_store("proj", Arc::new(hrafn::chunk::Parsers::text_only()))
-                .unwrap();
+            let store = opened(&caches, "proj").await;
             let path = CodeStore::path_of(dir.path(), "proj");
             let building = |c: &rusqlite::Connection| -> i64 {
                 c.query_row(
@@ -436,11 +444,17 @@ mod tests {
             c.execute("insert into ngram_seg(state) values ('building')", [])
                 .unwrap();
             assert_eq!(building(&c), 1);
-            let cache = hrafn::VectorCache::open_writer(
-                dir.path(),
-                &"a".repeat(64),
-                r#"{"model_id":"test-model","dims":4}"#,
-            )
+            let at = dir.path().to_owned();
+            let cache = crate::clock::blocking(move |b| {
+                hrafn::VectorCache::open_writer(
+                    b,
+                    &at,
+                    &"a".repeat(64),
+                    r#"{"model_id":"test-model","dims":4}"#,
+                )
+            })
+            .await
+            .unwrap()
             .unwrap();
             hold_all(&caches, &cache, &[], 1).await.unwrap();
             assert_eq!(building(&c), 1, "the sweep did not open the file again");
@@ -454,19 +468,14 @@ mod tests {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let caches = Caches::new(dir.path());
-            let parsers = || Arc::new(hrafn::chunk::Parsers::text_only());
-            let kept = caches.open_store("kept", parsers()).unwrap();
+            let kept = opened(&caches, "kept").await;
             assert!(
-                !end_if_sole(caches.open_store("kept", parsers()).unwrap())
-                    .await
-                    .unwrap(),
+                !end_if_sole(opened(&caches, "kept").await).await.unwrap(),
                 "another holds it"
             );
             assert!(!kept.is_closed(), "a store another holds stays open");
             assert!(
-                end_if_sole(caches.open_store("lone", parsers()).unwrap())
-                    .await
-                    .unwrap(),
+                end_if_sole(opened(&caches, "lone").await).await.unwrap(),
                 "no other holder"
             );
         });

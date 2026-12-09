@@ -203,7 +203,7 @@ impl Hub {
             &front.settings.current().loaded.values,
         );
         let search = self.search.get().ok_or_else(|| internal("search"))?;
-        let machine = search.machine();
+        let machine = search.machine().await;
         let installs = search.installs().clone();
         let cache = paths::cache_dir(&dirs.env);
         // the assets the install row names: what an earlier install holds (the download skips what it holds)
@@ -364,7 +364,7 @@ impl Hub {
             let settings = super::super::engine_setup::EngineSettings::from_values(
                 &front.settings.current().loaded.values,
             );
-            let machine = search.machine();
+            let machine = search.machine().await;
             let c = cache.clone();
             let resolved = clock::blocking(move || {
                 super::super::engine_setup::resolve(

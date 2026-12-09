@@ -539,10 +539,9 @@ impl Project {
             }
             None => root.clone(),
         };
+        let (caches, sid, parsers) = (spec.caches.clone(), id.clone(), spec.parsers.clone());
         let store = saman::blocking::SQLITE
-            .run("open_store", move |b3| {
-                spec.caches.open_store(b3, &id, spec.parsers)
-            })
+            .run("open_store", move |b| caches.open_store(b, &sid, parsers))
             .await??;
         // another base: the base is built again from it, and every tree re-seeds against it
         let named = base.to_string_lossy().into_owned();
@@ -1794,7 +1793,10 @@ impl Inner {
         let (me, under) = (self.clone(), root.clone());
         let allow = Arc::new(move |p: &str| me.deny.check(&under.join(p)) == Verdict::Allowed);
         // the repo's rules are read for every run, so an edit of `.drgnx/search.toml` takes effect at once
-        let repo = hrafn::files::read_repo(&self.base)?;
+        let base = self.base.clone();
+        let repo = crate::clock::blocking(move |b| hrafn::files::read_repo(b, &base))
+            .await
+            .map_err(|e| std::io::Error::other(e.to_string()))??;
         let cx = hrafn::overlay::Cx {
             store: &self.store,
             tree: t,
@@ -2057,7 +2059,7 @@ impl Inner {
         let _one = self.tier1.lock().await;
         let job = self.clone();
         let rt = tokio::runtime::Handle::current();
-        let r = crate::clock::blocking(move |_b| rt.block_on(job.refresh(cause, listed)))
+        let r = crate::clock::blocking(move |b| rt.block_on(job.refresh(b, cause, listed)))
             .await
             .map_err(io::Error::other)??;
         if r.keys_missing > 0 || r.files_changed > 0 {
@@ -2146,16 +2148,18 @@ impl Inner {
     }
 
     /// Tier 1's pass for CAUSE (none: a first build, a git change when the commit moved since the last pass, else an
-    /// edit), over LISTED or a listing of its own. A listing that fails is the pass's failure, kept in the store.
+    /// edit), over LISTED or a listing of its own. A listing that fails is the pass's failure, kept in the store. It
+    /// runs on a blocking thread (B its token: [`Inner::refresh_locked`] drives it there).
     async fn refresh(
         &self,
+        b: &saman::Blocking,
         cause: Option<Cause>,
         listed: Option<Vec<Listed>>,
     ) -> Result<Refresh, ProjectError> {
         // a row a save wrote after this point is the save's: the pass listed the tree before it
         let mark = self.save_seq.load(std::sync::atomic::Ordering::SeqCst);
         let built = self.store.meta_get(hrafn::index::META_BUILT_FROM).await?;
-        let head = GitCli.head(&self.base).ok();
+        let head = GitCli.head(b, &self.base).ok();
         let cause = cause.unwrap_or(match &built {
             None => Cause::Startup,
             Some(b) if head.as_ref() != Some(b) => Cause::Git,
@@ -2163,17 +2167,17 @@ impl Inner {
         });
         let listed = match listed {
             Some(l) => Ok(l),
-            None => self.list(),
+            None => self.list(b),
         };
         // the files' git recency is read again for the next batch
         {
             let mut r = saman::lock(&self.recency);
             *r = None;
         }
-        let root = eitri::open_path(&self.base, eitri::Kind::Dir)
-            .map_err(|e| io::Error::other(e.to_string()))?;
+        // the pass shares its reader (Sync), so the reader holds no token: eitri's read that follows no link in any
+        // component of the path, on this blocking thread
         let read = |p: &str| {
-            eitri::read_regular(root.fd.as_fd(), Path::new(p), hrafn::files::MAX_FILE_BYTES)
+            eitri::read_file(&self.base.join(p), hrafn::files::MAX_FILE_BYTES)
                 .map_err(|e| io::Error::other(e.to_string()))
         };
         let caches = self.models().await?;
@@ -2417,7 +2421,11 @@ impl Inner {
                 continue;
             }
             // the disk floor holds every source, even for `index now`: tier 2 writes vectors
-            if super::host::below_floor(&self.power_root, &self.state_dir) {
+            let (root, state) = (self.power_root.clone(), self.state_dir.clone());
+            let below = clock::blocking(move |b| super::host::below_floor(b, &root, &state))
+                .await
+                .unwrap_or(false);
+            if below {
                 self.publish(Tier2::Waiting(Wait::DiskFloor));
                 tokio::select! {
                     () = self.wake.notified() => {}
@@ -2428,16 +2436,23 @@ impl Inner {
             // the battery, then the load: they hold the local sources only, and not for `index now`
             let hold = if overriding {
                 None
-            } else if !self
-                .battery_engine
-                .load(std::sync::atomic::Ordering::Relaxed)
-                && power::on_battery(&self.power_root)
-            {
-                Some(Tier2::Waiting(Wait::Battery))
-            } else if super::host::busy(&self.power_root) {
-                Some(Tier2::Waiting(Wait::Load))
             } else {
-                None
+                // the power and the load, read on a blocking thread (a read that did not finish holds nothing)
+                let engine_on_battery = self
+                    .battery_engine
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                let root = self.power_root.clone();
+                clock::blocking(move |b| {
+                    if !engine_on_battery && power::on_battery(b, &root) {
+                        Some(Tier2::Waiting(Wait::Battery))
+                    } else if super::host::busy(b, &root) {
+                        Some(Tier2::Waiting(Wait::Load))
+                    } else {
+                        None
+                    }
+                })
+                .await
+                .unwrap_or(None)
             };
             return (overriding, hold);
         }

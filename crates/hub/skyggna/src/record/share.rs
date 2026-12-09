@@ -18,6 +18,7 @@ use super::{Frame, Imported, Records, RunMeta, RunSnapshot, lock, runkey};
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use zeroize::Zeroizing;
 
 const MAGIC: &[u8] = b"DRSHARE1\n";
@@ -40,10 +41,11 @@ pub struct Exported {
 
 impl Records {
     /// Run ID sealed into the file TO under a one-time key: its share code. Off the hub's workers.
-    pub async fn export_run(&self, id: &str, to: &Path) -> villa::Result<Exported> {
+    pub async fn export_run(self: &Arc<Self>, id: &str, to: &Path) -> villa::Result<Exported> {
         self.written().await;
-        let meta = self
-            .read_meta(id)
+        let (me, at) = (self.clone(), id.to_owned());
+        let meta = crate::clock::blocking(move |b| me.read_meta(b, &at))
+            .await?
             .ok_or_else(|| villa::Error::invalid(format!("no run {id}")))?;
         if meta.start.is_null() && lock(&self.key).is_none() {
             return Err(villa::Error::invalid(format!(
@@ -55,18 +57,25 @@ impl Records {
                 "run {id} is still recording: send it once it has ended"
             )));
         }
-        let frames = self
-            .reader(id)
-            .map_err(|e| villa::Error::invalid(e.to_string()))?
-            .frames();
-        let to = to.to_owned();
-        crate::clock::blocking(move |b| export(b, &meta, &frames, &to))
-            .await
-            .map_err(|e| villa::Error::invalid(e.to_string()))?
+        let (me, at, to) = (self.clone(), id.to_owned(), to.to_owned());
+        crate::clock::blocking(move |b| {
+            let frames = me
+                .reader(b, &at)
+                .map_err(|e| villa::Error::invalid(e.to_string()))?
+                .frames();
+            export(b, &meta, &frames, &to)
+        })
+        .await
+        .map_err(|e| villa::Error::invalid(e.to_string()))?
     }
 
     /// The run in FROM, opened with CODE, added to ROOT's runs read-only: its new id. Off the hub's workers.
-    pub async fn import_run(&self, root: &str, from: &Path, code: &str) -> villa::Result<String> {
+    pub async fn import_run(
+        self: &Arc<Self>,
+        root: &str,
+        from: &Path,
+        code: &str,
+    ) -> villa::Result<String> {
         let key = parse_code(code).ok_or_else(|| {
             villa::Error::invalid("that is not a share code (52 letters and digits 2–7)")
         })?;
@@ -85,7 +94,14 @@ impl Records {
             "r{ms}-{}",
             self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
         );
-        let n = self.list(root).iter().map(|m| m.n).max().unwrap_or(0) + 1;
+        let (me, at) = (self.clone(), root.to_owned());
+        let n = crate::clock::blocking(move |b| me.list(b, &at))
+            .await?
+            .iter()
+            .map(|m| m.n)
+            .max()
+            .unwrap_or(0)
+            + 1;
         let (from_root, to_root) = (meta.root.clone(), root.to_owned());
         let snapshot = match (meta.snapshot.as_ref(), pack) {
             (Some(s), Some(pack)) => {
@@ -164,7 +180,8 @@ impl Records {
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
         let mut new = new;
         new.size = written;
-        self.write_meta(&new);
+        let (me, meta) = (self.clone(), new.clone());
+        crate::clock::blocking(move |b| me.write_meta(b, &meta)).await?;
         self.put(&new);
         Ok(id)
     }

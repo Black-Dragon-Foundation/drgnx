@@ -155,7 +155,7 @@ pub struct Search {
     engine: tokio::sync::Mutex<Option<HeldEngine>>,
     /// The devices every engine of the hub shares.
     devices: Arc<engine_hold::Devices>,
-    machine: std::sync::OnceLock<engine_pick::Machine>,
+    machine: tokio::sync::OnceCell<engine_pick::Machine>,
     /// The usable GPUs beyond the chosen one at the last resolve (the one-time notice offers them).
     extra: Mutex<Vec<engine_pick::EngineDevice>>,
     offer: engine_notice::Offer,
@@ -176,7 +176,7 @@ impl Search {
             builtin: Mutex::new(None),
             engine: tokio::sync::Mutex::new(None),
             devices: Arc::default(),
-            machine: std::sync::OnceLock::new(),
+            machine: tokio::sync::OnceCell::new(),
             extra: Mutex::new(Vec::new()),
             offer: engine_notice::Offer::new(),
             stopped: std::sync::atomic::AtomicBool::new(false),
@@ -244,9 +244,20 @@ impl Search {
         &self.offer
     }
 
-    /// This machine's GPUs and drivers, read once.
-    pub fn machine(&self) -> engine_pick::Machine {
-        self.machine.get_or_init(engine_pick::Machine::read).clone()
+    /// This machine's GPUs and drivers, read once, on a blocking thread (a read that did not finish is tried again by the
+    /// next caller; this one gets an empty machine).
+    pub async fn machine(&self) -> engine_pick::Machine {
+        match self
+            .machine
+            .get_or_try_init(|| crate::clock::blocking(engine_pick::Machine::read))
+            .await
+        {
+            Ok(m) => m.clone(),
+            Err(e) => {
+                tracing::warn!("search: this machine's GPUs were not read: {e}");
+                engine_pick::Machine::default()
+            }
+        }
     }
 
     /// The local engine pool, once CONSENTED (the user consented to the download) and its install row says the GGUF and
@@ -284,7 +295,7 @@ impl Search {
         {
             return h.got.clone().map_err(EmbedError);
         }
-        let machine = self.machine();
+        let machine = self.machine().await;
         let (c, st, assets) = (cache.clone(), settings.clone(), ready.assets.clone());
         let resolved = crate::clock::blocking(move |b| {
             engine_setup::resolve(
@@ -410,7 +421,9 @@ impl Search {
                 systemd: ncpu_systemd.clone(),
                 hold: Some({
                     let probe = Arc::new(engine_hold::Probe::new());
-                    Arc::new(move |d: &str, own: &[i32]| probe.foreign(d, own))
+                    Arc::new(move |b: &saman::Blocking, d: &str, own: &[i32]| {
+                        probe.foreign(b, d, own)
+                    })
                 }),
                 free: Some(Arc::new(engine_hold::free_native)),
                 devices: self.devices.clone(),
@@ -421,14 +434,17 @@ impl Search {
             lanes.push((device, engine, rate));
         }
         let identity = identity.ok_or_else(not_installed)?;
+        // the rates are written in the order they were measured, on the blocking pool (never on the task that measured)
+        let saves = eykt::disk::Ordered::reporting("search:engine-rates", |_, e| {
+            tracing::warn!("search: the engine's rates were not saved: {e}");
+        });
         let on_rate: engine_pool::OnRate = Box::new(move |id, rate| {
             let mut p = saman::lock(&pin);
             let old = p.0.rates.insert(id.to_owned(), rate);
             // kept when it moved by a fifth, not at every batch
-            if old.is_none_or(|o| (o - rate).abs() > o * 0.2)
-                && let Err(e) = p.0.save(&p.1)
-            {
-                tracing::warn!("search: the engine's rates were not saved: {e}");
+            if old.is_none_or(|o| (o - rate).abs() > o * 0.2) {
+                let (now, path) = (p.0.clone(), p.1.clone());
+                saves.push("the engine's rates", move |b| now.save(b, &path));
             }
         });
         let pool = Arc::new(

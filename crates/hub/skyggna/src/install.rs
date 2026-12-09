@@ -230,10 +230,11 @@ pub async fn install(
         }
         Plan::Archive { into, .. } | Plan::File { into, .. } => {
             let staged = stage(plan, tools, source).await?;
+            let done = format!("{into} installed in {}", staged.dest.display());
             saman::blocking::FS
                 .run("commit", move |b| commit(b, &staged))
                 .await??;
-            Ok(format!("{into} installed in {}", staged.dest.display()))
+            Ok(done)
         }
         Plan::Parts(parts) => {
             let mut staged: Vec<Staged> = Vec::new();
@@ -249,25 +250,28 @@ pub async fn install(
                 // nothing is put in place until every part is downloaded, checked and unpacked
                 staged.push(stage(part, tools, source).await?);
             }
-            let mut done: Vec<&Staged> = Vec::new();
-            for s in &staged {
-                if let Err(e) = commit(s) {
-                    for d in done.iter().rev() {
-                        rollback(d);
+            let names = staged
+                .iter()
+                .map(|s| s.into.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            // every part is put in place, or none: a part that fails rolls back the ones before it
+            saman::blocking::FS
+                .run("commit", move |b| {
+                    let mut done: Vec<&Staged> = Vec::new();
+                    for s in &staged {
+                        if let Err(e) = commit(b, s) {
+                            for d in done.iter().rev() {
+                                rollback(b, d);
+                            }
+                            return Err(e);
+                        }
+                        done.push(s);
                     }
-                    return Err(e);
-                }
-                done.push(s);
-            }
-            Ok(format!(
-                "{} installed in {}",
-                staged
-                    .iter()
-                    .map(|s| s.into.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                tools.display()
-            ))
+                    Ok(())
+                })
+                .await??;
+            Ok(format!("{} installed in {}", names, tools.display()))
         }
     }
 }

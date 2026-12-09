@@ -45,7 +45,8 @@ pub async fn open(
     hub_dir: &Path,
     runtime: &urdr::Handle,
 ) -> villa::Result<(urdr::Store, urdr::Handle)> {
-    let (store, kept) = spawn(hub_dir)?;
+    let dir = hub_dir.to_owned();
+    let (store, kept) = crate::clock::blocking(move |b| spawn(b, &dir)).await??;
     carry_over(runtime, &kept).await?;
     Ok((store, kept))
 }
@@ -73,7 +74,11 @@ pub fn spawn(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store,
 /// A test's `search.db` in DIR, beside a `runtime.db` that holds nothing to move.
 #[cfg(test)]
 pub(crate) async fn open_test(dir: &Path) -> (urdr::Store, urdr::Handle) {
-    let (_runtime, handle) = crate::runtime_db::open(dir).unwrap();
+    let at = dir.to_owned();
+    let (_runtime, handle) = crate::clock::blocking(move |b| crate::runtime_db::open(b, &at))
+        .await
+        .unwrap()
+        .unwrap();
     open(dir, &handle).await.unwrap()
 }
 
@@ -273,9 +278,18 @@ mod tests {
 
     /// The hub's start of the stores, as `server.rs` does it: runtime.db, then the kept facts' file.
     async fn start(hub: &Path) -> ((urdr::Store, urdr::Handle), (urdr::Store, urdr::Handle)) {
-        let runtime = crate::runtime_db::open(hub).unwrap();
+        let runtime = runtime_at(hub).await;
         let kept = open(hub, &runtime.1).await.unwrap();
         (runtime, kept)
+    }
+
+    /// HUB's runtime.db, opened on a blocking thread.
+    async fn runtime_at(hub: &Path) -> (urdr::Store, urdr::Handle) {
+        let at = hub.to_owned();
+        crate::clock::blocking(move |b| crate::runtime_db::open(b, &at))
+            .await
+            .unwrap()
+            .unwrap()
     }
 
     /// The hub's end of the two stores: both threads joined, so the next start finds no thread on either file (a dropped
@@ -384,8 +398,11 @@ mod tests {
             c.execute("update meta set value = '2' where key = 'schema'", [])
                 .unwrap();
             drop(c);
+            let at = dir.path().to_owned();
             assert!(
-                spawn(dir.path()).is_err(),
+                crate::clock::blocking(move |b| spawn(b, &at).is_err())
+                    .await
+                    .unwrap(),
                 "a newer source store is refused"
             );
             let c = urdr::Connection::open(dir.path().join("search.db")).unwrap();
@@ -413,7 +430,7 @@ mod tests {
                 ("search.install.m", row),
                 ("vectors.pin.desk", "ab12"),
             ];
-            let runtime = crate::runtime_db::open(hub).unwrap();
+            let runtime = runtime_at(hub).await;
             for (k, v) in old {
                 kv_set(&runtime.1, k, v).await;
             }

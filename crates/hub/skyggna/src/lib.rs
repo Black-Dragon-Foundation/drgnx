@@ -1494,7 +1494,7 @@ impl Debug {
             .ok_or_else(|| villa::Error::invalid(format!("no debug session {id}")))?;
         if let Some(rec) = self.records() {
             let (id, op) = (id.to_owned(), op.clone());
-            rec.later("run step", move |r| r.op(&id, &op));
+            rec.later("run step", move |_, r| r.op(&id, &op));
         }
         if matches!(op, Op::Stop { .. } | Op::Disconnect) {
             for child in self.children(id) {
@@ -1637,12 +1637,21 @@ impl Debug {
                     self.publish_state();
                     if let Some(rec) = self.records() {
                         let (id, stop) = (id.clone(), stop.clone());
-                        rec.later("run stop", move |r| r.stop(&id, &stop));
+                        rec.later("run stop", move |b, r| r.stop(b, &id, &stop));
                     }
                     if let Some(conn) = conn {
                         self.publish_frame(&id, conn, &stop);
-                        let values = self.inner.inline.at_stop(&self.parser_set(), &id, &stop);
-                        self.inner.sink.broadcast("debug-inline", values, None);
+                        // the frame's file is read from disk: on a blocking thread
+                        let (me, set, sid, at) =
+                            (self.clone(), self.parser_set(), id.clone(), stop.clone());
+                        let values = crate::clock::blocking(move |b| {
+                            me.inner.inline.at_stop(b, &set, &sid, &at)
+                        })
+                        .await;
+                        match values {
+                            Ok(v) => self.inner.sink.broadcast("debug-inline", v, None),
+                            Err(e) => tracing::warn!(target: "drgnx::debug", "inline values: {e}"),
+                        }
                     }
                     // the open heap graphs of this session are read again at the new stop
                     if self.inner.heaps.any_of(&id) {
@@ -1800,7 +1809,7 @@ impl Debug {
     async fn ended(&self, id: &str, end: End) {
         if let Some(rec) = self.records() {
             let (id, end) = (id.to_owned(), end.clone());
-            rec.later("run end", move |r| r.end(&id, &end));
+            rec.later("run end", move |b, r| r.end(b, &id, &end));
         }
         self.inner.inline.forget(id);
         let e = lock(&self.inner.state).sessions.remove(id);

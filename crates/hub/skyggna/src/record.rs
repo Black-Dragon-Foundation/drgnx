@@ -428,11 +428,16 @@ impl Records {
         })
     }
 
-    /// F on the recorder after everything queued before it, off the hub's workers (it may write the run files).
-    pub fn later(self: &Arc<Self>, what: &str, f: impl FnOnce(&Arc<Records>) + Send + 'static) {
+    /// F on the recorder after everything queued before it, off the hub's workers (it may write the run files): it
+    /// gets the disk thread's own token.
+    pub fn later(
+        self: &Arc<Self>,
+        what: &str,
+        f: impl FnOnce(&saman::Blocking, &Arc<Records>) + Send + 'static,
+    ) {
         let me = self.clone();
-        self.disk.push(what.to_owned(), move |_b| {
-            f(&me);
+        self.disk.push(what.to_owned(), move |b| {
+            f(b, &me);
             Ok(())
         });
     }
@@ -493,7 +498,33 @@ impl Records {
                 return id;
             }
         };
-        let n = self.list(root).iter().map(|m| m.n).max().unwrap_or(0) + 1;
+        // the run's number, its probes and the tree's head: file and git reads, on a blocking thread
+        let (me, at) = (self.clone(), root.to_owned());
+        let read = crate::clock::blocking(move |b| {
+            let n = me.list(b, &at).iter().map(|m| m.n).max().unwrap_or(0) + 1;
+            let probes: Vec<RunProbe> = me.probes(b, &at, |p| {
+                p.list()
+                    .iter()
+                    .filter(|p| p.enabled)
+                    .map(|p| RunProbe {
+                        id: p.id.clone(),
+                        path: p.path.clone(),
+                        line: p.line,
+                        expr: p.expr.clone(),
+                    })
+                    .collect()
+            });
+            let head = crate::timeline::snapshot::head_of(b, Path::new(&at));
+            (n, probes, head)
+        })
+        .await;
+        let (n, probes, head) = match read {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!(target: "drgnx::debug", "run {id} not recorded: {e}");
+                return id;
+            }
+        };
         let snapshot = self.snapshot(root, &id).await;
         let hash_seed = if probes::lang(&start.adapter_id) == probes::Lang::Python
             && start.request == super::session::Request::Launch
@@ -502,18 +533,6 @@ impl Records {
         } else {
             None
         };
-        let probes: Vec<RunProbe> = self.probes(root, |p| {
-            p.list()
-                .iter()
-                .filter(|p| p.enabled)
-                .map(|p| RunProbe {
-                    id: p.id.clone(),
-                    path: p.path.clone(),
-                    line: p.line,
-                    expr: p.expr.clone(),
-                })
-                .collect()
-        });
         let meta = RunMeta {
             id: id.clone(),
             n,
@@ -528,7 +547,7 @@ impl Records {
             config_hash: launch.config_hash,
             start: launch.start,
             snapshot,
-            head: crate::timeline::snapshot::head_of(Path::new(root)),
+            head,
             unsaved: launch.unsaved,
             hash_seed,
             started: crate::clock::wall_secs(),
@@ -538,14 +557,30 @@ impl Records {
             fork: launch.fork,
             ..RunMeta::default()
         };
-        let file = match RunFile::create(&self.file(&id, "drun"), self.opts.file_cap, &key) {
-            Ok(f) => f,
+        // the run file made and its meta written, on a blocking thread
+        let (me, path, cap, m) = (
+            self.clone(),
+            self.file(&id, "drun"),
+            self.opts.file_cap,
+            meta.clone(),
+        );
+        let made = crate::clock::blocking(move |b| {
+            let f = RunFile::create(b, &path, cap, &key)?;
+            me.write_meta(b, &m);
+            Ok::<_, std::io::Error>(f)
+        })
+        .await;
+        let file = match made {
+            Ok(Ok(f)) => f,
+            Ok(Err(e)) => {
+                tracing::warn!(target: "drgnx::debug", "run {id} not recorded: {e}");
+                return id;
+            }
             Err(e) => {
                 tracing::warn!(target: "drgnx::debug", "run {id} not recorded: {e}");
                 return id;
             }
         };
-        self.write_meta(&meta);
         self.put(&meta);
         let rate = Rate::new((!launch.fork).then(|| probes::cap(&start.adapter_id)));
         lock(&self.live).insert(
@@ -683,12 +718,12 @@ impl Records {
     }
 
     /// A heap graph (`debug/heap`'s answer) read at SESSION's stop EPOCH: kept with that stop, so a past stop shows it.
-    pub fn heap(self: &Arc<Self>, b: &saman::Blocking, session: &str, epoch: u64, graph: Value) {
+    pub fn heap(self: &Arc<Self>, session: &str, epoch: u64, graph: Value) {
         let Some(run) = self.run_of(session) else {
             return;
         };
         let session = session.to_owned();
-        self.later("heap graph", move |r| {
+        self.later("heap graph", move |b, r| {
             let mut live = lock(&r.live);
             let Some(l) = live.get_mut(&run) else { return };
             let Some(&(e, stop)) = l.last_stop.get(&session) else {
@@ -712,12 +747,7 @@ impl Records {
 
     /// SESSION's `output` event BODY: its probe hits are recorded; the event as the console should see it (none when
     /// every line was a hit).
-    pub fn output(
-        self: &Arc<Self>,
-        b2: &saman::Blocking,
-        session: &str,
-        body: &Value,
-    ) -> Option<Value> {
+    pub fn output(self: &Arc<Self>, session: &str, body: &Value) -> Option<Value> {
         let text = body
             .get("output")
             .and_then(Value::as_str)
@@ -727,7 +757,7 @@ impl Records {
             return Some(body.clone());
         }
         if let Some(run) = self.run_of(session) {
-            self.later("probe hits", move |r| r.hits(b2, &run, hits));
+            self.later("probe hits", move |b, r| r.hits(b, &run, hits));
         }
         if rest.is_empty() {
             return None;
@@ -1073,8 +1103,11 @@ impl Records {
 
     /// Runs past their time, and a project's oldest past its cap, removed with their snapshot refs: NOW in seconds
     /// since the epoch. Live, pinned and open-task runs are kept.
-    pub async fn prune(&self, now: f64) -> Vec<String> {
-        let all = self.list("");
+    pub async fn prune(self: &Arc<Self>, now: f64) -> Vec<String> {
+        let me = self.clone();
+        let Ok(all) = crate::clock::blocking(move |b| me.list(b, "")).await else {
+            return vec![];
+        };
         let live: BTreeSet<String> = lock(&self.live).keys().cloned().collect();
         let tasks: BTreeSet<String> = all.iter().filter_map(|m| m.task.clone()).collect();
         let mut open = BTreeSet::new();
@@ -1119,27 +1152,35 @@ impl Records {
             .iter()
             .flat_map(|id| ["drun", "drun.idx", "json"].map(|ext| self.file(id, ext)))
             .collect();
+        // the runs' files and their snapshot refs go, on a blocking thread
+        let kept: Vec<(String, RunSnapshot)> = gone
+            .iter()
+            .filter_map(|id| {
+                let meta = all.iter().find(|m| &m.id == id)?;
+                Some((id.clone(), meta.snapshot.clone()?))
+            })
+            .collect();
         annall::done(
-            crate::clock::blocking(move |_b| {
+            crate::clock::blocking(move |b| {
                 for f in files {
                     annall::done(std::fs::remove_file(f), "std::fs::remove_file");
+                }
+                for (id, s) in kept {
+                    annall::done(
+                        crate::timeline::snapshot::drop_kept(
+                            b,
+                            &s.checkpoints,
+                            &s.source,
+                            &format!("refs/drgnx/debug/{id}"),
+                        ),
+                        "crate::timeline::snapshot::drop_kept",
+                    );
                 }
             })
             .await,
             "the runs' files removed",
         );
         for id in &gone {
-            let meta = all.iter().find(|m| &m.id == id);
-            if let Some(s) = meta.and_then(|m| m.snapshot.as_ref()) {
-                annall::done(
-                    crate::timeline::snapshot::drop_kept(
-                        &s.checkpoints,
-                        &s.source,
-                        &format!("refs/drgnx/debug/{id}"),
-                    ),
-                    "crate::timeline::snapshot::drop_kept",
-                );
-            }
             self.opts.store.gone(id);
         }
         gone

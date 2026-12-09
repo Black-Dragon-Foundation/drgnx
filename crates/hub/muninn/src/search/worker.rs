@@ -674,12 +674,13 @@ impl WorkerEmbedder {
         }
     }
 
-    fn power_mode(&self, b: &saman::Blocking) -> Mode {
-        if power::on_battery(b, &self.spec.power_root) {
-            Mode::Cpu
-        } else {
-            Mode::Auto
-        }
+    /// The power rule's mode: the battery is read on a blocking thread (a read it cannot make counts as mains).
+    async fn power_mode(&self) -> Mode {
+        let root = self.spec.power_root.clone();
+        let battery = crate::clock::blocking(move |b| power::on_battery(b, &root))
+            .await
+            .unwrap_or(false);
+        if battery { Mode::Cpu } else { Mode::Auto }
     }
 
     fn spawn(&self, mode: Mode) -> Result<Live, EmbedError> {
@@ -797,7 +798,11 @@ impl WorkerEmbedder {
                     if let Some(why) = saman::lock(&self.sup).refusal() {
                         return Err(EmbedError(why));
                     }
-                    *live = Some(self.spawn(mode.unwrap_or_else(|| self.power_mode()))?);
+                    let m = match mode {
+                        Some(m) => m,
+                        None => self.power_mode().await,
+                    };
+                    *live = Some(self.spawn(m)?);
                 }
                 let l = live.as_mut().expect("started");
                 let (tx, rx) = oneshot::channel();
@@ -853,7 +858,7 @@ impl WorkerEmbedder {
         let mode = if overriding {
             Mode::Auto
         } else {
-            self.power_mode()
+            self.power_mode().await
         };
         self.call(false, texts, None, Some(mode)).await
     }

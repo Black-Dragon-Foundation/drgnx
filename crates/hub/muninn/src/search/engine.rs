@@ -165,8 +165,9 @@ pub struct SelfCheck {
 }
 
 /// Looks at a device (a llama.cpp device id) for another program using it, given our own engines' pids: the reason it is
-/// held, or none ([`super::engine_hold::Probe::foreign`] on this machine, a test's stand-in in the tests).
-pub type HoldFn = Arc<dyn Fn(&str, &[i32]) -> Option<String> + Send + Sync>;
+/// held, or none ([`super::engine_hold::Probe::foreign`] on this machine, a test's stand-in in the tests). It runs on a
+/// blocking thread, whose token it gets.
+pub type HoldFn = Arc<dyn Fn(&saman::Blocking, &str, &[i32]) -> Option<String> + Send + Sync>;
 
 /// What the engine runs.
 pub struct EngineSpec {
@@ -566,7 +567,7 @@ async fn device_free(spec: &EngineSpec, device: &str) -> Option<u64> {
     spec.devices
         .reading(device, move |b| {
             if let Some(read) = native
-                && let Some(free) = read(&d)
+                && let Some(free) = read(b, &d)
             {
                 return Some(free);
             }
@@ -596,7 +597,7 @@ async fn look(
     if let Some(look) = spec.hold.clone() {
         let own: Vec<i32> = running.map(|(p, _)| p).into_iter().collect();
         let d = device.clone();
-        if let Ok(Some(why)) = crate::clock::blocking(move |_b| look(&d, &own)).await {
+        if let Ok(Some(why)) = crate::clock::blocking(move |b| look(b, &d, &own)).await {
             return Some(why);
         }
     }

@@ -105,11 +105,12 @@ impl Caches {
         if let Some(c) = open.get(&hex) {
             return Ok(c.clone());
         }
-        let c = Arc::new(VectorCache::open_writer(
-            &self.dir,
-            &hex,
-            &id.record.to_json(),
-        )?);
+        // the cache file is opened on a blocking thread
+        let (dir, name, record) = (self.dir.clone(), hex.clone(), id.record.to_json());
+        let c = Arc::new(
+            crate::clock::blocking(move |b| VectorCache::open_writer(b, &dir, &name, &record))
+                .await??,
+        );
         for store in repo_stores(&self.state) {
             c.register(&store).await?;
         }

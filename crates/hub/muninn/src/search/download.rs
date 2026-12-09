@@ -225,11 +225,12 @@ async fn receive(
         // a fresh start: whatever a failed run left is gone
         eitri::fs::write_async(part, b"").await.map_err(disk)?;
     }
-    let mut out = fs::File::from_std(
-        eitri::fs::append_async(part, have == 0)
-            .await
-            .map_err(disk)?,
-    );
+    // the file is opened on a blocking thread; the writes are async
+    let (at, fresh) = (part.to_owned(), have == 0);
+    let opened = crate::clock::blocking(move |b| eitri::fs::append(b, at, fresh))
+        .await
+        .map_err(|e| disk(std::io::Error::other(e.to_string())))?;
+    let mut out = fs::File::from_std(opened.map_err(disk)?);
     let ended = loop {
         match stalls(response.chunk()).await {
             Err(e) => break Err(e),

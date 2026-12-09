@@ -540,8 +540,12 @@ async fn index(
     root: &Path,
     models: &[&VectorCache],
 ) -> villa::Result<Vec<hrafn::Listed>> {
-    let listed = hrafn::list(root, &GitCli, &Config::default(), &|_| true)
-        .map_err(|e| villa::Error::invalid(format!("listing {}: {e}", root.display())))?;
+    let at = root.to_path_buf();
+    let listed = crate::clock::blocking(move |b| {
+        hrafn::list(b, &at, &GitCli, &Config::default(), &|_| true)
+    })
+    .await?
+    .map_err(|e| villa::Error::invalid(format!("listing {}: {e}", root.display())))?;
     let base = root.to_path_buf();
     hrafn::refresh(
         store,
@@ -1025,7 +1029,8 @@ fn run_set(
         let Ok(v) = asked else {
             return none();
         };
-        let now = |p: &str| eitri::fs::read_to_string(b, base.join(p)).ok();
+        // the rerank shares this reader across threads (Sync), so it cannot hold the token: eitri's capped read
+        let now = |p: &str| eitri::read_string(&base.join(p), eitri::fs::MAX_TEXT).ok();
         rt.block_on(hrafn::rerank::search_reranked(
             &store,
             q,

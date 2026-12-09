@@ -91,7 +91,14 @@ pub async fn install_with(
     if consent.model != asset.id() || consent.bytes != asset.total_bytes() {
         return Err(DownloadError::NoConsent);
     }
-    if let Some(exe) = installed(asset, dir) {
+    let (a, at) = (*asset, dir.to_owned());
+    let there = crate::clock::blocking(move |b| installed(b, &a, &at))
+        .await
+        .map_err(|e| {
+            tracing::warn!("engine install: {e}");
+            DownloadError::Disk
+        })?;
+    if let Some(exe) = there {
         progress(asset.total_bytes());
         return Ok(exe);
     }

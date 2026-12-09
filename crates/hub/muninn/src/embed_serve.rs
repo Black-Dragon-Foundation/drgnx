@@ -545,7 +545,9 @@ pub async fn start(
     let (token_sha, token) = match kept {
         Some(sha) => (sha, None),
         None => {
-            let (t, sha) = mint_token(&spec.dir)
+            let dir = spec.dir.clone();
+            let (t, sha) = crate::clock::blocking(move |b| mint_token(b, &dir))
+                .await?
                 .map_err(|e| villa::Error::invalid(format!("{}: {e}", spec.dir.display())))?;
             (sha, Some(t))
         }
@@ -553,8 +555,10 @@ pub async fn start(
     let (acceptor, cert_sha256) = if spec.plain {
         (None, None)
     } else {
-        let (cert, key) =
-            certificate(&spec.dir, addr.ip()).map_err(|e| villa::Error::invalid(e.to_string()))?;
+        let (dir, ip) = (spec.dir.clone(), addr.ip());
+        let (cert, key) = crate::clock::blocking(move |b| certificate(b, &dir, ip))
+            .await?
+            .map_err(|e| villa::Error::invalid(e.to_string()))?;
         let fp = key_hex(&sha256(cert.as_ref()));
         let config = rustls::ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::ring::default_provider(),

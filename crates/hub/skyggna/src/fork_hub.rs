@@ -191,6 +191,34 @@ impl Forks {
         self.inner.runs.run(b, id)
     }
 
+    /// Recorded run ID for a task: read on a blocking thread; a run that is not there is an error.
+    async fn recorded_on(&self, id: &str) -> villa::Result<RunInfo> {
+        let (runs, at) = (self.inner.runs.clone(), id.to_owned());
+        crate::clock::blocking(move |b| runs.run(b, &at))
+            .await?
+            .ok_or_else(|| villa::Error::not_found(format!("no recorded run {id}")))
+    }
+
+    /// The sealer's launcher of ADAPTER for a task ([`Sealer::launcher`]), made on a blocking thread.
+    async fn launcher_on(
+        &self,
+        adapter: &'static str,
+        run: &RunInfo,
+        tree: &Path,
+        config: &Value,
+        tmp: &Path,
+    ) -> villa::Result<Arc<dyn Launcher>> {
+        let (sealer, run, tree, config, tmp) = (
+            self.inner.sealer.clone(),
+            run.clone(),
+            tree.to_owned(),
+            config.clone(),
+            tmp.to_owned(),
+        );
+        crate::clock::blocking(move |b| sealer.launcher(b, adapter, &run, &tree, &config, &tmp))
+            .await?
+    }
+
     /// The fork ASK makes: checked, its tree made and run in the background (`debug-fork` says how it goes).
     pub fn fork(&self, b: &saman::Blocking, ask: Ask) -> villa::Result<Made> {
         let run = self
@@ -246,11 +274,7 @@ impl Forks {
         let me = self.clone();
         let run_id = run.to_owned();
         Box::pin(async move {
-            let run = me
-                .inner
-                .runs
-                .run(&run_id)
-                .ok_or_else(|| villa::Error::not_found(format!("no recorded run {run_id}")))?;
+            let run = me.recorded_on(&run_id).await?;
             match fork::check(&run, &At::Stop(stop), me.inner.sealed, true) {
                 Ok(_) => {}
                 Err(Refused::No(w) | Refused::Ask(w)) => return Err(villa::Error::refused(w)),
@@ -317,12 +341,7 @@ impl Forks {
         let me = self.clone();
         let run_id = run.to_owned();
         Box::pin(async move {
-            let run = me
-                .inner
-                .runs
-                .run(&run_id)
-                .ok_or_else(|| format!("no recorded run {run_id}"))
-                .map_err(|e| villa::Error::invalid(e.to_string()))?;
+            let run = me.recorded_on(&run_id).await?;
             if !me.inner.sealed {
                 return Err(villa::Error::invalid(
                     "runs in a sealed tree are Linux and macOS only",
@@ -366,10 +385,7 @@ impl Forks {
             let id = me.next_id("r");
             let tmp = me.inner.trees.scratch(&id)?;
             let r = async {
-                let launcher = me
-                    .inner
-                    .sealer
-                    .launcher(adapter, &run, &tree, &config, &tmp)?;
+                let launcher = me.launcher_on(adapter, &run, &tree, &config, &tmp).await?;
                 let mut start = Start {
                     name: format!("Run of {} in {}", run.id, tree.display()),
                     adapter_id: ty,
@@ -495,12 +511,7 @@ impl Forks {
             for (rel, _) in &files {
                 relative(rel)?;
             }
-            let info = me
-                .inner
-                .runs
-                .run(&run_id)
-                .ok_or_else(|| format!("no recorded run {run_id}"))
-                .map_err(|e| villa::Error::invalid(e.to_string()))?;
+            let info = me.recorded_on(&run_id).await?;
             let id = me.next_id("x");
             let tree = me.inner.trees.make(&info, &id).await?;
             let r = async {
@@ -632,23 +643,29 @@ impl Forks {
             .parent()
             .ok_or_else(|| villa::Error::invalid("the fork's tree has no folder"))?
             .join("tmp");
-        let launcher = self
-            .inner
-            .sealer
-            .launcher(adapter, run, tree, &config, &tmp)?;
+        let launcher = self.launcher_on(adapter, run, tree, &config, &tmp).await?;
         let into = |p: &str| fork::into_tree(p, root, tree);
         let mut target_t = target.clone();
         target_t.path = into(&target.path);
-        target_t.recorded = target
-            .landing
-            .and_then(|i| self.inner.runs.capture(&run.id, i));
-        // the run's own passes of the line tell which locals change from pass to pass
-        let passes: Vec<Value> = run
+        // the landing's capture and the run's own passes of the line (they tell which locals change from pass to
+        // pass): read from the run file on a blocking thread
+        let indexes: Vec<u64> = run
             .stops
             .iter()
             .filter(|s| s.path == target.path && s.line == target.line)
-            .filter_map(|s| self.inner.runs.capture(&run.id, s.index))
+            .map(|s| s.index)
             .collect();
+        let (runs, rid, landing) = (self.inner.runs.clone(), run.id.clone(), target.landing);
+        let (recorded, passes) = crate::clock::blocking(move |b| {
+            let recorded = landing.and_then(|i| runs.capture(b, &rid, i));
+            let passes: Vec<Value> = indexes
+                .into_iter()
+                .filter_map(|i| runs.capture(b, &rid, i))
+                .collect();
+            (recorded, passes)
+        })
+        .await?;
+        target_t.recorded = recorded;
         target_t.varying = fork::varying(&passes);
         target_t.anyway = ask.anyway;
         // a trace's probes first: a line takes one breakpoint, and on a line the run also probes, the trace's is the one

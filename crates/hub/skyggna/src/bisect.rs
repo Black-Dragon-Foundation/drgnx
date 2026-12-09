@@ -194,7 +194,7 @@ pub enum Ending {
 
 /// Runs the predicate in a folder.
 pub trait Prober: Send + Sync {
-    fn run(&self, b: &saman::Blocking, dir: &Path) -> BoxFut<'static, Outcome>;
+    fn run(&self, dir: &Path) -> BoxFut<'static, Outcome>;
     /// Stop every run (a cancel).
     fn cancel(&self);
 }
@@ -214,6 +214,7 @@ pub struct Hunk {
 
 /// The trees and the slots' folders: ROOT the checkpoints folder, SOURCE the staging folder whose shadow repository
 /// holds the states' trees, WORK the bisect's own folder (`slot-N` in it).
+#[derive(Clone)]
 pub struct Stage {
     pub root: PathBuf,
     pub source: PathBuf,
@@ -447,9 +448,16 @@ pub async fn narrow(
         let Some(set) = need else {
             return got;
         };
-        let picked: Vec<&Hunk> = set.iter().map(|i| &hunks[*i]).collect();
-        let tree = stage.with_hunks(good, &picked);
-        let o = match tree.and_then(|t| stage.restore(NARROW, &t)) {
+        // the narrowed tree is made and restored on a blocking thread (git)
+        let (st, g) = (stage.clone(), good.to_owned());
+        let picked: Vec<Hunk> = set.iter().map(|i| hunks[*i].clone()).collect();
+        let made = crate::clock::blocking(move |b| {
+            let refs: Vec<&Hunk> = picked.iter().collect();
+            st.with_hunks(b, &g, &refs)
+                .and_then(|t| st.restore(b, NARROW, &t))
+        })
+        .await;
+        let o = match made.and_then(|r| r) {
             Ok(dir) => run(dir).await,
             Err(e) => Outcome::Skip(e.message().to_owned()),
         };
@@ -634,12 +642,12 @@ impl Bisect {
                 flaky.push(self.states[i].id.clone());
             }
         }
-        let (st, g, b) = (
+        let (st, g, bt) = (
             self.stage.clone(),
             self.states[last_good].tree.clone(),
             self.states[bad].tree.clone(),
         );
-        let diff = crate::clock::blocking(move |b| st.diff(b, &g, &b))
+        let diff = crate::clock::blocking(move |b| st.diff(b, &g, &bt))
             .await
             .ok()
             .and_then(Result::ok)
