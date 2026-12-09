@@ -299,6 +299,10 @@ async fn child_pid_file(hub: &mut Child, p: &Path) -> String {
     });
     let ended = async {
         let status = hub.wait().await;
+        // the file may be written and the hub ended between two looks of the wait above: one look at the end
+        if let Ok(pid) = eitri::fs::read_to_string(p) {
+            return pid;
+        }
         panic!(
             "the drill's hub ended before it wrote its child's pid: {status:?}\n{}",
             stderr.get()
@@ -307,7 +311,7 @@ async fn child_pid_file(hub: &mut Child, p: &Path) -> String {
     timeout(LIMIT, async {
         tokio::select! {
             s = file => s,
-            () = ended => unreachable!("the branch panics"),
+            s = ended => s,
         }
     })
     .await
@@ -335,6 +339,9 @@ fn a_hub_killed_with_sigkill_leaves_a_group_that_the_next_start_reaps_once() {
         })
         .await
         .unwrap();
+        // the drill's stdin is held until the kill: `Child::wait` closes the stdin it still holds, and the drill ends at
+        // once on a closed stdin (the wait below starts before the drill wrote its pid file)
+        let _drill_stdin = hub.take_stdin();
         let hub_group = Group(hub.id());
         let pid: i32 = child_pid_file(&mut hub, &dir.path().join("child.pid"))
             .await
