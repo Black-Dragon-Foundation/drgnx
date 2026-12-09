@@ -132,19 +132,71 @@ fn a_refused_intent_writes_nothing_to_the_models() {
 /// same steps holds (the state rule: restarts are the reseed at the end).
 #[test]
 fn the_rules_hold_over_random_intents_on_the_tafl_models() {
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+
+    /// How long the whole walk may take: a walk that hangs fails the test in seconds, and names where it stopped.
+    const BOUND: Duration = Duration::from_secs(30);
+    /// Lets the test thread know the walk's thread ended, whether it returned or panicked.
+    struct Done(Arc<(Mutex<bool>, Condvar)>);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            *saman::lock(&self.0.0) = true;
+            self.0.1.notify_all();
+        }
+    }
+    let progress = Arc::new(Mutex::new(String::from("not started")));
+    let done = Arc::new((Mutex::new(false), Condvar::new()));
+    let (walk_progress, walk_done) = (progress.clone(), done.clone());
+    let walk = saman::spawn_thread("test:walk", move || {
+        let _done = Done(walk_done);
+        walk(&walk_progress);
+    })
+    .expect("the walk's thread");
+    let g = saman::lock(&done.0);
+    let (_g, r) = done
+        .1
+        .wait_timeout_while(g, BOUND, |ended| !*ended)
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(!r.timed_out(), "the walk hung: {}", saman::lock(&progress));
+    walk.join().unwrap_or_else(|e| std::panic::resume_unwind(e));
+}
+
+/// The random walk of [`the_rules_hold_over_random_intents_on_the_tafl_models`]; PROGRESS says where it is (a hang
+/// names the seed, the step and the intents before it).
+fn walk(progress: &std::sync::Mutex<String>) {
     for seed in 1..=6u64 {
         let (_sb, mut e) = engine();
         let mut plain = sim::start(&decls());
         let m = seeded(&mut e, &plain);
         let (mut rng_plain, mut rng_models) = (Rng::new(seed), Rng::new(seed));
+        let mut intents: Vec<sim::Kind> = Vec::new();
         for i in 0..60 {
             let before = plain.clone();
+            *saman::lock(progress) = format!("seed {seed} step {i}, plain run, after {intents:?}");
             let step = sim::step(&mut plain, &mut rng_plain);
+            intents.push(step.kind);
+            *saman::lock(progress) = format!(
+                "seed {seed} step {i} ({:?}), on the models, after {intents:?}",
+                step.kind
+            );
             let snap = m.snapshot(&mut e);
             let (step2, ch) = transact(&snap, |d| Ok(sim::step(d, &mut rng_models)))
                 .expect("a step never refuses");
+            *saman::lock(progress) = format!(
+                "seed {seed} step {i} ({:?}), writing the models, after {intents:?}",
+                step2.kind
+            );
             m.write(&mut e, &snap, &ch);
+            *saman::lock(progress) = format!(
+                "seed {seed} step {i} ({:?}), reading the models back, after {intents:?}",
+                step2.kind
+            );
             let now = m.snapshot(&mut e).read();
+            *saman::lock(progress) = format!(
+                "seed {seed} step {i} ({:?}), checking the rules, after {intents:?}",
+                step2.kind
+            );
             assert_eq!(
                 now, plain,
                 "seed {seed} step {i}: the models differ from a plain run"
