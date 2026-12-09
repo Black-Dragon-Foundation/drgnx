@@ -19,6 +19,10 @@ mod eitri {
 }
 
 // the call lacks the token: rustc reads `path` as the token and `text` as the path, so an E0277 comes with the E0061
-pub fn put(b: &saman::Blocking, path: impl AsRef<Path>, text: impl AsRef<[u8]>) -> std::io::Result<()> {
+pub fn put(
+    b: &saman::Blocking,
+    path: impl AsRef<Path>,
+    text: impl AsRef<[u8]>,
+) -> std::io::Result<()> {
     eitri::fs::write(b, path, text)
 }
