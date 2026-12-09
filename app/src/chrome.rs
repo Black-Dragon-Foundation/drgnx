@@ -91,6 +91,14 @@ fn key(part: &str) -> DedupTag {
 /// error, as a formula past its budget is.
 const PROBE_BUDGET: Duration = Duration::from_millis(250);
 
+/// The title of every command of the registry, by id: a control a part builds with no name is named by its command's.
+fn command_titles() -> villa::Result<std::collections::HashMap<String, String>> {
+    Ok(bod::Registry::linked()?
+        .list()
+        .map(|c| (c.id.0.clone(), c.title.clone()))
+        .collect())
+}
+
 /// The model types the parts read.
 fn expose_all(docs: &mut Documents) {
     docs.expose::<TitleRow>();
@@ -146,12 +154,18 @@ impl ChromeDocs {
         let mut docs = Documents::new();
         expose_all(&mut docs);
         let mut builtin = Lua::new(e, &mut docs, Trust::Builtin)?;
+        let titles = command_titles()?;
+        builtin.set_command_titles(titles.clone());
         for (part, src) in PARTS {
             builtin.load_source(e, &mut docs, &source_name(part), src)?;
         }
         let (user, dir) = match mode {
             Mode::Shipped => (None, None),
-            Mode::Overrides(dir) => (Some(Lua::new(e, &mut docs, Trust::User)?), Some(dir)),
+            Mode::Overrides(dir) => {
+                let user = Lua::new(e, &mut docs, Trust::User)?;
+                user.set_command_titles(titles);
+                (Some(user), Some(dir))
+            }
         };
         let mut me = ChromeDocs {
             docs,
@@ -283,22 +297,29 @@ impl ChromeDocs {
         self.load_part(e, &part)
     }
 
-    /// Why the part PART at PATH may not run, or none. The file loads in a scratch state (its own documents, its own
-    /// Luau), and the part's first presentation runs there on a model with no data, through the code a window runs: a
-    /// control with no name, a build that fails or runs past [`PROBE_BUDGET`] is the answer. The running state is never
-    /// touched. A file that does not load at all is the real load's to report. A part with no model of its own to show
-    /// (the window, the tabs, the notices) has no first presentation to run.
-    fn probe(e: &mut Engine, part: &str, path: &Path) -> Option<String> {
+    /// Why the part PART at PATH may not run, or none. The file loads in a scratch state: its own engine (with the model
+    /// it shows), its own documents and its own Luau, all dropped when the check ends, so the app's engine gets nothing.
+    /// The part's first presentation runs there on a model with no data, through the code a window runs: a control with
+    /// no name, a build that fails or runs past [`PROBE_BUDGET`] is the answer. The running state is never touched. A file
+    /// that does not load at all is the real load's to report. A part with no model of its own to show (the window, the
+    /// tabs, the notices) has no first presentation to run.
+    pub fn probe(app: &Engine, part: &str, path: &Path) -> Option<String> {
+        if !matches!(
+            part,
+            "title_row" | "status_bar" | "breadcrumb" | "dock_header"
+        ) {
+            return None;
+        }
+        let mut e = Engine::new(app.pool(), Arc::new(crate::displays::Clock));
         let mut docs = Documents::new();
         expose_all(&mut docs);
-        let mut lua = Lua::new(e, &mut docs, Trust::User).ok()?;
-        lua.load(e, &mut docs, path).ok()?;
+        let mut lua = Lua::new(&mut e, &mut docs, Trust::User).ok()?;
+        lua.load(&mut e, &mut docs, path).ok()?;
         let said = match part {
-            "title_row" => first_presentation::<TitleRow>(e, &mut docs, &lua),
-            "status_bar" => first_presentation::<StatusBar>(e, &mut docs, &lua),
-            "breadcrumb" => first_presentation::<Crumbs>(e, &mut docs, &lua),
-            "dock_header" => first_presentation::<DockHeader>(e, &mut docs, &lua),
-            _ => return None,
+            "title_row" => first_presentation::<TitleRow>(&mut e, &mut docs, &lua),
+            "status_bar" => first_presentation::<StatusBar>(&mut e, &mut docs, &lua),
+            "breadcrumb" => first_presentation::<Crumbs>(&mut e, &mut docs, &lua),
+            _ => first_presentation::<DockHeader>(&mut e, &mut docs, &lua),
         };
         said.into_iter().next()
     }

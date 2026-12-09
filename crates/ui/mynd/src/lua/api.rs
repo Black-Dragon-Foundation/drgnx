@@ -514,13 +514,13 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
                 },
                 _ => None,
             };
-            // a control with no name is never built nameless: the command's id names it, and the problem is kept for the
-            // caller (a load of the part refuses it; a later build says it in a notice)
+            // a control with no name is never built nameless: its command's title names it, and the problem is kept for
+            // the caller (a load of the part refuses it; a later build says it in a notice)
             let label = if label.trim().is_empty() {
                 ctx.note(format!(
                     "The icon button for `{cmd}` has no name: give `ui.icon_button` a label."
                 ));
-                cmd.clone()
+                ctx.title_of(&cmd)
             } else {
                 label
             };

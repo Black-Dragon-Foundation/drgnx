@@ -184,6 +184,11 @@ impl Lua {
             .map_err(|e| lua_err("The proxies' sweep", &e))
     }
 
+    /// The commands' titles by id: a control built with no name is named by its command's title.
+    pub fn set_command_titles(&self, titles: std::collections::HashMap<String, String>) {
+        self.ctx.set_titles(titles);
+    }
+
     /// What went wrong in the builds of this state that could not raise it (an icon button with no name, a presentation
     /// that failed or ran past its budget), since the last call.
     pub fn take_problems(&self) -> Vec<String> {

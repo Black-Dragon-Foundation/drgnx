@@ -82,6 +82,8 @@ pub(crate) struct Ctx {
     /// What went wrong in builds that have nowhere to report it (a list's item, a presentation, an empty name): the
     /// owner of the state takes them ([`Ctx::take_problems`]).
     problems: RefCell<Vec<String>>,
+    /// The commands' titles by id (the registry's), for a control built with no name.
+    titles: RefCell<HashMap<String, String>>,
     /// The proxies' metamethods: made once.
     index: Function,
     newindex: Function,
@@ -143,6 +145,7 @@ impl Ctx {
             deadline,
             limit,
             problems: RefCell::new(Vec::new()),
+            titles: RefCell::new(HashMap::new()),
             index,
             newindex,
             len,
@@ -155,6 +158,20 @@ impl Ctx {
         if !p.contains(&what) {
             p.push(what);
         }
+    }
+
+    /// The titles of the commands by id.
+    pub fn set_titles(&self, titles: HashMap<String, String>) {
+        *self.titles.borrow_mut() = titles;
+    }
+
+    /// Command CMD's title, or its id when the registry has none.
+    pub fn title_of(&self, cmd: &str) -> String {
+        self.titles
+            .borrow()
+            .get(cmd)
+            .cloned()
+            .unwrap_or_else(|| cmd.to_owned())
     }
 
     /// The problems noted since the last call.

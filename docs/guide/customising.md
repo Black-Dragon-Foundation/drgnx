@@ -20,6 +20,12 @@ Put a file with the part's name in the `chrome` folder of your config folder (se
 - An edit applies at once. drgnx watches the folder, so there is nothing to restart.
 - A file that does not load changes nothing. The part that ran before keeps running (an older good file, or the shipped
   part), and one notice gives the Luau error with its line. When the next edit loads, the notice goes away.
+- Before a part runs, drgnx tries it once on an empty model, in a scratch copy of the UI, for at most a quarter of a
+  second. A part that fails there, runs too long, or has an icon button with no name (`ui.icon_button` needs a label,
+  because a screen reader reads it) does not load: the notice says which button.
+- A problem that shows only when the part runs on real data (a segment that fails, a label that is empty only later)
+  does not stop the part. The failing block is skipped, an unnamed button gets the title of its command as its name,
+  and one notice says what went wrong.
 - A file whose name is no part is not loaded. One notice says so.
 - The folder does not need to exist when drgnx starts. When you make it, the files in it load.
 
