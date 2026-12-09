@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use spor::WriterKind;
 
-use crate::common::{files, insert, person, put, remove, repo, store, text, tip, tree_files};
+use crate::common::{Ins, files, insert, person, put, remove, repo, store, text, tip, tree_files};
 
 fn p(s: &str) -> PathBuf {
     PathBuf::from(s)
@@ -124,7 +124,18 @@ fn ingest_pull_adds_each_change_once() {
         let r = repo(&dir.path().join("repo"));
         let c1 = bru::snapshot(b, &r, &mut st1, s1, None, "c1").unwrap();
         let parents = tip(b, &mut st1, s1, f1);
-        insert(b, &mut st1, s1, ada, f1, 6, "BETA-", parents);
+        insert(
+            b,
+            &mut st1,
+            s1,
+            ada,
+            Ins {
+                doc: f1,
+                pos: 6,
+                text: "BETA-",
+                parents,
+            },
+        );
         let c2 = bru::snapshot(b, &r, &mut st1, s1, Some(c1), "c2").unwrap();
 
         let mut st2 = store(b, &dir.path().join("store2"));
@@ -213,7 +224,18 @@ fn materialise_writes_only_changed_files() {
         let ino = |n: &str| std::fs::metadata(root.join(n)).unwrap().ino();
         let (ia, ib, ic) = (ino("a.txt"), ino("d/b.txt"), ino("c.txt"));
         let parents = tip(b, &mut st, s, a);
-        insert(b, &mut st, s, ada, a, 3, "!", parents);
+        insert(
+            b,
+            &mut st,
+            s,
+            ada,
+            Ins {
+                doc: a,
+                pos: 3,
+                text: "!",
+                parents,
+            },
+        );
         let second = bru::materialise(b, &mut st, s, &root).unwrap();
         assert_eq!((second.files, second.removed), (1, 0));
         assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"aaa!");
@@ -277,10 +299,12 @@ fn ingest_during_typing_loses_no_keystroke() {
                 &mut st,
                 s,
                 ada,
-                doc,
-                13 * k,
-                &format!("[u{k:02}]"),
-                parents,
+                Ins {
+                    doc,
+                    pos: 13 * k,
+                    text: &format!("[u{k:02}]"),
+                    parents,
+                },
             );
             parents = vec![id];
         }

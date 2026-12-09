@@ -85,17 +85,29 @@ pub fn put(
     doc
 }
 
-/// An insert by `w` at `pos`, after `parents`. Its id.
+/// An insert into a document, as [`insert`] takes it (as `bru::By` holds who ingests): `text` at `pos` of `doc`,
+/// after `parents`.
+pub struct Ins<'a> {
+    pub doc: DocId,
+    pub pos: usize,
+    pub text: &'a str,
+    pub parents: Vec<EventId>,
+}
+
+/// The insert `ins` by `w`. Its id.
 pub fn insert(
     b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
     w: WriterId,
-    doc: DocId,
-    pos: usize,
-    text: &str,
-    parents: Vec<EventId>,
+    ins: Ins<'_>,
 ) -> EventId {
+    let Ins {
+        doc,
+        pos,
+        text,
+        parents,
+    } = ins;
     let seq = st.next_seq(b, s, w).expect("a seq");
     let ev = event(
         w,

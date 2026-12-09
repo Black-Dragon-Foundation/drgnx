@@ -661,29 +661,35 @@ impl Ctx {
                     }
                 };
                 run_pass(
-                    b,
                     &root,
                     &plan,
                     (&live, &planned),
                     &mut evicting,
-                    &mut || sg::df(&root),
-                    &mut io_full10_now,
-                    &policy,
+                    &mut sg::Means {
+                        b,
+                        df: &mut || sg::df(&root).map_err(statvfs_error),
+                        io_full10: &mut io_full10_now,
+                        policy: &policy,
+                        log: &mut log_outcome,
+                    },
                 )
             }
             None => run_pass(
-                b,
                 &root,
                 &plan,
                 (&live, &planned),
                 &mut |items: &[sg::Going]| going.extend_from_slice(items),
-                &mut || self.platform.df(&root),
-                &mut || {
-                    self.platform
-                        .machine(b, epoch_s(), &self.limits)
-                        .map_or(0.0, |m| m.psi.io_full10)
+                &mut sg::Means {
+                    b,
+                    df: &mut || self.platform.df(&root).map_err(statvfs_error),
+                    io_full10: &mut || {
+                        self.platform
+                            .machine(b, epoch_s(), &self.limits)
+                            .map_or(0.0, |m| m.psi.io_full10)
+                    },
+                    policy: &policy,
+                    log: &mut log_outcome,
                 },
-                &policy,
             ),
         };
         Some(GuardOut {
@@ -1103,18 +1109,37 @@ impl<W: Write + 'static> Serve<W> {
     }
 }
 
-/// PLAN carried out on ROOT's register, LIVE kept. The hub hears the artifacts that go first (EVICTING, artifact
-/// placement spec §7.2), and the pins it sent meanwhile (`pins.json`, which the loop writes at each `pins`) are read
-/// again at each removal.
+/// A `statvfs` that failed, as the guard's `df` reports it.
+fn statvfs_error(e: std::io::Error) -> villa::Error {
+    villa::Error::io(format!("statvfs: {e}"))
+}
+
+/// The log line of one outcome of the disk guard.
+fn log_outcome(e: &Evicted) {
+    match &e.refused {
+        None => annall::eline!(
+            "sleipnir serve: the disk guard removed {} ({} bytes, {})",
+            e.id,
+            e.bytes,
+            e.why.text()
+        ),
+        Some(why) => annall::eline!(
+            "sleipnir serve: the disk guard kept {} ({}): {why}",
+            e.id,
+            e.why.text()
+        ),
+    }
+}
+
+/// PLAN carried out on ROOT's register with M, LIVE kept. The hub hears the artifacts that go first (EVICTING,
+/// artifact placement spec §7.2), and the pins it sent meanwhile (`pins.json`, which the loop writes at each `pins`)
+/// are read again at each removal.
 fn run_pass(
-    b: &saman::Blocking,
     root: &Path,
     plan: &[fplan::Evict],
     (live, planned): (&BTreeSet<String>, &PlanPins),
     evicting: &mut dyn FnMut(&[sg::Going]),
-    df: &mut dyn FnMut() -> std::io::Result<Df>,
-    io: &mut dyn FnMut() -> f64,
-    policy: &DiskPolicy,
+    m: &mut sg::Means<'_>,
 ) -> Vec<Evicted> {
     let Ok(mut reg) = Register::open(root) else {
         return vec![];
@@ -1142,28 +1167,7 @@ fn run_pass(
         pins: &added,
         evicting,
     };
-    sg::carry_out_told(
-        b,
-        &mut reg,
-        plan,
-        &mut told,
-        &mut || df().map_err(|e| villa::Error::io(format!("statvfs: {e}"))),
-        io,
-        policy,
-        &mut |e| match &e.refused {
-            None => annall::eline!(
-                "sleipnir serve: the disk guard removed {} ({} bytes, {})",
-                e.id,
-                e.bytes,
-                e.why.text()
-            ),
-            Some(why) => annall::eline!(
-                "sleipnir serve: the disk guard kept {} ({}): {why}",
-                e.id,
-                e.why.text()
-            ),
-        },
-    )
+    sg::carry_out_told(&mut reg, plan, &mut told, m)
 }
 
 #[cfg(test)]

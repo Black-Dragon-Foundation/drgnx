@@ -660,14 +660,16 @@ mod guard {
 
     fn apply(b: &saman::Blocking, reg: &mut Register, plan: &[Evict]) -> Vec<guard::Evicted> {
         guard::carry_out(
-            b,
             reg,
             plan,
             &|_| false,
-            &mut || Ok(low()),
-            &mut || 0.0,
-            &policy(),
-            &mut |_| {},
+            &mut guard::Means {
+                b,
+                df: &mut || Ok(low()),
+                io_full10: &mut || 0.0,
+                policy: &policy(),
+                log: &mut |_| {},
+            },
         )
     }
 

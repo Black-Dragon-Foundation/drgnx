@@ -226,6 +226,17 @@ pub struct Pool {
     cap: u64,
 }
 
+/// One trim of a pool folder ([`Pool::trim`]): the caller's blocking token B (a trim removes files), the output's
+/// RULE, the CAP in bytes, the UNREAD_DAYS that override the rule's (none: the rule's), and NOW. A function at the
+/// argument limit carries the token in its context.
+pub struct TrimPass<'a> {
+    pub b: &'a saman::Blocking,
+    pub rule: &'a TrimDecl,
+    pub cap: u64,
+    pub unread_days: Option<u32>,
+    pub now: u64,
+}
+
 /// A folder `select` chose and holds.
 struct Picked {
     n: u32,
@@ -499,39 +510,26 @@ impl Pool {
             return Ok(());
         }
         drop(gate);
-        self.trim_held(b, &l.dir, t, self.cap, None, now)
-            .map(|_| ())
+        let how = TrimPass {
+            b,
+            rule: t,
+            cap: self.cap,
+            unread_days: None,
+            now,
+        };
+        self.trim_held(&l.dir, &how).map(|_| ())
     }
 
-    /// Trims folder N of K's partition, unless a job holds it: files under `t.dirs` unread for `unread_days` (the
-    /// rule's when none) go; over CAP bytes the `drop_order` entries go in order, or everything when the
-    /// output has no rule. Returns the bytes freed; the folder stays.
-    pub fn trim(
-        &mut self,
-        b: &saman::Blocking,
-        k: &PoolSlot,
-        n: u32,
-        t: &TrimDecl,
-        cap: u64,
-        unread_days: Option<u32>,
-        now: u64,
-    ) -> villa::Result<u64> {
+    /// Trims folder N of K's partition as HOW says, unless a job holds it: files under the rule's `dirs` unread for
+    /// HOW's `unread_days` (the rule's when none) go; over HOW's cap the `drop_order` entries go in order, or everything
+    /// when the output has no rule. Returns the bytes freed; the folder stays.
+    pub fn trim(&mut self, k: &PoolSlot, n: u32, how: &TrimPass<'_>) -> villa::Result<u64> {
         let dir = self.partition(k).join(format!("o{n}"));
-        Ok(self
-            .trim_dir(b, &dir, t, cap, unread_days, now)?
-            .unwrap_or(0))
+        Ok(self.trim_dir(&dir, how)?.unwrap_or(0))
     }
 
     /// `trim` of the folder DIR; none when a job holds it.
-    fn trim_dir(
-        &self,
-        b: &saman::Blocking,
-        dir: &Path,
-        t: &TrimDecl,
-        cap: u64,
-        unread_days: Option<u32>,
-        now: u64,
-    ) -> villa::Result<Option<u64>> {
+    fn trim_dir(&self, dir: &Path, how: &TrimPass<'_>) -> villa::Result<Option<u64>> {
         let part = dir.parent().unwrap_or(dir);
         let gate = eitri::open_lock(std::path::Path::new(&part.join("lock")), 0o600)
             .map_err(|e| io_err("its lock", e))?;
@@ -545,19 +543,18 @@ impl Pool {
         }
         // held now: a borrow takes another folder while this one is trimmed
         drop(gate);
-        self.trim_held(b, dir, t, cap, unread_days, now).map(Some)
+        self.trim_held(dir, how).map(Some)
     }
 
     /// `trim` of the folder DIR, which the caller holds exclusively: the bytes freed.
-    fn trim_held(
-        &self,
-        b: &saman::Blocking,
-        dir: &Path,
-        t: &TrimDecl,
-        cap: u64,
-        unread_days: Option<u32>,
-        now: u64,
-    ) -> villa::Result<u64> {
+    fn trim_held(&self, dir: &Path, how: &TrimPass<'_>) -> villa::Result<u64> {
+        let TrimPass {
+            b,
+            rule: t,
+            cap,
+            unread_days,
+            now,
+        } = *how;
         let data = dir.join("data");
         let before = blocks_bytes(&data);
         let days = u64::from(unread_days.unwrap_or(t.unread_days));
@@ -1176,7 +1173,14 @@ mod tests {
             let (n, path) = (l.n, l.path.clone());
             p.release(b, l, "w1", &tree).unwrap();
             // the cap holds one of them: `release` goes first, and `debug` stays once the folder is under the cap
-            p.trim(b, &k, n, &t, 100 * 1024, None, now).unwrap();
+            let how = |cap| TrimPass {
+                b,
+                rule: &t,
+                cap,
+                unread_days: None,
+                now,
+            };
+            p.trim(&k, n, &how(100 * 1024)).unwrap();
             assert!(
                 !path.join("release").exists(),
                 "the first of the drop order went"
@@ -1186,7 +1190,7 @@ mod tests {
                 "the second stays: the folder is under the cap"
             );
             // a cap nothing fits under takes both, in order
-            p.trim(b, &k, n, &t, 0, None, now).unwrap();
+            p.trim(&k, n, &how(0)).unwrap();
             assert!(!path.join("debug").exists());
             assert!(path.exists(), "never removed");
         })
@@ -1211,7 +1215,14 @@ mod tests {
             write(&l.path, "deps/old", "x");
             set_times(&l.path.join("deps/old"), (now - 30 * DAY) as i64);
             // a running job's folder is never trimmed
-            let freed = p.trim(b, &k, l.n, &t, 0, Some(1), now).unwrap();
+            let how = TrimPass {
+                b,
+                rule: &t,
+                cap: 0,
+                unread_days: Some(1),
+                now,
+            };
+            let freed = p.trim(&k, l.n, &how).unwrap();
             assert_eq!(freed, 0);
             assert!(l.path.join("deps/old").exists());
         })

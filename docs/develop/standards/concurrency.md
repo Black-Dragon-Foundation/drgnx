@@ -68,6 +68,10 @@ async task has none:
   the sync all run on `FS` (the sync `append` gives the open file).
 - A function that calls a helper takes the token too: pass it down, never make a new one. A sync function that an async
   caller needs runs through a blocking class (`saman::blocking::FS.run("why", move |b| f(b, …)).await`).
+- A function at the argument limit (clippy's `too_many_arguments`) carries the token in its context: the struct of
+  what it works on gets a `b: &'a saman::Blocking` field (sleipnir's `admit::Here`, `guard::Means`,
+  `outputs::TrimPass`). Where no such context exists, group the arguments that belong together into one. Never raise
+  the limit or add an `allow`.
 - A read of `/proc` never waits on a disk and needs no token (`eitri::read_under_string(Path::new("/proc"), …)`).
 - `cargo xtask fix blocking` rewrites the call sites (docs/develop/standards/README.md, "The fixer").
 

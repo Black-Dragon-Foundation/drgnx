@@ -78,20 +78,30 @@ pub struct Admitted {
     pub why: forseti::SizeWhy,
 }
 
-/// Admits OFFER on the machine of PLATFORM at NOW under LIMITS for SCHEDULER, whose running jobs are OURS and whose
-/// last start was LAST. Under the machine's admission lock it reads the machine (the others' live reservations
-/// included), asks `forseti::admit`, sizes the grant and writes the reservation, held by this process (PID with its
-/// start time) until the attempt's job-exec takes it over.
-pub fn admit(
-    b: &saman::Blocking,
-    probe: &dyn Platform,
-    limits: &Limits,
-    scheduler: &str,
-    ours: &[RunningJob],
-    last: LastStart,
-    now: u64,
-    offer: &Offer,
-) -> Result<Admitted, Refused> {
+/// The machine as an admission or a grow reads it: the caller's blocking token (the platform's reads are files and
+/// processes), the PROBE that reads it, the LIMITS, the SCHEDULER whose reservations these are, its running jobs OURS,
+/// and NOW. A function at the argument limit carries the token in its context.
+pub struct Here<'a> {
+    pub b: &'a saman::Blocking,
+    pub probe: &'a dyn Platform,
+    pub limits: &'a Limits,
+    pub scheduler: &'a str,
+    pub ours: &'a [RunningJob],
+    pub now: u64,
+}
+
+/// Admits OFFER on the machine HERE, whose scheduler's last start was LAST. Under the machine's admission lock it
+/// reads the machine (the others' live reservations included), asks `forseti::admit`, sizes the grant and writes the
+/// reservation, held by this process (PID with its start time) until the attempt's job-exec takes it over.
+pub fn admit(here: &Here<'_>, last: LastStart, offer: &Offer) -> Result<Admitted, Refused> {
+    let Here {
+        b,
+        probe,
+        limits,
+        scheduler,
+        ours,
+        now,
+    } = *here;
     let rs = probe.reservations();
     rs.with_admit_lock(|| {
         let mut m = probe
@@ -188,20 +198,23 @@ impl HeadHere {
     }
 }
 
-/// Grows G's job when [`resize::grow`] says so, under the machine's admission lock: the budget is the machine's as
-/// it is now (the others' live reservations and OURS counted), APPLY carries the grow out, and the job's reservation
-/// (held by SCHEDULER) then holds the share it added, so no scheduler admits into it. None: no grow; a grow APPLY
-/// couldn't carry out leaves the reservation as it was.
+/// Grows G's job when [`resize::grow`] says so, under the admission lock of the machine HERE: the budget is the
+/// machine's as it is now (the others' live reservations and HERE's running jobs counted), APPLY carries the grow out,
+/// and the job's reservation (held by HERE's scheduler) then holds the share it added, so no scheduler admits into it.
+/// None: no grow; a grow APPLY couldn't carry out leaves the reservation as it was.
 pub fn grow(
-    b: &saman::Blocking,
-    probe: &dyn Platform,
-    limits: &Limits,
-    scheduler: &str,
-    ours: &[RunningJob],
-    now: u64,
+    here: &Here<'_>,
     g: &Grow,
     apply: impl FnOnce(&Resize) -> villa::Result<()>,
 ) -> Result<Option<Resize>, Refused> {
+    let Here {
+        b,
+        probe,
+        limits,
+        scheduler,
+        ours,
+        now,
+    } = *here;
     let rs = probe.reservations();
     rs.with_admit_lock(|| {
         let mut m = probe
@@ -364,6 +377,26 @@ mod tests {
         }
     }
 
+    /// The machine of PLATFORM for SCHEDULER under LIMITS at NOW, our running jobs OURS, read with the test thread's
+    /// token B.
+    fn here<'a>(
+        b: &'a saman::Blocking,
+        platform: &'a LinuxPlatform,
+        limits: &'a Limits,
+        scheduler: &'a str,
+        ours: &'a [RunningJob],
+        now: u64,
+    ) -> Here<'a> {
+        Here {
+            b,
+            probe: platform,
+            limits,
+            scheduler,
+            ours,
+            now,
+        }
+    }
+
     /// [B] through the gate: the admission lock is the gate. While another holder has it, an offer's admission waits
     /// and writes nothing; once it is free the offer is admitted and its reservation is on file with the grant's
     /// reserve, so another scheduler's next admission counts it and is refused for room.
@@ -392,13 +425,8 @@ mod tests {
                         probes_running: 0,
                     };
                     tx.send(admit(
-                        b,
-                        &lp(&p2),
-                        &limits(),
-                        "drgnx-hubA",
-                        &[],
+                        &here(b, &lp(&p2), &limits(), "drgnx-hubA", &[], 1000),
                         LastStart::default(),
-                        1000,
                         &offer,
                     ))
                     .unwrap();
@@ -441,13 +469,8 @@ mod tests {
                 probes_running: 0,
             };
             let refused = admit(
-                b,
-                &lp(&other),
-                &limits(),
-                "drgnx-hubB",
-                &[],
+                &here(b, &lp(&other), &limits(), "drgnx-hubB", &[], 1000),
                 LastStart::default(),
-                1000,
                 &offer,
             )
             .unwrap_err();
@@ -466,13 +489,8 @@ mod tests {
             };
             assert!(
                 admit(
-                    b,
-                    &lp(&other),
-                    &limits(),
-                    "drgnx-hubB",
-                    &[],
+                    &here(b, &lp(&other), &limits(), "drgnx-hubB", &[], 1000),
                     LastStart::default(),
-                    1000,
                     &offer
                 )
                 .is_ok()
@@ -503,13 +521,8 @@ mod tests {
                 probes_running: 0,
             };
             let grant = admit(
-                b,
-                &lp(&p),
-                &limits(),
-                "drgnx-hubA",
-                &[],
+                &here(b, &lp(&p), &limits(), "drgnx-hubA", &[], 1000),
                 LastStart::default(),
-                1000,
                 &offer,
             )
             .unwrap()
@@ -543,14 +556,13 @@ mod tests {
                 head: None,
             };
             let held = || rs.read_others("nobody")[0].reserve_mib;
-            let grown = grow(b, &lp(&p), &limits(), "drgnx-hubA", &ours, now, &g, |_| {
-                Ok(())
-            })
-            .unwrap();
+            let (platform, lim) = (lp(&p), limits());
+            let at = here(b, &platform, &lim, "drgnx-hubA", &ours, now);
+            let grown = grow(&at, &g, |_| Ok(())).unwrap();
             assert_eq!(grown.as_ref().map(|r| r.to_mib), Some(5120));
             assert_eq!(held(), 4096 + 1024);
             // an apply that fails holds nothing more
-            let failed = grow(b, &lp(&p), &limits(), "drgnx-hubA", &ours, now, &g, |_| {
+            let failed = grow(&at, &g, |_| {
                 Err(villa::Error::unavailable("podman update: no"))
             });
             assert!(failed.unwrap_err().why.contains("podman update"));
@@ -567,12 +579,7 @@ mod tests {
                 expires: now + 600,
             })
             .unwrap();
-            assert_eq!(
-                grow(b, &lp(&p), &limits(), "drgnx-hubA", &ours, now, &g, |_| Ok(
-                    ()
-                )),
-                Ok(None)
-            );
+            assert_eq!(grow(&at, &g, |_| Ok(())), Ok(None));
         })
         .unwrap();
     }
@@ -598,13 +605,8 @@ mod tests {
                 probes_running: 0,
             };
             admit(
-                b,
-                &lp(&p),
-                &limits(),
-                "drgnx-hubA",
-                &[],
+                &here(b, &lp(&p), &limits(), "drgnx-hubA", &[], 1000),
                 LastStart::default(),
-                1000,
                 &offer,
             )
             .unwrap();
@@ -638,9 +640,11 @@ mod tests {
                     reservation: reservation_job("a1", 1),
                     head,
                 };
-                grow(b, &lp(&p), &limits(), "drgnx-hubA", &ours, now, &g, |_| {
-                    Ok(())
-                })
+                grow(
+                    &here(b, &lp(&p), &limits(), "drgnx-hubA", &ours, now),
+                    &g,
+                    |_| Ok(()),
+                )
                 .unwrap()
                 .map(|r| r.to_mib)
             };
@@ -695,13 +699,9 @@ mod tests {
                         "disk_free_gb": 400, "disk_total_gb": 475, "mem_available_mib": 8192}"#;
         facts(quiet);
         assert_eq!(
-            admit(b,
-                &lp(&p),
-                &real,
-                "drgnx-hubA",
-                &[],
+            admit(
+                &here(b, &lp(&p), &real, "drgnx-hubA", &[], 1000),
                 LastStart::default(),
-                1000,
                 &offer("q1")
             )
             .map(|_| ()),
@@ -711,13 +711,9 @@ mod tests {
         // the facts are the machine: low disk in them is refused under §4.8's stop floor (20 GB), as on a real runner
         facts(&quiet.replace("\"disk_free_gb\": 400", "\"disk_free_gb\": 19"));
         assert_eq!(
-            admit(b,
-                &lp(&p),
-                &real,
-                "drgnx-hubA",
-                &[],
+            admit(
+                &here(b, &lp(&p), &real, "drgnx-hubA", &[], 1000),
                 LastStart::default(),
-                1000,
                 &offer("q2")
             )
             .unwrap_err()
@@ -726,13 +722,9 @@ mod tests {
         );
         // a broken facts file is a loud refusal, never the host's figures
         facts("{");
-        let e = admit(b,
-            &lp(&p),
-            &real,
-            "drgnx-hubA",
-            &[],
+        let e = admit(
+            &here(b, &lp(&p), &real, "drgnx-hubA", &[], 1000),
             LastStart::default(),
-            1000,
             &offer("q3"),
         )
         .unwrap_err();
@@ -751,13 +743,9 @@ mod tests {
             "\"mem_available_mib\": 8192",
             "\"mem_available_mib\": 8192, \"on_ac\": false",
         ));
-        let e = admit(b,
-            &lp(&wp),
-            &ws,
-            "drgnx-hubA",
-            &[],
+        let e = admit(
+            &here(b, &lp(&wp), &ws, "drgnx-hubA", &[], 1000),
             LastStart::default(),
-            1000,
             &offer("q4"),
         )
         .unwrap_err();

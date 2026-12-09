@@ -318,17 +318,14 @@ pub(super) fn prepare(
         keys: spec.keys.iter().cloned().collect::<BTreeSet<_>>(),
         ..Ctx::default()
     };
+    let using = Using {
+        b: b2,
+        store: &store,
+        spec,
+        job_dir: dir,
+    };
     for u in &spec.artifacts {
-        use_of(
-            b2,
-            &store,
-            spec,
-            u,
-            &mut image,
-            &mut uses,
-            &mut ctx.arts,
-            dir,
-        )?;
+        use_of(&using, u, &mut image, &mut uses, &mut ctx.arts)?;
     }
     // the caches, by role
     let outputs_dir = dir.join(OUTPUTS_DIR);
@@ -515,17 +512,31 @@ fn host_stage(
     })
 }
 
-/// One use of an artifact by the job: a read-only mount, or the image the job runs in.
+/// The job whose artifact uses [`use_of`] resolves: the caller's blocking token B (an image use asks podman), the
+/// runner's STORE, the job's SPEC and its folder JOB_DIR. A function at the argument limit carries the token in its
+/// context.
+struct Using<'a> {
+    b: &'a saman::Blocking,
+    store: &'a Store,
+    spec: &'a JobSpec,
+    job_dir: &'a Path,
+}
+
+/// One use U of an artifact by the job of J: a read-only mount (into USES, its path inside in ARTS), or the IMAGE the
+/// job runs in.
 fn use_of(
-    b: &saman::Blocking,
-    store: &Store,
-    spec: &JobSpec,
+    j: &Using<'_>,
     u: &ArtifactUse,
     image: &mut ImageRef,
     uses: &mut Vec<UseMount>,
     arts: &mut BTreeMap<String, String>,
-    job_dir: &Path,
 ) -> villa::Result<()> {
+    let Using {
+        b,
+        store,
+        spec,
+        job_dir,
+    } = *j;
     let project = spec.project.as_str();
     if !name_ok(&u.name) {
         return Err(bad(format!(
@@ -1338,7 +1349,13 @@ mod tests {
             let mounts = |u: ArtifactUse| {
                 let (mut image, mut uses, mut arts) =
                     (ImageRef::Name("job".into()), vec![], BTreeMap::new());
-                use_of(b, &store, &spec, &u, &mut image, &mut uses, &mut arts, &dir).map(|()| uses)
+                let using = Using {
+                    b,
+                    store: &store,
+                    spec: &spec,
+                    job_dir: &dir,
+                };
+                use_of(&using, &u, &mut image, &mut uses, &mut arts).map(|()| uses)
             };
             let m = mounts(use_("cow", None)).unwrap();
             assert!(

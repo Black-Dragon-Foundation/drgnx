@@ -104,21 +104,30 @@ fn floor_of(step: u8, policy: &DiskPolicy) -> Option<u64> {
     }
 }
 
-/// Carries out PLAN on REG's runner folder under POLICY (runner disk spec §6.1). Steps 1 and 3 re-read DF (plus the
-/// trash not yet emptied) before each removal and stop once their floor is met; steps 4 to 6 wait while IO_FULL10 is
-/// above `pace-io`, at most `pace-max`. Each item is re-checked first: one not in the register, an `unknown` one, one
-/// LIVE names, one whose lock a job holds or one behind a link is kept, `Refuse` recorded. A folder goes into trash
-/// ([`trash`]) and is emptied ([`empty`]); an image goes by podman. Every outcome goes to LOG and is returned.
+/// What a pass reads and tells while it carries a plan out: the caller's blocking token B (a removal is file and podman
+/// work), DF and IO_FULL10 (the disk's free space and IO stall, read again at each removal), the POLICY, and LOG, which
+/// takes each outcome. A function at the argument limit carries the token in its context.
+pub struct Means<'a> {
+    pub b: &'a saman::Blocking,
+    pub df: &'a mut dyn FnMut() -> villa::Result<Df>,
+    pub io_full10: &'a mut dyn FnMut() -> f64,
+    pub policy: &'a DiskPolicy,
+    pub log: &'a mut dyn FnMut(&Evicted),
+}
+
+/// Carries out PLAN on REG's runner folder with M (runner disk spec §6.1). Steps 1 and 3 re-read M's `df` (plus the
+/// trash not yet emptied) before each removal and stop once their floor is met; steps 4 to 6 wait while M's
+/// `io_full10` is above `pace-io`, at most `pace-max`. Each item is re-checked first: one not in the register, an
+/// `unknown` one, one LIVE names, one whose lock a job holds or one behind a link is kept, `Refuse` recorded. A folder
+/// goes into trash ([`trash`]) and is emptied ([`empty`]); an image goes by podman. Every outcome goes to M's `log` and
+/// is returned.
 pub fn carry_out(
-    b2: &saman::Blocking,
     reg: &mut Register,
     plan: &[fplan::Evict],
     live: &dyn Fn(&str) -> bool,
-    df: &mut dyn FnMut() -> villa::Result<Df>,
-    io_full10: &mut dyn FnMut() -> f64,
-    policy: &DiskPolicy,
-    log: &mut dyn FnMut(&Evicted),
+    m: &mut Means<'_>,
 ) -> Vec<Evicted> {
+    let (b2, policy) = (m.b, m.policy);
     let mut out = Vec::new();
     // the steps whose floor is met: their other removals are skipped
     let mut met: BTreeSet<u8> = BTreeSet::new();
@@ -129,7 +138,7 @@ pub fn carry_out(
             if met.contains(&e.step) {
                 continue;
             }
-            last = last.take().or_else(|| df().ok());
+            last = last.take().or_else(|| (m.df)().ok());
             if !last.is_some_and(|d| d.avail < floor) {
                 met.insert(e.step);
                 continue;
@@ -149,7 +158,7 @@ pub fn carry_out(
             ),
             Some((item, _)) => {
                 if (4..=6).contains(&e.step) {
-                    pace(io_full10, policy);
+                    pace(m.io_full10, policy);
                 }
                 let refused = if live(&e.id) {
                     refuse(reg, &e.id, e, "in use");
@@ -157,10 +166,10 @@ pub fn carry_out(
                 } else {
                     // what the filesystem gives back is the `df` delta around the removal, not the item's measured
                     // size (on btrfs `st_blocks` counts shared extents twice)
-                    let before = last.take().or_else(|| df().ok());
+                    let before = last.take().or_else(|| (m.df)().ok());
                     match remove_one(b2, reg, &e.id, e, &|id| remove_image(b2, id)) {
                         Ok(()) => {
-                            let after = df().ok();
+                            let after = (m.df)().ok();
                             freed = before
                                 .zip(after)
                                 .map(|(b, a)| a.avail.saturating_sub(b.avail));
@@ -190,7 +199,7 @@ pub fn carry_out(
             refused,
             freed,
         };
-        log(&done);
+        (m.log)(&done);
         out.push(done);
     }
     out
@@ -210,17 +219,13 @@ pub struct Told<'a> {
     pub evicting: &'a mut dyn FnMut(&[Going]),
 }
 
-/// [`carry_out`], and the hub is told (TOLD): the plan's artifact items go out in one `evicting` before any removal, and
-/// an item that a pin added since the plan names `active` or `queued` is refused at its removal.
+/// [`carry_out`] with M, and the hub is told (TOLD): the plan's artifact items go out in one `evicting` before any
+/// removal, and an item that a pin added since the plan names `active` or `queued` is refused at its removal.
 pub fn carry_out_told(
-    b: &saman::Blocking,
     reg: &mut Register,
     plan: &[fplan::Evict],
     told: &mut Told,
-    df: &mut dyn FnMut() -> villa::Result<Df>,
-    io_full10: &mut dyn FnMut() -> f64,
-    policy: &DiskPolicy,
-    log: &mut dyn FnMut(&Evicted),
+    m: &mut Means<'_>,
 ) -> Vec<Evicted> {
     let going: Vec<Going> = plan
         .iter()
@@ -238,7 +243,7 @@ pub fn carry_out_told(
             names(&p.active, id) || names(&p.queued, id)
         }
     };
-    carry_out(b, reg, plan, &now_live, df, io_full10, policy, log)
+    carry_out(reg, plan, &now_live, m)
 }
 
 /// Item ID planned for EVICT: `Doomed` (from `Kept`; one already `Doomed` stays). Any other state refuses: a held item
@@ -946,14 +951,16 @@ mod tests {
                 avail: GB,
             };
             let done = carry_out_told(
-                b,
                 &mut reg,
                 &p,
                 &mut told,
-                &mut || Ok(below),
-                &mut calm,
-                &pol(),
-                &mut |_| {},
+                &mut Means {
+                    b,
+                    df: &mut || Ok(below),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
             );
             assert_eq!(
                 heard.into_inner(),
@@ -983,14 +990,16 @@ mod tests {
                 avail: GB,
             };
             let done = carry_out_told(
-                b,
                 &mut reg,
                 &p,
                 &mut told,
-                &mut || Ok(below),
-                &mut calm,
-                &pol(),
-                &mut |_| {},
+                &mut Means {
+                    b,
+                    df: &mut || Ok(below),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
             );
             let art = done
                 .iter()
@@ -1018,14 +1027,16 @@ mod tests {
                 avail: GB,
             };
             let done = carry_out(
-                b,
                 &mut reg,
                 &p,
                 &|_| false,
-                &mut || Ok(below),
-                &mut calm,
-                &pol(),
-                &mut |_| {},
+                &mut Means {
+                    b,
+                    df: &mut || Ok(below),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
             );
             let art = done.iter().find(|d| d.id == id).expect("its outcome");
             assert!(art.refused.is_some(), "{art:?}");
@@ -1056,14 +1067,16 @@ mod tests {
             };
             let mut reads = vec![high(), high(), below];
             let done = carry_out(
-                b,
                 &mut reg,
                 &p,
                 &|_| false,
-                &mut || Ok(reads.pop().unwrap()),
-                &mut calm,
-                &pol(),
-                &mut |_| {},
+                &mut Means {
+                    b,
+                    df: &mut || Ok(reads.pop().unwrap()),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
             );
             assert_eq!(done.len(), 1);
             assert_eq!(done[0].refused, None);
@@ -1075,14 +1088,16 @@ mod tests {
             assert_eq!(left, 2);
             // a df that fails stops the floor's removals too
             let again = carry_out(
-                b,
                 &mut reg,
                 &p[1..],
                 &|_| false,
-                &mut || Err(villa::Error::io("statvfs")),
-                &mut calm,
-                &pol(),
-                &mut |_| {},
+                &mut Means {
+                    b,
+                    df: &mut || Err(villa::Error::io("statvfs")),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
             );
             assert!(again.is_empty());
         })
@@ -1156,14 +1171,16 @@ mod tests {
             // jobs start: steps 4 to 6 wait
             assert!(plan_pass(&reg, &p, &pass_at(400 * GB, false), &pins).is_empty());
             let done = carry_out(
-                b,
                 &mut reg,
                 &plan,
                 &|_| false,
-                &mut || Ok(high()),
-                &mut calm,
-                &p,
-                &mut |_| {},
+                &mut Means {
+                    b,
+                    df: &mut || Ok(high()),
+                    io_full10: &mut calm,
+                    policy: &p,
+                    log: &mut |_| {},
+                },
             );
             assert_eq!(done.len(), 1);
             assert_eq!(done[0].refused, None);
@@ -1450,14 +1467,16 @@ mod tests {
                 .collect();
             let mut logged = Vec::new();
             let done = carry_out(
-                b,
                 &mut reg,
                 &order,
                 &|id| id.ends_with(":live"),
-                &mut || Ok(low()),
-                &mut calm,
-                &pol(),
-                &mut |e| logged.push(e.clone()),
+                &mut Means {
+                    b,
+                    df: &mut || Ok(low()),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |e| logged.push(e.clone()),
+                },
             );
             drop((reader, builder));
             assert_eq!(done, logged, "every outcome is logged");
@@ -1568,14 +1587,16 @@ mod tests {
                 .map(|id| ordered(id))
                 .collect();
             let done = carry_out(
-                b,
                 &mut reg,
                 &order,
                 &|_| false,
-                &mut || Ok(low()),
-                &mut calm,
-                &pol(),
-                &mut |_| {},
+                &mut Means {
+                    b,
+                    df: &mut || Ok(low()),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
             );
             let refused: Vec<&str> = done
                 .iter()
@@ -1641,14 +1662,16 @@ mod tests {
             // a removal of step 4 (between jobs) is paced; one for free space is not
             let p = [evict("jobs/a.1", 4)];
             let done = carry_out(
-                b,
                 &mut reg,
                 &p,
                 &|_| false,
-                &mut || Ok(low()),
-                &mut hot,
-                &pol(),
-                &mut |_| {},
+                &mut Means {
+                    b,
+                    df: &mut || Ok(low()),
+                    io_full10: &mut hot,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
             );
             assert_eq!(done[0].refused, None);
             assert_eq!(stund::now(), Duration::from_secs(60));
@@ -1658,14 +1681,16 @@ mod tests {
             let mut io = [10.0, 30.0, 30.0, 30.0].to_vec();
             let p = [evict("jobs/b.1", 4)];
             carry_out(
-                b,
                 &mut reg,
                 &p,
                 &|_| false,
-                &mut || Ok(low()),
-                &mut || io.pop().unwrap(),
-                &pol(),
-                &mut |_| {},
+                &mut Means {
+                    b,
+                    df: &mut || Ok(low()),
+                    io_full10: &mut || io.pop().unwrap(),
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
             );
             assert_eq!(stund::now(), Duration::from_secs(63));
             assert!(!t.path().join("jobs/jobs_b.1").exists());
@@ -1682,14 +1707,16 @@ mod tests {
             let mut reg = Register::open(t.path()).unwrap();
             assert_eq!(reg.reconcile().len(), 1);
             let done = carry_out(
-                b,
                 &mut reg,
                 &[ordered("unknown:jobs/stray")],
                 &|_| false,
-                &mut || Ok(low()),
-                &mut calm,
-                &pol(),
-                &mut |_| {},
+                &mut Means {
+                    b,
+                    df: &mut || Ok(low()),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
             );
             assert!(done[0].refused.is_some());
             assert!(t.path().join("jobs/stray/x").exists());
@@ -1795,14 +1822,16 @@ mod tests {
             };
             let mut df = seq(vec![after, low()]);
             let done = carry_out(
-                b,
                 &mut reg,
                 &p,
                 &|_| false,
-                &mut df,
-                &mut calm,
-                &pol(),
-                &mut |_| {},
+                &mut Means {
+                    b,
+                    df: &mut df,
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
             );
             assert_eq!(done.len(), 1);
             assert_eq!((done[0].bytes, done[0].freed), (GB, Some(4 * GB)));
@@ -1811,27 +1840,31 @@ mod tests {
             // a refusal frees nothing and reads nothing
             let (_t2, mut reg2) = folder(&items);
             let kept = carry_out(
-                b,
                 &mut reg2,
                 &p,
                 &|_| true,
-                &mut seq(vec![low()]),
-                &mut calm,
-                &pol(),
-                &mut |_| {},
+                &mut Means {
+                    b,
+                    df: &mut seq(vec![low()]),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
             );
             assert_eq!((kept[0].refused.is_some(), kept[0].freed), (true, None));
             // a failing statvfs leaves it unread, and the removal stands
             let (_t3, mut reg3) = folder(&items);
             let unread = carry_out(
-                b,
                 &mut reg3,
                 &p,
                 &|_| false,
-                &mut || Err(villa::Error::io("statvfs")),
-                &mut calm,
-                &pol(),
-                &mut |_| {},
+                &mut Means {
+                    b,
+                    df: &mut || Err(villa::Error::io("statvfs")),
+                    io_full10: &mut calm,
+                    policy: &pol(),
+                    log: &mut |_| {},
+                },
             );
             assert_eq!(
                 (unread[0].refused.as_deref(), unread[0].freed),

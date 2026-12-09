@@ -117,27 +117,25 @@ fn try_serve_up(
     island: Option<&str>,
     up: Up,
 ) -> villa::Result<Started> {
-    try_serve_as(b, d, profile, pressure, reserve_mib, island, up, |_| {})
+    let island = island.map(str::to_string);
+    let tweak = move |c: &mut Config| {
+        c.reserve_mib = reserve_mib;
+        c.island = island;
+    };
+    try_serve_as(b, d, profile, pressure, up, tweak)
 }
 
-/// [`try_serve_up`], with TWEAK applied to the config before it starts (a light runner, its binary, its scheduler).
+/// A `serve` as PROFILE over the units UP, with TWEAK applied to the config before it starts (its reserve and island,
+/// a light runner, its binary, its scheduler).
 fn try_serve_as(
     b: &saman::Blocking,
     d: &Path,
     profile: Profile,
     pressure: Shared<Option<Level>>,
-    reserve_mib: Option<u64>,
-    island: Option<&str>,
     up: Up,
     tweak: impl FnOnce(&mut Config),
 ) -> villa::Result<Started> {
     let out = Out::default();
-    let island = island.map(str::to_string);
-    let tweak = move |c: &mut Config| {
-        c.reserve_mib = reserve_mib;
-        c.island = island;
-        tweak(c);
-    };
     let (s, calls) = start_on(b, d, profile, pressure, up.clone(), tweak, out.clone())?;
     Ok((s, out, calls, up))
 }
@@ -488,17 +486,8 @@ fn serve_tweaked(
     tweak: impl FnOnce(&mut Config),
 ) -> (Serve<Out>, Out) {
     let up = Up::default();
-    let (s, out, _, _) = try_serve_as(
-        b,
-        d,
-        Profile::Workstation,
-        Shared::default(),
-        None,
-        None,
-        up,
-        tweak,
-    )
-    .unwrap();
+    let (s, out, _, _) =
+        try_serve_as(b, d, Profile::Workstation, Shared::default(), up, tweak).unwrap();
     (s, out)
 }
 
