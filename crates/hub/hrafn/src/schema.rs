@@ -19,7 +19,9 @@
 /// (`dev`, `ino`, `stat_size`, `mtime_ns`, `ctime_ns`, `stat_at`).
 /// 14: `gone(path, seq)`: the save sequence of a path a save found deleted, so an older save of it that arrives later is
 /// refused (the row, and its `seq`, went with the file).
-pub const SCHEMA_VERSION: u32 = 14;
+/// 15: the view stamp (`stamp.rs`): `tree.index_stat`, the status of the worktree's index file its rows were made at, read
+/// again at every query beside `tree.head`.
+pub const SCHEMA_VERSION: u32 = 15;
 
 /// The folder of the projects' stores under the hub's state: `<state>/code/<id>.db`.
 pub const CODE_DIR: &str = "code";
@@ -121,7 +123,8 @@ create table tree(
   door text not null check (door in ('cli', 'gix')),
   state text not null default 'seeding' check (state in ('seeding', 'live', 'stale', 'unwatched')),
   last_used integer not null default 0,
-  why text
+  why text,
+  index_stat text
 );
 
 create table file(

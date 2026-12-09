@@ -670,12 +670,21 @@ fn base_refresh_reuses_tree_content() {
     })
 }
 
-/// A door that rewrites PATH (once) just before it hashes: the file changes between the overlay's read and the hash.
+/// A door that rewrites PATH (once) at its first question about conversions or its first hash: the file changes after
+/// the overlay's read.
 struct Racing<'a> {
     inner: &'a (dyn TreeGit + Sync),
     file: PathBuf,
     text: &'static str,
     done: std::sync::atomic::AtomicBool,
+}
+
+impl Racing<'_> {
+    fn race(&self) {
+        if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            eitri::replace_file(&self.file, self.text.as_bytes()).unwrap();
+        }
+    }
 }
 
 impl TreeGit for Racing<'_> {
@@ -695,12 +704,11 @@ impl TreeGit for Racing<'_> {
         self.inner.ls_tree(root, commit)
     }
     fn blobs(&self, root: &Path, paths: &[String]) -> std::io::Result<Vec<hrafn::Blob>> {
-        if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            eitri::replace_file(&self.file, self.text.as_bytes()).unwrap();
-        }
+        self.race();
         self.inner.blobs(root, paths)
     }
     fn filtered(&self, root: &Path, paths: &[String]) -> std::io::Result<Vec<String>> {
+        self.race();
         self.inner.filtered(root, paths)
     }
     fn as_git(&self) -> &dyn hrafn::Git {
@@ -708,13 +716,14 @@ impl TreeGit for Racing<'_> {
     }
 }
 
-/// Pattern D. A file written between the overlay's read and the door's hash: the row's blob and its chunks are of the
-/// same bytes (the ones on disk last), never a blob of new bytes over chunks of old ones.
+/// Pattern D. A file written after the overlay's read: the row's blob and its chunks are of the same bytes (the ones
+/// read), never a blob of new bytes over chunks of old ones. The newer bytes are the next event's.
 #[test]
 fn row_blob_matches_the_bytes_chunked() {
     saman::block_on_current(async {
         let f = fixture().await;
         write(&f.t, &[("b.txt", "beta-before\n")]);
+        let before = git_out(&f.t, &["hash-object", "b.txt"]);
         let door = Racing {
             inner: &GitCli,
             file: f.t.join("b.txt"),
@@ -722,11 +731,11 @@ fn row_blob_matches_the_bytes_chunked() {
             done: false.into(),
         };
         overlay::seed(&f.cx(&door)).await.unwrap();
-        f.at_invariant().await.unwrap();
         let rows = f.rows().await;
         let Some(Some(blob)) = rows.get("b.txt").cloned() else {
             panic!("T's row of b.txt: {rows:?}");
         };
+        assert_eq!(blob, before, "the blob of the bytes that were read");
         let text: String = f
             .store
             .handle()
@@ -739,6 +748,108 @@ fn row_blob_matches_the_bytes_chunked() {
             })
             .await
             .unwrap();
-        assert!(text.contains("beta-after"), "{text:?}");
+        assert!(text.contains("beta-before"), "{text:?}");
+        assert!(!text.contains("beta-after"), "{text:?}");
+    })
+}
+
+/// A door that renames FROM to TO (once) at its first question about conversions or its first hash: an editor's atomic
+/// write finishing after the overlay probed the temporary name.
+struct Renaming<'a> {
+    inner: &'a (dyn TreeGit + Sync),
+    from: PathBuf,
+    to: PathBuf,
+    done: std::sync::atomic::AtomicBool,
+}
+
+impl Renaming<'_> {
+    fn rename(&self) {
+        if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            // the rename's effect: the target has the bytes, the temporary name is gone
+            let bytes = std::fs::read(&self.from).unwrap();
+            eitri::replace_file(&self.to, &bytes).unwrap();
+            std::fs::remove_file(&self.from).unwrap();
+        }
+    }
+}
+
+impl TreeGit for Renaming<'_> {
+    fn kind(&self) -> DoorKind {
+        self.inner.kind()
+    }
+    fn head(&self, root: &Path) -> std::io::Result<hrafn::Head> {
+        self.inner.head(root)
+    }
+    fn tree_diff(&self, root: &Path, a: &str, b: &str) -> std::io::Result<Vec<hrafn::TreeChange>> {
+        self.inner.tree_diff(root, a, b)
+    }
+    fn stat_status(&self, root: &Path) -> std::io::Result<hrafn::Status> {
+        self.inner.stat_status(root)
+    }
+    fn ls_tree(&self, root: &Path, commit: &str) -> std::io::Result<Vec<hrafn::TreeEntry>> {
+        self.inner.ls_tree(root, commit)
+    }
+    fn blobs(&self, root: &Path, paths: &[String]) -> std::io::Result<Vec<hrafn::Blob>> {
+        self.rename();
+        self.inner.blobs(root, paths)
+    }
+    fn filtered(&self, root: &Path, paths: &[String]) -> std::io::Result<Vec<String>> {
+        self.rename();
+        self.inner.filtered(root, paths)
+    }
+    fn as_git(&self) -> &dyn hrafn::Git {
+        self.inner.as_git()
+    }
+}
+
+/// Pattern D. A path that vanishes between the overlay's probe and its hash (an editor's `X.tmp.N` renamed to `X`) is a
+/// gone path, not a failed batch: the re-check ends without an error, and the next re-check of the target writes its row
+/// and drops the temporary name's.
+#[test]
+fn a_vanished_temporary_name_is_a_gone_path_not_a_failed_batch() {
+    saman::block_on_current(async {
+        let f = fixture().await;
+        write(&f.t, &[("x.tmp.1", "gamma-new\n")]);
+        let door = Renaming {
+            inner: &GitCli,
+            from: f.t.join("x.tmp.1"),
+            to: f.t.join("x.txt"),
+            done: false.into(),
+        };
+        let paths = ["x.tmp.1".to_string(), "x.txt".to_string()];
+        let r = overlay::recheck(&f.cx(&door), &paths).await;
+        assert!(r.is_ok(), "the vanished name fails no batch: {r:?}");
+        overlay::recheck(&f.cx(&GitCli), &paths).await.unwrap();
+        let rows = f.rows().await;
+        assert!(rows.get("x.txt").is_some_and(Option::is_some), "{rows:?}");
+        assert!(!rows.contains_key("x.tmp.1"), "{rows:?}");
+        f.at_invariant().await.unwrap();
+    })
+}
+
+/// Pattern D. The view stamp: a seed and a re-diff store the commit HEAD named and the status of the tree's index file
+/// as they were when the diff began, so a query that reads them again knows whether the rows are the tree's.
+#[test]
+fn a_seed_and_a_rediff_store_the_view_stamp() {
+    saman::block_on_current(async {
+        let f = fixture().await;
+        write(&f.t, &[("b.txt", "beta-one\n")]);
+        overlay::seed(&f.cx(&GitCli)).await.unwrap();
+        async fn row(f: &Fixture) -> hrafn::TreeRow {
+            let all = f.store.trees().await.unwrap();
+            all.into_iter().find(|r| r.id == f.tree).unwrap()
+        }
+        let stamp = hrafn::stamp::of_root(&f.t);
+        let r = row(&f).await;
+        assert_eq!(r.head, stamp.head, "the commit");
+        assert!(stamp.index.is_some(), "a checkout has an index file");
+        assert_eq!(r.index_stat, stamp.index, "the index's status");
+        write(&f.t, &[("c.txt", "gamma\n")]);
+        commit(&f.t, "two");
+        let moved = hrafn::stamp::of_root(&f.t);
+        assert_ne!(moved, stamp, "a commit moves the stamp");
+        overlay::rediff(&f.cx(&GitCli)).await.unwrap();
+        let r = row(&f).await;
+        assert_eq!((r.head, r.index_stat), (moved.head, moved.index));
     })
 }

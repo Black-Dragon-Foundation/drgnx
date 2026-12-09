@@ -75,6 +75,9 @@ pub enum UnwatchedWhy {
     Evicted,
     /// The watcher does not watch it (none runs, or it refused the tree).
     NotWatched,
+    /// The watcher lost the tree's watches ([`crate::WatchEvent::Lost`]): its events are not all seen. The next use
+    /// checks it and joins the watcher again.
+    Lost,
 }
 
 impl TreeState {
@@ -100,6 +103,7 @@ impl TreeState {
             TreeState::Stale(StaleWhy::Reset) => "reset",
             TreeState::Unwatched(UnwatchedWhy::Evicted) => "evicted",
             TreeState::Unwatched(UnwatchedWhy::NotWatched) => "not-watched",
+            TreeState::Unwatched(UnwatchedWhy::Lost) => "lost",
         })
     }
 
@@ -120,6 +124,7 @@ impl TreeState {
             ("stale", Some("reset")) => TreeState::Stale(StaleWhy::Reset),
             ("unwatched", Some("evicted")) => TreeState::Unwatched(UnwatchedWhy::Evicted),
             ("unwatched", Some("not-watched")) => TreeState::Unwatched(UnwatchedWhy::NotWatched),
+            ("unwatched", Some("lost")) => TreeState::Unwatched(UnwatchedWhy::Lost),
             _ => return None,
         })
     }
@@ -141,6 +146,8 @@ pub struct TreeRow {
     pub door: DoorKind,
     pub state: TreeState,
     pub last_used: i64,
+    /// The status of the tree's index file when its rows were made ([`crate::stamp::Stamp::index`]).
+    pub index_stat: Option<String>,
 }
 
 fn tree_row(r: &Row<'_>) -> rusqlite::Result<TreeRow> {
@@ -148,6 +155,7 @@ fn tree_row(r: &Row<'_>) -> rusqlite::Result<TreeRow> {
     let state: String = r.get(8)?;
     let why: Option<String> = r.get(10)?;
     Ok(TreeRow {
+        index_stat: r.get(11)?,
         id: TreeId(r.get(0)?),
         key: r.get(1)?,
         root: r.get(2)?,
@@ -196,7 +204,7 @@ impl CodeStore {
             .handle()
             .read(|c| {
                 let mut st = c.prepare(
-                    "select id, key, root, git_dir, branch, head, seeded_from, door, state, last_used, why
+                    "select id, key, root, git_dir, branch, head, seeded_from, door, state, last_used, why, index_stat
                      from tree order by id",
                 )?;
                 Ok(st.query_map([], tree_row)?.collect::<Result<_, _>>()?)

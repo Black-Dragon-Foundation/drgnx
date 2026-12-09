@@ -324,10 +324,9 @@ fn no_model_answers_keyword_with_lag() {
         assert_eq!(a.lag.model, None);
         let line = a.lag_line();
         assert!(line.starts_with("vectors: not used"), "{line}");
-        assert!(
-            line.contains("keyword and symbol results are current"),
-            "{line}"
-        );
+        // the answer's own line says nothing of the view: that is the gate's (`Freshness`), read at query time
+        assert!(!line.contains("results are current"), "{line}");
+        assert!(!line.contains("worktree:"), "{line}");
     })
 }
 
@@ -377,10 +376,11 @@ fn vector_route_and_lag_line() {
         );
         assert!(
             a.lag_line()
-                .contains("exact, keyword and symbol results are current"),
+                .contains("their text is still found by exact, keyword and symbol search"),
             "the pending chunks are never silently missing: {}",
             a.lag_line()
         );
+        assert!(!a.lag_line().contains("results are current"));
     })
 }
 

@@ -281,18 +281,55 @@ fn an_ignored_file_on_the_deny_list_never_answers() {
     });
 }
 
-/// Pattern D. Bytes on disk count only when they are the snapshot's blob: a file edited after the snapshot is
-/// reported moved and not searched in its newer state.
+/// Pattern D. A file edited after the snapshot is searched in its newer bytes (read at query time, never skipped): the
+/// hit is in the file as it is now and carries the blob of those bytes, so an edit set built from it still finds a
+/// conflict when the file moves again. The answer says which files it read newer.
 #[test]
-fn a_file_changed_since_the_snapshot_is_moved() {
+fn a_file_changed_since_the_snapshot_is_searched_in_its_newer_bytes() {
     saman::block_on_current(async {
         let r = Repo::new(&[("a.txt", b"needle\n"), ("b.txt", b"needle\n")]).await;
         let snap = r.snap().await;
         write(&r.root, "b.txt", b"other\nneedle now\n");
         let a = scan(&snap, &r.root, &GitCli, &ALLOW_ALL, &text("needle")).unwrap();
+        assert_eq!(
+            at(&a),
+            [("a.txt".to_string(), 1), ("b.txt".to_string(), 2)],
+            "the newer bytes are searched"
+        );
+        assert!(a.moved.is_empty(), "nothing is skipped: {:?}", a.moved);
+        assert_eq!(a.newer, ["b.txt"]);
+        let disk = crate::gitfx::git(&r.root, &["hash-object", "b.txt"]);
+        let hit = a.hits.iter().find(|h| h.path == "b.txt").unwrap();
+        assert_eq!(hit.blob, disk, "the hit carries the blob of its bytes");
+        assert!(a.complete, "every visible file was searched to its end");
+    });
+}
+
+/// Pattern D. Past `newer_max` the files that changed are not read at query time: they are `moved` (named, not searched)
+/// and the answer is incomplete, so the reader is told where it lags.
+#[test]
+fn past_the_newer_bound_the_changed_files_are_named_not_searched() {
+    saman::block_on_current(async {
+        let r = Repo::new(&[
+            ("a.txt", b"needle\n"),
+            ("b.txt", b"needle\n"),
+            ("c.txt", b"needle\n"),
+            ("d.txt", b"needle\n"),
+        ])
+        .await;
+        let snap = r.snap().await;
+        for f in ["b.txt", "c.txt", "d.txt"] {
+            write(&r.root, f, b"other\nneedle now\n");
+        }
+        let q = ExactQuery {
+            newer_max: 0,
+            ..text("needle")
+        };
+        let a = scan(&snap, &r.root, &GitCli, &ALLOW_ALL, &q).unwrap();
         assert_eq!(at(&a), [("a.txt".to_string(), 1)]);
-        assert_eq!(a.moved, ["b.txt"]);
-        assert!(!a.complete, "a moved file leaves the answer incomplete");
+        assert_eq!(a.moved, ["b.txt", "c.txt", "d.txt"]);
+        assert!(a.newer.is_empty());
+        assert!(!a.complete, "a file not read leaves the answer incomplete");
     });
 }
 

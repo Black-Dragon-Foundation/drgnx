@@ -370,6 +370,7 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
         head: head.id.clone(),
         branch: head.symref.clone(),
         seeded_from: built_from,
+        index_stat: None,
     });
     // a stored pair swept since it was looked up refuses the batch: it is chunked from the bytes kept for it, and the
     // batch is applied again (each round chunks more, so this ends)

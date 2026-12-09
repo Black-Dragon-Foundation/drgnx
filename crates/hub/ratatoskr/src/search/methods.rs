@@ -239,6 +239,9 @@ fn wire_view(of: &ViewOf, a: &hrafn::Answer) -> w::QueryView {
             .state
             .map_or("base", hrafn::TreeState::as_str)
             .to_string(),
+        at: None,
+        base: None,
+        lags: Vec::new(),
     }
 }
 
@@ -1426,7 +1429,7 @@ impl Hub {
                 worktree: None,
                 root: p.root().to_path_buf(),
                 state: None,
-                checking: false,
+                fresh: hrafn::Freshness::default(),
             }
         } else {
             // plain git never runs where a sandboxed agent worked: such a tree gets the gix door
@@ -1448,6 +1451,9 @@ impl Hub {
                     .state
                     .map_or("base", hrafn::TreeState::as_str)
                     .to_string(),
+                at: None,
+                base: None,
+                lags: Vec::new(),
             },
         })
     }

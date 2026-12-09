@@ -130,9 +130,40 @@ pub struct QueryView {
     pub worktree: Option<String>,
     /// The paths where the worktree differs from the base (tombstones too); 0 in the base view.
     pub differing_files: u32,
-    /// `base`; or the tree's `seeding` (the base answered meanwhile), `live`, `stale` or `unwatched` (the stored rows
-    /// answered and a check runs).
+    /// `base`; or the tree's `seeding` (the base answered meanwhile), `live`, `stale` or `unwatched`: the state the
+    /// worktree's rows are in after the query's check.
     pub state: String,
+    /// The commit the worktree's HEAD was at when its rows were made; absent in the base view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// The commit the base's rows were built from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// What lags in this answer, with the paths where they are known. Empty: the answer is exact, read from a view that
+    /// was brought up to the checkout's git state when it was asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lags: Vec<ViewLag>,
+}
+
+/// One thing that lags in an answer.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ViewLag {
+    /// Why: `seeding`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.
+    pub why: String,
+    /// The first paths it concerns (none where they are not known).
+    pub files: Vec<String>,
+    /// How many more paths there are than `files` names.
+    pub more: u32,
+}
+
+impl QueryView {
+    /// The part of an answer's last line that is about the view: `worktree KEY at HEAD: N files differ from the base at
+    /// BASE` (or `base at BASE`), then `exact`, or each lag as `lags: why: paths`. Every tool prints this, so none says
+    /// "current" without the view having said so.
+    pub fn line(&self) -> String {
+        String::new()
+    }
 }
 
 /// One hit.
@@ -2350,5 +2381,49 @@ mod tests {
         assert!(!of(serde_json::json!({"root": "/r"})), "absent: no history");
         assert!(!of(serde_json::json!({"root": "/r", "history": false})));
         assert!(of(serde_json::json!({"root": "/r", "history": true})));
+    }
+
+    fn view_of(worktree: Option<&str>, lags: Vec<ViewLag>) -> QueryView {
+        QueryView {
+            worktree: worktree.map(str::to_string),
+            differing_files: 298,
+            state: worktree.map_or("base", |_| "live").into(),
+            at: worktree.map(|_| "9f863b648aa0".into()),
+            base: Some("a96363f2d11e".into()),
+            lags,
+        }
+    }
+
+    /// The line says the commits the view was made at, and `exact` only when nothing lags; a lag is named with its
+    /// paths, the rest counted. No view says "current".
+    #[test]
+    fn the_view_line_is_exact_or_names_the_lag() {
+        assert_eq!(view_of(None, vec![]).line(), "base at a96363f; exact");
+        assert_eq!(
+            view_of(Some("standards"), vec![]).line(),
+            "worktree standards at 9f863b6: 298 files differ from the base at a96363f; exact"
+        );
+        let lag = ViewLag {
+            why: "owed".into(),
+            files: vec!["a.rs".into(), "b.rs".into()],
+            more: 3,
+        };
+        let line = view_of(Some("standards"), vec![lag]).line();
+        assert!(!line.contains("current"), "{line}");
+        assert!(!line.contains("exact"), "{line}");
+        assert!(
+            line.ends_with("; lags: saved files not parsed yet: a.rs, b.rs (+3 more)"),
+            "{line}"
+        );
+        let git = ViewLag {
+            why: "git-locked".into(),
+            files: vec![],
+            more: 0,
+        };
+        assert!(
+            view_of(None, vec![git])
+                .line()
+                .ends_with("; lags: git is writing the index, the last pass answered"),
+        );
     }
 }

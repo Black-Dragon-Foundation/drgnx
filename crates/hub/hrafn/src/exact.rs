@@ -60,7 +60,14 @@ pub struct ExactQuery {
     pub limit: usize,
     /// Only the files these globs (and file set) keep; none: every file the caller may see.
     pub paths: Option<std::sync::Arc<crate::files::PathGlobs>>,
+    /// At most this many files that changed since the snapshot are searched in their newer bytes; the rest are `moved`
+    /// (not searched, and named). The bytes are read already: the bound is on what a hit's blob and an edit set vouch for
+    /// (the cost of the door's question for each), never on a silent skip.
+    pub newer_max: usize,
 }
+
+/// The files that changed since the snapshot and are searched in their newer bytes, at most, by default.
+pub const NEWER_MAX: usize = 64;
 
 impl Default for ExactQuery {
     fn default() -> Self {
@@ -74,6 +81,7 @@ impl Default for ExactQuery {
             caller: Caller::default(),
             limit: 10_000,
             paths: None,
+            newer_max: NEWER_MAX,
         }
     }
 }
@@ -112,8 +120,11 @@ pub struct ExactAnswer {
     pub hits: Vec<ExactHit>,
     /// Every visible file was searched to its end and the limit did not cut the hits.
     pub complete: bool,
-    /// The files whose bytes now are not the snapshot's: not searched.
+    /// The files whose bytes now are not the snapshot's, past [`ExactQuery::newer_max`]: not searched.
     pub moved: Vec<String>,
+    /// The files whose bytes now are not the snapshot's, searched in those newer bytes: each hit carries the blob of the
+    /// bytes it was found in, so [`check`] still finds a conflict when the file moves again.
+    pub newer: Vec<String>,
     pub skipped: Vec<(String, Skip)>,
     /// What the scan did to give it (not part of the answer: two answers are equal whatever they cost).
     pub cost: Cost,

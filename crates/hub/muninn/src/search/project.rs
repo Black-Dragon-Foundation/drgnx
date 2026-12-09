@@ -87,6 +87,11 @@ pub const FRESH_MS: Duration = Duration::from_millis(150);
 pub const DIFF_LIMIT: usize = 2000;
 /// Worktree overlays a project holds rows for (resident trees); the least recently used one goes first.
 pub const RESIDENT_CAP: usize = 16;
+/// How long a query waits for the checks its gate started (a seed, a re-diff, the watcher's proof): past it the answer
+/// says what lags. A check is bounded by what changed, so this ends a hung one, never a long one.
+pub const GATE_WAIT: Duration = Duration::from_secs(2);
+/// How long the gate waits for a watcher's cookie to come back before it checks the tree itself.
+pub const COOKIE_WAIT: Duration = Duration::from_millis(500);
 /// A tree unused this long loses its rows (it seeds again on its next use).
 pub const TREE_IDLE: Duration = Duration::from_secs(14 * 24 * 3600);
 /// How often removed and idle trees are swept.
@@ -111,8 +116,9 @@ pub struct ViewOf {
     pub root: PathBuf,
     /// The tree's state; none for the main checkout. While `seeding`, `view` is the base.
     pub state: Option<hrafn::TreeState>,
-    /// A seed or check of the tree runs now.
-    pub checking: bool,
+    /// What the answer says about itself: the commits its rows were made at, and what the gate could not bring up to
+    /// the checkout (empty: exact).
+    pub fresh: hrafn::Freshness,
 }
 
 /// One worktree overlay, for the status and the tests.
@@ -438,6 +444,10 @@ struct Inner {
     save_seq: std::sync::atomic::AtomicU64,
     /// When the trees were last swept.
     swept: Mutex<Option<stund::Instant>>,
+    /// Worktree overlays held ([`RESIDENT_CAP`] unless [`Project::set_resident_cap`] moved it).
+    resident_cap: std::sync::atomic::AtomicUsize,
+    /// How long a query waits for the gate's checks ([`GATE_WAIT`] unless [`Project::set_gate_wait`] moved it).
+    gate_wait: Mutex<Duration>,
     /// Directories Hrafn watches at most: half of `max_user_watches`.
     watch_budget: Mutex<Option<usize>>,
     /// What the base's last listing read: the next reads and hashes only the files whose status moved.
@@ -568,6 +578,8 @@ impl Project {
                 fed: false.into(),
                 save_seq: last_save.into(),
                 swept: Mutex::new(None),
+                resident_cap: RESIDENT_CAP.into(),
+                gate_wait: Mutex::new(GATE_WAIT),
                 watch_budget: Mutex::new(None),
                 listing: Mutex::new(Default::default()),
                 history: tokio::sync::OnceCell::new(),
@@ -1115,6 +1127,20 @@ impl Project {
         &self.inner.caches
     }
 
+    /// How many worktree overlays the project holds rows for ([`RESIDENT_CAP`] by default); the least recently used
+    /// one goes first. A test makes it small to evict a tree.
+    pub fn set_resident_cap(&self, n: usize) {
+        self.inner
+            .resident_cap
+            .store(n.max(1), std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How long a query waits for the checks its gate started ([`GATE_WAIT`] by default); with none, an answer that needs
+    /// a check says that it lags. A test makes it zero to see the lag without a hung check.
+    pub fn set_gate_wait(&self, wait: Duration) {
+        *saman::lock(&self.inner.gate_wait) = wait;
+    }
+
     /// The view a query about ROOT answers from: the base for the main checkout (or a folder in it); for a linked
     /// worktree its overlay, registered, watched and seeded on first use (H16 overlay design §6). A tree being seeded
     /// answers from the base; a stale or unwatched one answers at once from its rows and starts a check (unless one
@@ -1130,7 +1156,7 @@ impl Project {
                 worktree: None,
                 root: self.inner.base.clone(),
                 state: None,
-                checking: false,
+                fresh: hrafn::Freshness::default(),
             });
         };
         // the key is of the paths as given: the watcher tags the tree's events with it, and the feed names it. The
@@ -1151,16 +1177,18 @@ impl Project {
             .await?;
         let state = inner.state_of(t).await?;
         let now = clock::now();
-        let checking = match state {
-            hrafn::TreeState::Seeding(_) => inner.start(t, Job::Seed) || inner.live(t, |l| l.busy),
-            hrafn::TreeState::Live if inner.live(t, |l| l.watched) => false,
+        match state {
+            hrafn::TreeState::Seeding(_) => {
+                inner.start(t, Job::Seed);
+            }
+            hrafn::TreeState::Live if inner.live(t, |l| l.watched) => {}
             _ => {
                 // every query checks it, never a reading of the last seconds: while a check runs, one more runs
                 // after it (an edit during the check is in the next)
                 inner.live(t, |l| l.checked = Some(stund::Pace::sent_at(now)));
-                inner.start(t, Job::Check) || inner.live(t, |l| l.busy)
+                inner.start(t, Job::Check);
             }
-        };
+        }
         let seeding = state.seeding();
         Ok(ViewOf {
             view: if seeding {
@@ -1175,7 +1203,7 @@ impl Project {
                 troot
             },
             state: Some(state),
-            checking,
+            fresh: hrafn::Freshness::default(),
         })
     }
 
@@ -1872,7 +1900,10 @@ impl Inner {
                     }
                     WatchEvent::Overflow => overflow = true,
                     // the lock is read at need, by the due query's caller
-                    WatchEvent::Lock { .. } | WatchEvent::Ref { .. } => {}
+                    WatchEvent::Lock { .. }
+                    | WatchEvent::Ref { .. }
+                    | WatchEvent::Lost { .. }
+                    | WatchEvent::Cookie { .. } => {}
                 }
             }
         }

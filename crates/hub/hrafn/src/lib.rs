@@ -14,6 +14,7 @@ pub mod eval;
 pub mod exact;
 pub mod files;
 pub mod fresh;
+pub mod freshness;
 pub mod graph;
 pub mod index;
 pub mod inline_scan;
@@ -33,6 +34,7 @@ pub mod rules;
 pub mod save;
 pub mod schema;
 pub mod snapshot;
+pub mod stamp;
 pub mod state;
 pub mod store;
 pub mod structural;
@@ -50,6 +52,7 @@ pub use door::{GixDoor, door};
 pub use files::{Change, Class, Commit, Config, Git, Lang, Listed, classify, list};
 #[cfg(feature = "host")]
 pub use files::{GitCli, ignored_dirs, is_ignored_dir};
+pub use freshness::{Freshness, LagWhy, Lagging};
 pub use index::{
     Lag, Refresh, Window, hold, lag, missing, missing_first, missing_of, missing_ordered,
     missing_window, missing_with, refresh, reset,

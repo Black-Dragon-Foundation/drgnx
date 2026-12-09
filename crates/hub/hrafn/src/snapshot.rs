@@ -80,12 +80,14 @@ pub enum Change {
     },
     /// The tree's state, with its reason.
     TreeMark { tree: TreeId, state: TreeState },
-    /// A seed or re-diff ended: the tree is live, at HEAD (on BRANCH), diffed against the base's SEEDED_FROM.
+    /// A seed or re-diff ended: the tree is live, at HEAD (on BRANCH) with its index at INDEX_STAT (the view stamp, read
+    /// before the diff began), diffed against the base's SEEDED_FROM.
     TreeSeeded {
         tree: TreeId,
         head: Option<String>,
         branch: Option<String>,
         seeded_from: Option<String>,
+        index_stat: Option<String>,
     },
     /// A use of the tree at AT (strictly after every earlier use), for the idle collection.
     TreeTouch { tree: TreeId, at: i64 },
@@ -819,10 +821,12 @@ fn change(
             head,
             branch,
             seeded_from,
+            index_stat,
         } => {
             c.execute(
-                "update tree set head = ?2, branch = ?3, seeded_from = ?4, state = 'live', why = null where id = ?1",
-                params![tree.0, head, branch, seeded_from],
+                "update tree set head = ?2, branch = ?3, seeded_from = ?4, index_stat = ?5, state = 'live', why = null
+                 where id = ?1",
+                params![tree.0, head, branch, seeded_from, index_stat],
             )?;
             Ok(Outcome::Done)
         }
