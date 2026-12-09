@@ -47,6 +47,7 @@ mod frames;
 pub(crate) mod gate;
 #[cfg(any(test, feature = "test-support"))]
 mod hand;
+mod handle;
 mod inputs;
 mod jobs;
 mod live;
@@ -59,6 +60,9 @@ mod watch;
 
 use self::core::{Core, Msg};
 use self::routes::{QRoute, Routes};
+pub use handle::QueueOwner;
+#[cfg(any(test, feature = "test-support"))]
+pub use handle::TestQueue;
 pub use inputs::build_id as artifact_build_id;
 pub use live::{Activity, LiveRow, quiet_since};
 pub use owner::Out;
@@ -1540,21 +1544,20 @@ pub fn verdict_of(result: &Value) -> Option<forseti::Verdict> {
 }
 
 impl Queue {
-    /// [`Queue::open`] for a test: a queue that does not open fails the test.
+    /// [`Queue::open`] for a test: a queue that does not open fails the test. It is a [`TestQueue`]: its owner ends with
+    /// it (the way a test ends its queue earlier is [`TestQueue::end`]).
     #[cfg(any(test, feature = "test-support"))]
-    /// The owner thread holds the queue itself, so no `Drop` of a last handle ends it: a test ends its queue with
-    /// [`Queue::end`] (a queue it leaves running leaks the owner thread, the file thread and the store's lease).
-    pub fn new(cfg: QueueCfg) -> (Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>) {
+    pub fn for_test(cfg: QueueCfg) -> (TestQueue, mpsc::UnboundedReceiver<LinkEvent>) {
         match Queue::open(cfg) {
-            Ok(q) => q,
+            Ok((owner, rx)) => (TestQueue::of(owner), rx),
             Err(e) => panic!("runners: the queue did not open: {}", e.message()),
         }
     }
 
-    /// The queue, and the receiver of its runners' link events (the job layer pumps them into [`Queue::on_link`]). A
-    /// store or an owner thread that does not open is an error, never a panic: the hub's start goes on with its runners
-    /// down and says why ([`crate::exec::Runner::open`]).
-    pub fn open(cfg: QueueCfg) -> villa::Result<(Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>)> {
+    /// The queue's one owner handle, and the receiver of its runners' link events (the job layer pumps them into
+    /// [`Queue::on_link`]). A store or an owner thread that does not open is an error, never a panic: the hub's start
+    /// goes on with its runners down and says why ([`crate::exec::Runner::open`]).
+    pub fn open(cfg: QueueCfg) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
         // the hub opened (and migrated) this file before the queue: a store that can't open is no queue at all
         let store =
             jb::Store::open_writer(&cfg.store).map_err(|e| Self::store_refused(&cfg, &e))?;
@@ -1566,7 +1569,7 @@ impl Queue {
     pub fn open_after(
         cfg: QueueCfg,
         ended: &jb::Ended,
-    ) -> villa::Result<(Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>)> {
+    ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
         let store = jb::Store::open_writer_after(&cfg.store, ended)
             .map_err(|e| Self::store_refused(&cfg, &e))?;
         Self::over(cfg, store)
@@ -1584,7 +1587,7 @@ impl Queue {
     fn over(
         cfg: QueueCfg,
         store: jb::Store,
-    ) -> villa::Result<(Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>)> {
+    ) -> villa::Result<(QueueOwner, mpsc::UnboundedReceiver<LinkEvent>)> {
         let (links, rx) = mpsc::unbounded_channel();
         let (mail, inbox) = saman::owner::Mailbox::new("runners-queue", MAILBOX);
         let ack_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1654,7 +1657,7 @@ impl Queue {
             villa::Error::unavailable(format!("the queue's owner thread: {}", e.message()))
         })?;
         *saman::lock(&q.owner) = Some(thread);
-        Ok((q, rx))
+        Ok((QueueOwner { queue: Some(q) }, rx))
     }
 
     /// The queue's state over STORE: its disk register collects its row writes, and the owner runs them on the store's

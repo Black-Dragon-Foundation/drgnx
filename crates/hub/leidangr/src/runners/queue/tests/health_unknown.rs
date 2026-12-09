@@ -31,7 +31,7 @@ fn late_check(q: &Queue, now: u64) {
 }
 
 /// A proven runner `r1`, linked and ready, whose next check is due at 400.
-fn proven_runner() -> (tempfile::TempDir, Arc<Queue>) {
+fn proven_runner() -> (tempfile::TempDir, TestQueue) {
     let dir = tempfile::tempdir().unwrap();
     let (q, _rx) = test_queue(dir.path(), None, true);
     add(&q, "r1", 600);

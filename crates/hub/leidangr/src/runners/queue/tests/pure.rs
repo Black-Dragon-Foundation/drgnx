@@ -102,7 +102,7 @@ async fn a_rows_job_on_r1(
     dir: &std::path::Path,
     restore: bool,
 ) -> (
-    Arc<Queue>,
+    TestQueue,
     mpsc::UnboundedReceiver<LinkEvent>,
     stund::ThreadClock,
 ) {
@@ -110,7 +110,7 @@ async fn a_rows_job_on_r1(
     let clock =
         stund::Manual::with_wall(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
             .on_this_thread();
-    let (q, rx) = Queue::new(QueueCfg {
+    let (q, rx) = Queue::for_test(QueueCfg {
         hub_id: "h".into(),
         exec_root: dir.to_path_buf(),
         local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir),
@@ -277,7 +277,7 @@ fn learned_placement_comes_back_after_a_restart() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let queue = || {
-            Queue::new(QueueCfg {
+            Queue::for_test(QueueCfg {
                 hub_id: "h".into(),
                 exec_root: dir.path().to_path_buf(),
                 local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir.path()),
@@ -537,7 +537,7 @@ fn needing(id: &str, own: Priority, needs: &[&str]) -> Submit {
 #[test]
 fn whole_machine_drains_and_waits_for_p1_p2() {
     let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = Queue::new(QueueCfg {
+    let (q, _rx) = Queue::for_test(QueueCfg {
         hub_id: "h".into(),
         exec_root: dir.path().to_path_buf(),
         local: LocalRunner::new(super::super::local::Admission::Fixed(4), dir.path()),
@@ -588,8 +588,8 @@ fn whole_machine_drains_and_waits_for_p1_p2() {
 }
 
 /// A queue whose machine admits four jobs at once, and a whole-machine timing run T pinned to MACHINE.
-fn drain_queue(dir: &std::path::Path) -> Arc<Queue> {
-    Queue::new(QueueCfg {
+fn drain_queue(dir: &std::path::Path) -> TestQueue {
+    Queue::for_test(QueueCfg {
         hub_id: "h".into(),
         exec_root: dir.to_path_buf(),
         local: LocalRunner::new(super::super::local::Admission::Fixed(4), dir),
@@ -896,7 +896,7 @@ fn image_build_entered(q: &Queue, c: char, machine: &str) -> bool {
 
 /// A queue whose machine here is busy, with runner `r9` added but never heard (a refusal that passes: the consumers
 /// wait, never end) and the runners NAMES linked and ready, their probes finding podman.
-fn build_net_queue(dir: &std::path::Path, names: &[&str]) -> Arc<Queue> {
+fn build_net_queue(dir: &std::path::Path, names: &[&str]) -> TestQueue {
     let (q, _rx) = test_queue(dir, None, true);
     add(&q, "r9", 600);
     for n in names {

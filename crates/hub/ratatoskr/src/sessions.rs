@@ -336,8 +336,8 @@ pub struct Sessions {
     serial: tokio::sync::Mutex<()>,
     /// The front (for the `agents.mcp` setting and the questions a `search.sock` answers), once bound.
     front: OnceLock<std::sync::Weak<Front>>,
-    /// The owner of every socket's accept loop in the hub's stop tree, once the front is bound ([`Sessions::bind_search`]).
-    sockets: OnceLock<crate::clock::Shots>,
+    /// The owner of every socket's accept loop in the hub's stop tree, given at construction.
+    sockets: crate::clock::Shots,
     /// The tools of a `search.sock`.
     search_tools: OnceLock<Arc<[Box<dyn Tool<crate::search::mcp::SearchCtx>>]>>,
     /// The columns a session's abilities run as (`bridge` says them before the session opens).
@@ -708,12 +708,14 @@ async fn accept<C, F, Fut>(
 }
 
 impl Sessions {
-    /// No session yet, and none until [`Sessions::open_store`] gives it `runtime.db`.
+    /// No session yet, and none until [`Sessions::open_store`] gives it `runtime.db`. The sockets' accept loops are owned
+    /// by TREE (the hub's stop tree).
     pub fn new(
         uid: u32,
         tools: Arc<Coord>,
         list: ToolList,
         outside_lists: [ToolList; 4],
+        tree: &saman::tree::Tree,
     ) -> Sessions {
         Sessions {
             uid,
@@ -734,7 +736,7 @@ impl Sessions {
             project_chats: Mutex::new(BTreeSet::new()),
             pair_sets: Default::default(),
             front: OnceLock::new(),
-            sockets: OnceLock::new(),
+            sockets: crate::clock::Shots::new(tree, "session-sockets"),
             search_tools: OnceLock::new(),
             whos: Mutex::new(BTreeMap::new()),
         }
@@ -795,27 +797,15 @@ impl Sessions {
     /// the socket's questions go to the front's search.
     pub fn bind_search(&self, front: &Arc<Front>) {
         annall::done(self.front.set(Arc::downgrade(front)), "sessions");
-        // the one owner of the sockets' accept loops in the hub's stop tree
-        annall::done(
-            self.sockets
-                .set(crate::clock::Shots::new(&front.tree, "session-sockets")),
-            "sessions",
-        );
     }
 
     /// FUT, a socket's accept loop, as a task of the hub's stop tree (the loop's own end is its cancel token's, which
-    /// [`Sessions::unbind_all`] gives). Before the front is bound there is no tree: a loop is then a plain task, for the
-    /// tests that bind a session on a bare `Sessions`.
+    /// [`Sessions::unbind_all`] gives).
     pub(crate) fn serve<F>(&self, name: &'static str, fut: F)
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
-        match self.sockets.get() {
-            Some(sockets) => {
-                sockets.spawn(name, fut);
-            }
-            None => drop(crate::clock::spawn_untracked(name, fut)),
-        }
+        self.sockets.spawn(name, fut);
     }
 
     /// Whether a session started now with working folder CWD gets a `search.sock`: the setting holds `search` and the

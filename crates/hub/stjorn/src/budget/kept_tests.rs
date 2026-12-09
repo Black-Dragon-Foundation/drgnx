@@ -38,7 +38,7 @@ async fn start(
     let (runtime_store, runtime) = vitni::runtime_db::open(hub).unwrap();
     let (kept_store, kept) = decisions_db::open(hub).unwrap();
     let budgets = Budgets::default();
-    let tree = saman::tree::Tree::new("test", saman::tree::Mode::InOrder);
+    let tree = saman::tree::Tree::strict("test", saman::tree::Mode::InOrder);
     budgets.open_store(runtime.clone(), kept, &tree).await;
     (runtime_store, kept_store, runtime, budgets, tree)
 }
@@ -49,17 +49,19 @@ fn a_limit_and_its_spend_survive_a_rebuild_of_runtime_db() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
         {
-            let (runtime_store, kept_store, _, budgets, _tree) = start(dir.path()).await;
+            let (runtime_store, kept_store, _, budgets, tree) = start(dir.path()).await;
             budgets.set(&scope(), vec![usd(2.5)]);
             budgets.spend(&scope(), Unit::Usd, 1.0);
             budgets.write().await;
+            tree.stop(&saman::Cancel::new()).await;
             decisions_db::end(runtime_store).await;
             decisions_db::end(kept_store).await;
         }
         rebuild_runtime_db(dir.path());
-        let (_runtime_store, _kept_store, _, budgets, _tree) = start(dir.path()).await;
+        let (_runtime_store, _kept_store, _, budgets, tree) = start(dir.path()).await;
         assert_eq!(budgets.limits(&scope()), vec![usd(2.5)]);
         assert_eq!(budgets.remaining(&scope()), vec![(Unit::Usd, 1.5)]);
+        tree.stop(&saman::Cancel::new()).await;
     })
 }
 
@@ -68,7 +70,7 @@ fn a_limit_and_its_spend_survive_a_rebuild_of_runtime_db() {
 fn a_limit_is_kept_as_it_is_set() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let (_runtime_store, kept_store, _, budgets, _tree) = start(dir.path()).await;
+        let (_runtime_store, kept_store, _, budgets, tree) = start(dir.path()).await;
         budgets.set(&scope(), vec![usd(4.0)]);
         // the set's background write runs on this thread when it yields; its job is on the store's queue before the read
         tokio::task::yield_now().await;
@@ -78,6 +80,7 @@ fn a_limit_is_kept_as_it_is_set() {
             .expect("the row is there");
         let saved: Saved = serde_json::from_str(&text).unwrap();
         assert_eq!(saved.limits.len(), 1);
+        tree.stop(&saman::Cancel::new()).await;
     })
 }
 
@@ -134,7 +137,7 @@ fn the_carry_over_moves_the_old_kv_row_once() {
         let (runtime_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
         vitni::kv::kv_set(&runtime, KV, &old_text).await;
         let (kept_store, kept) = decisions_db::open(dir.path()).unwrap();
-        let tree = saman::tree::Tree::new("test", saman::tree::Mode::InOrder);
+        let tree = saman::tree::Tree::strict("test", saman::tree::Mode::InOrder);
         let budgets = Budgets::default();
         budgets
             .open_store(runtime.clone(), kept.clone(), &tree)
@@ -151,6 +154,7 @@ fn the_carry_over_moves_the_old_kv_row_once() {
             Some(other_text.as_str()),
             "left where it is"
         );
+        tree.stop(&saman::Cancel::new()).await;
         decisions_db::end(runtime_store).await;
         decisions_db::end(kept_store).await;
     })

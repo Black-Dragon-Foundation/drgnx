@@ -66,7 +66,7 @@ async fn heard_now(q: &Queue, runner: &str, lines: &mut Heard, mark: u64) -> Vec
 }
 
 /// A queue whose local slot is busy, so a job goes to runner `r1`, which is heard, ready and idle.
-fn one_runner(dir: &std::path::Path) -> (Arc<Queue>, Heard, tokio::io::DuplexStream) {
+fn one_runner(dir: &std::path::Path) -> (TestQueue, Heard, tokio::io::DuplexStream) {
     let (q, _rx) = test_queue(dir, None, true);
     let (heard, answer) = add_heard(&q, "r1");
     hello(&q, "r1", true, 100);
@@ -530,9 +530,8 @@ fn a_stop_with_a_stuck_writer_takes_the_forced_end() {
     let hold = q.pause_writer();
     let (stop, moving) = moving_clock(&clock);
     let (tx, done) = std::sync::mpsc::channel::<()>();
-    let q2 = q.clone();
     let stopper = saman::spawn_thread("test-stop", move || {
-        q2.end();
+        drop(q.end());
         saman::delivered(tx.send(()), "test stop");
     })
     .unwrap();

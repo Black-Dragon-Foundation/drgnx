@@ -464,8 +464,14 @@ mod cloud {
     const TWO_LOOKS: Duration = Duration::from_secs(12);
 
     /// A queue on DIR whose one local slot is taken, so a requeued job has nowhere else to go.
-    fn queue(dir: &Path, hub: &str) -> (Arc<Queue>, UnboundedReceiver<LinkEvent>) {
-        let (q, events) = Queue::new(QueueCfg {
+    fn queue(
+        dir: &Path,
+        hub: &str,
+    ) -> (
+        ratatoskr::runners::queue::TestQueue,
+        UnboundedReceiver<LinkEvent>,
+    ) {
+        let (q, events) = Queue::for_test(QueueCfg {
             hub_id: hub.into(),
             exec_root: dir.to_path_buf(),
             local: LocalRunner::new(Admission::Fixed(1), dir),

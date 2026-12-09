@@ -58,7 +58,7 @@ pub use vitni::coord::SCHEMA_TICK;
 /// The hub's run. Its stop tree (docs/develop/hub.md, "The stop") is made here, and ended here whatever way `serve`
 /// returns: a start that fails halfway ends the owners it began, the same way a stop does.
 pub async fn run(args: ServeArgs) -> Exit {
-    let tree = Tree::new("hub", Mode::InOrder);
+    let tree = Tree::strict("hub", Mode::InOrder);
     let exit = serve(args, tree.clone()).await;
     // the tree's stop is idempotent: after the stop `serve` made, this answers the same list
     tree.stop(&saman::Cancel::new()).await;
@@ -430,9 +430,16 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         control.add_drain(control::Drain { name, stopper });
     }
     let front = Arc::new(
-        Front::with_graph(cap, socket.clone(), work_db, coord_db, Some(graph), bus)
-            .with_stop(stop.clone())
-            .with_tree(tree.clone()),
+        Front::with_graph(
+            cap,
+            socket.clone(),
+            work_db,
+            coord_db,
+            Some(graph),
+            bus,
+            tree.clone(),
+        )
+        .with_stop(stop.clone()),
     );
     // the watchdog's notices reach the clients as `notice` events; the queue's depth and the session count are
     // published for `status` once a second (real time: `status` is about the real hub)

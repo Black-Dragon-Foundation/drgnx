@@ -1852,10 +1852,10 @@ fn left_running(
 /// A server the last hub placed here and stopped before it kept the server's process (between the launch and its
 /// record): its row in the job store is `Starting` here, with KEYS, and it has its folder. The queue over ROOT's store,
 /// to go on with.
-fn left_starting(root: &Path, id: &str, keys: &[&str]) -> Arc<Queue> {
+fn left_starting(root: &Path, id: &str, keys: &[&str]) -> crate::runners::queue::TestQueue {
     let exec = root.join("exec");
     std::fs::create_dir_all(exec.join(id)).unwrap();
-    let (q, _links) = Queue::new(QueueCfg {
+    let (q, _links) = Queue::for_test(QueueCfg {
         hub_id: "hub".into(),
         exec_root: exec.clone(),
         local: LocalRunner::new(Admission::Fixed(1), &exec),

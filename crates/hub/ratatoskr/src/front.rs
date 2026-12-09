@@ -152,12 +152,16 @@ impl Front {
         coord_db: norn::store::CoordDb,
     ) -> Front {
         let bus = straumr::Bus::new(straumr::Limits::default());
-        Front::with_graph(cap, socket, work_db, coord_db, None, bus)
+        // lenient, for this reason: a test's front serves no hub, so no owner of its tree outlives the test or needs the
+        // stop's order; a live owner at its end is logged as an error
+        let tree = saman::tree::Tree::new("test-front", saman::tree::Mode::InOrder);
+        Front::with_graph(cap, socket, work_db, coord_db, None, bus, tree)
     }
 
     /// [`Front::new`] with the graph store GRAPH the coordination tools read and write through (the hub's, on the
     /// graph writer that made or migrated work.db), and the hub's change BUS (the store owners publish on it; work.db's
-    /// writer was given it before the front exists).
+    /// writer was given it before the front exists), and the hub's stop TREE (made at the server's start, so the owners
+    /// that start before the front, the stores, are in it too): the parts that own tasks (search) take it here.
     pub fn with_graph(
         cap: Cap,
         socket: PathBuf,
@@ -165,6 +169,7 @@ impl Front {
         coord_db: norn::store::CoordDb,
         graph: Option<norn::tools::GraphStore>,
         bus: straumr::Bus,
+        tree: saman::tree::Tree,
     ) -> Front {
         let signals = Arc::new(Signals::default());
         let settings = Arc::new(crate::settings::Settings::new());
@@ -238,13 +243,13 @@ impl Front {
                 db: coord_db,
                 signals,
             },
-            mcp: Sessions::new(uid, tools.clone(), tool_list.clone(), outside_lists),
+            mcp: Sessions::new(uid, tools.clone(), tool_list.clone(), outside_lists, &tree),
             gate,
             settings,
             editors,
             pair,
             follows,
-            search: crate::search::Hub::default(),
+            search: crate::search::Hub::new(&tree),
             extensions: crate::extensions::Hub::default(),
             orch: crate::orch::gates::Runs::default(),
             queue: crate::orch::queue::Queue::default(),
@@ -280,7 +285,7 @@ impl Front {
             tool_hub,
             tool_list,
             ref_watches: stjorn::refs::RefWatches::default(),
-            tree: saman::tree::Tree::new("hub", saman::tree::Mode::InOrder),
+            tree,
             refusals: Mutex::new(Refusals::default()),
             schema: AtomicU32::new(0),
             store_marks: Mutex::new((None, None)),
@@ -373,13 +378,6 @@ impl Front {
     /// The front's stop request is STOP, the one the control thread watches (the server's start, before any connection).
     pub fn with_stop(mut self, stop: Arc<crate::control::Stop>) -> Front {
         self.stop = stop;
-        self
-    }
-
-    /// The front's stop tree is TREE: the server's own, made at its start so the owners that start before the front (the
-    /// stores) are in it too.
-    pub fn with_tree(mut self, tree: saman::tree::Tree) -> Front {
-        self.tree = tree;
         self
     }
 

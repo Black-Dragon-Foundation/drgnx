@@ -140,7 +140,6 @@ async fn reopen(projects: &Projects, front: Option<Weak<Front>>) {
 }
 
 /// Hrafn's state in the hub: the built-in model's worker, the open projects, the model download.
-#[derive(Default)]
 pub struct Hub {
     front: OnceLock<Weak<Front>>,
     dirs: OnceLock<Dirs>,
@@ -160,8 +159,9 @@ pub struct Hub {
     /// Why the local engine is no source now, while the `embed` chain names it ([`Hub::engine`] sets it): a project's
     /// pause and a query's notice say it.
     engine_wait: Mutex<Option<String>>,
-    /// The owner of the one-shot tasks of search in the hub's stop tree (set by [`Hub::bind`]).
-    shots: OnceLock<clock::Shots>,
+    /// The owner of the one-shot tasks of search in the hub's stop tree (a recent search's file, the install rows): given
+    /// at construction, so a search without a tree cannot be built.
+    shots: clock::Shots,
 }
 
 /// The end of MODEL's install: done at SHA with ASSETS, or failed with FAILED's words.
@@ -424,15 +424,27 @@ pub fn config_file(root: &Path) -> villa::Result<hrafn::rules::RuleSet> {
 }
 
 impl Hub {
+    /// Hrafn's state in the hub whose one-shot tasks are owned by TREE (the hub's stop tree).
+    pub fn new(tree: &saman::tree::Tree) -> Hub {
+        Hub {
+            front: OnceLock::new(),
+            dirs: OnceLock::new(),
+            search: OnceLock::new(),
+            saved: OnceLock::new(),
+            projects: Projects::default(),
+            watches: Mutex::default(),
+            download: Downloads::default(),
+            embed: Arc::default(),
+            probes: Probes::default(),
+            serve: tokio::sync::Mutex::new(None),
+            engine_wait: Mutex::new(None),
+            shots: clock::Shots::new(tree, "search:shots"),
+        }
+    }
+
     /// The front, once it is in its `Arc` (the MCP tool reaches the hub through it).
     pub fn bind(&self, front: &Arc<Front>) {
         annall::done(self.front.set(Arc::downgrade(front)), "methods");
-        // one owner of the hub's tree for the one-shot tasks of search (a recent search's file, the install rows)
-        annall::done(
-            self.shots
-                .set(clock::Shots::new(&front.tree, "search:shots")),
-            "methods",
-        );
     }
 
     /// The hub is stopping: every open project ends and its store is closed and awaited, so no code store's write is
@@ -469,13 +481,11 @@ impl Hub {
         // one this run began meanwhile goes on, so its order with an early download does not matter
         if let Some(search) = self.search.get() {
             let installs = search.installs().clone();
-            if let Some(shots) = self.shots.get() {
-                shots.spawn("search:install-rows", async move {
-                    installs
-                        .at_start(&[default_model().id, hrafn_embed::default_gguf().id])
-                        .await;
-                });
-            }
+            self.shots.spawn("search:install-rows", async move {
+                installs
+                    .at_start(&[default_model().id, hrafn_embed::default_gguf().id])
+                    .await;
+            });
         }
         annall::done(
             self.saved.set(Arc::new(Saved::new(
@@ -633,14 +643,12 @@ impl Hub {
         let Some(s) = self.saved.get() else { return };
         if s.offer(root, view, spec, crate::clock::now()) {
             let (s, root) = (Arc::clone(s), root.to_path_buf());
-            if let Some(shots) = self.shots.get() {
-                shots.spawn("search-recent", async move {
-                    annall::done(
-                        clock::blocking(move || annall::done(s.flush(&root), "methods")).await,
-                        "search-recent",
-                    );
-                });
-            }
+            self.shots.spawn("search-recent", async move {
+                annall::done(
+                    clock::blocking(move || annall::done(s.flush(&root), "methods")).await,
+                    "search-recent",
+                );
+            });
         }
     }
 

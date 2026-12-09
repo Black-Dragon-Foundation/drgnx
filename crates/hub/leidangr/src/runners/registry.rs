@@ -2299,7 +2299,7 @@ mod tests {
     /// A registry over [`Budgeted`] with runner `r1` recorded (not linked yet), its queue fed by its links' events.
     struct Rig {
         reg: Registry,
-        q: Arc<Queue>,
+        q: crate::runners::queue::TestQueue,
         rec: Record,
         store: Arc<MemStore>,
         opened: Arc<Mutex<Vec<Vec<String>>>>,
@@ -2332,7 +2332,7 @@ mod tests {
             hub_bundle(dir.path(), bytes);
         }
         let opened = Arc::new(Mutex::new(vec![]));
-        let (q, mut links) = Queue::new(QueueCfg {
+        let (q, mut links) = Queue::for_test(QueueCfg {
             hub_id: "h".into(),
             exec_root: dir.path().join("exec"),
             local: LocalRunner::new(Admission::Fixed(1), dir.path()),

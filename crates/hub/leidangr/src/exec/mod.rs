@@ -521,6 +521,20 @@ pub struct Inner {
     /// Every task the open runner starts (the queue's tick, links and output, a job's watch and progress, the ends and
     /// restores): ended by [`Runner::stop_tasks`], the first step of the hub's stop of the runners; none starts after it.
     tasks: crate::clock::Shots,
+    /// The queue's one owner handle: taken, and consumed, by [`Runner::shutdown_queue`] (the hub's stop). `queue` is the
+    /// shared handle every other use goes through.
+    owner: Mutex<Option<crate::runners::queue::QueueOwner>>,
+}
+
+/// A test's runner dropped without the hub's stop ([`Runner::shutdown_queue`]): its queue ends with it, so a test needs
+/// no end call (this blocks, in tests only; the hub ends its queue in its stop tree).
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for Inner {
+    fn drop(&mut self) {
+        if let Some(owner) = saman::lock(&self.owner).take() {
+            drop(owner.end());
+        }
+    }
 }
 
 /// A job's project id and, when its tree is in no registered project, why ([`crate::runners::projects::Resolved::for_job`]).
@@ -1001,7 +1015,7 @@ impl Runner {
         if self.inner.get().is_some() || self.down.get().is_some() {
             return;
         }
-        let (queue, links) = match Queue::open(QueueCfg {
+        let (owner, links) = match Queue::open(QueueCfg {
             hub_id: "hub".into(),
             exec_root: root.clone(),
             local: LocalRunner::new(hooks.admission, &root),
@@ -1017,6 +1031,7 @@ impl Runner {
                 return;
             }
         };
+        let queue = owner.share();
         let inner = {
             queue.on_job_change(self.live.bus.clone());
             // jobs in slices (systemd) count what their slices use; admitting by count reads nothing
@@ -1064,6 +1079,7 @@ impl Runner {
                 freezing: tokio::sync::Mutex::new(()),
                 restored: tokio::sync::watch::channel(false).0,
                 tasks: crate::clock::Shots::unowned(),
+                owner: Mutex::new(Some(owner)),
             });
             // a check that ended: its freeze goes, and the editors hear it (`runners/check-ended`)
             let weak = Arc::downgrade(&inner);
@@ -1114,7 +1130,8 @@ impl Runner {
     /// which closes `jobs.db`'s one connection and frees its lease. The hub's stop tree calls it, off the runtime (it
     /// blocks). Nothing happens, and none is given, when the runners never opened; else the file's end.
     pub fn shutdown_queue(&self) -> Option<crate::runners::job::Ended> {
-        self.inner.get()?.queue.end()
+        let owner = saman::lock(&self.inner.get()?.owner).take()?;
+        owner.end()
     }
 
     /// Why the runners are down: their queue did not open ([`Runner::open`]). None while they are open or not yet opened.

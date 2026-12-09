@@ -350,7 +350,7 @@ fn queue_shared(
     hub: &str,
     img: &str,
 ) -> (
-    Arc<Queue>,
+    ratatoskr::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
     ratatoskr::proc::Piped,
 ) {
@@ -366,11 +366,11 @@ fn queue_on(
     img: &str,
     trust: RunnerTrust,
 ) -> (
-    Arc<Queue>,
+    ratatoskr::runners::queue::TestQueue,
     UnboundedReceiver<LinkEvent>,
     ratatoskr::proc::Piped,
 ) {
-    let (q, events) = Queue::new(QueueCfg {
+    let (q, events) = Queue::for_test(QueueCfg {
         hub_id: hub.into(),
         exec_root: dir.join("exec"),
         local: LocalRunner::new(Admission::Fixed(1), dir),

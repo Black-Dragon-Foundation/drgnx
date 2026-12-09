@@ -37,7 +37,7 @@ async fn panic_in_owner(q: &Queue) -> villa::Result<()> {
 fn busy_queue(
     rt: &saman::Executor,
     dir: &std::path::Path,
-) -> (Arc<Queue>, Option<mpsc::UnboundedReceiver<Out>>) {
+) -> (TestQueue, Option<mpsc::UnboundedReceiver<Out>>) {
     let (q, _rx) = rt.block_on(async { test_queue_unrestored(dir, None, true) });
     let out = q.take_out();
     let alive: std::collections::HashSet<String> = ["xbusy".to_string()].into();
@@ -291,21 +291,35 @@ fn a_queue_whose_last_handle_drops_on_its_owner_thread_frees_the_lease_before_th
         local: LocalRunner::new(super::super::super::local::Admission::Fixed(1), dir.path()),
         store: dir.path().join("jobs.db"),
     };
-    // the caller lets go while the owner is in its batch: the owner's handle keeps the queue
+    // every shared handle dropped while the owner is in its batch: the owner thread holds the queue
     let weak = Arc::downgrade(&q);
-    let ending = q.clone();
-    drop(q);
-    assert!(weak.upgrade().is_some(), "the owner holds the queue");
     let refused = Queue::open(cfg());
+    assert!(weak.upgrade().is_some(), "the owner holds the queue");
     assert_eq!(
         refused.err().map(|e| e.kind()),
         Some(villa::Kind::Unavailable),
         "a second queue on a file whose writer lives is refused (the lease), every time"
     );
     gate.release();
-    let ended = ending.end().expect("the stop gave the file's end");
+    let ended = q.end().expect("the stop gave the file's end");
     let (next, _rx) = Queue::open_after(cfg(), &ended).expect("the next queue opens with the end");
     assert!(next.end().is_some());
+}
+
+// a handle dropped without `end` is a leak: it panics in tests with the queue's name, and never blocks (the owner is
+// asked to stop). Red before the handle type: the queue was an `Arc` that nobody had to end.
+#[test]
+#[should_panic(expected = "was dropped without `end()`")]
+fn a_queue_owner_dropped_without_end_panics() {
+    let dir = tempfile::tempdir().unwrap();
+    let (owner, _rx) = Queue::open(QueueCfg {
+        hub_id: "dropped".into(),
+        exec_root: dir.path().to_path_buf(),
+        local: LocalRunner::new(super::super::super::local::Admission::Fixed(1), dir.path()),
+        store: dir.path().join("jobs.db"),
+    })
+    .unwrap();
+    drop(owner);
 }
 
 // a store's end is for its own file: `open_after` with the end of another file is refused
@@ -953,7 +967,7 @@ fn bounded<T>(what: &str, fut: impl std::future::Future<Output = T>) -> T {
 }
 
 struct Run {
-    q: Arc<Queue>,
+    q: TestQueue,
     _dir: tempfile::TempDir,
     _rx: mpsc::UnboundedReceiver<LinkEvent>,
     now: u64,

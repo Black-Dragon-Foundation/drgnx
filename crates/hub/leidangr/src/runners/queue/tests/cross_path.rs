@@ -25,7 +25,7 @@ fn platform() -> Platforms {
 
 /// What a queue's link events and its ticks said of the job, as the test saw them.
 struct Run {
-    q: Arc<Queue>,
+    q: TestQueue,
     rx: mpsc::UnboundedReceiver<LinkEvent>,
     outcomes: Vec<Outcome>,
 }

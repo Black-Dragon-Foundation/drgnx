@@ -794,7 +794,7 @@ impl Queue {
     /// session with the queue's state. Then [`Queue::is_stopped`] is true. What the writer's join gave is the file's end
     /// ([`jb::Ended`], what [`Queue::open_after`] takes); none when the writer did not end (stuck: the forced end took
     /// the process), or the owner ended in a panic, or the queue was stopped before.
-    pub fn end(&self) -> Option<jb::Ended> {
+    pub(super) fn end_inner(&self) -> Option<jb::Ended> {
         self.stopped.store(true, Ordering::SeqCst);
         // the runner process's task first: it holds a handle of the queue and ends its supervisor's loop
         if let Some(task) = saman::lock(&self.runner).take() {
@@ -813,6 +813,16 @@ impl Queue {
             tracing::error!("runners: the queue's file thread ended in a panic");
         }
         ended
+    }
+
+    /// The owner handle dropped without [`QueueOwner::end`]: the stop is asked for and nothing is waited for (a `Drop`
+    /// never blocks): the runner process's task is aborted and the owner told to stop.
+    pub(super) fn abandon(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        if let Some(task) = saman::lock(&self.runner).take() {
+            task.abort();
+        }
+        self.stop_soon();
     }
 
     /// Whether [`Queue::stop`] has run: what holds the queue weakly (the runner process's supervisor) ends then.
