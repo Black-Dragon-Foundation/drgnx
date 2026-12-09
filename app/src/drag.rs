@@ -182,7 +182,7 @@ impl App {
     fn run_drop(&mut self, os: u64, cmd: &DropCommand) -> Changed {
         let done = self.intent(os, |d, w| match cmd {
             DropCommand::TabMove { tab, target } => {
-                d.move_tab(*tab, target.clone(), Origin::User).map(|_| ())
+                d.move_tab(*tab, *target, Origin::User).map(|_| ())
             }
             DropCommand::SplitResize { path, weights } => {
                 d.resize_split(w, path, weights, Origin::User).map(|_| ())
