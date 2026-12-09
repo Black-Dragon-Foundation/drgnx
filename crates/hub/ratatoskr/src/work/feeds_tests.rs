@@ -160,7 +160,7 @@ impl World {
 async fn facts(tree: &str, selector: &str) -> Facts {
     Facts {
         tree_key: tree.into(),
-        env_stamp: crate::clock::blocking(|b| leidangr::exec::env_stamp(b))
+        env_stamp: crate::clock::blocking(leidangr::exec::env_stamp)
             .await
             .unwrap(),
         platform: leidangr::exec::local_platform(),

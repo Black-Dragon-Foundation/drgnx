@@ -77,12 +77,11 @@ pub(super) fn docs_in(root: &Path) -> villa::Result<Vec<DocId>> {
     Ok(docs)
 }
 
-/// One document's journal into the store.
+/// One document's journal (of the project `(root, branch)`) into the store.
 fn intake_doc(
     b2: &saman::Blocking,
     st: &mut Store,
-    root: &Path,
-    branch: &str,
+    (root, branch): (&Path, &str),
     doc: DocId,
     cause: &Cause,
     waits: &Waits,
@@ -217,7 +216,15 @@ pub(super) fn intake_all(
             }
         };
         for doc in docs {
-            match intake_doc(b, st, root, branch, doc, &cause, waits, told) {
+            match intake_doc(
+                b,
+                st,
+                (root.as_path(), branch.as_str()),
+                doc,
+                &cause,
+                waits,
+                told,
+            ) {
                 Ok(t) => {
                     if t.added > 0 {
                         saman::lock(noted).remove(root);

@@ -222,15 +222,14 @@ pub(super) fn whole_text_events(
 }
 
 /// The events of `edits` (positions in the text of the document at `seen`): the last one first, so an earlier position is not
-/// moved by a later change.
+/// moved by a later change. `(doc, seen)` is the document and the version the positions are in.
 fn edit_events(
     b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
     w: WriterId,
     task: Option<TaskId>,
-    doc: DocId,
-    seen: &Version,
+    (doc, seen): (DocId, &Version),
     edits: &[Edit],
 ) -> villa::Result<Vec<Event>> {
     let at = st.doc_at(b, s, doc, seen)?;
@@ -325,7 +324,7 @@ fn edit_inner(
             } else {
                 version_of(&p.seen)?
             };
-            edit_events(b, st, s, w, Some(task), doc, &seen, &p.edits)?
+            edit_events(b, st, s, w, Some(task), (doc, &seen), &p.edits)?
         }
     };
     let cause = Cause {

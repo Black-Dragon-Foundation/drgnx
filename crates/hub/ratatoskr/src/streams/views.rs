@@ -617,16 +617,15 @@ enum Outcome {
     Undone(Vec<w::UndoneBy>),
 }
 
-/// Revert hunk `index` of record `op` in `rel`: the inverse events as the user's, the file written from the stream.
+/// Revert hunk `index` of record `op` in `rel` (the hunk's address, one argument): the inverse events as the user's, the
+/// file written from the stream.
 fn revert_in(
     b: &saman::Blocking,
     st: &mut Store,
     root: &Path,
     journals: &Path,
     branch: &str,
-    op: usize,
-    rel: &Path,
-    index: usize,
+    (op, rel, index): (usize, &Path, usize),
 ) -> villa::Result<Outcome> {
     let s = stream_with_take(b, st, branch, op)?;
     let h = st
@@ -718,7 +717,7 @@ pub async fn revert_hunk(
     };
     let (r2, rel, journals) = (root.clone(), PathBuf::from(&p.path), svc.journal_dir(&root));
     let out = on(&svc, move |b, st| {
-        revert_in(b, st, &r2, &journals, &branch, op, &rel, index)
+        revert_in(b, st, &r2, &journals, &branch, (op, rel.as_path(), index))
     })
     .await?;
     let mut r = w::HunkReverted {

@@ -900,7 +900,7 @@ pub(crate) mod tests {
                         ..Changes::default()
                     },
                 )?;
-                Ok(session_base(tx.sql(), "s1")?)
+                session_base(tx.sql(), "s1")
             })
             .await
             .unwrap();
