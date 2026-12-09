@@ -4895,12 +4895,14 @@ job's log cut mid-stream and reattached equals the runner's file byte for byte.
 ## Runners: the job store
 
 A job's state lives in one place: the `job` table of `jobs.db` (made in `runtime.db` by migration 20, moved by its step 12), written only by
-`runners::job::Store` (`runners/job/`). Nothing keeps a job's state in memory beside it: every read is a query on the
-store's own connection (no cache; a measurement would have to ask for a write-through one).
+`runners::job::Store` (`runners/job/`). The queue's owner keeps the jobs in memory as a write-through copy: it changes
+the copy and stages the rows in the same step, and the writer thread commits them (below). Nothing else keeps a job's
+state.
 
 - **The state** (`job/phase.rs`): `Phase` is the only state a job has, and its reason is data, never text:
   `Held(Needs(ids) | StatePath {path, holder})`, `Ready {why, since, deadline}` with `Why = New(requeue) | Behind(p) |
-  Drain(m) | Card(reason) | Machines(each machine's Refusal)`, `Offered {runner, attempt}`, `Running {site, attempt}`,
+  Drain(m) | Card(reason) | Machines(each machine's Refusal)`, `Starting {site, attempt, since, unit}`, `Offered
+  {runner, attempt}`, `Running {site, attempt}`,
   `Detached {runner, attempt, grace_until}`, `Stopping {stop, site, attempt, since}` and `Ended(End {verdict, at,
   how})`. A `Refusal` is one machine's: its `WaitReason`, its class (`Transient`, `NeedsUser(command)`, `Never`) and
   when it was last heard from. The words are rendered from these (`job/render.rs`), never stored.
@@ -4935,14 +4937,57 @@ store's own connection (no cache; a measurement would have to ask for a write-th
   slow reader sees the latest version, nothing is queued); no other site bumps the version or publishes a change. A runner's health is its own row
   (`runner_health`), never a `kv` key. `submit` refuses a need the store doesn't hold (never read as met). An ended job stays in the table
   (`prune` drops those older than `jobs.ended-days`), so a consumer submitted later reads its end.
-- **Durability** (data-flow design §8.1: an outward effect never runs before its commit is durable): the store's own
-  connection is WAL with `synchronous = NORMAL`, so the file is whole after any crash and a power loss may drop only
-  the last commits. The one commit an outward, at-most-once effect follows, a `Placed` (the launch here, the offer sent
-  to a runner, a server's start), is made at `synchronous = FULL` (`Durable`), and its fsync carries the commits before
-  it. So a runner never reports a job that a hub back from a power loss doesn't hold, and what a power loss may drop
-  (an entry, why a job was placed, an acceptance) was followed by nothing outward: the restart story holds. One fsync a
-  start, where every commit at FULL made three (29 ms a start against 5). Test:
-  `only_a_placing_commits_durably_and_before_its_effect` [D].
+- **The writer thread and the ack** (hub supervisor design, "S3b-2 stage 2"; `job/writer.rs`, `queue/gate.rs`):
+  - The queue's owner thread decides from the jobs in memory (`Store`, write-through: the owner changes its copy and
+    stages the rows in the same step). It reads no file and never waits for the disk.
+  - Each owner turn's rows are one `Batch`. At the end of the turn the owner numbers it (`seq`), sends it to the thread
+    `jobs-writer`, and goes on. One batch has one store version.
+  - `jobs-writer` owns the one writing connection. It commits up to 64 waiting batches in one transaction at
+    `synchronous = FULL`. A failure aborts the whole group: nothing of it is acknowledged, the writer stops and says
+    why, and the owner ends. The restart reads the file as the last ack left it.
+  - After a commit the writer publishes each batch's change on the bus, stores the last number in `Shared::acked`
+    and wakes the owner (`Msg::Acked`, a tell: it needs no permit, so a full mailbox does not stop it).
+  - **Nothing outward leaves before its ack.** A frame to a runner, the answer to an asker, what the job layer gets and
+    file work are thunks in the gate. The end of the turn binds each thunk to the batch of that turn. A thunk runs on the
+    owner when its batch is acknowledged, in the order it was made.
+  - **Duplicates.** A command's `(actor, req)` keeps its outcome with the number of its batch. A duplicate changes
+    nothing, and its answer waits for the ack of the original's batch.
+  - **Versions and revs.** A shown rev is `epoch << 32 | rev`. The epoch goes up by one at each start of the owner, so a
+    rev read before a restart or a rebuild never matches after it.
+  - **Views.** The owner publishes two snapshots: `mem` (as decided) and `acked` (as the last ack left it). A reader
+    that only shows reads `mem` (`Queue::read_jobs`). A reader that acts outside on what it reads takes `acked`
+    (`Queue::read_jobs_acked`): the restart's `live_units`, `unrecorded_ends` and `reattach`.
+- **How far the writer is behind** (M12): `wdepth` is the batches sent and not acknowledged, `wage_ms` the age of the
+  oldest of them on the hub's clock. `ratatoskr debug stacks` shows them in the owner's part, `status` as
+  `jobs_writer`.
+  - While `wdepth > 256` or `wage_ms > 30 s`, a tick decides no new start: each queued job waits with the typed reason
+    `StoreBehind {depth, age_ms}` (written once for the episode). The jobs ahead bound this wait: it has no deadline.
+  - An ask waits at most 30 s on the hub's clock for its ack (`ASK_ACK_BOUND`), then gets a `timeout` error,
+    `StoreTooSlow`. Its transition stays in its batch: the same `(actor, req)` asked again finds its first outcome.
+  - No ack for more than 2 s while a batch waits is a stall of "jobs.db's writer": one warning in the log and one
+    `notice` (key `jobs-writer-stall`) for the episode; the ack clears it.
+  - The stop and the rebuild wait for the writer at most 20 s on the hub's clock (`CLOSE_BOUND`).
+  - The owner's report has a second wait figure, `head_wait_ms`: how long the message at the head of its mailbox
+    waits now.
+- **The start and the restart story.** A placing is stored as `Starting {site, attempt, since, unit}` before its launch
+  or its offer; `unit` is the start row's id (`<job>.<attempt>`). The launch here or the offer leaves after the ack of
+  that batch, and then `Started` makes the job `Running` here or `Offered` there. At a restart:
+  - a batch that was not acknowledged is not on the file: the job is as before it, and no effect of it left;
+  - `Starting` on a runner becomes `Detached` (its grace): the runner's `hello` lists the attempt (it runs) or not
+    (lost, and back to the queue when it may run again);
+  - `Starting` here is adopted (`Running`) when its unit lives; else it goes back to the queue
+    (`Requeue::NotStarted`): it never ran. The unit's name is the job's (`drgnx-exec-<id>`), so systemd refuses a second
+    unit of one job, and one process runs at most;
+  - the other phases are as before.
+- **File work** (`queue/files.rs`): the renames of a job's log, the end of a redacted log, a late result's file and the
+  rows read back from a requeued attempt's log run on one thread of the queue, `queue-files`, in order, each after the
+  ack of its batch. Work whose answer the owner decides from comes back as `Msg::FileDone`: a requeue whose suite reads
+  rows is two transitions (the log is kept and read, then the rows and the requeue are decided). What the job layer
+  gets goes through the same thread, after the file work decided before it.
+
+  Tests: `runners::job::writer::tests`, `runners::queue::tests::writer`, the crash property test
+  `a_crash_at_any_point_of_the_writer_keeps_the_invariants` (`runners::job::props`) and
+  `the_restart_reads_acked_state_for_live_units` (`exec::tests::rebuild`) [D].
 - **Artifacts** are not the job store's: they are `runners::artifact` ("Runners: artifact placement", below). A build
   job is a job of kind `build`, pinned to the machine its copy is made on.
 - **Checks** read the store too: a job of a stage's identity in flight is a live job of the store's with that pack
@@ -4956,7 +5001,7 @@ store's own connection (no cache; a measurement would have to ask for a write-th
   in the same entering transaction and read when the runner lists the units (`Store::unit_files`): it is too big for
   the job's row, which every look decodes.
 - **The queue over it** (`runners/queue.rs`): placement reads the store at every tick and writes only through events
-  (`Waits`, `Placed`, `Accepted`, `Requeued`, `Verdict`, `LinkLost`, `Reattached`, `GraceEnded`, `Stop`, `Clock`); what
+  (`Waits`, `Placed`, `Started`, `Accepted`, `Requeued`, `Verdict`, `LinkLost`, `Reattached`, `GraceEnded`, `Stop`, `Clock`); what
   an end causes reaches the job layer as an `Outcome` at the tick (an end outside a tick waits in the queue's outbox).
   The ended jobs older than a week leave the store once a day.
 
