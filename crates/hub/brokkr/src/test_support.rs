@@ -177,11 +177,13 @@ fn build(
         new_session: false,
     };
     // on a thread of its own: `fixture` is also called from inside a test's runtime, which `draugr::run` cannot start in
-    let run = saman::spawn_thread("fixtures-build", move || draugr::run(spec, BUILD_DEADLINE))
-        .map_err(|e| format!("starting the build: {e}"))?
-        .join()
-        .map_err(|_| "the fixtures' build thread panicked".to_string())?
-        .map_err(|e| format!("running cargo: {e}"))?;
+    let run = saman::spawn_thread("fixtures-build", move |_b| {
+        draugr::run(spec, BUILD_DEADLINE)
+    })
+    .map_err(|e| format!("starting the build: {e}"))?
+    .join()
+    .map_err(|_| "the fixtures' build thread panicked".to_string())?
+    .map_err(|e| format!("running cargo: {e}"))?;
     if !run.status.success() {
         return Err(format!(
             "cargo build of {label} failed ({}); is the wasm32-wasip2 target installed?\n{}",

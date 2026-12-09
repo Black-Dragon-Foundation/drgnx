@@ -40,7 +40,7 @@ pub fn dump_matches(s: &Schema, manifest: &str) {
 }
 
 /// A file built from every committed dump (from `base` to the target) is migrated to a schema equal to a fresh one.
-pub fn migrated_equals_fresh(s: &Schema, manifest: &str, scratch: &Path) {
+pub fn migrated_equals_fresh(b: &saman::Blocking, s: &Schema, manifest: &str, scratch: &Path) {
     let dir = dump_dir(manifest, s);
     let mut numbers: Vec<u32> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("{}: no dumps: {e}", dir.display()))
@@ -87,7 +87,7 @@ pub fn migrated_equals_fresh(s: &Schema, manifest: &str, scratch: &Path) {
             )
             .expect("the number");
         }
-        let (conn, opened) = open(s, &path, &install_in(&tmp)).expect("open");
+        let (conn, opened) = open(b, s, &path, &install_in(&tmp)).expect("open");
         let conn = conn.unwrap_or_else(|| panic!("{} from {n}: {opened:?}", s.file));
         if n == s.target() {
             assert_eq!(opened, Opened::Current, "{} at {n}", s.file);
@@ -108,13 +108,13 @@ pub fn migrated_equals_fresh(s: &Schema, manifest: &str, scratch: &Path) {
 }
 
 /// A new file opens `Fresh`, and the next open is `Current` and writes nothing.
-pub fn second_open_is_current(s: &Schema, scratch: &Path) {
+pub fn second_open_is_current(b: &saman::Blocking, s: &Schema, scratch: &Path) {
     let path = scratch.join(s.slug());
     let install = install_in(scratch);
-    let (first, opened) = open(s, &path, &install).expect("open");
+    let (first, opened) = open(b, s, &path, &install).expect("open");
     assert_eq!(opened, Opened::Fresh, "{}", s.file);
     drop(first);
-    let (second, opened) = open(s, &path, &install).expect("open again");
+    let (second, opened) = open(b, s, &path, &install).expect("open again");
     assert_eq!(opened, Opened::Current, "{}", s.file);
     assert!(second.is_some());
 }

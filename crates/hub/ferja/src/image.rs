@@ -90,6 +90,7 @@ pub fn ensure_image(
 /// Runs `podman ARGS` with exactly ENV and STDIN; (success, stderr). Its whole process group is killed when it outlives
 /// LIMIT. Blocks this thread (`draugr::run`), so never from a runtime's thread.
 fn podman_run(
+    b: &saman::Blocking,
     podman: &Path,
     env: &[(OsString, OsString)],
     args: &[&str],
@@ -105,7 +106,7 @@ fn podman_run(
         pass_fds: Vec::new(),
         new_session: false,
     };
-    let out = draugr::run_with_input(spec, stdin.to_vec(), limit).map_err(|e| {
+    let out = draugr::run_with_input(b, spec, stdin.to_vec(), limit).map_err(|e| {
         if e.kind() == std::io::ErrorKind::TimedOut {
             villa::Error::timeout(format!(
                 "podman {} took longer than {}s",

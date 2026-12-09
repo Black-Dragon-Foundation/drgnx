@@ -42,7 +42,7 @@ impl Guest {
         // Ends once the host and every store are gone, so a guest still running after its host was dropped is still
         // stopped at its deadline.
         // the ticker keeps real time whatever clock a test installs: a guest's epoch deadline is a real one
-        saman::spawn_thread("brokkr-epoch", move || {
+        saman::spawn_thread("brokkr-epoch", move |_b| {
             while let Some(engine) = weak.upgrade() {
                 engine.increment_epoch();
                 drop(engine);

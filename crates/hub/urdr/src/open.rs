@@ -118,8 +118,8 @@ pub fn query_json(conn: &Connection, sql: &str) -> Result<serde_json::Value> {
 }
 
 /// Open per `spec`: a read-only connection, or a read-write one (file created with `file_mode`, WAL, migrated).
-pub fn open_store(spec: &StoreSpec) -> Result<Connection> {
-    open_store_within(spec, BUSY)
+pub fn open_store(b: &saman::Blocking, spec: &StoreSpec) -> Result<Connection> {
+    open_store_within(b, spec, BUSY)
 }
 
 /// [`open_store`] that waits BUSY for a file another connection holds (the bound of the schema's own work: its make and
