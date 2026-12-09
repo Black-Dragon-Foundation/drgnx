@@ -1416,7 +1416,7 @@ impl Hub {
             &q,
             of.view,
             qvec.as_ref().map(|(c, v)| (c.as_ref(), v.as_slice())),
-            &move |rel: &str| pr.read_now_in(&at, rel),
+            &hrafn::now_with(move |b, rel| pr.read_now_in(b, &at, rel)),
             reranker
                 .as_deref()
                 .map(|r| r as &dyn hrafn::rerank::Reranker),

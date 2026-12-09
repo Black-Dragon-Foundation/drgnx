@@ -1122,7 +1122,7 @@ async fn one_file_store(state: &Path, caches: &Caches) -> hrafn::CodeStore {
     hrafn::refresh(
         &s,
         &listed,
-        &|_: &str| Ok(b"(defun x-one () 1)\n".to_vec()),
+        &hrafn::read_with(|_, _| Ok(b"(defun x-one () 1)\n".to_vec())),
         &[],
     )
     .await

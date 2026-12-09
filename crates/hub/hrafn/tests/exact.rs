@@ -70,7 +70,7 @@ impl Repo {
         refresh(
             &self.store,
             &self.listed().await,
-            &move |p: &str| std::fs::read(root.join(p)),
+            &hrafn::read_with(move |_, p| std::fs::read(root.join(p))),
             &[],
         )
         .await

@@ -134,12 +134,12 @@ async fn synthetic(dir: &Path, chunks: usize, refs: bool) -> (CodeStore, VectorC
         refresh(
             &store,
             &all,
-            &|p: &str| {
+            &hrafn::read_with(move |_, p| {
                 texts
                     .get(p)
                     .map(|t| t.as_bytes().to_vec())
                     .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-            },
+            }),
             &[&cache],
         )
         .await
@@ -196,7 +196,7 @@ async fn ask(
     vectors: bool,
     rounds: usize,
 ) -> Vec<Duration> {
-    let now = |_: &str| None;
+    let now = hrafn::now_with(|_, _| None);
     let mut times = Vec::new();
     for round in 0..=rounds {
         for (i, text) in QUESTIONS.iter().enumerate() {
@@ -623,11 +623,14 @@ fn tier1_of_a_checkout_and_one_saved_file() {
         let dir = tempfile::tempdir().unwrap();
         let store = CodeStore::open(&dir.path().join("code.db")).unwrap();
         let started = stund::real::instant();
-        let read = |p: &str| {
-            texts
-                .get(p)
-                .cloned()
-                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        let read = {
+            let texts = texts.clone();
+            hrafn::read_with(move |_, p| {
+                texts
+                    .get(p)
+                    .cloned()
+                    .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+            })
         };
         let r = refresh(&store, &list, &read, &[]).await.unwrap();
         let full = started.elapsed();
@@ -654,12 +657,12 @@ fn tier1_of_a_checkout_and_one_saved_file() {
                 l.blob = "changed".into();
             }
         }
-        let read = |p: &str| {
+        let read = hrafn::read_with(move |_, p| {
             texts
                 .get(p)
                 .cloned()
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-        };
+        });
         let started = stund::real::instant();
         refresh(&store, &list, &read, &[]).await.unwrap();
         let a = search(
@@ -673,7 +676,7 @@ fn tier1_of_a_checkout_and_one_saved_file() {
             },
             hrafn::View::Base,
             None,
-            &|_: &str| None,
+            &hrafn::now_with(|_, _| None),
         )
         .await
         .unwrap();

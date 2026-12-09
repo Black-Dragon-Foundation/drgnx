@@ -73,12 +73,12 @@ async fn fixture(files: &[(&str, &str)]) -> Fx {
     refresh(
         &s,
         &listed,
-        &|p: &str| {
+        &hrafn::read_with(move |_, p| {
             texts
                 .get(p)
                 .map(|t| t.clone().into_bytes())
                 .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
-        },
+        }),
         &[&c],
     )
     .await

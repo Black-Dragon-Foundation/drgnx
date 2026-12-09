@@ -342,7 +342,7 @@ async fn ask(p: &Project) -> hrafn::Answer {
         &q,
         hrafn::View::Base,
         Some((&cache, meaning("suitcase").as_slice())),
-        &|_: &str| None,
+        &hrafn::now_with(|_, _| None),
     )
     .await
     .unwrap()

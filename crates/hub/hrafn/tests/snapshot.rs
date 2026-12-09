@@ -36,12 +36,12 @@ async fn index(s: &CodeStore, files: &[(&str, &str, bool)]) {
     refresh(
         s,
         &l,
-        &move |p: &str| {
+        &hrafn::read_with(move |_, p| {
             texts
                 .get(p)
                 .map(|t| t.as_bytes().to_vec())
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-        },
+        }),
         &[],
     )
     .await

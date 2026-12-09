@@ -128,12 +128,12 @@ async fn indexed() -> (
     refresh(
         &store,
         &listed,
-        &move |p: &str| {
+        &hrafn::read_with(move |_, p| {
             by_path
                 .get(p)
                 .map(|t| t.as_bytes().to_vec())
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-        },
+        }),
         &[],
     )
     .await
@@ -152,8 +152,8 @@ fn q(text: &str, scope: Scope) -> Query {
 }
 
 /// The files as they are, so nothing is moved.
-fn unchanged(texts: HashMap<&'static str, &'static str>) -> impl Fn(&str) -> Option<String> + Sync {
-    move |p: &str| texts.get(p).map(|t| t.to_string())
+fn unchanged(texts: HashMap<&'static str, &'static str>) -> hrafn::NowText {
+    hrafn::now_with(move |_, p| texts.get(p).map(|t| t.to_string()))
 }
 
 /// Pattern D. A query that is one exact name puts its definition first, whatever else the words match; the test file's
@@ -728,12 +728,15 @@ fn one_key_in_two_files_is_one_hit() {
         refresh(
             &store,
             &listed,
-            &|p: &str| {
-                by_path
-                    .get(p)
-                    .map(|t| t.as_bytes().to_vec())
-                    .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-            },
+            &hrafn::read_with({
+                let by_path = by_path.clone();
+                move |_, p| {
+                    by_path
+                        .get(p)
+                        .map(|t| t.as_bytes().to_vec())
+                        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+                }
+            }),
             &[],
         )
         .await
@@ -763,7 +766,7 @@ fn one_key_in_two_files_is_one_hit() {
             &q("completely unrelated words", Scope::All),
             hrafn::View::Base,
             Some((&c, &[1.0, 0.0, 0.0, 0.0])),
-            &|p: &str| by_path.get(p).map(|t| t.to_string()),
+            &hrafn::now_with(move |_, p| by_path.get(p).map(|t| t.to_string())),
         )
         .await
         .unwrap();
@@ -875,7 +878,7 @@ fn an_unchanged_file_moves_no_hit() {
         refresh(
             &store,
             &listed,
-            &|_: &str| Ok(text.as_bytes().to_vec()),
+            &hrafn::read_with(move |_, _| Ok(text.as_bytes().to_vec())),
             &[],
         )
         .await
@@ -900,7 +903,7 @@ fn an_unchanged_file_moves_no_hit() {
                 &q(&name, Scope::All),
                 hrafn::View::Base,
                 None,
-                &|_: &str| Some(text.to_string()),
+                &hrafn::now_with(move |_, _| Some(text.to_string())),
             )
             .await
             .unwrap();
@@ -961,7 +964,7 @@ fn reanchors_moved_hit() {
             &q("drgnx-hub-call", Scope::All),
             hrafn::View::Base,
             None,
-            &|_: &str| None,
+            &hrafn::now_with(|_, _| None),
         )
         .await
         .unwrap();
@@ -1055,12 +1058,12 @@ async fn indexed_with(
     refresh(
         &store,
         &listed,
-        &move |p: &str| {
+        &hrafn::read_with(move |_, p| {
             by_path
                 .get(p)
                 .map(|t| t.as_bytes().to_vec())
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-        },
+        }),
         &[],
     )
     .await

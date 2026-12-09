@@ -13,7 +13,7 @@
 //!   (`Query::path_weight`) and their directories' (`Query::dir_weight`).
 //! - **Fusion** is RRF with k = 60. A chunk of a test file or a generated file keeps [`DEMOTE`] of its score.
 //! - **Re-anchoring.** The hits' files are read as they are now (the caller's `now`, at most [`REANCHOR_FILES`] files
-//!   and [`REANCHOR_BUDGET`] in all); a chunk that is no longer at its lines is looked for by its first line, else by
+//!   and [`REANCHOR_BUDGET`] in all, in one hop on saman's `FS` class, which gives `now` its token); a chunk that is no longer at its lines is looked for by its first line, else by
 //!   its symbol, and the hit moves with it.
 
 use crate::index::{Lag, lag};
@@ -23,6 +23,7 @@ use crate::store::{CodeStore, KeyKind, StoreError, path_key};
 use crate::tree::View;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// RRF's k.
@@ -855,14 +856,25 @@ fn reanchor(h: &Hit, embed_text: &str, text: &str) -> Result<Option<(u32, u32)>,
     }
 }
 
+/// How a search reads a hit's file as it is now, by path (none: it cannot be read). It runs on a blocking thread of
+/// saman's `FS` class and gets that thread's token: the re-anchored files are read in one hop.
+pub type NowText = Arc<dyn Fn(&saman::Blocking, &str) -> Option<String> + Send + Sync>;
+
+/// F as a [`NowText`] (the closure's types inferred from the bound).
+pub fn now_with(
+    f: impl Fn(&saman::Blocking, &str) -> Option<String> + Send + Sync + 'static,
+) -> NowText {
+    Arc::new(f)
+}
+
 /// The answer to Q: hits from the store's lists, the vectors of QVEC's model when given, and HITS' lines found again
-/// by NOW (the file as it is now, by path).
+/// by NOW (the file as it is now, by path; [`NowText`]).
 pub async fn search(
     store: &CodeStore,
     q: &Query,
     view: View,
     qvec: Option<(&crate::cache::VectorCache, &[f32])>,
-    now: &(dyn Fn(&str) -> Option<String> + Sync),
+    now: &NowText,
 ) -> Result<Answer, StoreError> {
     let (text, scope, k) = (q.text.clone(), q.scope, q.k.max(1) as usize);
     let weights = (q.path_weight, q.dir_weight);
@@ -986,18 +998,37 @@ pub async fn search(
         .await?;
     // re-anchor, within the files and the time it may take
     let started = stund::Instant::now();
+    // the first hits' files, at most REANCHOR_FILES, read by NOW in one hop on saman's `FS` class
     let mut files: Vec<String> = Vec::new();
-    let mut current: HashMap<String, Option<String>> = HashMap::new();
+    for h in &hits {
+        if files.len() >= REANCHOR_FILES {
+            break;
+        }
+        if !files.contains(&h.path) {
+            files.push(h.path.clone());
+        }
+    }
+    let current: HashMap<String, Option<String>> = if files.is_empty() {
+        HashMap::new()
+    } else {
+        let now = Arc::clone(now);
+        saman::blocking::FS
+            .run("hrafn-reanchor-read", move |b| {
+                let mut out = HashMap::new();
+                for p in files {
+                    if started.elapsed() > REANCHOR_BUDGET {
+                        break;
+                    }
+                    let text = now(b, &p);
+                    out.insert(p, text);
+                }
+                out
+            })
+            .await?
+    };
     for (h, t) in hits.iter_mut().zip(&texts) {
         if started.elapsed() > REANCHOR_BUDGET {
             break;
-        }
-        if !current.contains_key(&h.path) {
-            if files.len() >= REANCHOR_FILES {
-                continue;
-            }
-            files.push(h.path.clone());
-            current.insert(h.path.clone(), now(&h.path));
         }
         if let Some(Some(file)) = current.get(&h.path)
             && let Ok(Some((a, b))) = reanchor(h, t, file)
@@ -1112,7 +1143,9 @@ mod tests {
                     path_weight: PATH_WEIGHT,
                     dir_weight: DIR_WEIGHT,
                 };
-                let a = search(&s, &q, View::Base, None, &|_| None).await.unwrap();
+                let a = search(&s, &q, View::Base, None, &now_with(|_, _| None))
+                    .await
+                    .unwrap();
                 let paths: Vec<&str> = a.hits.iter().map(|h| h.path.as_str()).collect();
                 assert_eq!(paths, ["zeta.rs"], "{:?}", a.hits);
             })

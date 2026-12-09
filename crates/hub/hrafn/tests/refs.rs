@@ -8,7 +8,6 @@ use hrafn::chunk::{BUDGET, Ref, chunk_file_refs};
 use hrafn::refs::{RefRow, references};
 use hrafn::{Class, CodeStore, DoorKind, FileRow, Lang, Listed, RefIn, View, refresh, reset};
 use std::collections::HashMap;
-use std::io;
 
 /// PATH's references in LANG, by name.
 fn refs(b: &saman::Blocking, path: &str, lang: Lang, text: &str) -> HashMap<String, Ref> {
@@ -287,7 +286,7 @@ fn tier1_writes_references_and_the_reset_clears_them() {
             digest: None,
             parsed: true,
         }];
-        let read = move |_: &str| Ok::<_, io::Error>(text.as_bytes().to_vec());
+        let read = hrafn::read_with(move |_, _| Ok(text.as_bytes().to_vec()));
         refresh(&s, &l, &read, &[]).await.unwrap();
         assert_eq!(
             seen(&s, View::Base, "bee").await,
@@ -334,7 +333,7 @@ fn tier1_gives_back_its_page_cache() {
             digest: None,
             parsed: true,
         }];
-        let read = move |_: &str| Ok::<_, io::Error>(text.as_bytes().to_vec());
+        let read = hrafn::read_with(move |_, _| Ok(text.as_bytes().to_vec()));
         refresh(&s, &l, &read, &[]).await.unwrap();
         assert_eq!(size(&s).await, before);
     })
@@ -361,7 +360,7 @@ fn a_store_from_the_parse_before_references_gains_them() {
             digest: None,
             parsed: true,
         }];
-        let read = move |_: &str| Ok::<_, io::Error>(text.as_bytes().to_vec());
+        let read = hrafn::read_with(move |_, _| Ok(text.as_bytes().to_vec()));
         refresh(&s, &l, &read, &[]).await.unwrap();
         // an old store's rows, written from outside the hub (the store's own writer never writes these)
         rusqlite::Connection::open(s.path())

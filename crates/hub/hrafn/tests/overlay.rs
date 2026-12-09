@@ -110,7 +110,7 @@ impl Fixture {
         refresh(
             &self.store,
             &listed,
-            &move |p: &str| std::fs::read(main.join(p)),
+            &hrafn::read_with(move |_, p| std::fs::read(main.join(p))),
             &[],
         )
         .await
@@ -669,14 +669,15 @@ fn base_refresh_reuses_tree_content() {
         write(&f.main, &[("b.txt", "beta-shared\n")]);
         let listed = f.listed(&f.main).await;
         let main = f.main.clone();
-        let reads = std::sync::Mutex::new(Vec::new());
+        let reads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = std::sync::Arc::clone(&reads);
         refresh(
             &f.store,
             &listed,
-            &|p: &str| {
-                saman::lock(&reads).push(p.to_string());
+            &hrafn::read_with(move |_, p| {
+                saman::lock(&heard).push(p.to_string());
                 std::fs::read(main.join(p))
-            },
+            }),
             &[],
         )
         .await
@@ -978,7 +979,7 @@ impl Mover {
                     refresh(
                         &self.store,
                         &listed,
-                        &move |p: &str| std::fs::read(main.join(p)),
+                        &hrafn::read_with(move |_, p| std::fs::read(main.join(p))),
                         &[],
                     )
                     .await

@@ -68,12 +68,12 @@ async fn index(s: &CodeStore, files: &[(&str, &str)]) {
     refresh(
         s,
         &l,
-        &move |p: &str| {
+        &hrafn::read_with(move |_, p| {
             texts
                 .get(p)
                 .map(|t| t.as_bytes().to_vec())
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-        },
+        }),
         &[],
     )
     .await
@@ -585,9 +585,8 @@ mod listed {
                 .await
                 .unwrap();
             let root = dir.path().to_path_buf();
-            refresh(&s, &l, &move |p: &str| std::fs::read(root.join(p)), &[])
-                .await
-                .unwrap();
+            let read = hrafn::read_with(move |_, p| std::fs::read(root.join(p)));
+            refresh(&s, &l, &read, &[]).await.unwrap();
             assert_eq!(
                 names(&s, View::Base, &f("shown_fn", Match::Exact))
                     .await

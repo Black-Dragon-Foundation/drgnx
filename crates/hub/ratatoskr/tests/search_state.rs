@@ -82,11 +82,14 @@ impl Model {
             .collect()
     }
 
-    fn read(&self, path: &str) -> io::Result<Vec<u8>> {
-        self.tree
-            .get(path)
-            .map(|v| Model::text(path, *v).into_bytes())
-            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    /// The pass's reader of the tree as it is now (a pass runs with no event in between).
+    fn reader(&self) -> hrafn::ReadFile {
+        let tree = self.tree.clone();
+        hrafn::read_with(move |_, path| {
+            tree.get(path)
+                .map(|v| Model::text(path, *v).into_bytes())
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        })
     }
 
     fn bump(&mut self, path: &str) {
@@ -102,7 +105,7 @@ async fn apply(s: &CodeStore, m: &Model, cause: Cause) {
         at: m.now,
         mark: u64::MAX,
     };
-    state::apply(s, Ok(m.listed()), &|path: &str| m.read(path), &[], &p)
+    state::apply(s, Ok(m.listed()), &m.reader(), &[], &p)
         .await
         .unwrap();
 }
@@ -206,7 +209,7 @@ async fn run(events: Vec<Ev>) {
                         at: m.now,
                         mark: u64::MAX,
                     };
-                    let read = |path: &str| m.read(path);
+                    let read = m.reader();
                     let fut = state::apply(&s, Ok(m.listed()), &read, &[], &p);
                     let mut fut = std::pin::pin!(fut);
                     let mut n = 0u8;

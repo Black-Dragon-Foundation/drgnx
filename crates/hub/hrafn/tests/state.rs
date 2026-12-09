@@ -10,7 +10,7 @@ use hrafn::{Class, CodeStore, KeyKind, Lang, Listed, VectorCache, lag, missing, 
 use sha2::Digest;
 use std::collections::{BTreeSet, HashMap};
 use std::io;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -49,10 +49,16 @@ struct Tree {
 }
 
 impl Tree {
-    fn new() -> Tree {
-        Tree {
+    fn new() -> Arc<Tree> {
+        Arc::new(Tree {
             files: Mutex::new(HashMap::new()),
-        }
+        })
+    }
+
+    /// The pass's reader of this tree.
+    fn reader(self: &Arc<Self>) -> hrafn::ReadFile {
+        let tree = Arc::clone(self);
+        hrafn::read_with(move |_, p| tree.read(p))
     }
 
     /// PATH at version N; its listed row (the blob names the version).
@@ -105,11 +111,11 @@ fn pass(cause: Cause, at: i64) -> Pass {
     }
 }
 
-async fn apply(fx: &Fx, tree: &Tree, listed: &[Listed], p: &Pass) -> hrafn::Refresh {
+async fn apply(fx: &Fx, tree: &Arc<Tree>, listed: &[Listed], p: &Pass) -> hrafn::Refresh {
     state::apply(
         &fx.s,
         Ok(listed.to_vec()),
-        &|path: &str| tree.read(path),
+        &tree.reader(),
         &[&fx.c, &fx.c2],
         p,
     )
@@ -153,7 +159,7 @@ fn f1a_a_failed_pass_leaves_its_files_dirty() {
         let failed = state::apply(
             &fx.s,
             Err(io::Error::other("git is not there")),
-            &|p: &str| tree.read(p),
+            &tree.reader(),
             &[&fx.c],
             &pass(Cause::Edit, T0 + 200),
         )
@@ -397,7 +403,7 @@ fn f2_a_pass_cut_midway_leaves_whole_rows_and_resumes() {
             let fx = store().await;
             apply(&fx, &tree1, &v1, &pass(Cause::Startup, T0)).await;
             let before = snapshot(&fx.s).await;
-            let read = |p: &str| tree.read(p);
+            let read = tree.reader();
             let caches = [&fx.c];
             let p2 = pass(Cause::Edit, T0 + 10);
             // the pass is dropped at the block's end, as a kill ends it
@@ -647,7 +653,7 @@ proptest::proptest! {
                         } else {
                             Err(io::Error::other("no listing"))
                         };
-                        let done = state::apply(&s, l, &|p: &str| tree.read(p), &[&cache], &pass(Cause::Edit, now)).await;
+                        let done = state::apply(&s, l, &tree.reader(), &[&cache], &pass(Cause::Edit, now)).await;
                         assert_eq!(done.is_ok(), lists, "a pass fails exactly when its listing does");
                     }
                     Ev::Restart => {
@@ -670,7 +676,7 @@ proptest::proptest! {
                 }
             }
             now += 1000;
-            state::apply(&s, Ok(listing(&version)), &|p: &str| tree.read(p), &[&cache], &pass(Cause::Edit, now))
+            state::apply(&s, Ok(listing(&version)), &tree.reader(), &[&cache], &pass(Cause::Edit, now))
                 .await
                 .unwrap();
             assert!(state::dirty(&s).await.unwrap().is_empty(), "the last pass serves every dirty row");

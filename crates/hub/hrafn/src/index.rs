@@ -21,7 +21,35 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
+
+/// How tier 1 reads a listed file's bytes (the hub's reads go through `eitri`). It runs on a blocking thread of saman's
+/// `FS` class and gets that thread's token: a batch's files are read in one hop ([`read_all`]).
+pub type ReadFile = Arc<dyn Fn(&saman::Blocking, &str) -> io::Result<Vec<u8>> + Send + Sync>;
+
+/// F as a [`ReadFile`] (the closure's types inferred from the bound).
+pub fn read_with(
+    f: impl Fn(&saman::Blocking, &str) -> io::Result<Vec<u8>> + Send + Sync + 'static,
+) -> ReadFile {
+    Arc::new(f)
+}
+
+/// PATHS read with READ in one hop on saman's `FS` class, in their order.
+async fn read_all(
+    read: &ReadFile,
+    paths: Vec<String>,
+) -> Result<Vec<io::Result<Vec<u8>>>, StoreError> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let read = Arc::clone(read);
+    Ok(saman::blocking::FS
+        .run("hrafn-tier1-read", move |b| {
+            paths.iter().map(|p| read(b, p)).collect()
+        })
+        .await?)
+}
 
 /// Files rebuilt in one transaction.
 const FILE_BATCH: usize = 64;
@@ -296,7 +324,7 @@ pub fn built_refs(
 
 /// Tier 1: rows rebuilt only for the files of `listed` whose blob changed (all of them after a chunker change), and
 /// dropped for the files no longer listed; one transaction per batch of files. `read` gives a listed file's bytes
-/// (the hub's reads go through `eitri`); a file that cannot be read any more is dropped like a gone one. `caches` are
+/// ([`ReadFile`]); a file that cannot be read any more is dropped like a gone one. `caches` are
 /// those of the fingerprints tier 2 fills, for `keys_missing`. This is [`crate::state::apply`] with a pass of no
 /// cause of its own (a startup's, now, with no commit), which the hub's passes name.
 ///
@@ -312,7 +340,7 @@ pub fn built_refs(
 pub async fn refresh(
     store: &CodeStore,
     listed: &[Listed],
-    read: &(dyn Fn(&str) -> io::Result<Vec<u8>> + Sync),
+    read: &ReadFile,
     caches: &[&VectorCache],
 ) -> Result<Refresh, StoreError> {
     let pass = Pass {
@@ -330,7 +358,7 @@ pub async fn refresh(
 pub(crate) async fn pass(
     store: &CodeStore,
     listed: &[Listed],
-    read: &(dyn Fn(&str) -> io::Result<Vec<u8>> + Sync),
+    read: &ReadFile,
     caches: &[&VectorCache],
     pass: &Pass,
 ) -> Result<(Refresh, Vec<String>), StoreError> {
@@ -374,7 +402,7 @@ fn batches_of<'a, 'b>(changed: &'b [&'a Listed]) -> Vec<&'b [&'a Listed]> {
 async fn refresh_files(
     store: &CodeStore,
     listed: &[Listed],
-    read: &(dyn Fn(&str) -> io::Result<Vec<u8>> + Sync),
+    read: &ReadFile,
     caches: &[&VectorCache],
     pass: &Pass,
 ) -> Result<(Refresh, Vec<String>), StoreError> {
@@ -467,6 +495,15 @@ async fn refresh_files(
     for batch in batches_of(&changed) {
         let mut pending = Vec::with_capacity(batch.len());
         let mut marks: Vec<(String, Cause)> = Vec::new();
+        // the batch's files to read, in one hop: neither a reused pair nor a file listed unparsed
+        let to_read: Vec<&Listed> = batch
+            .iter()
+            .copied()
+            .filter(|l| !stored.contains(&l.path) && l.parsed)
+            .collect();
+        let mut bytes_of = read_all(read, to_read.iter().map(|l| l.path.clone()).collect())
+            .await?
+            .into_iter();
         for l in batch {
             if stored.contains(&l.path) {
                 pending.push(Pending::Reuse(row_of(l)));
@@ -477,7 +514,10 @@ async fn refresh_files(
                 pending.push(Pending::Built(built(l, &[]).await?));
                 continue;
             }
-            match read(&l.path).map(|b| take(l, b)) {
+            let got = bytes_of
+                .next()
+                .unwrap_or_else(|| Err(io::Error::other("a batch read gave fewer files")));
+            match got.map(|b| take(l, b)) {
                 Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes).await?)),
                 Ok(None) => {
                     let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);
@@ -522,8 +562,14 @@ async fn refresh_files(
                 Pending::Reuse(row) => !missed.contains(&row.path),
                 Pending::Built(_) => true,
             });
-            for l in batch.iter().filter(|l| missed.contains(&l.path)) {
-                match read(&l.path).map(|b| take(l, b)) {
+            let again: Vec<&Listed> = batch
+                .iter()
+                .copied()
+                .filter(|l| missed.contains(&l.path))
+                .collect();
+            let read_again = read_all(read, again.iter().map(|l| l.path.clone()).collect()).await?;
+            for (l, got) in again.into_iter().zip(read_again) {
+                match got.map(|b| take(l, b)) {
                     Ok(Some(bytes)) => pending.push(Pending::Built(built(l, &bytes).await?)),
                     Ok(None) => {
                         let cause = dirty.get(&l.path).copied().unwrap_or(pass.cause);

@@ -247,13 +247,13 @@ fn a_pass_listed_before_a_save_does_not_overwrite_it() {
             mark: 0,
         };
         let root = r.root.clone();
-        let read_all = move |p: &str| -> std::io::Result<Vec<u8>> {
+        let read_all = hrafn::read_with(move |_, p| {
             if p == "c/needle.md" {
                 Ok(old.clone())
             } else {
                 std::fs::read(root.join(p))
             }
-        };
+        });
         hrafn::state::apply(&r.store, Ok(listed), &read_all, &[], &pass)
             .await
             .unwrap();
@@ -366,7 +366,7 @@ fn a_pass_writes_in_batches_bounded_by_bytes() {
         let out = hrafn::refresh(
             &r.store,
             &r.listed().await,
-            &move |p: &str| std::fs::read(root.join(p)),
+            &hrafn::read_with(move |_, p| std::fs::read(root.join(p))),
             &[],
         )
         .await

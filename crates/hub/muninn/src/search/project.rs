@@ -2174,12 +2174,12 @@ impl Inner {
             let mut r = saman::lock(&self.recency);
             *r = None;
         }
-        // the pass shares its reader (Sync), so the reader holds no token: eitri's read that follows no link in any
-        // component of the path, on this blocking thread
-        let read = |p: &str| {
-            eitri::read_file(&self.base.join(p), hrafn::files::MAX_FILE_BYTES)
-                .map_err(|e| io::Error::other(e.to_string()))
-        };
+        // the pass reads each batch on saman's `FS` class, which gives this reader its token; eitri's read follows no
+        // link in any component of the path
+        let base = self.base.clone();
+        let read = hrafn::read_with(move |b, p| {
+            eitri::fs::read_capped(b, base.join(p), hrafn::files::MAX_FILE_BYTES)
+        });
         let caches = self.models().await?;
         let refs: Vec<&VectorCache> = caches.iter().map(|c| c.as_ref()).collect();
         // the saves this pass serves head tier 2's order

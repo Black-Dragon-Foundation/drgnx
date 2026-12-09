@@ -1989,6 +1989,10 @@ hub's clock) without one, and started again, once, when it dies inside a request
 - **Tier 1's state is the code store's (`hrafn::state`, batch 5).** One writer, `state::apply` (a pass: the file rows,
   chunks, symbols, references, path keys, the meta stamps and `built_from`, whole files per transaction), and the
   watcher's marks (`mark_dirty`, `mark_due`); everything else is a query.
+  - **Its reads.** The pass reads files through the caller's `hrafn::ReadFile`, a `Sync` callback that receives saman's
+    `&Blocking` token as an argument and never holds it: each batch's files are read in one hop on saman's `FS` class,
+    which gives the callback its thread's token. The search's `now` (`hrafn::NowText`, the files as they are now, for
+    re-anchoring) has the same shape: the re-anchored files are read in one `FS` hop.
   - **The dirty set** is the `dirty` table (path, cause, time, an edit stamp): a save marks its path at once, a pass
     that writes the path removes its row in its last transaction, and a pass that fails leaves it.
   - **The pass** is one meta row, `Idle | Due{cause, at} | Building{since} | Failed{kind, retry_at}`. At open a

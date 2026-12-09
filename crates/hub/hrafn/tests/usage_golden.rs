@@ -163,12 +163,12 @@ fn every_listed_usage_is_found_at_the_pin() {
         refresh(
             &s,
             &l,
-            &move |p: &str| {
+            &hrafn::read_with(move |_, p| {
                 files
                     .get(p)
                     .map(|t| t.as_bytes().to_vec())
                     .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-            },
+            }),
             &[],
         )
         .await
@@ -183,7 +183,7 @@ fn every_listed_usage_is_found_at_the_pin() {
                     path_weight: PATH_WEIGHT,
                     dir_weight: DIR_WEIGHT,
                 };
-                let hits = hrafn::search(&s, &q, View::Base, None, &|_: &str| None)
+                let hits = hrafn::search(&s, &q, View::Base, None, &hrafn::now_with(|_, _| None))
                     .await
                     .unwrap()
                     .hits;

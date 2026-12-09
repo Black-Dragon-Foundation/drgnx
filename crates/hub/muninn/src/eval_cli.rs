@@ -550,7 +550,7 @@ async fn index(
     hrafn::refresh(
         store,
         &listed,
-        &move |p| std::fs::read(base.join(p)),
+        &hrafn::read_with(move |b, p| eitri::fs::read(b, base.join(p))),
         models,
     )
     .await
@@ -1029,8 +1029,9 @@ fn run_set(
         let Ok(v) = asked else {
             return none();
         };
-        // the rerank shares this reader across threads (Sync), so it cannot hold the token: eitri's capped read
-        let now = |p: &str| eitri::read_string(&base.join(p), eitri::fs::MAX_TEXT).ok();
+        // the search reads the re-anchored files on saman's `FS` class, which gives this reader its token
+        let at = base.clone();
+        let now = hrafn::now_with(move |b, p| eitri::fs::read_to_string(b, at.join(p)).ok());
         rt.block_on(hrafn::rerank::search_reranked(
             &store,
             q,

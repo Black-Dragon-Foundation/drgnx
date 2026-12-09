@@ -131,9 +131,8 @@ async fn indexed(root: &Path) -> (CodeStore, tempfile::TempDir) {
         .unwrap();
     let listed = crate::list_on(root).await;
     let root = root.to_path_buf();
-    refresh(&store, &listed, &move |p| std::fs::read(root.join(p)), &[])
-        .await
-        .unwrap();
+    let read = hrafn::read_with(move |_, p| std::fs::read(root.join(p)));
+    refresh(&store, &listed, &read, &[]).await.unwrap();
     (store, db)
 }
 

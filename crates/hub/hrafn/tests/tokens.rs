@@ -102,7 +102,7 @@ async fn indexed(counter: Option<Arc<Quarter>>) -> Vec<String> {
     refresh(
         &s,
         &listed(),
-        &move |_: &str| Ok(text.clone().into_bytes()),
+        &hrafn::read_with(move |_, _| Ok(text.clone().into_bytes())),
         &[],
     )
     .await

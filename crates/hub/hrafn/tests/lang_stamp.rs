@@ -44,12 +44,12 @@ async fn index(s: &CodeStore) {
     refresh(
         s,
         &[listed("a.py", PY)],
-        &move |p: &str| {
+        &hrafn::read_with(move |_, p| {
             texts
                 .get(p)
                 .map(|t| t.as_bytes().to_vec())
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-        },
+        }),
         &[],
     )
     .await

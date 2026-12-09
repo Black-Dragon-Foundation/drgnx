@@ -10,8 +10,8 @@ use hrafn::{
 };
 use std::collections::HashMap;
 use std::io;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// The fingerprint every vector here is of.
 const FP: &str = "5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed";
@@ -38,8 +38,8 @@ struct Tree {
 }
 
 impl Tree {
-    fn new(files: &[(&str, &str)]) -> Tree {
-        Tree {
+    fn new(files: &[(&str, &str)]) -> Arc<Tree> {
+        Arc::new(Tree {
             files: Mutex::new(
                 files
                     .iter()
@@ -47,7 +47,7 @@ impl Tree {
                     .collect(),
             ),
             reads: AtomicU32::new(0),
-        }
+        })
     }
 
     fn set(&self, path: &str, text: &str) {
@@ -102,14 +102,14 @@ impl Fx {
     }
 }
 
-async fn run(s: &Fx, tree: &Tree, listed: &[Listed]) -> Refresh {
+async fn run(s: &Fx, tree: &Arc<Tree>, listed: &[Listed]) -> Refresh {
     run_in(&s.s, &s.c, tree, listed).await
 }
 
-async fn run_in(s: &CodeStore, c: &VectorCache, tree: &Tree, listed: &[Listed]) -> Refresh {
-    refresh(s, listed, &|p: &str| tree.read(p), &[c])
-        .await
-        .unwrap()
+async fn run_in(s: &CodeStore, c: &VectorCache, tree: &Arc<Tree>, listed: &[Listed]) -> Refresh {
+    let tree = Arc::clone(tree);
+    let read = hrafn::read_with(move |_, p| tree.read(p));
+    refresh(s, listed, &read, &[c]).await.unwrap()
 }
 
 type Missing = Vec<(KeyKind, [u8; 32], String)>;
@@ -494,7 +494,7 @@ fn path_route_finds_the_path_though_no_chunk_has_it() {
             },
             hrafn::View::Base,
             None,
-            &|_: &str| None,
+            &hrafn::now_with(|_, _| None),
         )
         .await
         .unwrap();
@@ -818,7 +818,8 @@ mod fresh {
     }
 
     async fn index(s: &Fx, dir: &Path, l: &[Listed]) -> Refresh {
-        let read = |p: &str| std::fs::read(dir.join(p));
+        let dir = dir.to_path_buf();
+        let read = hrafn::read_with(move |_, p| std::fs::read(dir.join(p)));
         refresh(s, l, &read, &[&s.c]).await.unwrap()
     }
 

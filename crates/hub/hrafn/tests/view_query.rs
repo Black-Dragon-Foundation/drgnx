@@ -55,12 +55,12 @@ async fn store() -> (tempfile::TempDir, CodeStore, TreeId, TreeId) {
     refresh(
         &s,
         &l,
-        &move |p: &str| {
+        &hrafn::read_with(move |_, p| {
             texts
                 .get(p)
                 .map(|t| t.as_bytes().to_vec())
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-        },
+        }),
         &[],
     )
     .await
@@ -157,11 +157,14 @@ fn q(text: &str) -> Query {
     }
 }
 
-const NONE: fn(&str) -> Option<String> = |_| None;
+/// A reader that finds no file.
+fn none() -> hrafn::NowText {
+    hrafn::now_with(|_, _| None)
+}
 
 /// The (path, preview) of each hit of TEXT in VIEW.
 async fn hits(s: &CodeStore, view: View, text: &str) -> Vec<(String, String)> {
-    search(s, &q(text), view, None, &NONE)
+    search(s, &q(text), view, None, &none())
         .await
         .unwrap()
         .hits
@@ -325,15 +328,21 @@ fn vector_hit_resolves_to_a_visible_chunk() {
             .await
             .unwrap();
         for (_, v) in &keys {
-            let base = search(&s, &q("unrelated words"), View::Base, Some((&c, v)), &NONE)
-                .await
-                .unwrap();
+            let base = search(
+                &s,
+                &q("unrelated words"),
+                View::Base,
+                Some((&c, v)),
+                &none(),
+            )
+            .await
+            .unwrap();
             let tree = search(
                 &s,
                 &q("unrelated words"),
                 View::Tree(t),
                 Some((&c, v)),
-                &NONE,
+                &none(),
             )
             .await
             .unwrap();
@@ -358,7 +367,7 @@ fn reanchor_reads_the_tree_root() {
         let tree_text = "fn tree_only_fn() {\n    yak();\n}\n";
         put(&s, t, "src/p.rs", tree_text).await;
         let now_t = format!("// moved\n// down\n{tree_text}");
-        let read_t = move |p: &str| (p == "src/p.rs").then(|| now_t.clone());
+        let read_t = hrafn::now_with(move |_, p| (p == "src/p.rs").then(|| now_t.clone()));
         let a = search(&s, &q("tree_only_fn"), View::Tree(t), None, &read_t)
             .await
             .unwrap();

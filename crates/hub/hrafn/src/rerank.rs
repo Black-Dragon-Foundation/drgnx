@@ -85,7 +85,7 @@ pub async fn search_reranked(
     q: &crate::query::Query,
     view: crate::View,
     qvec: Option<(&crate::cache::VectorCache, &[f32])>,
-    now: &(dyn Fn(&str) -> Option<String> + Sync),
+    now: &crate::query::NowText,
     rr: Option<&dyn Reranker>,
 ) -> Result<Answer, crate::StoreError> {
     let Some(rr) = rr else {

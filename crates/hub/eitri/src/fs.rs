@@ -127,6 +127,13 @@ pub fn read(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     crate::read_file(&absolute(path.as_ref())?, MAX_TEXT).map_err(io_of)
 }
 
+/// The file at PATH as bytes, at most CAP (more is an error).
+pub fn read_capped(_b: &Blocking, path: impl AsRef<Path>, cap: u64) -> io::Result<Vec<u8>> {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    crate::read_file(&absolute(path.as_ref())?, cap).map_err(io_of)
+}
+
 /// [`read`] for an async caller.
 pub async fn read_async(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     let path = path.as_ref().to_path_buf();

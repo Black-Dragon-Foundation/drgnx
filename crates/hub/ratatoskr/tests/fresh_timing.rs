@@ -164,7 +164,7 @@ async fn ask(p: &Project, e: &LocalEngine, text: &str) -> (hrafn::Answer, Durati
         &q,
         hrafn::View::Base,
         Some((&cache, v.as_slice())),
-        &|_: &str| None,
+        &hrafn::now_with(|_, _| None),
     )
     .await
     .unwrap();

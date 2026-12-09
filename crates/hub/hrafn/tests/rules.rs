@@ -288,9 +288,8 @@ async fn store_of(d: &Path) -> CodeStore {
 
 async fn index(s: &CodeStore, d: &Path, l: &[Listed]) {
     let root = d.to_path_buf();
-    refresh(s, l, &move |p: &str| std::fs::read(root.join(p)), &[])
-        .await
-        .unwrap();
+    let read = hrafn::read_with(move |_, p| std::fs::read(root.join(p)));
+    refresh(s, l, &read, &[]).await.unwrap();
 }
 
 /// (chunks, embedded chunks) of one path.
