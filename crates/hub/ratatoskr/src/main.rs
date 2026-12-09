@@ -49,7 +49,7 @@ fn run(b: &saman::Blocking, command: Command) -> ExitCode {
     };
     match command {
         Command::Status { json } => code(doctor::status(b, &Env::process(), json)),
-        Command::Doctor { json } => code(doctor::doctor(b, &Env::process(), json)),
+        Command::Doctor { json } => code(doctor::doctor(&Env::process(), json)),
         Command::SandboxCheck(args) => code(ratatoskr::sandbox::check_command(args)),
         Command::Restart => code(doctor::restart(&Env::process())),
         // Before any thread or runtime exists: the helper asserts it is single-threaded. Not Linux: it exits 125 with
