@@ -5582,9 +5582,23 @@ answered with nothing missing and no `check_limits` failure, 20 GB free (and 10 
 `Pass`, the clock within 2 s (`CLOCK_SKEW_S`) once the uncertainty is taken off; else it names every part that failed.
 A reading less sure than 5 s (`CLOCK_JUDGE_MAX_MS`) judges nothing: the check logs that it can't judge the clock
 (`health::clock_note`) and never benches for it. It judges once every answer is in,
-or after 120 s (`CHECK_WAIT_S`) with what it has. A pass clears the strikes and returns a benched runner to rotation; a
-failure is a strike (`health check: …`). `Queue::runner(name)` gives the row (`state`, `strikes`, `last`) and
+or after 120 s (`CHECK_WAIT_S`) with what it has. `judge` answers `Judged`: `Pass`, `Fail(why)` or `Unknown(why)`. A part
+that answered and failed is a `Fail`. A part that gave **no answer** is `Unknown`: a probe that did not come, a tool
+the runner killed at its bound (`sleipnir::proto::Missing::late`: a `podman info` that took longer than 30 s, the
+caps check), no disk reading (`Facts::disk_free_gb` is none when the probe had no facts, never 0 GB), a canary that did
+not finish, a clock not read. A `Fail` beats an `Unknown` (the check names only what failed). A pass clears the strikes
+and returns a benched runner to rotation; a failure of a proven runner is a strike (`health check: …`). An `Unknown`
+is no strike, no bench and no new health. `Strikes::unknown` counts the checks in a row that could not tell: at the
+third (`UNKNOWN_LIMIT`) a proven runner is `RunnerState::Unanswered {since, why}` (the runner list says "health not
+known: …", a job's wait says `WaitReason::Unanswered`, "its runner's health checks got no answer, so its health is
+not known: WHY"; the wait is transient, so a job pinned to it waits and never ends at once), and the checks go on every 300 s; the first check that answers (a pass or a failure) ends it
+(`Strikes::answered`). `Queue::runner(name)` gives the row (`state`, `strikes`, `last`) and
 `Queue::unbench(name)` is the user's override (the `runners/unbench` method is the registry's).
+
+**The time box a time out names.** An offer carries the job's time box capped at three times its p95 on that runner
+(`Core::timeout_on`); the attempt keeps it (`Attempt::box_s`, set by `Core::attempts.boxed` at the offer), and a time
+out ends the job with `Failure::TimedOut { limit_s }` of that box (`failure_of`), so `jobs why` names the 30 s box that
+ended it, not the 3600 s of the job's own. A row with no kept box (an older row) says the job's own.
 
 **A new bundle is unproven.** A runner's `health::Health` (`Unproven`, `Healthy {at}`, `Failed(why)`) is a fact of the
 job store (`Store::health`, `set_health`: `runtime.db`'s `kv` row `runner-health/<name>`, read at every look, no copy

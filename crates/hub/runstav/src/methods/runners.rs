@@ -213,6 +213,12 @@ pub enum RunnerStatus {
     NeedsKeys,
     /// Waits for the user's confirm.
     AwaitingConfirm,
+    /// Its health checks got no answer three times in a row since SINCE (wall seconds): WHY, in the words of the last
+    /// one. Its health is not known; it is no failure and no bench, and the next check that answers ends it.
+    Unanswered {
+        since: u64,
+        why: String,
+    },
     Unreachable,
     Sleeping,
     /// Its jobs end, and it gets no new one.
@@ -253,6 +259,9 @@ impl RunnerStatus {
             RunnerStatus::NeedsLogin { command } => format!("needs a login: {command}"),
             RunnerStatus::NeedsKeys => "needs keys".into(),
             RunnerStatus::AwaitingConfirm => "waits for your confirm".into(),
+            RunnerStatus::Unanswered { why, .. } => {
+                format!("health not known: its checks got no answer: {why}")
+            }
             RunnerStatus::Unreachable => "unreachable".into(),
             RunnerStatus::Sleeping => "sleeping".into(),
             RunnerStatus::Draining => "draining".into(),

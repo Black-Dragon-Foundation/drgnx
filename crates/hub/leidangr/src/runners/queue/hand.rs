@@ -46,7 +46,21 @@ impl Queue {
     ) -> R {
         match self.setup_ask_blocking(f) {
             Ok(r) => r,
-            Err(e) => panic!("the queue's owner did not answer: {}", e.message()),
+            // a panic the owner caught names itself; else the owner's phase says what a silent one is busy with
+            Err(e) => match self.owner_ended() {
+                Some(text) => panic!("the queue's owner ended: {text}"),
+                None => {
+                    let n = self.mail.report().now();
+                    panic!(
+                        "the queue's owner did not answer: {} (the owner is in phase {:?} for {} ms, {} messages waiting, {} batches taken)",
+                        e.message(),
+                        n.phase,
+                        n.age_ms,
+                        n.depth,
+                        n.batches
+                    )
+                }
+            },
         }
     }
 

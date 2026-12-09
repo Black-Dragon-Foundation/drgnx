@@ -132,8 +132,11 @@ pub(super) fn serve(
                     run(&q, &mut core, setups, vec![], &out, &mut sent)
                 }));
                 match went {
-                    Err(_) => {
-                        tracing::error!("runners: a setup of the queue's owner thread panicked");
+                    Err(p) => {
+                        let text = q.note_panic(p.as_ref());
+                        tracing::error!(
+                            "runners: a setup of the queue's owner thread panicked: {text}"
+                        );
                     }
                     Ok(false) => return,
                     Ok(true) => {}
@@ -160,9 +163,10 @@ pub(super) fn serve(
         match went {
             Ok(true) => {}
             Ok(false) => return,
-            Err(_) => {
+            Err(p) => {
+                let text = q.note_panic(p.as_ref());
                 tracing::error!(
-                    "runners: the queue's owner thread panicked in a batch: rebuilding from the job store"
+                    "runners: the queue's owner thread panicked in a batch ({text}): rebuilding from the job store"
                 );
                 if !limit.allow(base.elapsed(), q.rebuild_cap()) {
                     tracing::error!(
@@ -496,6 +500,23 @@ impl Queue {
     /// What each batch gives the job layer: taken once, by the task that carries it out.
     pub fn take_out(&self) -> Option<mpsc::UnboundedReceiver<Out>> {
         saman::lock(&self.out_rx).take()
+    }
+
+    /// The owner caught a panic with payload P: its text, kept for the asker whose ask ended with no answer.
+    fn note_panic(&self, p: &(dyn std::any::Any + Send)) -> String {
+        let text = p
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| p.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "a panic with no text".into());
+        *saman::lock(&self.panicked) = Some(text.clone());
+        text
+    }
+
+    /// Why an ask got no answer: the text of the owner's last panic, if it had one (an ask that was in a batch that
+    /// panicked ends with no answer at once), else none.
+    pub(super) fn owner_ended(&self) -> Option<String> {
+        saman::lock(&self.panicked).clone()
     }
 
     /// A tick soon: one `Tick` in the mailbox, whoever asks while it waits.

@@ -162,6 +162,10 @@ pub struct Facts {
 pub struct Missing {
     pub what: String,
     pub fix: String,
+    /// The tool that tells it did not answer in time (a `podman info` that took longer than its bound): the host is not
+    /// known to lack it, so the hub reads it as unknown, never as a lack.
+    #[serde(default)]
+    pub late: bool,
 }
 
 /// One entry of an overlay manifest: a file with its mode, hash and size, or a deletion. Paths are raw bytes,

@@ -5,6 +5,7 @@ mod canary_hold;
 mod cross_path;
 mod disk_pins;
 mod health_relink;
+mod health_unknown;
 mod jobs_end;
 mod link_health;
 mod live_facts;
@@ -300,6 +301,11 @@ fn check_answered(q: &Queue, name: &str, verdict: &str, now: u64) {
         features: vec![],
         mem_available_mib: 8192,
     };
+    check_answered_with(q, name, probe, verdict, now);
+}
+
+/// [`check_answered`] with the probe's answer PROBE (a late tool, a probe with no facts).
+fn check_answered_with(q: &Queue, name: &str, probe: Frame, verdict: &str, now: u64) {
     frame(q, name, probe, now);
     q.on_link(
         LinkEvent::Clock {

@@ -817,6 +817,9 @@ pub struct Observed {
     pub selinux: Option<String>,
     /// The login's uid: root is never a runner.
     pub uid: u32,
+    /// The tools ([`SYSTEMCTL`], [`PODMAN`], [`GIT`]) that did not answer in time: their items are not known to be
+    /// lacking, and `judge` marks them [`Missing::late`].
+    pub late: Vec<&'static str>,
 }
 
 /// The controllers the caps need delegated: `--memory`, `--pids-limit`, `--cpus`.
@@ -842,10 +845,21 @@ pub fn own_groups() -> String {
 
 pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
     let mut missing = vec![];
+    // what the host lacks: it answered, and the answer is no
     let mut miss = |what: String, fix: &str| {
         missing.push(Missing {
             what,
             fix: fix.to_string(),
+            late: false,
+        })
+    };
+    // an item whose tool did not answer in time: the host is not known to lack it
+    let mut unanswered: Vec<Missing> = vec![];
+    let mut late = |what: String, fix: &str| {
+        unanswered.push(Missing {
+            what,
+            fix: fix.to_string(),
+            late: true,
         })
     };
     if o.uid == 0 {
@@ -865,17 +879,25 @@ pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
         );
     }
     if let Err(e) = &o.systemd_user {
-        miss(
-            format!("a systemd user manager ({e})"),
-            "log in on the machine as this user, or run `loginctl enable-linger` there so the manager runs without a login",
-        );
+        let what = format!("a systemd user manager ({e})");
+        let fix = "log in on the machine as this user, or run `loginctl enable-linger` there so the manager runs without a login";
+        if o.late.contains(&SYSTEMCTL) {
+            late(what, fix);
+        } else {
+            miss(what, fix);
+        }
     }
     let mut podman_version = String::new();
     match &o.podman_info {
-        Err(e) => miss(
-            format!("rootless podman 5 or newer ({e})"),
-            "install podman 5 or newer (`dnf install podman`, `apt install podman`) and check that `podman info` works as this user",
-        ),
+        Err(e) => {
+            let what = format!("rootless podman 5 or newer ({e})");
+            let fix = "install podman 5 or newer (`dnf install podman`, `apt install podman`) and check that `podman info` works as this user";
+            if o.late.contains(&PODMAN) {
+                late(what, fix);
+            } else {
+                miss(what, fix);
+            }
+        }
         Ok(info) => {
             let host = &info["host"];
             podman_version = info["version"]["Version"]
@@ -943,11 +965,15 @@ pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
         }
     }
     if let Err(e) = &o.git {
-        miss(
-            format!("git ({e})"),
-            "install git (`dnf install git`, `apt install git`)",
-        );
+        let what = format!("git ({e})");
+        let fix = "install git (`dnf install git`, `apt install git`)";
+        if o.late.contains(&GIT) {
+            late(what, fix);
+        } else {
+            miss(what, fix);
+        }
     }
+    missing.extend(unanswered);
     if !missing.is_empty() {
         return Err(missing);
     }
@@ -972,38 +998,68 @@ pub fn judge(o: &Observed) -> Result<Facts, Vec<Missing>> {
 /// How long the contract's tools may take, each.
 const TOOL_LIMIT: Duration = Duration::from_secs(30);
 
+/// The tools of the contract, as [`Observed::late`] names them.
+pub const SYSTEMCTL: &str = "systemctl";
+pub const PODMAN: &str = "podman";
+pub const GIT: &str = "git";
+
+/// What the tool TOOL printed (OUT), or why it did not: its stderr, or that it could not run. A tool that did not answer
+/// in time (killed at its bound) is added to LATE: it is not known to fail, only not to have answered.
+pub fn answered(
+    tool: &'static str,
+    out: villa::Result<run::Output>,
+    late: &mut Vec<&'static str>,
+) -> villa::Result<String> {
+    let out = out.inspect_err(|e| {
+        if e.kind() == villa::Kind::Timeout {
+            late.push(tool);
+        }
+    })?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        Err(villa::Error::unavailable(
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        ))
+    }
+}
+
 /// Runs the contract on this host with PODMAN: [`judge`] over what the tools answer.
 pub fn contract(probe: &Probe, podman: &Path) -> Result<Facts, Vec<Missing>> {
-    let text = |out: villa::Result<run::Output>| -> Result<String, String> {
-        let out = out.map_err(|e| e.message().to_string())?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-        } else {
-            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    let mut late = vec![];
+    let systemd_user = run::systemctl_ok(&["show", "--property=Version", "--value"]).map_err(|e| {
+        if e.kind() == villa::Kind::Timeout {
+            late.push(SYSTEMCTL);
         }
-    };
-    let systemd_user = run::systemctl_ok(&["show", "--property=Version", "--value"])
-        .map_err(|e| e.message().to_string());
-    let podman_info = text(run::limited(
-        podman,
-        &["info", "--format", "json"],
-        &[],
-        TOOL_LIMIT,
-    ))
-    .and_then(|s| serde_json::from_str(&s).map_err(|e| format!("podman info is not JSON: {e}")));
-    let git = text(run::limited(
-        Path::new("git"),
-        &["--version"],
-        &[],
-        TOOL_LIMIT,
-    ));
+        e.message().to_string()
+    });
+    let podman_info = answered(
+        PODMAN,
+        run::limited(podman, &["info", "--format", "json"], &[], TOOL_LIMIT),
+        &mut late,
+    )
+    .and_then(|s| {
+        serde_json::from_str(&s)
+            .map_err(|e| villa::Error::invalid(format!("podman info is not JSON: {e}")))
+    })
+    .map_err(|e| e.message().to_string());
+    let git = answered(
+        GIT,
+        run::limited(Path::new("git"), &["--version"], &[], TOOL_LIMIT),
+        &mut late,
+    )
+    .map_err(|e| e.message().to_string());
     let uid = rustix::process::getuid().as_raw().to_string();
-    let linger = text(run::limited(
-        Path::new("loginctl"),
-        &["show-user", &uid, "--property=Linger", "--value"],
-        &[],
-        TOOL_LIMIT,
-    ))
+    let linger = answered(
+        "loginctl",
+        run::limited(
+            Path::new("loginctl"),
+            &["show-user", &uid, "--property=Linger", "--value"],
+            &[],
+            TOOL_LIMIT,
+        ),
+        &mut late,
+    )
     .is_ok_and(|s| s == "yes");
     let cpuset_by_systemd = systemd_user.is_ok() && probe.cpuset_by_systemd().unwrap_or(false);
     judge(&Observed {
@@ -1015,6 +1071,7 @@ pub fn contract(probe: &Probe, podman: &Path) -> Result<Facts, Vec<Missing>> {
         cpuset_by_systemd,
         files: probe.file_facts(),
         selinux: super::confined::context(),
+        late,
     })
 }
 
@@ -1045,6 +1102,7 @@ mod tests {
             cpuset_by_systemd: true,
             selinux: None,
             uid: 1000,
+            late: vec![],
             files: FileFacts {
                 arch: "x86_64".into(),
                 os: "fedora 45".into(),
@@ -1052,6 +1110,35 @@ mod tests {
                 ..Default::default()
             },
         }
+    }
+
+    // [D] pure (the false bench of 2026-12-09, "podman took longer than 30s"): a tool that did not answer in time is
+    // named as late, a tool that answered with a failure is not, and an answer is its stdout
+    #[test]
+    fn a_tool_that_did_not_answer_in_time_is_late_and_one_that_failed_is_not() {
+        let mut late = vec![];
+        let slow = villa::Error::timeout("podman took longer than 30s");
+        let e = answered(PODMAN, Err(slow), &mut late).unwrap_err();
+        assert!(e.message().contains("took longer than 30s"), "{e:?}");
+        assert_eq!(late, vec![PODMAN]);
+        let broke = villa::Error::unavailable("no such file");
+        assert!(answered(GIT, Err(broke), &mut late).is_err());
+        assert_eq!(late, vec![PODMAN], "a failure is not a late answer");
+    }
+
+    // [D] pure: an item whose tool was late is marked late, never a lack; the tools that answered keep theirs
+    #[test]
+    fn a_late_podman_info_is_a_late_item_and_a_real_lack_is_not() {
+        let mut o = observed(Err("podman took longer than 30s".into()));
+        o.late = vec![PODMAN];
+        let m = judge(&o).unwrap_err();
+        assert_eq!(m.len(), 1, "{m:?}");
+        assert!(m[0].what.contains("took longer than 30s"), "{m:?}");
+        assert!(m[0].late, "{m:?}");
+        // the same words from a podman that answered an error are a lack
+        o.late = vec![];
+        let m = judge(&o).unwrap_err();
+        assert!(!m[0].late, "{m:?}");
     }
 
     /// [D] Root is refused (no allowance takes it); an administrator's login (wheel, sudo) is taken as any other, and

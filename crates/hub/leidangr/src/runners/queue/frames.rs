@@ -15,7 +15,10 @@ impl Queue {
         }
         let up = matches!(
             r.state,
-            RunnerState::Ready | RunnerState::Benched(_) | RunnerState::Unproven { .. }
+            RunnerState::Ready
+                | RunnerState::Benched(_)
+                | RunnerState::Unproven { .. }
+                | RunnerState::Unanswered { .. }
         );
         if r.check.is_none() && up && now >= r.next_check {
             r.session.send(Frame::Probe);
@@ -106,11 +109,13 @@ impl Queue {
         r.next_check = now + health::CHECK_EVERY_S;
         let proven = matches!(st.store.health(name), Health::Healthy { .. });
         let judged = health::judge(&c.facts);
-        // a proven runner's failure is a strike, never a new health: its bundle passed once
+        // a proven runner's failure is a strike, never a new health: its bundle passed once; a check that could not
+        // tell (a part gave no answer) changes no health at all
         let now_health = match &judged {
-            Ok(()) => Some(Health::Healthy { at: now }),
-            Err(_) if proven => None,
-            Err(why) => Some(Health::Failed(why.message().to_string())),
+            Judged::Pass => Some(Health::Healthy { at: now }),
+            Judged::Unknown(_) => None,
+            Judged::Fail(_) if proven => None,
+            Judged::Fail(why) => Some(Health::Failed(why.clone())),
         };
         if let Some(h) = now_health
             && let Err(e) = st.store.set_health(name, Some(&h))
@@ -121,11 +126,13 @@ impl Queue {
             return;
         };
         match judged {
-            Ok(()) => {
+            Judged::Pass => {
                 r.strikes.clear();
                 if matches!(
                     r.state,
-                    RunnerState::Benched(_) | RunnerState::Unproven { .. }
+                    RunnerState::Benched(_)
+                        | RunnerState::Unproven { .. }
+                        | RunnerState::Unanswered { .. }
                 ) {
                     r.state = RunnerState::Ready;
                 }
@@ -134,16 +141,42 @@ impl Queue {
                     tracing::info!("runners: {name}: {note}");
                 }
             }
-            Err(why) if !proven => {
-                tracing::info!("runners: {name}: its first health check failed: {why}");
-                if matches!(r.state, RunnerState::Unproven { .. }) {
-                    r.state = RunnerState::Unproven {
-                        failed: Some(why.message().to_string()),
-                    };
+            // no answer is no fact: no strike, no new health, never a bench. A runner that stays so for
+            // `UNKNOWN_LIMIT` checks in a row is held with that reason until a check answers.
+            Judged::Unknown(why) => {
+                tracing::info!("runners: {name}: its health check could not tell: {why}");
+                if !proven {
+                    if matches!(r.state, RunnerState::Unproven { .. }) {
+                        r.state = RunnerState::Unproven {
+                            failed: Some(format!("not known yet: {why}")),
+                        };
+                    }
+                } else {
+                    r.strikes.unknown(now, &why);
+                    if matches!(r.state, RunnerState::Ready | RunnerState::Unanswered { .. })
+                        && let Some((since, last)) = r.strikes.unanswered()
+                    {
+                        r.state = RunnerState::Unanswered {
+                            since,
+                            why: last.to_string(),
+                        };
+                    }
                 }
             }
-            Err(why) => {
+            Judged::Fail(why) if !proven => {
+                tracing::info!("runners: {name}: its first health check failed: {why}");
+                r.strikes.answered();
+                if matches!(r.state, RunnerState::Unproven { .. }) {
+                    r.state = RunnerState::Unproven { failed: Some(why) };
+                }
+            }
+            Judged::Fail(why) => {
                 tracing::info!("runners: {name}: the health check failed: {why}");
+                // it answered: the runner's health is known again, and it failed
+                r.strikes.answered();
+                if matches!(r.state, RunnerState::Unanswered { .. }) {
+                    r.state = RunnerState::Ready;
+                }
                 let reason = format!("{}: {why}", health::CHECK);
                 if r.strikes.strike(now, &reason) {
                     r.state = RunnerState::Benched(reason);
@@ -623,12 +656,21 @@ impl Queue {
                 }
                 if let Some(c) = st.runners.get_mut(runner).and_then(|r| r.check.as_mut()) {
                     c.facts.probed = true;
-                    c.facts.missing = missing.iter().map(|m| m.what.clone()).collect();
+                    // what the runner lacks is a fact; what its tools did not answer in time is not
+                    c.facts.missing = missing
+                        .iter()
+                        .filter(|m| !m.late)
+                        .map(|m| m.what.clone())
+                        .collect();
+                    c.facts.late = missing
+                        .iter()
+                        .filter(|m| m.late)
+                        .map(|m| m.what.clone())
+                        .collect();
                     c.facts.limits = limits;
-                    // the probe's facts carry the free space only: the floor is its 20 GB part
-                    if let Some(f) = facts {
-                        c.facts.disk_free_gb = f.disk_free_gb;
-                    }
+                    // the probe's facts carry the free space only: the floor is its 20 GB part; an answer without
+                    // facts has no reading of it (never 0 GB)
+                    c.facts.disk_free_gb = facts.map(|f| f.disk_free_gb);
                 }
                 return;
             }
@@ -1900,7 +1942,9 @@ impl Queue {
                     // what it failed with, from the runner's result (a verdict it says nothing of is filled by the
                     // store's transition)
                     if let Some(j) = st.job(&job) {
-                        evidence.failure = super::failure::failure_of(&j.spec, &verdict, &result);
+                        let boxed = st.attempts.attempt(&job, attempt).map_or(0, |a| a.box_s);
+                        evidence.failure =
+                            super::failure::failure_of(&j.spec, &verdict, &result, boxed);
                     }
                     let back = self.back_of(st, &job, attempt, runner.as_deref());
                     let oom = Self::oom_run(st, &job, &verdict, &result, runner.as_deref());

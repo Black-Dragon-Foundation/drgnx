@@ -629,6 +629,10 @@ pub enum WaitReason {
     Mode,
     /// The machine takes light jobs only now (its light-only mode, until its window opens): a heavy job waits.
     LightOnly,
+    /// Its runner's health checks got no answer several times in a row (a slow probe, a late tool, no reading), so its
+    /// health is not known: WHY, in the words of the last check. Not a failure and not a bench; the next check that
+    /// answers ends it.
+    Unanswered(String),
     /// No runner offers the OS the job needs (`macos`: "needs a Mac runner").
     Os(Os),
     /// The runner lacks these features.

@@ -11,8 +11,18 @@ use serde_json::Value;
 const FIRST_TESTS: usize = 5;
 
 /// The failure of a job that ran SPEC and ended VERDICT with RESULT (the runner's `result.json`, its rows merged in);
-/// none for a pass, an infra or a time out, and when the result says nothing of the failure.
-pub(super) fn failure_of(spec: &JobSpec, verdict: &Verdict, result: &Value) -> Option<jb::Failure> {
+/// none for a pass, an infra, and when the result says nothing of the failure. A time out names BOX_S, the time box its
+/// runner was offered it with ([`super::attempts::Attempt::box_s`]; 0: none was kept, the store's transition fills the
+/// job's own).
+pub(super) fn failure_of(
+    spec: &JobSpec,
+    verdict: &Verdict,
+    result: &Value,
+    box_s: u64,
+) -> Option<jb::Failure> {
+    if matches!(verdict, Verdict::Timeout) && box_s > 0 {
+        return Some(jb::Failure::TimedOut { limit_s: box_s });
+    }
     if jb::passed(verdict) || matches!(verdict, Verdict::Infra(_) | Verdict::Timeout) {
         return None;
     }
@@ -95,7 +105,7 @@ mod tests {
         let step =
             json!({"step": {"index": 2, "of": 3, "exit": 7, "signal": null, "tail": ["boom"]}});
         assert_eq!(
-            failure_of(&spec(), &Verdict::Red, &step),
+            failure_of(&spec(), &Verdict::Red, &step, 0),
             Some(jb::Failure::Step {
                 step: 2,
                 steps: 3,
@@ -106,14 +116,27 @@ mod tests {
         );
         let tests = json!({"counts": {"ran": 9, "failed": 2}, "failing": ["a", "b"]});
         assert_eq!(
-            failure_of(&spec(), &Verdict::Red, &tests),
+            failure_of(&spec(), &Verdict::Red, &tests, 0),
             Some(jb::Failure::Tests {
                 ran: 9,
                 failed: 2,
                 first: vec!["a".into(), "b".into()]
             })
         );
-        assert_eq!(failure_of(&spec(), &Verdict::Red, &json!({})), None);
-        assert_eq!(failure_of(&spec(), &Verdict::Pass, &step), None);
+        assert_eq!(failure_of(&spec(), &Verdict::Red, &json!({}), 0), None);
+        assert_eq!(failure_of(&spec(), &Verdict::Pass, &step, 0), None);
+    }
+
+    // [D] pure (`jobs why` of 2026-12-09 said "ran past its 3600 s time box" for a job a 30 s box ended): a time out
+    // names the box its runner was offered it with, never the job's own box; with none kept the store fills the job's
+    #[test]
+    fn a_time_out_names_the_box_its_runner_was_offered() {
+        let mut s = spec();
+        s.timeout_s = 3600;
+        assert_eq!(
+            failure_of(&s, &Verdict::Timeout, &json!({}), 30),
+            Some(jb::Failure::TimedOut { limit_s: 30 })
+        );
+        assert_eq!(failure_of(&s, &Verdict::Timeout, &json!({}), 0), None);
     }
 }

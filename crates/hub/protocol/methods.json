@@ -42957,6 +42957,30 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Its health checks got no answer three times in a row since SINCE (wall seconds): WHY, in the words of the last\none. Its health is not known; it is no failure and no bench, and the next check that answers ends it.",
+                "properties": {
+                  "kind": {
+                    "const": "unanswered",
+                    "type": "string"
+                  },
+                  "since": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "why": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "since",
+                  "why"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "properties": {
                   "kind": {
                     "const": "unreachable",
@@ -43638,6 +43662,30 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Its health checks got no answer three times in a row since SINCE (wall seconds): WHY, in the words of the last\none. Its health is not known; it is no failure and no bench, and the next check that answers ends it.",
+                "properties": {
+                  "kind": {
+                    "const": "unanswered",
+                    "type": "string"
+                  },
+                  "since": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "why": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "since",
+                  "why"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "properties": {
                   "kind": {
                     "const": "unreachable",
@@ -44181,6 +44229,30 @@
                 },
                 "required": [
                   "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its health checks got no answer three times in a row since SINCE (wall seconds): WHY, in the words of the last\none. Its health is not known; it is no failure and no bench, and the next check that answers ends it.",
+                "properties": {
+                  "kind": {
+                    "const": "unanswered",
+                    "type": "string"
+                  },
+                  "since": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "why": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "since",
+                  "why"
                 ],
                 "type": "object"
               },
@@ -45167,6 +45239,30 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Its health checks got no answer three times in a row since SINCE (wall seconds): WHY, in the words of the last\none. Its health is not known; it is no failure and no bench, and the next check that answers ends it.",
+                "properties": {
+                  "kind": {
+                    "const": "unanswered",
+                    "type": "string"
+                  },
+                  "since": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "why": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "since",
+                  "why"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "properties": {
                   "kind": {
                     "const": "unreachable",
@@ -46079,6 +46175,30 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Its health checks got no answer three times in a row since SINCE (wall seconds): WHY, in the words of the last\none. Its health is not known; it is no failure and no bench, and the next check that answers ends it.",
+                "properties": {
+                  "kind": {
+                    "const": "unanswered",
+                    "type": "string"
+                  },
+                  "since": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "why": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "since",
+                  "why"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "properties": {
                   "kind": {
                     "const": "unreachable",
@@ -46886,6 +47006,30 @@
                 },
                 "required": [
                   "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its health checks got no answer three times in a row since SINCE (wall seconds): WHY, in the words of the last\none. Its health is not known; it is no failure and no bench, and the next check that answers ends it.",
+                "properties": {
+                  "kind": {
+                    "const": "unanswered",
+                    "type": "string"
+                  },
+                  "since": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "why": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "since",
+                  "why"
                 ],
                 "type": "object"
               },
@@ -47775,6 +47919,30 @@
               },
               {
                 "additionalProperties": false,
+                "description": "Its health checks got no answer three times in a row since SINCE (wall seconds): WHY, in the words of the last\none. Its health is not known; it is no failure and no bench, and the next check that answers ends it.",
+                "properties": {
+                  "kind": {
+                    "const": "unanswered",
+                    "type": "string"
+                  },
+                  "since": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "why": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "since",
+                  "why"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
                 "properties": {
                   "kind": {
                     "const": "unreachable",
@@ -48318,6 +48486,30 @@
                 },
                 "required": [
                   "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Its health checks got no answer three times in a row since SINCE (wall seconds): WHY, in the words of the last\none. Its health is not known; it is no failure and no bench, and the next check that answers ends it.",
+                "properties": {
+                  "kind": {
+                    "const": "unanswered",
+                    "type": "string"
+                  },
+                  "since": {
+                    "format": "uint64",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "why": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "since",
+                  "why"
                 ],
                 "type": "object"
               },
