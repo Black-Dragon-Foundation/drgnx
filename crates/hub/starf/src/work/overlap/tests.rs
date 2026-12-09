@@ -91,6 +91,24 @@ fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
     r
 }
 
+/// The records' fixture and the repository in it, made on a blocking thread (the tests run on a runtime).
+async fn fixed() -> (Fix, PathBuf) {
+    crate::clock::blocking(|b| {
+        let f = fix(b);
+        let r = repo(b, f._dir.path());
+        (f, r)
+    })
+    .await
+    .unwrap()
+}
+
+/// [`put`] from a test on a runtime.
+async fn put_on(dir: &Path, rel: &str, text: &str) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    eitri::fs::write_async(p, text).await.unwrap();
+}
+
 /// The split's plan: Wave 3's task is in review (its files are no future), Wave 4's settings task is still to do.
 const SPLIT: &str = "# Split\n\n## Wave 3 — eykt\n\n### Task 1: eykt\n\n**Status:** review — built\n\n\
                      **Files:** modify `crates/hub/leidangr/src/runners/q.rs`\n\n- [x] x\n\n## Wave 4 — hattr\n\n\
@@ -99,7 +117,7 @@ const SPLIT: &str = "# Split\n\n## Wave 3 — eykt\n\n### Task 1: eykt\n\n**Stat
 /// The split plan, adopted: its head's id and Task 2's.
 async fn split(f: &Fix) -> (String, String) {
     let p = f.root.join("docs/plans/drgnx/split.md");
-    put(&f.root, "docs/plans/drgnx/split.md", SPLIT);
+    put_on(&f.root, "docs/plans/drgnx/split.md", SPLIT).await;
     let r = stjorn::records::adopt::adopt(
         f.mirrors.lane(),
         &f.db,
@@ -142,8 +160,7 @@ fn now(b: &str) -> Use {
 #[test]
 fn the_split_and_runners_fixture_overlap_matches_2026_11_27() {
     saman::block_on_current(async move {
-        let f = fix();
-        let r = repo(f._dir.path());
+        let (f, r) = fixed().await;
         let got = overlap(
             &f.db,
             branch(&r, "task/split-w3"),
@@ -185,8 +202,7 @@ fn the_split_and_runners_fixture_overlap_matches_2026_11_27() {
 #[test]
 fn a_future_wave_file_is_reported_with_its_task() {
     saman::block_on_current(async move {
-        let f = fix();
-        let r = repo(f._dir.path());
+        let (f, r) = fixed().await;
         let (plan, task2) = split(&f).await;
         let got = overlap(&f.db, branch(&r, "task/runners-a"), Side::Plan(plan))
             .await
@@ -202,18 +218,23 @@ fn a_future_wave_file_is_reported_with_its_task() {
 #[test]
 fn a_moved_path_is_compared_after_the_move() {
     saman::block_on_current(async move {
-        let f = fix();
-        let r = repo(f._dir.path());
-        git(&r, &["checkout", "-q", "-b", "task/hattr"]);
-        commit(&r, &[("crates/hub/hattr/src/mod.rs", "h\n")]);
-        git(&r, &["checkout", "-q", "rel/0.1.0"]);
+        let (f, r) = fixed().await;
+        let at = r.clone();
+        crate::clock::blocking(move |b| {
+            git(b, &at, &["checkout", "-q", "-b", "task/hattr"]);
+            commit(b, &at, &[("crates/hub/hattr/src/mod.rs", "h\n")]);
+            git(b, &at, &["checkout", "-q", "rel/0.1.0"]);
+        })
+        .await
+        .unwrap();
         let (plan, _) = split(&f).await;
         let ledger = f.root.join("docs/plans/drgnx/split.ledger.md");
-        put(
+        put_on(
             &f.root,
             "docs/plans/drgnx/split.ledger.md",
             "# L\n\n## Wave 4 — hattr\n\n- Moved (`git mv`): `crates/hub/ratatoskr/src/settings/` -> `crates/hub/hattr/src/`.\n",
-        );
+        )
+        .await;
         let a = stjorn::records::adopt::adopt(
             f.mirrors.lane(),
             &f.db,

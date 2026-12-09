@@ -225,11 +225,12 @@ async fn fetch_record(db: &CoordDb, id: &str) -> Result<Option<Record>, CoordErr
 }
 
 /// The text a record's paragraphs are read from: its file (the view header left out), else its body.
-fn text_of(b: &saman::Blocking, r: &Record) -> String {
-    r.file
-        .as_ref()
-        .and_then(|f| eitri::fs::read_to_string(b, f).ok())
-        .map(|t| saga::view::strip_header(&t).to_owned())
+async fn text_of(r: &Record) -> String {
+    let file = match &r.file {
+        Some(f) => eitri::fs::read_to_string_async(f).await.ok(),
+        None => None,
+    };
+    file.map(|t| saga::view::strip_header(&t).to_owned())
         .unwrap_or_else(|| r.body.clone())
 }
 
@@ -359,7 +360,7 @@ pub async fn add_thread(
     let r = record_of(db, record)
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let paras = paragraphs(&text_of(&r));
+    let paras = paragraphs(&text_of(&r).await);
     let p = find(&paras, a)
         .ok_or_else(|| villa::Error::invalid("no paragraph of the record has that key or text"))?;
     let anchor = anchor_at(p, "here");

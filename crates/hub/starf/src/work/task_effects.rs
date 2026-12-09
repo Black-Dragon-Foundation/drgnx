@@ -401,7 +401,10 @@ pub async fn effects(f: &dyn Host, _: &Caller, p: EffectsParams) -> Result<Vec<T
                 return Err(invalid("doc", "an absolute path"));
             }
             let doc = true_path(&d.doc);
-            let old = old_text(&doc, &d.from)?;
+            let (at, from) = (doc.clone(), d.from.clone());
+            let old = crate::clock::blocking(move |b| old_text(b, &at, &from))
+                .await
+                .map_err(|e| internal(e.to_string()))??;
             let new = eitri::fs::read_to_string_async(&doc).await.ok();
             let tasks = live(f, false).await?;
             let of_plan = |plan: &Path| -> Vec<Live> {

@@ -111,7 +111,12 @@ fn read_slots(b: &saman::Blocking, from: &str) -> Result<String, String> {
 
 /// `machines report`: the exit code.
 pub fn run(b: &saman::Blocking, env: &Env, cmd: &MachinesCommand) -> i32 {
-    let params = match cmd.slots_from.as_deref().map(read_slots).transpose() {
+    let params = match cmd
+        .slots_from
+        .as_deref()
+        .map(|from| read_slots(b, from))
+        .transpose()
+    {
         Ok(text) => match cmd.params(text.as_deref()) {
             Ok(p) => p,
             Err(e) => {

@@ -354,22 +354,27 @@ pub async fn overlap(db: &CoordDb, a: Side, b: Side) -> villa::Result<Vec<Shared
         .into_iter()
         .map(|t| moved(t, &moves))
         .collect();
-    let mut out: Vec<Shared> = Vec::new();
-    for x in &ta {
-        if out.iter().any(|s| s.path == x.path) {
-            continue;
+    // the verdicts read the files (a `lib.rs` of mod lines only): on the clock's blocking pool
+    crate::clock::blocking(move |bk| {
+        let mut out: Vec<Shared> = Vec::new();
+        for x in &ta {
+            if out.iter().any(|s| s.path == x.path) {
+                continue;
+            }
+            if let Some(y) = tb.iter().find(|y| y.path == x.path) {
+                out.push(Shared {
+                    path: x.path.clone(),
+                    a: x.how.clone(),
+                    b: y.how.clone(),
+                    verdict: verdict(bk, &x.path, x, y),
+                });
+            }
         }
-        if let Some(y) = tb.iter().find(|y| y.path == x.path) {
-            out.push(Shared {
-                path: x.path.clone(),
-                a: x.how.clone(),
-                b: y.how.clone(),
-                verdict: verdict(&x.path, x, y),
-            });
-        }
-    }
-    out.sort_by(|p, q| p.path.cmp(&q.path));
-    Ok(out)
+        out.sort_by(|p, q| p.path.cmp(&q.path));
+        out
+    })
+    .await
+    .map_err(internal)
 }
 
 #[cfg(test)]

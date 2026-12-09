@@ -385,11 +385,19 @@ mod after_a_step {
         .unwrap();
     }
 
+    /// A work db under DIR, opened on a blocking thread (the tests run on a runtime).
+    async fn spawned(dir: &std::path::Path) -> CoordDb {
+        let p = dir.join("work.db");
+        crate::clock::blocking(move |b| CoordDb::spawn(b, p))
+            .await
+            .unwrap()
+    }
+
     #[test]
     fn conclusions_after_use_the_stamped_step() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = spawned(dir.path()).await;
             let late = db
                 .write(meta(), |tx| {
                     let (a, b, c) = (step(tx, 0), step(tx, 0), step(tx, 0));
@@ -417,7 +425,7 @@ mod after_a_step {
     fn conclusions_without_a_stamp_fall_back_to_the_log_version() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = spawned(dir.path()).await;
             let after_it = db
                 .write(meta(), |tx| {
                     // the target step saw the decision log at version 1; the first decision made it, the second came after

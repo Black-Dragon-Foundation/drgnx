@@ -16,7 +16,7 @@ const PLAN: &str = "# W\n\n| Lane | Owns |\n|---|---|\n| B | `crates/hub/starf/`
 #[test]
 fn a_lane_brief_names_branch_worktree_last_run_and_next_step() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = crate::clock::blocking(fix).await.unwrap();
         let p = f.root.join("docs/plans/drgnx/w.md");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         eitri::fs::write_async(&p, PLAN).await.unwrap();

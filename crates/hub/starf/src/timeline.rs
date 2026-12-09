@@ -259,6 +259,7 @@ impl Snap {
         drop(held);
         let cap = self.settings.current().loaded.values.agents_checkpoint_cap;
         let (root, finished) = (self.root.clone(), saman::lock(&self.state.finished).clone());
+        let state = Arc::clone(&self.state);
         let pruned = crate::clock::blocking(move |b| {
             let repos: Vec<PathBuf> = std::fs::read_dir(&root)
                 .into_iter()
@@ -267,13 +268,14 @@ impl Snap {
                 .map(|e| e.path())
                 .filter(|p| p.extension().is_some_and(|x| x == "git"))
                 .collect();
-            snapshot::prune(b, &repos, cap, &finished)
+            let pruned = snapshot::prune(b, &repos, cap, &finished);
+            if let snapshot::Pruned::Freed(gone) = &pruned {
+                state.pruned(b, gone);
+            }
+            pruned
         })
         .await
         .ok()?;
-        if let snapshot::Pruned::Freed(gone) = &pruned {
-            self.state.pruned(gone);
-        }
         if pruned == snapshot::Pruned::Stop {
             self.state.stopped.store(true, Ordering::Relaxed);
             editors.broadcast(
