@@ -374,7 +374,6 @@ pub async fn overlap(db: &CoordDb, a: Side, b: Side) -> villa::Result<Vec<Shared
         out
     })
     .await
-    .map_err(internal)
 }
 
 #[cfg(test)]
