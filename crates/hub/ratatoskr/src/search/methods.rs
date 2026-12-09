@@ -1956,26 +1956,16 @@ impl Hub {
         let per_class = p
             .store()
             .handle()
-            .read(|c| {
-                let mut st = c.prepare(
-                    "select f.class, count(*), coalesce(sum(n.n), 0) from file f
-                     left join (select parse, count(*) as n from chunk group by parse) n
-                       on n.parse = f.parse
-                     where f.tree = 0 group by f.class order by f.class",
-                )?;
-                let classes = st
-                    .query_map([], |r| {
-                        Ok(w::ClassCount {
-                            class: r.get(0)?,
-                            files: r.get::<_, i64>(1)?.try_into().unwrap_or(0),
-                            chunks: r.get::<_, i64>(2)?.try_into().unwrap_or(0),
-                        })
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok(classes)
-            })
+            .read(|c| Ok(hrafn::class_counts(c)?))
             .await
-            .map_err(internal)?;
+            .map_err(internal)?
+            .into_iter()
+            .map(|(class, files, chunks)| w::ClassCount {
+                class,
+                files,
+                chunks,
+            })
+            .collect::<Vec<_>>();
         // the vectors of this project's keys in each cache the hub has open (one per fingerprint)
         let mut models: Vec<w::ModelCount> = Vec::new();
         for cache in p.caches().opened().await {
@@ -1996,7 +1986,8 @@ impl Hub {
             if n > 0 {
                 models.push(w::ModelCount {
                     model: cache.fp_hex().to_string(),
-                    label: None,
+                    // the name in the cache's own record, for a model no embedder states now
+                    label: cache.model_id().await,
                     vectors: n.try_into().unwrap_or(0),
                 });
             }
@@ -2020,7 +2011,7 @@ impl Hub {
         let models: Vec<w::ModelCount> = models
             .into_iter()
             .map(|m| w::ModelCount {
-                label: known.get(&m.model).cloned(),
+                label: known.get(&m.model).cloned().or(m.label),
                 ..m
             })
             .collect();
@@ -2166,13 +2157,9 @@ impl Hub {
             let c = urdr::open_readonly(&p2).ok()?;
             let root = urdr::meta(&c, super::project::META_BASE_ROOT).ok()??;
             let user = urdr::meta(&c, super::manage::META_STATE).ok().flatten();
-            let count = |sql: &str| {
-                c.query_row(sql, [], |r| r.get::<_, i64>(0))
-                    .unwrap_or(0)
-                    .max(0) as u64
-            };
-            let files = count("select count(*) from file where tree = 0");
-            let chunks = count("select count(*) from chunk");
+            let counts = hrafn::class_counts(&c).unwrap_or_default();
+            let files: u64 = counts.iter().map(|(_, f, _)| f).sum();
+            let chunks: u64 = counts.iter().map(|(_, _, n)| n).sum();
             Some((root, user, files, chunks))
         })
         .await

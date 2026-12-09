@@ -107,6 +107,8 @@ pub fn builtin_rules() -> RuleSet {
         "*.ico",
         "*.icns",
         "*.svg",
+        // the hub's own run records (`recording start`, JSONL): output of runs, not documents
+        "recordings/**",
         // licence texts
         "LICENSE*",
         "COPYING*",

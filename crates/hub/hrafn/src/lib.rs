@@ -43,7 +43,7 @@ pub mod vector_pack;
 pub mod watch;
 
 pub use cache::{QuantRow, VectorCache};
-pub use coverage::{CoverageError, coverage};
+pub use coverage::{CoverageError, class_counts, coverage};
 pub use door::{Blob, DoorKind, Head, Obj, Status, TreeChange, TreeEntry, TreeGit};
 #[cfg(feature = "host")]
 pub use door::{GixDoor, door};

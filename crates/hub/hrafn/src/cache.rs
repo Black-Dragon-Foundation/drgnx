@@ -311,6 +311,29 @@ impl VectorCache {
         &self.fp_hex
     }
 
+    /// The model's name (`model_id`) from the record the file was made with: what it is called when no embedder of the
+    /// hub states this fingerprint now (the engine is down, or the model was set aside). None when the record has none.
+    pub async fn model_id(&self) -> Option<String> {
+        let text: Option<String> = self
+            .handle
+            .read(|c| {
+                Ok(
+                    c.query_row("select value from meta where key = 'record'", [], |r| {
+                        r.get(0)
+                    })
+                    .optional()?,
+                )
+            })
+            .await
+            .ok()
+            .flatten();
+        let v: serde_json::Value = serde_json::from_str(&text?).ok()?;
+        v.get("model_id")?
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    }
+
     /// Whether each of KEYS has a vector of KIND.
     pub async fn has(&self, kind: KeyKind, keys: &[[u8; 32]]) -> Result<Vec<bool>, StoreError> {
         let keys = keys.to_vec();

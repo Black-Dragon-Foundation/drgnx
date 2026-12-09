@@ -47,6 +47,20 @@ fn stored(k: [u8; 32], x: [f32; 4]) -> QuantRow {
     }
 }
 
+/// Pattern D. A cache names its model from the record it was made with, for a model no embedder states now (the status
+/// shows it instead of `?`); a record with no name gives none.
+#[test]
+fn a_cache_names_its_model_from_its_record() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let c = writer(dir.path());
+        assert_eq!(c.model_id().await.as_deref(), Some("test-model"));
+        let other = tempfile::tempdir().unwrap();
+        let bare = VectorCache::open_writer(other.path(), &fp('b'), r#"{"dims":4}"#).unwrap();
+        assert_eq!(bare.model_id().await, None);
+    })
+}
+
 /// Pattern D. A vector goes in quantized and comes back as stored, each kind apart; a vector pack's rows go in as they
 /// are; a reader sees the writer's rows and cannot write; the file is `<dir>/<hex16>.db`, mode 0600.
 #[test]

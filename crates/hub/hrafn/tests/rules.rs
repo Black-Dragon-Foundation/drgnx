@@ -158,6 +158,9 @@ fn defaults_list_is_the_designs() {
         "x.gif",
         "x.webp",
         "x.ico",
+        // the hub's run records
+        "recordings/drgnx/2026-12-06-run.jsonl",
+        "recordings/a.jsonl",
         // licence texts
         "LICENSE",
         "LICENSE-MIT",
@@ -193,6 +196,8 @@ fn defaults_list_is_the_designs() {
         "tests/render.rs",
         "src/vendored.rs",
         "lib/third_party_notes.rs",
+        "src/recordings.rs",
+        "docs/recordings/guide.md",
     ] {
         let d = decide(&r, path);
         assert_eq!(d.verdict, Verdict::Index, "{path}: {d:?}");

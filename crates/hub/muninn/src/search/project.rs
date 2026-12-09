@@ -2475,6 +2475,8 @@ impl Inner {
                         match self.history_pass(&mut slots).await {
                             Ok(b) if b.embedded > 0 => {
                                 self.publish(Tier2::Running);
+                                // the commits' vectors are vectors written too
+                                self.status.send_modify(|s| s.embedded += b.embedded as u64);
                                 sent = true;
                             }
                             Ok(b) if b.held => {

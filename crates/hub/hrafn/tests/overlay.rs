@@ -313,6 +313,52 @@ fn overlay_matches_blob_diff_in_every_order() {
     assert_eq!(report.orders, 90);
 }
 
+/// The files and chunks of the base tree, and every chunk row of the store.
+async fn sizes(s: &CodeStore) -> ((u64, u64), u64) {
+    let counts = s
+        .handle()
+        .read(|c| Ok(hrafn::class_counts(c)?))
+        .await
+        .unwrap();
+    let raw: i64 = s
+        .handle()
+        .read(|c| Ok(c.query_row("select count(*) from chunk", [], |r| r.get(0))?))
+        .await
+        .unwrap();
+    (
+        (
+            counts.iter().map(|c| c.1).sum(),
+            counts.iter().map(|c| c.2).sum(),
+        ),
+        raw as u64,
+    )
+}
+
+/// Pattern D. The index's size is the base tree's: the chunks of a worktree's own content are not the project's, so
+/// `search/status` and `search/list` (both read `class_counts`) do not count them.
+#[test]
+fn the_size_of_the_index_is_the_base_trees() {
+    saman::block_on_current(async {
+        let f = fixture().await;
+        let ((files, chunks), raw) = sizes(&f.store).await;
+        assert_eq!(files, 4);
+        assert!(chunks >= 4);
+        assert_eq!(raw, chunks, "the base alone");
+        write(&f.t, &[("b.txt", "beta-t\n"), ("d.txt", "delta-t\n")]);
+        let cx = f.cx(&GitCli);
+        overlay::seed(&cx).await.unwrap();
+        overlay::recheck(&cx, &["b.txt".to_string(), "d.txt".to_string()])
+            .await
+            .unwrap();
+        let (counted, raw_now) = sizes(&f.store).await;
+        assert!(
+            raw_now > raw,
+            "the worktree's content has chunks of its own"
+        );
+        assert_eq!(counted, (files, chunks), "and they are not the base's");
+    })
+}
+
 /// Pattern D. A base change of p under a tree with no row for p: the base's batch inserts T's row naming the old
 /// content (one `file` insert, no read of T's file), and the old content's chunks stay as they were.
 #[test]
