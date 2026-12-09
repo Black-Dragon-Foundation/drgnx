@@ -594,14 +594,37 @@ impl Rule for RenameLeaveTypes {
     }
 }
 
-/// B needs A and A fails: rustc never compiles B, so B's site is never seen (B's build script compiles, but it is not
-/// B's code). The run is incomplete, not "no site left": the report names both packages, and the command fails.
-#[test]
-fn a_package_that_rustc_never_checked_makes_the_run_incomplete() {
+/// The packages one check of the case leaves unchecked, as [`super::not_checked`] reads them: the workspace's units
+/// against what the check compiled (no round, no report: these tests are of the units alone).
+fn unchecked(case: &str) -> Vec<(String, String)> {
+    let dir = copy_case(case);
+    saman::entry(|b| -> villa::Result<Vec<(String, String)>> {
+        let pkgs = super::workspace_packages(b, dir.path())?;
+        let (_, units) = super::check(b, dir.path(), &[], &[])?;
+        Ok(super::not_checked(&pkgs, &[], &units))
+    })
+    .and_then(|r| r)
+    .unwrap()
+}
+
+/// The `dep_failed` case run whole (B needs A, A fails, B has a site): its report.
+fn dep_failed() -> super::Report {
     let dir = copy_case("dep_failed");
     let before = read(&dir.path().join("fixb/src/lib.rs"));
     let report = run(&[&RenameLeaveTypes], dir.path(), &[]).unwrap();
-    assert_eq!(read(&dir.path().join("fixb/src/lib.rs")), before);
+    assert_eq!(
+        read(&dir.path().join("fixb/src/lib.rs")),
+        before,
+        "B's site is never seen"
+    );
+    report
+}
+
+/// B needs A and A fails: rustc never compiles B, so the report names A as failed and B as never compiled (B's build
+/// script compiles, but it is not B's code).
+#[test]
+fn dep_failed_lists_the_dependent() {
+    let report = dep_failed();
     assert_eq!(
         report.not_checked,
         vec![
@@ -610,65 +633,71 @@ fn a_package_that_rustc_never_checked_makes_the_run_incomplete() {
         ],
         "{report:?}"
     );
-    assert!(report.ended.starts_with(super::INCOMPLETE), "{report:?}");
     assert!(report.text().contains("not checked fixb"), "{report:?}");
-    // the packages not checked fail the command alone, with no error left
-    let unchecked_only = super::Report {
-        errors: vec![],
-        ..report.clone()
-    };
-    assert!(unchecked_only.fails(false), "{report:?}");
-    assert!(!unchecked_only.fails(true), "a dry run never fails");
 }
 
-/// The packages the run left unchecked, for a case where `fixa` fails and the test rule leaves its error.
-fn unchecked(case: &str) -> (super::Report, String) {
-    let dir = copy_case(case);
-    let report = run(&[&RenameLeaveTypes], dir.path(), &[]).unwrap();
-    let fixb = report
-        .not_checked
-        .iter()
-        .find(|(p, _)| p == "fixb")
-        .map(|(_, why)| why.clone())
-        .unwrap_or_default();
-    (report, fixb)
+/// The same run is incomplete, never "no site left".
+#[test]
+fn dep_failed_ends_incomplete() {
+    let report = dep_failed();
+    assert!(report.ended.starts_with(super::INCOMPLETE), "{report:?}");
+}
+
+/// A package not checked fails the command alone, with no error left; a dry run never fails.
+#[test]
+fn unchecked_only_fails() {
+    let report = super::Report {
+        not_checked: vec![("fixb".into(), super::SKIPPED.into())],
+        ..Default::default()
+    };
+    assert!(report.fails(false), "{report:?}");
+    assert!(!report.fails(true), "a dry run never fails");
 }
 
 /// B's library compiles, but its test build needs A through a dev-dependency and A fails: the test unit is never
 /// checked, so B is listed with it.
 #[test]
 fn a_test_build_behind_a_failed_dev_dependency_is_listed() {
-    let (report, why) = unchecked("dev_dep_failed");
     assert_eq!(
-        why,
-        format!("{} (its units lib fixb (test))", super::SKIPPED),
-        "{report:?}"
+        unchecked("dev_dep_failed"),
+        vec![
+            ("fixa".to_string(), super::FAILED.to_string()),
+            (
+                "fixb".to_string(),
+                format!("{} (its units lib fixb (test))", super::SKIPPED)
+            )
+        ]
     );
-    assert!(report.fails(false), "{report:?}");
 }
 
 /// An example named as its library: the library's unit compiles, the example's does not. A target is its kind and its
 /// name, so the library never stands for the example.
 #[test]
 fn a_target_of_one_kind_never_stands_for_one_of_another_with_its_name() {
-    let (report, why) = unchecked("same_name");
     assert_eq!(
-        why,
-        format!("{} (its units example fixb)", super::SKIPPED),
-        "{report:?}"
+        unchecked("same_name"),
+        vec![
+            ("fixa".to_string(), super::FAILED.to_string()),
+            (
+                "fixb".to_string(),
+                format!("{} (its units example fixb)", super::SKIPPED)
+            )
+        ]
     );
 }
 
-/// Targets with `test = false` and `bench = false` have no test build: `--all-targets` never makes one, so the run
-/// expects none and ends complete.
+/// A test target with `test = false` has no test build (`--tests` skips it, and its `bench` is off by default): no unit
+/// of it is expected.
 #[test]
-fn a_target_without_a_test_build_is_not_expected_to_have_one() {
-    let dir = copy_case("test_false");
-    let report = run(&[&Rename], dir.path(), &[]).unwrap();
-    assert_eq!(report.not_checked, vec![], "{report:?}");
-    assert_eq!(report.ended, super::NO_SITE_LEFT, "{report:?}");
-    assert_eq!(report.applied.len(), 1, "{report:?}");
-    assert!(!report.fails(false), "{report:?}");
+fn a_test_false_target_has_no_test_build() {
+    assert_eq!(unchecked("test_false"), vec![]);
+}
+
+/// A bench target with `bench = false` has no test build (`--benches` skips it, and its `test` is off by default): no
+/// unit of it is expected. Cargo's metadata does not say `bench`; the manifest does.
+#[test]
+fn a_bench_false_target_has_no_test_build() {
+    assert_eq!(unchecked("bench_false"), vec![]);
 }
 
 #[test]

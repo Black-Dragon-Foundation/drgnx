@@ -1,3 +1,3 @@
-pub fn a() {
-    let foo = 1;
+pub fn a() -> u32 {
+    1
 }

@@ -6,13 +6,8 @@ version = "0.0.0"
 edition = "2024"
 publish = false
 
-# neither target has a test build: `--all-targets` checks each once, in the normal mode
-[lib]
+# a test target that is not tested: `--all-targets` never builds it (its `bench` is off by default too)
+[[test]]
+name = "t"
+path = "tests/t.rs"
 test = false
-bench = false
-
-[[bin]]
-name = "tool"
-path = "src/main.rs"
-test = false
-bench = false
