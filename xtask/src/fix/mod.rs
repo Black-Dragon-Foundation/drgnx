@@ -129,7 +129,7 @@ fn cargo() -> Command {
 }
 
 /// The packages of the workspace at ROOT (`cargo metadata --no-deps`).
-fn workspace_packages(root: &Path) -> villa::Result<Vec<Package>> {
+fn workspace_packages(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<Package>> {
     #[derive(Deserialize)]
     struct Meta {
         packages: Vec<P>,
@@ -142,7 +142,7 @@ fn workspace_packages(root: &Path) -> villa::Result<Vec<Package>> {
     let out = cargo()
         .args(["metadata", "--no-deps", "--format-version", "1"])
         .current_dir(root)
-        .output()
+        .output(b)
         .map_err(|e| villa::Error::unavailable("cargo did not start").with_source(e))?;
     if !out.status.success() {
         return Err(villa::Error::internal("cargo metadata failed")
@@ -194,14 +194,19 @@ fn lint_flags(rules: &[&dyn Rule]) -> Vec<String> {
 }
 
 /// The diagnostics of one clippy run over the tree.
-fn check(root: &Path, packages: &[String], flags: &[String]) -> villa::Result<Vec<Diag>> {
+fn check(
+    b: &saman::Blocking,
+    root: &Path,
+    packages: &[String],
+    flags: &[String],
+) -> villa::Result<Vec<Diag>> {
     let out = cargo()
         .args(["clippy", "--message-format=json"])
         .args(scope(root, packages))
         .arg("--")
         .args(flags)
         .current_dir(root)
-        .output()
+        .output(b)
         .map_err(|e| villa::Error::unavailable("cargo did not start").with_source(e))?;
     let diags = diag::parse(&String::from_utf8_lossy(&out.stdout), root);
     if !out.status.success() && !diags.iter().any(Diag::is_error) {
@@ -212,7 +217,12 @@ fn check(root: &Path, packages: &[String], flags: &[String]) -> villa::Result<Ve
 }
 
 /// `cargo clippy --fix` for the lints of the rules that ask for it.
-fn clippy_fix(rules: &[&dyn Rule], root: &Path, packages: &[String]) -> villa::Result<()> {
+fn clippy_fix(
+    b: &saman::Blocking,
+    rules: &[&dyn Rule],
+    root: &Path,
+    packages: &[String],
+) -> villa::Result<()> {
     let own: Vec<&dyn Rule> = rules.iter().copied().filter(|r| r.clippy_fix()).collect();
     if own.is_empty() {
         return Ok(());
@@ -223,7 +233,7 @@ fn clippy_fix(rules: &[&dyn Rule], root: &Path, packages: &[String]) -> villa::R
         .arg("--")
         .args(lint_flags(&own))
         .current_dir(root)
-        .output()
+        .output(b)
         .map_err(|e| villa::Error::unavailable("cargo did not start").with_source(e))?;
     if out.status.success() {
         return Ok(());
@@ -238,8 +248,8 @@ struct Source {
     parsed: Option<syn::File>,
 }
 
-fn read_source(file: &Path) -> villa::Result<Source> {
-    let text = eitri::fs::read_to_string(file)
+fn read_source(b: &saman::Blocking, file: &Path) -> villa::Result<Source> {
+    let text = eitri::fs::read_to_string(b, file)
         .map_err(|e| villa::Error::from(e).with_detail(file.display().to_string()))?;
     let parsed = syn::parse_file(&text).ok();
     Ok(Source { text, parsed })
@@ -256,6 +266,7 @@ fn meets(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
 
 /// The rules' edits for DIAGS, as groups; what no rule edits goes into LEFT.
 fn groups_of(
+    b: &saman::Blocking,
     rules: &[&dyn Rule],
     root: &Path,
     diags: &[Diag],
@@ -279,7 +290,7 @@ fn groups_of(
                 continue;
             }
             if !sources.contains_key(&d.file) {
-                sources.insert(d.file.clone(), read_source(&d.file)?);
+                sources.insert(d.file.clone(), read_source(b, &d.file)?);
             }
             let Some(src) = sources.get(&d.file) else {
                 continue;
@@ -339,6 +350,7 @@ fn fit(groups: Vec<Group>) -> Vec<Group> {
 /// Write each file of BEFORE (its text before the round) with the edits of GROUPS applied, a file that no group edits
 /// as it was; where each edit's new text lies, for each group and edit.
 fn write_groups(
+    b: &saman::Blocking,
     before: &BTreeMap<PathBuf, String>,
     groups: &[Group],
 ) -> villa::Result<Vec<Vec<std::ops::Range<usize>>>> {
@@ -373,7 +385,7 @@ fn write_groups(
                     .with_detail(file.display().to_string())
             })?;
         }
-        eitri::fs::write_atomic(file, &new_text)
+        eitri::fs::write_atomic(b, file, &new_text)
             .map_err(|e| villa::Error::from(e).with_detail(file.display().to_string()))?;
     }
     Ok(placed)
@@ -381,12 +393,18 @@ fn write_groups(
 
 /// Run the RULES over the workspace at ROOT, in PACKAGES (all of them when empty). See the module's text.
 #[cfg(test)]
-pub fn run(rules: &[&dyn Rule], root: &Path, packages: &[String]) -> villa::Result<Report> {
-    run_with(rules, root, packages, false)
+pub fn run(
+    b: &saman::Blocking,
+    rules: &[&dyn Rule],
+    root: &Path,
+    packages: &[String],
+) -> villa::Result<Report> {
+    run_with(b, rules, root, packages, false)
 }
 
 /// [`run`], and with DRY_RUN one round that changes no file: `applied` is what would be rewritten.
 pub fn run_with(
+    b: &saman::Blocking,
     rules: &[&dyn Rule],
     root: &Path,
     packages: &[String],
@@ -395,9 +413,9 @@ pub fn run_with(
     let flags = lint_flags(rules);
     let wanted = |d: &Diag| rules.iter().any(|r| r.lints().contains(&d.code.as_str()));
     if !dry_run {
-        clippy_fix(rules, root, packages)?;
+        clippy_fix(b, rules, root, packages)?;
     }
-    let mut diags = check(root, packages, &flags)?;
+    let mut diags = check(b, root, packages, &flags)?;
     if let Some(d) = diags.iter().find(|d| d.is_error() && !wanted(d)) {
         return Err(
             villa::Error::invalid("the tree does not compile before the fix").with_detail(format!(
@@ -414,7 +432,7 @@ pub fn run_with(
     for round in 1..=MAX_ROUNDS + 1 {
         report.rounds = round.min(MAX_ROUNDS);
         let mut left = Vec::new();
-        let groups: Vec<Group> = groups_of(rules, root, &diags, &mut left)?
+        let groups: Vec<Group> = groups_of(b, rules, root, &diags, &mut left)?
             .into_iter()
             .filter(|g| !rejected.contains(&g.key()))
             .collect();
@@ -441,14 +459,14 @@ pub fn run_with(
         for g in &groups {
             for e in &g.edits {
                 if !before.contains_key(&e.file) {
-                    before.insert(e.file.clone(), read_source(&e.file)?.text);
+                    before.insert(e.file.clone(), read_source(b, &e.file)?.text);
                 }
             }
         }
         let mut kept = groups;
         loop {
-            let placed = write_groups(&before, &kept)?;
-            diags = check(root, packages, &flags)?;
+            let placed = write_groups(b, &before, &kept)?;
+            diags = check(b, root, packages, &flags)?;
             let broken: Vec<&Diag> = diags
                 .iter()
                 .filter(|d| d.is_error() && !wanted(d))
@@ -473,7 +491,7 @@ pub fn run_with(
                     })
                 })
                 .collect();
-            let any_at_error = at_error.iter().any(|b| *b);
+            let any_at_error = at_error.iter().any(|bad| *bad);
             let why = format!("the edit breaks the build: {}", first.message);
             let mut next = Vec::new();
             for (g, bad) in kept.into_iter().zip(at_error) {
@@ -492,17 +510,18 @@ pub fn run_with(
             changed.extend(g.edits.iter().map(|e| e.file.clone()));
         }
     }
-    let pkgs = workspace_packages(root)?;
+    let pkgs = workspace_packages(b, root)?;
     report
         .left
-        .extend(inactive_sites(rules, root, &pkgs, packages)?);
-    format_changed(root, &pkgs, &changed)?;
-    write_report(root, &report)?;
+        .extend(inactive_sites(b, rules, root, &pkgs, packages)?);
+    format_changed(b, root, &pkgs, &changed)?;
+    write_report(b, root, &report)?;
     Ok(report)
 }
 
 /// The sites of the rules in code that this target does not compile, in the `.rs` files of the packages.
 fn inactive_sites(
+    b: &saman::Blocking,
     rules: &[&dyn Rule],
     root: &Path,
     pkgs: &[Package],
@@ -517,7 +536,7 @@ fn inactive_sites(
     }
     let mut out = Vec::new();
     for file in files {
-        let src = read_source(&file)?;
+        let src = read_source(b, &file)?;
         let Some(parsed) = &src.parsed else {
             continue;
         };
@@ -554,7 +573,12 @@ fn rust_files(dir: &Path, out: &mut BTreeSet<PathBuf>) {
 }
 
 /// `cargo fmt` on the packages that hold CHANGED files.
-fn format_changed(root: &Path, pkgs: &[Package], changed: &BTreeSet<PathBuf>) -> villa::Result<()> {
+fn format_changed(
+    b: &saman::Blocking,
+    root: &Path,
+    pkgs: &[Package],
+    changed: &BTreeSet<PathBuf>,
+) -> villa::Result<()> {
     let mut names = BTreeSet::new();
     for file in changed {
         // the deepest package folder that holds the file
@@ -570,7 +594,7 @@ fn format_changed(root: &Path, pkgs: &[Package], changed: &BTreeSet<PathBuf>) ->
         let out = cargo()
             .args(["fmt", "-p", &name])
             .current_dir(root)
-            .output()
+            .output(b)
             .map_err(|e| villa::Error::unavailable("cargo did not start").with_source(e))?;
         if !out.status.success() {
             return Err(villa::Error::internal("cargo fmt failed")
@@ -580,19 +604,19 @@ fn format_changed(root: &Path, pkgs: &[Package], changed: &BTreeSet<PathBuf>) ->
     Ok(())
 }
 
-fn write_report(root: &Path, report: &Report) -> villa::Result<()> {
+fn write_report(b: &saman::Blocking, root: &Path, report: &Report) -> villa::Result<()> {
     let dir = root.join("target");
     std::fs::create_dir_all(&dir)
         .map_err(|e| villa::Error::from(e).with_detail(dir.display().to_string()))?;
     let json = serde_json::to_string_pretty(report)
         .map_err(|e| villa::Error::internal("the report is not JSON").with_source(e))?;
     let path = dir.join("fix-report.json");
-    eitri::fs::write(&path, json)
+    eitri::fs::write(b, &path, json)
         .map_err(|e| villa::Error::from(e).with_detail(path.display().to_string()))
 }
 
 /// The command line: `fix RULE[,RULE] [-p PACKAGE]... [--root DIR] [--dry-run]`.
-pub fn cli(args: Vec<String>) -> villa::Result<ExitCode> {
+pub fn cli(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     let mut root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map(Path::to_path_buf)
@@ -629,8 +653,8 @@ pub fn cli(args: Vec<String>) -> villa::Result<ExitCode> {
             rules::named(n).ok_or_else(|| villa::Error::invalid(format!("fix: unknown rule `{n}`")))
         })
         .collect::<villa::Result<_>>()?;
-    let refs: Vec<&dyn Rule> = boxed.iter().map(|b| &**b).collect();
-    let report = run_with(&refs, &root, &pkgs, dry_run)?;
+    let refs: Vec<&dyn Rule> = boxed.iter().map(|r| &**r).collect();
+    let report = run_with(b, &refs, &root, &pkgs, dry_run)?;
     annall::out_line(report.text().trim_end());
     Ok(ExitCode::SUCCESS)
 }

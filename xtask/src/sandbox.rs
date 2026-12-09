@@ -10,13 +10,13 @@ use annall::out_text;
 use stig::Xdg;
 use stofn::proc::Command;
 
-pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
+pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map(Path::to_path_buf)
         .unwrap_or_default();
     let selection = if args.is_empty() {
-        clean_selection(&root)?
+        clean_selection(b, &root)?
     } else {
         args
     };
@@ -53,7 +53,7 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
         cmd.env_remove(var);
     }
     let run = cmd
-        .output()
+        .output(b)
         .map_err(|e| villa::Error::io(format!("cargo nextest: {e}")))?;
     // the run's own words, after it (the child's streams are kept, not shared)
     out_text(&String::from_utf8_lossy(&run.stdout));
@@ -88,8 +88,8 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
 }
 
 /// `-E 'package(a) | package(b) …'` over the crates standards.toml marks clean.
-fn clean_selection(root: &Path) -> villa::Result<Vec<String>> {
-    let text = eitri::fs::read_to_string(root.join("standards.toml"))?;
+fn clean_selection(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<String>> {
+    let text = eitri::fs::read_to_string(b, root.join("standards.toml"))?;
     let t: toml::Table = text
         .parse()
         .map_err(|e| villa::Error::invalid(format!("standards.toml: {e}")))?;

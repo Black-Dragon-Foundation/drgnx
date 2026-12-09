@@ -207,16 +207,22 @@ fn git_at(program: &Path, dir: &Path, args: &[&str], timeout: Duration) -> GitAn
         .map_err(|_| fail("its output is not UTF-8".into()))
 }
 
-/// SPEC run to its end by `draugr::run` on a thread of its own, which makes a runtime: this is also called from a
-/// thread that already has one (a test's, a blocking pool's).
+/// SPEC run to its end by `draugr::run` on this thread, which the [`saman::Blocking`] token shows may wait; an async
+/// caller awaits `draugr::run_async`.
 pub(crate) fn run_blocking(
+    b: &saman::Blocking,
     spec: draugr::Spec,
     timeout: Duration,
 ) -> std::io::Result<draugr::Output> {
-    saman::spawn_thread("norn-git", move || draugr::run(spec, timeout))
-        .map_err(std::io::Error::other)?
-        .join()
-        .map_err(|_| std::io::Error::other("the thread that runs the child panicked"))?
+    draugr::run(b, spec, timeout)
+}
+
+/// [`run_blocking`] for an async caller.
+pub(crate) async fn run_blocking_async(
+    spec: draugr::Spec,
+    timeout: Duration,
+) -> std::io::Result<draugr::Output> {
+    draugr::run_async(spec, timeout).await
 }
 
 fn first_line(text: &str) -> Option<&str> {
@@ -857,15 +863,10 @@ impl Door {
         }
     }
 
-    /// [`identify`](Self::identify) for a caller that is not async (a blocking thread). Blocking.
-    pub fn identify_blocking(&self, dir: &Path) -> villa::Result<Identity> {
-        let (door, at) = (self.clone(), dir.to_path_buf());
-        saman::spawn_thread("project-identify", move || {
-            saman::block_on_current(async move { door.identify(&at).await })
-        })
-        .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?
-        .join()
-        .map_err(|_| villa::Error::internal("the project lookup panicked"))?
+    /// [`identify`](Self::identify) for a caller that is not async (a blocking thread, which the [`saman::Blocking`]
+    /// token shows): a runtime of its own on this thread.
+    pub fn identify_blocking(&self, _b: &saman::Blocking, dir: &Path) -> villa::Result<Identity> {
+        saman::block_on_current(self.identify(dir))
     }
 
     /// The id of the project the table already holds for DIR: the one with a checkout that is DIR or a folder above it
@@ -924,26 +925,24 @@ impl Door {
         }))
     }
 
-    /// [`known`](Self::known) for a caller that is not async. Blocking.
-    pub fn known_blocking(&self, dir: &Path) -> villa::Result<Option<Identity>> {
-        let (door, at) = (self.clone(), dir.to_path_buf());
-        saman::spawn_thread("project-known", move || {
-            saman::block_on_current(async move { door.known(&at).await })
-        })
-        .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?
-        .join()
-        .map_err(|_| villa::Error::internal("the project lookup panicked"))?
+    /// [`known`](Self::known) for a caller that is not async (the [`saman::Blocking`] token): a runtime of its own on
+    /// this thread.
+    pub fn known_blocking(
+        &self,
+        _b: &saman::Blocking,
+        dir: &Path,
+    ) -> villa::Result<Option<Identity>> {
+        saman::block_on_current(self.known(dir))
     }
 
-    /// [`holding`](Self::holding) for a caller that is not async. Blocking.
-    pub fn holding_blocking(&self, dir: &Path) -> villa::Result<Option<String>> {
-        let (door, at) = (self.clone(), dir.to_path_buf());
-        saman::spawn_thread("project-holding", move || {
-            saman::block_on_current(async move { door.holding(&at).await })
-        })
-        .map_err(|e| villa::Error::internal(format!("the project of {}: {e}", dir.display())))?
-        .join()
-        .map_err(|_| villa::Error::internal("the project lookup panicked"))?
+    /// [`holding`](Self::holding) for a caller that is not async (the [`saman::Blocking`] token): a runtime of its own
+    /// on this thread.
+    pub fn holding_blocking(
+        &self,
+        _b: &saman::Blocking,
+        dir: &Path,
+    ) -> villa::Result<Option<String>> {
+        saman::block_on_current(self.holding(dir))
     }
 
     /// Every live project with what is known of it.

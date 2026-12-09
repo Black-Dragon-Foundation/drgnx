@@ -12,17 +12,19 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
-    let result = match args.next().as_deref() {
-        Some("fix") => fix::cli(args.collect()),
-        Some("measure") => measure::run(args.collect()),
-        Some("standards") => standards::run(args.collect()),
-        Some("test-sandbox") => sandbox::run(args.collect()),
-        Some("wit-check") => wit::run(args.collect()),
+    // a command line: no runtime owns this thread, so its tasks may block
+    let result = saman::entry(|b| match args.next().as_deref() {
+        Some("fix") => fix::cli(b, args.collect()),
+        Some("measure") => measure::run(b, args.collect()),
+        Some("standards") => standards::run(b, args.collect()),
+        Some("test-sandbox") => sandbox::run(b, args.collect()),
+        Some("wit-check") => wit::run(b, args.collect()),
         Some(other) => Err(villa::Error::invalid(format!(
             "unknown task `{other}`\n{USAGE}"
         ))),
         None => Err(villa::Error::invalid(USAGE)),
-    };
+    })
+    .and_then(|r| r);
     match result {
         Ok(code) => code,
         Err(e) => {

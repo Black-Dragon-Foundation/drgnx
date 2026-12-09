@@ -195,9 +195,10 @@ impl Drop for Block {
 /// of them in one of the process GROUPS (`Ok(true)`), or one that is not (an error naming the port, and the process
 /// when it can be seen). macOS: `lsof`, which sees this account's processes only (another account's listener makes the
 /// adapter's own bind fail instead). Linux: `/proc/net/tcp*` and each listener's socket among this account's
-/// processes' descriptors.
-pub fn owned(port: u16, groups: &[i32]) -> villa::Result<bool> {
-    let pids = listener_pids(port).map_err(|e| villa::Error::invalid(e.to_string()))?;
+/// processes' descriptors. Both wait (a child process, a walk of /proc), so the caller shows the [`saman::Blocking`]
+/// token.
+pub fn owned(b: &saman::Blocking, port: u16, groups: &[i32]) -> villa::Result<bool> {
+    let pids = listener_pids(b, port).map_err(|e| villa::Error::invalid(e.to_string()))?;
     if pids.is_empty() {
         return Ok(false);
     }
@@ -227,8 +228,8 @@ pub fn owned(port: u16, groups: &[i32]) -> villa::Result<bool> {
 /// second bind is possible, on Linux and macOS alike, so the check holds from then on: a second socket asks to bind the
 /// port with SO_REUSEPORT, which the system grants only when every listener on it has set it too, and drops it again (a
 /// socket that is bound and not listening takes no connection).
-pub fn exclusively_owned(port: u16, groups: &[i32]) -> villa::Result<bool> {
-    if !owned(port, groups)? {
+pub fn exclusively_owned(b: &saman::Blocking, port: u16, groups: &[i32]) -> villa::Result<bool> {
+    if !owned(b, port, groups)? {
         return Ok(false);
     }
     if joinable(port).map_err(|e| villa::Error::invalid(e.to_string()))? {
@@ -295,12 +296,13 @@ pub const LSOF_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// CMD's output (stdin closed), or an error once it has run WITHIN without exiting (it is killed then).
 pub fn output_within(
+    b: &saman::Blocking,
     mut cmd: crate::proc::Command,
     within: std::time::Duration,
 ) -> villa::Result<crate::proc::Output> {
     let name = cmd.program().to_string_lossy().into_owned();
     // past WITHIN the child's group is killed (draugr's deadline)
-    cmd.deadline(within).output().map_err(|e| {
+    cmd.deadline(within).output(b).map_err(|e| {
         if e.kind() == std::io::ErrorKind::TimedOut {
             villa::Error::invalid(format!(
                 "{name} did not answer within {} ms (killed)",
@@ -314,7 +316,7 @@ pub fn output_within(
 
 /// The process of each listener on PORT; `None` where it cannot be seen.
 #[cfg(target_os = "macos")]
-fn listener_pids(port: u16) -> villa::Result<Vec<Option<i32>>> {
+fn listener_pids(b: &saman::Blocking, port: u16) -> villa::Result<Vec<Option<i32>>> {
     let mut cmd = crate::proc::Command::new("/usr/sbin/lsof");
     // -b -w: no kernel call that can block (a stat of a hung mount); the deadline covers the rest
     cmd.args([
@@ -326,7 +328,7 @@ fn listener_pids(port: u16) -> villa::Result<Vec<Option<i32>>> {
         "-sTCP:LISTEN",
         "-Fp",
     ]);
-    let out = output_within(cmd, LSOF_WITHIN)?;
+    let out = output_within(b, cmd, LSOF_WITHIN)?;
     // exit 1 with no output: nothing listens
     Ok(String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -337,10 +339,10 @@ fn listener_pids(port: u16) -> villa::Result<Vec<Option<i32>>> {
 
 /// The process of each listener on PORT; `None` where it cannot be seen.
 #[cfg(not(target_os = "macos"))]
-fn listener_pids(port: u16) -> villa::Result<Vec<Option<i32>>> {
+fn listener_pids(b: &saman::Blocking, port: u16) -> villa::Result<Vec<Option<i32>>> {
     let mut inodes = vec![];
     for f in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        let Ok(t) = eitri::fs::read_to_string(f) else {
+        let Ok(t) = eitri::fs::read_to_string(b, f) else {
             continue;
         };
         for line in t.lines().skip(1) {

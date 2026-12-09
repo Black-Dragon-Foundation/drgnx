@@ -11,6 +11,9 @@
 //!   a leaf removed or made a link at the parent's held fd.
 //! - `tree`: the one walk that sizes a tree (`tree_blocks`, `st_blocks`, a stop for its time budget) and the one
 //!   removal of a whole tree beneath a root (`remove_tree`): every cleanup uses these two (runner disk spec §12).
+//! - `token`: `open_path`, `read_regular`, `remove_beneath` and `exchange` as callers outside see them: each takes
+//!   saman's `&Blocking` token, and each has an async form (`<name>_async`) that runs it on saman's `FS` class. The
+//!   `fs` module's calls do the same.
 //! - `trusted`: a program that only root can change, found by fixed candidates and never through `PATH`; and
 //!   `root_only_file`, the same checks for a data file without the execute bit.
 
@@ -21,22 +24,25 @@ use std::path::PathBuf;
 pub mod fs;
 mod open;
 mod read;
+mod token;
 mod tree;
 mod trusted;
 mod write;
 
-pub use open::{Kind, Meta, Pinned, open_beneath, open_path, stat_beneath, stat_in};
-pub use read::{
-    read_file, read_regular, read_regular_meta, read_string, read_under, read_under_string,
+pub use open::{Kind, Meta, Pinned, open_beneath, stat_beneath, stat_in};
+pub use read::{read_file, read_regular_meta, read_string, read_under, read_under_string};
+pub use token::{
+    exchange, exchange_async, open_path, open_path_async, read_regular, read_regular_async,
+    remove_beneath, remove_beneath_async,
 };
 pub use tree::{TreeSize, remove_tree, tree_blocks};
 pub use trusted::{
     TrustedProgram, pin_system_owned_file, root_only_file, system_owned_file, trusted_program,
 };
 pub use write::{
-    create_exclusive, create_new, exchange, open_append, open_existing, open_following, open_lock,
-    open_read, remove_beneath, rename_dir, rename_file, rename_socket, replace_file,
-    replace_file_mode, replace_via, symlink_beneath, write_in_place, write_regular,
+    create_exclusive, create_new, open_append, open_existing, open_following, open_lock, open_read,
+    rename_dir, rename_file, rename_socket, replace_file, replace_file_mode, replace_via,
+    symlink_beneath, write_in_place, write_regular,
 };
 
 /// The most a read of a small file may hold (`/proc` and `/sys` figures, state records, scripts): 16 MiB.

@@ -25,7 +25,7 @@ pub use cores::limit_cores;
 pub use reap::{
     RealSignaller, ReapOutcome, Record, Signaller, Skip, alive, kill_group, reap, reap_blocking,
 };
-pub use run::{Output, run, run_with_input};
+pub use run::{Output, run, run_async, run_with_input, run_with_input_async};
 pub use spawn::{
     Child, Opts, PassFd, Redirect, Spec, StderrTail, exec, spawn, spawn_pinned, spawn_std,
     spawn_with,

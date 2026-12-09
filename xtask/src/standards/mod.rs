@@ -103,14 +103,15 @@ fn parse(args: Vec<String>) -> Result<Args, String> {
     Ok(a)
 }
 
-pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
+pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     let a = parse(args).map_err(villa::Error::invalid)?;
-    let table = Table::load(&a.root)?;
-    let members = table::members(&a.root)?;
-    let separate = table::separate(&a.root);
+    let table = Table::load(b, &a.root)?;
+    let members = table::members(b, &a.root)?;
+    let separate = table::separate(b, &a.root);
     let scanned: Vec<Member> = members.iter().chain(&separate).cloned().collect();
     if let Some(msg) = &a.commit_msg {
         return commit_msg(
+            b,
             &a.root,
             &table,
             &scanned,
@@ -119,15 +120,15 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
         );
     }
     if a.write {
-        for (path, text) in table::clippy_files(&a.root, &table, &scanned) {
-            eitri::fs::write(&path, text)
+        for (path, text) in table::clippy_files(b, &a.root, &table, &scanned) {
+            eitri::fs::write(b, &path, text)
                 .map_err(|e| villa::Error::from(e).with_detail(path.display().to_string()))?;
         }
     }
-    let mut findings = table::check(&a.root, &table, &members, &separate);
-    findings.extend(table::check_separate(&a.root, &table, &separate));
-    for (path, text) in table::clippy_files(&a.root, &table, &scanned) {
-        let on_disk = eitri::fs::read_to_string(&path).unwrap_or_default();
+    let mut findings = table::check(b, &a.root, &table, &members, &separate);
+    findings.extend(table::check_separate(b, &a.root, &table, &separate));
+    for (path, text) in table::clippy_files(b, &a.root, &table, &scanned) {
+        let on_disk = eitri::fs::read_to_string(b, &path).unwrap_or_default();
         if on_disk != text {
             findings.push(Finding {
                 file: table::rel(&a.root, &path).into(),
@@ -142,7 +143,7 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
         }
     }
     findings.extend(deps::check(&a.root, &table, &members));
-    for (file, krate) in rust_files(&scanned) {
+    for (file, krate) in rust_files(b, &scanned) {
         let rel = table::rel(&a.root, &file);
         if let Some(changed) = &a.changed
             && !changed
@@ -151,7 +152,7 @@ pub fn run(args: Vec<String>) -> villa::Result<ExitCode> {
         {
             continue;
         }
-        findings.extend(scan_file(&a.root, &table, &file, &krate));
+        findings.extend(scan_file(b, &a.root, &table, &file, &krate));
     }
     Ok(report(&table, findings))
 }
@@ -216,7 +217,7 @@ fn report(table: &Table, mut findings: Vec<Finding>) -> ExitCode {
 
 /// Every .rs file of the members, with its crate: a file belongs to the deepest member directory holding it, and a
 /// directory with its own Cargo.toml that is not a member (a fixture, a separate workspace) is not walked.
-fn rust_files(members: &[Member]) -> Vec<(PathBuf, String)> {
+fn rust_files(b: &saman::Blocking, members: &[Member]) -> Vec<(PathBuf, String)> {
     let dirs: BTreeMap<PathBuf, String> = members
         .iter()
         .map(|m| (m.dir.clone(), m.name.clone()))
@@ -224,7 +225,7 @@ fn rust_files(members: &[Member]) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
     let mut skip = Vec::new();
     for m in members {
-        walk(&m.dir, &m.name, &dirs, &mut skip, &mut out);
+        walk(b, &m.dir, &m.name, &dirs, &mut skip, &mut out);
     }
     out.sort();
     out
@@ -238,8 +239,8 @@ enum Replaced {
 }
 
 /// The `REPLACED.md` in DIR, if there is one.
-fn replaced_in(dir: &Path) -> Option<Replaced> {
-    let text = eitri::fs::read_to_string(dir.join("REPLACED.md")).ok()?;
+fn replaced_in(b: &saman::Blocking, dir: &Path) -> Option<Replaced> {
+    let text = eitri::fs::read_to_string(b, dir.join("REPLACED.md")).ok()?;
     let files = text.lines().find_map(|l| l.strip_prefix("files:"));
     Some(match files {
         None => Replaced::Whole,
@@ -257,13 +258,14 @@ fn replaced_in(dir: &Path) -> Option<Replaced> {
 /// DIR's .rs files and subfolders into OUT, but not what a `REPLACED.md` switches off; SKIP collects the paths those
 /// files name.
 fn walk(
+    b: &saman::Blocking,
     dir: &Path,
     krate: &str,
     members: &BTreeMap<PathBuf, String>,
     skip: &mut Vec<PathBuf>,
     out: &mut Vec<(PathBuf, String)>,
 ) {
-    match replaced_in(dir) {
+    match replaced_in(b, dir) {
         Some(Replaced::Whole) => return,
         Some(Replaced::Files(files)) => skip.extend(files.iter().map(|f| dir.join(f))),
         None => {}
@@ -289,16 +291,22 @@ fn walk(
             {
                 continue;
             }
-            walk(&p, krate, members, skip, out);
+            walk(b, &p, krate, members, skip, out);
         } else if name.ends_with(".rs") {
             out.push((p, krate.to_string()));
         }
     }
 }
 
-fn scan_file(root: &Path, table: &Table, file: &Path, krate: &str) -> Vec<Finding> {
+fn scan_file(
+    b: &saman::Blocking,
+    root: &Path,
+    table: &Table,
+    file: &Path,
+    krate: &str,
+) -> Vec<Finding> {
     let rel: PathBuf = table::rel(root, file).into();
-    let text = match eitri::fs::read_to_string(file) {
+    let text = match eitri::fs::read_to_string(b, file) {
         Ok(t) => t,
         Err(e) => return vec![parse_failure(rel, krate, e.to_string())],
     };
@@ -397,13 +405,14 @@ fn parse_failure(file: PathBuf, krate: &str, why: String) -> Finding {
 
 /// The freeze (D15): a commit that touches a crate not yet clean must say it is a migration.
 fn commit_msg(
+    b: &saman::Blocking,
     root: &Path,
     table: &Table,
     members: &[Member],
     msg: &Path,
     files: &[PathBuf],
 ) -> villa::Result<ExitCode> {
-    let text = eitri::fs::read_to_string(msg)
+    let text = eitri::fs::read_to_string(b, msg)
         .map_err(|e| villa::Error::from(e).with_detail(msg.display().to_string()))?;
     let subject = text.lines().find(|l| !l.starts_with('#')).unwrap_or("");
     if subject.starts_with("migrate") {

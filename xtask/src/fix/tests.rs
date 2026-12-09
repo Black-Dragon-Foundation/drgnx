@@ -4,7 +4,19 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Diag, Edit, Outcome, Rule, run};
+use super::{Diag, Edit, Outcome, Rule};
+
+/// The engine on ROOT, from this test's thread (no runtime owns it, so it gets the blocking token).
+fn run(rules: &[&dyn Rule], root: &Path, packages: &[String]) -> villa::Result<super::Report> {
+    saman::entry(|b| super::run(b, rules, root, packages)).and_then(|r| r)
+}
+
+/// The file at PATH as text.
+fn read(path: &Path) -> String {
+    saman::entry(|b| eitri::fs::read_to_string(b, path))
+        .unwrap()
+        .unwrap()
+}
 
 /// A rule only for these tests: the site's `foo` becomes `renamed`.
 struct Rename;
@@ -74,11 +86,11 @@ fn copy_case(case: &str) -> tempfile::TempDir {
 }
 
 fn lib_of(dir: &Path) -> String {
-    eitri::fs::read_to_string(dir.join("src/lib.rs")).unwrap()
+    read(&dir.join("src/lib.rs"))
 }
 
 fn expected(case: &str) -> String {
-    eitri::fs::read_to_string(case_dir(case).join("lib.rs.expected")).unwrap()
+    read(&case_dir(case).join("lib.rs.expected"))
 }
 
 #[test]
@@ -124,7 +136,9 @@ fn a_span_from_a_macro_is_reported_not_rewritten() {
     assert_eq!(diags.len(), 1, "{diags:?}");
     assert!(diags[0].from_macro, "{diags:?}");
     let mut left = Vec::new();
-    let groups = super::groups_of(&[&Rename], root, &diags, &mut left).unwrap();
+    let groups = saman::entry(|b| super::groups_of(b, &[&Rename], root, &diags, &mut left))
+        .unwrap()
+        .unwrap();
     assert!(groups.is_empty());
     assert_eq!(left.len(), 1, "{left:?}");
     let (rule, file, at, why) = &left[0];

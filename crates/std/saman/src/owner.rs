@@ -460,7 +460,7 @@ mod tests {
         for n in 1..=3 {
             mb.tell(M::Plain(n));
         }
-        let owner = crate::spawn_thread("t-owner", move || {
+        let owner = crate::spawn_thread("t-owner", move |_| {
             let ids = |b: Batch<M>| -> Vec<u32> {
                 b.msgs
                     .into_iter()
@@ -494,7 +494,7 @@ mod tests {
             tokio::task::yield_now().await;
             tokio::task::yield_now().await;
             assert!(!waiting.is_finished(), "the ask took no permit to wait for");
-            let owner = crate::spawn_thread("t-owner", move || {
+            let owner = crate::spawn_thread("t-owner", move |_| {
                 let first = inbox.batch(1).expect("a batch").msgs.len();
                 for m in inbox.batch(1).expect("a batch").msgs {
                     if let M::Ask(reply) = m {
@@ -504,7 +504,7 @@ mod tests {
                 first
             })
             .expect("a thread");
-            let first = crate::spawn_blocking("t-join", move || owner.join().expect("ran"))
+            let first = crate::spawn_blocking("t-join", move |_| owner.join().expect("ran"))
                 .await
                 .expect("joined");
             assert_eq!(first, 1);
@@ -627,7 +627,7 @@ mod tests {
     fn an_ask_gets_its_reply() {
         crate::block_on_current(async move {
             let (mb, mut inbox) = Mailbox::<M>::new("t", 4);
-            let owner = crate::spawn_thread("t-owner", move || {
+            let owner = crate::spawn_thread("t-owner", move |_| {
                 for m in inbox.batch(8).expect("a batch").msgs {
                     if let M::Ask(reply) = m {
                         assert!(reply.send(41).is_ok());
@@ -638,7 +638,7 @@ mod tests {
             let got = mb.ask(M::Ask).await;
             assert_eq!(got.ok(), Some(41));
             assert!(
-                crate::spawn_blocking("t-join", move || owner.join().is_ok())
+                crate::spawn_blocking("t-join", move |_| owner.join().is_ok())
                     .await
                     .expect("joined")
             );

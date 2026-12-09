@@ -25,7 +25,7 @@ fn hold(class: &'static Class) -> (mpsc::Sender<()>, crate::Task<villa::Result<(
     let (release, wait) = mpsc::channel::<()>();
     let task = crate::spawn("test-hold", async move {
         class
-            .run("test-hold", move || {
+            .run("test-hold", move |_| {
                 // ends when the test lets go (a send or the sender's drop) or after FAILED_AFTER
                 let _ended = wait.recv_timeout(FAILED_AFTER);
             })
@@ -45,7 +45,7 @@ fn a_full_class_does_not_block_another_class() {
             reached(|| HELD.now().running == 1).await,
             "the first class holds its thread"
         );
-        let other = crate::spawn("test-other", async { OTHER.run("test-other", || 7).await });
+        let other = crate::spawn("test-other", async { OTHER.run("test-other", |_| 7).await });
         assert!(
             reached(|| other.is_finished()).await,
             "the other class answered while the first one is full"
@@ -74,7 +74,7 @@ fn a_class_past_its_queue_bound_answers_unavailable() {
         );
         let waiter = |n: u32| {
             crate::spawn("test-wait", async move {
-                FULL.run("test-wait", move || n).await
+                FULL.run("test-wait", move |_| n).await
             })
         };
         let (w1, w2) = (waiter(1), waiter(2));

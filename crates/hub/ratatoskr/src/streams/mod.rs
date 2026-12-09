@@ -198,9 +198,11 @@ impl Service {
     }
 
     /// [`Service::call`] for sync code (the disk register's source, the watch's thread): `f` on the store's thread, and
-    /// the caller waits for its answer. Never call it from the store's own thread.
+    /// the caller waits for its answer, so it shows the [`saman::Blocking`] token. Never call it from the store's own
+    /// thread.
     pub(crate) fn call_sync<R: Send + 'static>(
         &self,
+        _b: &saman::Blocking,
         f: impl FnOnce(&mut Store) -> R + Send + 'static,
     ) -> villa::Result<R> {
         let Some(mailbox) = &self.owner.mailbox else {

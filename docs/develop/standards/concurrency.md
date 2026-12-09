@@ -48,6 +48,28 @@ through a `Class`, never on a runtime worker: `saman::blocking::GIT.run("task-na
   store and reads that are not a store thread's, `SQLITE`; a computation, `CPU`. A store thread of `urdr` is its own
   thread and needs no class.
 
+**The `&Blocking` token** (`saman::Blocking`). A call that blocks its thread on a disk or a child process takes a
+`&saman::Blocking` as its first argument. The compiler then refuses a blocking call from code that has no token, and an
+async task has none:
+
+- Only saman makes a token. It gives one to the closure of `spawn_thread`, `spawn_thread_with_stack`,
+  `spawn_blocking`, `block_in_place` and `Class::run` (`move |b| …`), and `saman::entry(|b| …)` gives one to a thread
+  that no runtime owns (a `main`, a test). `entry` on a runtime worker is an `Internal` error, never a token.
+- The token is neither `Send` nor `Sync`: a spawned future cannot hold it across an `.await`
+  (`crates/std/saman/tests/ui/token_across_await.rs`), and a call without it does not compile
+  (`crates/hub/draugr/tests/ui/no_token.rs`).
+- The helpers that take it: every function of `eitri::fs`; `eitri::{open_path, read_regular, remove_beneath,
+  exchange}`; `draugr::run` and `run_with_input`; `stofn::proc::Command::output` and `status`;
+  `ratatoskr::streams::Service::call_sync`; `norn::project::run_blocking`; and norn's `Door::*_blocking`.
+- Each helper has an async form for a task: the same name with `_async` (`eitri::fs::write_async`,
+  `draugr::run_async`, `Command::output_async`), or the async method the `_blocking` or `_sync` one wraps
+  (`Door::identify`, `Service::call`). The `eitri` forms run on the `FS` class; `draugr` and `stofn` await the child on
+  the caller's runtime, and no thread waits.
+- A function that calls a helper takes the token too: pass it down, never make a new one. A sync function that an async
+  caller needs runs through a blocking class (`saman::blocking::FS.run("why", move |b| f(b, …)).await`).
+- A read of `/proc` never waits on a disk and needs no token (`eitri::read_under_string(Path::new("/proc"), …)`).
+- `cargo xtask fix blocking` rewrites the call sites (docs/develop/standards/README.md, "The fixer").
+
 **Owner threads.** State that a thread must own (a store connection, a queue) gets one owner thread and a mailbox,
 `saman::owner::Mailbox` (the pattern of urdr's writer):
 
