@@ -14,7 +14,9 @@
 //!   agent still cannot ask about another project.
 //!
 //! - **The text answer** lists each hit as `path:first-last  symbol  [routes]` with a few lines of the chunk, and ends
-//!   with the lag line, e.g. "vectors: pending: 40 chunks in 12 files (…); exact, keyword and symbol results are current".
+//!   with the view line ("worktree w at 9f863b6: 3 files differ from the base at a96363f; exact", or what lags with the
+//!   paths) and the vectors' line, e.g. "vectors: pending: 40 chunks in 12 files (…); their text is still found by exact,
+//!   keyword and symbol search".
 
 use mimir::{ArgsError, BoxFuture, Tool, ToolResult};
 use runstav::methods::search as w;
@@ -352,7 +354,7 @@ pub fn render(a: &w::QueryAnswer) -> String {
     }
     if !a.moved.is_empty() {
         out.push_str(&format!(
-            "changed since the index read them, not searched: {}\n",
+            "changed since the index read them, past the read budget, not searched: {}\n",
             a.moved.join(", ")
         ));
     }
@@ -378,6 +380,8 @@ pub fn render(a: &w::QueryAnswer) -> String {
         }
     }
     out.push('\n');
+    out.push_str(&a.view.line());
+    out.push('\n');
     out.push_str(&a.lag_line);
     out.push('\n');
     out
@@ -392,7 +396,8 @@ impl Tool<SearchCtx> for Search {
 
     fn description(&self) -> &'static str {
         "Search this project's code with a question or a name: keyword, symbol, path and vector results, ranked together. \
-         The answer ends with what lags (vectors that are behind); keyword and symbol results are always current. \
+         The answer ends with its view line (the commits it was read at, and `exact`, or what lags with the paths) and the \
+         vectors' line. \
          `scope: history` asks the project's commits instead (as the `commits` tool). Pass your worktree when you work \
          in one."
     }
@@ -470,20 +475,14 @@ impl Tool<SearchCtx> for Search {
     }
 }
 
-/// The last line of a structural answer: which view answered and whether tier 1 has files still to index.
+/// The last line of a structural answer: the view line (the commits, and `exact` or what lags), then the files tier 1
+/// still has to index, if any.
 pub fn fresh_line(f: &w::Fresh) -> String {
-    let view = match &f.view.worktree {
-        Some(_) => format!(
-            "worktree: {} files differ from the base; ",
-            f.view.differing_files
-        ),
-        None => String::new(),
-    };
-    let index = match f.files_pending {
-        0 => "index: current".to_string(),
-        n => format!("index: {n} files waiting to be indexed"),
-    };
-    format!("{view}{index}")
+    let view = f.view.line();
+    match f.files_pending {
+        0 => view,
+        n => format!("{view}; index: {n} files waiting to be indexed"),
+    }
 }
 
 /// `search/symbols`' text answer: a head line when the match was not exact, then each definition's place, kind,
@@ -1241,7 +1240,7 @@ pub fn render_commits(a: &w::CommitsAnswer) -> String {
     out.push_str(&format!("history: {} commits", h.commits));
     if h.missing > 0 {
         out.push_str(&format!(
-            "; {} vectors to make ({}); keyword and path results are current",
+            "; {} vectors to make ({}); their text is still found by keyword and path search",
             h.missing,
             h.waiting.as_deref().unwrap_or("embedding")
         ));

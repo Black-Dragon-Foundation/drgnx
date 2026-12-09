@@ -31,6 +31,7 @@
 //!   [`Status`].
 
 mod events;
+mod gate;
 
 use super::caches::Caches;
 use super::history::{Filter, History, HistoryStatus, SyncReport};
@@ -87,6 +88,11 @@ pub const FRESH_MS: Duration = Duration::from_millis(150);
 pub const DIFF_LIMIT: usize = 2000;
 /// Worktree overlays a project holds rows for (resident trees); the least recently used one goes first.
 pub const RESIDENT_CAP: usize = 16;
+/// How long a query waits for the checks its gate started (a seed, a re-diff, the watcher's proof): past it the answer
+/// says what lags. A check is bounded by what changed, so this ends a hung one, never a long one.
+pub const GATE_WAIT: Duration = Duration::from_secs(2);
+/// How long the gate waits for a watcher's cookie to come back before it checks the tree itself.
+pub const COOKIE_WAIT: Duration = Duration::from_millis(500);
 /// A tree unused this long loses its rows (it seeds again on its next use).
 pub const TREE_IDLE: Duration = Duration::from_secs(14 * 24 * 3600);
 /// How often removed and idle trees are swept.
@@ -111,8 +117,9 @@ pub struct ViewOf {
     pub root: PathBuf,
     /// The tree's state; none for the main checkout. While `seeding`, `view` is the base.
     pub state: Option<hrafn::TreeState>,
-    /// A seed or check of the tree runs now.
-    pub checking: bool,
+    /// What the answer says about itself: the commits its rows were made at, and what the gate could not bring up to
+    /// the checkout (empty: exact).
+    pub fresh: hrafn::Freshness,
 }
 
 /// One worktree overlay, for the status and the tests.
@@ -360,8 +367,12 @@ enum Job {
 struct Live {
     /// The project's watcher serves it.
     watched: bool,
-    /// Its watch was asked for (once per open: an unwatched tree is not retried on every query).
+    /// Its watch was asked for since it was opened or lost: asked again after a loss, at the tree's next use.
     tried: bool,
+    /// The watcher said it lost the tree (`Lost`): when it runs unwatched, that is the reason.
+    lost: bool,
+    /// Jobs of the tree in flight (seed, check, re-checks): the gate waits for none.
+    jobs: u32,
     /// A seed or check runs.
     busy: bool,
     /// A check was asked for while one ran: it runs again after.
@@ -445,6 +456,16 @@ struct Inner {
     save_seq: std::sync::atomic::AtomicU64,
     /// When the trees were last swept.
     swept: Mutex<Option<stund::Instant>>,
+    /// Changes when a tree's job ends: the gate waits on it.
+    idle: watch::Sender<u64>,
+    /// The watcher's cookies that came back and no gate has taken yet: (tree key, id).
+    cookies: Mutex<HashSet<(String, u64)>>,
+    /// The keys of the trees the watcher lost and the project has not marked yet.
+    lost: Mutex<HashSet<String>>,
+    /// Worktree overlays held ([`RESIDENT_CAP`] unless [`Project::set_resident_cap`] moved it).
+    resident_cap: std::sync::atomic::AtomicUsize,
+    /// How long a query waits for the gate's checks ([`GATE_WAIT`] unless [`Project::set_gate_wait`] moved it).
+    gate_wait: Mutex<Duration>,
     /// Directories Hrafn watches at most: half of `max_user_watches`.
     watch_budget: Mutex<Option<usize>>,
     /// What the base's last listing read: the next reads and hashes only the files whose status moved.
@@ -582,6 +603,11 @@ impl Project {
                 fed: false.into(),
                 save_seq: last_save.into(),
                 swept: Mutex::new(None),
+                idle: watch::channel(0).0,
+                cookies: Mutex::new(HashSet::new()),
+                lost: Mutex::new(HashSet::new()),
+                resident_cap: RESIDENT_CAP.into(),
+                gate_wait: Mutex::new(GATE_WAIT),
                 watch_budget: Mutex::new(None),
                 listing: Mutex::new(Default::default()),
                 history: tokio::sync::OnceCell::new(),
@@ -669,9 +695,21 @@ impl Project {
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
                 };
-                {
-                    let mut held = saman::lock(&inner.events);
-                    events::push_event(held.get_or_insert_with(Vec::new), ev);
+                match ev {
+                    // a cookie is a proof for the gate that asked: kept apart, so that no pass that takes the events
+                    // meanwhile can lose it
+                    WatchEvent::Cookie { tree, id } => {
+                        saman::lock(&inner.cookies).insert((tree, id));
+                    }
+                    // a loss is never dropped with a full queue: the tree's flag depends on it
+                    WatchEvent::Lost { tree, why } => {
+                        tracing::warn!("search: the watcher lost worktree {tree}: {why}");
+                        saman::lock(&inner.lost).insert(tree);
+                    }
+                    ev => {
+                        let mut held = saman::lock(&inner.events);
+                        events::push_event(held.get_or_insert_with(Vec::new), ev);
+                    }
                 }
                 inner.arrived.send_modify(|n| *n += 1);
             }
@@ -782,7 +820,12 @@ impl Project {
 
     /// Tier 1 when the watcher's events are due (or the index was never built).
     pub async fn tick(&self) -> Result<Option<Refresh>, ProjectError> {
-        let due = self.inner.take_events().await?;
+        self.tick_with(&SETTLE).await
+    }
+
+    /// [`tick`](Self::tick) with the settle periods SETTLE: a query's gate applies none.
+    async fn tick_with(&self, settle: &Settle) -> Result<Option<Refresh>, ProjectError> {
+        let due = self.inner.take_events(settle).await?;
         let sweep = {
             let mut s = saman::lock(&self.inner.swept);
             let now = clock::now();
@@ -897,28 +940,6 @@ impl Project {
         }
         // fresh is per cache: what this one now has is no longer fresh for it, and still is for the others
         Ok(out)
-    }
-
-    /// Before a query, for a project with no watches: the blobs diffed (at most [`DIFF_LIMIT`] named), tier 1 when
-    /// any differ. The listing reads and hashes only the files whose status moved since the last one
-    /// (`hrafn::files::list_with`).
-    pub async fn fresh_for_query(&self) -> Result<Option<Refresh>, ProjectError> {
-        let has_watch = {
-            let e = saman::lock(&self.inner.events);
-            e.is_some()
-        };
-        if has_watch {
-            return self.tick().await;
-        }
-        let inner = self.inner.clone();
-        let listed = crate::clock::blocking(move |b| inner.list(b))
-            .await
-            .map_err(io::Error::other)??;
-        let d = hrafn::fresh::diff(&self.inner.store, &listed, DIFF_LIMIT).await?;
-        if d.is_empty() && !hrafn::index::langs_stale(&self.inner.store).await? {
-            return Ok(None);
-        }
-        Ok(Some(self.refresh_as(None, Some(listed)).await?))
     }
 
     /// Holds tier 2 for [`TYPING_HOLD`] from now (between requests, never inside one).
@@ -1181,22 +1202,40 @@ impl Project {
         &self.inner.caches
     }
 
+    /// How many worktree overlays the project holds rows for ([`RESIDENT_CAP`] by default); the least recently used
+    /// one goes first. A test makes it small to evict a tree.
+    pub fn set_resident_cap(&self, n: usize) {
+        self.inner
+            .resident_cap
+            .store(n.max(1), std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// How long a query waits for the checks its gate started ([`GATE_WAIT`] by default); with none, an answer that needs
+    /// a check says that it lags. A test makes it zero to see the lag without a hung check.
+    pub fn set_gate_wait(&self, wait: Duration) {
+        *saman::lock(&self.inner.gate_wait) = wait;
+    }
+
     /// The view a query about ROOT answers from: the base for the main checkout (or a folder in it); for a linked
-    /// worktree its overlay, registered, watched and seeded on first use (H16 overlay design §6). A tree being seeded
-    /// answers from the base; a stale or unwatched one answers at once from its rows and starts a check (unless one
-    /// runs, which answers for it). TOUCHED: an agent's sandbox worked in the tree, so its git door is gix, never the CLI.
+    /// worktree its overlay, registered, watched and seeded on first use (H16 overlay design §6). The answer is exact or
+    /// says what lags (`ViewOf::fresh`): the gate ([`gate`]) reads the stamp of the base and of the tree now, brings the
+    /// rows up to it and waits for that within [`GATE_WAIT`]; a tree whose seed or check has not ended in that time answers
+    /// from the base or its stored rows, with the lag named. TOUCHED: an agent's sandbox worked in the tree, so its git
+    /// door is gix, never the CLI.
     pub async fn view_for(&self, root: &Path, touched: bool) -> Result<ViewOf, ProjectError> {
         let (given, main) = (root.to_path_buf(), self.inner.base.clone());
         let found = clock::blocking(move |b| tree_of(b, &given, &main))
             .await
             .map_err(io::Error::other)??;
+        // the base is brought up to the checkout first: a tree's rows are a diff against it
+        let (_, base_fresh) = self.base_gate().await?;
         let Some((given_root, given_git)) = found else {
             return Ok(ViewOf {
                 view: hrafn::View::Base,
                 worktree: None,
                 root: self.inner.base.clone(),
                 state: None,
-                checking: false,
+                fresh: base_fresh,
             });
         };
         // the key is of the paths as given: the watcher tags the tree's events with it, and the feed names it. The
@@ -1215,18 +1254,7 @@ impl Project {
         let t = inner
             .open_tree(&key, &troot, &git_dir, hrafn::DoorKind::for_tree(touched))
             .await?;
-        let state = inner.state_of(t).await?;
-        let now = clock::now();
-        let checking = match state {
-            hrafn::TreeState::Seeding(_) => inner.start(t, Job::Seed) || inner.live(t, |l| l.busy),
-            hrafn::TreeState::Live if inner.live(t, |l| l.watched) => false,
-            _ => {
-                // every query checks it, never a reading of the last seconds: while a check runs, one more runs
-                // after it (an edit during the check is in the next)
-                inner.live(t, |l| l.checked = Some(stund::Pace::sent_at(now)));
-                inner.start(t, Job::Check) || inner.live(t, |l| l.busy)
-            }
-        };
+        let (state, fresh) = inner.tree_gate(t, &key, &troot, base_fresh).await?;
         let seeding = state.seeding();
         Ok(ViewOf {
             view: if seeding {
@@ -1241,7 +1269,7 @@ impl Project {
                 troot
             },
             state: Some(state),
-            checking,
+            fresh,
         })
     }
 
@@ -1552,18 +1580,8 @@ impl Inner {
         }
     }
 
-    async fn state_of(&self, t: hrafn::TreeId) -> Result<hrafn::TreeState, ProjectError> {
-        Ok(self
-            .store
-            .trees()
-            .await?
-            .into_iter()
-            .find(|r| r.id == t)
-            .map_or(hrafn::TreeState::Seeding(hrafn::SeedWhy::New), |r| r.state))
-    }
-
-    /// The tree KEY registered (evicting the least recently used tree past [`RESIDENT_CAP`]), its use noted, and its
-    /// watch asked for once.
+    /// The tree KEY registered (evicting the least recently used tree past the resident cap), its use noted, and its
+    /// watch asked for once (again after a loss).
     async fn open_tree(
         self: &Arc<Self>,
         key: &str,
@@ -1573,7 +1591,7 @@ impl Inner {
     ) -> Result<hrafn::TreeId, ProjectError> {
         let rows = self.store.trees().await?;
         if !rows.iter().any(|r| r.key == key)
-            && rows.len() >= RESIDENT_CAP
+            && rows.len() >= self.resident_cap.load(std::sync::atomic::Ordering::SeqCst)
             && let Some(lru) = rows.iter().min_by_key(|r| (r.last_used, r.id))
         {
             self.drop_tree(lru).await?;
@@ -1622,7 +1640,10 @@ impl Inner {
         }
         match added {
             Ok(()) => {
-                self.live(t, |l| l.watched = true);
+                self.live(t, |l| {
+                    l.watched = true;
+                    l.lost = false;
+                });
                 let state = hrafn::Watch::shared_state(&*w);
                 let over = || {
                     let budget = {
@@ -1726,6 +1747,7 @@ impl Inner {
                 return false;
             }
         }
+        self.live(t, |l| l.jobs += 1);
         let inner = self.clone();
         let h = clock::spawn("search:tree", async move {
             let (i2, j2) = (inner.clone(), job.clone());
@@ -1749,6 +1771,9 @@ impl Inner {
                     inner.start(t, Job::Check);
                 }
             }
+            // after the follow-up is counted: the tree is idle only when nothing is left
+            inner.live(t, |l| l.jobs = l.jobs.saturating_sub(1));
+            inner.idle.send_modify(|n| *n += 1);
         });
         {
             let mut j = saman::lock(&self.jobs);
@@ -1789,20 +1814,22 @@ impl Inner {
                 s
             }
         };
-        let watched = self.live(t, |l| {
+        let (watched, lost) = self.live(t, |l| {
             l.last = Some(s);
             if matches!(job, Job::Check) {
                 l.checks += 1;
             }
-            l.watched
+            (l.watched, l.lost)
         });
         // a seed or re-diff leaves the tree live: one the watcher does not serve is checked at query time
         if !watched && !matches!(job, Job::Recheck(_)) {
+            let why = if lost {
+                hrafn::UnwatchedWhy::Lost
+            } else {
+                hrafn::UnwatchedWhy::NotWatched
+            };
             self.store
-                .tree_mark(
-                    t,
-                    hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::NotWatched),
-                )
+                .tree_mark(t, hrafn::TreeState::Unwatched(why))
                 .await?;
         }
         Ok(())
@@ -1919,10 +1946,12 @@ impl Inner {
     /// The watcher's events that came (copied to the taps): the worktrees' go to their overlays (an overflow lost events
     /// of every tree), the main checkout's into the store (a save's path dirty, a git change or an overflow a pass over
     /// everything due). The pass the store says is due now, if any.
-    async fn take_events(self: &Arc<Self>) -> Result<Option<Due>, ProjectError> {
+    async fn take_events(self: &Arc<Self>, settle: &Settle) -> Result<Option<Due>, ProjectError> {
         let mut hints: HashMap<String, BTreeSet<String>> = HashMap::new();
         let (mut gits, mut overflow) = (HashSet::new(), false);
         let (mut saves, mut git) = (BTreeSet::new(), false);
+        let lost: Vec<String> = saman::lock(&self.lost).drain().collect();
+        overflow |= lost.iter().any(|k| k == hrafn::MAIN_TREE);
         {
             let events: Vec<WatchEvent> = saman::lock(&self.events)
                 .as_mut()
@@ -1946,7 +1975,10 @@ impl Inner {
                     }
                     WatchEvent::Overflow => overflow = true,
                     // the lock is read at need, by the due query's caller
-                    WatchEvent::Lock { .. } | WatchEvent::Ref { .. } => {}
+                    WatchEvent::Lock { .. }
+                    | WatchEvent::Ref { .. }
+                    | WatchEvent::Lost { .. }
+                    | WatchEvent::Cookie { .. } => {}
                 }
             }
         }
@@ -1987,12 +2019,32 @@ impl Inner {
         } else if git {
             hrafn::state::mark_due(&self.store, Cause::Git, now).await?;
         }
+        // trees the watcher lost: unwatched for a typed reason in the same step, checked now, and their watch asked for
+        // again at their next use. The main checkout's loss is a loss of events: every tree is stale and a pass is due
+        for key in lost {
+            if key == hrafn::MAIN_TREE {
+                continue;
+            }
+            if let Some(r) = self.store.trees().await?.into_iter().find(|r| r.key == key) {
+                self.live(r.id, |l| {
+                    l.watched = false;
+                    l.tried = false;
+                    l.lost = true;
+                });
+                if !r.state.seeding() {
+                    self.store
+                        .tree_mark(r.id, hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Lost))
+                        .await?;
+                }
+                gits.insert(key);
+            }
+        }
         self.hints(hints, gits, overflow).await?;
         let base = self.base.clone();
         let locked = clock::blocking(move |b| index_locked(b, &base))
             .await
             .map_err(io::Error::other)?;
-        Ok(hrafn::state::due(&self.store, now, &SETTLE, locked).await?)
+        Ok(hrafn::state::due(&self.store, now, settle, locked).await?)
     }
 
     /// Tier 1 now, one pass at a time: the listing (git and a read of every file) and the chunking (CPU work) run on
@@ -2665,7 +2717,7 @@ impl Inner {
             };
             let watched = saman::lock(&self.events).is_some();
             if watched {
-                match self.take_events().await {
+                match self.take_events(&SETTLE).await {
                     Ok(Some(due)) => match self.refresh_locked(Some(due_cause(&due)), None).await {
                         Ok(_) if self.has_fresh().await => return,
                         Ok(_) => {}

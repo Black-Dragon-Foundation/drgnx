@@ -1051,6 +1051,344 @@ fn lagged_feed_rediffs() {
     })
 }
 
+// ---- the gate: every answer is exact at query time, or says that it lags (Hrafn freshness design) ----
+
+/// A watcher double that accepts every tree and sends only what a test gives it; it keeps no cookie, so the gate checks
+/// a tree itself (the proof of a watcher is an accelerator, never the only way).
+struct Quiet {
+    rx: Mutex<Option<Receiver<hrafn::WatchEvent>>>,
+    tx: std::sync::mpsc::Sender<hrafn::WatchEvent>,
+    /// Every later `add_tree` of a tree besides main fails with `ENOSPC`.
+    refuse: std::sync::atomic::AtomicBool,
+}
+
+impl Quiet {
+    /// An event, as if the kernel's queue had it.
+    fn send(&self, e: hrafn::WatchEvent) {
+        self.tx.send(e).unwrap();
+    }
+
+    fn refuse(&self) {
+        self.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl hrafn::Watch for Quiet {
+    fn events(&self) -> Receiver<hrafn::WatchEvent> {
+        saman::lock(&self.rx).take().unwrap_or_else(|| channel().1)
+    }
+
+    fn add_tree(&self, spec: hrafn::TreeSpec) -> Result<(), hrafn::AddError> {
+        if spec.key != hrafn::MAIN_TREE && self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(hrafn::AddError::NoSpace("the double's budget".into()));
+        }
+        Ok(())
+    }
+}
+
+/// The project watched by a double that sends nothing but what a test gives it.
+fn quiet_watch(p: &Project) -> Arc<Quiet> {
+    let (tx, rx) = channel();
+    let q = Arc::new(Quiet {
+        rx: Mutex::new(Some(rx)),
+        tx,
+        refuse: false.into(),
+    });
+    let q2 = q.clone();
+    let w = Arc::new(hrafn::ProjectWatch::new(move || {
+        Ok(q2.clone() as Arc<dyn hrafn::Watch>)
+    }));
+    w.add_tree(hrafn::TreeSpec::main(p.root())).unwrap();
+    p.watch(w);
+    q
+}
+
+/// The paths of the tree KEY's rows.
+async fn row_paths(p: &Project, key: &str) -> Vec<String> {
+    tree_rows(p, key).await.into_iter().map(|r| r.0).collect()
+}
+
+/// Pattern D. A commit made in a watched tree that no event told of (the stamp: HEAD moved) is in the next answer: the
+/// gate reads HEAD and the index at query time, and no wait or settle is between the query and the rows.
+#[test]
+fn a_commit_no_event_told_of_is_in_the_next_answer() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (_f, p, trees) = with_trees(1).await;
+        let _tx = quiet_watch(&p);
+        let key = seeded(&p, &trees[0]).await;
+        assert!(tree_live(&p, &key).await.watched);
+        edit(&trees[0], "core/f1.el", "committed-fn");
+        git(&trees[0], &["add", "-A"]);
+        git(&trees[0], &["commit", "-q", "-m", "two"]);
+        let v = p.view_for(&trees[0], false).await.unwrap();
+        assert_eq!(row_paths(&p, &key).await, ["core/f1.el"]);
+        assert!(v.fresh.exact(), "{:?}", v.fresh);
+        assert_eq!(v.fresh.at, hrafn::stamp::of_root(&trees[0]).head);
+    })
+}
+
+/// Pattern D. Files in directories that did not exist in the base (a new crate's source folder), committed in a watched
+/// tree that no event told of, are in the next answer, and so is a new directory that is not committed yet.
+#[test]
+fn files_in_new_directories_are_in_the_next_answer() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (_f, p, trees) = with_trees(1).await;
+        let _tx = quiet_watch(&p);
+        let key = seeded(&p, &trees[0]).await;
+        edit_new(
+            &trees[0],
+            "tools/fix/rules/class.el",
+            "committed-in-a-new-directory",
+        );
+        git(&trees[0], &["add", "-A"]);
+        git(&trees[0], &["commit", "-q", "-m", "two"]);
+        edit_new(&trees[0], "tools/more/deep/form.el", "not-committed-yet");
+        let v = p.view_for(&trees[0], false).await.unwrap();
+        assert_eq!(
+            row_paths(&p, &key).await,
+            ["tools/fix/rules/class.el", "tools/more/deep/form.el"]
+        );
+        assert!(v.fresh.exact(), "{:?}", v.fresh);
+    })
+}
+
+/// A file ROOT/REL, its directories made.
+fn edit_new(root: &Path, rel: &str, name: &str) {
+    let dir = root.join(rel).parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(dir).unwrap();
+    edit(root, rel, name);
+}
+
+/// Pattern D. An edit whose event the watcher dropped is in the next answer: a watched tree is proved at query time, and
+/// without a proof it is checked.
+#[test]
+fn a_dropped_edit_event_is_in_the_next_answer() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (_f, p, trees) = with_trees(1).await;
+        let _tx = quiet_watch(&p);
+        let key = seeded(&p, &trees[0]).await;
+        edit(&trees[0], "core/f2.el", "dropped-fn");
+        let v = p.view_for(&trees[0], false).await.unwrap();
+        assert_eq!(row_paths(&p, &key).await, ["core/f2.el"]);
+        assert!(v.fresh.exact(), "{:?}", v.fresh);
+    })
+}
+
+/// Pattern D. The base moved (a commit in the main checkout) inside the git quiet period, with no event: the answer is of
+/// the new commit, and says which commit it is of.
+#[test]
+fn a_base_moved_inside_the_quiet_period_answers_at_the_new_commit() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (f, p, _trees) = with_trees(0).await;
+        let _tx = quiet_watch(&p);
+        edit(&f.root, "core/f0.el", "new-base-fn");
+        git(&f.root, &["add", "-A"]);
+        git(&f.root, &["commit", "-q", "-m", "two"]);
+        let v = p.view_for(&f.root, false).await.unwrap();
+        assert!(base_names(&p).await.contains(&"new-base-fn".to_string()));
+        assert!(v.fresh.exact(), "{:?}", v.fresh);
+        assert_eq!(v.fresh.base, hrafn::stamp::of_root(&f.root).head);
+    })
+}
+
+/// Pattern D. A stale tree (edits while the hub was down) has its edits in the first answer, not in the second: the
+/// query waits for the check it starts.
+#[test]
+fn a_stale_trees_first_answer_has_the_edit() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (f, p, trees) = with_trees(1).await;
+        let key = seeded(&p, &trees[0]).await;
+        drop(p);
+        edit(&trees[0], "core/f2.el", "while-down-fn");
+        let p = Project::open(project_spec(&f, vec![], Path::new("/nonexistent")))
+            .await
+            .unwrap();
+        let v = p.view_for(&trees[0], false).await.unwrap();
+        assert_eq!(row_paths(&p, &key).await, ["core/f2.el"]);
+        assert!(v.fresh.exact(), "{:?}", v.fresh);
+    })
+}
+
+/// Pattern D. The watcher says it lost a tree: the tree is unwatched for a typed reason, and the next query checks it
+/// (an edit made after the loss is in that answer).
+#[test]
+fn a_lost_tree_is_unwatched_and_checked_at_the_next_query() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (_f, p, trees) = with_trees(1).await;
+        let q = quiet_watch(&p);
+        let key = seeded(&p, &trees[0]).await;
+        assert!(tree_live(&p, &key).await.watched);
+        // the budget is spent for good: the watch tried again at the next use fails too
+        q.refuse();
+        let mut arrived = p.arrivals();
+        q.send(hrafn::WatchEvent::Lost {
+            tree: key.clone(),
+            why: "ENOSPC".into(),
+        });
+        // the project's reader has the event (a bound of seconds: a hung reader fails the test)
+        clock::timeout(Duration::from_secs(10), arrived.changed())
+            .await
+            .expect("the event arrives")
+            .unwrap();
+        edit(&trees[0], "core/f1.el", "after-loss-fn");
+        let v = p.view_for(&trees[0], false).await.unwrap();
+        let l = tree_live(&p, &key).await;
+        assert!(!l.watched);
+        assert_eq!(
+            l.state,
+            hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::Lost)
+        );
+        assert_eq!(row_paths(&p, &key).await, ["core/f1.el"]);
+        assert!(v.fresh.exact(), "{:?}", v.fresh);
+    })
+}
+
+/// Pattern D. A tree past the resident cap never answers from the base as if it were its own: an evicted tree's query
+/// seeds it and waits (its edit is in the answer), and when the seed has not ended in the gate's wait the answer is of
+/// the base and says that it lags.
+#[test]
+fn an_evicted_tree_never_answers_as_exact_from_base_data() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (_f, p, trees) = with_trees(2).await;
+        p.set_resident_cap(1);
+        edit(&trees[0], "core/f0.el", "first-tree-fn");
+        edit(&trees[1], "core/f1.el", "second-tree-fn");
+        let a = seeded(&p, &trees[0]).await;
+        seeded(&p, &trees[1]).await;
+        assert!(tree_rows(&p, &a).await.is_empty(), "tree 0 was evicted");
+        let v = p.view_for(&trees[0], false).await.unwrap();
+        assert!(matches!(v.view, hrafn::View::Tree(_)), "{v:?}");
+        assert_eq!(row_paths(&p, &a).await, ["core/f0.el"]);
+        assert!(v.fresh.exact(), "{:?}", v.fresh);
+        // evicted again, and the gate does not wait: the base answers, and the answer says so
+        seeded(&p, &trees[1]).await;
+        p.set_gate_wait(Duration::ZERO);
+        let v = p.view_for(&trees[0], false).await.unwrap();
+        assert_eq!(
+            v.fresh.exact(),
+            matches!(v.view, hrafn::View::Tree(_)),
+            "a base answer for a tree is never exact: {v:?}"
+        );
+    })
+}
+
+/// Every regular file under ROOT (not `.git`), relative, with its bytes.
+fn files_of(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.file_name().is_some_and(|n| n == ".git") {
+                continue;
+            }
+            if p.is_dir() {
+                walk(root, &p, out);
+            } else if let Ok(b) = std::fs::read(&p) {
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                out.insert(rel, b);
+            }
+        }
+    }
+    let mut out = Default::default();
+    walk(root, root, &mut out);
+    out
+}
+
+/// The oracle: the paths where TREE's files differ from the base checkout's, from the two checkouts on disk.
+fn differing(base: &Path, tree: &Path) -> Vec<String> {
+    let (b, t) = (files_of(base), files_of(tree));
+    let mut all: Vec<&String> = b.keys().chain(t.keys()).collect();
+    all.sort();
+    all.dedup();
+    all.into_iter()
+        .filter(|p| b.get(*p) != t.get(*p))
+        .cloned()
+        .collect()
+}
+
+/// Pattern D. The property: after any sequence of edits, temporary renames, short-lived directories, commits, resets,
+/// base moves, dropped events, evictions and restarts, the answer for a tree is exact and its rows are what a
+/// from-scratch diff of the two checkouts gives. The sequences are from fixed seeds (no clock, no wait).
+#[test]
+fn the_answer_is_the_from_scratch_diff_after_any_sequence() {
+    for seed in 1..=6u64 {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let (f, mut p, trees) = with_trees(2).await;
+            // held so that the double's channel stays open
+            let mut _tx = (seed % 2 == 0).then(|| quiet_watch(&p));
+            let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut next = move |n: u64| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state % n
+            };
+            let t = trees[0].clone();
+            let key = seeded(&p, &t).await;
+            let mut commits = 0;
+            for step in 0..10 {
+                let file = format!("core/f{}.el", next(3));
+                let tag = format!("s{seed}-{step}");
+                let what = next(10);
+                match what {
+                    0..=2 => edit(&t, &file, &tag),
+                    3 => {
+                        // an editor's atomic write: a temporary name, then the target
+                        let tmp = t.join(format!("{file}.tmp.{step}"));
+                        eitri::fs::write(&tmp, format!(";;; tmp {tag}\n")).unwrap();
+                        eitri::fs::rename(&tmp, t.join(&file)).unwrap();
+                    }
+                    4 => {
+                        // a directory that lives for no time
+                        let d = t.join(format!("short-{step}"));
+                        std::fs::create_dir(&d).unwrap();
+                        eitri::fs::write(d.join("x.el"), ";;; x\n").unwrap();
+                        std::fs::remove_file(d.join("x.el")).unwrap();
+                        std::fs::remove_dir(&d).unwrap();
+                    }
+                    5 => {
+                        git(&t, &["add", "-A"]);
+                        git(&t, &["commit", "-q", "--allow-empty", "-m", &tag]);
+                        commits += 1;
+                    }
+                    6 if commits > 0 => {
+                        git(&t, &["reset", "-q", "--hard", "HEAD~1"]);
+                        commits -= 1;
+                    }
+                    7 => {
+                        edit(&f.root, &file, &tag);
+                        git(&f.root, &["add", "-A"]);
+                        git(&f.root, &["commit", "-q", "-m", &tag]);
+                    }
+                    8 => {
+                        // the other tree takes the only resident place: this one is evicted
+                        p.set_resident_cap(1);
+                        seeded(&p, &trees[1]).await;
+                    }
+                    _ if what == 9 && step % 2 == 0 => {
+                        // a restart
+                        drop(p);
+                        p = Project::open(project_spec(&f, vec![], Path::new("/nonexistent")))
+                            .await
+                            .unwrap();
+                        _tx = (seed % 2 == 0).then(|| quiet_watch(&p));
+                    }
+                    _ => {}
+                }
+                let b = p.view_for(&f.root, false).await.unwrap();
+                let v = p.view_for(&t, false).await.unwrap();
+                assert!(b.fresh.exact(), "seed {seed} step {step}: {:?}", b.fresh);
+                assert!(v.fresh.exact(), "seed {seed} step {step}: {:?}", v.fresh);
+                assert!(matches!(v.view, hrafn::View::Tree(_)), "{v:?}");
+                assert_eq!(
+                    row_paths(&p, &key).await,
+                    differing(&f.root, &t),
+                    "seed {seed} step {step} (op {what})"
+                );
+            }
+        });
+    }
+}
+
 /// A watcher double: one tree besides main at a time, the next one is `ENOSPC`.
 struct OneTree {
     trees: Mutex<Vec<String>>,
@@ -1121,10 +1459,17 @@ fn query_check_is_stat_bound_and_coalesced() {
         assert_eq!(tree_live(&p, &key).await.state, not_watched);
         let before = tree_live(&p, &key).await.checks;
         edit(&trees[0], "core/f1.el", "dirty-fn");
-        for _ in 0..3 {
-            let v = p.view_for(&trees[0], false).await.unwrap();
+        // a burst: the queries ask together, and each waits for the check that answers for it
+        let burst = tokio::join!(
+            p.view_for(&trees[0], false),
+            p.view_for(&trees[0], false),
+            p.view_for(&trees[0], false)
+        );
+        for v in [burst.0, burst.1, burst.2] {
+            let v = v.unwrap();
             assert!(matches!(v.view, hrafn::View::Tree(_)), "{v:?}");
             assert_eq!(v.state, Some(not_watched));
+            assert!(v.fresh.exact(), "{:?}", v.fresh);
         }
         p.settle_trees().await;
         let l = tree_live(&p, &key).await;
@@ -1217,8 +1562,10 @@ fn restart_rechecks_stale_tree() {
             .unwrap();
         let reopened = hrafn::TreeState::Stale(hrafn::StaleWhy::Reopened);
         assert_eq!(tree_live(&p, &key).await.state, reopened);
+        // the query waits for the check: the state is the one after it, and the edits are in the answer already
         let v = p.view_for(&trees[0], false).await.unwrap();
-        assert_eq!(v.state, Some(reopened));
+        let not_watched = hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::NotWatched);
+        assert_eq!(v.state, Some(not_watched));
         p.settle_trees().await;
         assert_eq!(
             tree_rows(&p, &key)

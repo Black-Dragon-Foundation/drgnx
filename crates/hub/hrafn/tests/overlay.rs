@@ -49,7 +49,7 @@ struct Fixture {
     _dir: tempfile::TempDir,
     main: PathBuf,
     t: PathBuf,
-    store: CodeStore,
+    store: Arc<CodeStore>,
     tree: TreeId,
     config: Config,
     /// The base's `.drgnx/search.toml` (none in these fixtures).
@@ -71,9 +71,11 @@ impl Fixture {
             &main,
             &["worktree", "add", "-q", "-b", "t", t.to_str().unwrap()],
         );
-        let store = crate::open_store_on(&dir.path().join("code.db"))
-            .await
-            .unwrap();
+        let store = Arc::new(
+            crate::open_store_on(&dir.path().join("code.db"))
+                .await
+                .unwrap(),
+        );
         let gitdir = git_out(&t, &["rev-parse", "--git-dir"]);
         let tree = store
             .tree_open("wt-t", t.to_str().unwrap(), &gitdir, DoorKind::Cli)
@@ -118,6 +120,16 @@ impl Fixture {
             .meta_set(hrafn::index::META_BUILT_FROM, &head)
             .await
             .unwrap();
+    }
+
+    /// What moves the base, owned, so a door can run it from the overlay's blocking thread.
+    fn mover(&self) -> Arc<Mover> {
+        Arc::new(Mover {
+            store: self.store.clone(),
+            main: self.main.clone(),
+            config: self.config.clone(),
+            allow: self.allow,
+        })
     }
 
     fn cx(&self, door: Arc<dyn TreeGit + Send + Sync>) -> Cx<'_> {
@@ -678,13 +690,22 @@ fn base_refresh_reuses_tree_content() {
     })
 }
 
-/// A door that rewrites PATH (once) just before it hashes: the file changes between the overlay's read and the hash.
-/// Owned (the overlay's git work runs on a blocking class); DONE is shared, so the test sees that the rewrite ran.
+/// A door that rewrites PATH (once) at its first question about conversions or its first hash: the file changes after
+/// the overlay's read. Owned (the overlay's git work runs on a blocking class); DONE is shared, so the test sees that the
+/// rewrite ran.
 struct Racing {
     inner: Arc<dyn TreeGit + Send + Sync>,
     file: PathBuf,
     text: &'static str,
     done: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Racing {
+    fn race(&self) {
+        if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            eitri::replace_file(&self.file, self.text.as_bytes()).unwrap();
+        }
+    }
 }
 
 impl TreeGit for Racing {
@@ -720,9 +741,206 @@ impl TreeGit for Racing {
         root: &Path,
         paths: &[String],
     ) -> std::io::Result<Vec<hrafn::Blob>> {
+        self.race();
+        self.inner.blobs(b, root, paths)
+    }
+    fn filtered(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        paths: &[String],
+    ) -> std::io::Result<Vec<String>> {
+        self.race();
+        self.inner.filtered(b, root, paths)
+    }
+    fn as_git(&self) -> &dyn hrafn::Git {
+        self.inner.as_git()
+    }
+}
+
+/// Pattern D. A file written after the overlay's read: the row's blob and its chunks are of the same bytes (the ones
+/// read), never a blob of new bytes over chunks of old ones. The newer bytes are the next event's.
+#[test]
+fn row_blob_matches_the_bytes_chunked() {
+    saman::block_on_current(async {
+        let f = fixture().await;
+        write(&f.t, &[("b.txt", "beta-before\n")]);
+        let before = git_out(&f.t, &["hash-object", "b.txt"]);
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let door = Racing {
+            inner: Arc::new(GitCli),
+            file: f.t.join("b.txt"),
+            text: "beta-after\n",
+            done: done.clone(),
+        };
+        overlay::seed(&f.cx(Arc::new(door))).await.unwrap();
+        // the file was rewritten after the read: the race this row is about happened
+        assert!(done.load(std::sync::atomic::Ordering::SeqCst));
+        let rows = f.rows().await;
+        let Some(Some(blob)) = rows.get("b.txt").cloned() else {
+            panic!("T's row of b.txt: {rows:?}");
+        };
+        assert_eq!(blob, before, "the blob of the bytes that were read");
+        let text: String = f
+            .store
+            .handle()
+            .read(move |c| {
+                Ok(c.query_row(
+                    "select group_concat(embed_text, '') from chunk where parse like ?1 || ':%'",
+                    [blob],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert!(text.contains("beta-before"), "{text:?}");
+        assert!(!text.contains("beta-after"), "{text:?}");
+    })
+}
+
+/// A door that renames FROM to TO (once) at its first question about conversions or its first hash: an editor's atomic
+/// write finishing after the overlay probed the temporary name.
+struct Renaming {
+    inner: Arc<dyn TreeGit + Send + Sync>,
+    from: PathBuf,
+    to: PathBuf,
+    done: std::sync::atomic::AtomicBool,
+}
+
+impl Renaming {
+    fn rename(&self) {
         if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            eitri::replace_file(&self.file, self.text.as_bytes()).unwrap();
+            // the rename's effect: the target has the bytes, the temporary name is gone
+            let bytes = std::fs::read(&self.from).unwrap();
+            eitri::replace_file(&self.to, &bytes).unwrap();
+            std::fs::remove_file(&self.from).unwrap();
         }
+    }
+}
+
+impl TreeGit for Renaming {
+    fn kind(&self) -> DoorKind {
+        self.inner.kind()
+    }
+    fn head(&self, b: &saman::Blocking, root: &Path) -> std::io::Result<hrafn::Head> {
+        self.inner.head(b, root)
+    }
+    fn tree_diff(
+        &self,
+        b2: &saman::Blocking,
+        root: &Path,
+        a: &str,
+        b: &str,
+    ) -> std::io::Result<Vec<hrafn::TreeChange>> {
+        self.inner.tree_diff(b2, root, a, b)
+    }
+    fn stat_status(&self, b: &saman::Blocking, root: &Path) -> std::io::Result<hrafn::Status> {
+        self.inner.stat_status(b, root)
+    }
+    fn ls_tree(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        commit: &str,
+    ) -> std::io::Result<Vec<hrafn::TreeEntry>> {
+        self.inner.ls_tree(b, root, commit)
+    }
+    fn blobs(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        paths: &[String],
+    ) -> std::io::Result<Vec<hrafn::Blob>> {
+        self.rename();
+        self.inner.blobs(b, root, paths)
+    }
+    fn filtered(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        paths: &[String],
+    ) -> std::io::Result<Vec<String>> {
+        self.rename();
+        self.inner.filtered(b, root, paths)
+    }
+    fn as_git(&self) -> &dyn hrafn::Git {
+        self.inner.as_git()
+    }
+}
+
+/// Pattern D. A path that vanishes between the overlay's probe and its hash (an editor's `X.tmp.N` renamed to `X`) is a
+/// gone path, not a failed batch: the re-check ends without an error, and the next re-check of the target writes its row
+/// and drops the temporary name's.
+#[test]
+fn a_vanished_temporary_name_is_a_gone_path_not_a_failed_batch() {
+    saman::block_on_current(async {
+        let f = fixture().await;
+        write(&f.t, &[("x.tmp.1", "gamma-new\n")]);
+        let door = Renaming {
+            inner: Arc::new(GitCli),
+            from: f.t.join("x.tmp.1"),
+            to: f.t.join("x.txt"),
+            done: false.into(),
+        };
+        let paths = ["x.tmp.1".to_string(), "x.txt".to_string()];
+        let r = overlay::recheck(&f.cx(Arc::new(door)), &paths).await;
+        assert!(r.is_ok(), "the vanished name fails no batch: {r:?}");
+        overlay::recheck(&f.cx(Arc::new(GitCli)), &paths)
+            .await
+            .unwrap();
+        let rows = f.rows().await;
+        assert!(rows.get("x.txt").is_some_and(Option::is_some), "{rows:?}");
+        assert!(!rows.contains_key("x.tmp.1"), "{rows:?}");
+        f.at_invariant().await.unwrap();
+    })
+}
+
+/// A door that runs HOOK at its first question about HEAD (at each one when ONCE is false): after the seed read the
+/// base's rows and before it writes its own (the one fixed point of the seed between them).
+/// Owned (the overlay's git work runs on a blocking class): HOOK is given that class's token.
+struct Between {
+    inner: Arc<dyn TreeGit + Send + Sync>,
+    hook: Box<dyn Fn(&saman::Blocking) + Send + Sync>,
+    once: bool,
+    done: std::sync::atomic::AtomicBool,
+}
+
+impl TreeGit for Between {
+    fn kind(&self) -> DoorKind {
+        self.inner.kind()
+    }
+    fn head(&self, b: &saman::Blocking, root: &Path) -> std::io::Result<hrafn::Head> {
+        if !self.done.swap(true, std::sync::atomic::Ordering::SeqCst) || !self.once {
+            (self.hook)(b);
+        }
+        self.inner.head(b, root)
+    }
+    fn tree_diff(
+        &self,
+        b2: &saman::Blocking,
+        root: &Path,
+        a: &str,
+        b: &str,
+    ) -> std::io::Result<Vec<hrafn::TreeChange>> {
+        self.inner.tree_diff(b2, root, a, b)
+    }
+    fn stat_status(&self, b: &saman::Blocking, root: &Path) -> std::io::Result<hrafn::Status> {
+        self.inner.stat_status(b, root)
+    }
+    fn ls_tree(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        commit: &str,
+    ) -> std::io::Result<Vec<hrafn::TreeEntry>> {
+        self.inner.ls_tree(b, root, commit)
+    }
+    fn blobs(
+        &self,
+        b: &saman::Blocking,
+        root: &Path,
+        paths: &[String],
+    ) -> std::io::Result<Vec<hrafn::Blob>> {
         self.inner.blobs(b, root, paths)
     }
     fn filtered(
@@ -738,40 +956,164 @@ impl TreeGit for Racing {
     }
 }
 
-/// Pattern D. A file written between the overlay's read and the door's hash: the row's blob and its chunks are of the
-/// same bytes (the ones on disk last), never a blob of new bytes over chunks of old ones.
+/// What moves the base, owned, so a hook can run it from the overlay's blocking thread: FILES written in main and
+/// tier 1 over main's working tree, with the commit it was built from.
+struct Mover {
+    store: Arc<CodeStore>,
+    main: PathBuf,
+    config: Config,
+    allow: fn(&str) -> bool,
+}
+
+impl Mover {
+    fn write_and_refresh(&self, b: &saman::Blocking, files: &[(&str, &str)]) {
+        write(&self.main, files);
+        let listed = list(b, &self.main, &GitCli, &self.config, &self.allow).unwrap();
+        let main = self.main.clone();
+        let head = git_out(&self.main, &["rev-parse", "HEAD"]);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                saman::block_on_current(async {
+                    refresh(
+                        &self.store,
+                        &listed,
+                        &move |p: &str| std::fs::read(main.join(p)),
+                        &[],
+                    )
+                    .await
+                    .unwrap();
+                    self.store
+                        .meta_set(hrafn::index::META_BUILT_FROM, &head)
+                        .await
+                        .unwrap();
+                });
+            });
+        });
+    }
+}
+
+/// Pattern D. The seeding race with a base save: the base moves a path (tier 1 writes its new blob) after the seed read the
+/// base's rows and before the seed writes. The tree equals the base's old blob there, so it needs a row for that path: a
+/// seed that wrote none leaves the tree seeing the base's new bytes as its own. The order is forced by the door (it
+/// runs the base's write at the seed's first question about HEAD), not by time.
 #[test]
-fn row_blob_matches_the_bytes_chunked() {
+fn a_base_save_between_the_seeds_read_and_write_leaves_the_tree_its_own_bytes() {
     saman::block_on_current(async {
         let f = fixture().await;
-        write(&f.t, &[("b.txt", "beta-before\n")]);
-        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let door = Racing {
+        let mover = f.mover();
+        let door = Between {
             inner: Arc::new(GitCli),
-            file: f.t.join("b.txt"),
-            text: "beta-after\n",
-            done: done.clone(),
+            hook: Box::new(move |b| {
+                mover.write_and_refresh(b, &[("b.txt", "beta-moved-in-the-base\n")]);
+            }),
+            once: true,
+            done: false.into(),
         };
         overlay::seed(&f.cx(Arc::new(door))).await.unwrap();
-        // the file was rewritten between the read and the hash: the race this row is about happened
-        assert!(done.load(std::sync::atomic::Ordering::SeqCst));
-        f.at_invariant().await.unwrap();
         let rows = f.rows().await;
-        let Some(Some(blob)) = rows.get("b.txt").cloned() else {
-            panic!("T's row of b.txt: {rows:?}");
+        assert!(
+            rows.get("b.txt").is_some_and(Option::is_some),
+            "the tree keeps its own b.txt: {rows:?}"
+        );
+        f.at_invariant().await.unwrap();
+    })
+}
+
+/// A tree whose row of b.txt is stale: T differed from the base once, and equals it again.
+async fn stale_row_fixture() -> Fixture {
+    let f = fixture().await;
+    let base_bytes = std::fs::read(f.main.join("b.txt")).unwrap();
+    write(&f.t, &[("b.txt", "beta-of-the-tree\n")]);
+    overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
+    assert!(f.rows().await.contains_key("b.txt"));
+    eitri::replace_file(&f.t.join("b.txt"), &base_bytes).unwrap();
+    f
+}
+
+/// Pattern D. The tree equals the base's old b.txt and its stale row would be dropped as equal, but the base moves b.txt
+/// between the diff's read and its write: the writer refuses the drop (the base is not the blob the diff read), and the
+/// diff runs again, so the tree keeps a row naming the content it still has.
+#[test]
+fn a_base_moving_a_path_the_diff_found_equal_makes_the_diff_run_again() {
+    saman::block_on_current(async {
+        let f = stale_row_fixture().await;
+        let mover = f.mover();
+        let door = Between {
+            inner: Arc::new(GitCli),
+            hook: Box::new(move |b| {
+                mover.write_and_refresh(b, &[("b.txt", "beta-moved-in-the-base\n")]);
+            }),
+            once: true,
+            done: false.into(),
         };
-        let text: String = f
-            .store
-            .handle()
-            .read(move |c| {
-                Ok(c.query_row(
-                    "select group_concat(embed_text, '') from chunk where parse like ?1 || ':%'",
-                    [blob],
-                    |r| r.get(0),
-                )?)
-            })
-            .await
-            .unwrap();
-        assert!(text.contains("beta-after"), "{text:?}");
+        overlay::rediff(&f.cx(Arc::new(door))).await.unwrap();
+        f.at_invariant().await.unwrap();
+    })
+}
+
+/// Pattern D. A base that moves b.txt under every round of the diff never lets it finish: the seed stops at its own bound
+/// (`overlay::BASE_ROUNDS` rounds, no more), fails, and the tree is `seeding` with the typed reason `BaseMoved`, so its
+/// answers say why the base answers.
+#[test]
+fn a_base_that_never_rests_ends_the_seed_at_its_bound_with_a_reason() {
+    saman::block_on_current(async {
+        let f = stale_row_fixture().await;
+        let rounds = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let first = String::from_utf8(std::fs::read(f.t.join("b.txt")).unwrap()).unwrap();
+        // in round R the base moves from what the diff read (the content of round R - 1) to the content of round R, and the
+        // tree's file keeps the content the diff read: each round finds the path equal and finds it moved at the write
+        let content = move |r: usize| match r {
+            0 => first.clone(),
+            r => format!("beta-moved-{r}\n"),
+        };
+        let (mover, tree_file, counted) = (f.mover(), f.t.join("b.txt"), rounds.clone());
+        let door = Between {
+            inner: Arc::new(GitCli),
+            hook: Box::new(move |b| {
+                let r = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                // a seed with no bound would never end: the test fails at the first round past it
+                assert!(r <= overlay::BASE_ROUNDS, "round {r} is past the bound");
+                eitri::replace_file(&tree_file, content(r - 1).as_bytes()).unwrap();
+                mover.write_and_refresh(b, &[("b.txt", content(r).as_str())]);
+            }),
+            once: false,
+            done: false.into(),
+        };
+        let r = overlay::seed(&f.cx(Arc::new(door))).await;
+        assert!(r.is_err(), "the seed gives up: {r:?}");
+        assert_eq!(
+            rounds.load(std::sync::atomic::Ordering::SeqCst),
+            overlay::BASE_ROUNDS
+        );
+        let rows = f.store.trees().await.unwrap();
+        let state = rows.iter().find(|r| r.id == f.tree).unwrap().state;
+        assert_eq!(state, TreeState::Seeding(hrafn::SeedWhy::BaseMoved));
+    })
+}
+
+/// Pattern D. The view stamp: a seed and a re-diff store the commit HEAD named and the status of the tree's index file
+/// as they were when the diff began, so a query that reads them again knows whether the rows are the tree's.
+#[test]
+fn a_seed_and_a_rediff_store_the_view_stamp() {
+    saman::block_on_current(async {
+        let f = fixture().await;
+        write(&f.t, &[("b.txt", "beta-one\n")]);
+        overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
+        async fn row(f: &Fixture) -> hrafn::TreeRow {
+            let all = f.store.trees().await.unwrap();
+            all.into_iter().find(|r| r.id == f.tree).unwrap()
+        }
+        let stamp = hrafn::stamp::of_root(&f.t);
+        let r = row(&f).await;
+        assert_eq!(r.head, stamp.head, "the commit");
+        assert!(stamp.index.is_some(), "a checkout has an index file");
+        assert_eq!(r.index_stat, stamp.index, "the index's status");
+        write(&f.t, &[("c.txt", "gamma\n")]);
+        commit(&f.t, "two");
+        let moved = hrafn::stamp::of_root(&f.t);
+        assert_ne!(moved, stamp, "a commit moves the stamp");
+        overlay::rediff(&f.cx(Arc::new(GitCli))).await.unwrap();
+        let r = row(&f).await;
+        assert_eq!((r.head, r.index_stat), (moved.head, moved.index));
     })
 }

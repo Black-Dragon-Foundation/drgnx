@@ -60,7 +60,14 @@ pub struct ExactQuery {
     pub limit: usize,
     /// Only the files these globs (and file set) keep; none: every file the caller may see.
     pub paths: Option<std::sync::Arc<crate::files::PathGlobs>>,
+    /// At most this many files that changed since the snapshot are searched in their newer bytes; the rest are `moved`
+    /// (not searched, and named). The bytes are read already: the bound is on what a hit's blob and an edit set vouch for
+    /// (the cost of the door's question for each), never on a silent skip.
+    pub newer_max: usize,
 }
+
+/// The files that changed since the snapshot and are searched in their newer bytes, at most, by default.
+pub const NEWER_MAX: usize = 64;
 
 impl Default for ExactQuery {
     fn default() -> Self {
@@ -74,6 +81,7 @@ impl Default for ExactQuery {
             caller: Caller::default(),
             limit: 10_000,
             paths: None,
+            newer_max: NEWER_MAX,
         }
     }
 }
@@ -112,8 +120,11 @@ pub struct ExactAnswer {
     pub hits: Vec<ExactHit>,
     /// Every visible file was searched to its end and the limit did not cut the hits.
     pub complete: bool,
-    /// The files whose bytes now are not the snapshot's: not searched.
+    /// The files whose bytes now are not the snapshot's, past [`ExactQuery::newer_max`]: not searched.
     pub moved: Vec<String>,
+    /// The files whose bytes now are not the snapshot's, searched in those newer bytes: each hit carries the blob of the
+    /// bytes it was found in, so [`check`] still finds a conflict when the file moves again.
+    pub newer: Vec<String>,
     pub skipped: Vec<(String, Skip)>,
     /// What the scan did to give it (not part of the answer: two answers are equal whatever they cost).
     pub cost: Cost,
@@ -471,21 +482,21 @@ fn over(
             .map(|(i, _)| items[*i].path.to_string())
             .collect();
         let now = door.blobs(b, root, &paths).map_err(ExactError::Io)?;
-        for ((i, bytes), b) in differ.into_iter().zip(now) {
+        for (n, ((i, bytes), blob)) in differ.into_iter().zip(now).enumerate() {
             let path = items[i].path;
-            // the door's blob applies git's conversions: the same blob is the snapshot's text, converted
-            match items[i].blob {
-                Some(want) if b.id == want => {
-                    let f = search_bytes(search, path, want, &bytes, room);
-                    let mut again = Vec::new();
-                    if let Some(hits) = settle(path, f, &mut out, &mut again, i)? {
-                        by_file.insert(path, hits);
-                    }
-                }
-                _ => {
-                    out.moved.push(path.to_string());
-                    out.complete = false;
-                }
+            if n >= q.newer_max {
+                // past the read budget: named, not searched, and the answer is not complete
+                out.moved.push(path.to_string());
+                out.complete = false;
+                continue;
+            }
+            // a file that changed after the snapshot is searched in the bytes read now, and its hits carry the blob of
+            // those bytes (the door's blob applies git's conversions): a later check finds the file moved again
+            out.newer.push(path.to_string());
+            let f = search_bytes(search, path, &blob.id, &bytes, room);
+            let mut again = Vec::new();
+            if let Some(hits) = settle(path, f, &mut out, &mut again, i)? {
+                by_file.insert(path, hits);
             }
         }
     }
@@ -495,6 +506,7 @@ fn over(
         out.complete = false;
     }
     out.moved.sort();
+    out.newer.sort();
     out.skipped.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
 }

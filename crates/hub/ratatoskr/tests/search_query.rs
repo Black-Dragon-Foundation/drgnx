@@ -258,10 +258,8 @@ fn mcp_search_answers_with_lag_line() {
             last.starts_with("vectors: not used (the engine waits: the engine is not installed"),
             "{last}"
         );
-        assert!(
-            last.contains("keyword and symbol results are current"),
-            "{last}"
-        );
+        assert!(!last.contains("results are current"), "{last}");
+        assert!(text.contains("; exact\n"), "the view line: {text}");
         client.cancel().await.unwrap();
     })
 }

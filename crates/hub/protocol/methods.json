@@ -51060,14 +51060,35 @@
             "additionalProperties": false,
             "description": "Which view answered: the base, or a linked worktree's rows over it.",
             "properties": {
+              "at": {
+                "description": "The commit the worktree's HEAD was at when its rows were made; absent in the base view.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base": {
+                "description": "The commit the base's rows were built from.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "differing_files": {
                 "description": "The paths where the worktree differs from the base (tombstones too); 0 in the base view.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
               },
+              "lags": {
+                "description": "What lags in this answer, with the paths where they are known. Empty: the answer is exact, read from a view that\nwas brought up to the checkout's git state when it was asked.",
+                "items": {
+                  "$ref": "#/$defs/QueryViewLag"
+                },
+                "type": "array"
+              },
               "state": {
-                "description": "`base`; or the tree's `seeding` (the base answered meanwhile), `live`, `stale` or `unwatched` (the stored rows\nanswered and a check runs).",
+                "description": "`base`; or the tree's `seeding` (the base answered meanwhile), `live`, `stale` or `unwatched`: the state the\nworktree's rows are in after the query's check.",
                 "type": "string"
               },
               "worktree": {
@@ -51081,6 +51102,35 @@
             "required": [
               "differing_files",
               "state"
+            ],
+            "type": "object"
+          },
+          "QueryViewLag": {
+            "additionalProperties": false,
+            "description": "One thing that lags in an answer.",
+            "properties": {
+              "files": {
+                "description": "The first paths it concerns (none where they are not known).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "more": {
+                "description": "How many more paths there are than `files` names.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "why": {
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "why",
+              "files",
+              "more"
             ],
             "type": "object"
           }
@@ -51374,14 +51424,35 @@
             "additionalProperties": false,
             "description": "Which view answered: the base, or a linked worktree's rows over it.",
             "properties": {
+              "at": {
+                "description": "The commit the worktree's HEAD was at when its rows were made; absent in the base view.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base": {
+                "description": "The commit the base's rows were built from.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "differing_files": {
                 "description": "The paths where the worktree differs from the base (tombstones too); 0 in the base view.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
               },
+              "lags": {
+                "description": "What lags in this answer, with the paths where they are known. Empty: the answer is exact, read from a view that\nwas brought up to the checkout's git state when it was asked.",
+                "items": {
+                  "$ref": "#/$defs/QueryViewLag"
+                },
+                "type": "array"
+              },
               "state": {
-                "description": "`base`; or the tree's `seeding` (the base answered meanwhile), `live`, `stale` or `unwatched` (the stored rows\nanswered and a check runs).",
+                "description": "`base`; or the tree's `seeding` (the base answered meanwhile), `live`, `stale` or `unwatched`: the state the\nworktree's rows are in after the query's check.",
                 "type": "string"
               },
               "worktree": {
@@ -51395,6 +51466,35 @@
             "required": [
               "differing_files",
               "state"
+            ],
+            "type": "object"
+          },
+          "QueryViewLag": {
+            "additionalProperties": false,
+            "description": "One thing that lags in an answer.",
+            "properties": {
+              "files": {
+                "description": "The first paths it concerns (none where they are not known).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "more": {
+                "description": "How many more paths there are than `files` names.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "why": {
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "why",
+              "files",
+              "more"
             ],
             "type": "object"
           }
@@ -52042,14 +52142,35 @@
             "additionalProperties": false,
             "description": "Which view answered: the base, or a linked worktree's rows over it.",
             "properties": {
+              "at": {
+                "description": "The commit the worktree's HEAD was at when its rows were made; absent in the base view.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base": {
+                "description": "The commit the base's rows were built from.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "differing_files": {
                 "description": "The paths where the worktree differs from the base (tombstones too); 0 in the base view.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
               },
+              "lags": {
+                "description": "What lags in this answer, with the paths where they are known. Empty: the answer is exact, read from a view that\nwas brought up to the checkout's git state when it was asked.",
+                "items": {
+                  "$ref": "#/$defs/QueryViewLag"
+                },
+                "type": "array"
+              },
               "state": {
-                "description": "`base`; or the tree's `seeding` (the base answered meanwhile), `live`, `stale` or `unwatched` (the stored rows\nanswered and a check runs).",
+                "description": "`base`; or the tree's `seeding` (the base answered meanwhile), `live`, `stale` or `unwatched`: the state the\nworktree's rows are in after the query's check.",
                 "type": "string"
               },
               "worktree": {
@@ -52065,13 +52186,42 @@
               "state"
             ],
             "type": "object"
+          },
+          "QueryViewLag": {
+            "additionalProperties": false,
+            "description": "One thing that lags in an answer.",
+            "properties": {
+              "files": {
+                "description": "The first paths it concerns (none where they are not known).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "more": {
+                "description": "How many more paths there are than `files` names.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "why": {
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "why",
+              "files",
+              "more"
+            ],
+            "type": "object"
           }
         },
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "additionalProperties": false,
         "properties": {
           "complete": {
-            "description": "The exact group is the view's whole answer: every visible text file searched to its end, nothing cut by the\nlimit, no file moved since the snapshot, and the view's own rows applied (a seeding worktree is not).",
+            "description": "The exact group is the view's whole answer: every visible text file searched to its end, nothing cut by the\nlimit, no file past the read budget left unsearched, and the view's own rows applied (a seeding worktree is not).",
             "type": "boolean"
           },
           "epoch": {
@@ -52104,7 +52254,7 @@
             "$ref": "#/$defs/Lag"
           },
           "lag_line": {
-            "description": "The line that ends a text answer, e.g. \"vectors: 12 files behind (…); keyword and symbol results are current\".",
+            "description": "The line that ends a text answer, about the vectors, e.g. \"vectors: pending: 12 chunks in 3 files (…); their text is still found by exact, keyword and symbol search\".",
             "type": "string"
           },
           "model": {
@@ -52115,7 +52265,7 @@
             ]
           },
           "moved": {
-            "description": "The files whose bytes changed after the snapshot: not searched.",
+            "description": "The files whose bytes changed after the snapshot, past the query's read budget: not searched. A changed file\nwithin the budget is searched in its newer bytes.",
             "items": {
               "type": "string"
             },
@@ -54414,14 +54564,35 @@
             "additionalProperties": false,
             "description": "Which view answered: the base, or a linked worktree's rows over it.",
             "properties": {
+              "at": {
+                "description": "The commit the worktree's HEAD was at when its rows were made; absent in the base view.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base": {
+                "description": "The commit the base's rows were built from.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "differing_files": {
                 "description": "The paths where the worktree differs from the base (tombstones too); 0 in the base view.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
               },
+              "lags": {
+                "description": "What lags in this answer, with the paths where they are known. Empty: the answer is exact, read from a view that\nwas brought up to the checkout's git state when it was asked.",
+                "items": {
+                  "$ref": "#/$defs/QueryViewLag"
+                },
+                "type": "array"
+              },
               "state": {
-                "description": "`base`; or the tree's `seeding` (the base answered meanwhile), `live`, `stale` or `unwatched` (the stored rows\nanswered and a check runs).",
+                "description": "`base`; or the tree's `seeding` (the base answered meanwhile), `live`, `stale` or `unwatched`: the state the\nworktree's rows are in after the query's check.",
                 "type": "string"
               },
               "worktree": {
@@ -54435,6 +54606,35 @@
             "required": [
               "differing_files",
               "state"
+            ],
+            "type": "object"
+          },
+          "QueryViewLag": {
+            "additionalProperties": false,
+            "description": "One thing that lags in an answer.",
+            "properties": {
+              "files": {
+                "description": "The first paths it concerns (none where they are not known).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "more": {
+                "description": "How many more paths there are than `files` names.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "why": {
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "why",
+              "files",
+              "more"
             ],
             "type": "object"
           },
@@ -54719,14 +54919,35 @@
             "additionalProperties": false,
             "description": "Which view answered: the base, or a linked worktree's rows over it.",
             "properties": {
+              "at": {
+                "description": "The commit the worktree's HEAD was at when its rows were made; absent in the base view.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "base": {
+                "description": "The commit the base's rows were built from.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "differing_files": {
                 "description": "The paths where the worktree differs from the base (tombstones too); 0 in the base view.",
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
               },
+              "lags": {
+                "description": "What lags in this answer, with the paths where they are known. Empty: the answer is exact, read from a view that\nwas brought up to the checkout's git state when it was asked.",
+                "items": {
+                  "$ref": "#/$defs/QueryViewLag"
+                },
+                "type": "array"
+              },
               "state": {
-                "description": "`base`; or the tree's `seeding` (the base answered meanwhile), `live`, `stale` or `unwatched` (the stored rows\nanswered and a check runs).",
+                "description": "`base`; or the tree's `seeding` (the base answered meanwhile), `live`, `stale` or `unwatched`: the state the\nworktree's rows are in after the query's check.",
                 "type": "string"
               },
               "worktree": {
@@ -54740,6 +54961,35 @@
             "required": [
               "differing_files",
               "state"
+            ],
+            "type": "object"
+          },
+          "QueryViewLag": {
+            "additionalProperties": false,
+            "description": "One thing that lags in an answer.",
+            "properties": {
+              "files": {
+                "description": "The first paths it concerns (none where they are not known).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "more": {
+                "description": "How many more paths there are than `files` names.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "why": {
+                "description": "Why: `seeding`, `seed-base-moved`, `checking`, `git-locked`, `base-pass`, `owed` or `budget`.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "why",
+              "files",
+              "more"
             ],
             "type": "object"
           },

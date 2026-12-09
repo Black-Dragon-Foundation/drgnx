@@ -1,4 +1,4 @@
--- drgnx schema dump: code.db at 14 (cargo test with UPDATE_SCHEMA_DUMPS=1 writes it)
+-- drgnx schema dump: code.db at 15 (cargo test with UPDATE_SCHEMA_DUMPS=1 writes it)
 CREATE TABLE tree(
   id integer primary key check (id > 0),
   key text not null unique,
@@ -10,7 +10,8 @@ CREATE TABLE tree(
   door text not null check (door in ('cli', 'gix')),
   state text not null default 'seeding' check (state in ('seeding', 'live', 'stale', 'unwatched')),
   last_used integer not null default 0,
-  why text
+  why text,
+  index_stat text
 );
 CREATE TABLE file(
   tree integer not null default 0,

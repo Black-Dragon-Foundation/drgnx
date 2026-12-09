@@ -249,17 +249,26 @@ fn wire_view(of: &ViewOf, a: &hrafn::Answer) -> w::QueryView {
             .state
             .map_or("base", hrafn::TreeState::as_str)
             .to_string(),
+        at: of.fresh.at.clone(),
+        base: of.fresh.base.clone(),
+        lags: wire_lags(&of.fresh),
     }
+}
+
+/// What lags in a view, as the wire has it.
+pub fn wire_lags(f: &hrafn::Freshness) -> Vec<w::QueryViewLag> {
+    f.lags
+        .iter()
+        .map(|l| w::QueryViewLag {
+            why: l.why.as_str().to_string(),
+            files: l.files.clone(),
+            more: l.more,
+        })
+        .collect()
 }
 
 /// An answer as the wire has it, with the view VIEW that answered.
 pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
-    // a worktree's view says when its rows are being built or checked
-    let note = match view.state.as_str() {
-        "seeding" => "worktree being indexed (the base answered); ",
-        "stale" | "unwatched" if view.worktree.is_some() => "worktree being checked; ",
-        _ => "",
-    };
     w::QueryAnswer {
         hits: a
             .hits
@@ -279,7 +288,7 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
         model: a.model.clone(),
         label: None,
         notice: a.notice.clone(),
-        lag_line: format!("{note}{}", a.lag_line()),
+        lag_line: a.lag_line(),
         view,
         epoch: 0,
         complete: false,
@@ -288,12 +297,11 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
     }
 }
 
-/// EX, the exact group, put into OUT: its hits, its epoch, and whether it is complete (never while OF's worktree is
-/// seeding: the base answered).
+/// EX, the exact group, put into OUT: its hits, its epoch, and whether it is complete (never while OF's view lags: a
+/// seeding worktree's base answered, a check that did not end, a pass that waits).
 fn put_exact(out: &mut w::QueryAnswer, ex: hrafn::exact::ExactAnswer, of: &ViewOf) {
-    let seeding = of.state.is_some_and(|s| s.seeding());
     out.epoch = ex.epoch;
-    out.complete = ex.complete && !seeding;
+    out.complete = ex.complete && of.fresh.exact();
     out.exact = ex
         .hits
         .into_iter()
@@ -1430,13 +1438,6 @@ impl Hub {
             out.lag_line
                 .push_str(&format!("; pending: {newer} chunks newer than the vectors"));
         }
-        // a saved file's chunks, symbols and references come with the next pass: the exact modes see it, these not yet
-        let owed = p.store().owed_paths().await.map_err(internal)?.len();
-        if owed > 0 {
-            out.lag_line.push_str(&format!(
-                "; pending: {owed} saved files not parsed yet (their symbols and chunks come with the next pass)"
-            ));
-        }
         // clients print the label, not the 64 hex characters
         if let Some(hex) = &a.model
             && let Some(label) = Fingerprint::parse(hex).and_then(|fp| labels.get(&fp))
@@ -1456,15 +1457,9 @@ impl Hub {
         base: bool,
     ) -> Result<(Arc<Project>, ViewOf), Error> {
         let p = self.project(front, root).await?;
-        p.fresh_for_query().await.map_err(project_error)?;
+        // the gate of the base and of the tree runs inside: the view is exact, or says what lags
         let of = if base {
-            ViewOf {
-                view: hrafn::View::Base,
-                worktree: None,
-                root: p.root().to_path_buf(),
-                state: None,
-                checking: false,
-            }
+            p.base_view().await.map_err(project_error)?
         } else {
             // plain git never runs where a sandboxed agent worked: such a tree gets the gix door
             let touched = front.core.runs.git().is_touched(root).await.unwrap_or(true);
@@ -1485,6 +1480,9 @@ impl Hub {
                     .state
                     .map_or("base", hrafn::TreeState::as_str)
                     .to_string(),
+                at: of.fresh.at.clone(),
+                base: of.fresh.base.clone(),
+                lags: wire_lags(&of.fresh),
             },
         })
     }
