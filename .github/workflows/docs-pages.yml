@@ -20,7 +20,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: docs-pages-${{ github.ref }}
+  # by event and branch: a pull request's run never cancels a run on main
+  group: docs-pages-${{ github.event_name }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: true
 
 env:
