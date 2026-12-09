@@ -599,9 +599,12 @@ mod tests {
     }
 
     // a blocking ask that the owner answers at once returns on the reply itself: at most one wake (the reply's), never a
-    // look at an interval; counted in wakes, never on a clock
+    // look at an interval; counted in wakes, never on a clock. The asker's clock is a `stund::Manual` that never moves,
+    // so its deadline never passes: an `Ok` is the reply's end of the wait (a wait for the deadline would hang here)
     #[test]
     fn a_blocking_ask_answered_at_once_wakes_once_at_most() {
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
         let (mb, mut inbox) = Mailbox::<M>::new("t", 4);
         let owner = crate::spawn_thread("t-owner", move || {
             for m in inbox.batch(8).expect("a batch").msgs {
