@@ -937,7 +937,8 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // start reaps them); last the four store threads, each after the write queued to it. The wait for a store has no
     // limit; a SIGTERM or SIGINT during it abandons it. One that came before the wait began (tokio holds it for the next
     // look) does not.
-    let ends = stop_tree(&tree, &mut term, &mut int).await;
+    let abandon = saman::Cancel::new();
+    let ends = stop_tree(front.end(&abandon), &abandon, &mut term, &mut int).await;
     stage("the tree stopped");
     // each owner's end is in the log (one line each); a thread of the saman standard that still runs is named, so a leak
     // shows in the hub's own end
@@ -1068,11 +1069,13 @@ async fn lifecycle_bounds(front: &Front) {
     }
 }
 
-/// TREE stopped: every owner ended, last started first. A SIGTERM or SIGINT (TERM, INT) during the stop abandons what it
-/// still waits for (a store's queue, which has no limit): those owners end `Abandoned`, logged at the user's request, and
-/// the process ends without them. One that came before the stop began (tokio holds it for the next look) does not.
+/// The hub's stop STOPPING (the front's end, or a tree's stop, both given ABANDON): every owner ended, last started first.
+/// A SIGTERM or SIGINT (TERM, INT) during the stop cuts ABANDON: what it still waits for (a store's queue, which has no
+/// limit) ends `Abandoned`, logged at the user's request, and the process ends without it. One that came before the stop
+/// began (tokio holds it for the next look) does not.
 async fn stop_tree(
-    tree: &Tree,
+    stopping: impl std::future::Future<Output = std::sync::Arc<saman::tree::Ends>>,
+    abandon: &saman::Cancel,
     term: &mut Signal,
     int: &mut Signal,
 ) -> std::sync::Arc<saman::tree::Ends> {
@@ -1083,8 +1086,7 @@ async fn stop_tree(
         })
         .await;
     }
-    let abandon = saman::Cancel::new();
-    let mut stopping = std::pin::pin!(tree.stop(&abandon));
+    let mut stopping = std::pin::pin!(stopping);
     tokio::select! {
         ends = &mut stopping => ends,
         _ = term.recv() => {
@@ -1755,7 +1757,13 @@ mod tests {
                 annall::done(released.recv(), "server");
                 d.store(true, Ordering::SeqCst);
             });
-            let mut wait = Box::pin(stop_tree(&tree, &mut term, &mut int));
+            let abandon = saman::Cancel::new();
+            let mut wait = Box::pin(stop_tree(
+                tree.stop(&abandon),
+                &abandon,
+                &mut term,
+                &mut int,
+            ));
             let ended = std::future::poll_fn(|cx| {
                 std::task::Poll::Ready(wait.as_mut().poll(cx).is_ready())
             })
