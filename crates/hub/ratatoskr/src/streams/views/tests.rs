@@ -29,21 +29,29 @@ async fn fx() -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("work");
     std::fs::create_dir_all(&root).unwrap();
+    let at = dir.path().join("streams");
     let svc = Arc::new(
-        Service::open(
-            &dir.path().join("streams"),
-            straumr::Bus::new(straumr::Limits::default()),
-        )
+        crate::clock::blocking(move |b| {
+            Service::open(b, &at, straumr::Bus::new(straumr::Limits::default()))
+        })
+        .await
+        .unwrap()
         .unwrap(),
     );
     svc.open_project(&root, "main").await.unwrap();
-    let tree = super::super::Sessions::new(svc.clone(), Arc::new(|_| false))
-        .of_tree(&root)
-        .expect("a checkout the editor opened");
-    tree.on_agent_write("b.txt", b"one\n", "a1", cause("1"), 1.0)
-        .unwrap();
-    tree.on_agent_write("b.txt", b"one\ntwo\n", "a1", cause("2"), 2.0)
-        .unwrap();
+    // the session's port blocks (the store's thread answers it): its writes go in one blocking hop
+    let (s2, r2) = (svc.clone(), root.clone());
+    crate::clock::blocking(move |b| {
+        let tree = super::super::Sessions::new(s2, Arc::new(|_| false))
+            .of_tree(b, &r2)
+            .expect("a checkout the editor opened");
+        tree.on_agent_write(b, "b.txt", b"one\n", "a1", cause("1"), 1.0)
+            .unwrap();
+        tree.on_agent_write(b, "b.txt", b"one\ntwo\n", "a1", cause("2"), 2.0)
+            .unwrap();
+    })
+    .await
+    .unwrap();
     Fx {
         _dir: dir,
         root,
@@ -56,9 +64,9 @@ async fn fx() -> Fx {
 fn blame_names_the_take_and_the_agent_of_each_run() {
     run(async {
         let f = fx().await;
-        let spans = on(&f.svc, |st| {
+        let spans = on(&f.svc, |b, st| {
             let s = st.trunk("main")?;
-            spans_of(st, s, Path::new("b.txt"), 0..100)
+            spans_of(b, st, s, Path::new("b.txt"), 0..100)
         })
         .await
         .unwrap();
@@ -81,7 +89,7 @@ fn blame_names_the_take_and_the_agent_of_each_run() {
 fn hunks_and_provenance_name_the_record_that_wrote_a_line() {
     run(async {
         let f = fx().await;
-        let hunks = on(&f.svc, |st| hunks_of(st, "main", None, Some("a1")))
+        let hunks = on(&f.svc, |b, st| hunks_of(b, st, "main", None, Some("a1")))
             .await
             .unwrap();
         assert_eq!(hunks.len(), 2, "{hunks:?}");
@@ -95,14 +103,18 @@ fn hunks_and_provenance_name_the_record_that_wrote_a_line() {
             (2, 2, "two\n")
         );
         assert_eq!(hunks[1].state, w::HunkState::Live);
-        let at = on(&f.svc, |st| hunk_at(st, "main", Path::new("b.txt"), 2))
-            .await
-            .unwrap();
+        let at = on(&f.svc, |b, st| {
+            hunk_at(b, st, "main", Path::new("b.txt"), 2)
+        })
+        .await
+        .unwrap();
         let index = usize::try_from(hunks[1].index).unwrap();
         assert_eq!(at, Some((hunks[1].op, index)));
-        let none = on(&f.svc, |st| hunk_at(st, "main", Path::new("b.txt"), 9))
-            .await
-            .unwrap();
+        let none = on(&f.svc, |b, st| {
+            hunk_at(b, st, "main", Path::new("b.txt"), 9)
+        })
+        .await
+        .unwrap();
         assert_eq!(none, None, "a line past the text has no record");
     })
 }
@@ -114,7 +126,7 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
     run(async {
         let f = fx().await;
         let (root, r2) = (f.root.clone(), f.root.clone());
-        let hunks = on(&f.svc, |st| hunks_of(st, "main", None, Some("a1")))
+        let hunks = on(&f.svc, |b, st| hunks_of(b, st, "main", None, Some("a1")))
             .await
             .unwrap();
         let (op, index) = (
@@ -125,8 +137,9 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
         eitri::fs::write_async(root.join("b.txt"), "other\n")
             .await
             .unwrap();
-        let stale = on(&f.svc, move |st| {
+        let stale = on(&f.svc, move |b, st| {
             revert_in(
+                b,
                 st,
                 &r2,
                 &r2.join("journals"),
@@ -146,8 +159,9 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
             .await
             .unwrap();
         let r3 = root.clone();
-        let done = on(&f.svc, move |st| {
+        let done = on(&f.svc, move |b, st| {
             revert_in(
+                b,
                 st,
                 &r3,
                 &r3.join("journals"),
@@ -167,8 +181,9 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
             "one\n"
         );
         let r4 = root.clone();
-        let again = on(&f.svc, move |st| {
+        let again = on(&f.svc, move |b, st| {
             revert_in(
+                b,
                 st,
                 &r4,
                 &r4.join("journals"),
@@ -190,7 +205,7 @@ fn reverting_a_hunk_writes_the_file_and_a_second_time_is_undone() {
 fn a_file_an_editor_holds_is_reverted_in_the_stream_and_not_on_disk() {
     run(async {
         let f = fx().await;
-        let hunks = on(&f.svc, |st| hunks_of(st, "main", None, Some("a1")))
+        let hunks = on(&f.svc, |b, st| hunks_of(b, st, "main", None, Some("a1")))
             .await
             .unwrap();
         let (op, index) = (
@@ -198,9 +213,9 @@ fn a_file_an_editor_holds_is_reverted_in_the_stream_and_not_on_disk() {
             usize::try_from(hunks[1].index).unwrap(),
         );
         let journals = f.root.join("journals");
-        let doc = on(&f.svc, |st| {
+        let doc = on(&f.svc, |b, st| {
             let s = st.trunk("main")?;
-            Ok(st.paths(s)?.get(Path::new("b.txt")).copied())
+            Ok(st.paths(b, s)?.get(Path::new("b.txt")).copied())
         })
         .await
         .unwrap()
@@ -210,8 +225,8 @@ fn a_file_an_editor_holds_is_reverted_in_the_stream_and_not_on_disk() {
             .await
             .unwrap();
         let (r, j) = (f.root.clone(), journals.clone());
-        let out = on(&f.svc, move |st| {
-            revert_in(st, &r, &j, "main", op, Path::new("b.txt"), index)
+        let out = on(&f.svc, move |b, st| {
+            revert_in(b, st, &r, &j, "main", op, Path::new("b.txt"), index)
         })
         .await
         .unwrap();
@@ -223,9 +238,9 @@ fn a_file_an_editor_holds_is_reverted_in_the_stream_and_not_on_disk() {
             "other\n",
             "the disk is the editor's to save"
         );
-        let text = on(&f.svc, |st| {
+        let text = on(&f.svc, |b, st| {
             let s = st.trunk("main")?;
-            Ok(st.text(s, Path::new("b.txt"))?.unwrap_or_default())
+            Ok(st.text(b, s, Path::new("b.txt"))?.unwrap_or_default())
         })
         .await
         .unwrap();

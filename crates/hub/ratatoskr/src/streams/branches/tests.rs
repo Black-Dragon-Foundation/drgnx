@@ -34,11 +34,13 @@ async fn fx() -> Fx {
     let (main, fork) = (dir.path().join("main"), dir.path().join("fork"));
     std::fs::create_dir_all(&main).unwrap();
     std::fs::create_dir_all(&fork).unwrap();
+    let at = dir.path().join("streams");
     let svc = Arc::new(
-        Service::open(
-            &dir.path().join("streams"),
-            straumr::Bus::new(straumr::Limits::default()),
-        )
+        crate::clock::blocking(move |b| {
+            Service::open(b, &at, straumr::Bus::new(straumr::Limits::default()))
+        })
+        .await
+        .unwrap()
         .unwrap(),
     );
     svc.open_project(&main, "main").await.unwrap();
@@ -52,27 +54,31 @@ async fn fx() -> Fx {
 }
 
 impl Fx {
-    /// Session `sid` writes `rel` in the checkout `root`: the take, then the file.
-    fn write(
-        &self,
-        b: &saman::Blocking,
-        root: &Path,
-        sid: &str,
-        rel: &str,
-        text: &str,
-        step: &str,
-    ) {
-        let tree = crate::streams::Sessions::new(self.svc.clone(), Arc::new(|_| false))
-            .of_tree(b, root)
-            .expect("a checkout the editor opened");
-        tree.on_agent_write(b, rel, text.as_bytes(), sid, cause(sid, step), 1.0)
-            .unwrap();
-        eitri::fs::write(b, root.join(rel), text).unwrap();
+    /// Session `sid` writes `rel` in the checkout `root`: the take, then the file (one blocking hop: the port blocks).
+    async fn write(&self, root: &Path, sid: &str, rel: &str, text: &str, step: &str) {
+        let svc = self.svc.clone();
+        let (root, sid, rel, text, step) = (
+            root.to_owned(),
+            sid.to_owned(),
+            rel.to_owned(),
+            text.to_owned(),
+            step.to_owned(),
+        );
+        crate::clock::blocking(move |b| {
+            let tree = crate::streams::Sessions::new(svc, Arc::new(|_| false))
+                .of_tree(b, &root)
+                .expect("a checkout the editor opened");
+            tree.on_agent_write(b, &rel, text.as_bytes(), &sid, cause(&sid, &step), 1.0)
+                .unwrap();
+            eitri::fs::write(b, root.join(&rel), text).unwrap();
+        })
+        .await
+        .unwrap();
     }
 
     async fn on<T: Send + 'static>(
         &self,
-        f: impl FnOnce(&mut Store) -> villa::Result<T> + Send + 'static,
+        f: impl FnOnce(&saman::Blocking, &mut Store) -> villa::Result<T> + Send + 'static,
     ) -> T {
         self.svc.call(f).await.unwrap().unwrap()
     }
@@ -80,14 +86,18 @@ impl Fx {
     /// `main` as the source agent `s1` left it (`b.txt` one line, then two) and `fork` as the fork's agent `f1` wrote it
     /// after the cut at `s1`'s step 1.
     async fn two(&self) {
-        self.write(&self.main, "s1", "b.txt", "one\n", "1");
-        self.write(&self.main, "s1", "b.txt", "one\ntwo\n", "2");
-        let seeded = self.on(|st| seed_fork(st, "main", "s1", 1, "fork")).await;
+        self.write(&self.main, "s1", "b.txt", "one\n", "1").await;
+        self.write(&self.main, "s1", "b.txt", "one\ntwo\n", "2")
+            .await;
+        let seeded = self
+            .on(|b, st| seed_fork(b, st, "main", "s1", 1, "fork"))
+            .await;
         assert_eq!(seeded, 1, "the cut holds b.txt");
         eitri::fs::write_async(self.fork.join("b.txt"), "one\n")
             .await
             .unwrap();
-        self.write(&self.fork, "f1", "b.txt", "one\nthree\n", "1");
+        self.write(&self.fork, "f1", "b.txt", "one\nthree\n", "1")
+            .await;
     }
 }
 
@@ -99,7 +109,7 @@ fn compare_names_the_author_and_take_of_each_hunk() {
         let f = fx().await;
         f.two().await;
         let c = f
-            .on(|st| compare(st, "main", "fork"))
+            .on(|b, st| compare(b, st, "main", "fork"))
             .await
             .expect("both branches have a stream");
         assert_eq!(c.files.len(), 1, "{c:?}");
@@ -119,13 +129,20 @@ fn compare_names_the_author_and_take_of_each_hunk() {
         assert_eq!(h.session.as_deref(), Some("f1"));
         assert_eq!(h.step.as_deref(), Some("1"));
         assert!(h.record.is_some(), "{h:?}");
-        let back = f.on(|st| compare(st, "fork", "main")).await.expect("both");
+        let back = f
+            .on(|b, st| compare(b, st, "fork", "main"))
+            .await
+            .expect("both");
         let h = &back.files[0].hunks[0];
         assert_eq!(h.theirs_text, "two\n");
         assert_eq!(h.author, Some(json!({"kind": "agent", "session": "s1"})));
         assert_eq!(h.step.as_deref(), Some("2"));
         // a branch with no stream is no branch to compare
-        assert!(f.on(|st| compare(st, "main", "nowhere")).await.is_none());
+        assert!(
+            f.on(|b, st| compare(b, st, "main", "nowhere"))
+                .await
+                .is_none()
+        );
     })
 }
 
@@ -135,24 +152,24 @@ fn compare_names_the_author_and_take_of_each_hunk() {
 fn a_fork_starts_with_the_sources_texts_at_the_cut() {
     run(async {
         let f = fx().await;
-        f.write(&f.main, "s1", "b.txt", "one\n", "1");
-        f.write(&f.main, "s1", "b.txt", "one\ntwo\n", "2");
+        f.write(&f.main, "s1", "b.txt", "one\n", "1").await;
+        f.write(&f.main, "s1", "b.txt", "one\ntwo\n", "2").await;
         let seeded = f
-            .on(|st| {
-                let one = seed_fork(st, "main", "s1", 1, "cut1")?;
-                let two = seed_fork(st, "main", "s1", 2, "cut2")?;
-                let none = seed_fork(st, "main", "s1", 0, "cut0")?;
+            .on(|b, st| {
+                let one = seed_fork(b, st, "main", "s1", 1, "cut1")?;
+                let two = seed_fork(b, st, "main", "s1", 2, "cut2")?;
+                let none = seed_fork(b, st, "main", "s1", 0, "cut0")?;
                 Ok((one, two, none))
             })
             .await;
         assert_eq!(seeded, (1, 1, 0));
         let texts = f
-            .on(|st| {
+            .on(|b, st| {
                 let mut out = Vec::new();
-                for b in ["cut1", "cut2", "cut0"] {
-                    let s = st.trunk(b)?;
+                for branch in ["cut1", "cut2", "cut0"] {
+                    let s = st.trunk(branch)?;
                     out.push(
-                        st.text(s, Path::new("b.txt"))?
+                        st.text(b, s, Path::new("b.txt"))?
                             .map(|t| String::from_utf8_lossy(&t).into_owned()),
                     );
                 }
@@ -168,7 +185,10 @@ fn a_fork_starts_with_the_sources_texts_at_the_cut() {
             ]
         );
         // no take of the session wrote the seeds: the compare of a branch with its seed has no author to name
-        let c = f.on(|st| compare(st, "cut2", "main")).await.expect("both");
+        let c = f
+            .on(|b, st| compare(b, st, "cut2", "main"))
+            .await
+            .expect("both");
         assert!(c.files.is_empty(), "{c:?}");
     })
 }
@@ -190,9 +210,9 @@ fn take_puts_whole_hunks_across_and_never_over_a_changed_disk() {
         f.two().await;
         let root = f.main.clone();
         let before = f
-            .on(|st| {
+            .on(|b, st| {
                 let s = st.trunk("main")?;
-                st.list_len(s)
+                st.list_len(b, s)
             })
             .await;
         let r = root.clone();
@@ -216,9 +236,9 @@ fn take_puts_whole_hunks_across_and_never_over_a_changed_disk() {
         let stale = stale.err().expect("a changed disk is refused");
         assert!(stale.to_string().contains("stale"), "{stale}");
         let same = f
-            .on(|st| {
+            .on(|b, st| {
                 let s = st.trunk("main")?;
-                st.list_len(s)
+                st.list_len(b, s)
             })
             .await;
         assert_eq!(same, before, "a refused take wrote nothing");
@@ -227,7 +247,7 @@ fn take_puts_whole_hunks_across_and_never_over_a_changed_disk() {
             .unwrap();
         let r = root.clone();
         let taken = f
-            .on(move |st| take(st, &r, "fork", "main", &[hunk(4, 10)], "take:fork"))
+            .on(move |b, st| take(b, st, &r, "fork", "main", &[hunk(4, 10)], "take:fork"))
             .await;
         assert_eq!(
             taken.files,
@@ -235,10 +255,10 @@ fn take_puts_whole_hunks_across_and_never_over_a_changed_disk() {
         );
         assert_eq!(usize::try_from(taken.op).unwrap(), before);
         let (text, takes) = f
-            .on(|st| {
+            .on(|b, st| {
                 let s = st.trunk("main")?;
-                let text = st.text(s, Path::new("b.txt"))?.unwrap_or_default();
-                Ok((String::from_utf8_lossy(&text).into_owned(), st.takes(s)?))
+                let text = st.text(b, s, Path::new("b.txt"))?.unwrap_or_default();
+                Ok((String::from_utf8_lossy(&text).into_owned(), st.takes(b, s)?))
             })
             .await;
         assert_eq!(text, "one\nthree\n");

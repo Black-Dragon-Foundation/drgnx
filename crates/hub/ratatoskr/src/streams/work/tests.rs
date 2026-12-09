@@ -41,11 +41,13 @@ async fn fx(files: &[(&str, &str)]) -> Fx {
         std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         eitri::fs::write_async(f, t).await.unwrap();
     }
+    let at = dir.path().join("streams");
     let svc = Arc::new(
-        Service::open(
-            &dir.path().join("streams"),
-            straumr::Bus::new(straumr::Limits::default()),
-        )
+        crate::clock::blocking(move |b| {
+            Service::open(b, &at, straumr::Bus::new(straumr::Limits::default()))
+        })
+        .await
+        .unwrap()
         .unwrap(),
     );
     svc.open_project(&root, "main").await.unwrap();
@@ -62,24 +64,33 @@ async fn fx(files: &[(&str, &str)]) -> Fx {
 
 impl Fx {
     /// The agent `s1` writes `rel` at step `step`: the file on disk and the take, as the handler serves it.
-    fn write(&self, b: &saman::Blocking, rel: &str, text: &str, step: &str) {
-        let tree = crate::streams::Sessions::new(self.svc.clone(), Arc::new(|_| false))
-            .of_tree(b, &self.root)
-            .expect("a checkout the editor opened");
-        tree.on_agent_write(b, rel, text.as_bytes(), "s1", cause(step), 1.0)
-            .unwrap();
-        let p = self.root.join(rel);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        eitri::fs::write(b, p, text).unwrap();
+    /// One blocking hop: the port blocks (the store's thread answers it).
+    async fn write(&self, rel: &str, text: &str, step: &str) {
+        let (svc, root) = (self.svc.clone(), self.root.clone());
+        let (rel, text, step) = (rel.to_owned(), text.to_owned(), step.to_owned());
+        crate::clock::blocking(move |b| {
+            let tree = crate::streams::Sessions::new(svc, Arc::new(|_| false))
+                .of_tree(b, &root)
+                .expect("a checkout the editor opened");
+            tree.on_agent_write(b, &rel, text.as_bytes(), "s1", cause(&step), 1.0)
+                .unwrap();
+            let p = root.join(&rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            eitri::fs::write(b, p, text).unwrap();
+        })
+        .await
+        .unwrap();
     }
 
     async fn on<T: Send + 'static>(
         &self,
-        f: impl FnOnce(&mut Store, &BTreeMap<String, String>) -> villa::Result<T> + Send + 'static,
+        f: impl FnOnce(&saman::Blocking, &mut Store, &BTreeMap<String, String>) -> villa::Result<T>
+        + Send
+        + 'static,
     ) -> T {
         let base = self.base.clone();
         self.svc
-            .call(move |b, st| f(st, &base))
+            .call(move |b, st| f(b, st, &base))
             .await
             .unwrap()
             .unwrap()
@@ -98,14 +109,14 @@ fn counts(v: Vec<Edit>) -> Vec<(String, u32, u32, bool)> {
 fn work_files_and_hunks_read_the_agents_stream() {
     run(async {
         let f = fx(&[("a.txt", "one\ntwo\nthree\n"), ("same.txt", "x\n")]).await;
-        f.write("a.txt", "one\n2\nthree\nfour\n", "1");
-        f.write("a.txt", "one\n2\nthree\nfour\nfive\n", "2");
+        f.write("a.txt", "one\n2\nthree\nfour\n", "1").await;
+        f.write("a.txt", "one\n2\nthree\nfour\nfive\n", "2").await;
         let (edits, diff) = f
-            .on(|st, base| {
+            .on(|b, st, base| {
                 let in_base = |p: &str| base.contains_key(p);
                 Ok((
-                    own_edits(st, "main", "s1", &in_base)?,
-                    own_diff(st, "main", "s1", "a.txt")?,
+                    own_edits(b, st, "main", "s1", &in_base)?,
+                    own_diff(b, st, "main", "s1", "a.txt")?,
                 ))
             })
             .await;
@@ -114,9 +125,9 @@ fn work_files_and_hunks_read_the_agents_stream() {
         assert!(diff.contains("-two\n+2\n"), "{diff}");
         assert!(diff.contains("+five\n"), "{diff}");
         let at = |rel: &'static str, seq: u64| {
-            f.on(move |st, base| {
+            f.on(move |b, st, base| {
                 let from_base = || base.get(rel).map(|t| t.clone().into_bytes());
-                file_at(st, "main", "s1", rel, seq, &from_base)
+                file_at(b, st, "main", "s1", rel, seq, &from_base)
             })
         };
         assert_eq!(
@@ -146,7 +157,7 @@ fn a_shared_tree_lists_only_the_sessions_own_lines() {
         base.insert("a.txt".into(), "one\ntwo\n".into());
         base.remove("NOTES.txt");
         let b2 = base.clone();
-        f.write("a.txt", "one\ntwo\nmine\nagent\n", "1");
+        f.write("a.txt", "one\ntwo\nmine\nagent\n", "1").await;
         let (edits, diff, notes) = f
             .svc
             .call(move |b, st| -> villa::Result<_> {
@@ -175,11 +186,11 @@ fn a_shared_tree_lists_only_the_sessions_own_lines() {
 fn untracked_counts_from_the_stream() {
     run(async {
         let f = fx(&[("a.txt", "one\n")]).await;
-        f.write("sub/new.txt", "a\nb\nc\n", "1");
+        f.write("sub/new.txt", "a\nb\nc\n", "1").await;
         let edits = f
-            .on(|st, base| {
+            .on(|b, st, base| {
                 let in_base = |p: &str| base.contains_key(p);
-                own_edits(st, "main", "s1", &in_base)
+                own_edits(b, st, "main", "s1", &in_base)
             })
             .await;
         assert_eq!(counts(edits), [("sub/new.txt".to_string(), 3, 0, true)]);
@@ -191,7 +202,7 @@ fn untracked_counts_from_the_stream() {
 fn the_branch_against_its_base_counts_whoever_wrote() {
     run(async {
         let f = fx(&[("a.txt", "one\ntwo\n")]).await;
-        f.write("a.txt", "one\ntwo\nagent\n", "1");
+        f.write("a.txt", "one\ntwo\nagent\n", "1").await;
         // the user types a line below it, as the hub writes for the user
         f.svc
             .call(|b, st| -> villa::Result<()> {
@@ -213,9 +224,9 @@ fn the_branch_against_its_base_counts_whoever_wrote() {
             .unwrap()
             .unwrap();
         let edits = f
-            .on(|st, base| {
+            .on(|b, st, base| {
                 let text = |p: &str| base.get(p).cloned();
-                branch_edits(st, "main", &text)
+                branch_edits(b, st, "main", &text)
             })
             .await;
         assert_eq!(counts(edits), [("a.txt".to_string(), 2, 0, false)]);
@@ -228,8 +239,8 @@ fn the_branch_against_its_base_counts_whoever_wrote() {
 fn shared_means_text_that_is_not_the_sessions() {
     run(async {
         let f = fx(&[("a.txt", "one\n")]).await;
-        f.write("a.txt", "one\ntwo\n", "1");
-        let own = f.on(|st, _| shared(st, "main", "s1")).await;
+        f.write("a.txt", "one\ntwo\n", "1").await;
+        let own = f.on(|b, st, _| shared(b, st, "main", "s1")).await;
         assert!(!own, "the agent alone wrote there");
         f.svc
             .call(|b, st| -> villa::Result<()> {
@@ -250,8 +261,8 @@ fn shared_means_text_that_is_not_the_sessions() {
             .await
             .unwrap()
             .unwrap();
-        assert!(f.on(|st, _| shared(st, "main", "s1")).await);
-        assert!(f.on(|st, _| shared(st, "main", "s2")).await);
+        assert!(f.on(|b, st, _| shared(b, st, "main", "s1")).await);
+        assert!(f.on(|b, st, _| shared(b, st, "main", "s2")).await);
     })
 }
 
@@ -262,9 +273,9 @@ fn a_buffer_is_the_trunks_text_and_authors() {
     use crate::editor::project::LineRange;
     run(async {
         let f = fx(&[("a.txt", "one\ntwo\n")]).await;
-        f.write("a.txt", "one\ntwo\nthree\n", "1");
+        f.write("a.txt", "one\ntwo\nthree\n", "1").await;
         let first = f
-            .on(|st, _| buffer_of(st, "main", "a.txt"))
+            .on(|b, st, _| buffer_of(b, st, "main", "a.txt"))
             .await
             .expect("the trunk holds a.txt");
         assert_eq!(first.text, "one\ntwo\nthree\n");
@@ -294,7 +305,7 @@ fn a_buffer_is_the_trunks_text_and_authors() {
             .unwrap()
             .unwrap();
         let second = f
-            .on(|st, _| buffer_of(st, "main", "a.txt"))
+            .on(|b, st, _| buffer_of(b, st, "main", "a.txt"))
             .await
             .expect("still there");
         assert_eq!(second.text, "one!\ntwo\nthree\n");
@@ -302,7 +313,7 @@ fn a_buffer_is_the_trunks_text_and_authors() {
         let keys: Vec<&str> = second.by.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(keys, ["agent:s1", "user"]);
         assert!(
-            f.on(|st, _| buffer_of(st, "main", "nothing.txt"))
+            f.on(|b, st, _| buffer_of(b, st, "main", "nothing.txt"))
                 .await
                 .is_none()
         );

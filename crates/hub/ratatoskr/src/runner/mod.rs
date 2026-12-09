@@ -10,7 +10,6 @@ pub mod predict;
 #[cfg(test)]
 mod price_tests {
     use super::*;
-    use crate::front::Front;
     use norn::read::jobs::Job;
     use norn::write::jobs::NewJob;
     use runstav::methods::timeline::BudgetScope;

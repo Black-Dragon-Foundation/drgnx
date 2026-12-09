@@ -21,6 +21,14 @@ fn open_service(b: &saman::Blocking, dir: &Path) -> Arc<Service> {
     )
 }
 
+/// [`open_service`] from async code: one blocking hop (the store opens its files).
+async fn service(dir: &Path) -> Arc<Service> {
+    let dir = dir.to_owned();
+    crate::clock::blocking(move |b| open_service(b, &dir))
+        .await
+        .unwrap()
+}
+
 fn alive() -> Ended {
     Arc::new(|_| false)
 }
@@ -55,18 +63,22 @@ fn an_agents_step_write_carries_its_cause_into_the_stream() {
         let d = tempfile::tempdir().unwrap();
         let root: PathBuf = d.path().join("work");
         std::fs::create_dir_all(&root).unwrap();
-        let svc = open_service(d.path());
+        let svc = service(d.path()).await;
         opened(&svc, &root).await;
-        let tree = Sessions::new(svc.clone(), alive())
-            .of_tree(&root)
-            .expect("a checkout the editor opened");
-        tree.on_agent_write("a.txt", b"one\n", "a1", cause("3"), 10.5)
-            .unwrap();
-        eitri::fs::write_async(root.join("b.txt"), "two\n")
-            .await
-            .unwrap();
-        tree.claim(&["b.txt".to_string()], false, "a1", cause("4"), 11.0)
-            .unwrap();
+        // the port blocks (the store's thread answers it): its calls go in one blocking hop
+        let (s2, r2) = (svc.clone(), root.clone());
+        crate::clock::blocking(move |b| {
+            let tree = Sessions::new(s2, alive())
+                .of_tree(b, &r2)
+                .expect("a checkout the editor opened");
+            tree.on_agent_write(b, "a.txt", b"one\n", "a1", cause("3"), 10.5)
+                .unwrap();
+            eitri::fs::write(b, r2.join("b.txt"), "two\n").unwrap();
+            tree.claim(b, &["b.txt".to_string()], false, "a1", cause("4"), 11.0)
+                .unwrap();
+        })
+        .await
+        .unwrap();
         let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
         let takes = svc
             .call(move |b, st| st.takes(b, s))
@@ -101,20 +113,25 @@ fn a_session_keeps_one_writer_across_epochs() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("work");
         std::fs::create_dir_all(&root).unwrap();
-        let svc = open_service(d.path());
+        let svc = service(d.path()).await;
         opened(&svc, &root).await;
-        for (epoch, text) in [(1, "one\n"), (2, "one\ntwo\n")] {
-            let tree = Sessions::new(svc.clone(), alive())
-                .of_tree(&root)
-                .expect("a checkout");
-            let c = Cause {
-                session: Some("a1".into()),
-                step: Some(epoch.to_string()),
-                ..Cause::default()
-            };
-            tree.on_agent_write("a.txt", text.as_bytes(), "a1", c, f64::from(epoch))
-                .unwrap();
-        }
+        let (s2, r2) = (svc.clone(), root.clone());
+        crate::clock::blocking(move |b| {
+            for (epoch, text) in [(1, "one\n"), (2, "one\ntwo\n")] {
+                let tree = Sessions::new(s2.clone(), alive())
+                    .of_tree(b, &r2)
+                    .expect("a checkout");
+                let c = Cause {
+                    session: Some("a1".into()),
+                    step: Some(epoch.to_string()),
+                    ..Cause::default()
+                };
+                tree.on_agent_write(b, "a.txt", text.as_bytes(), "a1", c, f64::from(epoch))
+                    .unwrap();
+            }
+        })
+        .await
+        .unwrap();
         let s = svc.stream_for(None, "main").await.unwrap();
         let evs = events_of(&svc, s).await;
         let writers: std::collections::BTreeSet<_> = evs.iter().map(|e| e.id.writer).collect();
@@ -137,28 +154,42 @@ fn an_ended_sessions_write_is_refused() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("work");
         std::fs::create_dir_all(&root).unwrap();
-        let svc = open_service(d.path());
+        let svc = service(d.path()).await;
         opened(&svc, &root).await;
         let ended: Ended = Arc::new(|sid| sid == "a1");
-        let tree = Sessions::new(svc.clone(), ended)
-            .of_tree(&root)
-            .expect("a checkout");
-        let r = tree.on_agent_write("a.txt", b"one\n", "a1", cause("1"), 1.0);
-        assert!(r.is_err(), "an ended session may not write");
-        let e = r.unwrap_err();
-        assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
-        eitri::fs::write_async(root.join("b.txt"), "x\n")
-            .await
-            .unwrap();
-        let e = tree
-            .claim(&["b.txt".to_string()], false, "a1", cause("2"), 2.0)
-            .unwrap_err();
-        assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
+        let port = {
+            let (svc, root, ended) = (svc.clone(), root.clone(), ended.clone());
+            move |b: &saman::Blocking| {
+                Sessions::new(svc.clone(), ended.clone())
+                    .of_tree(b, &root)
+                    .expect("a checkout")
+            }
+        };
+        let (p2, r2) = (port.clone(), root.clone());
+        crate::clock::blocking(move |b| {
+            let tree = p2(b);
+            let r = tree.on_agent_write(b, "a.txt", b"one\n", "a1", cause("1"), 1.0);
+            assert!(r.is_err(), "an ended session may not write");
+            let e = r.unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
+            eitri::fs::write(b, r2.join("b.txt"), "x\n").unwrap();
+            let e = tree
+                .claim(b, &["b.txt".to_string()], false, "a1", cause("2"), 2.0)
+                .unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Refused, "{e}");
+        })
+        .await
+        .unwrap();
         let s = svc.stream_for(None, "main").await.unwrap();
         assert!(events_of(&svc, s).await.is_empty(), "no event");
         // another session still writes
-        tree.on_agent_write("c.txt", b"y\n", "a2", Cause::default(), 3.0)
-            .unwrap();
+        crate::clock::blocking(move |b| {
+            port(b)
+                .on_agent_write(b, "c.txt", b"y\n", "a2", Cause::default(), 3.0)
+                .unwrap()
+        })
+        .await
+        .unwrap();
         assert!(!events_of(&svc, s).await.is_empty());
     })
 }
