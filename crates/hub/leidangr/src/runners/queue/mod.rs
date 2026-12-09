@@ -11,7 +11,7 @@
 
 use super::artifact::store as astore;
 use super::attempts::{self, Effect, Event as AEvent, Listed, Rows};
-use super::health::{self, Facts, Health, StrikeCtx, Strikes};
+use super::health::{self, Facts, Health, Judged, StrikeCtx, Strikes};
 use super::job::{self as jb, Class, End, Held, How, Job as QJob, Phase, Refusal, Site, Why};
 use super::keys::{self, Keys};
 use super::link::{LinkEvent, Route, Session};
@@ -574,6 +574,8 @@ fn class_of(r: &WaitReason, runner: &str, state: Option<&RunnerState>) -> Class 
             }
             _ => Class::Transient,
         },
+        // the next check that answers ends it by itself (every 5 minutes; `runner check` runs one now): a job waits
+        WaitReason::Unanswered(_) => Class::Transient,
         WaitReason::NeedsLogin => match state {
             Some(RunnerState::NeedsLogin(cmd)) => Class::NeedsUser(cmd.clone()),
             _ => Class::NeedsUser(format!("log in to {runner} as its card says")),
@@ -686,13 +688,17 @@ struct UpgradeDrain {
 }
 
 /// A linked runner's state from its STRIKES and its HEALTH: benched while a bench holds, unproven until a check
-/// passes on its bundle, else ready.
+/// passes on its bundle, unanswered while its checks (of a proven bundle) get no answer, else ready.
 fn linked_state(strikes: &Strikes, health: &Health) -> RunnerState {
-    match (strikes.benched(), health) {
-        (Some(why), _) => RunnerState::Benched(why.to_string()),
-        (None, Health::Healthy { .. }) => RunnerState::Ready,
-        (None, Health::Unproven) => RunnerState::Unproven { failed: None },
-        (None, Health::Failed(why)) => RunnerState::Unproven {
+    match (strikes.benched(), strikes.unanswered(), health) {
+        (Some(why), _, _) => RunnerState::Benched(why.to_string()),
+        (None, Some((since, why)), Health::Healthy { .. }) => RunnerState::Unanswered {
+            since,
+            why: why.to_string(),
+        },
+        (None, _, Health::Healthy { .. }) => RunnerState::Ready,
+        (None, _, Health::Unproven) => RunnerState::Unproven { failed: None },
+        (None, _, Health::Failed(why)) => RunnerState::Unproven {
             failed: Some(why.clone()),
         },
     }
@@ -1164,6 +1170,9 @@ pub struct Queue {
     views: Mutex<jb::ViewSlot>,
     /// An `Acked` is in the mailbox: another is not sent ([`Queue::ack_wake`]).
     ack_pending: Arc<std::sync::atomic::AtomicBool>,
+    /// The text of the owner's last panic, written by the owner when it catches one ([`owner::serve`]); read by an asker
+    /// whose ask ended with no answer, to say why ([`Queue::owner_ended`]).
+    panicked: Mutex<Option<String>>,
     /// How many launches are in flight: the slots made and not yet passed to a process or dropped ([`Queue::launching`]).
     launching: std::sync::atomic::AtomicUsize,
     /// Told when a launch ends, so [`Queue::launches_settled`] looks again.
@@ -1298,6 +1307,9 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::Benched => "its runner is benched".into(),
         WaitReason::OldProtocol => "its runner speaks an old protocol".into(),
         WaitReason::Unproven => "its runner's health check has not passed yet".into(),
+        WaitReason::Unanswered(why) => format!(
+            "its runner's health checks got no answer, so its health is not known: {why}"
+        ),
         WaitReason::Mode => "the project's send mode keeps it on this machine".into(),
         WaitReason::LightOnly => {
             "the machine takes light jobs only now (its light-only mode); a heavy job waits for its window".into()
@@ -1583,6 +1595,7 @@ impl Queue {
             owner: Mutex::default(),
             views: Mutex::new(views),
             ack_pending,
+            panicked: Mutex::default(),
             launching: Default::default(),
             launch_ended: tokio::sync::Notify::new(),
             forced_end: std::sync::OnceLock::new(),
@@ -1892,6 +1905,10 @@ impl Queue {
             },
             RunnerState::NeedsKeys => S::NeedsKeys,
             RunnerState::AwaitingConfirm => S::AwaitingConfirm,
+            RunnerState::Unanswered { since, why } => S::Unanswered {
+                since: *since,
+                why: why.clone(),
+            },
             RunnerState::Unreachable { .. } => S::Unreachable,
             RunnerState::Sleeping { .. } => S::Sleeping,
             RunnerState::Draining => S::Draining,

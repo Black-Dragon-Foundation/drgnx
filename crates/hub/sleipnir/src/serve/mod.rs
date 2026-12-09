@@ -49,7 +49,7 @@ mod work;
 use crate::linux::jobexec;
 use crate::linux::resize;
 use crate::proto::{
-    AttemptState, Frame, FrameWriter, JobRef, Key, ManifestEntry, PROTO_VERSION, Sha256,
+    AttemptState, Frame, FrameWriter, JobRef, Key, ManifestEntry, Missing, PROTO_VERSION, Sha256,
 };
 use crate::sync::bundle::Receiver;
 use crate::sync::capture::Entry;
@@ -965,11 +965,19 @@ impl<W: Write + 'static> Serve<W> {
             "probe",
             None,
             move || {
-                let (facts, missing) = match ctx.platform.contract() {
+                let (facts, mut missing) = match ctx.platform.contract() {
                     Ok(f) => (Some(f), vec![]),
                     Err(m) => (None, m),
                 };
-                let (limits, features) = ctx.platform.job_runner();
+                let (limits, late, features) = ctx.platform.job_runner();
+                // the caps check that did not answer in time is a late item, never a refusal
+                if let Some(why) = late {
+                    missing.push(Missing {
+                        what: format!("the caps check ({why})"),
+                        fix: "none: the next check asks again".into(),
+                        late: true,
+                    });
+                }
                 let mem_available_mib = ctx
                     .platform
                     .machine(now_s(), &ctx.limits)

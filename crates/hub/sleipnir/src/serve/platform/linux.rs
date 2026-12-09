@@ -202,12 +202,16 @@ impl Platform for LinuxPlatform {
     /// podman's caps check (a container's memory, CPU and pid limits take), and `podman` as the feature once they do;
     /// then `gpu` and `kvm` where this user can open them ([`Probe::devices`]), and `account:admin` for an
     /// administrator's login.
-    fn job_runner(&self) -> (Option<String>, Vec<String>) {
+    fn job_runner(&self) -> (Option<String>, Option<String>, Vec<String>) {
         let env = crate::tool::tool_env_os(&[]);
-        let limits = podman::check_limits(Path::new("podman"), &env, run::SYSTEMCTL_LIMIT)
-            .err()
-            .map(|e| e.to_string());
-        let mut features = if limits.is_none() {
+        // a `podman info` that took longer than its bound is not known to refuse the caps: it is late, not a refusal
+        let (limits, late) =
+            match podman::check_limits(Path::new("podman"), &env, run::SYSTEMCTL_LIMIT) {
+                Ok(_) => (None, None),
+                Err(e) if e.kind() == villa::Kind::Timeout => (None, Some(e.to_string())),
+                Err(e) => (Some(e.to_string()), None),
+            };
+        let mut features = if limits.is_none() && late.is_none() {
             vec!["podman".to_string()]
         } else {
             vec![]
@@ -223,7 +227,7 @@ impl Platform for LinuxPlatform {
         if probe::is_admin(&probe::own_groups()) {
             features.push("account:admin".into());
         }
-        (limits, features)
+        (limits, late, features)
     }
 
     fn reservations(&self) -> Reservations {

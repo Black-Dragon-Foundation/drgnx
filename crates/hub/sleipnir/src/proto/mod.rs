@@ -190,6 +190,7 @@ mod tests {
                 missing: vec![Missing {
                     what: "linger".into(),
                     fix: "loginctl enable-linger".into(),
+                    late: false,
                 }],
             },
             Frame::Probe,

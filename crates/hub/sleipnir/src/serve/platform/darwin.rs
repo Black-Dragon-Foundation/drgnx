@@ -171,8 +171,8 @@ impl Platform for DarwinPlatform {
         true
     }
 
-    fn job_runner(&self) -> (Option<String>, Vec<String>) {
-        (None, probe::features(&saman::lock(&self.raw)))
+    fn job_runner(&self) -> (Option<String>, Option<String>, Vec<String>) {
+        (None, None, probe::features(&saman::lock(&self.raw)))
     }
 
     /// Under the runner root (a Mac has no `$XDG_RUNTIME_DIR`).

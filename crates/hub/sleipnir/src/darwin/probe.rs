@@ -172,6 +172,7 @@ pub fn contract(
         missing.push(Missing {
             what: what.into(),
             fix: fix.into(),
+            late: false,
         })
     };
     match parse_version(&raw.product_version) {

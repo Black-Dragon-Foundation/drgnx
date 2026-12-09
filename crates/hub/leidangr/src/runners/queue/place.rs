@@ -1087,6 +1087,8 @@ impl Queue {
             let mut spec = attempt_spec(&job.spec, q.place.suite.as_ref(), st.rows.get(&id));
             // the progress guard's wall: the job's time box, at most three times its p95 there
             spec.timeout_s = st.timeout_on(&job.spec, name);
+            // and the attempt keeps that box: a time out ends the job naming it
+            st.attempts.boxed(&r, spec.timeout_s);
             rr.session.send(Frame::Offer {
                 r: r.clone(),
                 spec: Box::new(spec),

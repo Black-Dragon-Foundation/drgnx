@@ -177,6 +177,10 @@ pub struct Attempt {
     pub grace_s: u64,
     /// How many bytes of its log the hub holds.
     pub log_offset: u64,
+    /// The time box the runner was offered it with, in seconds: the job's own, at most three times its p95 there. A
+    /// time out ends the job naming this one, not the job's own box. 0: none was kept (an older row, a canary).
+    #[serde(default)]
+    pub box_s: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -230,6 +234,7 @@ impl Core {
                         state: AttemptState::Offered,
                         grace_s,
                         log_offset: 0,
+                        box_s: 0,
                     },
                 );
                 let cancelled = self.jobs.get(&job).is_some_and(|j| j.cancelled);
@@ -590,6 +595,13 @@ impl Core {
             })
             .map(|(k, _)| k.clone())
             .collect()
+    }
+
+    /// The time box R's attempt was offered with is BOX_S seconds.
+    pub fn boxed(&mut self, r: &JobRef, box_s: u64) {
+        if let Some(a) = self.get_mut(r) {
+            a.box_s = box_s;
+        }
     }
 
     /// The hub's copy of R's log now ends at UPTO.
@@ -1135,5 +1147,21 @@ mod tests {
                 grace_until: 750
             }
         );
+    }
+
+    // [D] pure: the time box an attempt was offered with is kept on it, in the row the database keeps, and a row an older
+    // hub wrote has none
+    #[test]
+    fn an_attempt_keeps_the_box_it_was_offered() {
+        let mut c = running(0, false);
+        c.boxed(&r1(), 30);
+        let (_, a) = c.current("j1").expect("the attempt");
+        assert_eq!(a.box_s, 30);
+        let back: Attempt = serde_json::from_str(&serde_json::to_string(a).unwrap()).unwrap();
+        assert_eq!(back.box_s, 30, "the row round trip");
+        let mut old = serde_json::to_value(a).unwrap();
+        old.as_object_mut().unwrap().remove("box_s");
+        let old: Attempt = serde_json::from_value(old).unwrap();
+        assert_eq!(old.box_s, 0, "an older row");
     }
 }

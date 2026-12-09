@@ -41,6 +41,13 @@ pub enum RunnerState {
     Unproven {
         failed: Option<String>,
     },
+    /// Its health checks got no answer three times in a row since SINCE (a late probe, a late tool, no disk reading),
+    /// and none has answered since: its health is not known. Offered no job, for WHY (the last check's words), and no
+    /// strike: the next check that answers ends it.
+    Unanswered {
+        since: u64,
+        why: String,
+    },
 }
 
 /// What a runner accepts (per runner).
@@ -249,6 +256,7 @@ fn check(
         }
         RunnerState::Draining | RunnerState::Preempting => Some(WaitReason::DrainWaits),
         RunnerState::Unproven { .. } => Some(WaitReason::Unproven),
+        RunnerState::Unanswered { why, .. } => Some(WaitReason::Unanswered(why.clone())),
     };
     if let Some(r) = state {
         return Err((STAGE_STATE, r));
@@ -815,6 +823,13 @@ mod tests {
             (
                 RunnerState::Sleeping { since: 6 },
                 WaitReason::DesktopUnreachable { since: 6 },
+            ),
+            (
+                RunnerState::Unanswered {
+                    since: 7,
+                    why: "podman took longer than 30s".into(),
+                },
+                WaitReason::Unanswered("podman took longer than 30s".into()),
             ),
             (RunnerState::Draining, WaitReason::DrainWaits),
             (RunnerState::Preempting, WaitReason::DrainWaits),

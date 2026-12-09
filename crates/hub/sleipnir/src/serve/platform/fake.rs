@@ -146,6 +146,7 @@ impl Fake {
             missing: vec![Missing {
                 what: "fake item".into(),
                 fix: "nothing to do".into(),
+                late: false,
             }],
             gate: None,
         }
@@ -205,10 +206,10 @@ impl Platform for Fake {
     fn survives_link(&self) -> bool {
         true
     }
-    fn job_runner(&self) -> (Option<String>, Vec<String>) {
+    fn job_runner(&self) -> (Option<String>, Option<String>, Vec<String>) {
         let mut features = vec!["fake-feature".to_string()];
         features.extend(self.features.iter().cloned());
-        (None, features)
+        (None, None, features)
     }
     fn reservations(&self) -> Reservations {
         self.at("reservations");

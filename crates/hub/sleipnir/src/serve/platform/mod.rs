@@ -193,8 +193,9 @@ pub trait Platform: Send + Sync {
     fn contract(&self) -> Result<Facts, Vec<Missing>>;
     /// Whether attempts outlive the link (Linux: linger).
     fn survives_link(&self) -> bool;
-    /// What the job runner can't do here (none: it can), and the features it gives jobs.
-    fn job_runner(&self) -> (Option<String>, Vec<String>);
+    /// What the job runner can't do here (none: it can), what it could not find out in time (podman's `info` that took
+    /// longer than its bound: not known, so no refusal), and the features it gives jobs.
+    fn job_runner(&self) -> (Option<String>, Option<String>, Vec<String>);
     /// The reservations between schedulers on this machine.
     fn reservations(&self) -> Reservations;
     /// The start time of process PID, as the reservations compare it.

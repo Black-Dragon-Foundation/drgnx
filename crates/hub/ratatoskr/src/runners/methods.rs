@@ -383,6 +383,7 @@ fn map_fact(r: &runstav::methods::runners::Runner) -> vegvisir::RunnerFact {
         S::Draining | S::DrainingForUpgrade | S::Preempting | S::Sleeping => L::Subtle,
         S::NotConnected
         | S::Unproven { .. }
+        | S::Unanswered { .. }
         | S::OldProtocol { .. }
         | S::Benched { .. }
         | S::Copying { .. } => L::Out,
