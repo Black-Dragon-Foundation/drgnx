@@ -11,7 +11,11 @@ mod saman {
         pub struct Class;
 
         impl Class {
-            pub async fn run<F, T>(&'static self, _task: &'static str, f: F) -> crate::villa::Result<T>
+            pub async fn run<F, T>(
+                &'static self,
+                _task: &'static str,
+                f: F,
+            ) -> crate::villa::Result<T>
             where
                 F: FnOnce(&super::Blocking) -> T + Send + 'static,
                 T: Send + 'static,
