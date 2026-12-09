@@ -130,20 +130,26 @@ const AT: u64 = 100_000;
 
 /// A project of FILE with TEXT (and a `.env`), a run of CONFIG recorded as if: the probe `shortfall` on PROBE_LINE
 /// printing VALUE(i) for i in 0..N, a breakpoint stop at the POINT-th pass of POINT_LINE, one at END_LINE.
-fn fixture(
-    b: &saman::Blocking,
+async fn fixture(
     file: &str,
     text: &str,
     config: impl Fn(&Path) -> Value,
     lines: (u32, u32, u32),
     value: impl Fn(u32) -> String,
 ) -> Fixture {
-    fixture_at(b, file, text, config, lines, value, (N, POINT))
+    fixture_at(file, text, config, lines, value, (N, POINT)).await
+}
+
+/// [`tools`] under AT, made on a blocking thread (the tests run on a runtime).
+async fn tools_on(at: &Path) -> PathBuf {
+    let at = at.to_path_buf();
+    crate::clock::blocking(move |b| tools(b, &at))
+        .await
+        .unwrap()
 }
 
 /// [`fixture`] with N passes of the probe and the point's stop at pass POINT of its line.
-fn fixture_at(
-    b: &saman::Blocking,
+async fn fixture_at(
     file: &str,
     text: &str,
     config: impl Fn(&Path) -> Value,
@@ -159,15 +165,22 @@ fn fixture_at(
     let root = base.as_path().join("proj");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&root).unwrap();
-    eitri::fs::write(
-        b,
+    eitri::fs::write_async(
         root.join(file),
         text.replace("@ROOT@", &root.display().to_string()),
     )
+    .await
     .unwrap();
-    eitri::fs::write(b, root.join(".env"), "API_TOKEN=s3cr3t-value\n").unwrap();
+    eitri::fs::write_async(root.join(".env"), "API_TOKEN=s3cr3t-value\n")
+        .await
+        .unwrap();
     let checkpoints = base.as_path().join("checkpoints");
-    let tree = crate::timeline::snapshot::tree_now(b, &checkpoints, &root, &root, &[]).unwrap();
+    let (cp, r) = (checkpoints.clone(), root.clone());
+    let tree = crate::clock::blocking(move |b| {
+        crate::timeline::snapshot::tree_now(b, &cp, &r, &r, &[]).unwrap()
+    })
+    .await
+    .unwrap();
     let resolved = config(&root);
     let path = root.join(file).display().to_string();
     let (probe_line, point_line, end_line) = lines;
@@ -241,7 +254,7 @@ fn fixture_at(
         Arc::new(Sealed {
             env,
             path: std::env::split_paths(&path_env).collect(),
-            tools: tools(b, base.as_path()),
+            tools: tools_on(base.as_path()).await,
             groups: Some(groups.clone()),
         }),
         true,
@@ -255,6 +268,12 @@ fn fixture_at(
         events,
         resolved,
     }
+}
+
+/// FORKS' fork of ASK, asked on a blocking thread (it reads the recorded run).
+async fn fork_on(forks: &Forks, ask: Ask) -> villa::Result<Made> {
+    let forks = forks.clone();
+    crate::clock::blocking(move |b| forks.fork(b, ask)).await?
 }
 
 impl Fixture {
@@ -272,7 +291,7 @@ impl Fixture {
 
     /// Fork ASK, wait for it to finish: its last view.
     async fn fork(&self, ask: Ask) -> Value {
-        let Made::Fork(id) = self.forks.fork(ask).unwrap() else {
+        let Made::Fork(id) = fork_on(&self.forks, ask).await.unwrap() else {
             panic!("asked");
         };
         for _ in 0..1200 {
@@ -332,7 +351,8 @@ fn a_python_fork_replays_its_run_sealed() {
     saman::block_on_current(async move {
         let f = fixture("stock.py", PY, py_config, (5, 8, 24), |i| {
             ((i * 7) % 13).to_string()
-        });
+        })
+        .await;
         let v = f.fork(f.ask(Until::NextStop, f.resolved.clone())).await;
         assert_eq!(v["state"], json!("done"), "{v}");
         assert_eq!(
@@ -366,16 +386,22 @@ fn a_clock_fixture_shows_its_first_difference() {
     saman::block_on_current(async move {
         let f = fixture("stock.py", PY, py_config, (5, 8, 24), |i| {
             ((i * 7) % 13).to_string()
-        });
+        })
+        .await;
         let mut resolved = f.resolved.clone();
         resolved["env"] = json!({"FIXTURE_CLOCK": "1"});
         // the configuration resolves differently: refused, never a fork of another run
-        assert!(f.forks.fork(f.ask(Until::Exit, resolved)).is_err());
+        assert!(
+            fork_on(&f.forks, f.ask(Until::Exit, resolved))
+                .await
+                .is_err()
+        );
         // the run's own configuration with the clock in the program: the hits differ
         let clock = PY.replace(r#"os.environ.get("FIXTURE_CLOCK") == "1""#, "True");
         let g = fixture("stock.py", &clock, py_config, (5, 8, 24), |i| {
             ((i * 7) % 13).to_string()
-        });
+        })
+        .await;
         let v = g.fork(g.ask(Until::Exit, g.resolved.clone())).await;
         assert_eq!(v["state"], json!("done"), "{v}");
         assert_eq!(v["matched"]["of"], json!(20), "{v}");
@@ -406,7 +432,8 @@ fn a_js_fork_replays_its_run_sealed() {
     saman::block_on_current(async move {
         let f = fixture("stock.js", JS, js_config, (3, 7, 9), |i| {
             ((i * 7) % 13).to_string()
-        });
+        })
+        .await;
         let v = f.fork(f.ask(Until::NextStop, f.resolved.clone())).await;
         assert_eq!(v["state"], json!("done"), "{v}");
         assert_eq!(
@@ -429,7 +456,8 @@ fn a_python_trace_sees_its_injected_env_and_file() {
         let text = format!("{PY_SEES}{PY}");
         let f = fixture("stock.py", &text, py_config, (6, 9, 25), |i| {
             ((i * 7) % 13).to_string()
-        });
+        })
+        .await;
         let g = f
             .forks
             .trace(
@@ -492,7 +520,12 @@ impl super::origin::Replay for Traces {
                 )
                 .await
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            super::origin::read_trace(&t.path, &root)
+            // the tree stays (T is its guard) until the records are read
+            let path = t.path.clone();
+            let traced =
+                crate::clock::blocking(move |b| super::origin::read_trace(b, &path, &root)).await?;
+            drop(t);
+            traced
         })
     }
 
@@ -525,7 +558,8 @@ fn a_python_trail_is_traced_in_sealed_replays() {
             (15, 16, 23),
             |_| "16".into(),
             (1, 1),
-        );
+        )
+        .await;
         let r = Traces {
             forks: f.forks.clone(),
             resolved: f.resolved.clone(),
@@ -585,7 +619,8 @@ fn a_js_trail_is_traced_by_logpoints_in_sealed_replays() {
             (16, 17, 22),
             |_| "16".into(),
             (1, 1),
-        );
+        )
+        .await;
         let r = Traces {
             forks: f.forks.clone(),
             resolved: f.resolved.clone(),
@@ -639,7 +674,8 @@ fn python_runs_in_bisect_slots_report_a_probe_and_an_exception() {
     saman::block_on_current(async move {
         let f = fixture("stock.py", PY, py_config, (5, 8, 24), |i| {
             ((i * 7) % 13).to_string()
-        });
+        })
+        .await;
         let slots = f._dir.path().join("runs/debug-forks/slots/b1");
         // slot 1: the project as it is; the probe's values, the program's exit
         let one = slots.join("s1");
@@ -787,16 +823,21 @@ fn a_recorded_python_run_is_forked_end_to_end() {
             d.path().join("runs"),
             d.path().join("checkpoints"),
         ));
-        rec.probes(&root_s, |p| {
-            p.apply(super::probes::Op::Result {
-                path: path.clone(),
-                line: 4,
-                expr: "shortfall".into(),
-                text: text.clone(),
-                lang: super::probes::Lang::Python,
+        let (r, p, t) = (root_s.clone(), path.clone(), text.clone());
+        super::tests_record::on_rec(&rec, move |b, rec| {
+            rec.probes(b, &r, |probes| {
+                probes
+                    .apply(super::probes::Op::Result {
+                        path: p,
+                        line: 4,
+                        expr: "shortfall".into(),
+                        text: t,
+                        lang: super::probes::Lang::Python,
+                    })
+                    .unwrap()
             })
-            .unwrap()
-        });
+        })
+        .await;
         // the project's breakpoint store: sessions start from it
         dbg.breakpoints(
             &root_s,
@@ -873,9 +914,15 @@ fn a_recorded_python_run_is_forked_end_to_end() {
             crate::clock::sleep(Duration::from_millis(100)).await;
         }
         assert!(ended(), "the run did not end");
-        let runs = rec.list(&root_s);
-        assert_eq!(runs.len(), 1);
-        let info = rec.run(&runs[0].id).unwrap();
+        let r = root_s.clone();
+        let (listed, info) = super::tests_record::on_rec(&rec, move |b, rec| {
+            let runs = rec.list(b, &r);
+            let info = runs.first().and_then(|m| rec.run(b, &m.id));
+            (runs.len(), info)
+        })
+        .await;
+        assert_eq!(listed, 1);
+        let info = info.unwrap();
         assert_eq!(info.hits.len(), N as usize);
         assert_eq!(info.stops.len(), 1);
 
@@ -900,23 +947,21 @@ fn a_recorded_python_run_is_forked_end_to_end() {
             Arc::new(Sealed {
                 env,
                 path: std::env::split_paths(&path_env).collect(),
-                tools: tools(d.path()),
+                tools: tools_on(d.path()).await,
                 groups: None,
             }),
             true,
         );
-        let Made::Fork(fork) = forks
-            .fork(Ask {
-                run: info.id.clone(),
-                at: At::Stop(info.stops[0].index),
-                change: Change::Nothing,
-                until: Until::Exit,
-                confirm: false,
-                anyway: false,
-                resolved,
-            })
-            .unwrap()
-        else {
+        let asked = Ask {
+            run: info.id.clone(),
+            at: At::Stop(info.stops[0].index),
+            change: Change::Nothing,
+            until: Until::Exit,
+            confirm: false,
+            anyway: false,
+            resolved,
+        };
+        let Made::Fork(fork) = fork_on(&forks, asked).await.unwrap() else {
             panic!("asked");
         };
         let mut v = Value::Null;
@@ -953,7 +998,8 @@ fn debug_fork_start() {
             (5, 8, 24),
             |i| ((i * 7) % 13).to_string(),
             (N, 1),
-        );
+        )
+        .await;
         let mut took = vec![];
         for _ in 0..10 {
             let t0 = crate::clock::now();
@@ -999,7 +1045,8 @@ async fn a_late_pass(
         lines,
         |i| ((i * 7) % 13).to_string(),
         (300, 200),
-    );
+    )
+    .await;
     let t0 = crate::clock::now();
     let v = f.fork(f.ask(Until::NextStop, f.resolved.clone())).await;
     let took = t0.elapsed();

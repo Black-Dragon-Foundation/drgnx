@@ -15,6 +15,13 @@ fn add(path: &str, line: u32) -> Op {
     }
 }
 
+/// The store saved at FILE, opened on a blocking thread (a test on a runtime).
+async fn opened(file: std::path::PathBuf) -> Store {
+    crate::clock::blocking(move |b| Store::open(b, Some(file)))
+        .await
+        .unwrap()
+}
+
 fn ids(s: &Store, path: &str) -> Vec<u64> {
     s.view(path)["breakpoints"]
         .as_array()
@@ -295,7 +302,7 @@ fn the_store_survives_the_hub_and_writes_atomically() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("bps.json");
         {
-            let mut s = Store::open(Some(file.clone()));
+            let mut s = opened(file.clone()).await;
             s.apply(add("/p/a.py", 5));
             s.apply(Op::Edit {
                 id: 1,
@@ -317,7 +324,7 @@ fn the_store_survives_the_hub_and_writes_atomically() {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("bps.json")]);
-        let mut s = Store::open(Some(file));
+        let mut s = opened(file).await;
         assert_eq!(bp(&s, "/p/a.py", 1)["condition"], "x");
         assert_eq!(
             s.send_list("d1", "/p/a.py"),
@@ -336,7 +343,7 @@ fn a_damaged_file_starts_empty_and_is_kept_aside() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("bps.json");
         eitri::fs::write_async(&file, "{not json").await.unwrap();
-        let mut s = Store::open(Some(file.clone()));
+        let mut s = opened(file.clone()).await;
         assert!(s.paths().is_empty());
         assert!(dir.path().join("bps.json.damaged").exists());
         s.apply(add("/p/a.py", 1));
@@ -628,7 +635,7 @@ fn a_save_that_waits_on_the_disk_holds_no_worker() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("bps.json");
         let path = file.clone();
-        let mut store = Store::open(Some(file.clone()));
+        let mut store = opened(file.clone()).await;
         // the disk is held from here: the load is done, the save waits
         let slow = eitri::fs::disk::slow(&file);
         let applied = crate::clock::spawn("debug:test-save", async move {
@@ -642,9 +649,13 @@ fn a_save_that_waits_on_the_disk_holds_no_worker() {
         // the disk answers: the write waiting on it goes on and the file lands
         slow.reached();
         slow.release();
-        let written = skuld::wait_until("the file lands", 30, || {
-            eitri::fs::read_to_string(&path).ok()
-        });
+        let written = crate::clock::blocking(move |b| {
+            skuld::wait_until("the file lands", 30, || {
+                eitri::fs::read_to_string(b, &path).ok()
+            })
+        })
+        .await
+        .unwrap();
         assert!(written.contains("a.py"), "{written}");
     })
 }

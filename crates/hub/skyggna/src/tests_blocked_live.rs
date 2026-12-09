@@ -138,9 +138,9 @@ async fn ended(ev: &Events) {
     panic!("the session did not end");
 }
 
-fn write(b: &saman::Blocking, dir: &Path, name: &str, text: &str) -> PathBuf {
+async fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
     let p = dir.join(name);
-    eitri::fs::write(b, &p, text).unwrap();
+    eitri::fs::write_async(&p, text).await.unwrap();
     p
 }
 
@@ -217,7 +217,7 @@ async fn run(
             crate::clock::sleep(Duration::from_millis(20)).await;
         }
     }
-    let held = listeners();
+    let held = crate::clock::blocking(listeners).await.unwrap();
     d.control(
         &sid,
         Op::Stop {
@@ -252,12 +252,14 @@ fn debugpy_stops_in_a_subprocess_with_every_listener_in_the_block() {
         &dir,
         "parent.py",
         "import subprocess, sys, os\nsubprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'child.py')], check=True)\n",
-    );
+    )
+    .await;
     let child = write(
         &dir,
         "child.py",
         "total = 0\nfor i in range(5):\n    total += i\nprint(total)\n",
-    );
+    )
+    .await;
     let python = std::env::var("DRGNX_DEBUG_LIVE_PYTHON").unwrap_or_else(|_| "python3".into());
     let config = json!({"type": "debugpy", "request": "launch", "name": "py",
                         "program": dir.join("parent.py"), "cwd": dir, "justMyCode": true});
@@ -290,12 +292,14 @@ fn js_debug_stops_in_a_child_forked_at_once_with_every_listener_in_the_block() {
         &dir,
         "parent.js",
         "const c = require('child_process').fork(require('path').join(__dirname, 'child.js'));\nc.on('exit', (code) => process.exit(code ?? 0));\n",
-    );
+    )
+    .await;
     let child = write(
         &dir,
         "child.js",
         "let total = 0;\nfor (let i = 0; i < 5; i++) total += i;\nconsole.log(total);\n",
-    );
+    )
+    .await;
     let js = std::env::var("DRGNX_DEBUG_LIVE_JS_DEBUG")
         .unwrap_or_else(|_| "/opt/js-debug/src/dapDebugServer.js".into());
     let config = json!({"type": "pwa-node", "request": "launch", "name": "js",
@@ -341,17 +345,20 @@ fn a_child_past_the_blocks_ports_runs_without_the_debugger_and_says_so() {
         "const cp = require('child_process'), path = require('path');\n\
          const a = cp.fork(path.join(__dirname, 'child.js'));\n\
          a.once('message', () => cp.fork(path.join(__dirname, 'second.js')));\n",
-    );
+    )
+    .await;
     let child = write(
         &dir,
         "child.js",
         "process.send('up');\nlet total = 0;\nfor (let i = 0; i < 5; i++) total += i;\nconsole.log(total);\n",
-    );
+    )
+    .await;
     write(
         &dir,
         "second.js",
         "require('fs').writeFileSync(require('path').join(__dirname, 'second.out'), String(require('inspector').url()));\n",
-    );
+    )
+    .await;
     let js = std::env::var("DRGNX_DEBUG_LIVE_JS_DEBUG")
         .unwrap_or_else(|_| "/opt/js-debug/src/dapDebugServer.js".into());
     let config = json!({"type": "pwa-node", "request": "launch", "name": "js",

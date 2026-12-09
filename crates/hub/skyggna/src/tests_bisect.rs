@@ -178,6 +178,14 @@ fn history(b: &saman::Blocking, d: &Path) -> (PathBuf, PathBuf, Vec<Candidate>) 
     (root, src, out)
 }
 
+/// [`history`] under D, made on a blocking thread (the tests run on a runtime).
+async fn made(d: &Path) -> (PathBuf, PathBuf, Vec<Candidate>) {
+    let d = d.to_path_buf();
+    crate::clock::blocking(move |b| history(b, &d))
+        .await
+        .unwrap()
+}
+
 #[derive(Default)]
 struct Events(Mutex<Vec<Value>>);
 impl bisect::Sink for Events {
@@ -191,7 +199,7 @@ async fn run(
     slots: usize,
 ) -> (Ending, Arc<Script>, Arc<Events>, PathBuf, tempfile::TempDir) {
     let d = tempfile::tempdir().unwrap();
-    let (root, src, states) = history(d.path());
+    let (root, src, states) = made(d.path()).await;
     let work = d.path().join("bisect");
     let script = Script::new(table);
     let events = Arc::new(Events::default());
@@ -292,7 +300,7 @@ fn a_predicate_that_disagrees_with_itself_is_reported_flaky() {
 fn cancel_stops_the_runs() {
     saman::block_on_current(async move {
         let d = tempfile::tempdir().unwrap();
-        let (root, src, states) = history(d.path());
+        let (root, src, states) = made(d.path()).await;
         let hold = Arc::new(tokio::sync::Notify::new());
         let script = Arc::new(Script {
             hold: Some(hold.clone()),
@@ -335,8 +343,13 @@ fn narrowing_a_step_of_several_hunks_on_real_trees() {
         eitri::fs::write_async(src.join("b.py"), "z = 0\n")
             .await
             .unwrap();
-        let good =
-            crate::timeline::snapshot::take_kept(&root, &src, "t", "refs/drgnx/test/g").unwrap();
+        let kept = |name: &'static str| {
+            let (root, src) = (root.clone(), src.clone());
+            crate::clock::blocking(move |b| {
+                crate::timeline::snapshot::take_kept(b, &root, &src, "t", name).unwrap()
+            })
+        };
+        let good = kept("refs/drgnx/test/g").await.unwrap();
         // three hunks: two in a.py, one in b.py; only `LIMIT` in b.py breaks it
         eitri::fs::write_async(
             src.join("a.py"),
@@ -347,15 +360,19 @@ fn narrowing_a_step_of_several_hunks_on_real_trees() {
         eitri::fs::write_async(src.join("b.py"), "z = 0\nLIMIT = 0\n")
             .await
             .unwrap();
-        let bad =
-            crate::timeline::snapshot::take_kept(&root, &src, "t", "refs/drgnx/test/b").unwrap();
+        let bad = kept("refs/drgnx/test/b").await.unwrap();
         let stage = Stage::new(root, src, d.path().join("bisect"));
-        let hunks = stage.hunks(&good, &bad).unwrap();
+        let (st, g, bd) = (stage.clone(), good.clone(), bad.clone());
+        let hunks = crate::clock::blocking(move |b| st.hunks(b, &g, &bd).unwrap())
+            .await
+            .unwrap();
         assert_eq!(hunks.len(), 3);
         let picked = bisect::narrow(&stage, &good, &hunks, |dir: PathBuf| {
-            let b = eitri::fs::read_to_string(dir.join("b.py")).unwrap_or_default();
             Box::pin(async move {
-                if b.contains("LIMIT") {
+                let text = eitri::fs::read_to_string_async(dir.join("b.py"))
+                    .await
+                    .unwrap_or_default();
+                if text.contains("LIMIT") {
                     Outcome::Bad
                 } else {
                     Outcome::Good

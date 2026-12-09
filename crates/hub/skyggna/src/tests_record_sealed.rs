@@ -5,7 +5,7 @@ use super::Debug;
 use super::record::{Launch, Opts, Runs};
 use super::runkey::{KeyStore, Memory, MemoryState};
 use super::session::{Op, Request, Start};
-use super::tests_record::{Events, Mocks, NoTerms, Store, until};
+use super::tests_record::{Events, Mocks, NoTerms, Store, on_rec, until};
 use serde_json::json;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -92,11 +92,13 @@ async fn record_into(
     let rec = dbg.records().unwrap();
     // its stops and its end are recorded off the workers: all of them now
     rec.written().await;
-    let run = rec
-        .list(&root)
-        .first()
-        .map(|m| m.id.clone())
-        .unwrap_or_default();
+    let run = on_rec(&rec, move |b, rec| {
+        rec.list(b, &root)
+            .first()
+            .map(|m| m.id.clone())
+            .unwrap_or_default()
+    })
+    .await;
     (ev, dbg, run)
 }
 
@@ -141,9 +143,14 @@ fn a_run_is_sealed_on_disk_and_reads_back_after_a_restart() {
             "the key is made on the first recording"
         );
         let rec = dbg.records().unwrap();
-        let stop = rec.run(&run).unwrap().stops[0].index;
+        let r = run.clone();
+        let (stop, past) = on_rec(&rec, move |b, rec| {
+            let stop = rec.run(b, &r).unwrap().stops[0].index;
+            (stop, rec.past_stop(b, &r, stop, None).unwrap())
+        })
+        .await;
         assert_eq!(
-            rec.past_stop(&run, stop, None).unwrap()["capture"]["scopes"][0]["variables"][0]["value"],
+            past["capture"]["scopes"][0]["variables"][0]["value"],
             MARKER
         );
         // nothing on disk holds it: not the run file, its index, nor the run's record
@@ -163,10 +170,16 @@ fn a_run_is_sealed_on_disk_and_reads_back_after_a_restart() {
         opts.key = key.clone();
         let rec2 = dbg2.record_into(opts);
         rec2.unlock().await.unwrap();
-        let info = rec2.run(&run).unwrap();
+        let (info, past) = on_rec(&rec2, move |b, rec| {
+            (
+                rec.run(b, &run).unwrap(),
+                rec.past_stop(b, &run, stop, None).unwrap(),
+            )
+        })
+        .await;
         assert_eq!(info.start["inputs"][0]["value"], MARKER);
         assert_eq!(
-            rec2.past_stop(&run, stop, None).unwrap()["capture"]["scopes"][0]["variables"][0]["value"],
+            past["capture"]["scopes"][0]["variables"][0]["value"],
             MARKER
         );
         assert_eq!(saman::lock(&key.state).made, 1, "no second key");
@@ -220,7 +233,11 @@ fn with_the_key_gone_runs_cannot_be_read_and_prune_still_works() {
     saman::block_on_paused(async move {
         let d = tempfile::tempdir().unwrap();
         let (_, dbg, run) = record_one(d.path(), memory(|_| {})).await;
-        let stop = dbg.records().unwrap().run(&run).unwrap().stops[0].index;
+        let r = run.clone();
+        let stop = on_rec(&dbg.records().unwrap(), move |b, rec| {
+            rec.run(b, &r).unwrap().stops[0].index
+        })
+        .await;
         // the keyring lost its key: a new, empty one
         let dbg2 = Debug::new(Arc::new(Events::default()), Arc::new(NoTerms));
         let mut opts = Opts::new(d.path().join("runs"), d.path().join("checkpoints"));
@@ -228,13 +245,23 @@ fn with_the_key_gone_runs_cannot_be_read_and_prune_still_works() {
         let rec2 = dbg2.record_into(opts);
         annall::done(rec2.unlock().await, "tests_record_sealed");
         let root = d.path().join("proj").to_string_lossy().into_owned();
+        let r = run.clone();
+        let (listed, past, got, info) = on_rec(&rec2, move |b, rec| {
+            (
+                rec.list(b, &root).len(),
+                rec.past_stop(b, &r, stop, None),
+                rec.get(b, &r, 0, 50),
+                rec.run(b, &r),
+            )
+        })
+        .await;
         // still listed (its record's plain fields), never read
-        assert_eq!(rec2.list(&root).len(), 1);
-        let e = rec2.past_stop(&run, stop, None).unwrap_err();
+        assert_eq!(listed, 1);
+        let e = past.unwrap_err();
         assert!(e.message().contains("cannot be read"), "{e}");
-        let e = rec2.get(&run, 0, 50).unwrap_err();
+        let e = got.unwrap_err();
         assert!(e.message().contains("cannot be read"), "{e}");
-        assert!(rec2.run(&run).is_none());
+        assert!(info.is_none());
         // retention goes on: 15 days after its end the run goes
         let now = crate::clock::wall_secs() + 15.0 * 86400.0;
         assert_eq!(rec2.prune(now).await, [run]);
@@ -278,26 +305,37 @@ fn a_sent_run_opens_with_its_code_read_only_under_the_other_keyring() {
             .await;
         assert!(got.is_ok(), "{got:?}");
         let id = got.unwrap();
-        let info = rec2.run(&id).unwrap();
+        let r2 = root2.clone();
+        let (info, past, meta, text) = on_rec(&rec2, move |b, rec| {
+            let info = rec.run(b, &id).unwrap();
+            let past = rec.past_stop(b, &id, info.stops[0].index, None).unwrap();
+            // the files that ran came along: the snapshot is the recipient's now
+            let text = info.snapshot.as_ref().map(|snap| {
+                crate::timeline::snapshot::blob(
+                    b,
+                    &snap.checkpoints,
+                    &snap.source,
+                    &snap.tree,
+                    "app.py",
+                )
+                .unwrap()
+            });
+            (info, past, rec.list(b, &r2), text)
+        })
+        .await;
         assert_eq!(info.root, root2);
         let stop = &info.stops[0];
         // its paths are the recipient's project's
         assert_eq!(stop.path, root_b.join("app.py").display().to_string());
         assert_eq!(
-            rec2.past_stop(&id, stop.index, None).unwrap()["capture"]["scopes"][0]["variables"][0]
-                ["value"],
+            past["capture"]["scopes"][0]["variables"][0]["value"],
             MARKER
         );
-        let meta = rec2.list(&root2);
         assert_eq!(meta.len(), 1);
         assert!(meta[0].imported.is_some(), "{:?}", meta[0]);
-        // the files that ran came along: the snapshot is the recipient's now
         let snap = info.snapshot.expect("the launch snapshot");
         assert_eq!(snap.source, root_b);
-        let text =
-            crate::timeline::snapshot::blob(&snap.checkpoints, &snap.source, &snap.tree, "app.py")
-                .unwrap();
-        assert_eq!(text, b"x = 1\n");
+        assert_eq!(text.unwrap(), b"x = 1\n");
         // nothing of it is in plain text in the recipient's runs either
         for (name, bytes) in files(&b.join("runs")) {
             assert!(

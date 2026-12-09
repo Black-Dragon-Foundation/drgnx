@@ -27,7 +27,8 @@ impl Replay for Direct {
             if old {
                 return Ok(Traced::Old("3.11".into()));
             }
-            Ok(Traced::Records(run_traced(&dir, script, &watch)))
+            let recs = crate::clock::blocking(move |b| run_traced(b, &dir, script, &watch)).await?;
+            Ok(Traced::Records(recs))
         })
     }
 

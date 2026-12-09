@@ -151,17 +151,19 @@ fn the_steps_run_in_order_and_the_first_failure_stops_the_rest() {
 
 #[test]
 fn a_pre_launch_task_comes_from_the_roots_tasks_json() {
-    saman::block_on_current(async move {
+    saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir(d.path().join(".vscode")).unwrap();
-        eitri::fs::write_async(
-        d.path().join(".vscode/tasks.json"),
-        r#"{"tasks": [{"label": "build", "type": "process", "command": "/bin/sh",
+        eitri::fs::write(
+            b,
+            d.path().join(".vscode/tasks.json"),
+            r#"{"tasks": [{"label": "build", "type": "process", "command": "/bin/sh",
                         "args": ["-c", "echo built > out"], "options": {"cwd": "${workspaceFolder}/sub"}}]}"#,
-    ).await
-    .unwrap();
+        )
+        .unwrap();
         std::fs::create_dir(d.path().join("sub")).unwrap();
         let steps = tasks::before_launch(
+            b,
             d.path(),
             &json!({"preLaunchTask": "build"}),
             Os::Linux,
@@ -172,11 +174,12 @@ fn a_pre_launch_task_comes_from_the_roots_tasks_json() {
         assert_eq!(steps[0].cwd, d.path().join("sub"));
         // no preLaunchTask, nothing to run; one that names no task in a missing file: an error naming it
         assert!(
-            tasks::before_launch(d.path(), &json!({}), Os::Linux, &|s| Ok(s.into()))
+            tasks::before_launch(b, d.path(), &json!({}), Os::Linux, &|s| Ok(s.into()))
                 .unwrap()
                 .is_empty()
         );
         let e = tasks::before_launch(
+            b,
             Path::new("/nonexistent"),
             &json!({"preLaunchTask": "x"}),
             Os::Linux,
@@ -188,6 +191,7 @@ fn a_pre_launch_task_comes_from_the_roots_tasks_json() {
             "{e}"
         );
     })
+    .unwrap();
 }
 
 #[test]

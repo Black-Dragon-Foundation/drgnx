@@ -301,15 +301,17 @@ fn meta(id: &str, root: &str, ended_days_ago: Option<f64>, now: f64) -> RunMeta 
     }
 }
 
-fn put_run(b: &saman::Blocking, dir: &Path, m: &RunMeta, bytes: usize) {
+async fn put_run(dir: &Path, m: &RunMeta, bytes: usize) {
     std::fs::create_dir_all(dir).unwrap();
-    eitri::fs::write(
-        b,
+    eitri::fs::write_async(
         dir.join(format!("{}.json", m.id)),
         serde_json::to_string(m).unwrap(),
     )
+    .await
     .unwrap();
-    eitri::fs::write(b, dir.join(format!("{}.drun", m.id)), vec![0u8; bytes]).unwrap();
+    eitri::fs::write_async(dir.join(format!("{}.drun", m.id)), vec![0u8; bytes])
+        .await
+        .unwrap();
 }
 
 #[test]
@@ -337,7 +339,7 @@ fn runs_are_kept_14_days_unless_pinned_or_their_task_is_open() {
             (open, 10),
             (closed, 10),
         ] {
-            put_run(&runs, &m, b);
+            put_run(&runs, &m, b).await;
         }
         let rec = record::Records::new(opts, Arc::new(Events::default()));
         let mut gone = rec.prune(now).await;
@@ -362,10 +364,10 @@ fn a_project_past_its_cap_loses_its_oldest_runs() {
         for (i, id) in ["r1", "r2", "r3", "r4"].iter().enumerate() {
             let mut m = meta(id, "/p", Some(1.0), now);
             m.started = now - 86400.0 + i as f64;
-            put_run(&runs, &m, 100);
+            put_run(&runs, &m, 100).await;
         }
         // another project's runs count for it alone
-        put_run(&runs, &meta("q1", "/q", Some(1.0), now), 200);
+        put_run(&runs, &meta("q1", "/q", Some(1.0), now), 200).await;
         let rec = record::Records::new(opts, Arc::new(Events::default()));
         let mut gone = rec.prune(now).await;
         gone.sort();
@@ -426,6 +428,15 @@ impl Launcher for Mocks {
     }
 }
 
+/// F with REC and a blocking thread's token (the clock's blocking pool): the sync reads of a test on a runtime.
+pub(super) async fn on_rec<R: Send + 'static>(
+    rec: &Arc<record::Records>,
+    f: impl FnOnce(&saman::Blocking, &record::Records) -> R + Send + 'static,
+) -> R {
+    let rec = Arc::clone(rec);
+    crate::clock::blocking(move |b| f(b, &rec)).await.unwrap()
+}
+
 pub(super) async fn until(what: &str, mut cond: impl FnMut() -> bool) {
     for _ in 0..2000 {
         if cond() {
@@ -472,16 +483,21 @@ fn a_run_is_recorded_against_the_files_that_ran() {
         opts.store = store.clone();
         let rec = dbg.record_into(opts);
         // "Probe the result" of line 1: the probe sits on line 2
-        rec.probes(&root, |p| {
-            p.apply(super::probes::Op::Result {
-                path: path.clone(),
-                line: 1,
-                expr: "shortfall".into(),
-                text: eitri::fs::read_to_string(&file).unwrap(),
-                lang: super::probes::Lang::Python,
+        let (r, p, f) = (root.clone(), path.clone(), file.clone());
+        on_rec(&rec, move |b, rec| {
+            rec.probes(b, &r, |probes| {
+                probes
+                    .apply(super::probes::Op::Result {
+                        path: p,
+                        line: 1,
+                        expr: "shortfall".into(),
+                        text: eitri::fs::read_to_string(b, &f).unwrap(),
+                        lang: super::probes::Lang::Python,
+                    })
+                    .unwrap()
             })
-            .unwrap()
-        });
+        })
+        .await;
 
         let mut script = vec![
             json!({"expect": "initialize", "ok": {"supportsConfigurationDoneRequest": true, "supportsLogPoints": true}}),
@@ -572,11 +588,23 @@ fn a_run_is_recorded_against_the_files_that_ran() {
         // the hub picked a PYTHONHASHSEED and kept it
         let seed = last.hash_seed.unwrap();
         assert!(seed > 0);
-        let runs = rec.list(&root);
+        let other_path = other.to_string_lossy().into_owned();
+        let (runs, info, past, past4, other_past, strip) = on_rec(&rec, move |b, rec| {
+            let runs = rec.list(b, &root);
+            let run = runs[0].id.clone();
+            (
+                runs.clone(),
+                rec.run(b, &run),
+                rec.past_stop(b, &run, 3, None),
+                rec.past_stop(b, &run, 4, None),
+                rec.past_stop(b, &run, 3, Some(&other_path)),
+                rec.get(b, &run, 0, 50),
+            )
+        })
+        .await;
         assert_eq!(runs.len(), 1);
-        let run = runs[0].id.clone();
 
-        let info = rec.run(&run).unwrap();
+        let info = info.unwrap();
         assert_eq!(info.adapter_id, "debugpy");
         assert_eq!(info.request, "launch");
         assert!(info.snapshot.is_some());
@@ -599,7 +627,7 @@ fn a_run_is_recorded_against_the_files_that_ran() {
         assert!(info.to_stop_ms.is_some());
 
         // a past stop: its capture and the file as it ran
-        let past = rec.past_stop(&run, 3, None).unwrap();
+        let past = past.unwrap();
         assert_eq!(past["capture"]["scopes"][0]["variables"][0]["value"], "16");
         assert_eq!(
             past["source"]["text"],
@@ -611,13 +639,11 @@ fn a_run_is_recorded_against_the_files_that_ran() {
             json!([{"graph": "h1", "nodes": [], "n": 2}, {"graph": "h2", "nodes": []}]),
             "the graphs read at the stop"
         );
-        assert_eq!(rec.past_stop(&run, 4, None).unwrap()["heaps"], json!([]));
-        let other_past = rec
-            .past_stop(&run, 3, Some(&other.to_string_lossy()))
-            .unwrap();
+        assert_eq!(past4.unwrap()["heaps"], json!([]));
+        let other_past = other_past.unwrap();
         assert_eq!(other_past["source"]["not_what_ran"], true);
         // the strip: stops and the probe's lane
-        let strip = rec.get(&run, 0, 50).unwrap();
+        let strip = strip.unwrap();
         assert_eq!(strip["total"], 2);
         assert_eq!(strip["lanes"][0]["hits"].as_array().unwrap().len(), 3);
         // the events
@@ -636,9 +662,15 @@ fn an_unknown_run_is_refused() {
             Opts::new(d.path().join("runs"), d.path().join("cp")),
             Arc::new(Events::default()),
         );
-        assert!(rec.get("../../etc/passwd", 0, 10).is_err());
-        assert!(rec.past_stop("r1", 1, None).is_err());
-        assert!(rec.run("nope").is_none());
+        let (get, past, run) = on_rec(&rec, |b, rec| {
+            (
+                rec.get(b, "../../etc/passwd", 0, 10).is_err(),
+                rec.past_stop(b, "r1", 1, None).is_err(),
+                rec.run(b, "nope").is_none(),
+            )
+        })
+        .await;
+        assert!(get && past && run, "{get} {past} {run}");
     })
 }
 
@@ -700,7 +732,8 @@ fn a_run_write_that_waits_on_the_disk_holds_no_worker() {
                 .any(|e| e["stop"]["reason"] == "breakpoint")
         })
         .await;
-        let run = rec.list(&root)[0].id.clone();
+        let r = root.clone();
+        let run = on_rec(&rec, move |b, rec| rec.list(b, &r)[0].id.clone()).await;
         let drun = runs.join(format!("{run}.drun"));
         let slow = eitri::fs::disk::slow(&drun);
         // the step's stop is written to the run file, which waits for the disk

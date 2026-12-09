@@ -456,9 +456,16 @@ fn the_parts_of_an_adapter_say_what_is_pinned_and_what_is_installed() {
             install: Some(recipe.clone()),
             not_built_in: false,
         };
-        let status = |tools: &Path| adapters::parts(&a, tools);
+        let status = |tools: &Path| {
+            let (a, tools) = (a.clone(), tools.to_path_buf());
+            async move {
+                crate::clock::blocking(move |b| adapters::parts(b, &a, &tools))
+                    .await
+                    .unwrap()
+            }
+        };
         assert_eq!(
-            status(&tools),
+            status(&tools).await,
             [
                 PartStatus {
                     part: "jv".into(),
@@ -482,7 +489,7 @@ fn the_parts_of_an_adapter_say_what_is_pinned_and_what_is_installed() {
             .await
             .unwrap();
         std::fs::create_dir_all(tools.join("jdk")).unwrap();
-        let s = status(&tools);
+        let s = status(&tools).await;
         assert_eq!(s[0].installed.as_deref(), Some("0.53.1"));
         assert_eq!(s[1].installed.as_deref(), Some("unknown"));
     })
