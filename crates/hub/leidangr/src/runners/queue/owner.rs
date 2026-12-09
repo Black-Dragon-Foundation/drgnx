@@ -99,10 +99,9 @@ pub(super) fn serve(
     out: mpsc::UnboundedSender<Out>,
     mut core: Core,
 ) {
-    // held until the restore has run
+    // held until the restore has run (`Core::restored`)
     let mut held: Vec<Msg> = vec![];
     let mut held_holds: Vec<Hold> = vec![];
-    let mut restored = false;
     // the checks whose end the job layer has been given and has not acknowledged
     let mut sent: BTreeSet<String> = BTreeSet::new();
     let (base, mut limit) = (crate::clock::now(), RebuildLimit::default());
@@ -112,7 +111,7 @@ pub(super) fn serve(
     }) = inbox.batch(BATCH)
     {
         let Some(q) = weak.upgrade() else { return };
-        if !restored {
+        if !core.restored {
             // a stop needs no restore: what is held is dropped, and each ask in it gets `Cancelled`
             if msgs.iter().any(|m| matches!(m, Msg::Stop)) {
                 return;
@@ -149,7 +148,7 @@ pub(super) fn serve(
             all.append(&mut rest);
             msgs = all;
             holds.append(&mut held_holds);
-            restored = true;
+            core.restored = true;
             q.held.store(0, Ordering::SeqCst);
         }
         // a panic in one batch: the asker of its message gets an error (its reply is dropped), the state is built again
@@ -186,7 +185,8 @@ pub(super) fn serve(
                     return;
                 }
                 if built.unwrap_or(false) {
-                    restored = false;
+                    // the fresh state waits for the restart story again
+                    core.restored = false;
                     held.clear();
                     held_holds.clear();
                     q.held.store(0, Ordering::SeqCst);

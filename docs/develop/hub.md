@@ -5022,7 +5022,10 @@ state.
   owner decides from comes back as `Msg::FileDone`: a requeue whose suite reads rows is two transitions (the log is
   kept and read, then the owner records the rows and decides the requeue or the end). The outcome of that second
   transition is the owner's own: it goes in that turn's output, after the ack of the batch that holds the rows' write
-  and the transition, never into a later tick and never from a read of the rows back. What the job layer
+  and the transition, never into a later tick and never from a read of the rows back. Before the restore the owner runs
+  only setups and acks and holds every other message, `Msg::FileDone` too (`Core::restored`); a hub restores before any
+  link event, so only a hand-fed test can meet it, and its door (`Queue::try_on_link`) refuses such an event at once with
+  "the queue is not restored", never a job that waits for ever. What the job layer
   gets, the restore's answer and the rebuild's word go through the same thread, after the file work decided before
   them. `Queue::flush` waits in the gate for the ack of the last batch sent.
 

@@ -31,6 +31,10 @@ pub(super) fn block<F: Future>(fut: F) -> F::Output {
     panic!("the queue's owner did not answer within 30 s");
 }
 
+/// The test door's refusal of a link event that filed work before the restore.
+pub const NOT_RESTORED: &str = "the queue is not restored: this link event filed work whose answer waits for the restore \
+     (restore the queue first, as a hub does)";
+
 impl Queue {
     /// F run on the owner thread over its state, and its answer: the one door of everything below.
     pub(super) fn hand<R: Send + 'static>(
@@ -51,12 +55,23 @@ impl Queue {
         })
     }
 
-    /// A runner's link event at NOW: frames into the attempt state machine, its effects carried out.
+    /// A runner's link event at NOW: frames into the attempt state machine, its effects carried out. A panic names the
+    /// refusal of [`Queue::try_on_link`].
     pub fn on_link(&self, ev: LinkEvent, now: u64) -> Vec<Outcome> {
+        self.try_on_link(ev, now)
+            .unwrap_or_else(|e| panic!("{}", e.message()))
+    }
+
+    /// [`Queue::on_link`], refused at once with [`NOT_RESTORED`] when the event filed work whose answer the owner holds
+    /// until a restore (a hand-fed queue that was never restored would wait for it for ever).
+    pub fn try_on_link(&self, ev: LinkEvent, now: u64) -> villa::Result<Vec<Outcome>> {
         self.hand(move |q, st| {
             let out = st.handle(q, Msg::Link(Box::new(ev)), now).outcomes;
             q.heard.notify_waiters();
-            out
+            if st.answer_held {
+                return Err(villa::Error::new(villa::Kind::Conflict, NOT_RESTORED));
+            }
+            Ok(out)
         })
     }
 

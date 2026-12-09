@@ -145,6 +145,12 @@ pub(crate) struct Core {
     pub(super) inputs: HashMap<String, Arc<Frozen>>,
     /// The log routes of the attempts ([`Routes`]): this state is their one writer.
     pub(super) routes: Arc<Routes>,
+    /// The restart story has run (a restore). Until it has, the owner runs only setups and the writer's acks, and holds
+    /// every other message. Its one writer is the owner's loop ([`super::owner`]); a rebuild starts unrestored.
+    pub(super) restored: bool,
+    /// A turn before the restore filed work whose answer ([`Msg::FileDone`]) the owner would hold until a restore that a
+    /// hand-fed queue never has: the test door refuses that turn ([`Queue::on_link`]).
+    pub(super) answer_held: bool,
 }
 
 impl Core {
@@ -238,6 +244,8 @@ impl Core {
             guards: Default::default(),
             inputs: Default::default(),
             routes: Default::default(),
+            restored: false,
+            answer_held: false,
         }
     }
 

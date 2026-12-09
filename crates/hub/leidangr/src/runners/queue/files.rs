@@ -56,6 +56,10 @@ impl Queue {
         work: impl FnOnce() -> R + Send + 'static,
         then: Option<Then<R>>,
     ) {
+        // before the restore the owner holds the answer: only a hand-fed test can get here, and its door refuses the turn
+        if then.is_some() && !st.restored {
+            st.answer_held = true;
+        }
         st.gate.push(Box::new(move |q, _| {
             let mail = q.mail.clone();
             q.files.run(Box::new(move || {

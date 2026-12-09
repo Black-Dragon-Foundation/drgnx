@@ -94,106 +94,137 @@ fn a_requeue_runs_only_the_rows_without_a_result() {
     assert!(selects_rows(&spec, Some(&suite)));
 }
 
+/// A queue over DIR whose job `x1` (a suite of three rows) runs on runner `r1`, and whose log holds every row, ready for
+/// the link to be lost. RESTORE: the restore runs first, as in a hub (until it has, the owner holds every message that is
+/// not a setup, and the file thread's answer `Msg::FileDone` is one).
+async fn a_rows_job_on_r1(
+    dir: &std::path::Path,
+    restore: bool,
+) -> (Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>) {
+    use super::super::super::transport::{Channel, Channels};
+    let (q, rx) = Queue::new(QueueCfg {
+        hub_id: "h".into(),
+        exec_root: dir.to_path_buf(),
+        local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir),
+        store: dir.join("jobs.db"),
+    });
+    if restore {
+        q.restore_kept_on_owner(kept(&q, None).await);
+    }
+    q.adopt_on_owner("xbusy", Priority::P1, 100);
+    let idle = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
+    let session = Session::start(
+        "r1",
+        Channels {
+            control: idle(),
+            bulk_in: idle(),
+            bulk_out: idle(),
+        },
+        q.route(),
+        q.link_events(),
+    );
+    super::prove(&q, "r1");
+    q.add_runner_on_owner(
+        RemoteRunner {
+            os: Default::default(),
+            arch: "x86_64".into(),
+            name: "r1".into(),
+            trust: RunnerTrust::Mine,
+            accept: Accept::All,
+            grace_s: 0,
+            image: None,
+        },
+        session,
+    );
+    let hello = Frame::HelloOk {
+        version: PROTO_VERSION,
+        bundle: String::new(),
+        hub_id: "h".into(),
+        runner_id: String::new(),
+        boot_id: String::new(),
+        linger: false,
+        attempts: vec![],
+        missing: vec![],
+    };
+    q.on_link(
+        LinkEvent::Frame {
+            runner: "r1".into(),
+            link: 0,
+            frame: hello,
+        },
+        100,
+    );
+    let listed: Vec<String> = ["t1", "t2", "t3"].map(String::from).to_vec();
+    let mut spec = blank_spec("x1");
+    spec.command = vec!["run".into(), ROWS.into()];
+    q.submit_on_owner(
+        Submit {
+            id: "x1".into(),
+            session: Some("s1".into()),
+            own: Priority::P3,
+            spec,
+            place: Placement {
+                heavy: true,
+                suite: Some(Suite {
+                    parser: "tap".into(),
+                    dialect: Some("args:{name}".into()),
+                    listed,
+                    classes: Default::default(),
+                }),
+                ..Placement::default()
+            },
+            pending: Value::Null,
+            inputs: None,
+        },
+        100,
+    );
+    q.tick(100);
+    assert_eq!(
+        q.row_on_owner("x1").and_then(|r| r.machine),
+        Some("r1".into())
+    );
+    // every listed row reached the hub's copy before the link was lost
+    std::fs::create_dir_all(dir.join("x1")).unwrap();
+    let rows = "ok 1 - t1\nok 2 - t2 # SKIP\nok 3 - t3\n";
+    eitri::fs::write(dir.join("x1/log"), rows).unwrap();
+    (q, rx)
+}
+
+/// The link of `a_rows_job_on_r1`'s runner, lost.
+fn r1_lost() -> LinkEvent {
+    LinkEvent::Lost {
+        runner: "r1".into(),
+        why: "test".into(),
+    }
+}
+
+// [D] pure (a runner's link fed by hand): a queue that was never restored refuses a link event that files work whose
+// answer the owner would hold until the restore: at once, with the reason, never a job that waits for ever
+#[test]
+fn a_link_event_before_the_restore_that_files_work_is_refused() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = a_rows_job_on_r1(dir.path(), false).await;
+        let e = q
+            .try_on_link(r1_lost(), 110)
+            .expect_err("refused before the restore");
+        assert!(
+            e.message().contains("the queue is not restored"),
+            "{}",
+            e.message()
+        );
+    })
+}
+
 // [D] pure (a runner's link fed by hand): attempt 1 is lost after every row is in the hub's copy of its log; the
 // job ends from those rows, judged as a finish is, and nothing runs again
 #[test]
 fn a_requeue_with_every_row_done_finishes_from_the_rows() {
     saman::block_on_current(async move {
-        use super::super::super::transport::{Channel, Channels};
         let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = Queue::new(QueueCfg {
-            hub_id: "h".into(),
-            exec_root: dir.path().to_path_buf(),
-            local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir.path()),
-            store: dir.path().join("jobs.db"),
-        });
-        // the restore runs first, as in a hub: until it has, the owner holds every message that is not a setup, and the
-        // file thread's answer (`Msg::FileDone`) is one
-        q.restore_kept_on_owner(kept(&q, None).await);
-        q.adopt_on_owner("xbusy", Priority::P1, 100);
-        let idle = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
-        let session = Session::start(
-            "r1",
-            Channels {
-                control: idle(),
-                bulk_in: idle(),
-                bulk_out: idle(),
-            },
-            q.route(),
-            q.link_events(),
-        );
-        super::prove(&q, "r1");
-        q.add_runner_on_owner(
-            RemoteRunner {
-                os: Default::default(),
-                arch: "x86_64".into(),
-                name: "r1".into(),
-                trust: RunnerTrust::Mine,
-                accept: Accept::All,
-                grace_s: 0,
-                image: None,
-            },
-            session,
-        );
-        let hello = Frame::HelloOk {
-            version: PROTO_VERSION,
-            bundle: String::new(),
-            hub_id: "h".into(),
-            runner_id: String::new(),
-            boot_id: String::new(),
-            linger: false,
-            attempts: vec![],
-            missing: vec![],
-        };
-        q.on_link(
-            LinkEvent::Frame {
-                runner: "r1".into(),
-                link: 0,
-                frame: hello,
-            },
-            100,
-        );
-        let listed: Vec<String> = ["t1", "t2", "t3"].map(String::from).to_vec();
-        let mut spec = blank_spec("x1");
-        spec.command = vec!["run".into(), ROWS.into()];
-        q.submit_on_owner(
-            Submit {
-                id: "x1".into(),
-                session: Some("s1".into()),
-                own: Priority::P3,
-                spec,
-                place: Placement {
-                    heavy: true,
-                    suite: Some(Suite {
-                        parser: "tap".into(),
-                        dialect: Some("args:{name}".into()),
-                        listed,
-                        classes: Default::default(),
-                    }),
-                    ..Placement::default()
-                },
-                pending: Value::Null,
-                inputs: None,
-            },
-            100,
-        );
-        q.tick(100);
-        assert_eq!(
-            q.row_on_owner("x1").and_then(|r| r.machine),
-            Some("r1".into())
-        );
-        // every listed row reached the hub's copy before the link was lost
-        std::fs::create_dir_all(dir.path().join("x1")).unwrap();
-        let rows = "ok 1 - t1\nok 2 - t2 # SKIP\nok 3 - t3\n";
-        eitri::fs::write(dir.path().join("x1/log"), rows).unwrap();
+        let (q, _rx) = a_rows_job_on_r1(dir.path(), true).await;
         let mut outs = q.take_out().expect("the queue's output");
-        let mut out = q.on_link(
-            LinkEvent::Lost {
-                runner: "r1".into(),
-                why: "test".into(),
-            },
-            110,
-        );
+        let mut out = q.on_link(r1_lost(), 110);
         // the log is kept and read on the queue's file thread, and the rows decide the job on the owner after it
         q.settle();
         while let Ok(o) = outs.try_recv() {
