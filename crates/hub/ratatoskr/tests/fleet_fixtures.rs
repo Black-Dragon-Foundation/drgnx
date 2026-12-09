@@ -5,8 +5,8 @@
 //! hub's own `ratatoskr` and the hub's environment set. Each fixture's toolchain is an `image` artifact
 //! (`.drgnx/Containerfile`, FROM a pinned public image plus the tools its stages call): the runner builds it with
 //! `build-net`, which the user allows for each fixture's project (`fleet_fixture_projects_registered` registers them
-//! first), from a base the runner already has (it never pulls one). Each row copies a fixture to a git repository of its
-//! own and registers it as `fixture-NAME`.
+//! first), from a base the runner already has (it never pulls one). Each fixture's repository is made by one owner,
+//! `raun::fixture` (stable, under the data folder, registered as `fixture-NAME`); each row edits a clone of it.
 //!
 //! `FIXTURE_RED=1` reaches a job through its project file (a stage's `env`), so its row edits the copy's file.
 //! Not covered here: the reused-output-folder check (rust `target`, node `node_modules`, ...), which is the fake fleet's
@@ -77,32 +77,24 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
-/// A copy of fixture NAME as a git repository in TMP, registered with the hub as `fixture-NAME` (a tree in no
-/// registered project never leaves this machine). Its root commit is an empty one, `fixture-NAME`, dated alike every
-/// run: the same in every copy whatever the fixture's files are now, so a later run's copy is that project, and its add
-/// is refused as that project already (`is project "fixture-NAME" (…) already`). The fixture's files are the second
-/// commit. A refusal for the name alone (a registration from an older root) fails here, naming it.
+/// A clone of fixture NAME as a git repository in TMP. The fixture's stable repository, which `raun::fixture` (the one
+/// owner) keeps under the data folder and which is the project registered with the hub as `fixture-NAME` (a tree in no
+/// registered project never leaves this machine), is the clone's source: it stays where it is when TMP goes. Its root
+/// commit is an empty one, `fixture-NAME`, dated alike every run: the same whatever the fixture's files are, so a
+/// later run is that project, and its add is refused as that project already (`is project "fixture-NAME" (…)
+/// already`). A refusal for the name alone (a registration from an older root) fails here, naming it.
 fn repo(name: &str, tmp: &Path) -> PathBuf {
-    let wt = tmp.join(name);
-    let (rc, text) = run(
-        tmp,
-        "cp",
-        &["-r", fixture(name).to_str().unwrap(), wt.to_str().unwrap()],
-    );
-    assert_eq!(rc, 0, "{text}");
+    let stable = raun::fixture::stable(name, &fixture(name))
+        .unwrap_or_else(|e| panic!("{name}: its stable repository: {e}"));
     let project = format!("fixture-{name}");
-    git(&wt, &["init", "-q", "-b", "main"]);
-    git(&wt, &["commit", "-q", "--allow-empty", "-m", &project]);
-    git(&wt, &["add", "-A"]);
-    git(&wt, &["commit", "-q", "-m", "fixture"]);
     let (rc, text) = run(
-        &wt,
+        &stable,
         &ratatoskr(),
         &[
             "jobs",
             "project",
             "add",
-            wt.to_str().unwrap(),
+            stable.to_str().unwrap(),
             "--name",
             &project,
         ],
@@ -111,6 +103,9 @@ fn repo(name: &str, tmp: &Path) -> PathBuf {
         rc == 0 || text.contains(&format!("is project \"{project}\" (")),
         "{name}: jobs project add: {text}"
     );
+    let wt = tmp.join(name);
+    raun::fixture::clone_to(&stable, &wt)
+        .unwrap_or_else(|e| panic!("{name}: its clone in {}: {e}", tmp.display()));
     wt
 }
 

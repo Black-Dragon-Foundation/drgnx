@@ -20,6 +20,14 @@ fn saves_the_session() {
   through `draugr`, with exactly the environment the test gives, its stdout read by `read_line()` (or handed on with `take_stdout()` to a reader of the test's own), and its whole group
   ended and reaped when the value drops.
 - Sandboxes of one process take turns; under nextest each test is its own process anyway.
+- A fixture project (a repository a check or a fleet row runs on, from `test/fixtures/projects/NAME`) is made only by
+  `raun::fixture::stable(name, files)`: a git repository at `<data>/fixtures/NAME` (under the sandbox's data folder in a
+  test), never in a temporary folder that goes away with its test. Its history is the same on every machine and run: the
+  root commit is empty, named `fixture-NAME`, with author `t`, committer `t` and date 2026-01-01T00:00:00Z, so the project
+  id (the root) does not depend on the files; the files are the next commit, with the same fixed names, so the same
+  files give the same head. Called again with changed files it adds one commit in place. A row clones it
+  (`raun::fixture::clone_to`, no `origin`) and edits the clone, which is the same project. The root of `fixture-rust` is
+  `348dc7b4f52f0bc6997d94c0f8edae8520c0cd59`. The hub registers a project by its roots only and keeps no path for it.
 
 **Enforced by:** the sentinel-HOME run, `cargo xtask test-sandbox`: it runs the tests with HOME set to a fresh, empty,
 read-only directory and the XDG variables unset, and fails if the tests fail or anything appears in that directory.
