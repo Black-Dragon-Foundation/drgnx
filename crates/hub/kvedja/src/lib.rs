@@ -6,7 +6,8 @@
 //! `supervise` (`ensure` and `stop`), `idle` (which file the restart-when-idle watch looks at), `mcp` (the search
 //! tools and their `Backend` trait; the hub's own backend stays in `ratatoskr`), `version` (the numbers `version`
 //! prints; the build id is `ratatoskr`'s and is passed in), `update` and the command files (`*_cli`, `agents_kit`,
-//! `agents_run`). `cli` (the command line), `bridge`, `jobs_cli` and `store_cli` follow in the next step of the plan.
+//! `agents_run`), `bridge` (`mcp-bridge`) and `cli` (the command line), with `run_client`: it runs every command
+//! `kvedja` owns and gives the hub-side ones back to the binary.
 
 pub mod agents_cli;
 pub mod agents_kit;

@@ -3,7 +3,7 @@
 //! **What stays here** after the split (docs/develop/hub.md, "Crates of the hub"): the server and its connections
 //! (`server`, `conn`, `hello`, `dispatch`, `sequencer`, `stall`), the front (`front`, with `front/hosts.rs`: the
 //! `Host` of `stjorn`, `starf` and `einherjar` and their ports) and every method handler that takes it, the command
-//! lines that still need the hub (`cli`, `bridge`, `jobs_cli`, `store_cli`, `doctor`, `idle`'s watch), the gateway, the sessions' MCP sockets
+//! lines that still need the hub (`doctor`, `idle`'s watch, and in `main` `serve`, `status`, `restart`), the gateway, the sessions' MCP sockets
 //! (`sessions`) and `mcp-bridge`, the streams the edit history is (`streams`), the work facts that read them
 //! (`work::{edits, changes, target}`), the hubs of search, extensions, debug and notebooks, the
 //! settings the hub serves, and the tests that build a front. Every other module lives in a split crate (`stofn`,
