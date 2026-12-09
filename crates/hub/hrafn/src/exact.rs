@@ -257,56 +257,40 @@ pub fn scan_with(
     )
 }
 
-/// The structural PATTERN's matches (`hrafn::structural`) over SNAP's files of its language, read as [`scan`] reads
-/// them; Q gives the visibility and the limit (its pattern and matcher fields are not read). Each hit's one capture is
-/// the whole match.
+/// The structural PATTERN's matches (`hrafn::structural`) over the files of its language that READS names, read as
+/// [`scan`] reads them; Q gives the visibility and the limit (its pattern and matcher fields are not read). Each hit's
+/// one capture is the whole match.
 pub fn scan_pattern(
     b: &saman::Blocking,
-    snap: &Snapshot,
-    root: &Path,
-    door: &dyn TreeGit,
-    allow: &dyn Fn(&str) -> bool,
+    reads: &Reads<'_>,
     pattern: &crate::structural::Pattern,
     q: &ExactQuery,
-    narrow: Option<&Candidates>,
 ) -> Result<ExactAnswer, ExactError> {
     let lang = pattern.lang();
     let of_lang = |path: &str, e: Option<&crate::snapshot::Entry>| match e {
         Some(e) => e.lang == lang.as_str(),
         None => crate::files::classify(path, b"").0 == lang,
     };
-    over(
-        b,
-        &Reads {
-            snap,
-            root,
-            door,
-            allow,
-            narrow,
-        },
-        q,
-        &of_lang,
-        &|path, blob, bytes, room| {
-            let found = match pattern.find(bytes) {
-                Ok(f) => f,
-                Err(_) => return Ok(Err(Skip::NotParsed)),
-            };
-            Ok(Ok(found
-                .into_iter()
-                .take(room)
-                .map(|m| ExactHit {
-                    path: path.to_string(),
-                    blob: blob.to_string(),
-                    line: m.line,
-                    text: first_line(bytes, m.start),
-                    captures: vec![Some(
-                        String::from_utf8_lossy(&bytes[m.start..m.end]).into_owned(),
-                    )],
-                    range: m.start..m.end,
-                })
-                .collect()))
-        },
-    )
+    over(b, reads, q, &of_lang, &|path, blob, bytes, room| {
+        let found = match pattern.find(bytes) {
+            Ok(f) => f,
+            Err(_) => return Ok(Err(Skip::NotParsed)),
+        };
+        Ok(Ok(found
+            .into_iter()
+            .take(room)
+            .map(|m| ExactHit {
+                path: path.to_string(),
+                blob: blob.to_string(),
+                line: m.line,
+                text: first_line(bytes, m.start),
+                captures: vec![Some(
+                    String::from_utf8_lossy(&bytes[m.start..m.end]).into_owned(),
+                )],
+                range: m.start..m.end,
+            })
+            .collect()))
+    })
 }
 
 /// The text of the line of BYTES holding byte AT, without its line end (lossy where it is not UTF-8).
@@ -332,12 +316,12 @@ type SearchFile<'a> = dyn Fn(&str, &str, &[u8], usize) -> FileHits + Sync + 'a;
 /// What a scan reads: the snapshot, the checkout its files are read under, the door for the blobs of files that differ,
 /// the hub's deny-list and the index's candidates (none: every file).
 #[derive(Clone, Copy)]
-struct Reads<'a> {
-    snap: &'a Snapshot,
-    root: &'a Path,
-    door: &'a dyn TreeGit,
-    allow: &'a dyn Fn(&str) -> bool,
-    narrow: Option<&'a Candidates>,
+pub struct Reads<'a> {
+    pub snap: &'a Snapshot,
+    pub root: &'a Path,
+    pub door: &'a dyn TreeGit,
+    pub allow: &'a dyn Fn(&str) -> bool,
+    pub narrow: Option<&'a Candidates>,
 }
 
 /// The scan's core: the files of SNAP that Q lets its caller see and WANT keeps (by path, and the snapshot's entry;

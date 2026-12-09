@@ -387,6 +387,9 @@ mod host {
         fn remove(&mut self, dir: &Path);
     }
 
+    /// Whether git ignores a directory that appeared (by path), run on the watcher's thread with its token.
+    pub type IgnoredCheck = Box<dyn Fn(&saman::Blocking, &Path) -> bool + Send>;
+
     /// The directories to watch under a root and its gitdir: every directory git does not ignore, and of the gitdir
     /// only itself (`HEAD`, `index`, `index.lock`, `packed-refs`) and the `refs/` tree, never `objects/`.
     pub struct Walker<A: Adder> {
@@ -396,7 +399,7 @@ mod host {
         /// Directories git ignores (absolute), from one `ls-files --others --ignored --directory`.
         ignored: HashSet<PathBuf>,
         /// Whether git ignores a directory that appeared since (checked by path, with the watcher thread's token).
-        check: Box<dyn Fn(&saman::Blocking, &Path) -> bool + Send>,
+        check: IgnoredCheck,
         watched: HashSet<PathBuf>,
         /// The repository's common git dir when it is not the gitdir (a linked worktree's): its own narrow part
         /// (`packed-refs`) and its `refs/` tree are watched too, so a branch that moves in another tree is seen.
@@ -410,7 +413,7 @@ mod host {
             root: &Path,
             gitdir: &Path,
             ignored: &[String],
-            check: Box<dyn Fn(&saman::Blocking, &Path) -> bool + Send>,
+            check: IgnoredCheck,
         ) -> Walker<A> {
             Walker {
                 adder,
