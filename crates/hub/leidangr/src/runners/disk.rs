@@ -33,10 +33,10 @@ pub trait DiskSource: Send + Sync {
     /// Its items now, sized lazily (an `st_blocks` walk).
     fn items(&self, now: u64) -> villa::Result<Vec<DiskItem>>;
     /// True: keep it (a pin of the source's own).
-    fn live(&self, id: &str) -> bool;
+    fn live(&self, b: &saman::Blocking, id: &str) -> bool;
     /// Removes item ID under the source's own root (`eitri`, no link followed): the bytes freed; `Kind::Refused` when
     /// it won't.
-    fn remove(&self, id: &str) -> villa::Result<u64>;
+    fn remove(&self, b: &saman::Blocking, id: &str) -> villa::Result<u64>;
 }
 
 /// A write to `jobs.db`, as the queue's owner runs it on the job store's connection.
@@ -524,7 +524,13 @@ impl DiskRegister {
     /// The hub's own sources at NOW under R, with DF the hub's disk: their items planned (below the floor, over the
     /// quota, past their age), each asked `live` again before it goes and removed only through its source. Every
     /// outcome is recorded as an eviction on [`HUB_MACHINE`].
-    pub fn run_sources(&mut self, df: Df, r: &DiskRules, now: u64) -> Vec<Evicted> {
+    pub fn run_sources(
+        &mut self,
+        b: &saman::Blocking,
+        df: Df,
+        r: &DiskRules,
+        now: u64,
+    ) -> Vec<Evicted> {
         let mut owned: Vec<(DiskItem, usize)> = Vec::new();
         for (n, s) in self.sources.iter().enumerate() {
             match s.items(now) {
@@ -574,11 +580,11 @@ impl DiskRegister {
                 continue;
             };
             let s = &self.sources[*n];
-            let (bytes, refused) = if s.live(&e.id) {
+            let (bytes, refused) = if s.live(b, &e.id) {
                 (item.bytes, Some(format!("{} keeps it", s.name())))
             } else {
-                match s.remove(&e.id) {
-                    Ok(b) => (b, None),
+                match s.remove(b, &e.id) {
+                    Ok(freed) => (freed, None),
                     Err(err) => (item.bytes, Some(err.to_string())),
                 }
             };
@@ -1241,10 +1247,10 @@ mod tests {
                 item("records:new", ItemKind::RecordsBackup, 3600),
             ])
         }
-        fn live(&self, id: &str) -> bool {
+        fn live(&self, _b: &saman::Blocking, id: &str) -> bool {
             id == "records:kept"
         }
-        fn remove(&self, id: &str) -> villa::Result<u64> {
+        fn remove(&self, _b: &saman::Blocking, id: &str) -> villa::Result<u64> {
             saman::lock(&self.removed).push(id.to_string());
             Ok(GB)
         }
@@ -1253,37 +1259,40 @@ mod tests {
     // [D] pure (a fixture source)
     #[test]
     fn a_source_item_is_removed_only_through_its_source_after_live_says_no() {
-        let src = Arc::new(Backups {
-            removed: Mutex::new(vec![]),
-        });
-        let mut reg = DiskRegister::new();
-        reg.add_source(src.clone());
-        let low = Df {
-            total: 1000 * GB,
-            avail: 10 * GB,
-        };
-        // below the stop floor no `min-age` holds: the young backup goes too, through its source
-        let done = reg.run_sources(low, &DiskRules::standard(), NOW);
-        assert_eq!(
-            *saman::lock(&src.removed),
-            ["records:old".to_string(), "records:new".to_string()]
-        );
-        let refused: Vec<&str> = done
-            .iter()
-            .filter(|e| e.refused.is_some())
-            .map(|e| e.id.as_str())
-            .collect();
-        assert_eq!(refused, ["records:kept"]);
-        assert_eq!(done.len(), 3, "{done:?}");
-        // above the floor nothing of a source goes
-        let high = Df {
-            total: 1000 * GB,
-            avail: 500 * GB,
-        };
-        assert!(
-            reg.run_sources(high, &DiskRules::standard(), NOW)
-                .is_empty()
-        );
+        saman::entry(|b| {
+            let src = Arc::new(Backups {
+                removed: Mutex::new(vec![]),
+            });
+            let mut reg = DiskRegister::new();
+            reg.add_source(src.clone());
+            let low = Df {
+                total: 1000 * GB,
+                avail: 10 * GB,
+            };
+            // below the stop floor no `min-age` holds: the young backup goes too, through its source
+            let done = reg.run_sources(b, low, &DiskRules::standard(), NOW);
+            assert_eq!(
+                *saman::lock(&src.removed),
+                ["records:old".to_string(), "records:new".to_string()]
+            );
+            let refused: Vec<&str> = done
+                .iter()
+                .filter(|e| e.refused.is_some())
+                .map(|e| e.id.as_str())
+                .collect();
+            assert_eq!(refused, ["records:kept"]);
+            assert_eq!(done.len(), 3, "{done:?}");
+            // above the floor nothing of a source goes
+            let high = Df {
+                total: 1000 * GB,
+                avail: 500 * GB,
+            };
+            assert!(
+                reg.run_sources(b, high, &DiskRules::standard(), NOW)
+                    .is_empty()
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure: a report-only item (an unknown folder) is never ordered
