@@ -1233,6 +1233,14 @@ fn nonce() -> Nonce {
     Nonce(b)
 }
 
+/// Why a runner turned a health check's canary down, in the words the check's result carries ("on battery").
+pub(super) fn turned_down_words(r: &WaitReason) -> String {
+    match r {
+        WaitReason::OnBattery => "on battery".into(),
+        other => wait_text(other),
+    }
+}
+
 /// The words a waiting job shows.
 pub fn wait_text(r: &WaitReason) -> String {
     match r {

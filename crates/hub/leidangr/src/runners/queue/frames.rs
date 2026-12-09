@@ -220,14 +220,19 @@ impl Queue {
                 && c.canary.as_deref() == Some(job)
             {
                 match verdict {
-                    Some(v) => c.facts.canary = Some(v),
+                    Some(v) => {
+                        c.facts.canary = Some(v);
+                        c.facts.turned_down = None;
+                    }
                     None => {
                         c.canary = None;
                         if let Some(why) = &why {
-                            tracing::debug!(
-                                "runners: a health check's canary was refused ({why:?}): the next waits for the battery to change, or {} s",
+                            let words = turned_down_words(why);
+                            tracing::info!(
+                                "runners: a health check's canary was turned down: {words}; the next waits for the battery to change, or {} s",
                                 health::CANARY_HOLD_S
                             );
+                            c.facts.turned_down = Some(words);
                         }
                         c.refused = Some(Refused {
                             on_battery,

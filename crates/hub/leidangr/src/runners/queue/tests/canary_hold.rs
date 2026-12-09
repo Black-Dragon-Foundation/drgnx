@@ -89,6 +89,29 @@ fn a_runner_on_battery_gets_a_bounded_number_of_canaries_in_one_check() {
     );
 }
 
+// [D] pure: a canary the runner turns down on battery leaves its reason in the check's facts at once, in words, and
+// the check's result says it
+#[test]
+fn a_canary_turned_down_on_battery_gives_the_check_its_reason() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, true);
+        add(&q, "r1", 600);
+        hello(&q, "r1", true, 100);
+        ready_battery(&q, "r1", true, 100);
+        q.check_now_on_owner("r1");
+        assert_eq!(offers(&q, 100, 104, true).len(), 1, "one canary, refused");
+        let said = q.core(|st| {
+            let c = st.runners["r1"].check.as_ref().expect("the check runs");
+            (c.facts.turned_down.clone(), health::judge(&c.facts))
+        });
+        assert_eq!(said.0.as_deref(), Some("on battery"));
+        let text = said.1.unwrap_err().message().to_string();
+        assert!(text.contains("turned down: on battery"), "{text}");
+        assert!(!text.contains("didn't finish"), "{text}");
+    })
+}
+
 // [D] pure: the runner's battery changing is what the refusal waits for: the next canary is offered at the next
 // tick after the 2 s gap, not after the hold
 #[test]
