@@ -201,8 +201,12 @@ fn sig_token(sig: &Signature, lines: &Lines<'_>) -> Option<(String, Range<usize>
     })
 }
 
-/// Where the parameter list of SIG takes a new first parameter: `(` ends, the receiver ends, and whether it has any.
-fn sig_place(sig: &Signature, lines: &Lines<'_>) -> (usize, Option<usize>, bool) {
+/// Where a parameter list takes a new first parameter: where `(` ends, where the receiver ends (if any), and whether
+/// it has any parameters.
+type Place = (usize, Option<usize>, bool);
+
+/// The [`Place`] of SIG.
+fn sig_place(sig: &Signature, lines: &Lines<'_>) -> Place {
     let receiver_end = match sig.inputs.first() {
         Some(FnArg::Receiver(r)) => Some(lines.range(r.span()).end),
         _ => None,
@@ -215,7 +219,7 @@ fn sig_place(sig: &Signature, lines: &Lines<'_>) -> (usize, Option<usize>, bool)
 }
 
 /// The edit that gives the function at PLACE (see [`sig_place`]) in FILE the token parameter NAME.
-fn param_edit(file: &Path, place: (usize, Option<usize>, bool), name: &str) -> Edit {
+fn param_edit(file: &Path, place: Place, name: &str) -> Edit {
     let param = format!("{name}: &{TOKEN_TYPE}");
     let (at, text) = match place {
         (_, Some(at), _) => (at, format!(", {param}")),
@@ -608,7 +612,7 @@ fn trait_unit(
         method: &'a str,
         lines: &'a Lines<'a>,
         /// Each signature found: whether it is the declaration, whether it has a body, its place, its token.
-        found: Vec<(bool, bool, (usize, Option<usize>, bool), bool)>,
+        found: Vec<(bool, bool, Place, bool)>,
     }
     impl<'ast> Visit<'ast> for Sigs<'_> {
         fn visit_item_trait(&mut self, i: &'ast syn::ItemTrait) {
