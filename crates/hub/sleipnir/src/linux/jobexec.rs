@@ -478,6 +478,11 @@ pub fn run(dir: &Path, spec: &JobExec) -> ResultJson {
     let stop_slice = seen.oom || seen.timed_out || seen.stopped;
     let mut result = judge_run(dir, spec, &seen, &before, &after, t0.elapsed());
     result.peaks = end_peaks(peaks);
+    // the stats command ran in the job's container after the job's own command; they never change the verdict
+    result.cache = spec
+        .cache_stats
+        .as_ref()
+        .and_then(super::cachestats::of_file);
     if let Err(e) = result.write(dir) {
         annall::eline!("sleipnir job-exec: result.json: {e}");
     }

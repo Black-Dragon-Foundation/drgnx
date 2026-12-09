@@ -1085,7 +1085,7 @@ mod cache_stats {
                         r#"echo '{"stats":{"cache_hits":{"counts":{"Rust":812}},"cache_misses":{"counts":{"Rust":40}}}}'"#
                             .into(),
                     ],
-                    reader: "sccache-json".into(),
+                    reader: "cache-json".into(),
                 }),
             }];
             a.send(Frame::Offer {

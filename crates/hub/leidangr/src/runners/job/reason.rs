@@ -23,8 +23,18 @@ fn verdict_word(v: &Verdict) -> String {
 }
 
 /// What END's compiler cache did for the job, as the wire says it: none when the end has none.
-pub fn cache_hits(_e: &End) -> Option<CacheHits> {
-    None
+pub fn cache_hits(e: &End) -> Option<CacheHits> {
+    let c = e.cache?;
+    let total = c.hits + c.misses;
+    if total == 0 {
+        return None;
+    }
+    let rate = (c.hits * 100 + total / 2) / total;
+    Some(CacheHits {
+        hits: c.hits,
+        misses: c.misses,
+        rate_pct: u8::try_from(rate).unwrap_or(100),
+    })
 }
 
 /// The reason END gives.

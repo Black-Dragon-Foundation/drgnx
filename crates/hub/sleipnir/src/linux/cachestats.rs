@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 /// The readers a cache's `stats` may name.
-pub const READERS: [&str; 1] = ["sccache-json"];
+pub const READERS: [&str; 1] = ["cache-json"];
 
 /// The stats file's name, in the attempt's own folder.
 pub const FILE: &str = "cache-stats.json";
@@ -39,20 +39,54 @@ pub struct StatsFile {
 }
 
 /// The stats the reader READER makes of TEXT; none when it is not a reader's own output.
-pub fn read(_reader: &str, _text: &str) -> Option<CacheStats> {
-    None
+pub fn read(reader: &str, text: &str) -> Option<CacheStats> {
+    match reader {
+        "cache-json" => {
+            let v: serde_json::Value = serde_json::from_str(text).ok()?;
+            let stats = v.get("stats")?;
+            Some(CacheStats {
+                hits: total(stats.get("cache_hits")?)?,
+                misses: total(stats.get("cache_misses")?)?,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// One count of the tool's output: a number, or an object whose `counts` hold one number per language.
+fn total(v: &serde_json::Value) -> Option<u64> {
+    if let Some(n) = v.as_u64() {
+        return Some(n);
+    }
+    let counts = v.get("counts")?.as_object()?;
+    counts.values().map(serde_json::Value::as_u64).sum()
 }
 
 /// The stats of FILE: none when the stats command wrote nothing readable, or the job used no cache (no hit and no miss).
-pub fn of_file(_f: &StatsFile) -> Option<CacheStats> {
-    None
+pub fn of_file(f: &StatsFile) -> Option<CacheStats> {
+    let text = eitri::fs::read_to_string(&f.file).ok()?;
+    read(&f.reader, &text).filter(|s| s.hits + s.misses > 0)
+}
+
+/// TEXT as one shell word, in single quotes.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// ARGV behind the stats command STATS: the job's own command runs first and its exit is the exit of the whole; then
 /// STATS runs (where the image has `timeout`, for [`TIME_BOX_S`] seconds) with its output in DEST, and a failed run leaves
 /// no file. Its error output is dropped.
-pub fn wrap_argv(_stats: &[String], _dest: &str, argv: Vec<String>) -> Vec<String> {
-    argv
+pub fn wrap_argv(stats: &[String], dest: &str, argv: Vec<String>) -> Vec<String> {
+    let cmd: Vec<String> = stats.iter().map(|w| quoted(w)).collect();
+    let dest = quoted(dest);
+    let script = format!(
+        "\"$@\"; rc=$?; t=; command -v timeout >/dev/null 2>&1 && t=\"timeout {TIME_BOX_S}\"; \
+         $t {} > {dest} 2>/dev/null || rm -f {dest}; exit $rc",
+        cmd.join(" ")
+    );
+    let mut out = vec!["sh".to_string(), "-c".into(), script, "drgnx-stats".into()];
+    out.extend(argv);
+    out
 }
 
 #[cfg(test)]
@@ -81,14 +115,14 @@ mod tests {
     #[test]
     fn sccache_json_gives_hits_and_misses() {
         assert_eq!(
-            read("sccache-json", SCCACHE),
+            read("cache-json", SCCACHE),
             Some(CacheStats {
                 hits: 812,
                 misses: 40
             })
         );
-        assert_eq!(read("sccache-json", "not json"), None);
-        assert_eq!(read("sccache-json", "{\"stats\": {}}"), None);
+        assert_eq!(read("cache-json", "not json"), None);
+        assert_eq!(read("cache-json", "{\"stats\": {}}"), None);
         assert_eq!(read("no-such-reader", SCCACHE), None);
     }
 
@@ -112,7 +146,7 @@ mod tests {
         assert_eq!(run(&ok).code(), Some(3), "the job's own exit");
         let f = StatsFile {
             file: d.path().join(FILE),
-            reader: "sccache-json".into(),
+            reader: "cache-json".into(),
         };
         assert_eq!(
             of_file(&f),

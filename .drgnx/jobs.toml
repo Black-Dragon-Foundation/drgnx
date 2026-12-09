@@ -24,6 +24,7 @@ kind = "compiler"
 sharing = "shared"
 budget-gib = 20
 env = { SCCACHE_DIR = "{cache:sccache}", RUSTC_WRAPPER = "sccache" }
+stats = { command = ["sccache", "--show-stats", "--stats-format", "json"], reader = "cache-json" }
 
 [[artifact]]
 name = "ci-rust-image"
