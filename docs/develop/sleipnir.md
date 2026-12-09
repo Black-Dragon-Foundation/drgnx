@@ -803,7 +803,7 @@ An artifact is a build output a later job uses; the runner builds it itself and 
   hub asks. The target answers `import-begin` with what it has (`import-part`), writes each chunk at that offset into
   `artifacts/<name>.import` (a lost link keeps it), and at the stream's end unpacks or loads it, checks the digest and
   commits; `imported` carries the digest it read, or why not ("no room" for a full disk). `copy-cancel` ends either
-  side.
+  side; the target answers it with `imported` and an error ("cancelled"), which is what ends a stopped copy at the hub.
 - **`command`** (`artifact::command`): the steps run in order in one container job whose `{out}` is the part folder; a
   non-zero step stops the rest and nothing is committed. `keep = { from, paths }` copies only matching regular files
   (no `..`, no absolute path). The job's verdict decides: `Platform::artifact_done` commits on a pass and drops the

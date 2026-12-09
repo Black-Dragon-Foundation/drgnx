@@ -198,6 +198,8 @@ impl Relay {
                 let mut out = self.samples(now_ms);
                 out.push(Out::End(match (digest, error) {
                     (Some(d), None) => Ok(d.clone()),
+                    // the stop reached the target before the load: the answer is its cancel, not a failed load
+                    (_, Some(_)) if self.stopped => Err(CopyFailure::Stopped),
                     (_, Some(e)) if e.contains("no room") || e.contains("disk full") => {
                         Err(CopyFailure::TargetDiskFull)
                     }
