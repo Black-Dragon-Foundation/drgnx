@@ -1384,9 +1384,10 @@ mod tests {
             door.read("s1", &root, &eff, &link).await.unwrap();
             let seen = Arc::new(Mutex::new(Vec::new()));
             let s2 = seen.clone();
-            let record: super::super::disk::Record = Box::new(move |p: &Path, b: &[u8]| {
-                lock(&s2).push((p.to_path_buf(), b.to_vec(), std::fs::read(p).unwrap()));
-            });
+            let record: super::super::disk::Record =
+                Box::new(move |bk: &saman::Blocking, p: &Path, b: &[u8]| {
+                    lock(&s2).push((p.to_path_buf(), b.to_vec(), eitri::fs::read(bk, p).unwrap()));
+                });
             let whole = |c: &str| WriteKind::Whole { content: c.into() };
             door.write_with("s1", 0, &root, &eff, &link, whole("A\n"), Some(record))
                 .await

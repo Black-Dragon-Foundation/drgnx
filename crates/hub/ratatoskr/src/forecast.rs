@@ -835,12 +835,15 @@ mod tests {
     /// Pure (D): the runner's tick and the forecast count slots with one function.
     #[test]
     fn the_slot_count_is_the_runners() {
-        let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
-        assert_eq!(crate::runner::agent_slots(&f), crate::runner::MAX_AGENTS);
-        let tick = include_str!("../../stjorn/src/runner/tick.rs");
-        assert!(tick.contains("agent_slots("));
-        assert!(!tick.contains("count < MAX_AGENTS"));
-        saman::block_on_current(f.end_now());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let f = front(b, dir.path());
+            assert_eq!(crate::runner::agent_slots(&f), crate::runner::MAX_AGENTS);
+            let tick = include_str!("../../stjorn/src/runner/tick.rs");
+            assert!(tick.contains("agent_slots("));
+            assert!(!tick.contains("count < MAX_AGENTS"));
+            saman::block_on_current(f.end_now());
+        })
+        .unwrap();
     }
 }

@@ -147,7 +147,7 @@ impl DiskSource for StreamsSource {
                 let Ok(md) = std::fs::symlink_metadata(&dir) else {
                     continue;
                 };
-                let diff = unlogged(st, s, &dir)?;
+                let diff = unlogged(b, st, s, &dir)?;
                 match (&state, diff.is_empty()) {
                     (WorktreeState::Materialised { .. }, false) => {
                         let since = st.stream_version(s)?;

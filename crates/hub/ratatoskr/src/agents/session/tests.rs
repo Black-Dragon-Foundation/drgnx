@@ -307,7 +307,7 @@ fn an_edit_step_rescans_the_files_it_named() {
         seen.recv().await.unwrap();
         let base = |p: &str| (p == "a.txt").then(|| "one\n".to_string());
         let files = svc
-            .call(move |b, st| crate::streams::work::branch_edits(st, "main", &base))
+            .call(move |b, st| crate::streams::work::branch_edits(b, st, "main", &base))
             .await
             .unwrap()
             .unwrap();
@@ -320,7 +320,7 @@ fn an_edit_step_rescans_the_files_it_named() {
         let takes = svc
             .call(|b, st| {
                 let s = st.trunk("main")?;
-                st.takes(s)
+                st.takes(b, s)
             })
             .await
             .unwrap()

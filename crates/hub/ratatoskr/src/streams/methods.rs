@@ -38,6 +38,7 @@ impl Hub {
     /// the store's thread (after the jobs it has queued).
     pub fn start(
         &self,
+        b: &saman::Blocking,
         dir: &Path,
         bus: straumr::Bus,
         tree: &saman::tree::Tree,
@@ -45,7 +46,7 @@ impl Hub {
         if let Some(s) = self.service.get() {
             return Ok(s.clone());
         }
-        let s = Arc::new(Service::open(dir, bus)?);
+        let s = Arc::new(Service::open(b, dir, bus)?);
         let held = s.clone();
         tree.blocking(
             saman::tree::Spec::new("streams", saman::tree::Kind::Store),
@@ -116,7 +117,7 @@ impl Service {
                 |st| {
                     let parent = StreamId(p.from);
                     st.stream(parent)?;
-                    let id = st.fork(parent, TaskId(p.task))?;
+                    let id = st.fork(b, parent, TaskId(p.task))?;
                     view(st, id)
                 },
                 |st, k| view(st, k.stream),
@@ -136,7 +137,7 @@ impl Service {
                     let (into, from) = (StreamId(p.into), StreamId(p.from));
                     st.stream(into)?;
                     st.stream(from)?;
-                    let report = st.merge(into, from)?;
+                    let report = st.merge(b, into, from)?;
                     Ok(Merged {
                         into: view(st, into)?,
                         conflicts: report.conflicts.iter().map(id_str).collect(),
@@ -190,11 +191,11 @@ impl Service {
             let stream = view(st, s)?;
             let version = st.version()?;
             let mut writers = BTreeSet::new();
-            for ev in st.events(s, None, &Version::default())? {
+            for ev in st.events(b, s, None, &Version::default())? {
                 writers.insert(hex(ev.id.writer));
             }
             let conflicts = st
-                .conflicts(s)?
+                .conflicts(b, s)?
                 .into_iter()
                 .map(|c| ConflictRow {
                     id: id_str(&c.id),
@@ -206,7 +207,7 @@ impl Service {
                 })
                 .collect();
             let coarse = st
-                .coarse_modes(s)?
+                .coarse_modes(b, s)?
                 .into_iter()
                 .map(|(doc, why)| {
                     let (why, limit) = match why {
@@ -221,7 +222,7 @@ impl Service {
                 })
                 .collect();
             let takes = st
-                .takes(s)?
+                .takes(b, s)?
                 .into_iter()
                 .map(|t| runstav::methods::streams::TakeView {
                     index: t.index as u64,
@@ -251,13 +252,13 @@ impl Service {
             let s = StreamId(p.stream);
             st.stream(s)?;
             let events = st
-                .events(s, p.doc.map(DocId), &from)?
+                .events(b, s, p.doc.map(DocId), &from)?
                 .iter()
                 .map(event_hex)
                 .collect();
             Ok(Events {
                 events,
-                version: ids_of(&st.stream_version(s)?),
+                version: ids_of(&st.stream_version(b, s)?),
             })
         })
         .await?
@@ -268,11 +269,11 @@ impl Service {
             let s = StreamId(p.stream);
             st.stream(s)?;
             let text = st
-                .text(s, Path::new(&p.path))?
+                .text(b, s, Path::new(&p.path))?
                 .map(|b| String::from_utf8_lossy(&b).into_owned());
             Ok(runstav::methods::streams::Text {
                 text,
-                version: ids_of(&st.stream_version(s)?),
+                version: ids_of(&st.stream_version(b, s)?),
             })
         })
         .await?
@@ -301,7 +302,7 @@ impl Service {
                         ),
                         None => UndoScope::Last,
                     };
-                    let evs = st.undo_writer(s, w, scope)?;
+                    let evs = st.undo_writer(b, s, w, scope)?;
                     Ok(Undone {
                         events: u32::try_from(evs.len()).unwrap_or(u32::MAX),
                     })
@@ -340,7 +341,7 @@ impl Service {
                         name: by_actor,
                         machine: "hub".into(),
                     })?;
-                    let ev = st.resolve(s, conflict, keep, by)?;
+                    let ev = st.resolve(b, s, conflict, keep, by)?;
                     Ok(Resolved {
                         event: id_str(&ev.id),
                     })

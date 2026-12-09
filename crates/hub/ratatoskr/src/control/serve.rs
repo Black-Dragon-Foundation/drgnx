@@ -110,6 +110,7 @@ fn bind(path: &Path) -> villa::Result<UnixListener> {
 const PANIC_EXIT: i32 = 70;
 
 pub(super) fn start(
+    b2: &saman::Blocking,
     socket: &Path,
     state_dir: &Path,
     stop: Arc<Stop>,
@@ -122,7 +123,7 @@ pub(super) fn start(
     let listener = bind(&path)?;
     let notifier = Arc::new(notifier);
     // the file is read here, once; the control thread reads and writes none after this
-    let hangs = Hangs::start(state_dir);
+    let hangs = Hangs::start(b2, state_dir);
     let at_limit = hangs.recent(wall_secs()) >= hangs::LIMIT;
     let (drain_tx, drain_rx) = channel();
     let (notice_tx, notice_rx) = tokio::sync::mpsc::channel(8);

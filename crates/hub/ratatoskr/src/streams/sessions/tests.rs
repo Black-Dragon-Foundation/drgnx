@@ -10,9 +10,10 @@ fn run<F: std::future::Future>(f: F) -> F::Output {
     saman::Executor::new(2).unwrap().block_on(f)
 }
 
-fn open_service(dir: &Path) -> Arc<Service> {
+fn open_service(b: &saman::Blocking, dir: &Path) -> Arc<Service> {
     Arc::new(
         Service::open(
+            b,
             &dir.join("streams"),
             straumr::Bus::new(straumr::Limits::default()),
         )
@@ -35,7 +36,7 @@ fn cause(step: &str) -> Cause {
 }
 
 async fn events_of(svc: &Service, s: StreamId) -> Vec<Event> {
-    svc.call(move |b, st| st.events(s, None, &Version::default()))
+    svc.call(move |b, st| st.events(b, s, None, &Version::default()))
         .await
         .unwrap()
         .unwrap()
@@ -67,15 +68,19 @@ fn an_agents_step_write_carries_its_cause_into_the_stream() {
         tree.claim(&["b.txt".to_string()], false, "a1", cause("4"), 11.0)
             .unwrap();
         let s = svc.stream_for(Some(TaskId(7)), "main").await.unwrap();
-        let takes = svc.call(move |b, st| st.takes(s)).await.unwrap().unwrap();
+        let takes = svc
+            .call(move |b, st| st.takes(b, s))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(takes.len(), 2, "one take for each write: {takes:?}");
         assert_eq!(takes[0].cause, cause("3"));
         assert_eq!(takes[1].cause, cause("4"), "a claim keeps the task too");
         let text = svc
             .call(move |b, st| {
                 (
-                    st.text(s, Path::new("a.txt")),
-                    st.text(s, Path::new("b.txt")),
+                    st.text(b, s, Path::new("a.txt")),
+                    st.text(b, s, Path::new("b.txt")),
                 )
             })
             .await

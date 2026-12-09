@@ -184,12 +184,12 @@ pub(crate) async fn green(
         .filter(|d| !d.as_os_str().is_empty());
     let (frozen, overlay_text) = {
         let (top, store) = (top.clone(), store);
-        crate::clock::blocking(move |_b| -> villa::Result<(sync::Frozen, Option<String>)> {
-            let mut fz = sync::freeze(&top, &[], Default::default(), false, &store)?;
+        crate::clock::blocking(move |b| -> villa::Result<(sync::Frozen, Option<String>)> {
+            let mut fz = sync::freeze(b, &top, &[], Default::default(), false, &store)?;
             let mut overlay_text = None;
             if let Some(dir) = overlay_dir {
                 fz.pack_overlay = sync::freeze_pack_overlay(&dir, &store)?;
-                overlay_text = eitri::fs::read_to_string(dir.join("jobs.toml")).ok();
+                overlay_text = eitri::fs::read_to_string(b, dir.join("jobs.toml")).ok();
             }
             Ok((fz, overlay_text))
         })
@@ -216,18 +216,19 @@ pub(crate) async fn green(
             frozen.commit.clone(),
             preset_names(files.listing()),
         );
-        crate::clock::blocking(move |_b| -> villa::Result<_> {
-            let at = base_commit(&top, &commit);
-            let base = sync::show_file(&top, &at, vordr::jobs::FILE)?;
+        crate::clock::blocking(move |b| -> villa::Result<_> {
+            let at = base_commit(b, &top, &commit);
+            let base = sync::show_file(b, &top, &at, vordr::jobs::FILE)?;
             let mut presets_base = Vec::new();
             for n in names {
-                if let Some(t) = sync::show_file(&top, &at, &format!(".drgnx/presets/{n}.toml"))? {
+                if let Some(t) = sync::show_file(b, &top, &at, &format!(".drgnx/presets/{n}.toml"))?
+                {
                     presets_base.push((n, t));
                 }
             }
             let listing = match role {
                 forseti::Role::Author => None,
-                forseti::Role::Gate => Some(sync::tree_listing(&top, &at)?),
+                forseti::Role::Gate => Some(sync::tree_listing(b, &top, &at)?),
             };
             Ok((base, presets_base, listing))
         })
@@ -407,12 +408,12 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     let store = inner.root.with_file_name("runner-store");
     let freeze = {
         let (top, store) = (top.clone(), store.clone());
-        crate::clock::blocking(move |_b| -> villa::Result<(sync::Frozen, Option<String>)> {
-            let mut fz = sync::freeze(&top, &[], visibility, shared_overlay, &store)?;
+        crate::clock::blocking(move |b| -> villa::Result<(sync::Frozen, Option<String>)> {
+            let mut fz = sync::freeze(b, &top, &[], visibility, shared_overlay, &store)?;
             let mut overlay_text = None;
             if let Some(dir) = overlay_dir {
                 fz.pack_overlay = sync::freeze_pack_overlay(&dir, &store)?;
-                overlay_text = eitri::fs::read_to_string(dir.join("jobs.toml")).ok();
+                overlay_text = eitri::fs::read_to_string(b, dir.join("jobs.toml")).ok();
             }
             Ok((fz, overlay_text))
         })
@@ -447,18 +448,19 @@ pub(crate) async fn start(f: &Front, c: &Caller, p: CheckParams) -> Result<Check
     // from the base commit, so a gate lists its tree too)
     let (at, base, presets_base, base_listing) = {
         let (top, commit, names) = (top.clone(), frozen.commit.clone(), names);
-        crate::clock::blocking(move |_b| -> villa::Result<_> {
-            let at = base_commit(&top, &commit);
-            let base = sync::show_file(&top, &at, vordr::jobs::FILE)?;
+        crate::clock::blocking(move |b| -> villa::Result<_> {
+            let at = base_commit(b, &top, &commit);
+            let base = sync::show_file(b, &top, &at, vordr::jobs::FILE)?;
             let mut presets_base = Vec::new();
             for n in &names {
-                if let Some(t) = sync::show_file(&top, &at, &format!(".drgnx/presets/{n}.toml"))? {
+                if let Some(t) = sync::show_file(b, &top, &at, &format!(".drgnx/presets/{n}.toml"))?
+                {
                     presets_base.push((n.clone(), t));
                 }
             }
             let listing = match role {
                 forseti::Role::Author => None,
-                forseti::Role::Gate => Some(sync::tree_listing(&top, &at)?),
+                forseti::Role::Gate => Some(sync::tree_listing(b, &top, &at)?),
             };
             Ok((at, base, presets_base, listing))
         })
@@ -761,8 +763,8 @@ async fn keep_fetches_of(
     saman::blocking::GIT
         .run(
             "check-keep-fetches",
-            move |_b| -> villa::Result<sync::Frozen> {
-                let config = |p: &str| sync::base_file_entry(&top, &at, &blobs, p);
+            move |b| -> villa::Result<sync::Frozen> {
+                let config = |p: &str| sync::base_file_entry(b, &top, &at, &blobs, p);
                 let base = base_listing.as_deref().map(|listing| sync::Base {
                     listing,
                     config: &config,

@@ -270,7 +270,7 @@ fn a_revert_puts_its_files_into_the_streams() {
                 let mut n = 0;
                 for s in st.streams()? {
                     n += st
-                        .takes(s.id)?
+                        .takes(b, s.id)?
                         .iter()
                         .filter(|t| t.cause.turn.as_deref() == Some(key.as_str()))
                         .count();

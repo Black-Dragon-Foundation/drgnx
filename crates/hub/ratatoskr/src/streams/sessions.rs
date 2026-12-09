@@ -43,8 +43,11 @@ impl Sessions {
 }
 
 impl EditHistory for Sessions {
-    fn of_tree(&self, root: &Path) -> Option<Arc<dyn TreeHistory>> {
-        let branch = self.svc.opened_branch(root).or_else(|| head_branch(root))?;
+    fn of_tree(&self, b: &saman::Blocking, root: &Path) -> Option<Arc<dyn TreeHistory>> {
+        let branch = self
+            .svc
+            .opened_branch(root)
+            .or_else(|| head_branch(b, root))?;
         Some(Arc::new(InTree {
             svc: self.svc.clone(),
             ended: self.ended.clone(),
@@ -78,8 +81,8 @@ fn head_file(b: &saman::Blocking, root: &Path) -> Option<Vec<u8>> {
 
 /// The branch the folder's `HEAD` names (read through `eitri`: no link followed, no git run there); none for a detached
 /// head or a name that is not a plain branch name.
-pub(crate) fn head_branch(root: &Path) -> Option<String> {
-    let head = head_file(root)?;
+pub(crate) fn head_branch(b: &saman::Blocking, root: &Path) -> Option<String> {
+    let head = head_file(b, root)?;
     let name = String::from_utf8(head)
         .ok()?
         .trim_end()
@@ -199,7 +202,7 @@ impl TreeHistory for InTree {
         self.live(sid)?;
         let mut paths: Vec<PathBuf> = named.iter().map(PathBuf::from).collect();
         if plain_git {
-            paths.extend(differing_from_head(&self.root)?);
+            paths.extend(differing_from_head(b2, &self.root)?);
         }
         paths.retain(|p| {
             !p.is_absolute() && p.components().all(|c| matches!(c, Component::Normal(_)))
@@ -215,7 +218,9 @@ impl TreeHistory for InTree {
             .iter()
             .map(|p| {
                 let before = self.older_than_session(p);
-                let head = (plain_git && !before).then(|| self.head_text(p)).flatten();
+                let head = (plain_git && !before)
+                    .then(|| self.head_text(b2, p))
+                    .flatten();
                 (p.clone(), head, before)
             })
             .collect();
@@ -244,7 +249,7 @@ impl TreeHistory for InTree {
                     };
                     if let Some(base) = base.filter(|b| !b.is_empty()) {
                         let disk = bru::outside_writer(st, DISK_BASE)?;
-                        let evs = whole_text_events(st, s, disk, None, &p, Some(&base))?;
+                        let evs = whole_text_events(b, st, s, disk, None, &p, Some(&base))?;
                         if !evs.is_empty() {
                             st.take(s, &evs, &Cause::default(), TakeFrom::Tool)?;
                         }
@@ -361,12 +366,12 @@ impl TreeHistory for InTree {
                 });
                 if let Some(base) = base.filter(|b| !b.is_empty() && *b != text) {
                     let disk = bru::outside_writer(st, DISK_BASE)?;
-                    let evs = whole_text_events(st, s, disk, None, &rel, Some(&base))?;
+                    let evs = whole_text_events(b, st, s, disk, None, &rel, Some(&base))?;
                     st.take(s, &evs, &Cause::default(), TakeFrom::Tool)?;
                 }
             }
             let w = agent_writer(st, &who)?;
-            let evs = whole_text_events(st, s, w, task, &rel, Some(&text))?;
+            let evs = whole_text_events(b, st, s, w, task, &rel, Some(&text))?;
             if !evs.is_empty() {
                 st.take(s, &evs, &cause, TakeFrom::Tool)?;
             }

@@ -213,10 +213,17 @@ impl Session {
         let step = self.current_step().unwrap_or(0);
         // an open buffer's editor applies the write and names only this session and step: the history keeps the
         // rest of the cause (the task, this turn's conclusion) for its batch
-        if let Some(hubs) = &self.history
-            && let Some(hub) = hubs.of_tree(&self.cwd)
-        {
-            hub.note_cause(self.write_cause(Some(step)));
+        if let Some(hubs) = self.history.clone() {
+            let (cwd, cause) = (self.cwd.clone(), self.write_cause(Some(step)));
+            annall::done(
+                crate::clock::blocking(move |b| {
+                    if let Some(hub) = hubs.of_tree(b, &cwd) {
+                        hub.note_cause(cause);
+                    }
+                })
+                .await,
+                "the pair write's cause noted",
+            );
         }
         let (path, mut kind) = match w {
             PairWrite::Edit { path, old, new } => (path, WriteKind::Edit { old, new }),
@@ -317,7 +324,7 @@ impl Session {
                 else {
                     return;
                 };
-                let Some(hub) = hubs.of_tree(&cwd) else {
+                let Some(hub) = hubs.of_tree(b, &cwd) else {
                     return;
                 };
                 if let Err(e) =
@@ -572,18 +579,20 @@ impl Session {
         else {
             return;
         };
-        let Some(hub) = hubs.of_tree(&self.cwd) else {
-            return;
-        };
         let cause = self.write_cause(self.current_step());
-        let (sid, bytes, now) = (
+        let (hubs, cwd, sid, bytes, now) = (
+            hubs.clone(),
+            self.cwd.clone(),
             self.id.clone(),
             content.as_bytes().to_vec(),
             crate::clock::wall_secs(),
         );
-        let r =
-            crate::clock::blocking(move |b| hub.on_agent_write(b, &rel, &bytes, &sid, cause, now))
-                .await;
+        // no history for the folder: the write stays as it is
+        let r = crate::clock::blocking(move |b| match hubs.of_tree(b, &cwd) {
+            Some(hub) => hub.on_agent_write(b, &rel, &bytes, &sid, cause, now),
+            None => Ok(()),
+        })
+        .await;
         if let Ok(Err(e)) = r {
             tracing::info!(
                 sid = self.id,

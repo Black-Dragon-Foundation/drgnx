@@ -191,8 +191,11 @@ mod on {
     #[cfg(test)]
     #[test]
     fn the_hub_boot_id_is_read() {
-        let id = hub_boot_id();
-        assert!(id.len() >= 32 && id.contains('-'), "{id:?}");
+        saman::entry(|b| {
+            let id = hub_boot_id(b);
+            assert!(id.len() >= 32 && id.contains('-'), "{id:?}");
+        })
+        .unwrap();
     }
 
     /// The hub's registry, made on first use.
@@ -206,10 +209,10 @@ mod on {
             if let Some(r) = self.reg.get() {
                 return Ok(r.clone());
             }
-            let queue = crate::exec::queue(f)?;
+            let queue = crate::exec::queue(b, f)?;
             let runtime_dir =
                 link_dir(std::env::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from))?;
-            let boot_id = hub_boot_id();
+            let boot_id = hub_boot_id(b);
             let settings = f.settings.clone();
             let pins = f.settings.clone();
             let cfg = Cfg {
@@ -219,7 +222,7 @@ mod on {
                 hub_id: "hub".into(),
                 hub_boot_id: boot_id,
                 runtime_dir,
-                bundles: bundles(),
+                bundles: bundles(b),
                 bundle_foreign: crate::update::manifest::own_bundle_reason(b),
                 images: Arc::new(move || {
                     settings
@@ -303,7 +306,8 @@ mod on {
             // the registry's first making reads the disk (the link folder made and checked, the boot id, the
             // executable's path): off the hub's workers, before any method asks for it
             let g = f.clone();
-            let Ok(Ok(reg)) = crate::clock::blocking(move |_b| g.core.runners.get(&g)).await else {
+            let Ok(Ok(reg)) = crate::clock::blocking(move |b| g.core.runners.get(b, &g)).await
+            else {
                 return;
             };
             reg.connect_all().await;

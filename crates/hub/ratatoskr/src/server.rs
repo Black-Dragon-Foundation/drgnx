@@ -1295,7 +1295,7 @@ async fn open_store(
         pool: urdr::graph::ReadPool::open(&path, 4),
         deny,
     };
-    let db = crate::clock::blocking(move |_b| norn::store::CoordDb::with_graph(handle))
+    let db = crate::clock::blocking(move |b| norn::store::CoordDb::with_graph(b, handle))
         .await
         .map_err(|e| e.to_string())?;
     Ok((writer, graph, db, home))
@@ -1331,7 +1331,7 @@ async fn watch_schema(front: Arc<Front>, shots: crate::clock::Shots) {
         note_store_marks(&front).await;
         let db = front.writer.db.clone();
         annall::done(
-            crate::clock::blocking(move |_b| db.tick()).await,
+            crate::clock::blocking(move |b| db.tick(b)).await,
             "crate::clock::blocking",
         );
         // the personal-notes opt-ins: applied when their file changed (norn::privacy, Task 9b)
@@ -1552,7 +1552,7 @@ fn remove_all(dirs: &[PathBuf]) {
 }
 
 /// Under the lock: the stale socket removed, the cap written, the socket bound and made 0600.
-fn bind(socket: &Path, cap_path: &Path) -> villa::Result<(UnixListener, Cap)> {
+fn bind(b: &saman::Blocking, socket: &Path, cap_path: &Path) -> villa::Result<(UnixListener, Cap)> {
     match std::fs::remove_file(socket) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
             return Err(villa::Error::io(format!(
@@ -1563,7 +1563,7 @@ fn bind(socket: &Path, cap_path: &Path) -> villa::Result<(UnixListener, Cap)> {
         _ => {}
     }
     let cap = Cap::generate().map_err(|e| villa::Error::invalid(format!("no cap: {e}")))?;
-    write_private(cap_path, cap.expose().as_bytes())
+    write_private(b, cap_path, cap.expose().as_bytes())
         .map_err(|e| villa::Error::invalid(format!("cannot write {}: {e}", cap_path.display())))?;
     let listener = UnixListener::bind(socket)
         .map_err(|e| villa::Error::invalid(format!("cannot bind {}: {e}", socket.display())))?;
@@ -1624,6 +1624,7 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn the_hub_is_not_dumpable() {
+        saman::entry(|b| {
         use std::io::Read;
         use std::os::fd::FromRawFd;
         let mut fds = [0 as libc::c_int; 2];
@@ -1667,7 +1668,7 @@ mod tests {
         let mut d = [9u8; 1];
         r.read_exact(&mut d).unwrap();
         assert_eq!(d[0], 0, "the child is not dumpable after harden");
-        if has_cap_sys_ptrace() {
+        if has_cap_sys_ptrace(b) {
             annall::err_line(
                 "skipped: CAP_SYS_PTRACE is effective here, so /proc/PID/exe of a non-dumpable process reads",
             );
@@ -1682,6 +1683,7 @@ mod tests {
         // and this test binary is still dumpable
         // SAFETY: prctl(PR_GET_DUMPABLE) takes no pointer
         assert_eq!(unsafe { libc::prctl(libc::PR_GET_DUMPABLE) }, 1);
+    }).unwrap();
     }
 
     /// The long-lived tasks end before the stores' threads stop: what a task holds (here a clone of an `Arc`) is dropped

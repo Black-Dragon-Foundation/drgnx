@@ -161,7 +161,7 @@ impl Service {
     /// The service over the store in `dir` (`<state>/hub/streams`; made when missing), publishing on `bus`.
     pub fn open(b: &saman::Blocking, dir: &Path, bus: Bus) -> villa::Result<Service> {
         std::fs::create_dir_all(dir)?;
-        let store = Store::open(b, dir, seal_key(dir)?, bus)?;
+        let store = Store::open(b, dir, seal_key(b, dir)?, bus)?;
         Ok(Service {
             owner: Owner::start(store)?,
             dir: dir.to_path_buf(),
@@ -281,7 +281,8 @@ impl Service {
     /// branch's trunk.
     pub async fn stream_for(&self, task: Option<TaskId>, branch: &str) -> villa::Result<StreamId> {
         let branch = branch.to_owned();
-        self.call(move |b, st| st.stream_for(task, &branch)).await?
+        self.call(move |b, st| st.stream_for(b, task, &branch))
+            .await?
     }
 
     /// The folder of the editor's journals for the project at `root`: a pure function of the folder, so the editor finds it
@@ -375,14 +376,14 @@ async fn note_violation(writer: vitni::coord::Writer, v: Violation) {
 }
 
 /// The hub's start: the service over `<state>/hub/streams`, its hooks on the graph, and its bytes in the disk register.
-pub fn start(front: &Arc<crate::front::Front>, tree: &saman::tree::Tree) {
+pub fn start(b: &saman::Blocking, front: &Arc<crate::front::Front>, tree: &saman::tree::Tree) {
     use stjorn::host::Host;
     let Some(dirs) = front.dirs().get() else {
         return;
     };
     let svc = match front
         .streams
-        .start(&dirs.hub.join("streams"), front.bus.bus().clone(), tree)
+        .start(b, &dirs.hub.join("streams"), front.bus.bus().clone(), tree)
     {
         Ok(s) => s,
         Err(e) => {

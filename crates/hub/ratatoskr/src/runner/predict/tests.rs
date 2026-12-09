@@ -211,6 +211,7 @@ fn uncommitted_work_counts() {
         let (main, wt) = (d.path().join("main"), d.path().join("wt"));
         std::fs::create_dir_all(&main).unwrap();
         sh(
+            b2,
             &main,
             "git init -q -b main && echo one > x.rs && git add x.rs && \
          git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b b ../wt",

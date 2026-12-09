@@ -46,10 +46,10 @@ impl Fx {
     fn repo(&self, b: &saman::Blocking, rel: &str) -> PathBuf {
         let d = self.p(rel);
         std::fs::create_dir_all(&d).unwrap();
-        git(&d, &["init", "-q", "-b", "main"]);
+        git(b, &d, &["init", "-q", "-b", "main"]);
         eitri::fs::write(b, d.join("a.txt"), "one").unwrap();
-        git(&d, &["add", "a.txt"]);
-        git(&d, &["commit", "-q", "-m", "base"]);
+        git(b, &d, &["add", "a.txt"]);
+        git(b, &d, &["commit", "-q", "-m", "base"]);
         d
     }
 }

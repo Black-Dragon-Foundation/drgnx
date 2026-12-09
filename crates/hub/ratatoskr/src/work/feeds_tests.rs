@@ -37,24 +37,24 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
 fn repo(b: &saman::Blocking, dir: &Path) -> PathBuf {
     let r = dir.join("repo");
     std::fs::create_dir_all(&r).unwrap();
-    git(&r, &["init", "-q", "-b", "main"]);
+    git(b, &r, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, r.join("README"), "r").unwrap();
-    git(&r, &["add", "."]);
-    git(&r, &["commit", "-q", "-m", "first"]);
-    git(&r, &["branch", "task/a"]);
+    git(b, &r, &["add", "."]);
+    git(b, &r, &["commit", "-q", "-m", "first"]);
+    git(b, &r, &["branch", "task/a"]);
     std::fs::canonicalize(r).unwrap()
 }
 
 /// A commit on `task/a` that changes FILE: its sha (`main` stays checked out).
 fn on_branch(b: &saman::Blocking, r: &Path, file: &str) -> String {
-    git(r, &["switch", "-q", "task/a"]);
+    git(b, r, &["switch", "-q", "task/a"]);
     let p = r.join(file);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     eitri::fs::write(b, &p, "changed").unwrap();
-    git(r, &["add", "."]);
-    git(r, &["commit", "-q", "-m", "a change"]);
-    let sha = git(r, &["rev-parse", "HEAD"]);
-    git(r, &["switch", "-q", "main"]);
+    git(b, r, &["add", "."]);
+    git(b, r, &["commit", "-q", "-m", "a change"]);
+    let sha = git(b, r, &["rev-parse", "HEAD"]);
+    git(b, r, &["switch", "-q", "main"]);
     sha
 }
 
@@ -69,12 +69,12 @@ fn world(b: &saman::Blocking) -> World {
     let dir = tempfile::tempdir().unwrap();
     let hub = dir.path().join("hub");
     std::fs::create_dir_all(&hub).unwrap();
-    let f = Arc::new(front_in(&hub));
+    let f = Arc::new(front_in(b, &hub));
     let config = dir.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
     let (store, runtime) = crate::runtime_db::open(b, dir.path()).unwrap();
     f.settings.open(config, runtime);
-    let repo = repo(dir.path());
+    let repo = repo(b, dir.path());
     World {
         _dir: dir,
         _runtime: store,
@@ -322,10 +322,11 @@ fn a_row_the_groups_gate_holds_as_flaky_is_a_flake() {
             at: 1.0,
         }];
         let (r, b) = (w.repo.clone(), batch.clone());
-        let (_, _, tree) = crate::clock::blocking(move |_b| stjorn::orch::groups::combined(&r, &b))
-            .await
-            .unwrap()
-            .unwrap();
+        let (_, _, tree) =
+            crate::clock::blocking(move |b| stjorn::orch::groups::combined(b, &r, &b))
+                .await
+                .unwrap()
+                .unwrap();
         let group = Check {
             name: "unit".into(),
             dir: String::new(),

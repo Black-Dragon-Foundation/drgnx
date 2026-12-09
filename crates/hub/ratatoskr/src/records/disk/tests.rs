@@ -67,18 +67,18 @@ impl Fx {
     }
 
     /// A records backup `<hub>/records-backup/NAME/` holding two files, AGE_S old.
-    fn records_backup(&self, name: &str, age_s: u64) -> PathBuf {
+    fn records_backup(&self, b: &saman::Blocking, name: &str, age_s: u64) -> PathBuf {
         let d = self.hub.join("records-backup").join(name);
-        put(&d.join("plans/a.org"), 20_000);
-        put(&d.join("outside/specs/b.org"), 20_000);
+        put(b, &d.join("plans/a.org"), 20_000);
+        put(b, &d.join("outside/specs/b.org"), 20_000);
         age(&d, age_s);
         d
     }
 
     /// A nightly copy `<backup>/work-DATE.db`, AGE_S old.
-    fn nightly(&self, date: &str, age_s: u64) -> PathBuf {
+    fn nightly(&self, b: &saman::Blocking, date: &str, age_s: u64) -> PathBuf {
         let f = self.backup.join(format!("work-{date}.db"));
-        put(&f, 50_000);
+        put(b, &f, 50_000);
         age(&f, age_s);
         f
     }
@@ -87,36 +87,39 @@ impl Fx {
 // [D] a temp state folder
 #[test]
 fn backups_report_as_register_items_with_their_sizes() {
-    let fx = Fx::new();
-    fx.records_backup("2026-11-20", 5 * DAY);
-    fx.records_backup("2026-11-21-2", 4 * DAY);
-    fx.nightly("20261120", 5 * DAY);
-    put(&fx.backup.join("notes.txt"), 100);
-    let mut items = fx.source().items(now()).unwrap();
-    items.sort_by(|a, b| a.id.cmp(&b.id));
-    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
-    assert_eq!(
-        ids,
-        [
-            "records-backup/2026-11-20",
-            "records-backup/2026-11-21-2",
-            "store-backup/work-20261120.db"
-        ],
-        "other files are not the source's"
-    );
-    assert_eq!(items[0].kind, ItemKind::RecordsBackup);
-    assert_eq!(items[2].kind, ItemKind::StoreBackup);
-    assert!(items.iter().all(|i| i.owner == "records"));
-    assert!(
-        items[0].bytes >= 40_000,
-        "two files of 20 000: {}",
-        items[0].bytes
-    );
-    assert!(items[2].bytes >= 50_000, "{}", items[2].bytes);
-    assert!(items[0].last_used <= now() - 5 * DAY + 5);
-    // a state folder with nothing in it reports nothing
-    let empty = Fx::new();
-    assert!(empty.source().items(now()).unwrap().is_empty());
+    saman::entry(|b2| {
+        let fx = Fx::new();
+        fx.records_backup(b2, "2026-11-20", 5 * DAY);
+        fx.records_backup(b2, "2026-11-21-2", 4 * DAY);
+        fx.nightly(b2, "20261120", 5 * DAY);
+        put(b2, &fx.backup.join("notes.txt"), 100);
+        let mut items = fx.source().items(now()).unwrap();
+        items.sort_by(|a, b| a.id.cmp(&b.id));
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "records-backup/2026-11-20",
+                "records-backup/2026-11-21-2",
+                "store-backup/work-20261120.db"
+            ],
+            "other files are not the source's"
+        );
+        assert_eq!(items[0].kind, ItemKind::RecordsBackup);
+        assert_eq!(items[2].kind, ItemKind::StoreBackup);
+        assert!(items.iter().all(|i| i.owner == "records"));
+        assert!(
+            items[0].bytes >= 40_000,
+            "two files of 20 000: {}",
+            items[0].bytes
+        );
+        assert!(items[2].bytes >= 50_000, "{}", items[2].bytes);
+        assert!(items[0].last_used <= now() - 5 * DAY + 5);
+        // a state folder with nothing in it reports nothing
+        let empty = Fx::new();
+        assert!(empty.source().items(now()).unwrap().is_empty());
+    })
+    .unwrap();
 }
 
 // [D] a temp state folder, the register with a source
@@ -124,11 +127,11 @@ fn backups_report_as_register_items_with_their_sizes() {
 fn a_backup_older_than_3_days_goes_only_through_the_source() {
     saman::entry(|b| {
         let fx = Fx::new();
-        let old = fx.records_backup("2026-11-01", 4 * DAY);
-        let young = fx.records_backup("2026-11-24", 3600);
+        let old = fx.records_backup(b, "2026-11-01", 4 * DAY);
+        let young = fx.records_backup(b, "2026-11-24", 3600);
         let mut reg = DiskRegister::new();
         reg.add_source(Arc::new(fx.source()));
-        let done = run(&mut reg);
+        let done = run(b, &mut reg);
         // below the stop floor every backup is planned (no `min-age` there); only the source removes one, and it keeps
         // its newest
         assert!(!old.exists(), "below the stop floor: removed");
@@ -141,7 +144,7 @@ fn a_backup_older_than_3_days_goes_only_through_the_source() {
         assert!(done[0].bytes >= 40_000, "the bytes freed are reported");
         assert_eq!(done[0].why, Why::Floor);
         // above the floor nothing goes
-        let old2 = fx.records_backup("2026-11-02", 9 * DAY);
+        let old2 = fx.records_backup(b, "2026-11-02", 9 * DAY);
         let high = Df {
             total: 1000 * guard::GB,
             avail: 500 * guard::GB,
@@ -160,9 +163,9 @@ fn a_backup_older_than_3_days_goes_only_through_the_source() {
 fn the_newest_two_nightlies_are_never_removed() {
     saman::entry(|b| {
         let fx = Fx::new();
-        let newest = fx.nightly("20261110", 5 * DAY);
-        let second = fx.nightly("20261109", 6 * DAY);
-        let third = fx.nightly("20261108", 7 * DAY);
+        let newest = fx.nightly(b, "20261110", 5 * DAY);
+        let second = fx.nightly(b, "20261109", 6 * DAY);
+        let third = fx.nightly(b, "20261108", 7 * DAY);
         let src = fx.source();
         assert!(src.live(b, "store-backup/work-20261110.db"));
         assert!(src.live(b, "store-backup/work-20261109.db"));
@@ -173,7 +176,7 @@ fn the_newest_two_nightlies_are_never_removed() {
         assert!(newest.exists());
         let mut reg = DiskRegister::new();
         reg.add_source(Arc::new(src));
-        let done = run(&mut reg);
+        let done = run(b, &mut reg);
         assert!(newest.exists() && second.exists(), "the newest two stay");
         assert!(!third.exists(), "the third goes");
         let mut refused: Vec<&str> = done
@@ -199,9 +202,9 @@ fn the_newest_two_nightlies_are_never_removed() {
 fn no_backup_is_removed_during_an_excise() {
     saman::entry(|b| {
         let fx = Fx::new();
-        fx.nightly("20261110", 5 * DAY);
-        fx.nightly("20261109", 6 * DAY);
-        let third = fx.nightly("20261108", 7 * DAY);
+        fx.nightly(b, "20261110", 5 * DAY);
+        fx.nightly(b, "20261109", 6 * DAY);
+        let third = fx.nightly(b, "20261108", 7 * DAY);
         let src = fx.source();
         assert!(!src.live(b, "store-backup/work-20261108.db"));
         let excise = crate::backup_timer::excising();
@@ -229,8 +232,8 @@ fn no_backup_is_removed_during_an_excise() {
 fn a_records_backup_made_today_is_live() {
     saman::entry(|b| {
         let fx = Fx::new();
-        let today = fx.records_backup("2026-11-24", 600);
-        let old = fx.records_backup("2026-11-01", 4 * DAY);
+        let today = fx.records_backup(b, "2026-11-24", 600);
+        let old = fx.records_backup(b, "2026-11-01", 4 * DAY);
         let src = fx.source();
         assert!(src.live(b, "records-backup/2026-11-24"));
         assert!(!src.live(b, "records-backup/2026-11-01"));
@@ -253,11 +256,11 @@ fn a_link_out_of_the_root_is_never_followed() {
     saman::entry(|b2| {
         let fx = Fx::new();
         let precious = fx.outside.join("precious.txt");
-        put(&precious, 1000);
+        put(b2, &precious, 1000);
         let inner = fx.outside.join("dir/inner.txt");
-        put(&inner, 1000);
+        put(b2, &inner, 1000);
         // a backup holding links out of the root: they are removed as links, never followed
-        let b = fx.records_backup("2026-11-01", 4 * DAY);
+        let b = fx.records_backup(b2, "2026-11-01", 4 * DAY);
         std::os::unix::fs::symlink(&precious, b.join("plans/link-to-file")).unwrap();
         std::os::unix::fs::symlink(fx.outside.join("dir"), b.join("link-to-dir")).unwrap();
         age(&b, 4 * DAY); // the links touched it
@@ -325,11 +328,12 @@ struct Rx {
 
 impl Rx {
     /// A git repository whose `recordings/drgnx/` is the root.
-    fn new() -> Rx {
+    fn new(b: &saman::Blocking) -> Rx {
         let tmp = tempfile::tempdir().unwrap();
         let repo = tmp.path().join("org");
         std::fs::create_dir_all(&repo).unwrap();
         sh(
+            b,
             &repo,
             "git init -q -b main && git config user.name t && git config user.email t@example.com \
              && git config commit.gpgsign false && printf 'x\\n' > README && git add . && git commit -q -m init",
@@ -354,8 +358,9 @@ impl Rx {
         );
         std::fs::create_dir_all(&d).unwrap();
         eitri::fs::write(b, d.join("manifest.json"), manifest).unwrap();
-        put(&d.join("llm.jsonl"), 30_000);
+        put(b, &d.join("llm.jsonl"), 30_000);
         sh(
+            b,
             &self.repo,
             &format!("git add -A && git commit -q -m {name}"),
         );
@@ -376,32 +381,35 @@ impl Rx {
 // [D] a temp git repository
 #[test]
 fn a_recording_is_reported_with_its_size() {
-    let rx = Rx::new();
-    rx.recording("2026-11-01-a", "complete", 2 * DAY);
-    put(&rx.root.join("notes/readme.txt"), 100);
-    let items = rx.source(None).items(now()).unwrap();
-    assert_eq!(
-        items.len(),
-        1,
-        "only a directory with a manifest is a recording"
-    );
-    let i = &items[0];
-    assert_eq!(i.id, "recording/2026-11-01-a");
-    assert_eq!(i.kind, ItemKind::Recording);
-    assert_eq!(i.owner, "recordings");
-    assert!(i.bytes >= 30_000, "{}", i.bytes);
-    // no root set: no items, no error
-    let none = RecordingsSource::new(Box::new(|| None), Box::new(|| None), rx.pins.clone());
-    assert!(none.items(now()).unwrap().is_empty());
+    saman::entry(|b| {
+        let rx = Rx::new(b);
+        rx.recording(b, "2026-11-01-a", "complete", 2 * DAY);
+        put(b, &rx.root.join("notes/readme.txt"), 100);
+        let items = rx.source(None).items(now()).unwrap();
+        assert_eq!(
+            items.len(),
+            1,
+            "only a directory with a manifest is a recording"
+        );
+        let i = &items[0];
+        assert_eq!(i.id, "recording/2026-11-01-a");
+        assert_eq!(i.kind, ItemKind::Recording);
+        assert_eq!(i.owner, "recordings");
+        assert!(i.bytes >= 30_000, "{}", i.bytes);
+        // no root set: no items, no error
+        let none = RecordingsSource::new(Box::new(|| None), Box::new(|| None), rx.pins.clone());
+        assert!(none.items(now()).unwrap().is_empty());
+    })
+    .unwrap();
 }
 
 // [D] a temp git repository, the register with a source
 #[test]
 fn a_recording_older_than_30_days_goes_through_the_source() {
     saman::entry(|b| {
-        let rx = Rx::new();
-        let old = rx.recording("2026-10-01-old", "complete", 31 * DAY);
-        let mid = rx.recording("2026-11-10-mid", "complete", 10 * DAY);
+        let rx = Rx::new(b);
+        let old = rx.recording(b, "2026-10-01-old", "complete", 31 * DAY);
+        let mid = rx.recording(b, "2026-11-10-mid", "complete", 10 * DAY);
         let mut reg = DiskRegister::new();
         reg.add_source(Arc::new(rx.source(None)));
         // a recording goes by its `max-age` (30 days) at any free space
@@ -423,8 +431,8 @@ fn a_recording_older_than_30_days_goes_through_the_source() {
 #[test]
 fn a_pinned_recording_is_never_removed() {
     saman::entry(|b| {
-        let rx = Rx::new();
-        let d = rx.recording("2026-10-01-old", "complete", 40 * DAY);
+        let rx = Rx::new(b);
+        let d = rx.recording(b, "2026-10-01-old", "complete", 40 * DAY);
         set_pin(&rx.pins, "2026-10-01-old", true).unwrap();
         let src = rx.source(None);
         assert!(src.live(b, "recording/2026-10-01-old"));
@@ -436,14 +444,14 @@ fn a_pinned_recording_is_never_removed() {
         );
         let mut reg = DiskRegister::new();
         reg.add_source(Arc::new(rx.source(None)));
-        let done = run(&mut reg);
+        let done = run(b, &mut reg);
         assert!(d.exists(), "a pin keeps it");
         assert_eq!(done.len(), 1);
         assert!(done[0].refused.is_some(), "the refusal is recorded");
         // let go: it is past its age and clean, so it goes
         set_pin(&rx.pins, "2026-10-01-old", false).unwrap();
         assert!(!rx.source(None).live(b, "recording/2026-10-01-old"));
-        let done = run(&mut reg);
+        let done = run(b, &mut reg);
         assert!(!d.exists());
         assert!(done.iter().any(|e| e.refused.is_none()));
     })
@@ -454,15 +462,15 @@ fn a_pinned_recording_is_never_removed() {
 #[test]
 fn a_recording_with_uncommitted_files_is_live() {
     saman::entry(|b| {
-        let rx = Rx::new();
-        let clean = rx.recording("2026-10-01-clean", "complete", 40 * DAY);
-        let added = rx.recording("2026-10-02-added", "complete", 40 * DAY);
-        let changed = rx.recording("2026-10-03-changed", "complete", 40 * DAY);
-        let staged = rx.recording("2026-10-04-staged", "complete", 40 * DAY);
-        put(&added.join("effects/1-1/new.txt"), 100); // untracked
+        let rx = Rx::new(b);
+        let clean = rx.recording(b, "2026-10-01-clean", "complete", 40 * DAY);
+        let added = rx.recording(b, "2026-10-02-added", "complete", 40 * DAY);
+        let changed = rx.recording(b, "2026-10-03-changed", "complete", 40 * DAY);
+        let staged = rx.recording(b, "2026-10-04-staged", "complete", 40 * DAY);
+        put(b, &added.join("effects/1-1/new.txt"), 100); // untracked
         eitri::fs::write(b, changed.join("llm.jsonl"), "different bytes entirely\n").unwrap(); // modified
         eitri::fs::write(b, staged.join("llm.jsonl"), "staged bytes\n").unwrap();
-        sh(&rx.repo, "git add recordings/drgnx/2026-10-04-staged"); // staged, not committed
+        sh(b, &rx.repo, "git add recordings/drgnx/2026-10-04-staged"); // staged, not committed
         let src = rx.source(None);
         assert!(
             !src.live(b, "recording/2026-10-01-clean"),
@@ -486,7 +494,7 @@ fn a_recording_with_uncommitted_files_is_live() {
         // a root outside any repository: nothing is committed, so everything is live
         let tmp = tempfile::tempdir().unwrap();
         let loose = tmp.path().join("recs");
-        put(&loose.join("r1/manifest.json"), 10);
+        put(b, &loose.join("r1/manifest.json"), 10);
         let root = loose.clone();
         let alone = RecordingsSource::new(
             Box::new(move || Some(root.clone())),
@@ -503,10 +511,10 @@ fn a_recording_with_uncommitted_files_is_live() {
 #[test]
 fn the_recording_being_written_is_live() {
     saman::entry(|b| {
-        let rx = Rx::new();
-        let written = rx.recording("2026-10-01-now", "complete", 40 * DAY);
-        let fresh = rx.recording("2026-11-20-open", "incomplete", 2 * 3600);
-        let stale = rx.recording("2026-10-02-stale", "incomplete", 40 * DAY);
+        let rx = Rx::new(b);
+        let written = rx.recording(b, "2026-10-01-now", "complete", 40 * DAY);
+        let fresh = rx.recording(b, "2026-11-20-open", "incomplete", 2 * 3600);
+        let stale = rx.recording(b, "2026-10-02-stale", "incomplete", 40 * DAY);
         let src = rx.source(Some(written.clone()));
         assert!(
             src.live(b, "recording/2026-10-01-now"),
@@ -535,9 +543,9 @@ fn the_recording_being_written_is_live() {
 #[test]
 fn recordings_list_with_their_state() {
     saman::entry(|b| {
-        let rx = Rx::new();
-        rx.recording("2026-10-01-old", "complete", 40 * DAY);
-        rx.recording("2026-11-10-mid", "complete", 10 * DAY);
+        let rx = Rx::new(b);
+        rx.recording(b, "2026-10-01-old", "complete", 40 * DAY);
+        rx.recording(b, "2026-11-10-mid", "complete", 10 * DAY);
         set_pin(&rx.pins, "2026-11-10-mid", true).unwrap();
         let rows = rx.source(None).list(b, now()).unwrap();
         let got: Vec<(&str, &str, &str)> = rows

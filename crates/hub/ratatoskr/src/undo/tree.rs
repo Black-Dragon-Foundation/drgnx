@@ -225,7 +225,7 @@ pub(crate) async fn commit_with(
                 Some((sb, env)) => sandboxed_in(sb, env, sid, cwd, run.argv, vars).await?,
                 None => {
                     let dir = cwd.to_path_buf();
-                    crate::clock::blocking(move |_b| plain(&dir, &run.argv, &vars))
+                    crate::clock::blocking(move |b| plain(b, &dir, &run.argv, &vars))
                         .await
                         .map_err(|e| e.to_string())??
                 }
@@ -254,11 +254,11 @@ pub(crate) async fn commit_with(
     // the commit's own index goes (never through a link: `eitri`); a linked worktree's lies outside, and stays
     let top = cwd.to_path_buf();
     annall::done(
-        crate::clock::blocking(move |_b| {
+        crate::clock::blocking(move |b| {
             if let Ok(dir) = std::fs::File::open(top) {
                 use std::os::fd::AsFd;
                 annall::done(
-                    eitri::remove_beneath(dir.as_fd(), &Path::new(".git").join(COMMIT_INDEX)),
+                    eitri::remove_beneath(b, dir.as_fd(), &Path::new(".git").join(COMMIT_INDEX)),
                     "eitri::remove_beneath",
                 );
             }
@@ -364,7 +364,7 @@ pub(crate) async fn fork_tree(
         && let Some(branch) = branch_of(&cwd)
     {
         let (r, h2) = (repo.clone(), h);
-        let known = crate::clock::blocking(move |_b| verifies(&r, &h2))
+        let known = crate::clock::blocking(move |b| verifies(b, &r, &h2))
             .await
             .unwrap_or(false);
         if !known {
@@ -390,9 +390,9 @@ pub(crate) async fn fork_tree(
         base_row.and_then(|b| b.base_commit),
     );
     stages.at("the repository and its import");
-    let base = crate::clock::blocking(move |_b| {
-        head.filter(|h| verifies(&r, h))
-            .or_else(|| recorded.filter(|b| verifies(&r, b)))
+    let base = crate::clock::blocking(move |b| {
+        head.filter(|h| verifies(b, &r, h))
+            .or_else(|| recorded.filter(|b| verifies(b, &r, b)))
     })
     .await
     .map_err(|e| internal(e.to_string()))?
@@ -405,7 +405,7 @@ pub(crate) async fn fork_tree(
     let (root2, cwd2, sid, seq) = (root.clone(), cwd.clone(), source.sid.clone(), source.seq);
     let checkpoint = match step.snapshot.clone() {
         Some(t) => Some(t),
-        None => crate::clock::blocking(move |_b| snapshot::tree_at(&root2, &cwd2, &sid, seq))
+        None => crate::clock::blocking(move |b| snapshot::tree_at(b, &root2, &cwd2, &sid, seq))
             .await
             .map_err(|e| internal(e.to_string()))?,
     }
@@ -418,8 +418,8 @@ pub(crate) async fn fork_tree(
         .map_err(|e| internal(format!("the fork's tree: {}: {}", e.what, e.stderr)))?;
     stages.at("the worktree added");
     let (path, src) = (tree.path.clone(), cwd.clone());
-    let restored = crate::clock::blocking(move |_b| {
-        snapshot::restore_into(&root, &src, &path, &checkpoint, None, &[])
+    let restored = crate::clock::blocking(move |b| {
+        snapshot::restore_into(b, &root, &src, &path, &checkpoint, None, &[])
     })
     .await
     .map_err(|e| internal(e.to_string()))?

@@ -55,7 +55,7 @@ fn restore_keeps_the_executable_bit() {
         eitri::fs::write(b, wt.join("run.sh"), "v2").unwrap();
         std::fs::set_permissions(wt.join("run.sh"), std::fs::Permissions::from_mode(0o644))
             .unwrap();
-        let r = restore(&root, &wt, &cp);
+        let r = restore(b, &root, &wt, &cp);
         assert_eq!(
             eitri::fs::read_to_string(b, wt.join("run.sh")).unwrap(),
             "v1"
@@ -78,7 +78,7 @@ fn restore_never_writes_protected_paths() {
         eitri::fs::write(b, wt.join(".claude/settings.json"), "{\"allow\": true}").unwrap();
         eitri::fs::write(b, wt.join(".envrc"), "export A=2").unwrap();
         eitri::fs::write(b, wt.join("a.txt"), "two").unwrap();
-        let r = restore(&root, &wt, &cp);
+        let r = restore(b, &root, &wt, &cp);
         assert_eq!(
             eitri::fs::read_to_string(b, wt.join("a.txt")).unwrap(),
             "one"
@@ -164,7 +164,7 @@ fn restore_keeps_a_link_as_a_link() {
         // the agent planted a link to a file outside its tree in its place
         std::fs::remove_file(wt.join("l")).unwrap();
         symlink(&outside, wt.join("l")).unwrap();
-        let r = restore(&root, &wt, &cp);
+        let r = restore(b, &root, &wt, &cp);
         assert_eq!(
             std::fs::read_link(wt.join("l")).unwrap(),
             Path::new("target-a")
@@ -203,7 +203,7 @@ fn gitlink_is_skipped_and_listed() {
             "160000,0123456789abcdef0123456789abcdef01234567,sub",
         ]);
         let cp = git(&["write-tree"]);
-        let r = restore(&root, &wt, &cp);
+        let r = restore(b, &root, &wt, &cp);
         assert!(std::fs::symlink_metadata(wt.join("sub")).is_err());
         assert_eq!(r.skipped, [(PathBuf::from("sub"), "gitlink".to_string())]);
         assert!(r.written.is_empty());
@@ -369,8 +369,8 @@ async fn source(f: &Front, root: &Path, wt: &Path, bogus_head: bool) -> (String,
 }
 
 /// A front with its store's folders set, so the checkpoints live under `hub/checkpoints`.
-fn front_with_dirs(d: &Path) -> (Front, PathBuf) {
-    let f = crate::runner::graph_plan_tests::front(d);
+fn front_with_dirs(b: &saman::Blocking, d: &Path) -> (Front, PathBuf) {
+    let f = crate::runner::graph_plan_tests::front(b, d);
     for s in ["home", "config", "hub"] {
         std::fs::create_dir_all(d.join(s)).unwrap();
     }

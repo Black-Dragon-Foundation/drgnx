@@ -151,13 +151,13 @@ impl Service {
         })
         .map_err(|e| villa::Error::internal(format!("the streams' OS watch: {e}")))?;
         let weak = Arc::downgrade(self);
-        let thread = saman::spawn_thread("streams-watch", move |_b| {
+        let thread = saman::spawn_thread("streams-watch", move |b| {
             // the watcher is dropped by the service's stop (or with it), which closes the channel and ends this loop
             while let Some(paths) = rx.next() {
                 let Some(svc) = weak.upgrade() else {
                     break;
                 };
-                svc.on_seen(&paths);
+                svc.on_seen(b, &paths);
             }
         })?;
         *saman::lock(&self.watch_thread) = Some(thread);
@@ -191,7 +191,7 @@ impl Service {
             let (projects, noted) = (self.projects(), self.noted.clone());
             let (waits, told) = (self.waits.clone(), self.hooks().quarantined);
             if let Err(e) = self.call_sync(b, move |b, st| {
-                intake_all(st, &projects, &noted, &waits, &*told)
+                intake_all(b, st, &projects, &noted, &waits, &*told)
             }) {
                 tracing::warn!("streams: a pass over the journals failed: {}", e.message());
             }
@@ -205,7 +205,7 @@ impl Service {
                 let Some(who) = agent_of(st, s) else {
                     return Ok(Vec::new());
                 };
-                check_inner(st, &h, &who, &dir, s, &rels)
+                check_inner(b, st, &h, &who, &dir, s, &rels)
             });
             match found {
                 Ok(Ok(violations)) => violations.iter().for_each(|v| (hooks.note)(v)),

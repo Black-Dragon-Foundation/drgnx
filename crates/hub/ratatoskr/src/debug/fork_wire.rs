@@ -99,6 +99,7 @@ fn until_of(p: &DebugFork) -> Until {
 
 /// RUN's configuration resolved now, with ANSWERS; or what must be asked first.
 fn resolve(
+    b: &saman::Blocking,
     front: &Front,
     run: &RunInfo,
     given: &[DebugAnswer],
@@ -116,7 +117,7 @@ fn resolve(
         }));
     }
     let table = table(&start.adapters)?;
-    let (config, inputs) = config_of(&start, &table)?;
+    let (config, inputs) = config_of(b, &start, &table)?;
     let config = launch::for_platform(&config, Os::this());
     let answers: HashMap<String, String> = start
         .inputs
@@ -132,7 +133,7 @@ fn resolve(
         }));
     }
     launch::check_answers(&config, &inputs, &answers).map_err(err)?;
-    launch::substitute(&config, &vars(front, &start), &answers)
+    launch::substitute(&config, &vars(b, front, &start), &answers)
         .map(Ok)
         .map_err(err)
 }
@@ -172,8 +173,12 @@ async fn fork(front: &Front, p: DebugFork) -> Result<DebugForked, Error> {
 }
 
 /// RUN's configuration resolved now as `debug/fork` resolves it, for a use without the user (no inputs asked).
-pub(super) fn resolved_for(front: &Front, run: &RunInfo) -> villa::Result<Value> {
-    match resolve(front, run, &[])
+pub(super) fn resolved_for(
+    b: &saman::Blocking,
+    front: &Front,
+    run: &RunInfo,
+) -> villa::Result<Value> {
+    match resolve(b, front, run, &[])
         .map_err(|e| e.message)
         .map_err(|e| villa::Error::invalid(e.to_string()))?
     {

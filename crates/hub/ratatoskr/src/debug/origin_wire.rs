@@ -65,7 +65,7 @@ impl Replay for ForkReplay {
             )
             .await?;
             let (path, root2) = (tree.path.clone(), root);
-            let got = crate::clock::blocking(move |_b| origin::read_trace(&path, &root2))
+            let got = crate::clock::blocking(move |b| origin::read_trace(b, &path, &root2))
                 .await
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
             drop(tree);

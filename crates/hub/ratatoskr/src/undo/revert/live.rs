@@ -55,16 +55,16 @@ pub(crate) async fn turn(f: &Front, sid: &str, text: &str) -> i64 {
 }
 
 /// The values of KEY in the mock's log A.
-fn logged(fx: &Fx, key: &str) -> Vec<serde_json::Value> {
-    fx.logged("a.log", key)
+fn logged(b: &saman::Blocking, fx: &Fx, key: &str) -> Vec<serde_json::Value> {
+    fx.logged(b, "a.log", key)
 }
 
 /// The mock's prompts once one says TEXT.
 pub(crate) async fn prompted(fx: &Fx, text: &'static str) -> Vec<serde_json::Value> {
     let path = fx.dir.path().join("a.log");
-    crate::clock::blocking(move |_b| {
+    crate::clock::blocking(move |b| {
         skuld::wait_until(&format!("the mock is prompted {text:?}"), 60, || {
-            let all: Vec<serde_json::Value> = eitri::fs::read_to_string(&path)
+            let all: Vec<serde_json::Value> = eitri::fs::read_to_string(b, &path)
                 .unwrap_or_default()
                 .lines()
                 .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
@@ -102,10 +102,11 @@ pub(crate) struct Live {
 }
 
 /// The streams of the fixture's hub, started as the hub's start does (the sessions write into them, a revert reads them).
-pub(crate) fn streams_on(fx: &Fx) {
+pub(crate) fn streams_on(b: &saman::Blocking, fx: &Fx) {
     fx.front
         .streams
         .start(
+            b,
             &fx.dir.path().join("hub").join("streams"),
             fx.front.bus.bus().clone(),
             &fx.front.tree,
@@ -296,8 +297,8 @@ impl Live {
         .unwrap()
     }
 
-    fn forks(&self) -> usize {
-        logged(&self.fx, "session/fork").len()
+    fn forks(&self, b: &saman::Blocking) -> usize {
+        logged(b, &self.fx, "session/fork").len()
     }
 }
 

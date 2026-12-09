@@ -128,8 +128,8 @@ async fn attempt(
     let cur = front.settings.current();
     let v = cur.loaded.values.clone();
     let data = paths::data_dir(&Env::process());
-    let found = crate::clock::blocking(move |_b| {
-        crate::browser::resolve::resolve(&cur.loaded.values, &data)
+    let found = crate::clock::blocking(move |b| {
+        crate::browser::resolve::resolve(b, &cur.loaded.values, &data)
     })
     .await
     .map_err(|e| format!("the browser lookup failed: {e}"))?;
@@ -444,11 +444,11 @@ mod tests {
                 why: None,
                 at: "2026-11-04T10:00:00Z".into(),
             };
-            write(&env, &r).unwrap();
+            write(b, &env, &r).unwrap();
             assert_eq!(read(&env), Some(r.clone()));
             // a newer result replaces it; a file that does not parse is no result
             let failed = failed(None, "no browser".into());
-            write(&env, &failed).unwrap();
+            write(b, &env, &failed).unwrap();
             assert_eq!(read(&env).unwrap().why.as_deref(), Some("no browser"));
             eitri::fs::write(b, result_path(&env), b"{").unwrap();
             assert!(read(&env).is_none());

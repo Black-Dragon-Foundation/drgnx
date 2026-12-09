@@ -40,10 +40,10 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 fn repo(b: &saman::Blocking, dir: &Path, name: &str) -> PathBuf {
     let r = dir.join(name);
     std::fs::create_dir_all(&r).unwrap();
-    git(&r, &["init", "-q", "-b", "main"]);
+    git(b, &r, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, r.join("README"), name).unwrap();
-    git(&r, &["add", "."]);
-    git(&r, &["commit", "-q", "-m", "first"]);
+    git(b, &r, &["add", "."]);
+    git(b, &r, &["commit", "-q", "-m", "first"]);
     std::fs::canonicalize(r).unwrap()
 }
 
@@ -75,16 +75,16 @@ fn world(b: &saman::Blocking) -> World {
     let dir = tempfile::tempdir().unwrap();
     let hub = dir.path().join("hub");
     std::fs::create_dir_all(&hub).unwrap();
-    let f = Arc::new(front_in(&hub));
+    let f = Arc::new(front_in(b, &hub));
     f.tool_hub.bind(&f);
     // the debugger is made by its bind, as at the server's start
-    f.debug.bind(&f);
+    f.debug.bind(b, &f);
     let config = dir.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
     let (store, runtime) = crate::runtime_db::open(b, dir.path()).unwrap();
     f.settings.open(config, runtime);
-    let root = repo(dir.path(), "org");
-    let other = repo(dir.path(), "other");
+    let root = repo(b, dir.path(), "org");
+    let other = repo(b, dir.path(), "other");
     let mine = format!(
         "project:{}",
         f.door().identify_blocking(b, &root).unwrap().id

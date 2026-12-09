@@ -104,11 +104,16 @@ fn places(ours: &str, theirs: &str) -> Vec<Place> {
 }
 
 /// The ways the trunks of `a` and `b` differ, file by file; none when either branch has no stream.
-pub(crate) fn compare(st: &mut Store, a: &str, b: &str) -> villa::Result<Option<w::Compared>> {
+pub(crate) fn compare(
+    b2: &saman::Blocking,
+    st: &mut Store,
+    a: &str,
+    b: &str,
+) -> villa::Result<Option<w::Compared>> {
     let (Some(sa), Some(sb)) = (trunk_of(st, a)?, trunk_of(st, b)?) else {
         return Ok(None);
     };
-    let (ta, tb) = (texts_of(st, sa)?, texts_of(st, sb)?);
+    let (ta, tb) = (texts_of(b2, st, sa)?, texts_of(b2, st, sb)?);
     let paths: BTreeSet<&PathBuf> = ta.keys().chain(tb.keys()).collect();
     let n = |v: usize| i64::try_from(v).unwrap_or(i64::MAX);
     let mut files = Vec::new();
@@ -123,7 +128,7 @@ pub(crate) fn compare(st: &mut Store, a: &str, b: &str) -> villa::Result<Option<
         let mut hunks = Vec::new();
         for p in places(ours, theirs) {
             let span = if p.theirs.1 > p.theirs.0 {
-                spans_of(st, sb, path, p.theirs.0..p.theirs.1)?
+                spans_of(b2, st, sb, path, p.theirs.0..p.theirs.1)?
                     .into_iter()
                     .next()
             } else {
@@ -160,7 +165,7 @@ pub(crate) fn seed_fork(
     seq: i64,
     new_branch: &str,
 ) -> villa::Result<usize> {
-    let s = view_stream(st, source_branch, Some(sid))?;
+    let s = view_stream(b, st, source_branch, Some(sid))?;
     // the cut: after the session's newest write at or before the step
     let mut cut: Option<usize> = None;
     for t in st.takes(b, s)? {
@@ -188,7 +193,7 @@ pub(crate) fn seed_fork(
         if text.is_empty() || st.paths(b, dst)?.contains_key(&path) {
             continue;
         }
-        let evs = whole_text_events(st, dst, disk, None, &path, Some(&text))?;
+        let evs = whole_text_events(b, st, dst, disk, None, &path, Some(&text))?;
         if !evs.is_empty() {
             st.take(b, dst, &evs, &Cause::default(), TakeFrom::Tool)?;
             seeded += 1;
@@ -233,7 +238,7 @@ pub(crate) fn take(
             "no history holds both {from} and {to}"
         )));
     };
-    let (ours, theirs) = (texts_of(st, st_to)?, texts_of(st, sf)?);
+    let (ours, theirs) = (texts_of(b2, st, st_to)?, texts_of(b2, st, sf)?);
     // the replacements of each file, by the offsets in the target's text
     let mut by: BTreeMap<PathBuf, Vec<(usize, usize, String)>> = BTreeMap::new();
     for h in hunks {
@@ -262,7 +267,7 @@ pub(crate) fn take(
     // the user's work is never overwritten: each file on disk is what its stream holds
     for path in by.keys() {
         let held = ours.get(path).cloned();
-        let disk = on_disk(root, path)?;
+        let disk = on_disk(b2, root, path)?;
         if disk.unwrap_or_default() != held.unwrap_or_default() {
             return Err(villa::Error::refused(format!(
                 "stale: {} on disk differs from its history: save it, then compare again",
@@ -290,7 +295,7 @@ pub(crate) fn take(
             chars.splice(a..b, text.chars());
         }
         let text: String = chars.into_iter().collect();
-        let evs = whole_text_events(st, st_to, user, None, &path, Some(&text))?;
+        let evs = whole_text_events(b2, st, st_to, user, None, &path, Some(&text))?;
         if !evs.is_empty() {
             st.take(b2, st_to, &evs, &cause, TakeFrom::Tool)?;
         }

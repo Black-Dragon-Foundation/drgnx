@@ -75,7 +75,7 @@ pub(crate) fn kept(
     let found = svc.call_sync(b, move |b, st| -> villa::Result<HashMap<PathBuf, Kept>> {
         let user = user_writer(st)?;
         let mut out = HashMap::new();
-        for (s, evs) in scope_of(st, &owned, after)? {
+        for (s, evs) in scope_of(b, st, &owned, after)? {
             for f in st.undo_preview(b, s, user, &evs)? {
                 out.insert(
                     f.path,
@@ -168,7 +168,7 @@ pub(crate) async fn row_of_op(svc: &Service, sid: &str, op: i64) -> Option<(i64,
     let id = svc
         .call(move |b, st| -> villa::Result<Option<i64>> {
             for s in st.streams()? {
-                for t in st.takes(s.id)? {
+                for t in st.takes(b, s.id)? {
                     if i64::try_from(t.index).ok() == Some(op)
                         && t.cause.session.as_deref() == Some(sid.as_str())
                         && let Some(id) = t
@@ -214,11 +214,11 @@ pub(crate) async fn put(
             step: Some(key),
             ..Cause::default()
         };
-        let first = st.list_len(trunk)?;
+        let first = st.list_len(b, trunk)?;
         for (rel, text) in &finals {
-            let evs = whole_text_events(st, trunk, user, None, rel, text.as_deref())?;
+            let evs = whole_text_events(b, st, trunk, user, None, rel, text.as_deref())?;
             if !evs.is_empty() {
-                st.take(trunk, &evs, &cause, TakeFrom::Tool)?;
+                st.take(b, trunk, &evs, &cause, TakeFrom::Tool)?;
             }
         }
         i64::try_from(first).map_err(|_| villa::Error::internal("a stream list is longer than i64"))
@@ -249,13 +249,13 @@ pub(crate) async fn record(
             ..Cause::default()
         };
         let mut touched = BTreeSet::new();
-        for (s, evs) in scope_of(st, &sid, after)? {
+        for (s, evs) in scope_of(b, st, &sid, after)? {
             let done = st
-                .takes(s)?
+                .takes(b, s)?
                 .iter()
                 .any(|t| t.cause.turn.as_deref() == Some(key.as_str()));
             if !done {
-                st.undo_group(s, user, &evs, &cause)?;
+                st.undo_group(b, s, user, &evs, &cause)?;
             }
             touched.insert(s);
         }
@@ -264,15 +264,15 @@ pub(crate) async fn record(
         }
         for s in &touched {
             for (rel, text) in &finals {
-                let evs = whole_text_events(st, *s, user, None, rel, text.as_deref())?;
+                let evs = whole_text_events(b, st, *s, user, None, rel, text.as_deref())?;
                 if !evs.is_empty() {
-                    st.take(*s, &evs, &cause, TakeFrom::Tool)?;
+                    st.take(b, *s, &evs, &cause, TakeFrom::Tool)?;
                 }
             }
         }
         let mut op = None;
         for s in &touched {
-            for t in st.takes(*s)? {
+            for t in st.takes(b, *s)? {
                 if t.cause.turn.as_deref() == Some(key.as_str()) {
                     op = Some(op.map_or(t.index, |o: usize| o.min(t.index)));
                 }
@@ -282,7 +282,7 @@ pub(crate) async fn record(
             Some(o) => o,
             None => {
                 let trunk = st.trunk(&branch)?;
-                st.list_len(trunk)?
+                st.list_len(b, trunk)?
             }
         };
         i64::try_from(op).map_err(|_| villa::Error::internal("a stream list is longer than i64"))

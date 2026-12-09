@@ -44,12 +44,16 @@ async fn on<T: Send + 'static>(
 }
 
 /// The service, the checkout's folder and the branch it follows.
-fn at(f: &Front, worktree: &str) -> Result<(Arc<Service>, PathBuf, String), Error> {
+fn at(
+    b: &saman::Blocking,
+    f: &Front,
+    worktree: &str,
+) -> Result<(Arc<Service>, PathBuf, String), Error> {
     let svc = service(f)?.clone();
     let root = PathBuf::from(worktree);
     let branch = svc
         .opened_branch(&root)
-        .or_else(|| super::sessions::head_branch(&root))
+        .or_else(|| super::sessions::head_branch(b, &root))
         .ok_or_else(|| invalid("worktree", format!("{worktree} follows no branch")))?;
     Ok((svc, root, branch))
 }
@@ -354,10 +358,10 @@ pub(crate) fn hunks_of(
     let (s, wanted) = match (op, session) {
         (Some(op), _) => {
             let op = usize::try_from(op).map_err(|_| villa::Error::invalid("a negative record"))?;
-            (stream_with_take(st, branch, op)?, vec![op])
+            (stream_with_take(b, st, branch, op)?, vec![op])
         }
         (None, Some(sid)) => {
-            let s = view_stream(st, branch, Some(sid))?;
+            let s = view_stream(b, st, branch, Some(sid))?;
             let own = st
                 .takes(b, s)?
                 .into_iter()
@@ -387,7 +391,7 @@ pub(crate) fn hunks_of(
             } else {
                 w::HunkState::Undone
             };
-            let by = undone_by(st, s, &h.undone_by)?;
+            let by = undone_by(b, st, s, &h.undone_by)?;
             out.push(w::OpHunk {
                 op: n(take),
                 cause: wire_cause(&cause),
@@ -440,8 +444,8 @@ fn hunk_at(
     rel: &Path,
     line: usize,
 ) -> villa::Result<Option<(i64, usize)>> {
-    let s = stream_with_path(st, branch, rel)?;
-    let text = text_of(st, s, rel)?.unwrap_or_default();
+    let s = stream_with_path(b2, st, branch, rel)?;
+    let text = text_of(b2, st, s, rel)?.unwrap_or_default();
     let Some(start) = line_start(&text, line) else {
         return Ok(None);
     };
@@ -452,7 +456,7 @@ fn hunk_at(
         text[..start].chars().count(),
         text[..start + len].chars().count(),
     );
-    let Some(take) = spans_of(st, s, rel, from..to)?
+    let Some(take) = spans_of(b2, st, s, rel, from..to)?
         .first()
         .and_then(|b| usize::try_from(b.record).ok())
     else {
@@ -622,7 +626,7 @@ fn revert_in(
     rel: &Path,
     index: usize,
 ) -> villa::Result<Outcome> {
-    let s = stream_with_take(st, branch, op)?;
+    let s = stream_with_take(b, st, branch, op)?;
     let h = st
         .take_hunks(b, s, op)?
         .into_iter()
@@ -634,7 +638,7 @@ fn revert_in(
             ))
         })?;
     if !h.undone_by.is_empty() && !h.live {
-        return Ok(Outcome::Undone(undone_by(st, s, &h.undone_by)?));
+        return Ok(Outcome::Undone(undone_by(b, st, s, &h.undone_by)?));
     }
     let user = super::revert::user_writer(st)?;
     let met = st
@@ -767,12 +771,13 @@ fn checkout(b: &saman::Blocking, root: &Path) -> Checkout {
 
 /// The lines of `text` (`rel`'s document) that agents wrote, from the stream's authors.
 fn agent_lines(
+    b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
     rel: &Path,
     text: &str,
 ) -> villa::Result<Vec<w::AgentLines>> {
-    let spans = spans_of(st, s, rel, 0..text.chars().count())?;
+    let spans = spans_of(b, st, s, rel, 0..text.chars().count())?;
     // the char offset each line starts at
     let mut starts = vec![0usize];
     for (i, ch) in text.chars().enumerate() {
@@ -833,8 +838,8 @@ pub async fn git_blame(f: &Front, c: &Caller, p: w::GitBlameParams) -> Result<w:
         None => (None, Vec::new()),
     };
     blocked(
-        crate::clock::blocking(move |_b| {
-            checkout(&root).git_blame(&p.path, text.as_deref(), agents)
+        crate::clock::blocking(move |b| {
+            checkout(b, &root).git_blame(b, &p.path, text.as_deref(), agents)
         })
         .await,
     )
@@ -930,8 +935,10 @@ pub async fn git_blame_line(
     }
     let (rel, shown) = (p.path.clone(), text.clone());
     let blamed = blocked(
-        crate::clock::blocking(move |_b| checkout(&root).git_blame(&rel, Some(&shown), agents))
-            .await,
+        crate::clock::blocking(move |b| {
+            checkout(b, &root).git_blame(b, &rel, Some(&shown), agents)
+        })
+        .await,
     )?;
     let Some(commit) = blamed
         .lines
@@ -960,7 +967,7 @@ pub async fn stage_hunk(f: &Front, c: &Caller, p: w::StageHunkParams) -> Result<
         return Ok(w::Staged { staged: false });
     };
     let staged = blocked(
-        crate::clock::blocking(move |_b| checkout(&root).stage_hunk(&p.path, &text, p.new_start))
+        crate::clock::blocking(move |b| checkout(b, &root).stage_hunk(&p.path, &text, p.new_start))
             .await,
     )?;
     Ok(w::Staged { staged })

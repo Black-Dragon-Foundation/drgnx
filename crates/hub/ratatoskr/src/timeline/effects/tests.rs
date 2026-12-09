@@ -13,8 +13,8 @@ use std::path::Path;
 use urdr::graph::entity::{self, EntityNew, Origin};
 use urdr::graph::{Class, TxMeta, link};
 
-fn front_in(dir: &Path) -> Front {
-    crate::runner::graph_plan_tests::front(dir)
+fn front_in(b: &saman::Blocking, dir: &Path) -> Front {
+    crate::runner::graph_plan_tests::front(b, dir)
 }
 
 fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
@@ -39,18 +39,18 @@ fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-fn repo() -> tempfile::TempDir {
+fn repo(b: &saman::Blocking) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
-    sh(d.path(), &["init", "-q", "-b", "main"]);
+    sh(b, d.path(), &["init", "-q", "-b", "main"]);
     d
 }
 
 /// Commit TEXT as FILE in DIR; its sha.
 fn commit(b: &saman::Blocking, dir: &Path, file: &str, text: &str, subject: &str) -> String {
     eitri::fs::write(b, dir.join(file), text).unwrap();
-    sh(dir, &["add", file]);
-    sh(dir, &["commit", "-q", "-m", subject]);
-    sh(dir, &["rev-parse", "HEAD"])
+    sh(b, dir, &["add", file]);
+    sh(b, dir, &["commit", "-q", "-m", subject]);
+    sh(b, dir, &["rev-parse", "HEAD"])
 }
 
 /// A tx of session SID (none: the hub's) through TOOL.

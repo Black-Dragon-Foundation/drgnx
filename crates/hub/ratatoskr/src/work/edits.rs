@@ -159,7 +159,7 @@ async fn where_of(f: &Front, session: &str) -> Result<Where, Error> {
         Some(b) => Some(b),
         None => {
             let r = root.clone();
-            crate::clock::blocking(move |_b| snapshot::head_of(&r))
+            crate::clock::blocking(move |b| snapshot::head_of(b, &r))
                 .await
                 .ok()
                 .flatten()
@@ -188,8 +188,8 @@ fn git_dir_of(b: &saman::Blocking, root: &Path) -> PathBuf {
 /// The base commit's text of each of PATHS (none where the base lacks the file or holds no text).
 async fn base_texts(w: &Where, paths: Vec<String>) -> BTreeMap<String, Option<String>> {
     let (root, base) = (w.root.clone(), w.base.clone());
-    crate::clock::blocking(move |_b| {
-        let gd = git_dir_of(&root);
+    crate::clock::blocking(move |b| {
+        let gd = git_dir_of(b, &root);
         paths
             .into_iter()
             .map(|p| {
@@ -227,14 +227,14 @@ pub async fn changed(f: &Front, session: &str) -> Result<Option<Changed>, Error>
     let b2 = branch.clone();
     let paths = w
         .svc
-        .call(move |b, st| sw::paths_of(st, &b2))
+        .call(move |b, st| sw::paths_of(b, st, &b2))
         .await
         .map_err(|e| fail(e.to_string()))?
         .map_err(fail)?;
     let texts = base_texts(&w, paths).await;
     let files = w
         .svc
-        .call(move |b, st| sw::branch_edits(st, &branch, &|p| texts.get(p).cloned().flatten()))
+        .call(move |b, st| sw::branch_edits(b, st, &branch, &|p| texts.get(p).cloned().flatten()))
         .await
         .map_err(|e| fail(e.to_string()))?
         .map_err(fail)?;
@@ -254,7 +254,7 @@ pub async fn edited(f: &Front, session: &str) -> Result<Option<Changed>, Error> 
     let sid = session.to_owned();
     let mut files = w
         .svc
-        .call(move |b, st| sw::own_edits(st, &branch, &sid, &|_| true))
+        .call(move |b, st| sw::own_edits(b, st, &branch, &sid, &|_| true))
         .await
         .map_err(|e| fail(e.to_string()))?
         .map_err(fail)?;
@@ -276,7 +276,7 @@ pub async fn shared(f: &Front, session: &str) -> Result<bool, Error> {
     };
     let sid = session.to_owned();
     w.svc
-        .call(move |b, st| sw::shared(st, &branch, &sid))
+        .call(move |b, st| sw::shared(b, st, &branch, &sid))
         .await
         .map_err(|e| fail(e.to_string()))?
         .map_err(fail)
@@ -322,7 +322,7 @@ pub async fn record_hunks(f: &Front, session: &str) -> Result<Vec<RecordHunk>, E
     let sid = session.to_owned();
     let listed = w
         .svc
-        .call(move |b, st| crate::streams::views::hunks_of(st, &branch, None, Some(&sid)))
+        .call(move |b, st| crate::streams::views::hunks_of(b, st, &branch, None, Some(&sid)))
         .await
         .map_err(|e| fail(e.to_string()))?
         .map_err(|e| fail(e.to_string()))?;
@@ -357,7 +357,7 @@ pub async fn diff_of(f: &Front, session: &str, path: &str) -> Result<String, Err
     };
     let sid = session.to_owned();
     w.svc
-        .call(move |b, st| sw::own_diff(st, &branch, &sid, &path))
+        .call(move |b, st| sw::own_diff(b, st, &branch, &sid, &path))
         .await
         .map_err(|e| fail(e.to_string()))?
         .map_err(|e| fail(e.to_string()))
@@ -394,8 +394,8 @@ pub async fn changed_lines(
         return Ok(None);
     };
     let (at, path) = (g.last_at, path.to_string());
-    let diff = crate::clock::blocking(move |_b| {
-        snapshot::patch(&g.root, &g.worktree, &g.base, &tree, &path)
+    let diff = crate::clock::blocking(move |b| {
+        snapshot::patch(b, &g.root, &g.worktree, &g.base, &tree, &path)
     })
     .await
     .map_err(|e| fail(e.to_string()))?
@@ -418,7 +418,7 @@ pub async fn file_at(f: &Front, _: &Caller, p: FileAtParams) -> Result<FileAt, E
     let found = match w.branch.clone() {
         Some(branch) => w
             .svc
-            .call(move |b, st| sw::file_at(st, &branch, &session, &path, seq, &|| base.clone()))
+            .call(move |b, st| sw::file_at(b, st, &branch, &session, &path, seq, &|| base.clone()))
             .await
             .map_err(|e| fail(e.to_string()))?
             .map_err(|e| fail(e.to_string()))?,
@@ -487,11 +487,11 @@ mod tests {
             eitri::fs::write(b, wt.join("a.bin"), "later\n").unwrap();
             let t2 = take(b, &root, &wt, "s1", 2, &[]).unwrap();
             assert_eq!(
-                file_blob(&root, &wt, &t1, "a.bin").unwrap(),
+                file_blob(b, &root, &wt, &t1, "a.bin").unwrap(),
                 [0u8, 159, 146, 150, 10]
             );
-            assert_eq!(file_blob(&root, &wt, &t2, "a.bin").unwrap(), b"later\n");
-            assert!(file_blob(&root, &wt, &t1, "missing.txt").is_err());
+            assert_eq!(file_blob(b, &root, &wt, &t2, "a.bin").unwrap(), b"later\n");
+            assert!(file_blob(b, &root, &wt, &t1, "missing.txt").is_err());
         })
         .unwrap();
     }

@@ -36,16 +36,16 @@ pub(crate) mod tests {
         assert!(ok, "git {args:?}");
     }
 
-    fn repo() -> tempfile::TempDir {
+    fn repo(b: &saman::Blocking) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
-        sh(d.path(), &["init", "-q", "-b", "main"]);
+        sh(b, d.path(), &["init", "-q", "-b", "main"]);
         d
     }
 
     fn commit(b: &saman::Blocking, dir: &Path, file: &str, text: &str, msg: &str) -> String {
         eitri::fs::write(b, dir.join(file), text).unwrap();
-        sh(dir, &["add", "."]);
-        sh(dir, &["commit", "-q", "-m", msg]);
+        sh(b, dir, &["add", "."]);
+        sh(b, dir, &["commit", "-q", "-m", msg]);
         git(b, dir, &["rev-parse", "HEAD"])
             .unwrap()
             .trim()
@@ -59,15 +59,17 @@ pub(crate) mod tests {
     #[test]
     fn effects_finds_overlapping_later_hunks() {
         saman::entry(|b| {
-            let d = repo();
-            let c1 = commit(d.path(), "a.txt", &lines(10), "base");
+            let d = repo(b);
+            let c1 = commit(b, d.path(), "a.txt", &lines(10), "base");
             let c2 = commit(
+                b,
                 d.path(),
                 "a.txt",
                 &lines(10).replace("line 3", "THREE"),
                 "decision",
             );
             let c3 = commit(
+                b,
                 d.path(),
                 "a.txt",
                 &lines(10)
@@ -76,6 +78,7 @@ pub(crate) mod tests {
                 "far away",
             );
             let c4 = commit(
+                b,
                 d.path(),
                 "a.txt",
                 &lines(10)
@@ -880,15 +883,15 @@ pub(crate) mod tests {
     #[test]
     fn effects_survive_a_removed_tree() {
         saman::entry(|b| {
-        let store = repo();
-        commit(store.path(), "a.txt", &lines(10), "base");
-        let c1 = commit(
+        let store = repo(b);
+        commit(b, store.path(), "a.txt", &lines(10), "base");
+        let c1 = commit(b,
             store.path(),
             "a.txt",
             &lines(10).replace("line 3", "x"),
             "d",
         );
-        let c2 = commit(
+        let c2 = commit(b,
             store.path(),
             "a.txt",
             &lines(10).replace("line 3", "y"),

@@ -77,9 +77,9 @@ async fn git_quiet(
     deadline: Duration,
 ) -> Result<Vec<u8>, Error> {
     let r = root.to_path_buf();
-    crate::clock::blocking(move |_b| {
+    crate::clock::blocking(move |b| {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        run::git(&r, who, &args, stdin.as_deref(), Some(deadline), None)
+        run::git(b, &r, who, &args, stdin.as_deref(), Some(deadline), None)
     })
     .await
     .map_err(|e| failed(e.to_string()))?
@@ -107,8 +107,9 @@ fn with_paths(head: &[&str], paths: &[String]) -> Vec<String> {
 /// Whether ROOT has a commit yet.
 async fn has_head(root: &Path) -> bool {
     let r = root.to_path_buf();
-    crate::clock::blocking(move |_b| {
+    crate::clock::blocking(move |b| {
         run::git(
+            b,
             &r,
             As::Reader,
             &["rev-parse", "--verify", "-q", "HEAD"],
@@ -234,7 +235,7 @@ pub fn remote(f: &Front, c: &Caller, p: Remote) -> Result<RemoteId, Error> {
         };
         f.send_to(conn, "scm-remote", json!(e));
     };
-    saman::spawn_thread("scm-remote", move |_b| {
+    saman::spawn_thread("scm-remote", move |b| {
         if let Some(f) = front.upgrade() {
             event(&f, "running", None);
         }
@@ -247,7 +248,7 @@ pub fn remote(f: &Front, c: &Caller, p: Remote) -> Result<RemoteId, Error> {
                 vec![vec![
                     "push".into(),
                     "-u".into(),
-                    publish_remote(&root2),
+                    publish_remote(b, &root2),
                     "HEAD".into(),
                 ]]
             }
@@ -255,7 +256,7 @@ pub fn remote(f: &Front, c: &Caller, p: Remote) -> Result<RemoteId, Error> {
         let mut result: Result<Vec<u8>, GitError> = Ok(Vec::new());
         for s in steps {
             let args: Vec<&str> = s.iter().map(String::as_str).collect();
-            result = run::git(&root2, As::User, &args, None, None, Some(&cancel));
+            result = run::git(b, &root2, As::User, &args, None, None, Some(&cancel));
             if result.is_err() {
                 break;
             }
@@ -324,7 +325,7 @@ pub fn parse_branches(output: &[u8]) -> Vec<Branch> {
 /// `git/branches`.
 pub async fn branches(p: Root) -> Result<Branches, Error> {
     let root = repo_root(p.root.as_str())?;
-    let out = crate::clock::blocking(move |_b| {
+    let out = crate::clock::blocking(move |b| {
         let args = [
             "for-each-ref",
             "--sort=-committerdate",
@@ -332,7 +333,7 @@ pub async fn branches(p: Root) -> Result<Branches, Error> {
             "refs/heads",
             "refs/remotes",
         ];
-        run::git(&root, As::Reader, &args, None, Some(LOCAL), None)
+        run::git(b, &root, As::Reader, &args, None, Some(LOCAL), None)
     })
     .await
     .map_err(|e| failed(e.to_string()))?
@@ -345,12 +346,13 @@ pub async fn branches(p: Root) -> Result<Branches, Error> {
 /// `git/checkout`: a new branch (CREATE), a remote one as a local branch tracking it, else the branch.
 pub async fn checkout(p: Checkout) -> Result<bool, Error> {
     let root = repo_root(p.root.as_str())?;
-    let b = p.branch.clone();
+    let branch = p.branch.clone();
     let r = root.clone();
     let remote_only = !p.create
-        && crate::clock::blocking(move |_b| {
+        && crate::clock::blocking(move |b| {
             let is = |r#ref: &str| {
                 run::git(
+                    b,
                     &r,
                     As::Reader,
                     &["show-ref", "--verify", "-q", r#ref],
@@ -360,7 +362,7 @@ pub async fn checkout(p: Checkout) -> Result<bool, Error> {
                 )
                 .is_ok()
             };
-            !is(&format!("refs/heads/{b}")) && is(&format!("refs/remotes/{b}"))
+            !is(&format!("refs/heads/{branch}")) && is(&format!("refs/remotes/{branch}"))
         })
         .await
         .unwrap_or(false);

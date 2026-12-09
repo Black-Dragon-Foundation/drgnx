@@ -27,9 +27,9 @@ pub(crate) struct Fx {
 }
 
 impl Fx {
-    pub fn new() -> Fx {
-        let fx = Fx::at(tempfile::tempdir().unwrap());
-        fx.write_settings(None);
+    pub fn new(b: &saman::Blocking) -> Fx {
+        let fx = Fx::at(b, tempfile::tempdir().unwrap());
+        fx.write_settings(b, None);
         fx
     }
 

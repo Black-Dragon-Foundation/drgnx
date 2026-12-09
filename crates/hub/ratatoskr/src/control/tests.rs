@@ -167,35 +167,38 @@ fn a_stall_that_clears_leaves_no_hang_count() {
 // does not restart it a fourth time
 #[test]
 fn hang_restarts_stop_after_three_in_an_hour() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut hangs = Hangs::start(dir.path());
-    let now = 1_000_000;
-    assert_eq!(hangs.recent(now), 0);
-    // one older than the window is not counted
-    hangs.add(now - hangs::WINDOW_SECS - 5);
-    for back in [3000, 2000, 10] {
-        hangs.add(now - back);
-    }
-    assert_eq!(hangs.recent(now), hangs::LIMIT);
-    hangs.remove_last();
-    assert_eq!(hangs.recent(now), hangs::LIMIT - 1);
-    hangs.add(now);
-    assert!(hangs.recent(now) >= hangs::LIMIT);
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hangs = Hangs::start(b, dir.path());
+        let now = 1_000_000;
+        assert_eq!(hangs.recent(now), 0);
+        // one older than the window is not counted
+        hangs.add(now - hangs::WINDOW_SECS - 5);
+        for back in [3000, 2000, 10] {
+            hangs.add(now - back);
+        }
+        assert_eq!(hangs.recent(now), hangs::LIMIT);
+        hangs.remove_last();
+        assert_eq!(hangs.recent(now), hangs::LIMIT - 1);
+        hangs.add(now);
+        assert!(hangs.recent(now) >= hangs::LIMIT);
 
-    let mut w = Watch::new(Duration::from_secs(1), true);
-    let acts = looks(&mut w, stund::real::instant(), 30, |_| {
-        vec![beat("accept", State::Busy, 5, true)]
-    });
-    assert_eq!(count(&acts, |a| *a == Act::Dump), 1);
-    assert_eq!(count(&acts, |a| matches!(a, Act::Notice(_))), 1);
-    assert_eq!(count(&acts, |a| *a == Act::HoldPing), 0, "{acts:?}");
-    assert_eq!(count(&acts, |a| *a == Act::CountHang), 0);
-    // the pings go on through the stall: at 0 s, 1 s, 2 s
-    assert_eq!(count(&acts, |a| *a == Act::Ping), 3, "{acts:?}");
+        let mut w = Watch::new(Duration::from_secs(1), true);
+        let acts = looks(&mut w, stund::real::instant(), 30, |_| {
+            vec![beat("accept", State::Busy, 5, true)]
+        });
+        assert_eq!(count(&acts, |a| *a == Act::Dump), 1);
+        assert_eq!(count(&acts, |a| matches!(a, Act::Notice(_))), 1);
+        assert_eq!(count(&acts, |a| *a == Act::HoldPing), 0, "{acts:?}");
+        assert_eq!(count(&acts, |a| *a == Act::CountHang), 0);
+        // the pings go on through the stall: at 0 s, 1 s, 2 s
+        assert_eq!(count(&acts, |a| *a == Act::Ping), 3, "{acts:?}");
 
-    // a restart the user asks for starts the count again
-    hangs.clear();
-    assert_eq!(hangs.recent(now), 0);
+        // a restart the user asks for starts the count again
+        hangs.clear();
+        assert_eq!(hangs.recent(now), 0);
+    })
+    .unwrap();
 }
 
 // launchd has no watchdog: a hub under it that stays stalled for 60 s ends itself with 75 (once), so launchd starts it

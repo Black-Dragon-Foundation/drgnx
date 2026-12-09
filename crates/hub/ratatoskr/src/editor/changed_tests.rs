@@ -36,9 +36,9 @@ fn buffers_changed_never_joins_a_thread_on_a_worker() {
         let repo = root.join("repo");
         std::fs::create_dir_all(repo.join("src")).unwrap();
         eitri::fs::write(b2, repo.join("src/a.rs"), "fn a() {}\n").unwrap();
-        git(&repo, &["init", "-q", "-b", "main"]);
-        git(&repo, &["add", "-A"]);
-        git(&repo, &["commit", "-q", "-m", "one"]);
+        git(b2, &repo, &["init", "-q", "-b", "main"]);
+        git(b2, &repo, &["add", "-A"]);
+        git(b2, &repo, &["commit", "-q", "-m", "one"]);
         let file = repo.join("src/a.rs").to_string_lossy().into_owned();
 
         let rt = saman::Executor::new(1).unwrap();

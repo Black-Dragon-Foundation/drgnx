@@ -199,6 +199,7 @@ fn intake_doc(
 /// refuses is told and left; the others go on. The batches of a journal carry the cause a session noted for it, which the
 /// first batch with events uses up.
 pub(super) fn intake_all(
+    b: &saman::Blocking,
     st: &mut Store,
     projects: &[(PathBuf, String)],
     noted: &Mutex<BTreeMap<PathBuf, Cause>>,
@@ -216,7 +217,7 @@ pub(super) fn intake_all(
             }
         };
         for doc in docs {
-            match intake_doc(st, root, branch, doc, &cause, waits, told) {
+            match intake_doc(b, st, root, branch, doc, &cause, waits, told) {
                 Ok(t) => {
                     if t.added > 0 {
                         saman::lock(noted).remove(root);
@@ -242,7 +243,7 @@ impl Service {
     pub async fn intake_once(&self) -> villa::Result<Taken> {
         let (projects, noted) = (self.projects(), self.noted.clone());
         let (waits, told) = (self.waits.clone(), self.hooks().quarantined);
-        self.call(move |b, st| intake_all(st, &projects, &noted, &waits, &*told))
+        self.call(move |b, st| intake_all(b, st, &projects, &noted, &waits, &*told))
             .await
     }
 }

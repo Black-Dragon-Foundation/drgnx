@@ -78,7 +78,7 @@ impl Hub {
 
     /// The front, once it is in its `Arc`: a bisect's jobs outlive the call that started it. The one place the debugger
     /// is made (a second bind keeps the first one's).
-    pub fn bind(&self, front: &Arc<Front>) {
+    pub fn bind(&self, b: &saman::Blocking, front: &Arc<Front>) {
         self.bisects.bind(front);
         let debug = self.debug.get_or_init(|| Hub::make(front));
         // a project that starts debugging: its agents get the debugger's tools in their running sessions
@@ -94,7 +94,7 @@ impl Hub {
         let weak = Arc::downgrade(front);
         debug.on_lines(Arc::new(move |path| {
             weak.upgrade()
-                .and_then(|f| crate::editor::mirror_lines(&f, path))
+                .and_then(|f| crate::editor::mirror_lines(b, &f, path))
         }));
         self.origins
             .set_replay(Arc::new(super::origin_wire::ForkReplay {
@@ -316,7 +316,11 @@ async fn configs(front: &Front, p: DebugConfigs) -> Result<DebugConfigList, Erro
 }
 
 /// The configuration ID names, and the inputs it may use.
-pub(super) fn config_of(p: &DebugStart, table: &Table) -> Result<(Value, Vec<Value>), Error> {
+pub(super) fn config_of(
+    b: &saman::Blocking,
+    p: &DebugStart,
+    table: &Table,
+) -> Result<(Value, Vec<Value>), Error> {
     let (kind, n) = p
         .config
         .split_once(':')
@@ -327,7 +331,7 @@ pub(super) fn config_of(p: &DebugStart, table: &Table) -> Result<(Value, Vec<Val
     let gone = || bad("config", format!("no configuration {}", p.config));
     match kind {
         "launch" => {
-            let (file, error) = read_launch(&p.root);
+            let (file, error) = read_launch(b, &p.root);
             if let Some(e) = error {
                 return Err(err(format!(
                     "{}:{}:{}: {}",
@@ -974,8 +978,8 @@ async fn disassemble(front: &Front, p: DebugDisassemble) -> Result<DebugDisassem
 
 /// Line LINE (1-based) of file PATH, read off the hub's workers; none when it cannot be read.
 async fn line_text(path: String, line: u32) -> Option<String> {
-    crate::clock::blocking(move |_b| {
-        let text = eitri::fs::read_to_string(&path).ok()?;
+    crate::clock::blocking(move |b| {
+        let text = eitri::fs::read_to_string(b, &path).ok()?;
         text.lines()
             .nth(line.saturating_sub(1) as usize)
             .map(str::to_owned)

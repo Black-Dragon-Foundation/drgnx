@@ -122,7 +122,7 @@ pub(super) fn check_inner(
                     }
                     eitri::fs::write(b2, &abs, bytes)?;
                 }
-                None => remove_file_in(dir, rel)?,
+                None => remove_file_in(b2, dir, rel)?,
             }
             st.notice(
                 s,
@@ -147,7 +147,7 @@ pub(super) fn check_inner(
             },
             None => None,
         };
-        let evs = whole_text_events(st, s, w, task, rel, text)?;
+        let evs = whole_text_events(b2, st, s, w, task, rel, text)?;
         if !evs.is_empty() {
             let cause = Cause {
                 session: Some(who.sid.clone()),
@@ -182,10 +182,10 @@ impl Service {
                 WorktreeState::Absent | WorktreeState::Dropped { .. }
             );
             if fresh || !at.exists() {
-                materialise(st, s, &at)?;
+                materialise(b, st, s, &at)?;
             }
             if fresh {
-                let at = st.stream_version(s)?;
+                let at = st.stream_version(b, s)?;
                 st.worktree_event(s, &WtEvent::Materialised { at })?;
             }
             if matches!(st.worktree_state(s)?, WorktreeState::Materialised { .. }) {
@@ -228,7 +228,7 @@ impl Service {
         );
         let h = hooks.clone();
         let found = self
-            .call(move |b, st| check_inner(st, &h, &who, &dir, s, &changed))
+            .call(move |b, st| check_inner(b, st, &h, &who, &dir, s, &changed))
             .await??;
         for v in &found {
             (hooks.note)(v);

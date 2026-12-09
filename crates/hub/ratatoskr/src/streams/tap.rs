@@ -52,7 +52,7 @@ pub fn touched(ev: &WatchEvent) -> Option<Touched> {
 pub(crate) async fn watch_folder(f: &Front, root: &Path) {
     use stjorn::host::Host as _;
     let r = root.to_path_buf();
-    let dirs = crate::clock::blocking(move |_b| stofn::gitdirs::git_dirs(&r))
+    let dirs = crate::clock::blocking(move |b| stofn::gitdirs::git_dirs(b, &r))
         .await
         .ok()
         .flatten();
@@ -84,7 +84,7 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
     };
     // the tree's key among the project's watcher: main is `MAIN_TREE`, a worktree joins the one watcher under its key
     let (t, p, g) = (root.to_path_buf(), project.clone(), git_dir);
-    let added = crate::clock::blocking(move |_b| {
+    let added = crate::clock::blocking(move |b| {
         if std::fs::canonicalize(&t).is_ok_and(|r| r == p.base_root()) {
             return true;
         }
@@ -93,7 +93,7 @@ pub(crate) async fn watch_folder(f: &Front, root: &Path) {
             root: t.clone(),
             gitdir: g,
         };
-        match p.add_tree(spec) {
+        match p.add_tree(b, spec) {
             Ok(()) => true,
             Err(e) => {
                 tracing::warn!("search: {} runs unwatched: {e}", t.display());

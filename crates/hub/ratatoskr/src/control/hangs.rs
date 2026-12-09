@@ -44,10 +44,10 @@ pub struct Hangs {
 
 impl Hangs {
     /// The count in `<state_dir>/hang-restarts`, read now, written behind by a thread of its own.
-    pub fn start(state_dir: &Path) -> Hangs {
+    pub fn start(b: &saman::Blocking, state_dir: &Path) -> Hangs {
         let dir = state_dir.to_path_buf();
         let times = read(&dir.join("hang-restarts"));
-        Hangs::with_sink(times, move |out| write_out(&dir, out))
+        Hangs::with_sink(times, move |out| write_out(b, &dir, out))
     }
 
     /// A count that starts as TIMES, whose changes go to SINK on the record thread (a test holds it).
@@ -188,23 +188,26 @@ mod tests {
     // the file follows the list, and a start reads it back once
     #[test]
     fn the_file_follows_the_list_and_a_start_reads_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut hangs = Hangs::start(dir.path());
-        hangs.add(1_000);
-        hangs.add(2_000);
-        let path = dir.path().join("hang-restarts");
-        let ok = raun::hold::wait_for(std::time::Duration::from_secs(10), || {
-            read(&path) == [1_000, 2_000]
-        });
-        assert!(ok, "the record thread wrote {:?}", read(&path));
-        hangs.stall("a stall\n".into());
-        let ok = raun::hold::wait_for(std::time::Duration::from_secs(10), || {
-            eitri::read_string(&dir.path().join("last-stall.txt"), CAP).ok()
-                == Some("a stall\n".into())
-        });
-        assert!(ok, "the stall record was written");
-        let again = Hangs::start(dir.path());
-        assert_eq!(again.recent(2_500), 2);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut hangs = Hangs::start(b, dir.path());
+            hangs.add(1_000);
+            hangs.add(2_000);
+            let path = dir.path().join("hang-restarts");
+            let ok = raun::hold::wait_for(std::time::Duration::from_secs(10), || {
+                read(&path) == [1_000, 2_000]
+            });
+            assert!(ok, "the record thread wrote {:?}", read(&path));
+            hangs.stall("a stall\n".into());
+            let ok = raun::hold::wait_for(std::time::Duration::from_secs(10), || {
+                eitri::read_string(&dir.path().join("last-stall.txt"), CAP).ok()
+                    == Some("a stall\n".into())
+            });
+            assert!(ok, "the stall record was written");
+            let again = Hangs::start(b, dir.path());
+            assert_eq!(again.recent(2_500), 2);
+        })
+        .unwrap();
     }
 
     // newer lists win: a list that waited behind another is not written after it

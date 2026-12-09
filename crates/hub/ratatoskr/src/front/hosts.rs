@@ -97,8 +97,11 @@ impl Host for Front {
     fn plugins_refresh(&self) {
         self.mcp.plugins_refresh();
     }
-    fn exec_queue(&self) -> Result<Arc<leidangr::runners::queue::Queue>, Error> {
-        crate::exec::queue(self)
+    fn exec_queue(
+        &self,
+        b: &saman::Blocking,
+    ) -> Result<Arc<leidangr::runners::queue::Queue>, Error> {
+        crate::exec::queue(b, self)
     }
     fn start_sealed<'a>(
         &'a self,
@@ -384,11 +387,11 @@ impl History for Front {
         trees: Vec<PathBuf>,
     ) -> Boxed<'static, Vec<(String, String)>> {
         Box::pin(async move {
-            crate::clock::blocking(move |_b| {
+            crate::clock::blocking(move |b| {
                 trees
                     .into_iter()
                     .filter_map(|t| {
-                        let base = crate::timeline::snapshot::head_of(&t)?;
+                        let base = crate::timeline::snapshot::head_of(b, &t)?;
                         Some((t.to_string_lossy().into_owned(), base))
                     })
                     .collect::<Vec<_>>()
@@ -409,7 +412,7 @@ impl History for Front {
                 .opened_branch(tree)
                 .or_else(|| crate::streams::sessions::head_branch(tree))?;
             let (rel, sid) = (rel.to_owned(), sid.to_owned());
-            svc.call(move |b, st| crate::streams::work::newest_write(st, &branch, &rel, &sid))
+            svc.call(move |b, st| crate::streams::work::newest_write(b, st, &branch, &rel, &sid))
                 .await
                 .ok()?
                 .ok()?

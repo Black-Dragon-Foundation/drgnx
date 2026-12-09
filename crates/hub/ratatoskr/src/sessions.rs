@@ -971,7 +971,7 @@ impl Sessions {
 
     /// Whether a session in CWD gets the debugger's tools: its project has a launch configuration (`.vscode/launch.json`
     /// in CWD or a folder above), a live debug session or a recorded run.
-    fn debug_wanted(&self, cwd: Option<&str>) -> bool {
+    fn debug_wanted(&self, b: &saman::Blocking, cwd: Option<&str>) -> bool {
         let Some(cwd) = cwd.map(Path::new) else {
             return false;
         };
@@ -986,7 +986,7 @@ impl Sessions {
         };
         front
             .debug
-            .debugged_roots(&front)
+            .debugged_roots(b, &front)
             .iter()
             .any(|r| related(cwd, Path::new(r)))
     }
@@ -1520,14 +1520,19 @@ impl Sessions {
     /// [`Sessions::outside_list_for`] at the tier the bridge asked for (`mcp-bridge --tier`). A `full` one has the
     /// debugger's tools only where its folder's project has something to debug ([`Sessions::debug_wanted`], the hub
     /// sessions' rule; the user, 2026-12-05: option (c)).
-    pub(crate) fn outside_list_at(&self, who: &Identity, tier: ToolTier) -> ToolList {
+    pub(crate) fn outside_list_at(
+        &self,
+        b: &saman::Blocking,
+        who: &Identity,
+        tier: ToolTier,
+    ) -> ToolList {
         if who.outside_role().is_none() {
             return self.list.clone();
         }
         let at = match tier {
             ToolTier::Core => 0,
             ToolTier::Process => 1,
-            ToolTier::Full if self.debug_wanted(who.home().and_then(Path::to_str)) => 3,
+            ToolTier::Full if self.debug_wanted(b, who.home().and_then(Path::to_str)) => 3,
             ToolTier::Full => 2,
         };
         self.outside_lists[at].clone()
@@ -1622,7 +1627,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("hub-x.sock");
         let (store, db) = crate::runtime_db::open(b, dir.path()).unwrap();
-        let front = front(dir.path(), &socket);
+        let front = front(b, dir.path(), &socket);
         let env = Env::new(&[("TMPDIR", dir.path().to_str().unwrap())], front.uid);
         front
             .mcp

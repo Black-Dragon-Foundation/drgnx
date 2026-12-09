@@ -90,7 +90,7 @@ async fn source_repo(f: &Front, sid: &str) -> Option<PathBuf> {
 async fn remove_tree(repo: Option<PathBuf>, path: &Path) {
     let p = path.to_path_buf();
     annall::done(
-        crate::clock::blocking(move |_b| {
+        crate::clock::blocking(move |b| {
             let git = |args: &[&std::ffi::OsStr]| {
                 if let Some(r) = &repo {
                     annall::done(
@@ -100,7 +100,7 @@ async fn remove_tree(repo: Option<PathBuf>, path: &Path) {
                             .args(args)
                             .env("GIT_TERMINAL_PROMPT", "0")
                             .stdin(std::process::Stdio::null())
-                            .output(),
+                            .output(b),
                         "std::process::Command::new",
                     );
                 }
@@ -141,7 +141,7 @@ async fn branch_fork(
         .await
         .map_err(|e| internal(e.to_string()))?;
     let (s2, sid, seq, nb) = (source.clone(), t.sid.clone(), t.seq, new_branch.to_owned());
-    svc.call(move |b, st| crate::streams::branches::seed_fork(st, &s2, &sid, seq, &nb))
+    svc.call(move |b, st| crate::streams::branches::seed_fork(b, st, &s2, &sid, seq, &nb))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
@@ -263,7 +263,7 @@ pub async fn compare(f: &Front, c: &Caller, p: w::CompareParams) -> Result<w::Co
     let svc = streams(f)?;
     let (a, b) = (p.a.clone(), p.b.clone());
     let found = svc
-        .call(move |b, st| crate::streams::branches::compare(st, &a, &b))
+        .call(move |b, st| crate::streams::branches::compare(b, st, &a, &b))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
@@ -321,7 +321,7 @@ pub async fn take(f: &Front, c: &Caller, p: w::TakeParams) -> Result<w::Taken, E
         format!("take:{}", p.from),
     );
     let taken = svc
-        .call(move |b, st| crate::streams::branches::take(st, &r2, &from, &to, &hunks, &key))
+        .call(move |b, st| crate::streams::branches::take(b, st, &r2, &from, &to, &hunks, &key))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
@@ -444,7 +444,7 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
         Some(cp) => cp,
         None => {
             let (r, w2, s3) = (root.clone(), cwd.clone(), sid.clone());
-            crate::clock::blocking(move |_b| snapshot::tree_at(&r, &w2, &s3, seq))
+            crate::clock::blocking(move |b| snapshot::tree_at(b, &r, &w2, &s3, seq))
                 .await
                 .map_err(|e| internal(e.to_string()))?
                 .ok_or_else(|| refused(revert::NOT_REVERTIBLE, "the step has no checkpoint"))?
@@ -458,27 +458,28 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
         undone.clone(),
     );
     let (back, merges, left) =
-        blocking(move |_b| redo_plan(&r, &w2, &cp, &ud).map_err(internal)).await?;
+        blocking(move |b| redo_plan(b, &r, &w2, &cp, &ud).map_err(internal)).await?;
     let (r, w2, ud, cp) = (
         root.clone(),
         cwd.clone(),
         undone.clone(),
         checkpoint.clone(),
     );
-    let (written, mut skipped, finals) = blocking(move |_b| {
+    let (written, mut skipped, finals) = blocking(move |b| {
         let dir =
             std::fs::File::open(&w2).map_err(|e| internal(format!("{}: {e}", w2.display())))?;
         // what the redo leaves at each path: the streams get it as the user's takes, so they hold the files as the redo
         // leaves them
-        let modes: std::collections::HashMap<PathBuf, u32> = snapshot::changed(&r, &w2, &cp, &ud)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|c| (c.path, c.to_mode))
-            .collect();
+        let modes: std::collections::HashMap<PathBuf, u32> =
+            snapshot::changed(b, &r, &w2, &cp, &ud)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|c| (c.path, c.to_mode))
+                .collect();
         let mut puts = Vec::new();
         for path in &back {
             let rel = path.to_string_lossy().into_owned();
-            let bytes = || snapshot::blob(&r, &w2, &ud, &rel).ok();
+            let bytes = || snapshot::blob(b, &r, &w2, &ud, &rel).ok();
             let left = match modes.get(path) {
                 Some(0) => Some(Left::Gone),
                 Some(0o100644 | 0o100755) => bytes().map(Left::Bytes),
@@ -495,7 +496,8 @@ pub async fn redo(f: &Front, c: &Caller, p: w::RedoParams) -> Result<w::Redone, 
             puts.push((rel, Left::Bytes(m.text.as_bytes().to_vec())));
         }
         let finals = revert::finals_of(puts);
-        let done = snapshot::restore_into(&r, &w2, &w2, &ud, Some(&back), &[]).map_err(internal)?;
+        let done =
+            snapshot::restore_into(b, &r, &w2, &w2, &ud, Some(&back), &[]).map_err(internal)?;
         let (mut written, mut skipped) = (done.written, done.skipped);
         for m in merges {
             match eitri::write_regular(dir.as_fd(), &m.path, m.text.as_bytes(), m.mode) {

@@ -307,7 +307,7 @@ fn edit_inner(
     }
     let w = agent_writer(st, who)?;
     let evs = match (&p.text, p.edits.is_empty()) {
-        (Some(text), _) => whole_text_events(st, s, w, Some(task), &path, Some(text))?,
+        (Some(text), _) => whole_text_events(b, st, s, w, Some(task), &path, Some(text))?,
         (None, true) => {
             return Err(villa::Error::invalid(
                 "an edit names `edits` or the whole new `text`",
@@ -325,7 +325,7 @@ fn edit_inner(
             } else {
                 version_of(&p.seen)?
             };
-            edit_events(st, s, w, Some(task), doc, &seen, &p.edits)?
+            edit_events(b, st, s, w, Some(task), doc, &seen, &p.edits)?
         }
     };
     let cause = Cause {
@@ -344,7 +344,7 @@ impl Service {
     /// `p`'s edit as `who`. A path outside the task's declared ones is `Kind::Refused` and writes no event.
     pub async fn edit_as(&self, who: &Agent, p: EditParams) -> villa::Result<Edited> {
         let (hooks, who) = (self.hooks(), who.clone());
-        self.call(move |b, st| edit_inner(st, &hooks, &who, p))
+        self.call(move |b, st| edit_inner(b, st, &hooks, &who, p))
             .await?
     }
 }

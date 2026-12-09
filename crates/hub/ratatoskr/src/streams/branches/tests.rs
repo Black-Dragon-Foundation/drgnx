@@ -65,7 +65,7 @@ impl Fx {
         let tree = crate::streams::Sessions::new(self.svc.clone(), Arc::new(|_| false))
             .of_tree(root)
             .expect("a checkout the editor opened");
-        tree.on_agent_write(rel, text.as_bytes(), sid, cause(sid, step), 1.0)
+        tree.on_agent_write(b, rel, text.as_bytes(), sid, cause(sid, step), 1.0)
             .unwrap();
         eitri::fs::write(b, root.join(rel), text).unwrap();
     }
@@ -198,7 +198,7 @@ fn take_puts_whole_hunks_across_and_never_over_a_changed_disk() {
         let r = root.clone();
         let part = f
             .svc
-            .call(move |b, st| take(st, &r, "fork", "main", &[hunk(4, 9)], "take:fork"))
+            .call(move |b, st| take(b, st, &r, "fork", "main", &[hunk(4, 9)], "take:fork"))
             .await
             .unwrap();
         let part = part.err().expect("part of a hunk is refused");
@@ -210,7 +210,7 @@ fn take_puts_whole_hunks_across_and_never_over_a_changed_disk() {
         let r = root.clone();
         let stale = f
             .svc
-            .call(move |b, st| take(st, &r, "fork", "main", &[hunk(4, 10)], "take:fork"))
+            .call(move |b, st| take(b, st, &r, "fork", "main", &[hunk(4, 10)], "take:fork"))
             .await
             .unwrap();
         let stale = stale.err().expect("a changed disk is refused");

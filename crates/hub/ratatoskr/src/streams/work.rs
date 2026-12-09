@@ -106,12 +106,13 @@ fn own_texts(
 
 /// Session `sid`'s own files in `branch`, with their line counts; `in_base` says whether the base commit holds a path.
 pub(crate) fn own_edits(
+    b: &saman::Blocking,
     st: &mut Store,
     branch: &str,
     sid: &str,
     in_base: &dyn Fn(&str) -> bool,
 ) -> villa::Result<Vec<Edit>> {
-    Ok(own_texts(st, branch, sid)?
+    Ok(own_texts(b, st, branch, sid)?
         .into_iter()
         .map(|(path, (old, new))| {
             let (plus, minus) = counts(&old, &new);
@@ -138,12 +139,13 @@ fn unified(rel: &str, old: &str, new: &str) -> String {
 /// `rel`'s change by session `sid`'s own takes in `branch` as a unified diff (`diff --git a/REL b/REL`); empty when they
 /// changed nothing there.
 pub(crate) fn own_diff(
+    b: &saman::Blocking,
     st: &mut Store,
     branch: &str,
     sid: &str,
     rel: &str,
 ) -> villa::Result<String> {
-    Ok(own_texts(st, branch, sid)?
+    Ok(own_texts(b, st, branch, sid)?
         .get(rel)
         .map(|(old, new)| unified(rel, old, new))
         .unwrap_or_default())
@@ -266,7 +268,7 @@ pub(crate) fn newest_write(
             continue;
         };
         let len = String::from_utf8_lossy(&text).chars().count();
-        for span in spans_of(st, s, Path::new(rel), 0..len)? {
+        for span in spans_of(b, st, s, Path::new(rel), 0..len)? {
             if span.session.as_deref() == Some(sid) {
                 newest = Some(newest.map_or(span.record, |n| n.max(span.record)));
             }
@@ -308,7 +310,7 @@ pub(crate) fn buffer_of(
     };
     let text = String::from_utf8_lossy(&text).into_owned();
     let chars = text.chars().count();
-    let blame: Vec<(std::ops::Range<usize>, String)> = spans_of(st, s, path, 0..chars)?
+    let blame: Vec<(std::ops::Range<usize>, String)> = spans_of(b2, st, s, path, 0..chars)?
         .into_iter()
         .filter_map(|sp| {
             let (a, b) = (

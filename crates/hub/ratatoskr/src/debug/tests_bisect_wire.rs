@@ -30,7 +30,7 @@ fn commit(b: &saman::Blocking, dir: &Path, files: &[(&str, &str)], msg: &str, at
     for (p, t) in files {
         eitri::fs::write(b, dir.join(p), t).unwrap();
     }
-    git(dir, &["add", "-A"]);
+    git(b, dir, &["add", "-A"]);
     let date = format!("@{at} +0000");
     let out = crate::proc::Command::new("git")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -50,7 +50,7 @@ fn commit(b: &saman::Blocking, dir: &Path, files: &[(&str, &str)], msg: &str, at
         .output(b)
         .unwrap();
     assert!(out.status.success());
-    git(dir, &["rev-parse", "HEAD"])
+    git(b, dir, &["rev-parse", "HEAD"])
 }
 
 fn cand(id: &str) -> Candidate {
@@ -74,30 +74,30 @@ fn commits_and_records_become_trees_a_slot_runs() {
         let tmp = tempfile::tempdir().unwrap();
         let proj = tmp.path().join("proj");
         std::fs::create_dir_all(&proj).unwrap();
-        git(&proj, &["init", "-q", "-b", "main"]);
+        git(b, &proj, &["init", "-q", "-b", "main"]);
         eitri::fs::write(b, proj.join("run.sh"), "exit 0\n").unwrap();
         std::fs::set_permissions(proj.join("run.sh"), std::fs::Permissions::from_mode(0o755))
             .unwrap();
-        let c1 = commit(&proj, &[("a.py", "x = 1\n")], "first", 1_000);
-        let c2 = commit(&proj, &[("a.py", "x = 2\n")], "second", 2_000);
-        let _c3 = commit(&proj, &[("b.py", "y = 1\n")], "add b", 3_000);
+        let c1 = commit(b, &proj, &[("a.py", "x = 1\n")], "first", 1_000);
+        let c2 = commit(b, &proj, &[("a.py", "x = 2\n")], "second", 2_000);
+        let _c3 = commit(b, &proj, &[("b.py", "y = 1\n")], "add b", 3_000);
         let gd = proj.join(".git");
 
         // the commits after the good one, oldest first, with their subjects and authors
-        let after = commits(&gd, Some(&c1), 0.0).unwrap();
+        let after = commits(b, &gd, Some(&c1), 0.0).unwrap();
         let labels: Vec<&str> = after.iter().map(|p| p.cand.label.as_str()).collect();
         assert_eq!(labels, vec!["second", "add b"]);
         assert_eq!(after[0].cand.id, format!("commit-{}", &c2[..12]));
         assert_eq!(after[0].cand.at, 2_000.0);
         assert_eq!(after[0].cand.author.as_ref().unwrap()["name"], "Tess");
         // with no good commit: those after a time
-        assert_eq!(commits(&gd, None, 1_500.0).unwrap().len(), 2);
+        assert_eq!(commits(b, &gd, None, 1_500.0).unwrap().len(), 2);
 
         // a save written over the first commit; a state equal to the one before it is dropped
         let work = tmp.path().join("work");
         let source = work.join("stage");
-        let repo = stage_repo(&work, &source, &[gd.join("objects")]).unwrap();
-        let c1_tree = git(&proj, &["rev-parse", &format!("{c1}^{{tree}}")]);
+        let repo = stage_repo(b, &work, &source, &[gd.join("objects")]).unwrap();
+        let c1_tree = git(b, &proj, &["rev-parse", &format!("{c1}^{{tree}}")]);
         let mut pending = vec![
             Pending {
                 cand: cand("good"),
@@ -127,7 +127,7 @@ fn commits_and_records_become_trees_a_slot_runs() {
                     .unwrap(),
             ),
         });
-        let states = materialise(&repo, pending).unwrap();
+        let states = materialise(b, &repo, pending).unwrap();
         let ids: Vec<&str> = states.iter().map(|c| c.id.as_str()).collect();
         assert_eq!(ids.len(), 4, "{ids:?}");
         assert_eq!(ids[1], "save");

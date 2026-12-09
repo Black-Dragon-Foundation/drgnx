@@ -1543,11 +1543,11 @@ impl Session {
     /// The edit history's boundary of a hold in this session's worktree ([`crate::history::TreeHistory::boundary`]);
     /// none when the folder has no history.
     async fn history_boundary(&self) -> Option<i64> {
-        let hub = self.history.as_ref()?.of_tree(&self.cwd)?;
+        let (hubs, cwd) = (self.history.clone()?, self.cwd.clone());
         let now = crate::clock::wall_secs();
-        crate::clock::blocking(move |_b| hub.boundary(now))
+        crate::clock::blocking(move |b| hubs.of_tree(b, &cwd).map(|hub| hub.boundary(now)))
             .await
-            .ok()?
+            .ok()??
             .map_err(|e| tracing::info!(sid = self.id, "no history boundary for the hold: {e}"))
             .ok()
     }
@@ -1555,19 +1555,21 @@ impl Session {
     /// The user's changes since record OP in the files the editor tracks in this session's worktree, and those files
     /// ([`crate::history::TreeHistory::changes_since`]).
     async fn history_changes(&self, op: i64) -> (String, Vec<String>) {
-        let Some(hubs) = &self.history else {
+        let Some(hubs) = self.history.clone() else {
             return (String::new(), Vec::new());
         };
-        let Some(hub) = hubs.of_tree(&self.cwd) else {
-            return (String::new(), Vec::new());
-        };
-        match crate::clock::blocking(move |_b| hub.changes_since(op)).await {
-            Ok(Ok(c)) => c,
-            Ok(Err(e)) => {
+        let cwd = self.cwd.clone();
+        match crate::clock::blocking(move |b| {
+            hubs.of_tree(b, &cwd).map(|hub| hub.changes_since(op))
+        })
+        .await
+        {
+            Ok(Some(Ok(c))) => c,
+            Ok(Some(Err(e))) => {
                 tracing::warn!(sid = self.id, "the changes since the hold not read: {e}");
                 (String::new(), Vec::new())
             }
-            Err(_) => (String::new(), Vec::new()),
+            Ok(None) | Err(_) => (String::new(), Vec::new()),
         }
     }
 

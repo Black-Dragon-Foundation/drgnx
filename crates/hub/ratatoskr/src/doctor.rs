@@ -813,7 +813,7 @@ impl BoundedCheck {
 
 /// `doctor`: `--json` is the report; without it, a few lines of text. The sandbox check runs beside the hub ask, so
 /// the two together stay under the editor's 2 s.
-pub fn doctor(env: &Env, json_out: bool) -> i32 {
+pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
     let socket = paths::socket_path(env);
     let binary = crate::idle::resolve_exe()
         .map(Path::to_path_buf)
@@ -846,7 +846,7 @@ pub fn doctor(env: &Env, json_out: bool) -> i32 {
             })
         });
     let sandbox = check.wait();
-    let v = report(env, &binary, running, &sandbox);
+    let v = report(b, env, &binary, running, &sandbox);
     if json_out {
         annall::out_line(&v.to_string());
     } else {
@@ -1129,6 +1129,7 @@ mod tests {
 
     #[test]
     fn the_report_has_every_key_and_judges_the_socket_dir() {
+        saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let run = dir.path().join("r");
         std::fs::create_dir(&run).unwrap();
@@ -1147,7 +1148,7 @@ mod tests {
         let sock_dir = paths::socket_path(&env).parent().unwrap().to_path_buf();
         std::fs::create_dir_all(&sock_dir).unwrap();
         std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let v = report(&env, Path::new("/opt/ratatoskr"), None, &working());
+        let v = report(b, &env, Path::new("/opt/ratatoskr"), None, &working());
         assert_eq!(v["binary"]["path"], "/opt/ratatoskr");
         assert_eq!(v["binary"]["commit"], crate::version::COMMIT);
         assert_eq!(v["binary"]["test_hooks"], cfg!(feature = "test-hooks"));
@@ -1170,10 +1171,10 @@ mod tests {
         assert!(v.get("running").is_none());
         // too open: not ok
         std::fs::set_permissions(&sock_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let open = report(&env, Path::new("/b"), None, &working());
+        let open = report(b, &env, Path::new("/b"), None, &working());
         assert_eq!(open["socket_dir"]["ok"], false);
         assert_eq!(open["socket_dir"]["mode"], "0755");
-        let up = report(
+        let up = report(b,
             &env,
             Path::new("/b"),
             Some(Running {
@@ -1219,6 +1220,7 @@ mod tests {
                    "warnings": [{"provider": "lan", "text": "lan's key travels in clear text over http://192.0.2.10; use https"}]})
         );
         assert!(open.get("gateway").is_none());
+    }).unwrap();
     }
 
     /// `doctor` only reads: with no hub running, a `settings.el` of an earlier install and a `settings.toml` beside it
@@ -1226,37 +1228,40 @@ mod tests {
     /// hub's start, never the doctor's).
     #[test]
     fn the_doctor_leaves_the_settings_files_as_they_are() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = |s: &str| dir.path().join(s).to_string_lossy().into_owned();
-        let env = Env::new(
-            &[
-                (stig::SYSTEM_RUNTIME_VAR, &p("r")),
-                ("DRGNX_DATA_DIR", &p("d")),
-                (stig::Xdg::State.var(), &p("s")),
-                (stig::HOME_VAR, &p("h")),
-            ],
-            rustix::process::geteuid().as_raw(),
-        );
-        let config = paths::config_dir(&env);
-        std::fs::create_dir_all(&config).unwrap();
-        let el = "(settings :version 1 (drgnx-agents-silent-after 5))\n";
-        let toml = "[work]\nonly-user-closes = true\n";
-        eitri::replace_file(&config.join("settings.el"), el.as_bytes()).unwrap();
-        eitri::replace_file(&config.join("settings.toml"), toml.as_bytes()).unwrap();
-        let listing = || {
-            let mut names: Vec<String> = std::fs::read_dir(&config)
-                .unwrap()
-                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-                .collect();
-            names.sort();
-            names
-        };
-        let before = listing();
-        assert_eq!(doctor(&env, true), 0);
-        assert_eq!(listing(), before);
-        let read = |name: &str| eitri::read_string(&config.join(name), 1 << 20).unwrap();
-        assert_eq!(read("settings.el"), el);
-        assert_eq!(read("settings.toml"), toml);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let p = |s: &str| dir.path().join(s).to_string_lossy().into_owned();
+            let env = Env::new(
+                &[
+                    (stig::SYSTEM_RUNTIME_VAR, &p("r")),
+                    ("DRGNX_DATA_DIR", &p("d")),
+                    (stig::Xdg::State.var(), &p("s")),
+                    (stig::HOME_VAR, &p("h")),
+                ],
+                rustix::process::geteuid().as_raw(),
+            );
+            let config = paths::config_dir(&env);
+            std::fs::create_dir_all(&config).unwrap();
+            let el = "(settings :version 1 (drgnx-agents-silent-after 5))\n";
+            let toml = "[work]\nonly-user-closes = true\n";
+            eitri::replace_file(&config.join("settings.el"), el.as_bytes()).unwrap();
+            eitri::replace_file(&config.join("settings.toml"), toml.as_bytes()).unwrap();
+            let listing = || {
+                let mut names: Vec<String> = std::fs::read_dir(&config)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                names
+            };
+            let before = listing();
+            assert_eq!(doctor(b, &env, true), 0);
+            assert_eq!(listing(), before);
+            let read = |name: &str| eitri::read_string(&config.join(name), 1 << 20).unwrap();
+            assert_eq!(read("settings.el"), el);
+            assert_eq!(read("settings.toml"), toml);
+        })
+        .unwrap();
     }
 
     #[test]
@@ -1324,16 +1329,19 @@ mod tests {
 
     #[test]
     fn a_missing_socket_dir_is_fine_until_the_first_start() {
-        let env = Env::new(
-            &[
-                (stig::Xdg::State.var(), "/nonexistent/s"),
-                (stig::HOME_VAR, "/nonexistent/h"),
-            ],
-            1000,
-        );
-        let v = report(&env, Path::new("/b"), None, &working());
-        assert_eq!(v["socket_dir"]["ok"], true);
-        assert!(v["socket_dir"]["mode"].is_null());
+        saman::entry(|b| {
+            let env = Env::new(
+                &[
+                    (stig::Xdg::State.var(), "/nonexistent/s"),
+                    (stig::HOME_VAR, "/nonexistent/h"),
+                ],
+                1000,
+            );
+            let v = report(b, &env, Path::new("/b"), None, &working());
+            assert_eq!(v["socket_dir"]["ok"], true);
+            assert!(v["socket_dir"]["mode"].is_null());
+        })
+        .unwrap();
     }
 
     fn working() -> Check {
@@ -1373,9 +1381,9 @@ mod tests {
         }
     }
 
-    fn report_of(c: &Check) -> Value {
+    fn report_of(b: &saman::Blocking, c: &Check) -> Value {
         let env = Env::new(&[(stig::HOME_VAR, "/nonexistent/h")], 1000);
-        report(&env, Path::new("/b"), None, c)
+        report(b, &env, Path::new("/b"), None, c)
     }
 
     fn found(source: crate::browser::resolve::Source) -> crate::browser::resolve::Found {
@@ -1508,7 +1516,8 @@ mod tests {
 
     #[test]
     fn sandbox_section_shape() {
-        let v = report_of(&working());
+        saman::entry(|b| {
+        let v = report_of(b, &working());
         assert_eq!(
             v["sandbox"],
             json!({
@@ -1516,7 +1525,7 @@ mod tests {
                 "landlock_abi": 10, "in_use": true, "pins_note": null,
             })
         );
-        let v = report_of(&broken());
+        let v = report_of(b, &broken());
         assert_eq!(v["sandbox"]["backend"], "none");
         assert_eq!(v["sandbox"]["ok"], false);
         assert!(
@@ -1535,6 +1544,7 @@ mod tests {
             sandbox_line(&broken()),
             "job sandbox backend: not available here: AppArmor restricts unprivileged user namespaces (Ubuntu 23.10 and later) \u{2014} load the profile"
         );
+    }).unwrap();
     }
 
     /// The doctor's sandbox line adds that pins cannot hold on the reduced tier, and only there (the note itself is
@@ -1566,34 +1576,38 @@ mod tests {
     /// the sandbox line itself says only what works here.
     #[test]
     fn sandbox_line_says_what_works_and_agents_line_says_they_run_in_it() {
-        let seatbelt = Check {
-            backend: gleipnir::BackendKind::Seatbelt,
-            version: None,
-            layers: Some(gleipnir::LayersReport::seatbelt()),
-            ..working()
-        };
-        for c in [
-            working(),
-            broken(),
-            seatbelt,
-            Check::failed("x".into(), None),
-        ] {
-            let line = sandbox_line(&c);
-            let section = report_of(&c)["sandbox"].clone();
-            let text = text(&report_of(&c), &c);
-            assert!(line.starts_with("job sandbox backend: "), "{line}");
-            assert_eq!(section["in_use"], true, "{section}");
-            assert!(
-                text.contains(&format!("job agents: {JOB_AGENTS}")),
-                "{text}"
-            );
-        }
-        assert!(!sandbox_line(&working()).contains("phase 6"));
+        saman::entry(|b| {
+            let seatbelt = Check {
+                backend: gleipnir::BackendKind::Seatbelt,
+                version: None,
+                layers: Some(gleipnir::LayersReport::seatbelt()),
+                ..working()
+            };
+            for c in [
+                working(),
+                broken(),
+                seatbelt,
+                Check::failed("x".into(), None),
+            ] {
+                let line = sandbox_line(&c);
+                let section = report_of(b, &c)["sandbox"].clone();
+                let text = text(&report_of(b, &c), &c);
+                assert!(line.starts_with("job sandbox backend: "), "{line}");
+                assert_eq!(section["in_use"], true, "{section}");
+                assert!(
+                    text.contains(&format!("job agents: {JOB_AGENTS}")),
+                    "{text}"
+                );
+            }
+            assert!(!sandbox_line(&working()).contains("phase 6"));
+        })
+        .unwrap();
     }
 
     /// Review m2: a hub that refuses keys (on macOS, started under a debugger) says why in `doctor` and `status`.
     #[test]
     fn a_hub_that_refuses_keys_says_so() {
+        saman::entry(|b| {
         let env = Env::new(
             &[
                 (stig::Xdg::State.var(), "/nonexistent/s"),
@@ -1602,7 +1616,7 @@ mod tests {
             1000,
         );
         let why = "cannot deny debuggers the hub: Operation not permitted (os error 1)";
-        let up = report(
+        let up = report(b,
             &env,
             Path::new("/b"),
             Some(Running {
@@ -1625,7 +1639,7 @@ mod tests {
         );
         assert!(s.contains(&line), "{s}");
         // a hub that takes keys: no such key, no such line
-        let fine = report(
+        let fine = report(b,
             &env,
             Path::new("/b"),
             Some(Running {
@@ -1639,6 +1653,7 @@ mod tests {
         );
         assert!(fine["gateway"].get("keys_refused").is_none());
         assert!(!text(&fine, &working()).contains("keys: refused"));
+    }).unwrap();
     }
 
     fn watch_json() -> Value {

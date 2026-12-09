@@ -301,8 +301,9 @@ async fn plan_for(f: &Front, t: &Target) -> Result<(Plan, Vec<w::RevertOverlap>)
             rewind::tells_a_summary(&p)
         });
     let (sid, seq) = (t.sid.clone(), t.seq);
-    let (mut plan, cards) = crate::clock::blocking(move |_b| {
+    let (mut plan, cards) = crate::clock::blocking(move |b| {
         classify(
+            b,
             root,
             cwd,
             sid,
@@ -397,7 +398,7 @@ fn classify(
     let mut cards = Vec::new();
     let kept = history
         .as_ref()
-        .map(|h| crate::streams::revert::kept(&h.svc, &plan.sid, h.after_step))
+        .map(|h| crate::streams::revert::kept(b2, &h.svc, &plan.sid, h.after_step))
         .unwrap_or_default();
     for c in changes {
         let p = c.path.to_string_lossy().into_owned();
@@ -730,9 +731,9 @@ async fn record_takes(f: &Front, s: &Saved) -> villa::Result<i64> {
     let p = s.plan.clone();
     let (s2, key) = (s.clone(), format!("refs/drgnx/undone/{}", s.id));
     let finals =
-        crate::clock::blocking(move |_b| -> villa::Result<Vec<(PathBuf, Option<String>)>> {
-            snapshot::keep(&p.root, &p.cwd, &key, &p.now)?;
-            Ok(finals_of(written_by(&s2)))
+        crate::clock::blocking(move |b| -> villa::Result<Vec<(PathBuf, Option<String>)>> {
+            snapshot::keep(b, &p.root, &p.cwd, &key, &p.now)?;
+            Ok(finals_of(written_by(b, &s2)))
         })
         .await
         .map_err(|e| villa::Error::internal(e.to_string()))??;
@@ -921,7 +922,7 @@ async fn steps(
             E::Rescan => {
                 let (root, cwd) = (p.root.clone(), p.cwd.clone());
                 let now =
-                    crate::clock::blocking(move |_b| snapshot::tree_now(&root, &cwd, &cwd, &[]))
+                    crate::clock::blocking(move |b| snapshot::tree_now(b, &root, &cwd, &cwd, &[]))
                         .await
                         .map_err(|e| internal(e.to_string()))?;
                 let key = format!("session:{}", p.sid);
@@ -946,7 +947,7 @@ async fn steps(
             E::ExpectWrite(_) => continue,
             E::WriteFiles => {
                 let s2 = s.clone();
-                let wrote = crate::clock::blocking(move |_b| write_files(&s2))
+                let wrote = crate::clock::blocking(move |b| write_files(b, &s2))
                     .await
                     .map_err(|e| villa::Error::internal(e.to_string()))
                     .and_then(|r| r);

@@ -238,11 +238,11 @@ mod tests {
 
     fn repo(b: &saman::Blocking, text: &str) -> (tempfile::TempDir, Checkout) {
         let dir = tempfile::tempdir().unwrap();
-        git(dir.path(), &["init", "-q", "-b", "main"]);
+        git(b, dir.path(), &["init", "-q", "-b", "main"]);
         eitri::fs::write(b, dir.path().join("a.txt"), text).unwrap();
-        git(dir.path(), &["add", "."]);
-        git(dir.path(), &["commit", "-q", "-m", "base"]);
-        let head = git(dir.path(), &["rev-parse", "HEAD"]);
+        git(b, dir.path(), &["add", "."]);
+        git(b, dir.path(), &["commit", "-q", "-m", "base"]);
+        let head = git(b, dir.path(), &["rev-parse", "HEAD"]);
         let co = Checkout::new(dir.path(), &dir.path().join(".git"), Some(&head));
         (dir, co)
     }
@@ -252,11 +252,11 @@ mod tests {
     fn the_git_methods_answer_as_before_after_the_move() {
         saman::entry(|b2| {
             // blame: a line of the second commit, the commits listed once each, the unsaved line uncommitted
-            let (dir, co) = repo("one\ntwo\nthree\n");
+            let (dir, co) = repo(b2, "one\ntwo\nthree\n");
             eitri::fs::write(b2, dir.path().join("a.txt"), "one\nTWO\nthree\n").unwrap();
-            git(dir.path(), &["add", "."]);
-            git(dir.path(), &["commit", "-q", "-m", "second"]);
-            let b = co.git_blame("a.txt", None, Vec::new()).unwrap();
+            git(b2, dir.path(), &["add", "."]);
+            git(b2, dir.path(), &["commit", "-q", "-m", "second"]);
+            let b = co.git_blame(b2, "a.txt", None, Vec::new()).unwrap();
             assert_eq!(b.lines.len(), 3);
             let say = |i: usize| b.commits[b.lines[i] as usize].summary.as_str();
             assert_eq!((say(0), say(1), say(2)), ("base", "second", "base"));
@@ -266,19 +266,19 @@ mod tests {
             assert_eq!(c.sha.len(), 40);
             assert_eq!(b.commits.len(), 2);
             let typed = co
-                .git_blame("a.txt", Some("one\ntyped\nTWO\nthree\n"), Vec::new())
+                .git_blame(b2, "a.txt", Some("one\ntyped\nTWO\nthree\n"), Vec::new())
                 .unwrap();
             assert_eq!(typed.lines.len(), 4, "the buffer's lines, not the file's");
             let u = &typed.commits[typed.lines[1] as usize];
             assert_eq!(u.summary, "Uncommitted changes");
             assert_eq!((u.author.as_str(), u.time), ("You", None));
             // stage hunk: only the append goes in the index, then the first hunk on top; the work tree is not touched
-            let (dir, co) = repo("a\nb\nc\nd\n");
+            let (dir, co) = repo(b2, "a\nb\nc\nd\n");
             let now = "a\nB\nc\nd\ne\n";
             assert!(co.stage_hunk("a.txt", now, 5).unwrap());
-            assert_eq!(git(dir.path(), &["show", ":a.txt"]), "a\nb\nc\nd\ne");
+            assert_eq!(git(b2, dir.path(), &["show", ":a.txt"]), "a\nb\nc\nd\ne");
             assert!(co.stage_hunk("a.txt", now, 2).unwrap());
-            assert_eq!(git(dir.path(), &["show", ":a.txt"]), "a\nB\nc\nd\ne");
+            assert_eq!(git(b2, dir.path(), &["show", ":a.txt"]), "a\nB\nc\nd\ne");
             assert_eq!(
                 eitri::fs::read_to_string(b2, dir.path().join("a.txt")).unwrap(),
                 "a\nb\nc\nd\n"

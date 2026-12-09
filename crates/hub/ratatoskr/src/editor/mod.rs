@@ -400,7 +400,7 @@ impl Buffers {
         // the names are the set's: kept under its version, so a new set misses
         let set = front.search.parsers().current();
         let (mut a, mut g) = (agents.to_vec(), gutter.to_vec());
-        let placed = crate::clock::blocking(move |_b| {
+        let placed = crate::clock::blocking(move |b| {
             let lines = marks::Lines::of(&text)?;
             let key = {
                 use std::hash::{Hash, Hasher};
@@ -417,7 +417,7 @@ impl Buffers {
                 if let Some(n) = lock(&names).get(&k) {
                     return n.clone();
                 }
-                let n = hrafn::chunk::symbol_at_line(&set, &file, &text, line);
+                let n = hrafn::chunk::symbol_at_line(b, &set, &file, &text, line);
                 let mut cache = lock(&names);
                 if cache.len() >= SYMBOL_CACHE {
                     cache.clear();
@@ -461,11 +461,13 @@ impl Buffers {
         // the checkouts, from their `.git` entries: the user's, and each session's when it is another of the repository
         let user_file = file.to_string();
         let Ok((user_top, tops)) = saman::blocking::FS
-            .run("editor:checkouts", move |_b| {
-                let user_top = presence::checkout_top(Path::new(&user_file));
+            .run("editor:checkouts", move |b| {
+                let user_top = presence::checkout_top(b, Path::new(&user_file));
                 let tops: Vec<(String, std::path::PathBuf)> = sessions
                     .into_iter()
-                    .filter_map(|(sid, wt)| Some((sid, presence::checkout_top(&wt.join(".git"))?)))
+                    .filter_map(|(sid, wt)| {
+                        Some((sid, presence::checkout_top(b, &wt.join(".git"))?))
+                    })
                     .collect();
                 (user_top, tops)
             })
@@ -504,8 +506,8 @@ impl Buffers {
                 None => {
                     let (t, p) = (tree.clone(), rel.clone());
                     // not in the base: a new file
-                    let text = crate::clock::blocking(move |_b| {
-                        crate::work::edits::file_blob(&root, &wt, &t, &p)
+                    let text = crate::clock::blocking(move |b| {
+                        crate::work::edits::file_blob(b, &root, &wt, &t, &p)
                             .map(|b| String::from_utf8_lossy(&b).into_owned())
                             .unwrap_or_default()
                     })
@@ -649,7 +651,7 @@ async fn history_of(
         return (None, None, None);
     };
     match svc
-        .call(move |b, st| crate::streams::work::buffer_of(st, &branch, &rel))
+        .call(move |b, st| crate::streams::work::buffer_of(b, st, &branch, &rel))
         .await
     {
         Ok(Ok(Some(b))) => (Some(b.by), Some(b.text), Some(b.version)),
@@ -664,10 +666,10 @@ pub(crate) fn mirror_lines(
     front: &Front,
     file: &str,
 ) -> Option<marks::Lines> {
-    let (svc, branch, rel) = stream_of(front, file)?;
+    let (svc, branch, rel) = stream_of(b2, front, file)?;
     let b = svc
         .call_sync(b2, move |b, st| {
-            crate::streams::work::buffer_of(st, &branch, &rel)
+            crate::streams::work::buffer_of(b, st, &branch, &rel)
         })
         .ok()?
         .ok()??;

@@ -60,9 +60,9 @@ fn lines(b: &saman::Blocking, path: &PathBuf, key: &str) -> Vec<Value> {
 /// The mock's prompts in LOG once one says TEXT (the mock logs a prompt as its turn begins).
 async fn prompted(fx: &Fx, log: &str, text: &'static str) -> Vec<Value> {
     let path = fx.dir.path().join(log);
-    crate::clock::blocking(move |_b| {
+    crate::clock::blocking(move |b| {
         skuld::wait_until(&format!("the mock is prompted {text:?}"), 60, || {
-            let all = lines(&path, "prompt");
+            let all = lines(b, &path, "prompt");
             all.iter()
                 .any(|p| p["text"].as_str().is_some_and(|t| t.contains(text)))
                 .then_some(all)

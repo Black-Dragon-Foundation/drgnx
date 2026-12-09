@@ -34,7 +34,7 @@ fn the_dump_is_one_file_with_every_part_and_no_secret() {
         let held = hulda::Secret::new("sk-held-in-the-hub-0123456789".to_string());
         let dir = tempfile::tempdir().unwrap();
         let _serving = accepted();
-        let path = dump_to(dir.path(), &parts(), Duration::from_secs(5)).unwrap();
+        let path = dump_to(b, dir.path(), &parts(), Duration::from_secs(5)).unwrap();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         assert!(name.starts_with(PREFIX) && name.ends_with(SUFFIX), "{name}");
         let text = eitri::fs::read_to_string(b, &path).unwrap();

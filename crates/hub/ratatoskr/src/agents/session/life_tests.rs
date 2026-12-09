@@ -39,9 +39,9 @@ async fn until_status(fx: &Fx, sid: &str, status: SessionStatus) {
 /// Until the mock's LOG has N lines with KEY.
 async fn until_logged(fx: &Fx, key: &'static str, n: usize) -> usize {
     let path = fx.dir.path().join("a.log");
-    crate::clock::blocking(move |_b| {
+    crate::clock::blocking(move |b| {
         skuld::wait_until("the mock's log", 60, || {
-            let got = eitri::fs::read_to_string(&path)
+            let got = eitri::fs::read_to_string(b, &path)
                 .unwrap_or_default()
                 .lines()
                 .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
@@ -208,9 +208,9 @@ fn a_send_queued_during_a_resume_is_delivered_by_the_new_launch() {
         .await;
         assert!(resumed.is_ok(), "the resume lands");
         let path = fx.dir.path().join("a.log");
-        let got = crate::clock::blocking(move |_b| {
+        let got = crate::clock::blocking(move |b| {
             skuld::wait_until("the late send prompted", 30, || {
-                eitri::fs::read_to_string(&path)
+                eitri::fs::read_to_string(b, &path)
                     .unwrap_or_default()
                     .contains("late hi")
                     .then_some(())
@@ -286,16 +286,16 @@ fn a_kill_during_a_resume_leaves_no_process() {
 }
 
 /// How many agents the mock resumed or loaded (each a launch on a recorded conversation).
-fn resumes(fx: &Fx) -> usize {
-    fx.logged("a.log", "session/resume").len() + fx.logged("a.log", "session/load").len()
+fn resumes(b: &saman::Blocking, fx: &Fx) -> usize {
+    fx.logged(b, "a.log", "session/resume").len() + fx.logged(b, "a.log", "session/load").len()
 }
 
 /// Until the mock's log says TEXT (a prompt it was given).
 async fn until_said(fx: &Fx, text: &'static str) {
     let path = fx.dir.path().join("a.log");
-    let got = crate::clock::blocking(move |_b| {
+    let got = crate::clock::blocking(move |b| {
         skuld::wait_until(&format!("the mock is prompted {text:?}"), 30, || {
-            eitri::fs::read_to_string(&path)
+            eitri::fs::read_to_string(b, &path)
                 .unwrap_or_default()
                 .contains(text)
                 .then_some(())

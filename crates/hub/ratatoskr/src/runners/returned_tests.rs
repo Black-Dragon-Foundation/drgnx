@@ -83,7 +83,15 @@ fn an_applied_patch_is_one_history_version() {
         let record = |at: &Path, w: &Writes| {
             let (root, w) = (at.to_path_buf(), w.to_vec());
             svc.call_sync(move |b, st| {
-                crate::streams::returned::record_returned(st, "main", &root, &w, Some("s1"), "desk")
+                crate::streams::returned::record_returned(
+                    b,
+                    st,
+                    "main",
+                    &root,
+                    &w,
+                    Some("s1"),
+                    "desk",
+                )
             })
             .and_then(|r| r)
             .map(|_| ())
@@ -95,15 +103,15 @@ fn an_applied_patch_is_one_history_version() {
             .call(|b, st| -> villa::Result<_> {
                 let s = st.trunk("main")?;
                 let text = |st: &mut spor::Store, p: &str| {
-                    st.text(s, Path::new(p))
+                    st.text(b, s, Path::new(p))
                         .map(|t| t.map(|b| String::from_utf8_lossy(&b).into_owned()))
                 };
                 let texts = (text(st, "README")?, text(st, "src/b.rs")?);
                 let mut returned = Vec::new();
-                for take in st.takes(s)? {
+                for take in st.takes(b, s)? {
                     if take.cause.step.as_deref() == Some("returned") {
                         let mut paths = Vec::new();
-                        for h in st.take_hunks(s, take.index)? {
+                        for h in st.take_hunks(b, s, take.index)? {
                             paths.push(h.path.to_string_lossy().into_owned());
                         }
                         paths.sort();

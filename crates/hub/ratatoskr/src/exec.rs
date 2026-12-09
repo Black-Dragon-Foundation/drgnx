@@ -25,15 +25,15 @@ use std::time::Duration;
 /// Open the runner on first use, from the front's folders, store and subscribers.
 /// Open the runner now (at the hub's start), so the jobs a hub before this one left running are watched again and
 /// their ends reach the sessions that started them.
-pub fn ensure_open(f: &Front) {
-    if let Err(e) = runner(f) {
+pub fn ensure_open(b: &saman::Blocking, f: &Front) {
+    if let Err(e) = runner(b, f) {
         tracing::warn!("jobs not re-attached: {}", e.message);
     }
 }
 
 /// The queue of every machine, opening the runner first when it is not open yet.
-pub fn queue(f: &Front) -> Result<Arc<Queue>, Error> {
-    runner(f)?
+pub fn queue(b: &saman::Blocking, f: &Front) -> Result<Arc<Queue>, Error> {
+    runner(b, f)?
         .queue()
         .ok_or_else(|| error(ErrorCode::Internal, "exec: the queue is not open yet"))
 }
@@ -74,7 +74,7 @@ impl ReturnedHistory for Histories {
         };
         let Some(branch) = svc
             .opened_branch(tree)
-            .or_else(|| crate::streams::sessions::head_branch(tree))
+            .or_else(|| crate::streams::sessions::head_branch(b, tree))
         else {
             return Ok(());
         };
@@ -82,6 +82,7 @@ impl ReturnedHistory for Histories {
         let (session, runner) = (session.map(str::to_owned), runner.to_owned());
         svc.call_sync(b, move |b, st| {
             crate::streams::returned::record_returned(
+                b,
                 st,
                 &branch,
                 &root,
@@ -158,7 +159,7 @@ fn runner(b: &saman::Blocking, f: &Front) -> Result<&Runner, Error> {
                 .collect()
             }),
             // the in-process runner's `serve` is installed from the hub's built bundles
-            bundles: Some(crate::runners::methods::bundles()),
+            bundles: Some(crate::runners::methods::bundles(b)),
             log_watch: Some(Arc::new(log_watch::watch)),
             ..Hooks::default()
         };

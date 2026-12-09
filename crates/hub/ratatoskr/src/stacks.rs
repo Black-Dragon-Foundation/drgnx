@@ -297,8 +297,13 @@ pub fn render(header: &str, parts: &[Part], wait: Duration) -> String {
 }
 
 /// The dump made now into DIR, as `stacks-<unix ms>.txt`: its path.
-pub fn dump_to(dir: &Path, parts: &[Part], wait: Duration) -> villa::Result<PathBuf> {
-    dump_at(dir, wall_ms(), parts, wait)
+pub fn dump_to(
+    b: &saman::Blocking,
+    dir: &Path,
+    parts: &[Part],
+    wait: Duration,
+) -> villa::Result<PathBuf> {
+    dump_at(b, dir, wall_ms(), parts, wait)
 }
 
 /// The path of the dump made at unix time NOW (ms) in DIR.
@@ -440,7 +445,7 @@ pub fn install(dir: PathBuf, runtime: saman::Handle) -> villa::Result<()> {
             std::io::Error::last_os_error()
         )));
     }
-    saman::spawn_thread("hub-stacks", move |_b| {
+    saman::spawn_thread("hub-stacks", move |b| {
         let mut byte = 0u8;
         loop {
             // SAFETY: read(2) of one byte into a live byte; the descriptor is this thread's for the process's life.
@@ -455,7 +460,7 @@ pub fn install(dir: PathBuf, runtime: saman::Handle) -> villa::Result<()> {
                 0 => wall_ms(),
                 asked => asked,
             };
-            match dump_at(&dir, at, &parts(), PART_WAIT) {
+            match dump_at(b, &dir, at, &parts(), PART_WAIT) {
                 Ok(path) => tracing::warn!("stacks dump written: {}", path.display()),
                 Err(e) => tracing::error!("stacks dump failed: {e}"),
             }

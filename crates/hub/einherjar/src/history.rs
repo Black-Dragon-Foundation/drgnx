@@ -27,7 +27,7 @@ impl Flight {
 pub trait EditHistory: Send + Sync {
     /// The history of the git worktree ROOT and its tree there; none for a folder that is no git worktree, or a
     /// history that does not open.
-    fn of_tree(&self, root: &Path) -> Option<Arc<dyn TreeHistory>>;
+    fn of_tree(&self, b: &saman::Blocking, root: &Path) -> Option<Arc<dyn TreeHistory>>;
 }
 
 /// One worktree's edit history (`history::Hub` with its `Tree`).

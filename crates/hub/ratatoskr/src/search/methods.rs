@@ -653,7 +653,7 @@ impl Hub {
             let (s, root) = (Arc::clone(s), root.to_path_buf());
             self.shots.spawn("search-recent", async move {
                 annall::done(
-                    clock::blocking(move |_b| annall::done(s.flush(&root), "methods")).await,
+                    clock::blocking(move |b| annall::done(s.flush(b, &root), "methods")).await,
                     "search-recent",
                 );
             });
@@ -698,7 +698,7 @@ impl Hub {
     /// `search/scope-bases`: the Branch scope's menu of ROOT.
     pub(crate) async fn scope_bases(&self, r: &w::RootParams) -> Result<w::ScopeBases, Error> {
         let root = PathBuf::from(r.root.as_str());
-        crate::clock::blocking(move |_b| scope::bases(&root))
+        crate::clock::blocking(move |b| scope::bases(b, &root))
             .await
             .map_err(internal)?
             .map_err(|e| error(ErrorCode::InvalidParams, e.to_string(), Some("root")))
@@ -997,7 +997,7 @@ impl Hub {
         let base_root = project.base_root().to_path_buf();
         let at = real.clone();
         // reads the git files: on the blocking pool, not on a runtime worker
-        let main = clock::blocking(move |_b| match stofn::gitdirs::git_dirs(&base_root) {
+        let main = clock::blocking(move |b| match stofn::gitdirs::git_dirs(b, &base_root) {
             Some((gitdir, _)) if base_root != at => hrafn::TreeSpec {
                 key: hrafn::MAIN_TREE.into(),
                 root: base_root,
@@ -1008,7 +1008,7 @@ impl Hub {
         .await
         .map_err(internal)?;
         let w2 = watch.clone();
-        let added = crate::clock::blocking(move |_b| w2.add_tree(main))
+        let added = crate::clock::blocking(move |b| w2.add_tree(b, main))
             .await
             .map_err(internal)?;
         if watch.is_up() {
@@ -1620,9 +1620,9 @@ impl Hub {
         let config = self.config_for(front, &base).await.map_err(unread)?;
         let deny = norn::deny::DenyList::load(&dirs.home, &dirs.config);
         let (root, path) = (base.clone(), a.path.clone());
-        let d = crate::clock::blocking(move |_b| {
+        let d = crate::clock::blocking(move |b| {
             let allow = |p: &str| deny.check(&root.join(p)) == norn::deny::Verdict::Allowed;
-            hrafn::files::why(&root, &hrafn::GitCli, &config, &allow, &path)
+            hrafn::files::why(b, &root, &hrafn::GitCli, &config, &allow, &path)
         })
         .await
         .map_err(internal)?
@@ -2162,7 +2162,7 @@ impl Hub {
             return Ok(hrafn::View::Tree(t.id));
         }
         let base = p.base_root().to_path_buf();
-        let current = clock::blocking(move |_b| scope::bases(&base))
+        let current = clock::blocking(move |b| scope::bases(b, &base))
             .await
             .map_err(internal)?
             .ok()
@@ -2384,7 +2384,7 @@ impl Hub {
     async fn packs_reload(&self) -> Result<bool, Error> {
         let dirs = self.dirs()?;
         let env = dirs.env.clone();
-        let next = crate::clock::blocking(move |_b| crate::parse_worker::load(&env))
+        let next = crate::clock::blocking(move |b| crate::parse_worker::load(b, &env))
             .await
             .map_err(internal)?;
         let replaced = dirs.parsers.replace(next);
@@ -2476,14 +2476,14 @@ async fn symbol_at(
     }
     let path = Path::new(a.root.as_str()).join(rel);
     let set = set.clone();
-    let name = crate::clock::blocking(move |_b| {
+    let name = crate::clock::blocking(move |b| {
         let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= SYMBOL_AT_MAX);
         let bytes = if small {
             std::fs::read(&path).ok()?
         } else {
             return None;
         };
-        hrafn::chunk::symbol_at_line(&set, &a.file, &String::from_utf8_lossy(&bytes), a.line)
+        hrafn::chunk::symbol_at_line(b, &set, &a.file, &String::from_utf8_lossy(&bytes), a.line)
     })
     .await
     .unwrap_or(None);
@@ -2527,9 +2527,9 @@ pub(crate) async fn files(p: w::FilesParams) -> Result<w::FilesAnswer, Error> {
         ));
     }
     let (query, by_name) = (p.query, p.name.unwrap_or(false));
-    crate::clock::blocking(move |_b| {
-        let exclude = config_file(&root).map(|c| c.ignore).unwrap_or_default();
-        let list = hrafn::rank::names(&root, false, hrafn::files::Caller::Agent, &exclude)
+    crate::clock::blocking(move |b| {
+        let exclude = config_file(b, &root).map(|c| c.ignore).unwrap_or_default();
+        let list = hrafn::rank::names(b, &root, false, hrafn::files::Caller::Agent, &exclude)
             .map_err(internal)?;
         let list = hrafn::rank::NameList::new(list);
         let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -2599,7 +2599,7 @@ async fn narrow_of(q: &w::QueryParams) -> Result<hrafn::files::PathGlobs, Error>
         w::GitScopeKind::Branch => w::ScopeKind::Branch,
     };
     let (at, base) = (root.clone(), q.git_base.clone());
-    let list = crate::clock::blocking(move |_b| scope::files(&at, scope_kind, base.as_deref()))
+    let list = crate::clock::blocking(move |b| scope::files(b, &at, scope_kind, base.as_deref()))
         .await
         .map_err(internal)?
         .map_err(|e| {

@@ -213,8 +213,9 @@ impl Hub {
         };
         let resolved = {
             let (cache, st) = (cache.clone(), settings.clone());
-            clock::blocking(move |_b| {
+            clock::blocking(move |b| {
                 super::super::engine_setup::resolve(
+                    b,
                     &cache,
                     &machine,
                     &super::super::engine_pick::Visible::from_env(),
@@ -366,8 +367,9 @@ impl Hub {
             );
             let machine = search.machine().await;
             let c = cache.clone();
-            let resolved = clock::blocking(move |_b| {
+            let resolved = clock::blocking(move |b| {
                 super::super::engine_setup::resolve(
+                    b,
                     &c,
                     &machine,
                     &super::super::engine_pick::Visible::from_env(),

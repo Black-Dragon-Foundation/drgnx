@@ -468,7 +468,7 @@ impl Front {
         }
     }
 
-    pub fn status(&self) -> HubStatus {
+    pub fn status(&self, b: &saman::Blocking) -> HubStatus {
         let schema = self.schema.load(Ordering::Relaxed);
         HubStatus {
             pid: u64::from(self.pid),
@@ -493,7 +493,7 @@ impl Front {
             settings: Some(self.settings.current().status()),
             busy: self.core.agents.busy_ids(),
             recording: crate::recording::status(),
-            watch: Some(self.search.watch_status()),
+            watch: Some(self.search.watch_status(b)),
         }
     }
 
@@ -586,7 +586,7 @@ impl Front {
         let key = p.key.into_inner();
         let folder = p.project.map(|f| std::path::PathBuf::from(f.into_inner()));
         let k = key.clone();
-        let e = crate::clock::blocking(move |_b| settings.explain(&k, folder.as_deref()))
+        let e = crate::clock::blocking(move |b| settings.explain(b, &k, folder.as_deref()))
             .await
             .map_err(settings_internal)?
             .map_err(settings_refused)?;
@@ -614,8 +614,8 @@ impl Front {
     ) -> Result<runstav::methods::config::StyleAnswer, Error> {
         let settings = self.settings.clone();
         let folder = p.project.map(|f| std::path::PathBuf::from(f.into_inner()));
-        let name = crate::clock::blocking(move |_b| {
-            settings.explain("ai.writing-style", folder.as_deref())
+        let name = crate::clock::blocking(move |b| {
+            settings.explain(b, "ai.writing-style", folder.as_deref())
         })
         .await
         .map_err(settings_internal)?
@@ -643,11 +643,12 @@ impl Front {
         let key = p.key.into_inner();
         let folder = p.project.map(|f| std::path::PathBuf::from(f.into_inner()));
         let (k, v, level) = (key.clone(), p.value.0, p.level.clone());
-        let file =
-            crate::clock::blocking(move |_b| settings.set_level(&k, v, &level, folder.as_deref()))
-                .await
-                .map_err(settings_internal)?
-                .map_err(settings_refused)?;
+        let file = crate::clock::blocking(move |b| {
+            settings.set_level(b, &k, v, &level, folder.as_deref())
+        })
+        .await
+        .map_err(settings_internal)?
+        .map_err(settings_refused)?;
         self.refresh_settings().await;
         Ok(runstav::methods::settings::SetDone {
             key,
@@ -1582,8 +1583,11 @@ mod tests {
     #[test]
     #[should_panic(expected = "the front was dropped without `end()`")]
     fn a_front_dropped_without_end_panics() {
-        let dir = tempfile::tempdir().unwrap();
-        drop(front(dir.path()));
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            drop(front(b, dir.path()));
+        })
+        .unwrap();
     }
 
     // an owner of the front's tree that does not end cleanly fails the front's end
@@ -1616,43 +1620,46 @@ mod tests {
 
     #[test]
     fn status_has_the_fronts_keys_and_fits_the_registry() {
-        let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
-        opened(&f);
-        let v = serde_json::to_value(f.status()).unwrap();
-        assert_eq!(v["pid"], std::process::id());
-        assert_eq!(
-            v["socket"],
-            dir.path().join("hub-x.sock").to_string_lossy().as_ref()
-        );
-        assert_eq!(
-            (
-                v["proto"].clone(),
-                v["proto_min"].clone(),
-                v["records"].clone()
-            ),
-            (json!(1), json!(1), json!(2))
-        );
-        assert_eq!(v["schema"], 0);
-        assert_eq!(v["drgnx_version"], COMMIT);
-        assert_eq!(v["runtime"]["commit"], COMMIT);
-        assert_eq!(v["refusals"], json!({"count": 0, "last": []}));
-        assert_eq!(v["job_agents"], JOB_AGENTS);
-        // the store's writer made the file (the schema's tables) when it opened: its WAL is there
-        let mut store = v["store"].clone();
-        assert!(store["wal_bytes"].is_u64(), "{store}");
-        store.as_object_mut().unwrap().remove("wal_bytes");
-        assert_eq!(
-            store,
-            json!({"schema": 0, "writer": "ready", "writes": 0, "batches": 0, "replays": 0})
-        );
-        assert_eq!(v["mcp"], json!({"sessions": 0, "outside": 0}));
-        assert!(v.get("read_only").is_none(), "{v}");
-        let started = v["started"].as_str().unwrap();
-        assert!(started.len() == 20 && started.ends_with('Z'), "{started}");
-        let m = registry::find("status").unwrap();
-        assert_eq!((m.check_result)(&v).unwrap(), v);
-        saman::block_on_current(f.end_now());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let f = front(b, dir.path());
+            opened(&f);
+            let v = serde_json::to_value(f.status(b)).unwrap();
+            assert_eq!(v["pid"], std::process::id());
+            assert_eq!(
+                v["socket"],
+                dir.path().join("hub-x.sock").to_string_lossy().as_ref()
+            );
+            assert_eq!(
+                (
+                    v["proto"].clone(),
+                    v["proto_min"].clone(),
+                    v["records"].clone()
+                ),
+                (json!(1), json!(1), json!(2))
+            );
+            assert_eq!(v["schema"], 0);
+            assert_eq!(v["drgnx_version"], COMMIT);
+            assert_eq!(v["runtime"]["commit"], COMMIT);
+            assert_eq!(v["refusals"], json!({"count": 0, "last": []}));
+            assert_eq!(v["job_agents"], JOB_AGENTS);
+            // the store's writer made the file (the schema's tables) when it opened: its WAL is there
+            let mut store = v["store"].clone();
+            assert!(store["wal_bytes"].is_u64(), "{store}");
+            store.as_object_mut().unwrap().remove("wal_bytes");
+            assert_eq!(
+                store,
+                json!({"schema": 0, "writer": "ready", "writes": 0, "batches": 0, "replays": 0})
+            );
+            assert_eq!(v["mcp"], json!({"sessions": 0, "outside": 0}));
+            assert!(v.get("read_only").is_none(), "{v}");
+            let started = v["started"].as_str().unwrap();
+            assert!(started.len() == 20 && started.ends_with('Z'), "{started}");
+            let m = registry::find("status").unwrap();
+            assert_eq!((m.check_result)(&v).unwrap(), v);
+            saman::block_on_current(f.end_now());
+        })
+        .unwrap();
     }
 
     #[test]
@@ -1672,7 +1679,7 @@ mod tests {
             opened(&f);
             for schema in [6, 99] {
                 f.set_schema(schema);
-                let v = serde_json::to_value(f.status()).unwrap();
+                let v = serde_json::to_value(f.status(b)).unwrap();
                 assert_eq!(v["schema"], json!(schema));
                 assert_eq!(v["store"]["writer"], json!("not-ready"), "{v}");
                 assert!(v.get("read_only").is_none(), "{v}");
@@ -1902,9 +1909,10 @@ mod tests {
 
     #[test]
     fn status_has_the_gateways_numbers_and_no_backend() {
+        saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let f = front(dir.path());
-        let v = serde_json::to_value(f.status()).unwrap();
+        let f = front(b, dir.path());
+        let v = serde_json::to_value(f.status(b)).unwrap();
         assert!(v.get("backend").is_none(), "{v}");
         // the gateway's numbers are the front's own, counted since start; the Lisp hub's keys are gone; a front no
         // one hardened (`serve` does, review m2) refuses keys and says so
@@ -1921,6 +1929,7 @@ mod tests {
         let m = registry::find("status").unwrap();
         assert_eq!((m.check_result)(&v).unwrap(), v);
         saman::block_on_current(f.end_now());
+    }).unwrap();
     }
 
     #[test]

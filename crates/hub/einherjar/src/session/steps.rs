@@ -512,7 +512,7 @@ pub async fn claim_steps(
     let found = match ctx.history.clone() {
         Some(hubs) => {
             let cwd = ctx.cwd.clone();
-            crate::clock::blocking(move |_b| hubs.of_tree(&cwd))
+            crate::clock::blocking(move |b| hubs.of_tree(b, &cwd))
                 .await
                 .ok()
                 .flatten()
@@ -595,7 +595,7 @@ pub(super) fn usage_cost_total(update: &Value) -> Option<f64> {
 pub(super) async fn newest_record(ctx: &StepCtx, end: f64, step: Option<i64>) -> Option<i64> {
     let hubs = ctx.history.clone()?;
     let (cwd, sid) = (ctx.cwd.clone(), ctx.session.clone());
-    crate::clock::blocking(move |_b| hubs.of_tree(&cwd)?.newest_caused(&sid, end, step))
+    crate::clock::blocking(move |b| hubs.of_tree(b, &cwd)?.newest_caused(&sid, end, step))
         .await
         .ok()
         .flatten()

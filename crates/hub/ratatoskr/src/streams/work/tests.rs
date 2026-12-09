@@ -66,7 +66,7 @@ impl Fx {
         let tree = crate::streams::Sessions::new(self.svc.clone(), Arc::new(|_| false))
             .of_tree(&self.root)
             .expect("a checkout the editor opened");
-        tree.on_agent_write(rel, text.as_bytes(), "s1", cause(step), 1.0)
+        tree.on_agent_write(b, rel, text.as_bytes(), "s1", cause(step), 1.0)
             .unwrap();
         let p = self.root.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -152,9 +152,9 @@ fn a_shared_tree_lists_only_the_sessions_own_lines() {
             .call(move |b, st| -> villa::Result<_> {
                 let in_base = |p: &str| b2.contains_key(p);
                 Ok((
-                    own_edits(st, "main", "s1", &in_base)?,
-                    own_diff(st, "main", "s1", "a.txt")?,
-                    own_diff(st, "main", "s1", "NOTES.txt")?,
+                    own_edits(b, st, "main", "s1", &in_base)?,
+                    own_diff(b, st, "main", "s1", "a.txt")?,
+                    own_diff(b, st, "main", "s1", "NOTES.txt")?,
                 ))
             })
             .await
@@ -198,6 +198,7 @@ fn the_branch_against_its_base_counts_whoever_wrote() {
                 let user = user_writer(st)?;
                 let s = st.trunk("main")?;
                 let evs = whole_text_events(
+                    b,
                     st,
                     s,
                     user,
@@ -205,7 +206,7 @@ fn the_branch_against_its_base_counts_whoever_wrote() {
                     Path::new("a.txt"),
                     Some("one\ntwo\nagent\nmine\n"),
                 )?;
-                st.take(s, &evs, &Cause::default(), TakeFrom::Tool)?;
+                st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                 Ok(())
             })
             .await
@@ -235,6 +236,7 @@ fn shared_means_text_that_is_not_the_sessions() {
                 let user = user_writer(st)?;
                 let s = st.trunk("main")?;
                 let evs = whole_text_events(
+                    b,
                     st,
                     s,
                     user,
@@ -242,7 +244,7 @@ fn shared_means_text_that_is_not_the_sessions() {
                     Path::new("a.txt"),
                     Some("one\ntwo\nmine\n"),
                 )?;
-                st.take(s, &evs, &Cause::default(), TakeFrom::Tool)?;
+                st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                 Ok(())
             })
             .await
@@ -277,6 +279,7 @@ fn a_buffer_is_the_trunks_text_and_authors() {
                 let user = user_writer(st)?;
                 let s = st.trunk("main")?;
                 let evs = whole_text_events(
+                    b,
                     st,
                     s,
                     user,
@@ -284,7 +287,7 @@ fn a_buffer_is_the_trunks_text_and_authors() {
                     Path::new("a.txt"),
                     Some("one!\ntwo\nthree\n"),
                 )?;
-                st.take(s, &evs, &Cause::default(), TakeFrom::Tool)?;
+                st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                 Ok(())
             })
             .await

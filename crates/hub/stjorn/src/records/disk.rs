@@ -573,11 +573,11 @@ pub fn set_pin(pins: &Path, name: &str, on: bool) -> villa::Result<()> {
 }
 
 /// The hub's two sources join its disk register (`R/server.rs`, one line): the records and the recordings.
-pub fn add_sources(f: &dyn crate::host::Host, data: &Path) {
+pub fn add_sources(b: &saman::Blocking, f: &dyn crate::host::Host, data: &Path) {
     let Some(dirs) = f.dirs().get() else {
         return;
     };
-    let Ok(queue) = f.exec_queue() else {
+    let Ok(queue) = f.exec_queue(b) else {
         return;
     };
     queue.add_disk_source(Arc::new(RecordsSource::new(

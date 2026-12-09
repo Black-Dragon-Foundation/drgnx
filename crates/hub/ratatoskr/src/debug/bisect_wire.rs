@@ -101,7 +101,7 @@ pub fn materialise(
                         git(&["read-tree", b])?;
                         base_modes
                             .entry(b.clone())
-                            .or_insert_with(|| modes_of(repo, b))
+                            .or_insert_with(|| modes_of(b2, repo, b))
                             .clone()
                     }
                     None => {
@@ -570,7 +570,7 @@ async fn gather(
     let good = good.cloned();
     let now = now.map(str::to_owned);
     let root = root.to_owned();
-    let r = crate::clock::blocking(move |_b| -> Result<Gathered, Error> {
+    let r = crate::clock::blocking(move |b| -> Result<Gathered, Error> {
         let mut objects = vec![common.join("objects"), repo_of(&cp, &rootp).join("objects")];
         // the agent steps of the branch's trunk after a record (its take's list index), a state each
         let records_of = |after: Option<i64>, since: f64| -> villa::Result<Vec<Pending>> {
@@ -586,14 +586,15 @@ async fn gather(
             Some(g) => match g.kind.as_str() {
                 "commit" => {
                     let id = run_git(
+                        b,
                         &git_dir,
                         None,
                         None,
                         &["rev-parse", "--verify", &format!("{}^{{commit}}", g.id)],
                     )
                     .map_err(|_| invalid(format!("no commit {}", g.id)))?;
-                    let mut c = commits(&git_dir, Some(&format!("{id}~1")), 0.0)
-                        .or_else(|_| commits(&git_dir, None, 0.0))
+                    let mut c = commits(b, &git_dir, Some(&format!("{id}~1")), 0.0)
+                        .or_else(|_| commits(b, &git_dir, None, 0.0))
                         .map_err(invalid)?
                         .into_iter()
                         .filter(|p| p.cand.id == format!("commit-{}", &id[..12]))
@@ -632,7 +633,7 @@ async fn gather(
                 }
             },
         };
-        let mut later = commits(&git_dir, good_commit.as_deref(), since).unwrap_or_default();
+        let mut later = commits(b, &git_dir, good_commit.as_deref(), since).unwrap_or_default();
         later.extend(records_of(good_record, since).map_err(invalid)?);
         for m in runs.iter().filter(|m| m.started > since) {
             if let Some(p) = run_state(m) {
@@ -655,7 +656,7 @@ async fn gather(
         let mut now_ref = None;
         if let Some(bid) = now {
             let name = format!("refs/drgnx/bisect/{bid}");
-            let t = crate::timeline::snapshot::take_kept(&cp, &rootp, "bisect-now", &name)
+            let t = crate::timeline::snapshot::take_kept(b, &cp, &rootp, "bisect-now", &name)
                 .map_err(|e| err(ErrorCode::Internal, e))?;
             now_ref = Some(name);
             states.push(Pending {
@@ -758,10 +759,10 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
     for (_, l) in old {
         let (work, cp, root) = (l.stage.work.clone(), cp.clone(), PathBuf::from(&p.root));
         annall::done(
-            crate::clock::blocking(move |_b| {
+            crate::clock::blocking(move |b| {
                 if let Some(r) = l.now_ref {
                     annall::done(
-                        crate::timeline::snapshot::drop_kept(&cp, &root, &r),
+                        crate::timeline::snapshot::drop_kept(b, &cp, &root, &r),
                         "crate::timeline::snapshot::drop_kept",
                     );
                 }
@@ -777,9 +778,9 @@ async fn start(front: &Front, p: DebugBisect) -> Result<DebugBisectStarted, Erro
     let source = work.join("stage");
     let (objects, pending) = (g.objects, g.states);
     let (w2, s2) = (work.clone(), source.clone());
-    let made = crate::clock::blocking(move |_b| {
-        let repo = stage_repo(&w2, &s2, &objects)?;
-        materialise(&repo, pending)
+    let made = crate::clock::blocking(move |b| {
+        let repo = stage_repo(b, &w2, &s2, &objects)?;
+        materialise(b, &repo, pending)
     })
     .await
     .map_err(|e| err(ErrorCode::Internal, e.to_string()))?;
@@ -882,7 +883,7 @@ async fn narrow(front: &Front, p: DebugBisectId) -> Result<bool, Error> {
             found.last_good.tree.clone(),
             found.first_bad.tree.clone(),
         );
-        let hunks = match crate::clock::blocking(move |_b| s2.hunks(&good, &bad)).await {
+        let hunks = match crate::clock::blocking(move |b| s2.hunks(b, &good, &bad)).await {
             Ok(Ok(h)) => h,
             Ok(Err(e)) => {
                 return sink

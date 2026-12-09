@@ -36,10 +36,10 @@ async fn start_in(fx: &Fx, profile: &str, role: Option<&str>) -> String {
 fn repo(b: &saman::Blocking, fx: &Fx) {
     streams_on(fx);
     let wt = fx.work();
-    git(&wt, &["init", "-q", "-b", "main"]);
+    git(b, &wt, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, wt.join("a.txt"), FIVE).unwrap();
-    git(&wt, &["add", "-A"]);
-    git(&wt, &["commit", "-q", "-m", "base"]);
+    git(b, &wt, &["add", "-A"]);
+    git(b, &wt, &["commit", "-q", "-m", "base"]);
 }
 
 async fn fork_at(fx: &Fx, sid: &str, seq: i64, message: &str) -> w::Forked {
@@ -513,7 +513,7 @@ fn redo_puts_back_what_the_revert_undid() {
             .call(move |b, st| -> villa::Result<Vec<usize>> {
                 let mut v = Vec::new();
                 for s in st.streams()? {
-                    for t in st.takes(s.id)? {
+                    for t in st.takes(b, s.id)? {
                         if t.cause.step.as_deref() == Some(key.as_str()) {
                             v.push(t.index);
                         }

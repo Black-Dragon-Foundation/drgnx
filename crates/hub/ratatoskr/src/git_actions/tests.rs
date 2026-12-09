@@ -19,10 +19,11 @@ fn sh(b: &saman::Blocking, dir: &Path, script: &str) {
 }
 
 /// A repository in a new folder of TMP called NAME with one commit of a.txt and b.txt.
-fn repo(tmp: &Path, name: &str) -> PathBuf {
+fn repo(b: &saman::Blocking, tmp: &Path, name: &str) -> PathBuf {
     let d = tmp.join(name);
     std::fs::create_dir_all(&d).unwrap();
     sh(
+        b,
         &d,
         "git init -q -b main && git config user.name t && git config user.email t@example.com \
          && git config commit.gpgsign false && printf 'one\\n' > a.txt && printf 'two\\n' > b.txt \
@@ -37,7 +38,7 @@ fn repo(tmp: &Path, name: &str) -> PathBuf {
 fn commit_takes_the_message_on_stdin_and_runs_the_hooks() {
     saman::entry(|b| {
     let tmp = tempfile::tempdir().unwrap();
-    let r = repo(tmp.path(), "app");
+    let r = repo(b, tmp.path(), "app");
     let none = run::git(b,
         &r,
         As::User,
@@ -47,7 +48,7 @@ fn commit_takes_the_message_on_stdin_and_runs_the_hooks() {
         None,
     );
     assert!(none.is_err());
-    sh(
+    sh(b,
         &r,
         "printf '#!/bin/sh\\necho ran > .git/hook-ran\\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit \
          && printf 'x\\n' >> a.txt && git add a.txt",

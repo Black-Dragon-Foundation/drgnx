@@ -13,8 +13,13 @@ fn run<F: std::future::Future>(f: F) -> F::Output {
     saman::Executor::new(2).unwrap().block_on(f)
 }
 
-fn open_service(dir: &Path) -> Service {
-    Service::open(&dir.join("streams"), Bus::new(straumr::Limits::default())).unwrap()
+fn open_service(b: &saman::Blocking, dir: &Path) -> Service {
+    Service::open(
+        b,
+        &dir.join("streams"),
+        Bus::new(straumr::Limits::default()),
+    )
+    .unwrap()
 }
 
 /// The editor's journal folder of the project, which must be inside the service's folder (a pure function of the project).
@@ -210,7 +215,7 @@ fn a_bad_record_is_quarantined_and_the_other_events_are_taken() {
             "the position moved past it: it is not told again"
         );
         let b = svc
-            .call(move |b, st| st.text(trunk, Path::new("b.txt")))
+            .call(move |b, st| st.text(b, trunk, Path::new("b.txt")))
             .await
             .unwrap()
             .unwrap();
@@ -304,7 +309,7 @@ async fn held_scene(children: u64) -> Held {
 }
 
 async fn count_events(svc: &Service, s: StreamId) -> usize {
-    svc.call(move |b, st| st.events(s, None, &Version::default()).map(|e| e.len()))
+    svc.call(move |b, st| st.events(b, s, None, &Version::default()).map(|e| e.len()))
         .await
         .unwrap()
         .unwrap()
@@ -484,7 +489,7 @@ fn an_undo_takes_the_writer_from_the_caller() {
         let undone = svc.undo("user", p).await.unwrap();
         assert_eq!(undone.events, 1, "the user's last insert is undone");
         let text = svc
-            .call(move |b, st| st.text(trunk, Path::new("a.txt")))
+            .call(move |b, st| st.text(b, trunk, Path::new("a.txt")))
             .await
             .unwrap()
             .unwrap();
@@ -547,7 +552,7 @@ fn edits_without_a_task_go_to_trunk() {
         e.type_text("hello\n");
         svc.intake_once().await.unwrap();
         let text = svc
-            .call(move |b, st| st.text(trunk, Path::new("a.txt")))
+            .call(move |b, st| st.text(b, trunk, Path::new("a.txt")))
             .await
             .unwrap()
             .unwrap();
@@ -575,7 +580,7 @@ fn typing_continues_with_the_hub_stopped() {
         let taken = svc.intake_once().await.unwrap();
         assert_eq!(taken.added, 5_000, "{taken:?}");
         let n = svc
-            .call(move |b, st| st.text(trunk, Path::new("a.txt")))
+            .call(move |b, st| st.text(b, trunk, Path::new("a.txt")))
             .await
             .unwrap()
             .unwrap()
@@ -703,7 +708,7 @@ fn edit_new(stream: StreamId, path: &str, text: &str) -> EditParams {
 }
 
 async fn events_of(svc: &Service, s: StreamId) -> Vec<Event> {
-    svc.call(move |b, st| st.events(s, None, &Version::of(Vec::new())))
+    svc.call(move |b, st| st.events(b, s, None, &Version::of(Vec::new())))
         .await
         .unwrap()
         .unwrap()
@@ -828,7 +833,7 @@ fn a_direct_write_inside_declared_paths_is_attributed_to_the_agent() {
             .unwrap();
         assert!(v.is_empty(), "{v:?}");
         let text = svc
-            .call(move |b, st| st.text(s, Path::new("src/b.rs")))
+            .call(move |b, st| st.text(b, s, Path::new("src/b.rs")))
             .await
             .unwrap()
             .unwrap();
@@ -933,7 +938,7 @@ fn a_merged_streams_worktree_is_evictable_at_once() {
         let trunk = trunk_of(&svc, d.path()).await;
         let wt = svc.worktree(s, Need::Build).await.unwrap();
         assert!(wt.starts_with(svc.dir()), "{}", wt.display());
-        svc.call(move |b, st| st.merge(trunk, s).map(drop))
+        svc.call(move |b, st| st.merge(b, trunk, s).map(drop))
             .await
             .unwrap()
             .unwrap();
@@ -960,14 +965,14 @@ fn a_merged_streams_worktree_is_evictable_at_once() {
 fn the_seal_key_is_made_only_when_there_is_none() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        let first = seal_key(d.path()).expect("a missing key is made");
-        let again = seal_key(d.path()).expect("the key is read");
+        let first = seal_key(b, d.path()).expect("a missing key is made");
+        let again = seal_key(b, d.path()).expect("the key is read");
         assert_eq!(first.expose(), again.expose(), "the same key every time");
 
         // a key file that is cut short is damage, not a missing key: it is refused and not replaced
         let path = d.path().join("seal.key");
         eitri::fs::write(b, &path, [1u8; 10]).unwrap();
-        let refused = seal_key(d.path()).expect_err("a key of the wrong length");
+        let refused = seal_key(b, d.path()).expect_err("a key of the wrong length");
         assert_eq!(refused.kind(), villa::Kind::Invalid);
         assert_eq!(
             eitri::fs::read(b, &path).unwrap(),
@@ -979,7 +984,7 @@ fn the_seal_key_is_made_only_when_there_is_none() {
         let other = tempfile::tempdir().unwrap();
         std::fs::create_dir(other.path().join("seal.key")).unwrap();
         assert!(
-            seal_key(other.path()).is_err(),
+            seal_key(b, other.path()).is_err(),
             "an unreadable key is not replaced by a new one"
         );
     })
