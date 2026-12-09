@@ -149,6 +149,7 @@ pub(super) fn end_checks(
         if !h.rec.stages.iter().any(|s| ended.contains(&s.job)) {
             continue;
         }
+        shared.touch(&h.rec.check);
         if let CheckState::Ended(done) = state_in(tx, &h) {
             tx.execute(
                 "update job_check set ended = ?2 where id = ?1",
@@ -224,6 +225,7 @@ fn open_op(
             (&held.rec.check, &body),
         )
         .map_err(db)?;
+        shared.touch(&held.rec.check);
         if let CheckState::Ended(done) = state_in(tx, &held) {
             tx.execute(
                 "update job_check set ended = ?2 where id = ?1",
@@ -243,6 +245,88 @@ fn open_op(
         }
         Ok(())
     }))
+}
+
+/// One stage of a check as the checks list reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListedStage {
+    pub stage: String,
+    pub job: String,
+    pub needs: Vec<String>,
+    /// A reused pass answered it: no job ran.
+    pub reused: bool,
+    /// How it ended: its wire verdict, when it started and when it ended; none while it goes on.
+    pub end: Option<(runstav::methods::runners::Verdict, u64, u64)>,
+}
+
+/// One check as the checks list reads it: its record and each stage's end.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listed {
+    pub rec: CheckRec,
+    pub open: bool,
+    pub stages: Vec<ListedStage>,
+}
+
+/// Every open check of C and the last LIMIT ended ones, newest first within each.
+fn listing_in(c: &urdr::Connection, limit: usize) -> villa::Result<Vec<Listed>> {
+    let mut out = vec![];
+    for (open, n) in [(true, i64::MAX), (false, limit as i64)] {
+        let sql = format!(
+            "select rec, ended from job_check where ended is {} null order by seq desc limit ?1",
+            if open { "" } else { "not" }
+        );
+        let mut st = c.prepare(&sql).map_err(db)?;
+        let rows = st
+            .query_map([n], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })
+            .map_err(db)?;
+        for r in rows {
+            let (rec, ended) = r.map_err(db)?;
+            let held: Held = decode(&rec)?;
+            let done: Option<CheckEnded> = ended.map(|e| decode(&e)).transpose()?;
+            let stages = held
+                .rec
+                .stages
+                .iter()
+                .map(|s| {
+                    let reused = held.reused.contains_key(&s.job);
+                    let end = match &done {
+                        Some(d) => d
+                            .stages
+                            .iter()
+                            .find(|x| x.job == s.job)
+                            .map(|x| (x.verdict, x.started, x.ended)),
+                        None => held
+                            .reused
+                            .get(&s.job)
+                            .cloned()
+                            .or_else(|| job_end_in(c, &s.job))
+                            .map(|e| {
+                                (
+                                    super::super::check::wire_verdict(&e.verdict),
+                                    e.started,
+                                    e.ended,
+                                )
+                            }),
+                    };
+                    ListedStage {
+                        stage: s.stage.clone(),
+                        job: s.job.clone(),
+                        needs: s.needs.clone(),
+                        reused,
+                        end,
+                    }
+                })
+                .collect();
+            out.push(Listed {
+                rec: held.rec,
+                open,
+                stages,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// A check's one state.
@@ -321,6 +405,18 @@ impl Store {
                 .map(|s| (s.job.clone(), job_end_in(c, &s.job)))
                 .collect();
             Some((rec, state, ends))
+        })
+    }
+
+    /// Every open check and the last LIMIT ended ones, with how each stage's job ended, read by the writer after the
+    /// commit of the batch before it.
+    pub fn listing_later(&mut self, limit: usize) -> super::store::Later<Vec<Listed>> {
+        self.later(move |c| match listing_in(c, limit) {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::warn!("runners: the checks list: {}", e.message());
+                vec![]
+            }
         })
     }
 

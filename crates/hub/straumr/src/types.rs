@@ -101,8 +101,21 @@ impl Delta {
     /// when it is not.
     pub fn join(&mut self, other: &Delta) -> bool {
         match (self, other) {
+            (
+                Delta::Jobs {
+                    ids: ia,
+                    checks: ca,
+                },
+                Delta::Jobs {
+                    ids: ib,
+                    checks: cb,
+                },
+            ) => {
+                ia.extend(ib.iter().cloned());
+                ca.extend(cb.iter().cloned());
+                true
+            }
             (Delta::Records { ids: a }, Delta::Records { ids: b })
-            | (Delta::Jobs { ids: a, .. }, Delta::Jobs { ids: b, .. })
             | (Delta::Sessions { ids: a }, Delta::Sessions { ids: b })
             | (Delta::Docs { ids: a }, Delta::Docs { ids: b })
             | (Delta::Settings { keys: a }, Delta::Settings { keys: b })

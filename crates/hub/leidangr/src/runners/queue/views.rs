@@ -6,6 +6,16 @@ const USER_PIN: &str = "user";
 /// The phase histories of jobs, by job ID, as the writer read them ([`jb::Store::histories_later`]).
 pub(super) type Histories = BTreeMap<String, Vec<crate::runners::job::store::JobEvent>>;
 
+/// What the owner reads for `jobs/checks` ([`Queue::checks_in`]).
+pub(super) struct ChecksRead {
+    /// The jobs as the owner has them.
+    pub jobs: Arc<BTreeMap<String, jb::store::Entry>>,
+    /// The usual seconds of a stage by name, from its history.
+    pub usual: BTreeMap<String, f64>,
+    /// `(ran, total)` of each running job whose tool says its total.
+    pub progress: BTreeMap<String, (u32, u32)>,
+}
+
 /// The checks and `jobs` views of the queue (docs/develop/hub.md, "Runners: checks").
 impl Queue {
     /// Calls CB with every check that ends, once, when its last stage's row is final.
@@ -214,6 +224,159 @@ impl Queue {
             stages,
             ended: None,
         })
+    }
+
+    /// `jobs/checks`, first step on the owner: the writer lists the checks after the commit of what the owner decided so
+    /// far; the jobs as they are now, each running stage's test counts and each stage's usual time go with it. The second
+    /// step is [`Queue::checks_from`].
+    pub(super) fn checks_in(
+        &self,
+        st: &mut Core,
+        limit: usize,
+    ) -> (jb::Later<Vec<jb::check::Listed>>, ChecksRead) {
+        let progress = st
+            .store
+            .live()
+            .into_iter()
+            .filter_map(|j| {
+                let p = st.live.tests(&j.id)?;
+                Some((j.id.clone(), (p.ran, p.total?)))
+            })
+            .collect();
+        // the usual time of each stage by name, from the last runs on every machine (none under three runs)
+        let mut runs: BTreeMap<String, Vec<(u64, f64)>> = BTreeMap::new();
+        for (key, machines) in &st.history {
+            let Some(name) = key.split('\u{1f}').nth(2) else {
+                continue;
+            };
+            if !key.contains("suite") {
+                continue;
+            }
+            for rows in machines.values() {
+                runs.entry(name.to_string())
+                    .or_default()
+                    .extend(rows.iter().map(|r| (r.at, r.wall_s)));
+            }
+        }
+        let usual = runs
+            .into_iter()
+            .filter_map(|(n, r)| p50_minutes(&r).map(|m| (n, m * 60.0)))
+            .collect();
+        (
+            st.store.listing_later(limit),
+            ChecksRead {
+                jobs: st.store.snapshot(),
+                usual,
+                progress,
+            },
+        )
+    }
+
+    /// `jobs/checks`, second step (any thread): the lines of the checks LISTED at NOW, open ones first, then the last
+    /// LIMIT ended ones.
+    pub(super) fn checks_from(
+        &self,
+        read: &ChecksRead,
+        listed: Vec<jb::check::Listed>,
+        now: u64,
+        limit: usize,
+    ) -> Vec<runstav::methods::runners::CheckLine> {
+        use jb::checks_list::{CheckIn, StageIn};
+        use runstav::methods::runners::{StageWord, Verdict};
+        let in_of = |l: &jb::check::Listed| -> CheckIn {
+            let stage_in = |s: &jb::check::ListedStage| -> StageIn {
+                let job = read.jobs.get(&s.job).map(|e| &*e.job);
+                let (word, secs, progress) = match (&s.end, job) {
+                    (Some((v, started, ended)), _) => (
+                        match (s.reused, v) {
+                            (true, _) => StageWord::Cached,
+                            (_, Verdict::Pass) => StageWord::Pass,
+                            (_, Verdict::Fail | Verdict::Stopped) => StageWord::Red,
+                            (_, Verdict::Infra) => StageWord::RedInfra,
+                        },
+                        (!s.reused).then(|| ended.saturating_sub(*started) as f64),
+                        None,
+                    ),
+                    (None, Some(j)) if j.phase.queued() => (
+                        StageWord::Waiting,
+                        read.usual
+                            .get(&s.stage)
+                            .copied()
+                            .or_else(|| j.room.as_ref().map(|r| r.expected_s).filter(|e| *e > 0.0)),
+                        None,
+                    ),
+                    (None, Some(j)) => (
+                        StageWord::Running,
+                        Some(
+                            now.saturating_sub(j.room.as_ref().map_or(j.submitted, |r| r.since))
+                                as f64,
+                        ),
+                        read.progress.get(&s.job).copied(),
+                    ),
+                    // it ended and its end is on its way to the check
+                    (None, None) => (StageWord::Running, None, None),
+                };
+                StageIn {
+                    stage: s.stage.clone(),
+                    job: Some(s.job.clone()),
+                    word,
+                    needs: s.needs.clone(),
+                    secs,
+                    progress,
+                }
+            };
+            // the project file's pipeline in order, a stage the check did not ask for marked; a check an older hub wrote
+            // has no pipeline: its asked stages are all there is
+            let mut stages: Vec<StageIn> = vec![];
+            for name in &l.rec.pipeline {
+                match l.stages.iter().find(|s| &s.stage == name) {
+                    Some(s) => stages.push(stage_in(s)),
+                    None => stages.push(StageIn {
+                        stage: name.clone(),
+                        job: None,
+                        word: StageWord::NotAsked,
+                        needs: vec![],
+                        secs: None,
+                        progress: None,
+                    }),
+                }
+            }
+            for s in &l.stages {
+                if !l.rec.pipeline.contains(&s.stage) {
+                    stages.push(stage_in(s));
+                }
+            }
+            let started = l
+                .stages
+                .iter()
+                .filter_map(|s| match (&s.end, read.jobs.get(&s.job)) {
+                    (Some((_, started, _)), _) => Some(*started),
+                    (None, Some(e)) => Some(e.job.submitted),
+                    (None, None) => None,
+                })
+                .min()
+                .unwrap_or(0);
+            let ended = (!l.open)
+                .then(|| l.stages.iter().filter_map(|s| s.end.map(|e| e.2)).max())
+                .flatten();
+            CheckIn {
+                check: l.rec.check.clone(),
+                submitter: if l.rec.submitter.is_empty() {
+                    "user".to_string()
+                } else {
+                    l.rec.submitter.clone()
+                },
+                project: l.rec.project.clone(),
+                started,
+                ended,
+                stages,
+            }
+        };
+        let checks = listed.iter().map(in_of).collect();
+        jb::checks_list::choose(checks, limit)
+            .iter()
+            .map(jb::checks_list::line_of)
+            .collect()
     }
 
     /// Jobs waiting at least ten minutes that were not said yet, once each.

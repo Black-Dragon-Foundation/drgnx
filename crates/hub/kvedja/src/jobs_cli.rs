@@ -860,8 +860,49 @@ fn clock(t: u64) -> String {
 
 /// `jobs checks`' lines: one row per check, its stages in order each as `name word`, with the percent of a running stage
 /// and the seconds, and a `*` after each stage of the critical path.
-pub fn render_checks(_c: &runstav::methods::runners::Checks) -> String {
-    String::new()
+pub fn render_checks(c: &runstav::methods::runners::Checks) -> String {
+    use runstav::methods::runners::StageWord as W;
+    if c.checks.is_empty() {
+        return "no checks\n".into();
+    }
+    let mut out = String::new();
+    for l in &c.checks {
+        let stages: Vec<String> = l
+            .stages
+            .iter()
+            .map(|s| {
+                let word = match s.word {
+                    W::Pass => "pass",
+                    W::Red => "red",
+                    W::RedInfra => "red-infra",
+                    W::Running => "running",
+                    W::Waiting => "waiting",
+                    W::Cached => "cached",
+                    W::NotAsked => "not-asked",
+                };
+                let mut cell = format!("{} {word}", s.stage);
+                if let Some(p) = s.percent {
+                    cell.push_str(&format!(" {p}%"));
+                }
+                if let Some(t) = s.secs {
+                    cell.push_str(&format!(" {t}s"));
+                }
+                if s.critical {
+                    cell.push_str(" *");
+                }
+                cell
+            })
+            .collect();
+        let state = if l.ended.is_some() { "ended" } else { "open" };
+        out.push_str(&format!(
+            "{}  {}  {}  {state}  {}\n",
+            l.check,
+            l.submitter,
+            l.project,
+            stages.join("  ")
+        ));
+    }
+    out
 }
 
 /// `jobs why J`'s lines.
@@ -873,6 +914,12 @@ pub fn render_why(w: &Why) -> String {
         out.push_str(&format!("ended {word}: {text}\n"));
         for l in &e.log_tail {
             out.push_str(&format!("  | {l}\n"));
+        }
+        if let Some(c) = &e.cache {
+            out.push_str(&format!(
+                "compiler cache: {} hits, {} misses ({}%)\n",
+                c.hits, c.misses, c.rate_pct
+            ));
         }
     }
     if let Some(q) = w.quiet_since {

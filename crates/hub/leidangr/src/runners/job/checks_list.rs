@@ -2,7 +2,7 @@
 //! this module chooses which checks are listed ([`choose`]), says how each stage stands and which stages set the time
 //! of the check ([`line_of`], [`critical_path`]). Nothing here reads a store.
 
-use runstav::methods::runners::{CheckLine, StageWord};
+use runstav::methods::runners::{CheckLine, StageCell, StageWord};
 
 /// One stage of a check, as the owner read it.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,25 +32,93 @@ pub struct CheckIn {
 }
 
 /// The checks to list from CHECKS (newest first): every open one, then the first LIMIT ended ones, in the same order.
-pub fn choose(checks: Vec<CheckIn>, _limit: usize) -> Vec<CheckIn> {
-    checks
+pub fn choose(checks: Vec<CheckIn>, limit: usize) -> Vec<CheckIn> {
+    let (open, ended): (Vec<CheckIn>, Vec<CheckIn>) =
+        checks.into_iter().partition(|c| c.ended.is_none());
+    open.into_iter()
+        .chain(ended.into_iter().take(limit))
+        .collect()
 }
 
 /// The stages that set the time of a check: from STAGES, each `(name, needs, seconds)`, the chain of needs whose seconds
 /// add up to the most, first stage first. A need that is not among STAGES counts as none.
-pub fn critical_path(_stages: &[(String, Vec<String>, f64)]) -> Vec<String> {
-    vec![]
+pub fn critical_path(stages: &[(String, Vec<String>, f64)]) -> Vec<String> {
+    // the longest chain that ends at stage I, and the need before it on that chain; a need cycle ends the chain
+    fn best(
+        stages: &[(String, Vec<String>, f64)],
+        i: usize,
+        seen: &mut Vec<usize>,
+    ) -> (f64, Vec<usize>) {
+        seen.push(i);
+        let (_, needs, secs) = &stages[i];
+        let mut tail: (f64, Vec<usize>) = (0.0, vec![]);
+        for n in needs {
+            let Some(j) = stages.iter().position(|s| &s.0 == n) else {
+                continue;
+            };
+            if seen.contains(&j) {
+                continue;
+            }
+            let b = best(stages, j, seen);
+            if b.0 > tail.0 {
+                tail = b;
+            }
+        }
+        seen.pop();
+        let mut chain = tail.1;
+        chain.push(i);
+        (tail.0 + secs.max(0.0), chain)
+    }
+    let mut top: Option<(f64, Vec<usize>)> = None;
+    for i in 0..stages.len() {
+        let b = best(stages, i, &mut vec![]);
+        if top.as_ref().is_none_or(|t| b.0 > t.0) {
+            top = Some(b);
+        }
+    }
+    top.map(|t| t.1.into_iter().map(|i| stages[i].0.clone()).collect())
+        .unwrap_or_default()
 }
 
 /// CHECK's line: each stage's cell with its percent and seconds, and the critical path marked.
 pub fn line_of(c: &CheckIn) -> CheckLine {
+    let asked: Vec<(String, Vec<String>, f64)> = c
+        .stages
+        .iter()
+        .filter(|s| s.word != StageWord::NotAsked)
+        .map(|s| (s.stage.clone(), s.needs.clone(), s.secs.unwrap_or(0.0)))
+        .collect();
+    let path = critical_path(&asked);
     CheckLine {
         check: c.check.clone(),
         submitter: c.submitter.clone(),
         project: c.project.clone(),
         started: c.started,
         ended: c.ended,
-        stages: vec![],
+        stages: c
+            .stages
+            .iter()
+            .map(|s| {
+                let asked = s.word != StageWord::NotAsked;
+                StageCell {
+                    stage: s.stage.clone(),
+                    job: s.job.clone().filter(|_| asked),
+                    word: s.word,
+                    percent: match (s.word, s.progress) {
+                        (StageWord::Running, Some((done, total))) if total > 0 => {
+                            // a running stage is never at 100: it has not ended
+                            Some(
+                                u8::try_from((u64::from(done) * 100 / u64::from(total)).min(99))
+                                    .unwrap_or(99),
+                            )
+                        }
+                        _ => None,
+                    },
+                    secs: s.secs.filter(|_| asked).map(|t| t.max(0.0).round() as u64),
+                    critical: asked && path.contains(&s.stage),
+                }
+            })
+            .collect(),
     }
 }
 

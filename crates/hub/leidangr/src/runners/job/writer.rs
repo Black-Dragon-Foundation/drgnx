@@ -165,6 +165,9 @@ pub struct Shared {
     /// The checks that ended in a commit and are not told yet: the writer fills it in the transaction that ends them, the
     /// owner takes them after the ack ([`Shared::take_ended`]).
     ended: Mutex<Vec<runstav::methods::runners::CheckEnded>>,
+    /// The checks (by id) that a commit opened or whose stage jobs ended: the writer fills it in the transaction, and its
+    /// publish point names them on the bus ([`transition`]).
+    touched: Mutex<std::collections::BTreeSet<String>>,
     /// What the thread does now, and since when ([`super::store::clock_ms`]): written by the thread only.
     call: Mutex<(WriterCall, u64)>,
     /// Why the thread ended: written by the thread only, as it ends.
@@ -178,6 +181,7 @@ impl Default for Shared {
             failure: Mutex::new(None),
             wake: Mutex::new(None),
             ended: Mutex::new(vec![]),
+            touched: Mutex::new(Default::default()),
             call: Mutex::new((WriterCall::Idle, 0)),
             end: Mutex::new(None),
         }
@@ -203,6 +207,16 @@ impl Shared {
     /// A check ended in the transaction the writer runs now.
     pub fn push_ended(&self, e: runstav::methods::runners::CheckEnded) {
         saman::lock(&self.ended).push(e);
+    }
+
+    /// Check ID was opened, or a stage job of it ended, in the transaction the writer runs now.
+    pub fn touch(&self, id: &str) {
+        saman::lock(&self.touched).insert(id.to_string());
+    }
+
+    /// The checks touched in the commits so far, once.
+    fn take_touched(&self) -> std::collections::BTreeSet<String> {
+        std::mem::take(&mut *saman::lock(&self.touched))
     }
 
     /// The checks that ended in the commits so far, once.
@@ -471,7 +485,7 @@ fn run(c: urdr::Connection, rx: mpsc::Receiver<Wmsg>, shared: Arc<Shared>) {
                     shared.fail_with(e);
                     return;
                 }
-                transition(&c, bus.as_ref(), versions);
+                transition(&c, bus.as_ref(), versions, &shared);
                 // the reads that waited for this commit see it
                 for p in posts {
                     p(&c);
@@ -509,12 +523,22 @@ pub(super) fn transition(
     c: &urdr::Connection,
     bus: Option<&straumr::Bus>,
     versions: Vec<(u64, Vec<String>)>,
+    shared: &Shared,
 ) {
     let Some(bus) = bus else {
+        // nobody listens: the touched checks are not kept for a listener that comes later (it resyncs from the owner)
+        shared.take_touched();
         return;
     };
+    if versions.is_empty() {
+        // no version to name them under: they go with the next change that has one
+        return;
+    }
+    // the checks of the whole group go with its last change: a delta names entities, the reader reads the owner
+    let mut checks = shared.take_touched();
     let instance = urdr::version::instance(c).unwrap_or_default();
-    for (version, ids) in versions {
+    let last = versions.len() - 1;
+    for (n, (version, ids)) in versions.into_iter().enumerate() {
         bus.publish(straumr::Change::new(
             straumr::StoreId::from(STORE),
             instance.clone(),
@@ -522,7 +546,11 @@ pub(super) fn transition(
             None,
             straumr::Delta::Jobs {
                 ids: ids.into_iter().collect(),
-                checks: Default::default(),
+                checks: if n == last {
+                    std::mem::take(&mut checks)
+                } else {
+                    Default::default()
+                },
             },
         ));
     }
@@ -563,7 +591,7 @@ impl Sink {
                 );
                 let posts = std::mem::take(&mut b.posts);
                 commit(c, vec![b])?;
-                transition(c, changes.bus(), versions);
+                transition(c, changes.bus(), versions, shared);
                 for p in posts {
                     p(c);
                 }
