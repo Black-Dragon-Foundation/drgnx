@@ -1,3 +1,9 @@
+# A test that hangs fails: nextest marks it slow each minute and ends it after 10 minutes, reported as a timeout. Without
+# this, a deadlocked test held a check run until the slot guard's 90-minute wall (its SLOW lines count as output). No
+# test may need this long; a test that waits must bound its own wait (docs/develop/testing.md).
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 10 }
+
 # nextest's profiles. `ci` writes the JUnit report the runners read: the cargo preset's `results.report`,
 # `target/nextest/ci/junit.xml` under the stage's `target` output (`.drgnx/jobs.toml`, the `nextest` stage).
 [profile.ci.junit]

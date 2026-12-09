@@ -12,6 +12,10 @@ changed crates and skips a package with a pass record at its content hash; `full
 killed run records nothing, so the next run runs the package again. `tooling/drgnx-green.sh` exits 0 only when every
 stage has a record at the tree's keys; it is the gate for `main`. A `=FILTER` stage is never cached or recorded.
 
+A test that hangs fails: `.config/nextest.toml` ends a test after 10 minutes and reports it as a timeout. That is a
+guard, not a time budget. A test that waits for an answer bounds its own wait (`raun`, `stund::Manual`), so a deadlock
+fails in seconds with the step that did not come.
+
 ## The stall checks
 
 A test fails when a task held a thread of a hub's runtime for too long, and the failure names the task. Every harness
