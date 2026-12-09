@@ -22,7 +22,7 @@ use std::process::ExitCode;
 const DEFAULT_SIZE: (i32, i32) = (1024, 768);
 
 /// Run the editor: open the window, draw its first frame, then follow events until the last window closes.
-pub fn run(args: Args) -> villa::Result<ExitCode> {
+pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     if let Some(scene) = &args.scene {
         return crate::scene::run(scene);
     }
@@ -50,15 +50,15 @@ pub fn run(args: Args) -> villa::Result<ExitCode> {
     let env = stig::Env::process().with_profile(stig::profile());
     let hub = erindi::Hub::open(&env, hub_opts(args.no_ensure), &pool.handle());
     let files = Files::in_dir(stig::config()).recent_in(stig::state());
-    let mut app = App::open(&files, hub, pool.handle())?;
+    let mut app = App::open(b, &files, hub, pool.handle())?;
     // what `ratatoskr update` did to the install: a rolled-back update now, a new hub version whenever the link says
-    crate::install::say_last_update(&runstav::paths::data_dir(&env), app.notices());
+    crate::install::say_last_update(b, &runstav::paths::data_dir(&env), app.notices());
     app.watch_hub_version(crate::install::OWN_COMMIT);
     // no modal yet: a question is answered with its default (`index.delete` keeps the index) until the UI presents one
     app.set_ask(spurn::Ask::headless(pool.clone()));
     if let Some(path) = &args.path {
         // opening is local: it waits for nothing of the hub
-        app.open_path(path)?;
+        app.open_path(b, path)?;
     }
     let id = shell.window(&WindowDesc {
         w: DEFAULT_SIZE.0,

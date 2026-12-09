@@ -238,7 +238,7 @@ fn start_to(
                         for (thread, tid, _, _) in holders(threshold) {
                             line.push_str(&format!(
                                 "; frames of {thread}: {}",
-                                self::frames::top(tid)
+                                self::frames::top(b, tid)
                             ));
                         }
                     }

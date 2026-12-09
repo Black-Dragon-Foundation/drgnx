@@ -233,7 +233,7 @@ fn migrate(b: &saman::Blocking, c: &Ctx, from: u32) -> Result<Done> {
         }
     };
     let mut conn = rw_conn(path, cfg.busy)?;
-    match run_steps(&mut conn, s, install, from)? {
+    match run_steps(b, &mut conn, s, install, from)? {
         None => {
             settle(&conn, cfg)?;
             Ok((
@@ -279,6 +279,7 @@ fn migrate(b: &saman::Blocking, c: &Ctx, from: u32) -> Result<Done> {
 /// The steps above FROM, in one immediate transaction, with the number, `applied` and the application id written and
 /// the three checks run before the commit. None: committed. Some: rolled back, and why.
 fn run_steps(
+    b: &saman::Blocking,
     conn: &mut Connection,
     s: &Schema,
     install: &Install,
@@ -294,7 +295,7 @@ fn run_steps(
         for st in &steps {
             let ran = match st.up {
                 Up::Sql(sql) => tx.execute_batch(sql).map_err(Error::from),
-                Up::Rust(f) => f(&tx),
+                Up::Rust(f) => f(b, &tx),
             };
             if let Err(e) = ran {
                 return Ok(Some(Failed::Step {

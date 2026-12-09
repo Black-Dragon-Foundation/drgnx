@@ -18,8 +18,8 @@ pub const OWN_COMMIT: Option<&str> = option_env!("DRGNX_BUILD_COMMIT");
 pub const RESTART: &str = "app.restart";
 
 /// The notice for the last update of the install under DATA, when that update was rolled back.
-pub fn rolled_back(data: &Path) -> Option<Notice> {
-    let text = eitri::fs::read_to_string(data.join("last-update.toml")).ok()?;
+pub fn rolled_back(b: &saman::Blocking, data: &Path) -> Option<Notice> {
+    let text = eitri::fs::read_to_string(b, data.join("last-update.toml")).ok()?;
     let doc: toml_edit::DocumentMut = text.parse().ok()?;
     let get = |k: &str| doc.get(k).and_then(|v| v.as_str()).map(str::to_owned);
     if get("result")? != "rolled-back" {
@@ -65,8 +65,8 @@ pub fn restart_notice(own: Option<&str>, hub: Option<&str>) -> Option<Notice> {
 }
 
 /// Say the rolled-back update of the install under DATA, when there is one.
-pub fn say_last_update(data: &Path, notices: &Notices) {
-    if let Some(n) = rolled_back(data) {
+pub fn say_last_update(b: &saman::Blocking, data: &Path, notices: &Notices) {
+    if let Some(n) = rolled_back(b, data) {
         notices.post(n);
     }
 }

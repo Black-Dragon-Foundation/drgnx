@@ -84,11 +84,12 @@ pub enum Refill {
     OwnerPass,
 }
 
-/// One forward step: SQL, or a Rust function that runs in the migration's transaction.
+/// One forward step: SQL, or a Rust function that runs in the migration's transaction, on the opener's thread (its
+/// token: a step may open another store or read files).
 #[derive(Clone, Copy, Debug)]
 pub enum Up {
     Sql(&'static str),
-    Rust(fn(&rusqlite::Transaction<'_>) -> Result<()>),
+    Rust(fn(&saman::Blocking, &rusqlite::Transaction<'_>) -> Result<()>),
 }
 
 /// A step to number `to`.

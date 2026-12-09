@@ -118,7 +118,7 @@ drop table job_presence;";
 /// A crash between the two commits leaves this file at 11 with all its tables and `jobs.db` with their rows: the next
 /// open runs the step again, and the copy of 1 makes `jobs.db` hold exactly what this file holds. The manager backs this
 /// file up before the step (it is a live store), so `ratatoskr update --back` puts the old file back whole.
-fn move_runner_tables(tx: &urdr::Transaction<'_>) -> urdr::Result<()> {
+fn move_runner_tables(b: &saman::Blocking, tx: &urdr::Transaction<'_>) -> urdr::Result<()> {
     let Some(file) = tx
         .path()
         .filter(|p| !p.is_empty())
@@ -145,7 +145,7 @@ fn move_runner_tables(tx: &urdr::Transaction<'_>) -> urdr::Result<()> {
         return Ok(());
     }
     let dir = file.parent().unwrap_or_else(|| Path::new("."));
-    let mut jobs = urdr::open_store(&crate::jobs_db::spec(dir))?;
+    let mut jobs = urdr::open_store(b, &crate::jobs_db::spec(dir))?;
     // The rows are read through this transaction (an earlier step of the same open may have made a table that no other
     // connection sees yet) and written through jobs.db's own.
     {
@@ -269,7 +269,7 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
 inventory::submit!(urdr::schema::Registered(&SCHEMA));
 
 /// Open (or make) `runtime.db` in HUB_DIR on its own store thread.
-pub fn open(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
+pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
     let path = hub_dir.join("runtime.db");
     let spec = || urdr::StoreSpec {
         path: path.clone(),
@@ -289,7 +289,7 @@ pub fn open(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
     // a file another connection holds past the open's own wait (`stund`'s clock) is `urdr::Error::Busy` (the store and the
     // wait): the hub lock lets one hub run and an ended process holds no lock, so it is a real fault and the start ends
     // with it
-    let (store, handle) = urdr::Store::spawn(spec()).map_err(fail)?;
+    let (store, handle) = urdr::Store::spawn(b, spec()).map_err(fail)?;
     // a request of runtime.db that stands still stops the hub's work: the watchdog counts its stall
     store.beat().set_critical(true);
     Ok((store, handle))

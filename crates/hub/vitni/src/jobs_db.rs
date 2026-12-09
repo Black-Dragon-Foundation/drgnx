@@ -143,10 +143,10 @@ pub fn spec(hub_dir: &Path) -> urdr::StoreSpec {
 
 /// Make (or migrate) `jobs.db` in HUB_DIR and close it again, with no thread: the runners' job store
 /// (`leidangr::runners::job::Store`) is the one connection that writes the file afterwards.
-pub fn make(hub_dir: &Path) -> villa::Result<()> {
+pub fn make(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<()> {
     let spec = spec(hub_dir);
     let path = spec.path.clone();
-    urdr::open_store(&spec).map(drop).map_err(|e| match e {
+    urdr::open_store(b, &spec).map(drop).map_err(|e| match e {
         urdr::Error::Busy { .. } => {
             villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
         }
@@ -156,7 +156,7 @@ pub fn make(hub_dir: &Path) -> villa::Result<()> {
 
 /// Open (or make) `jobs.db` in HUB_DIR on its own store thread: for a test that reads or writes the file beside the
 /// queue's store, and the one that stands in for it.
-pub fn open(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
+pub fn open(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
     let spec = spec(hub_dir);
     let path = spec.path.clone();
     let fail = |e: urdr::Error| match e {
@@ -165,7 +165,7 @@ pub fn open(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
         }
         e => villa::Error::io(format!("cannot open {}: {e}", path.display())),
     };
-    let (store, handle) = urdr::Store::spawn(spec).map_err(fail)?;
+    let (store, handle) = urdr::Store::spawn(b, spec).map_err(fail)?;
     // a request of jobs.db that stands still stops the queue: the watchdog counts its stall
     store.beat().set_critical(true);
     Ok((store, handle))

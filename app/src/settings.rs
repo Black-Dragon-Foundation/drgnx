@@ -81,11 +81,16 @@ impl Settings {
 
     /// The settings read from FILES (no wait on the hub), changed through LINK, and read again at each change of the
     /// bus store `settings`.
-    pub fn open(files: &Files, link: Link, notices: Arc<Notices>) -> villa::Result<Settings> {
+    pub fn open(
+        b: &saman::Blocking,
+        files: &Files,
+        link: Link,
+        notices: Arc<Notices>,
+    ) -> villa::Result<Settings> {
         let inner = defined()?;
         inner.attach(Level::User, &files.user)?;
         inner.attach(Level::Machine, &files.machine)?;
-        for problem in inner.reload()? {
+        for problem in inner.reload(b)? {
             tracing::warn!("settings: {problem}");
         }
         let inner = Arc::new(inner);
@@ -110,7 +115,7 @@ impl Settings {
 
     /// KEY to VALUE, as the user asked. With the hub ready it goes to the hub (and shows when the bus announces it);
     /// else it applies at once in memory, with one notice that it is not saved. A value the setting refuses is an error.
-    pub fn change(&self, key: &str, value: Value) -> villa::Result<Applied> {
+    pub fn change(&self, b: &saman::Blocking, key: &str, value: Value) -> villa::Result<Applied> {
         if let Some(link) = &self.link
             && link.hub().state().is_ready()
         {
@@ -126,9 +131,16 @@ impl Settings {
                 .spawn("app:settings-set", async move {
                     if let Err(e) = call.await {
                         let why = format!("the hub did not save it: {e}");
-                        match keep(&inner, &notices, &key, value, &why) {
-                            Ok(()) => link.tell(Msg::Settings),
-                            Err(e) => tracing::warn!("setting {key}: {e}"),
+                        let name = key.clone();
+                        // keeping it in memory writes the notice's file: on the FS class
+                        let kept = saman::blocking::FS
+                            .run("app:settings-keep", move |b| {
+                                keep(b, &inner, &notices, &key, value, &why)
+                            })
+                            .await;
+                        match kept {
+                            Ok(Ok(())) => link.tell(Msg::Settings),
+                            Ok(Err(e)) | Err(e) => tracing::warn!("setting {name}: {e}"),
                         }
                     }
                 })
@@ -136,6 +148,7 @@ impl Settings {
             return Ok(Applied::Sent);
         }
         keep(
+            b,
             &self.inner,
             &self.notices,
             key,
@@ -164,7 +177,7 @@ fn follow(inner: &Arc<skipan::Settings>, link: &Link) -> saman::Task<()> {
         .spawn("app:settings-follow", async move {
             while changes.recv().await.is_some() {
                 let s = Arc::clone(&inner);
-                match saman::spawn_blocking("app:settings-reload", move || s.reload()).await {
+                match saman::spawn_blocking("app:settings-reload", move |b| s.reload(b)).await {
                     Ok(Ok(problems)) => {
                         for p in problems {
                             tracing::warn!("settings: {p}");
@@ -179,13 +192,14 @@ fn follow(inner: &Arc<skipan::Settings>, link: &Link) -> saman::Task<()> {
 
 /// KEY's VALUE as the editor's override, with the one notice that it is not saved (WHY says why).
 fn keep(
+    b: &saman::Blocking,
     inner: &skipan::Settings,
     notices: &Notices,
     key: &str,
     value: Value,
     why: &str,
 ) -> villa::Result<()> {
-    inner.set_override(key, value, None, "editor")?;
+    inner.set_override(b, key, value, None, "editor")?;
     notices.post(Notice {
         source: "editor".into(),
         level: tidindi::Level::Warning,

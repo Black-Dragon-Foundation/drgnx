@@ -87,7 +87,12 @@ fn is_word(offered: &str, want: &str) -> bool {
     offered == want || offered == escaped
 }
 
-fn check(shell: Shell, program: &str, args: impl Fn(&str, &str) -> Vec<String>) {
+fn check(
+    b: &saman::Blocking,
+    shell: Shell,
+    program: &str,
+    args: impl Fn(&str, &str) -> Vec<String>,
+) {
     let dir = tempfile::tempdir().unwrap();
     let script = write_script(dir.path(), shell);
     for (line, want) in CASES {
@@ -98,7 +103,7 @@ fn check(shell: Shell, program: &str, args: impl Fn(&str, &str) -> Vec<String>) 
             .map(String::as_str)
             .chain([driver.as_str()])
             .collect();
-        let (out, err) = common::run(program, &refs, dir.path());
+        let (out, err) = common::run(b, program, &refs, dir.path());
         let got = sorted(out.lines().map(str::to_owned).collect());
         let want_sorted = sorted(want.iter().map(|w| (*w).to_owned()).collect());
         assert_eq!(
@@ -133,50 +138,63 @@ fn no_update_marker_is_left() {
 
 #[test]
 fn zsh_completes_words() {
-    check(Shell::Zsh, "zsh", |script, line| {
-        vec!["-f".into(), "-c".into(), zsh_driver(script, line)]
-    });
+    saman::entry(|b| {
+        check(b, Shell::Zsh, "zsh", |script, line| {
+            vec!["-f".into(), "-c".into(), zsh_driver(script, line)]
+        });
+    })
+    .unwrap();
 }
 
 #[test]
 fn bash_completes_words() {
-    check(Shell::Bash, "bash", |script, line| {
-        vec![
-            "--noprofile".into(),
-            "--norc".into(),
-            "-c".into(),
-            bash_driver(script, line),
-        ]
-    });
+    saman::entry(|b| {
+        check(b, Shell::Bash, "bash", |script, line| {
+            vec![
+                "--noprofile".into(),
+                "--norc".into(),
+                "-c".into(),
+                bash_driver(script, line),
+            ]
+        });
+    })
+    .unwrap();
 }
 
 #[test]
 fn fish_completes_words() {
-    check(Shell::Fish, "fish", |script, line| {
-        vec!["--no-config".into(), "-c".into(), fish_driver(script, line)]
-    });
+    saman::entry(|b| {
+        check(b, Shell::Fish, "fish", |script, line| {
+            vec!["--no-config".into(), "-c".into(), fish_driver(script, line)]
+        });
+    })
+    .unwrap();
 }
 
 #[test]
 fn values_with_spaces_and_quotes_are_exact() {
-    // the three awkward values come back from the fake hub and reach the shell as exactly the same words
-    let dir = tempfile::tempdir().unwrap();
-    let script = write_script(dir.path(), Shell::Bash);
-    let driver = bash_driver(&script, "prog jobs allow ");
-    let (out, err) = common::run(
-        "bash",
-        &["--noprofile", "--norc", "-c", &driver],
-        dir.path(),
-    );
-    let got = sorted(out.lines().map(str::to_owned).collect());
-    assert_eq!(got, ["$x", "a b", "it's", "plain"], "stderr {err:?}");
-    // the zsh script passes the values to `compadd` unchanged (it quotes them itself)
-    let zsh = heiti::script(&common::table(), Shell::Zsh);
-    assert!(zsh.contains("compadd"), "{zsh}");
-    assert!(
-        !zsh.contains("_describe"),
-        "_describe splits on a colon in a value"
-    );
+    saman::entry(|b| {
+        // the three awkward values come back from the fake hub and reach the shell as exactly the same words
+        let dir = tempfile::tempdir().unwrap();
+        let script = write_script(dir.path(), Shell::Bash);
+        let driver = bash_driver(&script, "prog jobs allow ");
+        let (out, err) = common::run(
+            b,
+            "bash",
+            &["--noprofile", "--norc", "-c", &driver],
+            dir.path(),
+        );
+        let got = sorted(out.lines().map(str::to_owned).collect());
+        assert_eq!(got, ["$x", "a b", "it's", "plain"], "stderr {err:?}");
+        // the zsh script passes the values to `compadd` unchanged (it quotes them itself)
+        let zsh = heiti::script(&common::table(), Shell::Zsh);
+        assert!(zsh.contains("compadd"), "{zsh}");
+        assert!(
+            !zsh.contains("_describe"),
+            "_describe splits on a colon in a value"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
