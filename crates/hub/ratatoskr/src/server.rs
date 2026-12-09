@@ -294,6 +294,23 @@ pub async fn run(args: ServeArgs) -> Exit {
     // writer is taken before the first child of this hub is spawned, and reads the groups once at its start. The stop
     // path ends it (its last diff) before runtime.db's thread closes; a start that ends early drops it, which ends it
     let proc_rows = crate::proc_record::start(runtime.clone());
+    // the test's child, spawned after the writer is taken (as every child of the hub is)
+    #[cfg(feature = "test-hooks")]
+    let mut owned_child = if args.test_owned_child {
+        draugr::spawn(draugr::Spec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), "exec sleep 300".into()],
+            env: draugr::env::build(&["PATH"], &[], &[]),
+            cwd: None,
+            stdin_null: true,
+            pass_fds: vec![],
+            new_session: false,
+        })
+        .await
+        .ok()
+    } else {
+        None
+    };
     // the forced end drains these three threads (the stores opened after the lock, so they are added now); jobs.db has no
     // thread of its own: the runners' queue owner holds its one connection and ends with the queue
     control.add_drain(control::Drain::new("runtime.db's thread", store.stopper()));
@@ -760,6 +777,12 @@ pub async fn run(args: ServeArgs) -> Exit {
     // the hub's children have ended or are ending: the process rows follow them to their end (at most a bound) and are
     // made equal to the live groups one last time, while runtime.db's thread is still open (a forced end leaves them,
     // the next start reaps them)
+    #[cfg(feature = "test-hooks")]
+    if let Some(mut c) = owned_child.take() {
+        // SAFETY: SIGKILL to the group of a child this hub started.
+        unsafe { libc::kill(-c.id(), libc::SIGKILL) };
+        annall::done(c.wait().await, "the test's owned child");
+    }
     proc_rows.stop().await;
     stage("the process rows written");
     // the store threads stop once what is queued to them is written: no write is dropped, however long it takes

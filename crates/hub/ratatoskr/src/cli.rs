@@ -283,6 +283,9 @@ pub struct ServeArgs {
     pub test_slow_stop_ms: Option<u64>,
     /// `--test-control-panic` (test-hooks only): the control thread's loop panics, so the process ends with 70.
     pub test_control_panic: bool,
+    /// `--test-owned-child` (test-hooks only): the hub spawns one long-lived child of its own at its start and ends it
+    /// before its process rows stop, so a test sees the hub's row for it come and go.
+    pub test_owned_child: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -375,6 +378,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<Command>
                     Long("test-hold-store") => a.test_hold_store = true,
                     #[cfg(feature = "test-hooks")]
                     Long("test-control-panic") => a.test_control_panic = true,
+                    #[cfg(feature = "test-hooks")]
+                    Long("test-owned-child") => a.test_owned_child = true,
                     #[cfg(feature = "test-hooks")]
                     Long("test-slow-stop-ms") => {
                         a.test_slow_stop_ms = Some(p.value().map_err(e)?.parse().map_err(e)?);

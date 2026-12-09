@@ -386,14 +386,15 @@ fn parent_of(pid: i32) -> Option<i32> {
         .ok()
 }
 
-/// The wiring: a hub that never calls `proc_record::start` writes no row, and this fails. The hub's own child is the
-/// local runner (`sleipnir serve`, under the supervisor); the rows counted are the ones of the hub's own children, so
-/// what else a hub runs does not make the count.
+/// The wiring: a hub that never calls `proc_record::start` writes no row, and this fails. The hub spawns one child of its
+/// own (`--test-owned-child`); the rows counted are the ones of the hub's own children, so what else a hub runs does not
+/// make the count.
+#[cfg(feature = "test-hooks")]
 #[test]
 fn a_running_hub_has_a_row_for_a_child_it_owns_and_none_after_its_end() {
     use crate::support::{FAILED_AFTER, Hub, Root};
     let root = Root::new();
-    let mut hub = Hub::start(&root, 1);
+    let mut hub = Hub::start_with(&root, 1, &["--test-owned-child"]);
     hub.wait_ready(&root.socket());
     let dir = root.dir.path().join("s/drgnx/hub");
     let hub_pid = i32::try_from(hub.pid()).unwrap();
