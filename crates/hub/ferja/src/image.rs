@@ -63,6 +63,7 @@ pub fn binary_for(dir: &Path, podman_arch: &str) -> PathBuf {
 /// Makes sure the image for TAR exists and returns its reference: `podman image exists`, else `podman import`
 /// from stdin with the entrypoint `/px`. PODMAN runs with exactly ENV and is killed when it outlives LIMIT.
 pub fn ensure_image(
+    b: &saman::Blocking,
     podman: &Path,
     env: &[(OsString, OsString)],
     tar: &[u8],
@@ -70,13 +71,13 @@ pub fn ensure_image(
 ) -> villa::Result<String> {
     let image = image_ref(tar);
     let start = stund::Instant::now();
-    let exists = podman_run(podman, env, &["image", "exists", &image], &[], limit)?;
+    let exists = podman_run(b, podman, env, &["image", "exists", &image], &[], limit)?;
     if exists.0 {
         return Ok(image);
     }
     let left = limit.saturating_sub(start.elapsed());
     let args = ["import", "--change", "ENTRYPOINT [\"/px\"]", "-", &image];
-    let (ok, stderr) = podman_run(podman, env, &args, tar, left)?;
+    let (ok, stderr) = podman_run(b, podman, env, &args, tar, left)?;
     if ok {
         Ok(image)
     } else {

@@ -119,6 +119,7 @@ impl FetchRecord {
 /// Ends a fetch's build: PASSED (the job's verdict) writes the record of what the part holds (HOSTS: what the proxy
 /// connected to) and commits PART into REG at NOW, returning its folder; a job that did not pass drops the part.
 pub fn finish(
+    b: &saman::Blocking,
     part: PartDir,
     passed: bool,
     key: &str,
@@ -133,7 +134,7 @@ pub fn finish(
     let rec = FetchRecord::new(key, inputs, hosts.to_vec(), bytes);
     let text =
         serde_json::to_vec_pretty(&rec).map_err(|e| villa::Error::internal(e.to_string()))?;
-    eitri::fs::write(part.path().join(RECORD), text)
+    eitri::fs::write(b, part.path().join(RECORD), text)
         .map_err(|e| villa::Error::io(format!("{RECORD}: {e}")))?;
     part.commit(reg, now).map(Some)
 }

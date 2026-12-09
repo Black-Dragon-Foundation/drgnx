@@ -237,7 +237,12 @@ impl VectorCache {
 
     /// A reader of FP_HEX's cache in DIR (the file must exist). A file whose `meta.fingerprint` is not FP_HEX is
     /// refused ([`StoreError::Mismatch`]). (The record is the writer's to keep: a reader takes it only for symmetry.)
-    pub fn open(dir: &Path, fp_hex: &str, _record_json: &str) -> Result<VectorCache, StoreError> {
+    pub fn open(
+        b: &saman::Blocking,
+        dir: &Path,
+        fp_hex: &str,
+        _record_json: &str,
+    ) -> Result<VectorCache, StoreError> {
         let path = Self::file_of(dir, fp_hex);
         if !path.exists() {
             return Err(StoreError::Io(io::Error::new(
@@ -246,11 +251,14 @@ impl VectorCache {
             )));
         }
         check_fingerprint(&path, fp_hex)?;
-        let (store, handle) = Store::spawn(StoreSpec {
-            path: path.clone(),
-            mode: Mode::ReadOnly,
-            schema: None,
-        })?;
+        let (store, handle) = Store::spawn(
+            b,
+            StoreSpec {
+                path: path.clone(),
+                mode: Mode::ReadOnly,
+                schema: None,
+            },
+        )?;
         Ok(VectorCache {
             store: Some(store),
             handle,
@@ -263,6 +271,7 @@ impl VectorCache {
     /// The writer of FP_HEX's cache in DIR, created (0600, WAL) when there is none. Refused while another holds
     /// `<db>.writer` ([`StoreError::Busy`]), and for a file of another fingerprint.
     pub fn open_writer(
+        b: &saman::Blocking,
         dir: &Path,
         fp_hex: &str,
         record_json: &str,
@@ -286,13 +295,13 @@ impl VectorCache {
         };
         // a new file's identity, from the caller (no runtime needed), before the store thread has the file
         {
-            let c = urdr::open_store(&spec())?;
+            let c = urdr::open_store(b, &spec())?;
             c.execute(
                 "insert or ignore into meta(key, value) values ('fingerprint', ?1), ('record', ?2)",
                 params![fp_hex, record_json],
             )?;
         }
-        let (store, handle) = Store::spawn(spec())?;
+        let (store, handle) = Store::spawn(b, spec())?;
         Ok(VectorCache {
             store: Some(store),
             handle,
@@ -689,7 +698,7 @@ impl VectorCache {
     /// one, the thread is joined from another).
     pub fn shutdown(mut self) {
         if let Some(store) = self.store.take() {
-            match saman::spawn_thread("hrafn-cache-shutdown", move || store.shutdown()) {
+            match saman::spawn_thread("hrafn-cache-shutdown", move |_b| store.shutdown()) {
                 Ok(thread) => {
                     if thread.join().is_err() {
                         tracing::warn!("the cache's shutdown thread panicked");

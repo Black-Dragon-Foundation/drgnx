@@ -301,6 +301,7 @@ impl CodeStore {
     /// [`CodeStore::open`] with PARSERS, the holder of the parser set its passes chunk with (the hub's, shared by every
     /// store; a store opened without one reads every file as text).
     pub fn open_with(
+        b: &saman::Blocking,
         path: &Path,
         parsers: Arc<crate::chunk::Parsers>,
     ) -> Result<CodeStore, StoreError> {
@@ -314,10 +315,10 @@ impl CodeStore {
         };
         // a merge a kill cut left a `building` segment: it was never live, and it is gone before anything reads
         {
-            let c = urdr::open_store(&spec())?;
+            let c = urdr::open_store(b, &spec())?;
             crate::snapshot::drop_building(&c)?;
         }
-        let (store, handle) = Store::spawn(spec())?;
+        let (store, handle) = Store::spawn(b, spec())?;
         let shared = Arc::new(crate::reads::Shared::open(path)?);
         Ok(CodeStore {
             store: Mutex::new(Some(store)),

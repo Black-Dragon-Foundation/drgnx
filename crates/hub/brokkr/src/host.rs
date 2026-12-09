@@ -261,7 +261,12 @@ impl Host {
     }
 
     /// Loads `p` if its files, read again now, hash to `approved`. Nothing of a refused plugin is compiled.
-    pub fn load(&self, p: &Installed, approved: [u8; 32]) -> Result<Plugin, HostError> {
+    pub fn load(
+        &self,
+        b: &saman::Blocking,
+        p: &Installed,
+        approved: [u8; 32],
+    ) -> Result<Plugin, HostError> {
         if p.hash != approved {
             return Err(HostError::NotApproved(format!(
                 "{} is not the plugin that was approved",
@@ -269,7 +274,7 @@ impl Host {
             )));
         }
         let (manifest_bytes, wasm) =
-            read_files(&p.dir).map_err(|e| HostError::Io(e.to_string()))?;
+            read_files(b, &p.dir).map_err(|e| HostError::Io(e.to_string()))?;
         if plugin_hash(&manifest_bytes, &wasm) != approved {
             return Err(HostError::NotApproved(format!(
                 "{} changed on disk since it was approved",

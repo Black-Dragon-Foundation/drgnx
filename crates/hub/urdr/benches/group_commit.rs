@@ -18,18 +18,22 @@ const WRITES: usize = 500;
 
 /// Schema 7's graph tables and a table to write to; `secure_delete` as asked (the writer opens with it on).
 fn rule(secure_delete: bool) -> OpenRule {
-    Arc::new(move |c: &mut rusqlite::Connection, _: &Path| {
-        c.execute_batch(GRAPH_DDL).unwrap();
-        c.execute_batch("create table if not exists pad (k integer primary key, v blob not null)")
+    Arc::new(
+        move |_b: &saman::Blocking, c: &mut rusqlite::Connection, _: &Path| {
+            c.execute_batch(GRAPH_DDL).unwrap();
+            c.execute_batch(
+                "create table if not exists pad (k integer primary key, v blob not null)",
+            )
             .unwrap();
-        c.pragma_update(
-            None,
-            "secure_delete",
-            if secure_delete { "ON" } else { "OFF" },
-        )
-        .unwrap();
-        OpenOutcome::Ready { schema: 7 }
-    })
+            c.pragma_update(
+                None,
+                "secure_delete",
+                if secure_delete { "ON" } else { "OFF" },
+            )
+            .unwrap();
+            OpenOutcome::Ready { schema: 7 }
+        },
+    )
 }
 
 async fn round(secure_delete: bool) {

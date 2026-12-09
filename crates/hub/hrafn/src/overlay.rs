@@ -148,7 +148,8 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
             Ok((known_blobs(c)?, rows, urdr::meta(c, META_BUILT_FROM)?))
         })
         .await?;
-    let root_fd = eitri::open_path(cx.root, eitri::Kind::Dir)
+    let root_fd = eitri::open_path_async(cx.root, eitri::Kind::Dir)
+        .await
         .map_err(|e| std::io::Error::other(format!("worktree root: {e}")))?;
     let git = cx.door.as_git();
     let rules = Rules::new(

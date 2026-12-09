@@ -264,45 +264,55 @@ pub fn open_rule(path: &Path) -> OpenRule {
 
 /// [`open_rule`] under INSTALL (who opens the file, and where the snapshots go): `ratatoskr update` and the tests that
 /// rebuild a source store.
-pub fn open_rule_with(path: &Path, install: &urdr::schema::Install) -> OpenRule {
+pub fn open_rule_with(
+    b: &saman::Blocking,
+    path: &Path,
+    install: &urdr::schema::Install,
+) -> OpenRule {
     // run now (the refusal is known before the writer opens the file); a file that cannot be opened yet (its folder is
     // not there) is tried again at the next call of the rule
-    let first = manage(path, install);
+    let first = manage(b, path, install);
     let opened: Arc<std::sync::Mutex<Option<urdr::schema::Opened>>> =
         Arc::new(std::sync::Mutex::new(first.ok()));
     let (path, install) = (path.to_path_buf(), install.clone());
-    Arc::new(move |conn: &mut Connection, _path: &Path| {
-        let mut held = saman::lock(&opened);
-        if held.is_none() {
-            match manage(&path, &install) {
-                Ok(o) => *held = Some(o),
-                Err(e) => {
-                    return OpenOutcome::NotReady(format!(
-                        "work.db: cannot open the schema yet: {e}"
-                    ));
+    Arc::new(
+        move |b: &saman::Blocking, conn: &mut Connection, _path: &Path| {
+            let mut held = saman::lock(&opened);
+            if held.is_none() {
+                match manage(b, &path, &install) {
+                    Ok(o) => *held = Some(o),
+                    Err(e) => {
+                        return OpenOutcome::NotReady(format!(
+                            "work.db: cannot open the schema yet: {e}"
+                        ));
+                    }
                 }
             }
-        }
-        match held.as_ref() {
-            Some(urdr::schema::Opened::Refused { found, why }) => {
-                OpenOutcome::NotReady(refused_text(*found, why))
+            match held.as_ref() {
+                Some(urdr::schema::Opened::Refused { found, why }) => {
+                    OpenOutcome::NotReady(refused_text(*found, why))
+                }
+                _ => {
+                    drop(held);
+                    open(conn)
+                }
             }
-            _ => {
-                drop(held);
-                open(conn)
-            }
-        }
-    })
+        },
+    )
 }
 
 /// The schema manager's opening of the file at PATH, its connection closed again.
-fn manage(path: &Path, install: &urdr::schema::Install) -> Result<urdr::schema::Opened, String> {
+fn manage(
+    b: &saman::Blocking,
+    path: &Path,
+    install: &urdr::schema::Install,
+) -> Result<urdr::schema::Opened, String> {
     let cfg = urdr::schema::Cfg {
         file_mode: 0o600,
         synchronous_full: false,
         ..urdr::schema::Cfg::default()
     };
-    urdr::schema::open_with(&CHAIN, path, install, cfg)
+    urdr::schema::open_with(b, &CHAIN, path, install, cfg)
         .map(|(conn, opened)| {
             drop(conn);
             opened

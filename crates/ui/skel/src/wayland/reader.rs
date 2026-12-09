@@ -317,7 +317,7 @@ pub fn spawn(
         libc::pthread_sigmask(libc::SIG_SETMASK, &all, &mut old);
         old
     };
-    let spawned = saman::spawn_thread("nhshell-reader", move || {
+    let spawned = saman::spawn_thread("nhshell-reader", move |_b| {
         READER_THREAD.set(true);
         let outcome = catch_unwind(AssertUnwindSafe(move || {
             let waker = Waker::from(Arc::new(ReaderWaker {

@@ -30,6 +30,7 @@ const MIN_PART: usize = 8;
 
 /// Removes the text of event `target` of stream `s` from every copy in the store. `by` writes the `Redact` event.
 pub fn redact(
+    b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
     target: EventId,
@@ -67,7 +68,7 @@ pub fn redact(
             .logs
             .get(&id)
             .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?
-            .rewrite_prepare(|rec| match rec {
+            .rewrite_prepare(b, |rec| match rec {
                 Record::Event(Event {
                     op: Op::Insert { text, .. } | Op::Delete { text, .. },
                     ..
@@ -119,7 +120,7 @@ pub fn redact(
             st.logs
                 .get_mut(&id)
                 .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?
-                .apply(prepared, stop_mid)?;
+                .apply(b, prepared, stop_mid)?;
         }
     }
     st.forget_reads();

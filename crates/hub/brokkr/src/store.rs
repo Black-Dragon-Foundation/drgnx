@@ -42,7 +42,7 @@ pub fn scan(b: &saman::Blocking, root: &Path) -> Vec<Result<Installed, (String, 
     let mut out = Vec::new();
     for name in names {
         match eitri::open_beneath(pinned.fd.as_fd(), Path::new(&name), Kind::Dir) {
-            Ok(dir) => out.push(read_one(&root, &name, &dir).map_err(|e| (name, e))),
+            Ok(dir) => out.push(read_one(b, &root, &name, &dir).map_err(|e| (name, e))),
             Err(FsError::Link { .. } | FsError::NotDir) => {}
             Err(e) => out.push(Err((name, io_error("", &e)))),
         }
@@ -50,8 +50,13 @@ pub fn scan(b: &saman::Blocking, root: &Path) -> Vec<Result<Installed, (String, 
     out
 }
 
-fn read_one(root: &Path, name: &str, dir: &eitri::Pinned) -> Result<Installed, ManifestError> {
-    let manifest_bytes = read(dir, "plugin.json", MAX_MANIFEST_BYTES)?;
+fn read_one(
+    b: &saman::Blocking,
+    root: &Path,
+    name: &str,
+    dir: &eitri::Pinned,
+) -> Result<Installed, ManifestError> {
+    let manifest_bytes = read(b, dir, "plugin.json", MAX_MANIFEST_BYTES)?;
     let manifest = parse(&manifest_bytes)?;
     if manifest.name.as_str() != name {
         return Err(ManifestError {
@@ -62,7 +67,7 @@ fn read_one(root: &Path, name: &str, dir: &eitri::Pinned) -> Result<Installed, M
             ),
         });
     }
-    let wasm = read(dir, "plugin.wasm", MAX_WASM_BYTES)?;
+    let wasm = read(b, dir, "plugin.wasm", MAX_WASM_BYTES)?;
     Ok(Installed {
         dir: root.join(name),
         hash: plugin_hash(&manifest_bytes, &wasm),
@@ -78,8 +83,8 @@ pub(crate) fn read_files(
 ) -> Result<(Vec<u8>, Vec<u8>), ManifestError> {
     let pinned = eitri::open_path(b, dir, Kind::Dir).map_err(|e| io_error("", &e))?;
     Ok((
-        read(&pinned, "plugin.json", MAX_MANIFEST_BYTES)?,
-        read(&pinned, "plugin.wasm", MAX_WASM_BYTES)?,
+        read(b, &pinned, "plugin.json", MAX_MANIFEST_BYTES)?,
+        read(b, &pinned, "plugin.wasm", MAX_WASM_BYTES)?,
     ))
 }
 

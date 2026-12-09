@@ -728,7 +728,7 @@ mod inotify_backend {
             });
             let stop = Arc::new(AtomicBool::new(false));
             let (s, st) = (shared.clone(), stop.clone());
-            saman::spawn_thread("hrafn:watch", move || read_loop(ino, &s, &st))
+            saman::spawn_thread("hrafn:watch", move |_b| read_loop(ino, &s, &st))
                 .map_err(std::io::Error::other)?;
             Ok(InotifyWatch {
                 rx: Mutex::new(Some(rx)),

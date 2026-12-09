@@ -73,8 +73,10 @@ pub enum OpenOutcome {
 /// the writer thread with the write connection and the file's path, before the first request, again at each tick
 /// while `NotReady`, and again after the file at the path was replaced (`(dev, inode)` changed). The writer makes a
 /// missing file (0600, WAL, the options' `synchronous`, `secure_delete=ON`) before it calls the rule, so the rule sees
-/// an empty database for a new file.
-pub type OpenRule = Arc<dyn Fn(&mut Connection, &Path) -> OpenOutcome + Send + Sync>;
+/// an empty database for a new file. The rule gets the writer thread's [`saman::Blocking`] token: it may block (the
+/// schema manager reads and writes the file).
+pub type OpenRule =
+    Arc<dyn Fn(&saman::Blocking, &mut Connection, &Path) -> OpenOutcome + Send + Sync>;
 
 /// Why a write was not done.
 #[derive(Clone, Debug, PartialEq)]
@@ -302,11 +304,11 @@ fn spawn(
     let done = ended.clone();
     let beat = crate::thread::beat_of("urdr-writer");
     let mine = beat.clone();
-    let thread = saman::spawn_thread("urdr-writer", move |_b| {
+    let thread = saman::spawn_thread("urdr-writer", move |b| {
         // a panic reads as `Dead`
         let _alive = mine.guard();
-        state.open();
-        state.serve(rx, &mine);
+        state.open(b);
+        state.serve(b, rx, &mine);
         // the connection closes with the state; the stop is seen only after that
         drop(state);
         done.store(true, std::sync::atomic::Ordering::Release);
@@ -709,7 +711,7 @@ impl State {
     }
 
     /// Open the file at the path and run the rule; keep the connection only when it answers `Ready`.
-    fn open(&mut self) {
+    fn open(&mut self, b: &saman::Blocking) {
         self.conn = None;
         self.hooked = false;
         let outcome = match open_conn(&self.path, self.opts.synchronous_full) {
@@ -721,8 +723,8 @@ impl State {
                 self.id = file_id(&self.path);
                 let rule = self.rule.clone();
                 let path = self.path.clone();
-                let out =
-                    catch_unwind(AssertUnwindSafe(|| rule(&mut conn, &path))).unwrap_or_else(|p| {
+                let out = catch_unwind(AssertUnwindSafe(|| rule(b, &mut conn, &path)))
+                    .unwrap_or_else(|p| {
                         OpenOutcome::Failed(format!(
                             "the opening rule panicked: {}",
                             panic_text(&*p)
@@ -787,16 +789,16 @@ impl State {
     }
 
     /// The schema tick: re-run the rule while not ready (never after `Failed`), re-open a replaced file.
-    fn tick(&mut self) {
+    fn tick(&mut self, b: &saman::Blocking) {
         match &self.outcome {
             Some(OpenOutcome::Failed(_)) => {}
             Some(OpenOutcome::Ready { .. }) => {
                 let now = file_id(&self.path);
                 if now.is_none() || now != self.id {
-                    self.open();
+                    self.open(b);
                 }
             }
-            Some(OpenOutcome::NotReady(_)) | None => self.open(),
+            Some(OpenOutcome::NotReady(_)) | None => self.open(b),
         }
     }
 
@@ -813,7 +815,7 @@ impl State {
 
     /// The thread's loop: a batch per first write (drained up to `max_batch`, or until `max_wait` after it), and
     /// ticks and maintenance between batches. A non-write message that arrives mid-batch closes the batch first.
-    fn serve(&mut self, rx: mpsc::Receiver<Msg>, beat: &saman::beat::Beat) {
+    fn serve(&mut self, b: &saman::Blocking, rx: mpsc::Receiver<Msg>, beat: &saman::beat::Beat) {
         let max_batch = self.opts.max_batch.max(1);
         let mut pending: Option<Msg> = None;
         loop {
@@ -832,7 +834,7 @@ impl State {
             match first {
                 Msg::Stop => return,
                 Msg::Tick(reply) => {
-                    self.tick();
+                    self.tick(b);
                     saman::delivered(reply.send(()), "urdr writer reply");
                 }
                 Msg::Maintain(m, reply) => {
@@ -1052,7 +1054,7 @@ pub(crate) mod tests {
 
     /// The tests' opening rule: an empty file gets the graph tables and the test tables; foreign keys on.
     pub(crate) fn rule() -> OpenRule {
-        Arc::new(|c: &mut Connection, _: &Path| {
+        Arc::new(|_b: &saman::Blocking, c: &mut Connection, _: &Path| {
             let v: i64 = c
                 .query_row("pragma user_version", [], |r| r.get(0))
                 .unwrap();

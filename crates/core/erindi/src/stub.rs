@@ -40,23 +40,23 @@ pub struct Stub {
 impl Stub {
     /// A stub hub on a private temp folder, serving from the runtime the caller is on; with BAD_PROOF its `hello` answer
     /// carries a proof of another cap.
-    pub fn start(bad_proof: bool) -> Stub {
+    pub fn start(b: &saman::Blocking, bad_proof: bool) -> Stub {
         let dir = tempfile::tempdir().expect("a temp folder");
-        let mut stub = Stub::start_at(&dir.path().join("drgnx").join("hub-x.sock"), bad_proof);
+        let mut stub = Stub::start_at(b, &dir.path().join("drgnx").join("hub-x.sock"), bad_proof);
         stub._dir = Some(dir);
         stub
     }
 
     /// A stub hub at SOCKET (its folder made private), with its cap file beside it: for a test that runs the editor's own
     /// binary, which finds the hub by the rule of its environment. Serves from the runtime the caller is on.
-    pub fn start_at(socket: &std::path::Path, bad_proof: bool) -> Stub {
+    pub fn start_at(b: &saman::Blocking, socket: &std::path::Path, bad_proof: bool) -> Stub {
         let hub_dir = socket.parent().expect("a socket in a folder");
         std::fs::create_dir_all(hub_dir).expect("the hub folder");
         std::fs::set_permissions(hub_dir, std::fs::Permissions::from_mode(0o700))
             .expect("the hub folder is private");
         let socket = socket.to_path_buf();
         let cap = "ab".repeat(32);
-        eitri::fs::write(socket.with_extension("cap"), &cap).expect("the cap file");
+        eitri::fs::write(b, socket.with_extension("cap"), &cap).expect("the cap file");
         let listener = UnixListener::bind(&socket).expect("the stub's socket");
         let (seen_tx, seen) = mpsc::unbounded_channel();
         let (ctl, ctl_rx) = mpsc::unbounded_channel();

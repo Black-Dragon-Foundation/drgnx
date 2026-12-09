@@ -236,8 +236,13 @@ fn now_ms() -> u64 {
 impl Store {
     /// Opens the store in `root` (made when missing). A restart cuts what no commit holds, and ends the at-most-once
     /// effects that were never acknowledged.
-    pub fn open(root: &Path, key: Secret<[u8; 32]>, bus: Bus) -> villa::Result<Store> {
-        Store::open_with(root, key, bus, true)
+    pub fn open(
+        b: &saman::Blocking,
+        root: &Path,
+        key: Secret<[u8; 32]>,
+        bus: Bus,
+    ) -> villa::Result<Store> {
+        Store::open_with(b, root, key, bus, true)
     }
 
     /// Makes the next compaction, redaction or write stop at `at`, as a crash would: the call returns an error and the
@@ -264,20 +269,24 @@ impl Store {
 
     /// [`Store::open`], with `synchronous_full` for the SQL file chosen (a test's store skips the sync at each commit).
     pub fn open_with(
+        b: &saman::Blocking,
         root: &Path,
         key: Secret<[u8; 32]>,
         bus: Bus,
         synchronous_full: bool,
     ) -> villa::Result<Store> {
         std::fs::create_dir_all(root)?;
-        let conn = urdr::open_store(&StoreSpec {
-            path: root.join("streams.db"),
-            mode: Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full,
+        let conn = urdr::open_store(
+            b,
+            &StoreSpec {
+                path: root.join("streams.db"),
+                mode: Mode::ReadWrite {
+                    file_mode: 0o600,
+                    synchronous_full,
+                },
+                schema: Some(&crate::SCHEMA_CHAIN),
             },
-            schema: Some(&crate::SCHEMA_CHAIN),
-        })
+        )
         .map_err(db)?;
         let signer = Signer::new(key.expose())?;
         let hub = writers::register(&conn, &hub_spec())?;
@@ -568,10 +577,10 @@ impl Store {
     }
 
     /// Loads stream `s`'s log, and its prefix when it is a fork.
-    pub(crate) fn ensure_view(&mut self, s: StreamId) -> villa::Result<()> {
+    pub(crate) fn ensure_view(&mut self, b: &saman::Blocking, s: StreamId) -> villa::Result<()> {
         if !self.logs.contains_key(&s) {
             let committed = self.committed_of(s)?;
-            let log = Log::load(&self.stream_dir(s), committed, self.seg_max, &|events| {
+            let log = Log::load(b, &self.stream_dir(s), committed, self.seg_max, &|events| {
                 self.seals_hold(s, events)
             })?;
             self.logs.insert(s, log);

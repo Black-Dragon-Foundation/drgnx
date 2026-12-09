@@ -988,7 +988,7 @@ impl Worker {
         };
         let (tx, rx) = mpsc::sync_channel(1);
         let mut stdout = started.stdout;
-        saman::spawn_thread("hrafn-parse-reader", move || {
+        saman::spawn_thread("hrafn-parse-reader", move |_b| {
             loop {
                 match read_frame(&mut stdout, MAX_FRAME) {
                     Ok(Some(b)) => {
@@ -1011,7 +1011,7 @@ impl Worker {
         let (to_worker, jobs) = mpsc::sync_channel::<Vec<u8>>(1);
         let (done, written) = mpsc::channel();
         let mut stdin = started.stdin;
-        saman::spawn_thread("hrafn-parse-writer", move || {
+        saman::spawn_thread("hrafn-parse-writer", move |_b| {
             for body in jobs {
                 let r = write_frame(&mut stdin, &body);
                 let failed = r.is_err();

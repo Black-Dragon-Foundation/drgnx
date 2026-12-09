@@ -97,14 +97,9 @@ pub fn record_events(
                 annall::eline!("sleipnir job-helper: the proxy refused {e:?}");
             }
             if let (Some(file), Some(t)) = (file, line) {
-                use std::io::Write;
-                match eitri::fs::append(file, true) {
-                    Ok(mut f) => {
-                        if let Err(e) = writeln!(f, "{t}") {
-                            annall::eline!("sleipnir job-helper: {}: {e}", file.display());
-                        }
-                    }
-                    Err(e) => annall::eline!("sleipnir job-helper: {}: {e}", file.display()),
+                // the open, the write and the sync run on the file class, never on this worker
+                if let Err(e) = eitri::fs::append_async(file, true, format!("{t}\n")).await {
+                    annall::eline!("sleipnir job-helper: {}: {e}", file.display());
                 }
             }
         }

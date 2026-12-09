@@ -177,8 +177,8 @@ fn build(
         new_session: false,
     };
     // on a thread of its own: `fixture` is also called from inside a test's runtime, which `draugr::run` cannot start in
-    let run = saman::spawn_thread("fixtures-build", move |_b| {
-        draugr::run(spec, BUILD_DEADLINE)
+    let run = saman::spawn_thread("fixtures-build", move |b| {
+        draugr::run(b, spec, BUILD_DEADLINE)
     })
     .map_err(|e| format!("starting the build: {e}"))?
     .join()

@@ -391,7 +391,7 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
         // the byte search reads every backup and export: on a blocking class, never on a runtime worker
         let db = writer.path().to_path_buf();
         let (deletable, holding) = saman::blocking::FS
-            .run("privacy-copies", move || {
+            .run("privacy-copies", move |_b| {
                 #[cfg(test)]
                 tests::hooks::copies(&db);
                 let holding = excise::holding(&excise::kept_copies(&db), &needles);
@@ -489,7 +489,9 @@ pub async fn tick(
 ) -> Option<PrivacyReport> {
     let (allow, deny_file) = (config_dir.join(ALLOW_FILE), config_dir.join(DENY_FILE));
     let now = saman::blocking::FS
-        .run("privacy-stamps", move || (stamp(&allow), stamp(&deny_file)))
+        .run("privacy-stamps", move |_b| {
+            (stamp(&allow), stamp(&deny_file))
+        })
         .await
         .ok()?;
     if watch.started && (watch.seen, watch.deny_seen) == now {
@@ -497,7 +499,7 @@ pub async fn tick(
     }
     let (h, c) = (home.to_path_buf(), config_dir.to_path_buf());
     let list = Arc::new(
-        saman::spawn_blocking("deny-list-load", move || DenyList::load(&h, &c))
+        saman::spawn_blocking("deny-list-load", move |_b| DenyList::load(&h, &c))
             .await
             .ok()?,
     );

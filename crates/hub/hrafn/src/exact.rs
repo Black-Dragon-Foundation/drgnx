@@ -212,6 +212,7 @@ pub fn need(q: &ExactQuery) -> crate::ngram::Need {
 /// [`scan`] reading only the files NARROW admits (the index's candidates for [`need`]`(q)`; none: every file). The
 /// answer is the one a scan of every file gives: the index only decides which files are not worth reading.
 pub fn scan_with(
+    b: &saman::Blocking,
     snap: &Snapshot,
     root: &Path,
     door: &dyn TreeGit,
@@ -221,6 +222,7 @@ pub fn scan_with(
 ) -> Result<ExactAnswer, ExactError> {
     let m = matcher(q)?;
     over(
+        b,
         &Reads {
             snap,
             root,
@@ -258,6 +260,7 @@ pub fn scan_with(
 /// them; Q gives the visibility and the limit (its pattern and matcher fields are not read). Each hit's one capture is
 /// the whole match.
 pub fn scan_pattern(
+    b: &saman::Blocking,
     snap: &Snapshot,
     root: &Path,
     door: &dyn TreeGit,
@@ -272,6 +275,7 @@ pub fn scan_pattern(
         None => crate::files::classify(path, b"").0 == lang,
     };
     over(
+        b,
         &Reads {
             snap,
             root,
@@ -342,6 +346,7 @@ struct Reads<'a> {
 /// bytes differ waits, holding its bytes, for one question to DOOR at the end; the others are not held. The scan stops
 /// once more than Q's limit is found, and the answer is the first `limit` hits in path order.
 fn over(
+    b: &saman::Blocking,
     reads: &Reads<'_>,
     q: &ExactQuery,
     want: &dyn Fn(&str, Option<&crate::snapshot::Entry>) -> bool,
@@ -354,7 +359,7 @@ fn over(
         allow,
         narrow,
     } = *reads;
-    let root_fd = eitri::open_path(root, eitri::Kind::Dir)
+    let root_fd = eitri::open_path(b, root, eitri::Kind::Dir)
         .map_err(|e| ExactError::Io(std::io::Error::other(format!("search root: {e}"))))?;
     let kept = |p: &str| q.paths.as_ref().is_none_or(|g| g.allows(p));
     let mut items: Vec<Item<'_>> = snap

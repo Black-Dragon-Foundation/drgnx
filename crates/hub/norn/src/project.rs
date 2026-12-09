@@ -127,25 +127,26 @@ pub(crate) type GitAnswer = villa::Result<Option<String>>;
 /// naming git when git is not the trusted one, cannot start, or takes over [`GIT_TIMEOUT`] (it is killed): no answer
 /// is never read as a "no". `draugr::git`'s overrides, no terminal, stdin closed, a minimal environment. With the
 /// `test-hooks` feature, the hub's seam `DRGNX_TEST_GIT=<program>` runs PROGRAM instead (a git that hangs).
-pub(crate) fn git(dir: &Path, args: &[&str]) -> GitAnswer {
+pub(crate) fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> GitAnswer {
     #[cfg(feature = "test-hooks")]
     if let Some(program) = std::env::var_os("DRGNX_TEST_GIT") {
-        return git_at(Path::new(&program), dir, args, GIT_TIMEOUT);
+        return git_at(b, Path::new(&program), dir, args, GIT_TIMEOUT);
     }
-    let program = draugr::git::git_program().map_err(|e| {
+    let program = draugr::git::git_program(b).map_err(|e| {
         villa::Error::unavailable(format!(
             "git {} in {}: no trusted git: {e}",
             args.join(" "),
             dir.display()
         ))
     })?;
-    git_at(&program.path, dir, args, GIT_TIMEOUT)
+    git_at(b, &program.path, dir, args, GIT_TIMEOUT)
 }
 
 /// The repository DIR is in, as a merge names it: its common git dir, absolute and canonical (one per clone, whatever
 /// worktree of it asks); `Ok(None)` outside a repository. Blocking (git).
-pub fn repo_of(dir: &Path) -> villa::Result<Option<String>> {
+pub fn repo_of(b: &saman::Blocking, dir: &Path) -> villa::Result<Option<String>> {
     let Some(common) = git(
+        b,
         dir,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?
@@ -157,7 +158,13 @@ pub fn repo_of(dir: &Path) -> villa::Result<Option<String>> {
     Ok(Some(p.to_string_lossy().into_owned()))
 }
 
-fn git_at(program: &Path, dir: &Path, args: &[&str], timeout: Duration) -> GitAnswer {
+fn git_at(
+    b: &saman::Blocking,
+    program: &Path,
+    dir: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> GitAnswer {
     use draugr::git::{GitCall, Place, command};
     let fail = |what: String| {
         villa::Error::unavailable(format!(
@@ -190,7 +197,7 @@ fn git_at(program: &Path, dir: &Path, args: &[&str], timeout: Duration) -> GitAn
         new_session: false,
     };
     // draugr ends git's whole process group once the timeout has passed
-    let out = run_blocking(spec, timeout).map_err(|e| match e.kind() {
+    let out = run_blocking(b, spec, timeout).map_err(|e| match e.kind() {
         std::io::ErrorKind::TimedOut => villa::Error::timeout(format!(
             "git {} in {}: no answer within {} ms, git was killed",
             args.join(" "),
@@ -283,8 +290,8 @@ pub fn normalise_origin(url: &str) -> String {
 /// What the folder DIR is: the repository its checkout is in, with what git shows of it, or a folder that is not one.
 /// An error, naming git, when git cannot answer (not trusted, cannot start, over its time): never read as "not a
 /// repository". Blocking (runs git): not on an async worker, never under the writer's lock.
-pub fn observe(dir: &Path) -> villa::Result<Observed> {
-    observe_by(dir, git)
+pub fn observe(b: &saman::Blocking, dir: &Path) -> villa::Result<Observed> {
+    observe_by(dir, |d, args| git(b, d, args))
 }
 
 /// [`observe`] with GIT for the trusted git.
@@ -364,8 +371,8 @@ fn observe_by(dir: &Path, git: impl Fn(&Path, &[&str]) -> GitAnswer) -> villa::R
 /// folder itself (a repository of dotfiles holds no project, as `hello` rules). An error, naming git, when git
 /// cannot answer (not trusted, cannot start, over its time): never read as "no project". Blocking (runs git): not on
 /// an async worker, never under the writer's lock.
-pub fn resolve(cwd: &Path) -> villa::Result<Option<ProjectRef>> {
-    resolve_by(cwd, git)
+pub fn resolve(b: &saman::Blocking, cwd: &Path) -> villa::Result<Option<ProjectRef>> {
+    resolve_by(cwd, |d, args| git(b, d, args))
 }
 
 /// [`resolve`] with GIT for the trusted git.
@@ -770,7 +777,7 @@ impl Door {
         let at = dir.to_path_buf();
         let door = self.clone();
         let observed = saman::blocking::GIT
-            .run("project-observe", move || {
+            .run("project-observe", move |_b| {
                 door.observe_here(&at).map_err(|e| {
                     // the folder as git could not read it: its real path, so a known place still matches
                     (e, std::fs::canonicalize(&at).unwrap_or(at))
@@ -900,7 +907,7 @@ impl Door {
     pub async fn known(&self, dir: &Path) -> villa::Result<Option<Identity>> {
         let at = dir.to_path_buf();
         let observed = saman::blocking::GIT
-            .run("project-observe", move || observe(&at))
+            .run("project-observe", move |b| observe(b, &at))
             .await
             .map_err(|e| {
                 villa::Error::internal(format!("the project of {}: {e}", dir.display()))

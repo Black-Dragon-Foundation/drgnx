@@ -102,7 +102,8 @@ pub async fn saved(
         }
     }
     let snap = store.snapshot(View::Base).await?;
-    let root_fd = eitri::open_path(ctx.root, eitri::Kind::Dir)
+    let root_fd = eitri::open_path_async(ctx.root, eitri::Kind::Dir)
+        .await
         .map_err(|e| StoreError::Io(std::io::Error::other(format!("project root: {e}"))))?;
     let mut files: Vec<(&Save, Vec<u8>, eitri::Meta)> = Vec::new();
     let mut gone: Vec<&Save> = Vec::new();
@@ -220,7 +221,7 @@ pub async fn restamp(store: &CodeStore, root: &Path, now_ns: i128) -> Result<u32
     }
     let at = i64::try_from(now_ns).unwrap_or(i64::MAX);
     let root = root.to_path_buf();
-    let read = saman::spawn_blocking("hrafn-restamp", move || {
+    let read = saman::spawn_blocking("hrafn-restamp", move |_b| {
         let root_fd = eitri::open_path(&root, eitri::Kind::Dir)?;
         let (mut stamps, mut dirty, mut differ) = (Vec::new(), Vec::new(), Vec::new());
         for (path, blob) in rows {

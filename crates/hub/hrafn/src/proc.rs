@@ -50,18 +50,18 @@ pub(crate) fn spec(
 }
 
 /// `git ARGS` in ROOT (`git -C`), INPUT on its stdin, run to its end: its stdout, its exit status and the tail of its
-/// stderr. Run on a thread of its own: the callers are often on a task of the hub's runtime, where a second runtime
-/// cannot be started (the call blocked there before, too).
-pub(crate) fn git(root: &Path, args: &[&str], input: Vec<u8>) -> io::Result<draugr::Output> {
+/// stderr. The caller shows the [`saman::Blocking`] token: it is a thread that may wait for git (a task of the hub's
+/// runtime calls it through a blocking class, never on its worker).
+pub(crate) fn git(
+    b: &saman::Blocking,
+    root: &Path,
+    args: &[&str],
+    input: Vec<u8>,
+) -> io::Result<draugr::Output> {
     let mut all: Vec<OsString> = vec!["-C".into(), root.into()];
     all.extend(args.iter().map(OsString::from));
     let spec = spec("git", all, None, true);
-    saman::spawn_thread("hrafn-git", move || {
-        draugr::run_with_input(spec, input, GIT_DEADLINE)
-    })
-    .map_err(io::Error::other)?
-    .join()
-    .map_err(|_| io::Error::other("the git thread panicked"))?
+    draugr::run_with_input(b, spec, input, GIT_DEADLINE)
 }
 
 #[cfg(test)]

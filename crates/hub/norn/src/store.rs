@@ -99,14 +99,14 @@ struct Open {
     handle: Option<Handle>,
 }
 
-fn open(path: &Path) -> Open {
+fn open(b: &saman::Blocking, path: &Path) -> Open {
     let id = file_id(path);
     let ro = StoreSpec {
         path: path.to_path_buf(),
         mode: Mode::ReadOnly,
         schema: None,
     };
-    match Store::spawn(ro) {
+    match Store::spawn(b, ro) {
         Ok((store, handle)) => Open {
             id,
             _store: Some(store),
@@ -161,9 +161,9 @@ impl CoordDb {
 
     /// The hub's store on the graph writer's file: writes go through WRITER; reads through a connection of this
     /// store.  Opens the read connection once now (blocking).
-    pub fn with_graph(writer: WriterHandle) -> CoordDb {
+    pub fn with_graph(b: &saman::Blocking, writer: WriterHandle) -> CoordDb {
         let path = writer.path().to_path_buf();
-        let state = open(&path);
+        let state = open(b, &path);
         CoordDb {
             path: Arc::new(path),
             state: Arc::new(Mutex::new(state)),
@@ -180,8 +180,8 @@ impl CoordDb {
     /// The hub's schema tick: open the read connection when not open; open it again when the file at the path
     /// changed (dev, inode).  Blocking for the length of an open: call it from a blocking context (the graph writer's
     /// own tick first).
-    pub fn tick(&self) {
-        self.tick_with(open);
+    pub fn tick(&self, b: &saman::Blocking) {
+        self.tick_with(|path| open(b, path));
     }
 
     /// [`tick`](Self::tick) with OPEN as the open of the read connection (a test holds it).
@@ -238,7 +238,7 @@ impl CoordDb {
             return Ok(h);
         }
         let db = self.clone();
-        if let Err(e) = saman::spawn_blocking("work-db-tick", move || db.tick()).await {
+        if let Err(e) = saman::spawn_blocking("work-db-tick", move |b| db.tick(b)).await {
             tracing::warn!(error = %e, "the store's tick did not finish");
         }
         let got = saman::lock(&self.state).handle.clone();

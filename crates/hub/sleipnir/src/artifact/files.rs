@@ -82,6 +82,7 @@ pub struct FilesReport {
 /// Downloads the files of LIST (`URL SHA256 [NAME]` per line, `#` comments; NAME is the URL's last path part when
 /// absent) into OUT with GET, each URL under HOSTS (`host:port` or `*.suffix:port` entries).
 pub fn fetch(
+    b: &saman::Blocking,
     list: &str,
     out: &Path,
     hosts: &[String],
@@ -126,7 +127,7 @@ pub fn fetch(
                     .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
             }
             remove(&part);
-            let file = eitri::fs::append(&part, true)
+            let file = eitri::fs::append(b, &part, true)
                 .map_err(|e| villa::Error::io(format!("{}: {e}", part.display())))?;
             // listed before it is written, so that a failure removes it
             parts.push((part.clone(), to, 0));
@@ -164,7 +165,7 @@ pub fn fetch(
     }
     let mut files = vec![];
     for ((part, to, size), l) in parts.iter().zip(&lines) {
-        eitri::fs::rename(part, to)
+        eitri::fs::rename(b, part, to)
             .map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))?;
         files.push((l.name.clone(), *size));
     }

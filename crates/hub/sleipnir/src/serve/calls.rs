@@ -140,12 +140,13 @@ impl<W: Write + 'static> Serve<W> {
     ) -> Next
     where
         T: Send + 'static,
-        F: FnOnce() -> T + Send + 'static,
+        F: FnOnce(&saman::Blocking) -> T + Send + 'static,
         G: FnOnce(&mut Serve<W>, villa::Result<T>) -> Next + 'static,
     {
         let Some(tx) = self.events.clone() else {
-            let done = work();
-            return then(self, Ok(done));
+            // driven by hand, the work runs on this thread, which no runtime owns
+            let done = saman::entry(work);
+            return then(self, done);
         };
         let handle = match &self.calls.exec {
             Some(e) => e.handle(),

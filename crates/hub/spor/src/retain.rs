@@ -121,6 +121,7 @@ fn fold_ok(list: &[Arc<Event>], upto: usize, versions: &[Version]) -> bool {
 /// Folds some of the first segments of stream `s`'s log into its snapshot: at most `max_events` events, in whole segments (one
 /// segment at least). `Done` when there is nothing more to fold.
 pub fn compact_step(
+    b: &saman::Blocking,
     st: &mut Store,
     s: StreamId,
     keep: &Keep,
@@ -187,7 +188,7 @@ pub fn compact_step(
         .logs
         .get(&s)
         .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?
-        .fold_prepare(k, snapshot)?;
+        .fold_prepare(b, k, snapshot)?;
     if st.crash_at(Crash::AfterNewFiles) {
         return Err(Store::crashed(Crash::AfterNewFiles));
     }
@@ -217,7 +218,7 @@ pub fn compact_step(
     st.logs
         .get_mut(&s)
         .ok_or_else(|| villa::Error::internal("a stream is not loaded"))?
-        .apply(prepared, stop_mid)?;
+        .apply(b, prepared, stop_mid)?;
     st.forget_reads();
     if k < full_k {
         Ok(Step::More {

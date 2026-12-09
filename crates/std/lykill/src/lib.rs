@@ -701,7 +701,7 @@ fn parse_when(when: &str) -> villa::Result<Option<When>> {
     }
 }
 
-fn read_file(path: &Path) -> villa::Result<Vec<u8>> {
+fn read_file(b: &saman::Blocking, path: &Path) -> villa::Result<Vec<u8>> {
     use std::os::fd::AsFd;
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(villa::Error::invalid("A key profile path names no file."));
@@ -713,8 +713,8 @@ fn read_file(path: &Path) -> villa::Result<Vec<u8>> {
         ))
         .with_detail(e.to_string())
     };
-    let dir = eitri::open_path(parent, eitri::Kind::Dir).map_err(io)?;
-    eitri::read_regular(dir.fd.as_fd(), Path::new(name), 1 << 20).map_err(io)
+    let dir = eitri::open_path(b, parent, eitri::Kind::Dir).map_err(io)?;
+    eitri::read_regular(b, dir.fd.as_fd(), Path::new(name), 1 << 20).map_err(io)
 }
 
 /// The chord typed so far. A prefix that waits longer than the timeout is dropped, so the next key starts afresh.

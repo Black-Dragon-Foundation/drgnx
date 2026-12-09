@@ -160,6 +160,7 @@ impl Log {
     /// count if `new_holds` says the seals of the commit are over the events they give, and they are removed if not: the
     /// seals are committed in the same transaction that makes the files count, so they say which side of it the crash was.
     pub(crate) fn load(
+        b: &saman::Blocking,
         dir: &Path,
         committed: (u32, u64),
         seg_max: u32,
@@ -171,7 +172,7 @@ impl Log {
             let take_new = new_holds(&candidate)?;
             for n in &news {
                 if take_new {
-                    eitri::fs::rename(dir.join(new_name(*n)), dir.join(seg_name(*n)))?;
+                    eitri::fs::rename(b, dir.join(new_name(*n)), dir.join(seg_name(*n)))?;
                 } else {
                     std::fs::remove_file(dir.join(new_name(*n)))?;
                 }
@@ -372,6 +373,7 @@ impl Log {
     /// one stays as it is. Nothing else changes until [`Log::apply`], after the store's commit. The bytes it will free.
     pub(crate) fn fold_prepare(
         &self,
+        b: &saman::Blocking,
         k: usize,
         snapshot: Snapshot,
     ) -> villa::Result<(Prepared, u64)> {
@@ -390,7 +392,7 @@ impl Log {
         let mut bytes = Vec::with_capacity(payload.len() + skra::FRAME);
         skra::frame(&payload, &mut bytes);
         let keep = self.segs[k - 1].num;
-        eitri::fs::write_mode(self.dir.join(new_name(keep)), &bytes, 0o600)?;
+        eitri::fs::write_mode(b, self.dir.join(new_name(keep)), &bytes, 0o600)?;
         let mut segs = self.segs[k - 1..].to_vec();
         if let Some(m) = segs.first_mut() {
             m.count = 0;
@@ -411,6 +413,7 @@ impl Log {
     /// Nothing else changes until [`Log::apply`]. The changed records' counts: `(events, snapshots)`.
     pub(crate) fn rewrite_prepare(
         &self,
+        b: &saman::Blocking,
         mut f: impl FnMut(&mut Record) -> Rw,
     ) -> villa::Result<(Prepared, (u32, u32))> {
         let (mut events_changed, mut snapshots_changed) = (0u32, 0u32);
@@ -454,7 +457,7 @@ impl Log {
                 skra::frame(&payload, &mut out);
             }
             if any {
-                eitri::fs::write_mode(self.dir.join(new_name(m.num)), &out, 0o600)?;
+                eitri::fs::write_mode(b, self.dir.join(new_name(m.num)), &out, 0o600)?;
                 renames.push(m.num);
                 if m.num == committed.0 {
                     committed.1 = out.len() as u64;
@@ -475,11 +478,16 @@ impl Log {
     /// The store has committed what `p` made ready: the new files take their place, the old ones go, and the log holds the
     /// new state. `stop_mid` (a test) stops after the first rename, as a crash would. A crash anywhere in here is finished
     /// by [`Log::load`] at the next start.
-    pub(crate) fn apply(&mut self, p: Prepared, stop_mid: bool) -> villa::Result<()> {
+    pub(crate) fn apply(
+        &mut self,
+        b: &saman::Blocking,
+        p: Prepared,
+        stop_mid: bool,
+    ) -> villa::Result<()> {
         self.active = None;
         self.dirty = false;
         for (i, n) in p.renames.iter().enumerate() {
-            eitri::fs::rename(self.dir.join(new_name(*n)), self.dir.join(seg_name(*n)))?;
+            eitri::fs::rename(b, self.dir.join(new_name(*n)), self.dir.join(seg_name(*n)))?;
             if stop_mid && i == 0 {
                 return Err(villa::Error::io(
                     "injected crash: the renames stopped after the first",
