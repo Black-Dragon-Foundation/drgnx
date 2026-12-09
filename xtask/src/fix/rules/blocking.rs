@@ -139,8 +139,48 @@ impl Rule for Blocking {
         ]
         .iter()
         .flat_map(|n| source.match_indices(n).map(|(i, _)| i))
+        .filter(|&at| lacks_token(source, at))
         .collect()
     }
+}
+
+/// Whether the call at AT in SOURCE (code this target does not compile, so read as text) lacks the token: a call of a
+/// helper that takes it (an `eitri::fs` function but its async forms, `draugr::run`, `call_sync`) whose first argument
+/// is not a token's name ([`is_token_name`]), or `.output()` or `.status()` with no argument. A helper that takes no
+/// token (`eitri::replace_file`) and a path that is not called (`use eitri::fs;`) are no site.
+fn lacks_token(source: &str, at: usize) -> bool {
+    let rest = &source[at..];
+    let path_end = rest
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':' || c == '.'))
+        .unwrap_or(rest.len());
+    let path = &rest[..path_end];
+    let takes_token = match path {
+        ".output" | ".status" | "call_sync" | "draugr::run" => true,
+        p => p.strip_prefix("eitri::fs::").is_some_and(|name| {
+            !name.is_empty() && !name.contains(':') && !name.ends_with("_async")
+        }),
+    };
+    let Some(args) = rest[path_end..].strip_prefix('(') else {
+        return false;
+    };
+    let mut depth = 0usize;
+    let first_end = args
+        .char_indices()
+        .find(|&(_, c)| match c {
+            '(' | '[' | '{' => {
+                depth += 1;
+                false
+            }
+            ')' | ']' | '}' if depth > 0 => {
+                depth -= 1;
+                false
+            }
+            ')' | ',' => depth == 0,
+            _ => false,
+        })
+        .map_or(args.len(), |(i, _)| i);
+    let first = args[..first_end].trim();
+    takes_token && !is_token_name(first)
 }
 
 /// The async form's name where it is not `NAME_async`.

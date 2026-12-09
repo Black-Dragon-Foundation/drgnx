@@ -94,7 +94,9 @@ the edits that do not overlap and checks the tree again.
   then follow in the next round, as the callers of any changed function do.
 - **What it never edits.** A span that comes from a macro expansion, and code that this target does not compile
   (`#[cfg(target_os = "macos")]`: clippy never sees it). Both are listed in the report with the rule's pattern's line.
-  A second run on the same tree changes nothing.
+  In code this target does not compile, the `blocking` rule reads the call's text: a call that already passes a
+  token's name first (`b`, `b2`, …), an async form, and a helper that takes no token are not listed. A second run on
+  the same tree changes nothing.
 - **The report.** `target/fix-report.json` and the same as text: for each site rewritten the rule, file and line, and
   for each site left the rule, file, line and the reason; each follow-on and its verdict; every error that the last
   check still has, with its file and line. The exit code is 1 when such an error is left, else 0 (always 0 with

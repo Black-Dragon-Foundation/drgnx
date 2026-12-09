@@ -311,6 +311,31 @@ fn a_cfg_macos_site_is_reported_not_rewritten() {
     );
 }
 
+/// The `blocking` rule's sites in code this target does not compile: a call that already has the token, an async
+/// form or a helper that takes no token is no site; a call that lacks it is one, by its line.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_inactive_call_that_has_its_token_is_no_site() {
+    let (text, report) = run_blocking("blocking/inactive");
+    assert_eq!(text, expected("blocking/inactive"));
+    let lines: Vec<usize> = report
+        .left
+        .iter()
+        .map(|(rule, file, line, why)| {
+            assert_eq!(
+                (rule.as_str(), file.as_path(), why.as_str()),
+                (
+                    "blocking",
+                    Path::new("src/lib.rs"),
+                    "not compiled on this target"
+                )
+            );
+            *line
+        })
+        .collect();
+    assert_eq!(lines, [35, 36, 37], "{report:?}");
+}
+
 /// The `blocking` rule on a case: the file after it, and the report.
 fn run_blocking(case: &str) -> (String, super::Report) {
     let dir = copy_case(case);
