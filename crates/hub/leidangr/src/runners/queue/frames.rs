@@ -1249,17 +1249,17 @@ impl Queue {
         eitri::fs::rename(b, &part, file(""))
     }
 
-    /// The second transition of a requeue whose job's suite reads rows (the first kept and read attempt N's LOG on the
-    /// queue's file thread): the rows it shows are recorded, so the next attempt runs only the rest; with every listed row
-    /// done the job ends from them, judged as a finish is; else it goes back to the queue for WHY. A job that moved on
-    /// meanwhile (stopped, ended, another attempt) changes nothing. The outcomes are this transition's own: they go out
-    /// with its batch, after the ack of the rows' write and the transition, never at a later tick.
+    /// The second transition of a requeue of JOB's attempt N whose job's suite reads rows (the first kept and read the
+    /// attempt's LOG on the queue's file thread): the rows it shows are recorded, so the next attempt runs only the rest;
+    /// with every listed row done the job ends from them, judged as a finish is; else it goes back to the queue for WHY.
+    /// A job that moved on meanwhile (stopped, ended, another attempt) changes nothing. The outcomes are this
+    /// transition's own: they go out with its batch, after the ack of the rows' write and the transition, never at a
+    /// later tick.
     fn requeued_with_rows(
         &self,
         b: &saman::Blocking,
         st: &mut Core,
-        job: &str,
-        n: u32,
+        (job, n): (&str, u32),
         suite: &Suite,
         why: jb::Requeue,
         log: &[u8],
@@ -2063,7 +2063,7 @@ impl Queue {
                         },
                         Some(Box::new(
                             move |b: &saman::Blocking, q: &Queue, st: &mut Core, log: Vec<u8>| {
-                                q.requeued_with_rows(b, st, &job, n, &suite, why, &log)
+                                q.requeued_with_rows(b, st, (&job, n), &suite, why, &log)
                             },
                         )),
                     );

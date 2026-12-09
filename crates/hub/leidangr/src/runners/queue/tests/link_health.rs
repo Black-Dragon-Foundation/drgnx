@@ -198,8 +198,14 @@ fn a_runner_jobs_log_is_pushed() {
         };
         let log = dir.path().join("x1").join("log");
         let (fq, l) = (Arc::clone(&*q), log.clone());
-        crate::blocking(move |b| fq.feed().subscribe(b, 7, "x1", &l, 0, None, sink))
-            .expect("a subscription");
+        crate::blocking(move |b| {
+            fq.feed().subscribe(
+                crate::exec::feed::Follow::new(b, 7, "x1", &l, 0),
+                None,
+                sink,
+            )
+        })
+        .expect("a subscription");
         let (route, rr) = (q.route(), r.clone());
         let written = crate::blocking(move |b| {
             route.write_log(b, "r1", &rr, 0, 1_700_000_000_000, b"hello\n")

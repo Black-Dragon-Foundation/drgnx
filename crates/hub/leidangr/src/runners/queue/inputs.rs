@@ -514,7 +514,7 @@ impl Queue {
                     return vec![];
                 }
                 Cost::Never(_) => {}
-                Cost::Way(w, _) => self.start_way(b, st, q, i, &k, w, now),
+                Cost::Way(w, _) => self.start_way(b, st, q, i, (&k, w), now),
             }
             waits.push(i.view.name.clone());
         }
@@ -562,8 +562,7 @@ impl Queue {
         st: &mut Core,
         q: &QJob,
         i: &Input,
-        k: &CopyId,
-        w: Way,
+        (k, w): (&CopyId, Way),
         now: u64,
     ) {
         if !self.want(b, st, q, k, now) {

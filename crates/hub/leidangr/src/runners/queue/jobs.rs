@@ -17,7 +17,7 @@ impl Queue {
         for (id, e) in fx {
             // the effect is in the store's outbox since the commit that caused it: carried out, it is acknowledged
             let carried = e.clone();
-            self.carry_one(b, st, &id, e, told, now, out);
+            self.carry_one(b, st, (&id, e), told, now, out);
             if let Err(err) = st.store.settle(&id, &carried) {
                 tracing::warn!(
                     "runners: job {id}: its effect is not acknowledged: {}",
@@ -32,8 +32,7 @@ impl Queue {
         &self,
         b: &saman::Blocking,
         st: &mut Core,
-        id: &str,
-        e: jb::Effect,
+        (id, e): (&str, jb::Effect),
         told: Option<&str>,
         now: u64,
         out: &mut Vec<Outcome>,
@@ -297,8 +296,7 @@ impl Queue {
         st: &mut Core,
         id: &str,
         runner: &str,
-        verdict: forseti::Verdict,
-        failure: Option<jb::Failure>,
+        (verdict, failure): (forseti::Verdict, Option<jb::Failure>),
         now: u64,
     ) {
         let mut fx = st.apply(

@@ -371,6 +371,9 @@ fn lock(m: &Mutex<State>) -> MutexGuard<'_, State> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Loading;
 
+/// A root's function breakpoints, and each file's breakpoints as the gutter has them ([`Debug::bp_lists`]).
+pub type BpLists = (Vec<Value>, Vec<(String, Vec<Value>)>);
+
 impl std::fmt::Display for Loading {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("the breakpoints are still loading")
@@ -784,7 +787,7 @@ impl Debug {
     }
 
     /// ROOT's function breakpoints, and each file's breakpoints as the gutter has them (files in path order).
-    pub fn bp_lists(&self, root: &str) -> Result<(Vec<Value>, Vec<(String, Vec<Value>)>), Loading> {
+    pub fn bp_lists(&self, root: &str) -> Result<BpLists, Loading> {
         self.store(root, |s| {
             let files = s
                 .paths()

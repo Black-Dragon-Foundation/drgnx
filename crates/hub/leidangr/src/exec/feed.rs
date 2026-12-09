@@ -38,6 +38,34 @@ pub enum Delivery {
 /// Where a subscriber's events go: its connection.
 pub type Sink = Box<dyn Fn(&FeedEvent) -> Delivery + Send + Sync>;
 
+/// What a subscription follows ([`LogFeed::subscribe`]): connection CONN follows job JOB's log, kept at PATH, from byte
+/// AT, read on a thread that may block (B).
+pub struct Follow<'a> {
+    pub b: &'a saman::Blocking,
+    pub conn: u64,
+    pub job: &'a str,
+    pub path: &'a Path,
+    pub at: u64,
+}
+
+impl<'a> Follow<'a> {
+    pub fn new(
+        b: &'a saman::Blocking,
+        conn: u64,
+        job: &'a str,
+        path: &'a Path,
+        at: u64,
+    ) -> Follow<'a> {
+        Follow {
+            b,
+            conn,
+            job,
+            path,
+            at,
+        }
+    }
+}
+
 /// Where a subscription starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Subscribed {
@@ -215,19 +243,22 @@ impl LogFeed {
         }
     }
 
-    /// Connection CONN follows job JOB's log, kept at PATH, from byte AT: the bytes so far are queued first, then each
-    /// write follows ([`LogFeed::wrote`]). ENDED: how the job ended, when it did: the rest and the end go at once and no
-    /// subscription is kept. A start below the first byte the hub holds starts there and says so.
+    /// The subscription F ([`Follow`]): the bytes so far are queued first, then each write follows
+    /// ([`LogFeed::wrote`]). ENDED: how the job ended, when it did: the rest and the end go at once and no subscription
+    /// is kept. A start below the first byte the hub holds starts there and says so.
     pub fn subscribe(
         &self,
-        b: &saman::Blocking,
-        conn: u64,
-        job: &str,
-        path: &Path,
-        at: u64,
+        f: Follow<'_>,
         ended: Option<ExecStatus>,
         sink: Sink,
     ) -> Result<Subscribed, villa::Error> {
+        let Follow {
+            b,
+            conn,
+            job,
+            path,
+            at,
+        } = f;
         let len = std::fs::metadata(path).map_or(0, |m| m.len());
         let first = super::logbytes::first_of(b, path);
         let (from, pruned) = if at < first {
@@ -385,7 +416,8 @@ mod tests {
             let feed = LogFeed::default();
             let log = dir.path().join("log");
             let p = Probe::new(false);
-            feed.subscribe(b, 1, "j1", &log, 0, None, p.sink()).unwrap();
+            feed.subscribe(Follow::new(b, 1, "j1", &log, 0), None, p.sink())
+                .unwrap();
             let write = lines(2048);
             let to = append(b, &log, &write);
             feed.wrote(b, "j1", 1, &log, to, 5);
@@ -401,7 +433,7 @@ mod tests {
 
             let long = dir.path().join("long");
             let q = Probe::new(false);
-            feed.subscribe(b, 1, "j2", &long, 0, None, q.sink())
+            feed.subscribe(Follow::new(b, 1, "j2", &long, 0), None, q.sink())
                 .unwrap();
             let line = vec![b'a'; 100 * 1024];
             let to = append(b, &long, &line);
@@ -422,7 +454,8 @@ mod tests {
             let feed = LogFeed::default();
             let log = dir.path().join("log");
             let p = Probe::new(false);
-            feed.subscribe(b, 1, "j1", &log, 0, None, p.sink()).unwrap();
+            feed.subscribe(Follow::new(b, 1, "j1", &log, 0), None, p.sink())
+                .unwrap();
             let mut write = vec![b'a'; CHUNK - 1];
             write.extend_from_slice("é".as_bytes());
             write.extend_from_slice(b"bbbbbbbbbb");
@@ -446,7 +479,7 @@ mod tests {
         let feed = LogFeed::default();
         let log = dir.path().join("log");
         let p = Probe::new(true);
-        feed.subscribe(b, 1, "j1", &log, 0, None, p.sink()).unwrap();
+        feed.subscribe(Follow::new(b,1, "j1", &log, 0), None,p.sink()).unwrap();
         let mut end = 0;
         for _ in 0..300 {
             end = append(b, &log, b"line\n");
@@ -493,7 +526,9 @@ mod tests {
             append(b, &log, &lines(82));
             hlaup::write(&dir.path().join("log.first"), "4096").unwrap();
             let p = Probe::new(false);
-            let s = feed.subscribe(b, 1, "j1", &log, 0, None, p.sink()).unwrap();
+            let s = feed
+                .subscribe(Follow::new(b, 1, "j1", &log, 0), None, p.sink())
+                .unwrap();
             assert_eq!(
                 s,
                 Subscribed {
@@ -505,7 +540,11 @@ mod tests {
             assert_eq!(first.from, 4096);
             // at the first byte or above: nothing pruned
             let s = feed
-                .subscribe(b, 2, "j1", &log, 5000, None, Probe::new(false).sink())
+                .subscribe(
+                    Follow::new(b, 2, "j1", &log, 5000),
+                    None,
+                    Probe::new(false).sink(),
+                )
                 .unwrap();
             assert_eq!(
                 s,
@@ -527,7 +566,9 @@ mod tests {
             let log = dir.path().join("log");
             append(b, &log, b"zero\none\ntwo\n");
             let p = Probe::new(false);
-            let s = feed.subscribe(b, 1, "j1", &log, 5, None, p.sink()).unwrap();
+            let s = feed
+                .subscribe(Follow::new(b, 1, "j1", &log, 5), None, p.sink())
+                .unwrap();
             assert_eq!(s.from, 5);
             assert_eq!(p.text(), "one\ntwo\n");
             let end = append(b, &log, b"three\n");
@@ -548,8 +589,12 @@ mod tests {
             let log = dir.path().join("log");
             append(b, &log, b"one\ntwo\n");
             let p = Probe::new(false);
-            feed.subscribe(b, 1, "j1", &log, 4, Some(ExecStatus::Done), p.sink())
-                .unwrap();
+            feed.subscribe(
+                Follow::new(b, 1, "j1", &log, 4),
+                Some(ExecStatus::Done),
+                p.sink(),
+            )
+            .unwrap();
             let got = p.events();
             assert!(
                 matches!(&got[0], FeedEvent::Chunk(c) if c.text == "two\n"),
@@ -577,7 +622,8 @@ mod tests {
             let feed = LogFeed::default();
             let log = dir.path().join("log");
             let p = Probe::new(false);
-            feed.subscribe(b, 1, "j1", &log, 0, None, p.sink()).unwrap();
+            feed.subscribe(Follow::new(b, 1, "j1", &log, 0), None, p.sink())
+                .unwrap();
             let end = append(b, &log, b"last\n");
             feed.ended(b, "j1", &log, end, ExecStatus::Done);
             let got = p.events();
@@ -602,12 +648,16 @@ mod tests {
             let feed = LogFeed::default();
             let log = dir.path().join("log");
             let (a, b) = (Probe::new(false), Probe::new(true));
-            feed.subscribe(b2, 1, "j1", &log, 0, None, a.sink())
+            feed.subscribe(Follow::new(b2, 1, "j1", &log, 0), None, a.sink())
                 .unwrap();
-            feed.subscribe(b2, 1, "j2", &log, 0, None, b.sink())
+            feed.subscribe(Follow::new(b2, 1, "j2", &log, 0), None, b.sink())
                 .unwrap();
-            feed.subscribe(b2, 2, "j1", &log, 0, None, Probe::new(false).sink())
-                .unwrap();
+            feed.subscribe(
+                Follow::new(b2, 2, "j1", &log, 0),
+                None,
+                Probe::new(false).sink(),
+            )
+            .unwrap();
             assert_eq!(feed.count(1), 2);
             feed.closed(1);
             assert_eq!(feed.count(1), 0);

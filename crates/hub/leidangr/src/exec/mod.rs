@@ -1634,7 +1634,8 @@ impl Runner {
         // the feed reads the log's bytes: on a blocking thread
         let (q, job, p) = (i.queue.clone(), id.to_string(), path.clone());
         let subscribed = crate::clock::blocking(move |b| {
-            q.feed().subscribe(b, conn, &job, &p, at, status, sink)
+            q.feed()
+                .subscribe(feed::Follow::new(b, conn, &job, &p, at), status, sink)
         })
         .await
         .and_then(|r| r)

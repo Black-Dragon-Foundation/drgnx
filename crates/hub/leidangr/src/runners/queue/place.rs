@@ -940,7 +940,7 @@ impl Queue {
                 t.starts.push(id);
             }
             Placed::There(name, e, warm) => {
-                self.offer(b, st, job, eff, (&name, e, warm), now, &mut t.outcomes)
+                self.offer(b, st, (job, eff), (&name, e, warm), now, &mut t.outcomes)
             }
             Placed::Wait(r) => {
                 let each = Self::refusals(st, job, &q, &all, &off, &seen, &r);
@@ -1008,14 +1008,14 @@ impl Queue {
         busy.then(|| Why::Drain(on.clone()))
     }
 
-    /// Offers JOB to runner NAME, where it is expected to take EXPECTED_S (from a WARM start or not): a new attempt
-    /// with a nonce. Until the runner's next `ready`, its budget counts the job's need as taken.
+    /// Offers JOB (at its effective priority EFF) to runner NAME, where it is expected to take EXPECTED_S (from a WARM
+    /// start or not): a new attempt with a nonce. Until the runner's next `ready`, its budget counts the job's need as
+    /// taken.
     fn offer(
         &self,
         b: &saman::Blocking,
         st: &mut Core,
-        job: &Job,
-        eff: Priority,
+        (job, eff): (&Job, Priority),
         (name, expected_s, warm): (&str, f64, bool),
         now: u64,
         out: &mut Vec<Outcome>,

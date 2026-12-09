@@ -36,7 +36,7 @@ fn stamp_of(b: &saman::Blocking, tools: &[&Path]) -> String {
 /// [`env_stamp`] for a task of the hub: it runs the tools and waits for them, so it runs on a blocking thread, never on
 /// a worker.
 pub async fn env_stamp_ready() -> String {
-    crate::clock::blocking(move |b| env_stamp(b))
+    crate::clock::blocking(env_stamp)
         .await
         .unwrap_or_else(|_| "none\nnone".into())
 }

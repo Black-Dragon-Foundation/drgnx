@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use skyggna::inline::{Inline, Var};
+use skyggna::inline::{At, Inline, Var};
 
 fn p95(mut v: Vec<Duration>) -> Duration {
     v.sort();
@@ -56,13 +56,17 @@ fn debug_inline() {
         let inline = Inline::new();
         let first = stund::real::instant();
         let set = skyggna::test_set();
-        let shown = inline.lines(b, &set, "bench.py", &text, stop, &vars, None);
+        let shown = inline.lines(At::new(b, &set, "bench.py", &text, stop), &vars, None);
         let first = first.elapsed();
         assert!(shown.len() >= 20, "{} lines shown", shown.len());
         let mut times = vec![];
         for i in 0..200u32 {
             let t = stund::real::instant();
-            let s = inline.lines(b, &set, "bench.py", &text, stop - (i % 20), &vars, None);
+            let s = inline.lines(
+                At::new(b, &set, "bench.py", &text, stop - (i % 20)),
+                &vars,
+                None,
+            );
             times.push(t.elapsed());
             std::hint::black_box(s);
         }

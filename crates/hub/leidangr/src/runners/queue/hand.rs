@@ -563,6 +563,8 @@ impl Queue {
         now: u64,
     ) {
         let (id, runner) = (id.to_string(), runner.to_string());
-        self.hand(move |b, q, st| q.ended_on_runner_in(b, st, &id, &runner, verdict, failure, now))
+        self.hand(move |b, q, st| {
+            q.ended_on_runner_in(b, st, &id, &runner, (verdict, failure), now)
+        })
     }
 }

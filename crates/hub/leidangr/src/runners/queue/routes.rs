@@ -124,7 +124,7 @@ impl Route for QRoute {
         let route = q.routes.find(runner, r)?;
         let path = path_of(&q, r, route.late)?;
         let appended = if route.keyed {
-            self.write_keyed(b, runner, r, &path, offset, at_ms, bytes)?
+            self.write_keyed(b, runner, r, (&path, offset), at_ms, bytes)?
         } else {
             append_timed(b, &path, offset, at_ms, bytes)
         };
@@ -141,14 +141,13 @@ impl Route for QRoute {
 }
 
 impl QRoute {
-    /// A keyed attempt's chunk through its redactor into the copy at PATH; its time is noted as any chunk's.
+    /// A keyed attempt's chunk through its redactor into the copy at PATH, at OFFSET; its time is noted as any chunk's.
     fn write_keyed(
         &self,
         b: &saman::Blocking,
         runner: &str,
         r: &JobRef,
-        path: &std::path::Path,
-        offset: u64,
+        (path, offset): (&std::path::Path, u64),
         at_ms: u64,
         bytes: &[u8],
     ) -> Option<std::io::Result<Appended>> {

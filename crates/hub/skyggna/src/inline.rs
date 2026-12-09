@@ -51,6 +51,34 @@ pub struct Shown {
     pub changed: Vec<(usize, usize)>,
 }
 
+/// Where [`Inline::lines`] looks: the file PATH (its TEXT) stopped at LINE (1-based), read with the grammars of SET, on a
+/// thread that may block (B: a fetched pack's worker walks the tree).
+pub struct At<'a> {
+    pub b: &'a saman::Blocking,
+    pub set: &'a Arc<ParserSet>,
+    pub path: &'a str,
+    pub text: &'a str,
+    pub line: u32,
+}
+
+impl<'a> At<'a> {
+    pub fn new(
+        b: &'a saman::Blocking,
+        set: &'a Arc<ParserSet>,
+        path: &'a str,
+        text: &'a str,
+        line: u32,
+    ) -> At<'a> {
+        At {
+            b,
+            set,
+            path,
+            text,
+            line,
+        }
+    }
+}
+
 /// The parse cache and each session's last values.
 #[derive(Default)]
 pub struct Inline {
@@ -140,18 +168,21 @@ impl Inline {
         Some(tree)
     }
 
-    /// The values to show in PATH (its TEXT) stopped at LINE (1-based) with VARS; BEFORE: the session's values at its
-    /// previous stop (none: nothing is marked changed).
+    /// The values to show at AT with VARS; BEFORE: the session's values at its previous stop (none: nothing is marked
+    /// changed).
     pub fn lines(
         &self,
-        b2: &saman::Blocking,
-        set: &Arc<ParserSet>,
-        path: &str,
-        text: &str,
-        line: u32,
+        at: At<'_>,
         vars: &[Var],
         before: Option<&HashMap<String, String>>,
     ) -> Vec<Shown> {
+        let At {
+            b: b2,
+            set,
+            path,
+            text,
+            line,
+        } = at;
         let (lang, _) = hrafn::classify(path, text.as_bytes());
         let row = line.saturating_sub(1) as usize;
         let found = if lang == hrafn::Lang::Text
@@ -307,7 +338,7 @@ impl Inline {
         drop(last);
         let shown = match path.map(|p| (p, eitri::fs::read_to_string(b, p))) {
             Some((p, Ok(text))) if line > 0 => {
-                self.lines(b, set, p, &text, line, &vars, before.as_ref())
+                self.lines(At::new(b, set, p, &text, line), &vars, before.as_ref())
             }
             _ => vec![],
         };
