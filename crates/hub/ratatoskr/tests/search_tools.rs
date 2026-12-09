@@ -575,7 +575,7 @@ fn a_worktree_root_answers_from_its_view() {
         assert!(!usages(&u).contains(&"src/branch.rs".to_string()), "{u}");
         let m = call(&mut c, 6, "search/map", json!({"root": wt}));
         assert!(m["result"]["fresh"]["view"]["worktree"].is_string(), "{m}");
-        hub.end(b);
+        hub.end(b2);
     })
     .unwrap();
 }

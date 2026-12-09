@@ -820,7 +820,7 @@ fn query_in_a_worktree_answers_from_its_view() {
                 "{id}: {b}"
             );
         }
-        hub.end(b);
+        hub.end(b2);
     })
     .unwrap();
 }
@@ -1074,7 +1074,7 @@ fn an_answer_over_a_pending_tree_diff_is_incomplete() {
             b["result"]["epoch"].as_u64() >= first["result"]["epoch"].as_u64(),
             "{b}"
         );
-        hub.end(b);
+        hub.end(b2);
     })
     .unwrap();
 }
