@@ -422,7 +422,7 @@ fn a_faulting_or_spinning_grammar_costs_the_worker_for_a_find_and_a_scan_too() {
         let (mut w, pids) = worker("loopy", "loopy", lib, sha, fixture_init());
         w.request_deadline = Duration::from_secs(2);
         assert!(
-            matches!(w.scan("{\"a\": 1}", 0), Err(WorkerError::File(m)) if m.contains("no answer"))
+            matches!(w.scan(b, "{\"a\": 1}", 0), Err(WorkerError::File(m)) if m.contains("no answer"))
         );
         assert!(saman::lock(&pids).iter().all(|p| !alive(*p)));
     })

@@ -74,79 +74,85 @@ async fn status(link: &Link, proj: &Path) -> StatusAnswer {
 /// and the read that follows says what the change was (paused by the user).
 #[test]
 fn erindi_follows_a_bus_change_of_the_real_hub() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        let (root, proj, _hub) = machine();
-        let link = Link::open_at(
-            root.socket(),
-            Opts::default(),
-            &saman::Handle::current().unwrap(),
-        );
-        until(&link, "the link is ready", State::is_ready).await;
-        // the first read opens the index and names it: the id is the hub's own
-        let first = status(&link, &proj).await;
-        let store = format!("hrafn-state/{}", first.id);
-        let changes = RefCell::new(link.follow(&[store.as_str()]));
-        match next(&changes, "the resync to the head").await {
-            Delivery::Resync(r) => assert_eq!(r.store, StoreId::from(store.as_str())),
-            other => panic!("the first delivery is a resync to the head: {other:?}"),
-        }
-        let paused: Value = link
-            .call("search/pause", &json!({ "root": proj }), CALL)
-            .await
-            .unwrap();
-        assert!(paused["roots"].is_array(), "{paused}");
-        match next(&changes, "the one change of the pause").await {
-            Delivery::Change(c) => {
-                assert_eq!(c.store, StoreId::from(store.as_str()));
-                match c.delta {
-                    Delta::State { roots } => assert!(roots.contains(&first.id), "{roots:?}"),
-                    other => panic!("a state change names its roots: {other:?}"),
-                }
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+            let (root, proj, _hub) = machine(b);
+            let link = Link::open_at(
+                root.socket(),
+                Opts::default(),
+                &saman::Handle::current().unwrap(),
+            );
+            until(&link, "the link is ready", State::is_ready).await;
+            // the first read opens the index and names it: the id is the hub's own
+            let first = status(&link, &proj).await;
+            let store = format!("hrafn-state/{}", first.id);
+            let changes = RefCell::new(link.follow(&[store.as_str()]));
+            match next(&changes, "the resync to the head").await {
+                Delivery::Resync(r) => assert_eq!(r.store, StoreId::from(store.as_str())),
+                other => panic!("the first delivery is a resync to the head: {other:?}"),
             }
-            other => panic!("a pause is one change: {other:?}"),
-        }
-        let after = status(&link, &proj).await;
-        assert_eq!(after.id, first.id, "the id does not change");
-        assert!(
-            matches!(
-                after.state,
-                IndexState::Paused {
-                    why: PauseWhy::User,
-                    ..
+            let paused: Value = link
+                .call("search/pause", &json!({ "root": proj }), CALL)
+                .await
+                .unwrap();
+            assert!(paused["roots"].is_array(), "{paused}");
+            match next(&changes, "the one change of the pause").await {
+                Delivery::Change(c) => {
+                    assert_eq!(c.store, StoreId::from(store.as_str()));
+                    match c.delta {
+                        Delta::State { roots } => assert!(roots.contains(&first.id), "{roots:?}"),
+                        other => panic!("a state change names its roots: {other:?}"),
+                    }
                 }
-            ),
-            "{:?}",
-            after.state
-        );
+                other => panic!("a pause is one change: {other:?}"),
+            }
+            let after = status(&link, &proj).await;
+            assert_eq!(after.id, first.id, "the id does not change");
+            assert!(
+                matches!(
+                    after.state,
+                    IndexState::Paused {
+                        why: PauseWhy::User,
+                        ..
+                    }
+                ),
+                "{:?}",
+                after.state
+            );
+        })
     })
+    .unwrap()
 }
 
 /// A hub that stops puts the link in its backoff with a typed reason, and the hub that starts again is dialled and
 /// answers: the editor never restarts for it.
 #[test]
 fn the_link_waits_in_backoff_while_the_real_hub_is_down_and_dials_it_again() {
-    saman::Executor::new(2).unwrap().block_on(async {
-        let (root, proj, mut hub) = machine();
-        let link = Link::open_at(
-            root.socket(),
-            Opts::default(),
-            &saman::Handle::current().unwrap(),
-        );
-        until(&link, "the link is ready", State::is_ready).await;
-        let id = status(&link, &proj).await.id;
-        hub.term();
-        assert!(hub.wait_exit().success());
-        until(&link, "the link waits to dial again", |s| {
-            matches!(s, State::Backoff { .. })
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async {
+            let (root, proj, mut hub) = machine(b);
+            let link = Link::open_at(
+                root.socket(),
+                Opts::default(),
+                &saman::Handle::current().unwrap(),
+            );
+            until(&link, "the link is ready", State::is_ready).await;
+            let id = status(&link, &proj).await.id;
+            hub.term();
+            assert!(hub.wait_exit().success());
+            until(&link, "the link waits to dial again", |s| {
+                matches!(s, State::Backoff { .. })
+            })
+            .await;
+            let mut second = Hub::start(&root, 2);
+            second.wait_ready(b, &root.socket());
+            until(&link, "the link is ready again", State::is_ready).await;
+            assert_eq!(
+                status(&link, &proj).await.id,
+                id,
+                "the same index, after the restart"
+            );
         })
-        .await;
-        let mut second = Hub::start(&root, 2);
-        second.wait_ready(&root.socket());
-        until(&link, "the link is ready again", State::is_ready).await;
-        assert_eq!(
-            status(&link, &proj).await.id,
-            id,
-            "the same index, after the restart"
-        );
     })
+    .unwrap()
 }

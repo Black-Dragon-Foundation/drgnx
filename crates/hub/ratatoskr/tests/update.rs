@@ -293,7 +293,7 @@ impl Host for Fake {
             return None;
         }
         Some(HubNow {
-            commit: self.current_commit(),
+            commit: self.current_commit(b),
             build_id: None,
             busy: if self.busy_looks.get() > 0 {
                 vec!["s1".into(), "s2".into()]
@@ -350,7 +350,7 @@ impl Host for Fake {
                 .says_commit
                 .borrow()
                 .clone()
-                .unwrap_or_else(|| self.current_commit()),
+                .unwrap_or_else(|| self.current_commit(b)),
             build_id: None,
             surprises: vec![],
         })

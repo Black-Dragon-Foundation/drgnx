@@ -195,14 +195,14 @@ fn append(b: &saman::Blocking, root: &Path, rel: &str, text: &str) {
 #[test]
 #[ignore = "timing: edit to fresh vector, the query with dirty chunks, the engine's cold start (a GPU and the engine)"]
 fn edit_to_vector_and_engine_start() {
-    saman::Executor::new(4).unwrap().block_on(async move {
+    saman::entry(|b| saman::Executor::new(4).unwrap().block_on(async move {
         let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let root = home.path().join("src/hrafn");
         std::fs::create_dir_all(&root).unwrap();
-        let files = corpus(&root);
+        let files = corpus(b, &root);
         let e = engine();
         let p = Project::open(ProjectSpec {
-            door: norn::project::Door::in_dir(state.path()),
+            door: norn::project::Door::in_dir(b, state.path()),
             root: root.clone(),
             caches: ratatoskr::search::caches::Caches::new(state.path()),
             state: state.path().to_path_buf(),
@@ -264,7 +264,7 @@ fn edit_to_vector_and_engine_start() {
         // one edit: a new function saved, until a vector query finds it by meaning
         let target = "src/fresh.rs";
         let saved = stund::real::instant();
-        append(&root, target, NEW_FN);
+        append(b, &root, target, NEW_FN);
         let t1 = stund::real::instant();
         p.refresh_now().await.unwrap();
         let tier1 = t1.elapsed();
@@ -294,7 +294,7 @@ fn edit_to_vector_and_engine_start() {
         for n in [0usize, 1, 10, 100] {
             for _ in 0..n {
                 let rel = &files[next % files.len()];
-                append(
+                append(b,
                     &root,
                     rel,
                     &format!("\n/// A dirty function, number {next}.\npub fn dirty_{next}() -> u32 {{\n    {next}\n}}\n"),
@@ -332,5 +332,5 @@ fn edit_to_vector_and_engine_start() {
             p.pause().await.unwrap();
         }
         e.close().await;
-    })
+    })).unwrap()
 }

@@ -226,7 +226,7 @@ impl Drop for Hub {
             annall::done(self.ended.recv_timeout(FAILED_AFTER), "mod");
         }
         // a task held a thread of the hub's runtime: the test fails (a test that failed already keeps its own message)
-        if let Some(said) = stalled_in(&self.stalls)
+        if let Some(said) = stalled_in(b, &self.stalls)
             && !self.stalls_expected
             && !std::thread::panicking()
         {

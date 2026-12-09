@@ -239,110 +239,123 @@ impl Source for Gated {
 /// 27a. After a ref moved, only the commits it added are read; with nothing new nothing is.
 #[test]
 fn a_moved_ref_indexes_only_new_commits() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let state = tempfile::tempdir().unwrap();
-        let r = Repo::new();
-        for i in 0..3 {
-            r.file("a.txt", &format!("version {i}\n"), &format!("edit {i}"));
-        }
-        let (h, f) = (open_history(&r, state.path()), filter(&r));
-        let rep = h.sync(&f, T0, None).await.unwrap();
-        assert_eq!(rep.read, 3);
-        for i in 3..5 {
-            r.file("a.txt", &format!("version {i}\n"), &format!("edit {i}"));
-        }
-        let rep = h.sync(&f, T0, None).await.unwrap();
-        assert_eq!(rep.read, 2, "only the two new commits were read");
-        assert_eq!(
-            rep.listed, 2,
-            "and only they were listed: the old tips are left out"
-        );
-        assert_eq!(h.counts().await.unwrap().commits, 5);
-        assert_eq!(h.sync(&f, T0, None).await.unwrap().read, 0, "nothing moved");
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let state = tempfile::tempdir().unwrap();
+            let r = Repo::new(b);
+            for i in 0..3 {
+                r.file(b, "a.txt", &format!("version {i}\n"), &format!("edit {i}"));
+            }
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            let rep = h.sync(&f, T0, None).await.unwrap();
+            assert_eq!(rep.read, 3);
+            for i in 3..5 {
+                r.file(b, "a.txt", &format!("version {i}\n"), &format!("edit {i}"));
+            }
+            let rep = h.sync(&f, T0, None).await.unwrap();
+            assert_eq!(rep.read, 2, "only the two new commits were read");
+            assert_eq!(
+                rep.listed, 2,
+                "and only they were listed: the old tips are left out"
+            );
+            assert_eq!(h.counts().await.unwrap().commits, 5);
+            assert_eq!(h.sync(&f, T0, None).await.unwrap().read, 0, "nothing moved");
+        })
     })
+    .unwrap()
 }
 
 /// The hub's stop ends a project's history: its thread is joined, it answers no more, and a second end finds nothing to
 /// do.
 #[test]
 fn a_closed_history_answers_no_more() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let state = tempfile::tempdir().unwrap();
-        let r = Repo::new();
-        r.file("a.txt", "version 0\n", "edit 0");
-        let (h, f) = (open_history(&r, state.path()), filter(&r));
-        assert_eq!(h.sync(&f, T0, None).await.unwrap().read, 1);
-        h.close().await;
-        assert!(h.counts().await.is_err(), "the store's thread has ended");
-        h.close().await;
-        // the file is free: a history opened on it next has the only connection, and sees the row
-        let again = open_history(&r, state.path());
-        assert_eq!(again.counts().await.unwrap().commits, 1);
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let state = tempfile::tempdir().unwrap();
+            let r = Repo::new(b);
+            r.file(b, "a.txt", "version 0\n", "edit 0");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            assert_eq!(h.sync(&f, T0, None).await.unwrap().read, 1);
+            h.close().await;
+            assert!(h.counts().await.is_err(), "the store's thread has ended");
+            h.close().await;
+            // the file is free: a history opened on it next has the only connection, and sees the row
+            let again = open_history(b, &r, state.path());
+            assert_eq!(again.counts().await.unwrap().commits, 1);
+        })
     })
+    .unwrap()
 }
 
 /// 27a. §11's rules hold for history: an `ignore`d or `no-embed` file gets keyword rows and no vectors; a lock file
 /// has its name listed and no hunk at all.
 #[test]
 fn ignored_files_have_no_hunk_vectors() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let state = tempfile::tempdir().unwrap();
-        let caches = Caches::shared(state.path());
-        let r = Repo::new();
-        r.write(
-            ".drgnx/search.toml",
-            "ignore = [\"private/**\"]\nno-embed = [\"notes/**\"]\n",
-        );
-        r.write("src/lib.rs", "fn visibleword() {}\n");
-        r.write("private/p.txt", "ignoredword here\n");
-        r.write("notes/n.txt", "noembedword here\n");
-        r.write("Cargo.lock", "lockword = 1\n");
-        let sha = r.commit("add the files");
-        let (h, f) = (open_history(&r, state.path()), filter(&r));
-        h.sync(&f, T0, None).await.unwrap();
-        let texts = lacking(&h, &caches).await.join("\n");
-        assert!(texts.contains("visibleword"), "{texts}");
-        for word in ["ignoredword", "noembedword", "lockword"] {
-            assert!(!texts.contains(word), "{word} was to be embedded: {texts}");
-        }
-        for (word, hits) in [
-            ("visibleword", 1),
-            ("ignoredword", 1),
-            ("noembedword", 1),
-            ("lockword", 0),
-        ] {
-            let got = h.commits(&query(word), None).await.unwrap();
-            assert_eq!(got.len(), hits, "{word}: {got:?}");
-        }
-        let view = h.commit(&sha, None).await.unwrap().unwrap();
-        let lock = view.files.iter().find(|x| x.path == "Cargo.lock").unwrap();
-        assert_eq!(lock.treat, Treat::Names, "its name is listed");
-        assert!(view.hunks.iter().all(|x| x.path != "Cargo.lock"));
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let state = tempfile::tempdir().unwrap();
+            let caches = Caches::shared(state.path());
+            let r = Repo::new(b);
+            r.write(
+                b,
+                ".drgnx/search.toml",
+                "ignore = [\"private/**\"]\nno-embed = [\"notes/**\"]\n",
+            );
+            r.write(b, "src/lib.rs", "fn visibleword() {}\n");
+            r.write(b, "private/p.txt", "ignoredword here\n");
+            r.write(b, "notes/n.txt", "noembedword here\n");
+            r.write(b, "Cargo.lock", "lockword = 1\n");
+            let sha = r.commit(b, "add the files");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            let texts = lacking(&h, &caches).await.join("\n");
+            assert!(texts.contains("visibleword"), "{texts}");
+            for word in ["ignoredword", "noembedword", "lockword"] {
+                assert!(!texts.contains(word), "{word} was to be embedded: {texts}");
+            }
+            for (word, hits) in [
+                ("visibleword", 1),
+                ("ignoredword", 1),
+                ("noembedword", 1),
+                ("lockword", 0),
+            ] {
+                let got = h.commits(&query(word), None).await.unwrap();
+                assert_eq!(got.len(), hits, "{word}: {got:?}");
+            }
+            let view = h.commit(&sha, None).await.unwrap().unwrap();
+            let lock = view.files.iter().find(|x| x.path == "Cargo.lock").unwrap();
+            assert_eq!(lock.treat, Treat::Names, "its name is listed");
+            assert!(view.hunks.iter().all(|x| x.path != "Cargo.lock"));
+        })
     })
+    .unwrap()
 }
 
 /// 27a. A commit of 300 files keeps its whole file list, the hunks of the first 50, and says it cut.
 #[test]
 fn a_wide_commit_keeps_its_file_list_and_says_it_cut() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let state = tempfile::tempdir().unwrap();
-        let r = Repo::new();
-        for i in 0..300 {
-            r.write(&format!("w/f{i:03}.txt"), &format!("content {i}\n"));
-        }
-        let wide = r.commit("move everything");
-        let small = r.file("w/f000.txt", "content zero\n", "one file");
-        let (h, f) = (open_history(&r, state.path()), filter(&r));
-        h.sync(&f, T0, None).await.unwrap();
-        let view = h.commit(&wide, None).await.unwrap().unwrap();
-        assert_eq!(view.files.len(), 300, "the whole file list");
-        let mut paths: Vec<&str> = view.hunks.iter().map(|x| x.path.as_str()).collect();
-        paths.dedup();
-        assert_eq!(paths.len(), WIDE_KEEP, "the hunks of the first 50 files");
-        assert!(view.cut, "it says so");
-        let one = h.commit(&small, None).await.unwrap().unwrap();
-        assert!(!one.cut);
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let state = tempfile::tempdir().unwrap();
+            let r = Repo::new(b);
+            for i in 0..300 {
+                r.write(b, &format!("w/f{i:03}.txt"), &format!("content {i}\n"));
+            }
+            let wide = r.commit(b, "move everything");
+            let small = r.file(b, "w/f000.txt", "content zero\n", "one file");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            let view = h.commit(&wide, None).await.unwrap().unwrap();
+            assert_eq!(view.files.len(), 300, "the whole file list");
+            let mut paths: Vec<&str> = view.hunks.iter().map(|x| x.path.as_str()).collect();
+            paths.dedup();
+            assert_eq!(paths.len(), WIDE_KEEP, "the hunks of the first 50 files");
+            assert!(view.cut, "it says so");
+            let one = h.commit(&small, None).await.unwrap().unwrap();
+            assert!(!one.cut);
+        })
     })
+    .unwrap()
 }
 
 /// Non-whitespace characters of TEXT (the chunk budget's unit).
@@ -356,179 +369,201 @@ fn nws(text: &str) -> usize {
 /// and an oversized message is embedded as its first piece. Every key fills, and nothing is lacking after.
 #[test]
 fn an_oversized_hunk_and_message_are_split_under_the_budget() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let state = tempfile::tempdir().unwrap();
-        let caches = Caches::shared(state.path());
-        let r = Repo::new();
-        // no two pieces alike (a piece is a key once)
-        let line: String = (0..10_000).map(|i| format!("{i};")).collect();
-        // one long line in a file the rules embed (a `.min.js` is listed by name only)
-        r.write("data/table.txt", &format!("{line}\n"));
-        let body = "word ".repeat(8_000);
-        let sha = r.commit(&format!("ship the bundle\n\n{body}"));
-        let (h, f) = (open_history(&r, state.path()), filter(&r));
-        h.sync(&f, T0, None).await.unwrap();
-        let texts = lacking(&h, &caches).await;
-        let budget = hrafn::chunk::BUDGET;
-        for t in &texts {
-            assert!(
-                nws(t) <= budget,
-                "a text of {} over the budget {budget}",
-                nws(t)
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let state = tempfile::tempdir().unwrap();
+            let caches = Caches::shared(state.path());
+            let r = Repo::new(b);
+            // no two pieces alike (a piece is a key once)
+            let line: String = (0..10_000).map(|i| format!("{i};")).collect();
+            // one long line in a file the rules embed (a `.min.js` is listed by name only)
+            r.write(b, "data/table.txt", &format!("{line}\n"));
+            let body = "word ".repeat(8_000);
+            let sha = r.commit(b, &format!("ship the bundle\n\n{body}"));
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            let texts = lacking(&h, &caches).await;
+            let budget = hrafn::chunk::BUDGET;
+            for t in &texts {
+                assert!(
+                    nws(t) <= budget,
+                    "a text of {} over the budget {budget}",
+                    nws(t)
+                );
+            }
+            let hunk: usize = texts
+                .iter()
+                .filter(|t| !t.starts_with("ship the bundle"))
+                .map(|t| nws(t))
+                .sum();
+            assert_eq!(
+                hunk,
+                nws(&line) + 1,
+                "the hunk's pieces are the whole hunk (its `+` too)"
             );
-        }
-        let hunk: usize = texts
-            .iter()
-            .filter(|t| !t.starts_with("ship the bundle"))
-            .map(|t| nws(t))
-            .sum();
-        assert_eq!(
-            hunk,
-            nws(&line) + 1,
-            "the hunk's pieces are the whole hunk (its `+` too)"
-        );
-        assert!(
-            texts.iter().any(|t| t.starts_with("ship the bundle")),
-            "the message is embedded (its first piece)"
-        );
-        let view = h.commit(&sha, None).await.unwrap().unwrap();
-        assert_eq!(
-            view.body.trim(),
-            body.trim(),
-            "the store keeps the whole message"
-        );
-        fill(&h, &caches).await;
-        assert!(lacking(&h, &caches).await.is_empty(), "every key filled");
+            assert!(
+                texts.iter().any(|t| t.starts_with("ship the bundle")),
+                "the message is embedded (its first piece)"
+            );
+            let view = h.commit(&sha, None).await.unwrap().unwrap();
+            assert_eq!(
+                view.body.trim(),
+                body.trim(),
+                "the store keeps the whole message"
+            );
+            fill(&h, &caches).await;
+            assert!(lacking(&h, &caches).await.is_empty(), "every key filled");
+        })
     })
+    .unwrap()
 }
 
 /// 27a. A merge's message and file list are indexed, and its conflict resolution (the diff against both parents), not
 /// what the merge brought in from the side.
 #[test]
 fn a_merge_indexes_its_conflict_resolution() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let state = tempfile::tempdir().unwrap();
-        let r = Repo::new();
-        r.file("a.txt", "line1\nbase\nline3\n", "base");
-        r.ok(&["checkout", "-q", "-b", "side"]);
-        r.write("a.txt", "line1\nsideword\nline3\n");
-        r.write("side.txt", "sideonlyword\n");
-        r.commit("the side");
-        r.ok(&["checkout", "-q", "main"]);
-        r.file("a.txt", "line1\nmainword\nline3\n", "the main");
-        assert!(!r.git(&["merge", "-q", "side"]), "the merge must conflict");
-        r.write("a.txt", "line1\nresolvedword\nline3\n");
-        let merge = r.commit("merge the side");
-        let (h, f) = (open_history(&r, state.path()), filter(&r));
-        h.sync(&f, T0, None).await.unwrap();
-        let view = h.commit(&merge, None).await.unwrap().unwrap();
-        assert!(view.merge);
-        assert!(
-            view.files.iter().any(|x| x.path == "side.txt"),
-            "its file list"
-        );
-        let text: String = view.hunks.iter().map(|x| x.text.as_str()).collect();
-        assert!(text.contains("resolvedword"), "the resolution: {text}");
-        assert!(
-            !text.contains("sideonlyword"),
-            "not what the side brought: {text}"
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let state = tempfile::tempdir().unwrap();
+            let r = Repo::new(b);
+            r.file(b, "a.txt", "line1\nbase\nline3\n", "base");
+            r.ok(b, &["checkout", "-q", "-b", "side"]);
+            r.write(b, "a.txt", "line1\nsideword\nline3\n");
+            r.write(b, "side.txt", "sideonlyword\n");
+            r.commit(b, "the side");
+            r.ok(b, &["checkout", "-q", "main"]);
+            r.file(b, "a.txt", "line1\nmainword\nline3\n", "the main");
+            assert!(
+                !r.git(b, &["merge", "-q", "side"]),
+                "the merge must conflict"
+            );
+            r.write(b, "a.txt", "line1\nresolvedword\nline3\n");
+            let merge = r.commit(b, "merge the side");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            let view = h.commit(&merge, None).await.unwrap().unwrap();
+            assert!(view.merge);
+            assert!(
+                view.files.iter().any(|x| x.path == "side.txt"),
+                "its file list"
+            );
+            let text: String = view.hunks.iter().map(|x| x.text.as_str()).collect();
+            assert!(text.contains("resolvedword"), "the resolution: {text}");
+            assert!(
+                !text.contains("sideonlyword"),
+                "not what the side brought: {text}"
+            );
+        })
     })
+    .unwrap()
 }
 
 /// 27b. The same change on two branches, and under another path, is one vector: its second commit embeds no hunk text.
 #[test]
 fn a_cherry_pick_reuses_the_hunk_vector() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let state = tempfile::tempdir().unwrap();
-        let caches = Caches::shared(state.path());
-        let r = Repo::new();
-        r.file("README.txt", "a project\n", "start");
-        r.ok(&["checkout", "-q", "-b", "other"]);
-        // the message names no "cherryword": only hunk texts are counted below
-        let picked = r.file("lib/a.rs", "pub fn cherryword() {}\n", "add the function");
-        r.ok(&["checkout", "-q", "main"]);
-        r.ok(&["cherry-pick", &picked]);
-        r.file(
-            "other/a.rs",
-            "pub fn cherryword() {}\n",
-            "the same, elsewhere",
-        );
-        let (h, f) = (open_history(&r, state.path()), filter(&r));
-        h.sync(&f, T0, None).await.unwrap();
-        let id = ident("main");
-        let src = Gated::new(SourceKind::Embed, &id);
-        let cache = caches.get(&id).await.unwrap();
-        let mut slots = vec![Slot::new(
-            SourceChain::new(id.fp, vec![src.clone() as Arc<dyn Source>]),
-            cache,
-        )];
-        loop {
-            let b = h
-                .backfill(&mut slots, ratatoskr::clock::now(), 64)
-                .await
-                .unwrap();
-            if b.embedded == 0 {
-                break;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let state = tempfile::tempdir().unwrap();
+            let caches = Caches::shared(state.path());
+            let r = Repo::new(b);
+            r.file(b, "README.txt", "a project\n", "start");
+            r.ok(b, &["checkout", "-q", "-b", "other"]);
+            // the message names no "cherryword": only hunk texts are counted below
+            let picked = r.file(
+                b,
+                "lib/a.rs",
+                "pub fn cherryword() {}\n",
+                "add the function",
+            );
+            r.ok(b, &["checkout", "-q", "main"]);
+            r.ok(b, &["cherry-pick", &picked]);
+            r.file(
+                b,
+                "other/a.rs",
+                "pub fn cherryword() {}\n",
+                "the same, elsewhere",
+            );
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            let id = ident("main");
+            let src = Gated::new(SourceKind::Embed, &id);
+            let cache = caches.get(&id).await.unwrap();
+            let mut slots = vec![Slot::new(
+                SourceChain::new(id.fp, vec![src.clone() as Arc<dyn Source>]),
+                cache,
+            )];
+            loop {
+                let b = h
+                    .backfill(&mut slots, ratatoskr::clock::now(), 64)
+                    .await
+                    .unwrap();
+                if b.embedded == 0 {
+                    break;
+                }
             }
-        }
-        let n = src
-            .texts()
-            .iter()
-            .filter(|t| t.contains("cherryword"))
-            .count();
-        assert_eq!(n, 1, "one hunk vector for three commits: {:?}", src.texts());
+            let n = src
+                .texts()
+                .iter()
+                .filter(|t| t.contains("cherryword"))
+                .count();
+            assert_eq!(n, 1, "one hunk vector for three commits: {:?}", src.texts());
+        })
     })
+    .unwrap()
 }
 
 /// 27b. A commit no indexed ref reaches stays for 14 days, then goes; a vector only it used goes with it.
 #[test]
 fn a_rewritten_commit_drops_after_its_grace() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let state = tempfile::tempdir().unwrap();
-        let r = Repo::new();
-        r.file("a.txt", "one\n", "keep");
-        r.file("a.txt", "two\n", "to be rewritten away");
-        let (h, f) = (open_history(&r, state.path()), filter(&r));
-        h.sync(&f, T0, None).await.unwrap();
-        assert_eq!(h.counts().await.unwrap().commits, 2);
-        r.ok(&["reset", "-q", "--hard", "HEAD~1"]);
-        let day = 24 * 3600;
-        let rep = h.sync(&f, T0, None).await.unwrap();
-        assert_eq!(rep.dropped, 0, "not yet");
-        let rep = h.sync(&f, T0 + 13 * day, None).await.unwrap();
-        assert_eq!(rep.dropped, 0, "13 days: kept");
-        assert_eq!(h.counts().await.unwrap().commits, 2);
-        assert!(GRACE_SECS == 14 * day);
-        let rep = h.sync(&f, T0 + 15 * day, None).await.unwrap();
-        assert_eq!(rep.dropped, 1, "15 days: dropped");
-        assert_eq!(h.counts().await.unwrap().commits, 1);
-        assert!(!rep.removed_keys.is_empty(), "the vector only it used");
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let state = tempfile::tempdir().unwrap();
+            let r = Repo::new(b);
+            r.file(b, "a.txt", "one\n", "keep");
+            r.file(b, "a.txt", "two\n", "to be rewritten away");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            assert_eq!(h.counts().await.unwrap().commits, 2);
+            r.ok(b, &["reset", "-q", "--hard", "HEAD~1"]);
+            let day = 24 * 3600;
+            let rep = h.sync(&f, T0, None).await.unwrap();
+            assert_eq!(rep.dropped, 0, "not yet");
+            let rep = h.sync(&f, T0 + 13 * day, None).await.unwrap();
+            assert_eq!(rep.dropped, 0, "13 days: kept");
+            assert_eq!(h.counts().await.unwrap().commits, 2);
+            assert!(GRACE_SECS == 14 * day);
+            let rep = h.sync(&f, T0 + 15 * day, None).await.unwrap();
+            assert_eq!(rep.dropped, 1, "15 days: dropped");
+            assert_eq!(h.counts().await.unwrap().commits, 1);
+            assert!(!rep.removed_keys.is_empty(), "the vector only it used");
+        })
     })
+    .unwrap()
 }
 
 /// 27c. A function added, changed twice and removed, among commits that never touch it: exactly four commits, in order.
 #[test]
 fn a_symbol_life_names_its_add_change_and_remove() {
-    saman::Executor::new(2).unwrap().block_on(async move {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
         let state = tempfile::tempdir().unwrap();
-        let r = Repo::new();
+        let r = Repo::new(b);
         let body = |t: i32, o: i32| {
             format!(
                 "pub fn target() -> i32 {{\n    {t}\n}}\n\npub fn other() -> i32 {{\n    {o}\n}}\n"
             )
         };
-        let c1 = r.file("lib.rs", &body(1, 1), "add target");
-        r.file("lib.rs", &body(1, 2), "touch other");
-        let c3 = r.file("lib.rs", &body(2, 2), "change target");
-        r.file("lib.rs", &body(2, 3), "touch other again");
-        let c5 = r.file("lib.rs", &body(3, 3), "change target again");
-        let c6 = r.file(
+        let c1 = r.file(b, "lib.rs", &body(1, 1), "add target");
+        r.file(b, "lib.rs", &body(1, 2), "touch other");
+        let c3 = r.file(b, "lib.rs", &body(2, 2), "change target");
+        r.file(b, "lib.rs", &body(2, 3), "touch other again");
+        let c5 = r.file(b, "lib.rs", &body(3, 3), "change target again");
+        let c6 = r.file(b,
             "lib.rs",
             "pub fn other() -> i32 {\n    3\n}\n",
             "remove target",
         );
-        let (h, f) = (open_history(&r, state.path()), filter(&r));
+        let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
         h.sync(&f, T0, None).await.unwrap();
         let life = h
             .commits(
@@ -555,89 +590,102 @@ fn a_symbol_life_names_its_add_change_and_remove() {
             ]
         );
     })
+    })
+    .unwrap()
 }
 
 /// 27c and 27d. A file moved keeps its symbols' life (the move adds and removes nothing), and `path` follows the move.
 #[test]
 fn a_renamed_file_keeps_its_symbol_life() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let state = tempfile::tempdir().unwrap();
-        let r = Repo::new();
-        let text = |n: i32| format!("pub fn target() -> i32 {{\n    {n}\n}}\n");
-        let c1 = r.file("a.rs", &text(1), "add target");
-        r.ok(&["mv", "a.rs", "b.rs"]);
-        let c2 = r.commit("move a to b");
-        let c3 = r.file("b.rs", &text(2), "change target in its new place");
-        let (h, f) = (open_history(&r, state.path()), filter(&r));
-        h.sync(&f, T0, None).await.unwrap();
-        let life = h
-            .commits(
-                &CommitsQuery {
-                    symbol: Some("target".into()),
-                    k: 20,
-                    ..CommitsQuery::default()
-                },
-                None,
-            )
-            .await
-            .unwrap();
-        let got: Vec<(&str, Option<&str>)> = life
-            .iter()
-            .map(|c| (c.sha.as_str(), c.change.as_deref()))
-            .collect();
-        assert_eq!(
-            got,
-            vec![(c1.as_str(), Some("added")), (c3.as_str(), Some("changed"))],
-            "the move is no add and no remove"
-        );
-        let by_path = h
-            .commits(
-                &CommitsQuery {
-                    path: Some("b.rs".into()),
-                    k: 20,
-                    ..CommitsQuery::default()
-                },
-                None,
-            )
-            .await
-            .unwrap();
-        let shas: Vec<&str> = by_path.iter().map(|c| c.sha.as_str()).collect();
-        assert_eq!(
-            shas,
-            vec![c3.as_str(), c2.as_str(), c1.as_str()],
-            "newest first, through the move"
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let state = tempfile::tempdir().unwrap();
+            let r = Repo::new(b);
+            let text = |n: i32| format!("pub fn target() -> i32 {{\n    {n}\n}}\n");
+            let c1 = r.file(b, "a.rs", &text(1), "add target");
+            r.ok(b, &["mv", "a.rs", "b.rs"]);
+            let c2 = r.commit(b, "move a to b");
+            let c3 = r.file(b, "b.rs", &text(2), "change target in its new place");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            let life = h
+                .commits(
+                    &CommitsQuery {
+                        symbol: Some("target".into()),
+                        k: 20,
+                        ..CommitsQuery::default()
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+            let got: Vec<(&str, Option<&str>)> = life
+                .iter()
+                .map(|c| (c.sha.as_str(), c.change.as_deref()))
+                .collect();
+            assert_eq!(
+                got,
+                vec![(c1.as_str(), Some("added")), (c3.as_str(), Some("changed"))],
+                "the move is no add and no remove"
+            );
+            let by_path = h
+                .commits(
+                    &CommitsQuery {
+                        path: Some("b.rs".into()),
+                        k: 20,
+                        ..CommitsQuery::default()
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+            let shas: Vec<&str> = by_path.iter().map(|c| c.sha.as_str()).collect();
+            assert_eq!(
+                shas,
+                vec![c3.as_str(), c2.as_str(), c1.as_str()],
+                "newest first, through the move"
+            );
+        })
     })
+    .unwrap()
 }
 
 /// 27d. A commit "stop TEI at login" is the first answer to "why is TEI off".
 #[test]
 fn history_hits_the_commit_that_changed_a_phrase() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let state = tempfile::tempdir().unwrap();
-        let r = Repo::new();
-        r.file("web/login.html", "<form>login</form>\n", "add a login page");
-        let target = r.file("etc/units.conf", "tei = off\n", "stop TEI at login");
-        r.file("src/calc.rs", "fn offset() {}\n", "fix the offset");
-        r.file("README.txt", "a project\n", "tidy the readme");
-        let (h, f) = (open_history(&r, state.path()), filter(&r));
-        h.sync(&f, T0, None).await.unwrap();
-        let hits = h.commits(&query("why is TEI off"), None).await.unwrap();
-        assert_eq!(
-            hits.first().map(|c| c.sha.as_str()),
-            Some(target.as_str()),
-            "{hits:?}"
-        );
-        let first = &hits[0];
-        assert_eq!(first.subject, "stop TEI at login");
-        assert_eq!(first.author, "Tess");
-        assert!(
-            first
-                .hunk
-                .as_ref()
-                .is_some_and(|x| x.path == "etc/units.conf")
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let state = tempfile::tempdir().unwrap();
+            let r = Repo::new(b);
+            r.file(
+                b,
+                "web/login.html",
+                "<form>login</form>\n",
+                "add a login page",
+            );
+            let target = r.file(b, "etc/units.conf", "tei = off\n", "stop TEI at login");
+            r.file(b, "src/calc.rs", "fn offset() {}\n", "fix the offset");
+            r.file(b, "README.txt", "a project\n", "tidy the readme");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            let hits = h.commits(&query("why is TEI off"), None).await.unwrap();
+            assert_eq!(
+                hits.first().map(|c| c.sha.as_str()),
+                Some(target.as_str()),
+                "{hits:?}"
+            );
+            let first = &hits[0];
+            assert_eq!(first.subject, "stop TEI at login");
+            assert_eq!(first.author, "Tess");
+            assert!(
+                first
+                    .hunk
+                    .as_ref()
+                    .is_some_and(|x| x.path == "etc/units.conf")
+            );
+        })
     })
+    .unwrap()
 }
 
 /// Commits made in one second keep their order: newest first means a commit before its parents (by path, and the
@@ -645,89 +693,99 @@ fn history_hits_the_commit_that_changed_a_phrase() {
 /// given commit in that second. Six commits make an order by sha all but sure to differ.
 #[test]
 fn commits_of_one_second_keep_their_order() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let state = tempfile::tempdir().unwrap();
-        let r = Repo::new();
-        let shas: Vec<String> = (0..6)
-            .map(|n| {
-                r.write("a.rs", &format!("pub fn target() -> i32 {{\n    {n}\n}}\n"));
-                assert!(r.git_at(EPOCH, &["add", "-A"]));
-                assert!(r.git_at(EPOCH, &["commit", "-q", "-m", &format!("target {n}")]));
-                r.head()
-            })
-            .collect();
-        let newest: Vec<String> = shas.iter().rev().cloned().collect();
-        let (h, f) = (open_history(&r, state.path()), filter(&r));
-        h.sync(&f, T0, None).await.unwrap();
-        let listed = |q: CommitsQuery| {
-            let h = &h;
-            async move {
-                h.commits(&q, None)
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let state = tempfile::tempdir().unwrap();
+            let r = Repo::new(b);
+            let shas: Vec<String> = (0..6)
+                .map(|n| {
+                    r.write(
+                        b,
+                        "a.rs",
+                        &format!("pub fn target() -> i32 {{\n    {n}\n}}\n"),
+                    );
+                    assert!(r.git_at(b, EPOCH, &["add", "-A"]));
+                    assert!(r.git_at(b, EPOCH, &["commit", "-q", "-m", &format!("target {n}")]));
+                    r.head(b)
+                })
+                .collect();
+            let newest: Vec<String> = shas.iter().rev().cloned().collect();
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            let listed = |q: CommitsQuery| {
+                let h = &h;
+                async move {
+                    h.commits(&q, None)
+                        .await
+                        .unwrap()
+                        .into_iter()
+                        .map(|c| c.sha)
+                        .collect::<Vec<String>>()
+                }
+            };
+            let by_path = CommitsQuery {
+                path: Some("a.rs".into()),
+                k: 10,
+                ..CommitsQuery::default()
+            };
+            assert_eq!(listed(by_path).await, newest, "by path, newest first");
+            let all = CommitsQuery {
+                k: 10,
+                ..CommitsQuery::default()
+            };
+            assert_eq!(listed(all).await, newest, "the plain listing, newest first");
+            let life = CommitsQuery {
+                symbol: Some("target".into()),
+                k: 10,
+                ..CommitsQuery::default()
+            };
+            assert_eq!(listed(life).await, shas, "a symbol's life, oldest first");
+            let after: Vec<String> = newest[..3].to_vec();
+            assert_eq!(
+                h.changed_since(Target::Path("a.rs"), &shas[2])
                     .await
-                    .unwrap()
-                    .into_iter()
-                    .map(|c| c.sha)
-                    .collect::<Vec<String>>()
-            }
-        };
-        let by_path = CommitsQuery {
-            path: Some("a.rs".into()),
-            k: 10,
-            ..CommitsQuery::default()
-        };
-        assert_eq!(listed(by_path).await, newest, "by path, newest first");
-        let all = CommitsQuery {
-            k: 10,
-            ..CommitsQuery::default()
-        };
-        assert_eq!(listed(all).await, newest, "the plain listing, newest first");
-        let life = CommitsQuery {
-            symbol: Some("target".into()),
-            k: 10,
-            ..CommitsQuery::default()
-        };
-        assert_eq!(listed(life).await, shas, "a symbol's life, oldest first");
-        let after: Vec<String> = newest[..3].to_vec();
-        assert_eq!(
-            h.changed_since(Target::Path("a.rs"), &shas[2])
-                .await
-                .unwrap(),
-            after,
-            "after the third commit, by path"
-        );
-        assert_eq!(
-            h.changed_since(Target::Symbol("target"), &shas[2])
-                .await
-                .unwrap(),
-            after,
-            "after the third commit, by symbol"
-        );
+                    .unwrap(),
+                after,
+                "after the third commit, by path"
+            );
+            assert_eq!(
+                h.changed_since(Target::Symbol("target"), &shas[2])
+                    .await
+                    .unwrap(),
+                after,
+                "after the third commit, by symbol"
+            );
+        })
     })
+    .unwrap()
 }
 
 /// 27d. What changed after a commit, for a path and for a symbol.
 #[test]
 fn changed_since_answers_for_a_path_and_a_symbol() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let state = tempfile::tempdir().unwrap();
-        let r = Repo::new();
-        let text = |n: i32| format!("pub fn target() -> i32 {{\n    {n}\n}}\n");
-        let c1 = r.file("a.rs", &text(1), "add target");
-        let c2 = r.file("b.txt", "notes\n", "notes");
-        let c3 = r.file("a.rs", &text(2), "change target");
-        let (h, f) = (open_history(&r, state.path()), filter(&r));
-        h.sync(&f, T0, None).await.unwrap();
-        let since = |t: Target<'static>, c: &str| {
-            let c = c.to_string();
-            let h = &h;
-            async move { h.changed_since(t, &c).await.unwrap() }
-        };
-        assert_eq!(since(Target::Path("a.rs"), &c1).await, vec![c3.clone()]);
-        assert_eq!(since(Target::Symbol("target"), &c1).await, vec![c3.clone()]);
-        assert!(since(Target::Path("b.txt"), &c2).await.is_empty());
-        assert!(since(Target::Path("a.rs"), &c3).await.is_empty());
-        assert!(since(Target::Symbol("target"), &c3).await.is_empty());
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let state = tempfile::tempdir().unwrap();
+            let r = Repo::new(b);
+            let text = |n: i32| format!("pub fn target() -> i32 {{\n    {n}\n}}\n");
+            let c1 = r.file(b, "a.rs", &text(1), "add target");
+            let c2 = r.file(b, "b.txt", "notes\n", "notes");
+            let c3 = r.file(b, "a.rs", &text(2), "change target");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            let since = |t: Target<'static>, c: &str| {
+                let c = c.to_string();
+                let h = &h;
+                async move { h.changed_since(t, &c).await.unwrap() }
+            };
+            assert_eq!(since(Target::Path("a.rs"), &c1).await, vec![c3.clone()]);
+            assert_eq!(since(Target::Symbol("target"), &c1).await, vec![c3.clone()]);
+            assert!(since(Target::Path("b.txt"), &c2).await.is_empty());
+            assert!(since(Target::Path("a.rs"), &c3).await.is_empty());
+            assert!(since(Target::Symbol("target"), &c3).await.is_empty());
+        })
     })
+    .unwrap()
 }
 
 /// Task 25's review. "After" is the commits that descend from the given one, whatever their dates say: a rebase keeps
@@ -735,83 +793,90 @@ fn changed_since_answers_for_a_path_and_a_symbol() {
 /// and not the parent dated later; a path's history through a move keeps the old path's commit dated after the move.
 #[test]
 fn changed_since_and_a_move_follow_the_parents_not_the_dates() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let state = tempfile::tempdir().unwrap();
-        let r = Repo::new();
-        let text = |n: i32| format!("pub fn target() -> i32 {{\n    {n}\n}}\n");
-        let commit_at = |at: u64, message: &str| {
-            assert!(r.git_at(at, &["add", "-A"]));
-            assert!(r.git_at(at, &["commit", "-q", "-m", message]));
-            r.head()
-        };
-        r.write("a.rs", &text(1));
-        commit_at(EPOCH + 1200, "add target, dated last");
-        r.write("b.txt", "notes\n");
-        let base = commit_at(EPOCH + 600, "notes");
-        r.write("a.rs", &text(2));
-        let child = commit_at(EPOCH + 60, "change target, dated first");
-        r.write("c.rs", "pub fn other() {}\n");
-        commit_at(EPOCH + 1300, "add c");
-        assert!(r.git_at(EPOCH + 1310, &["mv", "c.rs", "d.rs"]));
-        commit_at(EPOCH + 30, "move c to d, dated before c was added");
-        let (h, f) = (open_history(&r, state.path()), filter(&r));
-        h.sync(&f, T0, None).await.unwrap();
-        assert_eq!(
-            h.changed_since(Target::Path("a.rs"), &base).await.unwrap(),
-            vec![child.clone()],
-            "the child dated before the base, not the parent dated after it"
-        );
-        assert_eq!(
-            h.changed_since(Target::Symbol("target"), &base)
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let state = tempfile::tempdir().unwrap();
+            let r = Repo::new(b);
+            let text = |n: i32| format!("pub fn target() -> i32 {{\n    {n}\n}}\n");
+            let commit_at = |at: u64, message: &str| {
+                assert!(r.git_at(b, at, &["add", "-A"]));
+                assert!(r.git_at(b, at, &["commit", "-q", "-m", message]));
+                r.head(b)
+            };
+            r.write(b, "a.rs", &text(1));
+            commit_at(EPOCH + 1200, "add target, dated last");
+            r.write(b, "b.txt", "notes\n");
+            let base = commit_at(EPOCH + 600, "notes");
+            r.write(b, "a.rs", &text(2));
+            let child = commit_at(EPOCH + 60, "change target, dated first");
+            r.write(b, "c.rs", "pub fn other() {}\n");
+            commit_at(EPOCH + 1300, "add c");
+            assert!(r.git_at(b, EPOCH + 1310, &["mv", "c.rs", "d.rs"]));
+            commit_at(EPOCH + 30, "move c to d, dated before c was added");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            assert_eq!(
+                h.changed_since(Target::Path("a.rs"), &base).await.unwrap(),
+                vec![child.clone()],
+                "the child dated before the base, not the parent dated after it"
+            );
+            assert_eq!(
+                h.changed_since(Target::Symbol("target"), &base)
+                    .await
+                    .unwrap(),
+                vec![child.clone()]
+            );
+            assert!(
+                h.changed_since(Target::Path("a.rs"), &child)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "nothing descends from the last change of a.rs that touches it"
+            );
+            let by_path = h
+                .commits(
+                    &CommitsQuery {
+                        path: Some("d.rs".into()),
+                        k: 20,
+                        ..CommitsQuery::default()
+                    },
+                    None,
+                )
                 .await
-                .unwrap(),
-            vec![child.clone()]
-        );
-        assert!(
-            h.changed_since(Target::Path("a.rs"), &child)
-                .await
-                .unwrap()
-                .is_empty(),
-            "nothing descends from the last change of a.rs that touches it"
-        );
-        let by_path = h
-            .commits(
-                &CommitsQuery {
-                    path: Some("d.rs".into()),
-                    k: 20,
-                    ..CommitsQuery::default()
-                },
-                None,
-            )
-            .await
-            .unwrap();
-        let shas: Vec<&str> = by_path.iter().map(|c| c.subject.as_str()).collect();
-        assert!(shas.contains(&"add c"), "through the move: {shas:?}");
-        assert!(
-            shas.contains(&"move c to d, dated before c was added"),
-            "{shas:?}"
-        );
+                .unwrap();
+            let shas: Vec<&str> = by_path.iter().map(|c| c.subject.as_str()).collect();
+            assert!(shas.contains(&"add c"), "through the move: {shas:?}");
+            assert!(
+                shas.contains(&"move c to d, dated before c was added"),
+                "{shas:?}"
+            );
+        })
     })
+    .unwrap()
 }
 
 /// 27d. `git log -L` for one function, through the trusted git, is cut at 50 commits.
 #[test]
 fn an_exact_symbol_history_caps_at_fifty() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let state = tempfile::tempdir().unwrap();
-        let r = Repo::new();
-        for i in 0..60 {
-            r.file(
-                "lib.rs",
-                &format!("pub fn target() -> i32 {{ {i} }}\n"),
-                &format!("change {i}"),
-            );
-        }
-        let h = open_history(&r, state.path());
-        let got = h.exact_symbol("target", "lib.rs").await.unwrap();
-        assert_eq!(got.len(), 50);
-        assert_eq!(got[0], r.head(), "newest first");
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let state = tempfile::tempdir().unwrap();
+            let r = Repo::new(b);
+            for i in 0..60 {
+                r.file(
+                    b,
+                    "lib.rs",
+                    &format!("pub fn target() -> i32 {{ {i} }}\n"),
+                    &format!("change {i}"),
+                );
+            }
+            let h = open_history(b, &r, state.path());
+            let got = h.exact_symbol("target", "lib.rs").await.unwrap();
+            assert_eq!(got.len(), 50);
+            assert_eq!(got[0], r.head(b), "newest first");
+        })
     })
+    .unwrap()
 }
 
 /// 27d. A hit whose sha the work graph has as a `commit` record names its task and plan.
@@ -883,7 +948,7 @@ async fn project(
 ) -> Project {
     let root = home.join("src/p");
     std::fs::create_dir_all(root.join("core")).unwrap();
-    git_plain(&root, &["init", "-q", "-b", "main"]);
+    git_plain(b, &root, &["init", "-q", "-b", "main"]);
     for (i, word) in ["alpha", "beta", "gamma"].iter().enumerate() {
         eitri::fs::write_async(
             root.join(format!("core/{word}.el")),
@@ -891,11 +956,11 @@ async fn project(
         )
         .await
         .unwrap();
-        git_plain(&root, &["add", "-A"]);
-        git_plain(&root, &["commit", "-q", "-m", &format!("add {word}")]);
+        git_plain(b, &root, &["add", "-A"]);
+        git_plain(b, &root, &["commit", "-q", "-m", &format!("add {word}")]);
     }
     let p = Project::open(ProjectSpec {
-        door: norn::project::Door::in_dir(state),
+        door: norn::project::Door::in_dir(b, state),
         root,
         caches: Caches::shared(state),
         state: state.to_path_buf(),
@@ -977,39 +1042,42 @@ fn history_backfill_waits_with_the_file_index() {
 /// and only once the machine is idle.
 #[test]
 fn history_backfill_runs_on_the_cpu_the_user_chose() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (home, state, sys) = (
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-            tempfile::tempdir().unwrap(),
-        );
-        let permits = Arc::new(Semaphore::new(1000));
-        let id = ident("cpu");
-        let cpu = Gated::new(SourceKind::LocalEngine, &id);
-        let host = machine(sys.path(), 9.0);
-        let p = project(
-            home.path(),
-            state.path(),
-            vec![cpu.clone()],
-            &host,
-            &permits,
-        )
-        .await;
-        p.history_sync().await.unwrap();
-        p.start_tier2();
-        until(&p, "held by the load", |t| *t == Tier2::Waiting(Wait::Load)).await;
-        assert!(p.history_status().await.unwrap().missing > 0);
-        assert!(
-            !cpu.texts().iter().any(|t| t.contains("add alpha")),
-            "a busy machine embedded history"
-        );
-        machine(sys.path(), 0.5);
-        p.resume().await.unwrap();
-        until(&p, "idle", |t| *t == Tier2::Idle).await;
-        assert_eq!(p.history_status().await.unwrap().missing, 0);
-        assert!(cpu.texts().iter().any(|t| t.contains("add alpha")));
-        assert_eq!(p.state(), RootState::Idle);
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let (home, state, sys) = (
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+                tempfile::tempdir().unwrap(),
+            );
+            let permits = Arc::new(Semaphore::new(1000));
+            let id = ident("cpu");
+            let cpu = Gated::new(SourceKind::LocalEngine, &id);
+            let host = machine(b, sys.path(), 9.0);
+            let p = project(
+                home.path(),
+                state.path(),
+                vec![cpu.clone()],
+                &host,
+                &permits,
+            )
+            .await;
+            p.history_sync().await.unwrap();
+            p.start_tier2();
+            until(&p, "held by the load", |t| *t == Tier2::Waiting(Wait::Load)).await;
+            assert!(p.history_status().await.unwrap().missing > 0);
+            assert!(
+                !cpu.texts().iter().any(|t| t.contains("add alpha")),
+                "a busy machine embedded history"
+            );
+            machine(b, sys.path(), 0.5);
+            p.resume().await.unwrap();
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            assert_eq!(p.history_status().await.unwrap().missing, 0);
+            assert!(cpu.texts().iter().any(|t| t.contains("add alpha")));
+            assert_eq!(p.state(), RootState::Idle);
+        })
     })
+    .unwrap()
 }
 
 /// 27b. A provider of the `embed` chain (a TEI server) embeds the history; with none in the chain, nothing does.
@@ -1057,36 +1125,39 @@ fn history_embeds_through_a_tei_provider_the_chain_names() {
 /// history vectors are new; the count still goes up (it read "0 written" while they were written).
 #[test]
 fn history_vectors_count_as_written() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let permits = Arc::new(Semaphore::new(1000));
-        let tei = Gated::new(SourceKind::Embed, &ident("tei"));
-        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let p = project(
-            home.path(),
-            state.path(),
-            vec![tei.clone()],
-            Path::new("/nonexistent"),
-            &permits,
-        )
-        .await;
-        p.history_sync().await.unwrap();
-        p.start_tier2();
-        until(&p, "idle", |t| *t == Tier2::Idle).await;
-        let before = p.status().borrow().embedded;
-        assert!(before > 0, "the first pass wrote the files' chunks");
-        let root = home.path().join("src/p");
-        git_plain(&root, &["rm", "-q", "core/alpha.el"]);
-        git_plain(&root, &["commit", "-q", "-m", "remove alpha"]);
-        p.refresh_now().await.unwrap();
-        p.history_sync().await.unwrap();
-        p.resume().await.unwrap();
-        let mut rx = p.status();
-        stund::real::timeout(LIMIT, rx.wait_for(|s| s.embedded > before))
-            .await
-            .unwrap_or_else(|_| panic!("no vector counted: {:?}", p.status().borrow()))
-            .unwrap();
-        assert!(tei.texts().iter().any(|t| t.contains("remove alpha")));
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let permits = Arc::new(Semaphore::new(1000));
+            let tei = Gated::new(SourceKind::Embed, &ident("tei"));
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let p = project(
+                home.path(),
+                state.path(),
+                vec![tei.clone()],
+                Path::new("/nonexistent"),
+                &permits,
+            )
+            .await;
+            p.history_sync().await.unwrap();
+            p.start_tier2();
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            let before = p.status().borrow().embedded;
+            assert!(before > 0, "the first pass wrote the files' chunks");
+            let root = home.path().join("src/p");
+            git_plain(b, &root, &["rm", "-q", "core/alpha.el"]);
+            git_plain(b, &root, &["commit", "-q", "-m", "remove alpha"]);
+            p.refresh_now().await.unwrap();
+            p.history_sync().await.unwrap();
+            p.resume().await.unwrap();
+            let mut rx = p.status();
+            stund::real::timeout(LIMIT, rx.wait_for(|s| s.embedded > before))
+                .await
+                .unwrap_or_else(|_| panic!("no vector counted: {:?}", p.status().borrow()))
+                .unwrap();
+            assert!(tei.texts().iter().any(|t| t.contains("remove alpha")));
+        })
     })
+    .unwrap()
 }
 
 // ----- packs (27e, MP-30) -----
@@ -1111,7 +1182,7 @@ async fn fill(h: &History, caches: &Caches) {
 /// A repo store of one file, its vectors in the cache of the test model.
 async fn one_file_store(state: &Path, caches: &Caches) -> hrafn::CodeStore {
     std::fs::create_dir_all(state.join("code")).unwrap();
-    let s = hrafn::CodeStore::open(&state.join("code/s.db")).unwrap();
+    let s = hrafn::CodeStore::open(b, &state.join("code/s.db")).unwrap();
     let listed = vec![hrafn::Listed {
         path: "x.el".into(),
         blob: "blob-x".into(),
@@ -1150,51 +1221,54 @@ async fn one_file_store(state: &Path, caches: &Caches) -> hrafn::CodeStore {
 #[test]
 fn history_is_out_of_a_pack_unless_asked() {
     use ratatoskr::search::packs;
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let state = tempfile::tempdir().unwrap();
-        let caches = Caches::shared(state.path());
-        let r = Repo::new();
-        let c1 = r.file("a.txt", "one\n", "first words");
-        let c2 = r.file("a.txt", "two\n", "second words");
-        let (h, f) = (open_history(&r, state.path()), filter(&r));
-        h.sync(&f, T0, None).await.unwrap();
-        fill(&h, &caches).await;
-        let store = one_file_store(state.path(), &caches).await;
-        let plain = state.path().join("plain.vpack");
-        let e = packs::export(
-            &caches,
-            &store,
-            hrafn::ExportScope::AllTrees,
-            &plain,
-            1,
-            (None, None),
-        )
-        .await
-        .unwrap();
-        let (_, reader) = hrafn::read_pack(&plain).unwrap();
-        assert!(reader.history_rows().unwrap().is_empty(), "no history rows");
-        let with = state.path().join("with.vpack");
-        let w = packs::export_with(
-            &caches,
-            &store,
-            hrafn::ExportScope::AllTrees,
-            &with,
-            1,
-            (None, None),
-            Some(&h),
-        )
-        .await
-        .unwrap();
-        let (_, reader) = hrafn::read_pack(&with).unwrap();
-        let rows = reader.history_rows().unwrap();
-        let mut shas: Vec<String> = rows.iter().map(|(s, _, _)| s.clone()).collect();
-        shas.sort();
-        shas.dedup();
-        let mut want = vec![c1, c2];
-        want.sort();
-        assert_eq!(shas, want, "a row per commit");
-        assert!(w.keys > e.keys, "its vectors too: {} > {}", w.keys, e.keys);
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let state = tempfile::tempdir().unwrap();
+            let caches = Caches::shared(state.path());
+            let r = Repo::new(b);
+            let c1 = r.file(b, "a.txt", "one\n", "first words");
+            let c2 = r.file(b, "a.txt", "two\n", "second words");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            fill(&h, &caches).await;
+            let store = one_file_store(state.path(), &caches).await;
+            let plain = state.path().join("plain.vpack");
+            let e = packs::export(
+                &caches,
+                &store,
+                hrafn::ExportScope::AllTrees,
+                &plain,
+                1,
+                (None, None),
+            )
+            .await
+            .unwrap();
+            let (_, reader) = hrafn::read_pack(&plain).unwrap();
+            assert!(reader.history_rows().unwrap().is_empty(), "no history rows");
+            let with = state.path().join("with.vpack");
+            let w = packs::export_with(
+                &caches,
+                &store,
+                hrafn::ExportScope::AllTrees,
+                &with,
+                1,
+                (None, None),
+                Some(&h),
+            )
+            .await
+            .unwrap();
+            let (_, reader) = hrafn::read_pack(&with).unwrap();
+            let rows = reader.history_rows().unwrap();
+            let mut shas: Vec<String> = rows.iter().map(|(s, _, _)| s.clone()).collect();
+            shas.sort();
+            shas.dedup();
+            let mut want = vec![c1, c2];
+            want.sort();
+            assert_eq!(shas, want, "a row per commit");
+            assert!(w.keys > e.keys, "its vectors too: {} > {}", w.keys, e.keys);
+        })
     })
+    .unwrap()
 }
 
 /// 27e. An imported pack's history rows of a commit the clone lacks are dropped, their vectors with them; those of a
@@ -1202,146 +1276,154 @@ fn history_is_out_of_a_pack_unless_asked() {
 #[test]
 fn an_imported_pack_drops_unknown_shas() {
     use ratatoskr::search::packs;
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let (sa, sb) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let a_caches = Caches::shared(sa.path());
-        let r = Repo::new();
-        let shared = r.file("a.txt", "one\n", "the commit both have");
-        // the clone is made before the second commit
-        let clone = r.root.parent().unwrap().join("clone");
-        r.ok(&["clone", "-q", ".", clone.to_str().unwrap()]);
-        let only_a = r.file("a.txt", "two\n", "the commit only a has");
-        let (ha, f) = (open_history(&r, sa.path()), filter(&r));
-        ha.sync(&f, T0, None).await.unwrap();
-        fill(&ha, &a_caches).await;
-        let store = one_file_store(sa.path(), &a_caches).await;
-        let pack = sa.path().join("p.vpack");
-        packs::export_with(
-            &a_caches,
-            &store,
-            hrafn::ExportScope::AllTrees,
-            &pack,
-            1,
-            (None, None),
-            Some(&ha),
-        )
-        .await
-        .unwrap();
-        let rows = hrafn::read_pack(&pack).unwrap().1.history_rows().unwrap();
-        let of = |sha: &str| rows.iter().filter(|(s, _, _)| s == sha).count() as u64;
-        assert!(of(&shared) > 0 && of(&only_a) > 0);
-        // machine b: the clone's history, and the pack
-        let b_caches = Caches::shared(sb.path());
-        let hb = History::open(
-            &sb.path().join("history.db"),
-            &clone,
-            ratatoskr::parse_worker::test_parsers(),
-        )
-        .unwrap();
-        let fb = Filter::read(&clone, &Default::default(), Arc::new(|_: &str| true)).unwrap();
-        hb.sync(&fb, T0, None).await.unwrap();
-        let got = packs::import_with(
-            &b_caches,
-            &pack,
-            &[],
-            &[&hb],
-            &[ident("main").fp],
-            false,
-            5_000,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            (got.history_kept, got.history_dropped),
-            (of(&shared), of(&only_a))
-        );
-        // what b lacks now is none of the shared commit's, and every one of the other's
-        let cache = b_caches.get(&ident("main")).await.unwrap();
-        let lacking: Vec<String> = hb
-            .missing(&cache, 10_000)
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let (sa, sb) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let a_caches = Caches::shared(sa.path());
+            let r = Repo::new(b);
+            let shared = r.file(b, "a.txt", "one\n", "the commit both have");
+            // the clone is made before the second commit
+            let clone = r.root.parent().unwrap().join("clone");
+            r.ok(b, &["clone", "-q", ".", clone.to_str().unwrap()]);
+            let only_a = r.file(b, "a.txt", "two\n", "the commit only a has");
+            let (ha, f) = (open_history(b, &r, sa.path()), filter(b, &r));
+            ha.sync(&f, T0, None).await.unwrap();
+            fill(&ha, &a_caches).await;
+            let store = one_file_store(sa.path(), &a_caches).await;
+            let pack = sa.path().join("p.vpack");
+            packs::export_with(
+                &a_caches,
+                &store,
+                hrafn::ExportScope::AllTrees,
+                &pack,
+                1,
+                (None, None),
+                Some(&ha),
+            )
             .await
-            .unwrap()
-            .into_iter()
-            .map(|(_, _, t)| t)
-            .collect();
-        assert!(
-            lacking.is_empty(),
-            "the shared commit's vectors came in: {lacking:?}"
-        );
-        let ka = a_caches.get(&ident("main")).await.unwrap();
-        let only_texts: Vec<[u8; 32]> = ha
-            .missing(&ka, 10_000)
+            .unwrap();
+            let rows = hrafn::read_pack(&pack).unwrap().1.history_rows().unwrap();
+            let of = |sha: &str| rows.iter().filter(|(s, _, _)| s == sha).count() as u64;
+            assert!(of(&shared) > 0 && of(&only_a) > 0);
+            // machine b: the clone's history, and the pack
+            let b_caches = Caches::shared(sb.path());
+            let hb = History::open(
+                b,
+                &sb.path().join("history.db"),
+                &clone,
+                ratatoskr::parse_worker::test_parsers(),
+            )
+            .unwrap();
+            let fb =
+                Filter::read(b, &clone, &Default::default(), Arc::new(|_: &str| true)).unwrap();
+            hb.sync(&fb, T0, None).await.unwrap();
+            let got = packs::import_with(
+                &b_caches,
+                &pack,
+                &[],
+                &[&hb],
+                &[ident("main").fp],
+                false,
+                5_000,
+            )
             .await
-            .unwrap()
-            .into_iter()
-            .map(|(_, k, _)| k)
-            .collect();
-        assert!(only_texts.is_empty(), "a has all its vectors");
-        let a_only_keys = ha.commit_keys(&only_a).await.unwrap();
-        assert!(!a_only_keys.is_empty());
-        let has = cache.has(KeyKind::Chunk, &a_only_keys).await.unwrap();
-        assert!(
-            has.iter().all(|h| !h),
-            "the dropped commit's vectors stayed out"
-        );
+            .unwrap();
+            assert_eq!(
+                (got.history_kept, got.history_dropped),
+                (of(&shared), of(&only_a))
+            );
+            // what b lacks now is none of the shared commit's, and every one of the other's
+            let cache = b_caches.get(&ident("main")).await.unwrap();
+            let lacking: Vec<String> = hb
+                .missing(&cache, 10_000)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(_, _, t)| t)
+                .collect();
+            assert!(
+                lacking.is_empty(),
+                "the shared commit's vectors came in: {lacking:?}"
+            );
+            let ka = a_caches.get(&ident("main")).await.unwrap();
+            let only_texts: Vec<[u8; 32]> = ha
+                .missing(&ka, 10_000)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|(_, k, _)| k)
+                .collect();
+            assert!(only_texts.is_empty(), "a has all its vectors");
+            let a_only_keys = ha.commit_keys(&only_a).await.unwrap();
+            assert!(!a_only_keys.is_empty());
+            let has = cache.has(KeyKind::Chunk, &a_only_keys).await.unwrap();
+            assert!(
+                has.iter().all(|h| !h),
+                "the dropped commit's vectors stayed out"
+            );
+        })
     })
+    .unwrap()
 }
 
 /// Task 25's review. A history whose checkout was away long enough to be released holds its keys again at its next
 /// report, though its key set did not change: a report always refreshes the holder.
 #[test]
 fn a_released_history_holds_its_keys_again_at_its_next_report() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let state = tempfile::tempdir().unwrap();
-        let caches = Caches::shared(state.path());
-        let r = Repo::new();
-        let c1 = r.file("a.txt", "one\n", "first words");
-        let (h, f) = (open_history(&r, state.path()), filter(&r));
-        h.sync(&f, T0, None).await.unwrap();
-        fill(&h, &caches).await;
-        let cache = caches.get(&ident("main")).await.unwrap();
-        let keys = h.commit_keys(&c1).await.unwrap();
-        assert!(!keys.is_empty());
-        h.hold(&cache, 1_000).await.unwrap();
-        assert!(
-            cache
-                .referenced(KeyKind::Chunk, &keys)
-                .await
-                .unwrap()
-                .iter()
-                .all(|x| *x)
-        );
-        // the checkout is away: released
-        let away = r.root.with_extension("away");
-        let mv = |from: &Path, to: &Path| {
-            let st = ratatoskr::proc::Command::new("mv")
-                .arg(from)
-                .arg(to)
-                .status()
-                .unwrap();
-            assert!(st.success(), "mv {from:?} {to:?}");
-        };
-        mv(&r.root, &away);
-        assert_eq!(cache.release_gone(10_000, Duration::ZERO).await.unwrap(), 1);
-        assert!(
-            cache
-                .referenced(KeyKind::Chunk, &keys)
-                .await
-                .unwrap()
-                .iter()
-                .all(|x| !*x)
-        );
-        // back, and the next report holds the same keys again
-        mv(&away, &r.root);
-        h.hold(&cache, 20_000).await.unwrap();
-        assert!(
-            cache
-                .referenced(KeyKind::Chunk, &keys)
-                .await
-                .unwrap()
-                .iter()
-                .all(|x| *x),
-            "held again"
-        );
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let state = tempfile::tempdir().unwrap();
+            let caches = Caches::shared(state.path());
+            let r = Repo::new(b);
+            let c1 = r.file(b, "a.txt", "one\n", "first words");
+            let (h, f) = (open_history(b, &r, state.path()), filter(b, &r));
+            h.sync(&f, T0, None).await.unwrap();
+            fill(&h, &caches).await;
+            let cache = caches.get(&ident("main")).await.unwrap();
+            let keys = h.commit_keys(&c1).await.unwrap();
+            assert!(!keys.is_empty());
+            h.hold(&cache, 1_000).await.unwrap();
+            assert!(
+                cache
+                    .referenced(KeyKind::Chunk, &keys)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|x| *x)
+            );
+            // the checkout is away: released
+            let away = r.root.with_extension("away");
+            let mv = |from: &Path, to: &Path| {
+                let st = ratatoskr::proc::Command::new("mv")
+                    .arg(from)
+                    .arg(to)
+                    .status(b)
+                    .unwrap();
+                assert!(st.success(), "mv {from:?} {to:?}");
+            };
+            mv(&r.root, &away);
+            assert_eq!(cache.release_gone(10_000, Duration::ZERO).await.unwrap(), 1);
+            assert!(
+                cache
+                    .referenced(KeyKind::Chunk, &keys)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|x| !*x)
+            );
+            // back, and the next report holds the same keys again
+            mv(&away, &r.root);
+            h.hold(&cache, 20_000).await.unwrap();
+            assert!(
+                cache
+                    .referenced(KeyKind::Chunk, &keys)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .all(|x| *x),
+                "held again"
+            );
+        })
     })
+    .unwrap()
 }

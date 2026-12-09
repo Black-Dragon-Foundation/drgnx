@@ -119,19 +119,25 @@ fn the_caches_end_at_the_hubs_stop_with_their_writes_in_the_file() {
 /// closed project uses is not collected before that project's next refresh says what it holds.
 #[test]
 fn first_open_registers_every_repo_store() {
-    saman::block_on_current(async move {
-        let state = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(state.path().join("code")).unwrap();
-        for name in ["alpha", "beta"] {
-            drop(CodeStore::open(&state.path().join("code").join(format!("{name}.db"))).unwrap());
-        }
-        let caches = Caches::shared(state.path());
-        let c = caches
-            .get(&builtin_identity(hrafn_embed::default_model()))
-            .await
-            .unwrap();
-        assert_eq!(holders(c.path()), ["alpha", "beta"]);
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let state = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(state.path().join("code")).unwrap();
+            for name in ["alpha", "beta"] {
+                drop(
+                    CodeStore::open(b, &state.path().join("code").join(format!("{name}.db")))
+                        .unwrap(),
+                );
+            }
+            let caches = Caches::shared(state.path());
+            let c = caches
+                .get(&builtin_identity(hrafn_embed::default_model()))
+                .await
+                .unwrap();
+            assert_eq!(holders(c.path()), ["alpha", "beta"]);
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D (MP-7). The sweep runs at most once per [`CACHE_SWEEP`]: the first is due at once, the next only an hour

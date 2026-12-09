@@ -214,73 +214,78 @@ fn agent_class_reaches_no_search_method() {
 /// never waits for a download.
 #[test]
 fn mcp_search_answers_with_lag_line() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let proj = project(&root, "proj");
-        let (_hub, mut c) = ready(&root, 1);
-        let (_sid, sock) = session(&mut c, 1, &proj);
-        let search_sock = sock.with_file_name("search.sock");
-        assert!(search_sock.exists(), "{}", search_sock.display());
-        let client = mcp!(&search_sock);
-        let tools = client.list_all_tools().await.unwrap();
-        assert_eq!(
-            tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(),
-            [
-                "commit",
-                "commits",
-                "files",
-                "find_usages",
-                "index_list",
-                "index_status",
-                "outline",
-                "repo_map",
-                "scope_bases",
-                "search",
-                "searches",
-                "symbol_at",
-                "symbols",
-                "why"
-            ]
-        );
-        let r = client
-            .call_tool(
-                CallToolRequestParams::new("search")
-                    .with_arguments(args(json!({"query": "drgnx-hub-call"}))),
-            )
-            .await
-            .unwrap();
-        assert_ne!(r.is_error, Some(true), "{}", text_of(&r));
-        let text = text_of(&r);
-        assert!(text.starts_with("core/hub.el:"), "{text}");
-        let last = text.trim_end().lines().last().unwrap();
-        assert!(
-            last.starts_with("vectors: not used (the engine waits: the engine is not installed"),
-            "{last}"
-        );
-        assert!(!last.contains("results are current"), "{last}");
-        assert!(text.contains("; exact\n"), "the view line: {text}");
-        client.cancel().await.unwrap();
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let proj = project(b, &root, "proj");
+            let (_hub, mut c) = ready(b, &root, 1);
+            let (_sid, sock) = session(&mut c, 1, &proj);
+            let search_sock = sock.with_file_name("search.sock");
+            assert!(search_sock.exists(), "{}", search_sock.display());
+            let client = mcp!(&search_sock);
+            let tools = client.list_all_tools().await.unwrap();
+            assert_eq!(
+                tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(),
+                [
+                    "commit",
+                    "commits",
+                    "files",
+                    "find_usages",
+                    "index_list",
+                    "index_status",
+                    "outline",
+                    "repo_map",
+                    "scope_bases",
+                    "search",
+                    "searches",
+                    "symbol_at",
+                    "symbols",
+                    "why"
+                ]
+            );
+            let r = client
+                .call_tool(
+                    CallToolRequestParams::new("search")
+                        .with_arguments(args(json!({"query": "drgnx-hub-call"}))),
+                )
+                .await
+                .unwrap();
+            assert_ne!(r.is_error, Some(true), "{}", text_of(&r));
+            let text = text_of(&r);
+            assert!(text.starts_with("core/hub.el:"), "{text}");
+            let last = text.trim_end().lines().last().unwrap();
+            assert!(
+                last.starts_with(
+                    "vectors: not used (the engine waits: the engine is not installed"
+                ),
+                "{last}"
+            );
+            assert!(!last.contains("results are current"), "{last}");
+            assert!(text.contains("; exact\n"), "the view line: {text}");
+            client.cancel().await.unwrap();
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. The tool is pinned to the session's working folder: a name that only another project has finds nothing, and
 /// the tool takes no root of its own.
 #[test]
 fn mcp_search_is_pinned_to_the_jobs_root() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-    let root = Root::new();
-    settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-    let mine = project(&root, "mine");
+    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+    let root = Root::new(b);
+    settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+    let mine = project(b, &root, "mine");
     let other = root.dir.path().join("h/other");
-    repo(
+    repo(b,
         &other,
         &[(
             "core/secret.el",
             ";;; secret.el\n\n(defun other-only-function (x)\n  \"Only the other project has this.\"\n  x)\n",
         )],
     );
-    let (_hub, mut c) = ready(&root, 1);
+    let (_hub, mut c) = ready(b, &root, 1);
     let (_sid, sock) = session(&mut c, 1, &mine);
     let client = mcp!(&sock.with_file_name("search.sock"));
     let tools = client.list_all_tools().await.unwrap();
@@ -334,57 +339,63 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
         text_of(&refused)
     );
     client.cancel().await.unwrap();
-})
+})).unwrap()
 }
 
 /// Pattern C. The session has the search server from `mcp/session` on, and when the hub stops and starts again it is bound
 /// again at the same path and answers.
 #[test]
 fn session_gets_the_search_server_and_keeps_it_over_a_restart() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let proj = project(&root, "proj");
-        let (mut hub, mut c) = ready(&root, 1);
-        let (_sid, sock) = session(&mut c, 1, &proj);
-        let search_sock = sock.with_file_name("search.sock");
-        assert!(search_sock.exists());
-        drop(c);
-        hub.term();
-        assert!(hub.wait_exit().success());
-        assert!(!search_sock.exists(), "a stop unbinds the socket");
-        let mut second = Hub::start(&root, 2);
-        second.wait_ready(&root.socket());
-        skuld::wait_until(
-            "the session's search.sock is bound again",
-            FAILED_AFTER.as_secs(),
-            || search_sock.exists().then_some(()),
-        );
-        let client = mcp!(&search_sock);
-        let r = client
-            .call_tool(
-                CallToolRequestParams::new("search")
-                    .with_arguments(args(json!({"query": "drgnx-json-parse"}))),
-            )
-            .await
-            .unwrap();
-        assert!(text_of(&r).starts_with("core/json.el:"), "{}", text_of(&r));
-        client.cancel().await.unwrap();
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let proj = project(b, &root, "proj");
+            let (mut hub, mut c) = ready(b, &root, 1);
+            let (_sid, sock) = session(&mut c, 1, &proj);
+            let search_sock = sock.with_file_name("search.sock");
+            assert!(search_sock.exists());
+            drop(c);
+            hub.term();
+            assert!(hub.wait_exit().success());
+            assert!(!search_sock.exists(), "a stop unbinds the socket");
+            let mut second = Hub::start(&root, 2);
+            second.wait_ready(b, &root.socket());
+            skuld::wait_until(
+                "the session's search.sock is bound again",
+                FAILED_AFTER.as_secs(),
+                || search_sock.exists().then_some(()),
+            );
+            let client = mcp!(&search_sock);
+            let r = client
+                .call_tool(
+                    CallToolRequestParams::new("search")
+                        .with_arguments(args(json!({"query": "drgnx-json-parse"}))),
+                )
+                .await
+                .unwrap();
+            assert!(text_of(&r).starts_with("core/json.el:"), "{}", text_of(&r));
+            client.cancel().await.unwrap();
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. With `search` not in `agents.mcp` (the default is the coordination tools alone), the session has no
 /// search socket, so the agent's MCP servers do not list one.
 #[test]
 fn agents_mcp_without_search_leaves_it_out() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        let proj = project(&root, "proj");
-        let (_hub, mut c) = ready(&root, 1);
-        let (_sid, sock) = session(&mut c, 1, &proj);
-        assert!(sock.exists(), "the coordination tools are there");
-        assert!(!sock.with_file_name("search.sock").exists());
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let root = Root::new(b);
+            let proj = project(b, &root, "proj");
+            let (_hub, mut c) = ready(b, &root, 1);
+            let (_sid, sock) = session(&mut c, 1, &proj);
+            assert!(sock.exists(), "the coordination tools are there");
+            assert!(!sock.with_file_name("search.sock").exists());
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C. The editor's typing signal holds the vectors back between requests: tier 2 (the real built-in model, on
@@ -847,61 +858,64 @@ macro_rules! tool {
 /// answered from that worktree's view (its new file is found, a base file it deleted is not), and the lag line says so.
 #[test]
 fn an_mcp_query_with_a_worktree_answers_from_its_view() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let (proj, wt) = project_with_tree(&root);
-        std::fs::remove_file(wt.join("core/hub.el")).unwrap();
-        let (_hub, mut c) = ready(&root, 1);
-        seeded_answer(&mut c, &wt);
-        let (_sid, sock) = session(&mut c, 1, &proj);
-        let client = mcp!(&sock.with_file_name("search.sock"));
-        let wt = wt.to_string_lossy().into_owned();
-        let (failed, text) = tool!(
-            client,
-            "search",
-            json!({"query": "drgnx-branch-only", "scope": "all", "worktree": wt})
-        );
-        assert!(!failed, "{text}");
-        assert!(text.starts_with("core/branch.el:"), "{text}");
-        assert!(
-            text.contains("worktree: 2 files differ from the base"),
-            "{text}"
-        );
-        let (failed, text) = tool!(
-            client,
-            "search",
-            json!({"query": "drgnx-hub-call", "worktree": wt})
-        );
-        assert!(!failed, "{text}");
-        assert!(!text.contains("core/hub.el"), "{text}");
-        let (failed, text) = tool!(
-            client,
-            "symbols",
-            json!({"name": "drgnx-branch-only", "worktree": wt})
-        );
-        assert!(!failed, "{text}");
-        assert!(text.contains("core/branch.el"), "{text}");
-        assert!(text.contains("worktree: 2 files differ"), "{text}");
-        let (failed, text) = tool!(
-            client,
-            "outline",
-            json!({"path": "core/branch.el", "worktree": wt})
-        );
-        assert!(!failed, "{text}");
-        assert!(text.contains("drgnx-branch-only"), "{text}");
-        let (failed, text) = tool!(
-            client,
-            "find_usages",
-            json!({"name": "drgnx-branch-only", "worktree": wt})
-        );
-        assert!(!failed, "{text}");
-        assert!(text.contains("worktree: 2 files differ"), "{text}");
-        let (failed, text) = tool!(client, "repo_map", json!({"worktree": wt}));
-        assert!(!failed, "{text}");
-        assert!(text.contains("worktree: 2 files differ"), "{text}");
-        client.cancel().await.unwrap();
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let (proj, wt) = project_with_tree(b, &root);
+            std::fs::remove_file(wt.join("core/hub.el")).unwrap();
+            let (_hub, mut c) = ready(b, &root, 1);
+            seeded_answer(&mut c, &wt);
+            let (_sid, sock) = session(&mut c, 1, &proj);
+            let client = mcp!(&sock.with_file_name("search.sock"));
+            let wt = wt.to_string_lossy().into_owned();
+            let (failed, text) = tool!(
+                client,
+                "search",
+                json!({"query": "drgnx-branch-only", "scope": "all", "worktree": wt})
+            );
+            assert!(!failed, "{text}");
+            assert!(text.starts_with("core/branch.el:"), "{text}");
+            assert!(
+                text.contains("worktree: 2 files differ from the base"),
+                "{text}"
+            );
+            let (failed, text) = tool!(
+                client,
+                "search",
+                json!({"query": "drgnx-hub-call", "worktree": wt})
+            );
+            assert!(!failed, "{text}");
+            assert!(!text.contains("core/hub.el"), "{text}");
+            let (failed, text) = tool!(
+                client,
+                "symbols",
+                json!({"name": "drgnx-branch-only", "worktree": wt})
+            );
+            assert!(!failed, "{text}");
+            assert!(text.contains("core/branch.el"), "{text}");
+            assert!(text.contains("worktree: 2 files differ"), "{text}");
+            let (failed, text) = tool!(
+                client,
+                "outline",
+                json!({"path": "core/branch.el", "worktree": wt})
+            );
+            assert!(!failed, "{text}");
+            assert!(text.contains("drgnx-branch-only"), "{text}");
+            let (failed, text) = tool!(
+                client,
+                "find_usages",
+                json!({"name": "drgnx-branch-only", "worktree": wt})
+            );
+            assert!(!failed, "{text}");
+            assert!(text.contains("worktree: 2 files differ"), "{text}");
+            let (failed, text) = tool!(client, "repo_map", json!({"worktree": wt}));
+            assert!(!failed, "{text}");
+            assert!(text.contains("worktree: 2 files differ"), "{text}");
+            client.cancel().await.unwrap();
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C (conformance `search/mcp-worktree-view`). A `worktree` that `git worktree list` of the pinned root does not
@@ -909,12 +923,12 @@ fn an_mcp_query_with_a_worktree_answers_from_its_view() {
 /// cannot ask about another project.
 #[test]
 fn an_mcp_worktree_outside_the_repository_is_refused() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let (proj, wt) = project_with_tree(&root);
+    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+        let root = Root::new(b);
+        settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+        let (proj, wt) = project_with_tree(b, &root);
         let other = root.dir.path().join("h/other");
-        repo(
+        repo(b,
             &other,
             &[(
                 "core/secret.el",
@@ -923,7 +937,7 @@ fn an_mcp_worktree_outside_the_repository_is_refused() {
         );
         let plain = root.dir.path().join("h/plain");
         std::fs::create_dir_all(&plain).unwrap();
-        let (_hub, mut c) = ready(&root, 1);
+        let (_hub, mut c) = ready(b, &root, 1);
         let (_sid, sock) = session(&mut c, 1, &proj);
         let client = mcp!(&sock.with_file_name("search.sock"));
         let dotdot = format!("{}/../proj-wt", proj.display());
@@ -953,34 +967,37 @@ fn an_mcp_worktree_outside_the_repository_is_refused() {
         );
         assert!(failed && text.contains("git worktree list"), "{text}");
         client.cancel().await.unwrap();
-    })
+    })).unwrap()
 }
 
 /// Pattern C. Without `worktree` the tools answer as before: from the pinned root's own view, so the worktree's new
 /// file is not found and the lag line names no worktree.
 #[test]
 fn an_mcp_query_without_a_worktree_answers_as_before() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let (proj, wt) = project_with_tree(&root);
-        let (_hub, mut c) = ready(&root, 1);
-        seeded_answer(&mut c, &wt);
-        let (_sid, sock) = session(&mut c, 1, &proj);
-        let client = mcp!(&sock.with_file_name("search.sock"));
-        let (failed, text) = tool!(
-            client,
-            "search",
-            json!({"query": "drgnx-branch-only", "scope": "all"})
-        );
-        assert!(!failed, "{text}");
-        assert!(!text.contains("core/branch.el"), "{text}");
-        assert!(!text.contains("worktree:"), "{text}");
-        let (failed, text) = tool!(client, "search", json!({"query": "drgnx-hub-call"}));
-        assert!(!failed, "{text}");
-        assert!(text.starts_with("core/hub.el:"), "{text}");
-        client.cancel().await.unwrap();
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let (proj, wt) = project_with_tree(b, &root);
+            let (_hub, mut c) = ready(b, &root, 1);
+            seeded_answer(&mut c, &wt);
+            let (_sid, sock) = session(&mut c, 1, &proj);
+            let client = mcp!(&sock.with_file_name("search.sock"));
+            let (failed, text) = tool!(
+                client,
+                "search",
+                json!({"query": "drgnx-branch-only", "scope": "all"})
+            );
+            assert!(!failed, "{text}");
+            assert!(!text.contains("core/branch.el"), "{text}");
+            assert!(!text.contains("worktree:"), "{text}");
+            let (failed, text) = tool!(client, "search", json!({"query": "drgnx-hub-call"}));
+            assert!(!failed, "{text}");
+            assert!(text.starts_with("core/hub.el:"), "{text}");
+            client.cancel().await.unwrap();
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C (h6 T5). A query whose text is a path the view holds answers that file first (the repo's `docs/index.md`
@@ -1111,88 +1128,95 @@ fn usages_page_by_an_epoch_cursor() {
 /// hub's deny-list refuses: neither `search/query` nor the MCP `search` tool answers from it.
 #[test]
 fn an_ignored_file_on_the_deny_list_never_answers() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let dir = root.dir.path().join("h/proj");
-        repo(
-            &dir,
-            &[
-                (".gitignore", "build/\n"),
-                ("core/a.el", ";;; a.el\n(defun a () 1)\n"),
-            ],
-        );
-        std::fs::create_dir_all(dir.join("build")).unwrap();
-        eitri::fs::write_async(dir.join("build/ok.txt"), "zebrafinch kept\n")
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let dir = root.dir.path().join("h/proj");
+            repo(
+                b,
+                &dir,
+                &[
+                    (".gitignore", "build/\n"),
+                    ("core/a.el", ";;; a.el\n(defun a () 1)\n"),
+                ],
+            );
+            std::fs::create_dir_all(dir.join("build")).unwrap();
+            eitri::fs::write_async(dir.join("build/ok.txt"), "zebrafinch kept\n")
+                .await
+                .unwrap();
+            let denied = dir.join("build/notes.txt");
+            eitri::fs::write_async(&denied, "zebrafinch private\n")
+                .await
+                .unwrap();
+            eitri::fs::write_async(
+                root.dir.path().join("h/c/personal-notes-deny.json"),
+                json!({"version": 1, "entries": [{"kind": "file", "path": denied}]}).to_string(),
+            )
             .await
             .unwrap();
-        let denied = dir.join("build/notes.txt");
-        eitri::fs::write_async(&denied, "zebrafinch private\n")
-            .await
-            .unwrap();
-        eitri::fs::write_async(
-            root.dir.path().join("h/c/personal-notes-deny.json"),
-            json!({"version": 1, "entries": [{"kind": "file", "path": denied}]}).to_string(),
-        )
-        .await
-        .unwrap();
-        let (_hub, mut c) = ready(&root, 1);
-        let a = call(
-            &mut c,
-            1,
-            "search/query",
-            json!({"root": dir, "text": "zebrafinch", "mode": "text", "include_ignored": true}),
-        );
-        let paths: Vec<&str> = a["result"]["exact"]
-            .as_array()
-            .unwrap_or_else(|| panic!("{a}"))
-            .iter()
-            .map(|h| h["path"].as_str().unwrap())
-            .collect();
-        assert_eq!(paths, ["build/ok.txt"], "{a}");
-        let (_sid, sock) = session(&mut c, 2, &dir);
-        let client = mcp!(&sock.with_file_name("search.sock"));
-        let (failed, text) = tool!(
-            client,
-            "search",
-            json!({"query": "zebrafinch", "mode": "text", "include_ignored": true})
-        );
-        assert!(!failed, "{text}");
-        assert!(text.contains("build/ok.txt:1:"), "{text}");
-        assert!(
-            !text.contains("notes.txt") && !text.contains("private"),
-            "{text}"
-        );
-        client.cancel().await.unwrap();
+            let (_hub, mut c) = ready(b, &root, 1);
+            let a = call(
+                &mut c,
+                1,
+                "search/query",
+                json!({"root": dir, "text": "zebrafinch", "mode": "text", "include_ignored": true}),
+            );
+            let paths: Vec<&str> = a["result"]["exact"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{a}"))
+                .iter()
+                .map(|h| h["path"].as_str().unwrap())
+                .collect();
+            assert_eq!(paths, ["build/ok.txt"], "{a}");
+            let (_sid, sock) = session(&mut c, 2, &dir);
+            let client = mcp!(&sock.with_file_name("search.sock"));
+            let (failed, text) = tool!(
+                client,
+                "search",
+                json!({"query": "zebrafinch", "mode": "text", "include_ignored": true})
+            );
+            assert!(!failed, "{text}");
+            assert!(text.contains("build/ok.txt:1:"), "{text}");
+            assert!(
+                !text.contains("notes.txt") && !text.contains("private"),
+                "{text}"
+            );
+            client.cancel().await.unwrap();
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C (h6 T5). The MCP `search` tool takes the modes too: `text` lists the exact hits as `path:line: text`, in
 /// path and line order, before anything ranked.
 #[test]
 fn the_mcp_search_tool_takes_a_mode() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let proj = project(&root, "proj");
-        let (_hub, mut c) = ready(&root, 1);
-        let (_sid, sock) = session(&mut c, 1, &proj);
-        let client = mcp!(&sock.with_file_name("search.sock"));
-        let (failed, text) = tool!(
-            client,
-            "search",
-            json!({"query": "drgnx-hub-call", "mode": "text"})
-        );
-        assert!(!failed, "{text}");
-        let lines: Vec<&str> = text.lines().take(2).collect();
-        assert_eq!(
-            lines,
-            [
-                "core/hub.el:1: ;;; core/hub.el --- drgnx-hub-call",
-                "core/hub.el:3: (defun drgnx-hub-call (arg)"
-            ],
-            "{text}"
-        );
-        client.cancel().await.unwrap();
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let proj = project(b, &root, "proj");
+            let (_hub, mut c) = ready(b, &root, 1);
+            let (_sid, sock) = session(&mut c, 1, &proj);
+            let client = mcp!(&sock.with_file_name("search.sock"));
+            let (failed, text) = tool!(
+                client,
+                "search",
+                json!({"query": "drgnx-hub-call", "mode": "text"})
+            );
+            assert!(!failed, "{text}");
+            let lines: Vec<&str> = text.lines().take(2).collect();
+            assert_eq!(
+                lines,
+                [
+                    "core/hub.el:1: ;;; core/hub.el --- drgnx-hub-call",
+                    "core/hub.el:3: (defun drgnx-hub-call (arg)"
+                ],
+                "{text}"
+            );
+            client.cancel().await.unwrap();
+        })
     })
+    .unwrap()
 }

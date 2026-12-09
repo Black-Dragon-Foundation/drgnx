@@ -143,71 +143,80 @@ fn report_calls() -> Vec<(&'static str, Value)> {
 
 #[test]
 fn identity_args_are_refused() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let who = session("s-1", None, w.dir.path());
-        let all = tools();
-        assert!(!all.is_empty());
-        for tool in &all {
-            for k in IDENTITY_ARGS {
-                let mut args = serde_json::Map::new();
-                args.insert(k.into(), json!("s-2"));
-                let (error, text) = w.call(&who, tool.name(), Value::Object(args)).await;
-                assert!(error, "{} took `{k}`: {text}", tool.name());
-                assert!(
-                    text.starts_with(&format!("{k}: ")),
-                    "{}: {text}",
-                    tool.name()
-                );
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let who = session("s-1", None, w.dir.path());
+            let all = tools();
+            assert!(!all.is_empty());
+            for tool in &all {
+                for k in IDENTITY_ARGS {
+                    let mut args = serde_json::Map::new();
+                    args.insert(k.into(), json!("s-2"));
+                    let (error, text) = w.call(&who, tool.name(), Value::Object(args)).await;
+                    assert!(error, "{} took `{k}`: {text}", tool.name());
+                    assert!(
+                        text.starts_with(&format!("{k}: ")),
+                        "{}: {text}",
+                        tool.name()
+                    );
+                }
             }
-        }
-        assert_eq!(w.written(), 0, "nothing is written");
+            assert_eq!(w.written(), 0, "nothing is written");
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn user_is_never_an_identity() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        for id in ["user", "User", " USER ", "uSeR"] {
-            let who = session(id, None, w.dir.path());
-            for (name, args) in report_calls() {
-                let (error, text) = w.call(&who, name, args).await;
-                assert!(
-                    error && text.starts_with("\"user\" is the user"),
-                    "{id} {name}: {text}"
-                );
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            for id in ["user", "User", " USER ", "uSeR"] {
+                let who = session(id, None, w.dir.path());
+                for (name, args) in report_calls() {
+                    let (error, text) = w.call(&who, name, args).await;
+                    assert!(
+                        error && text.starts_with("\"user\" is the user"),
+                        "{id} {name}: {text}"
+                    );
+                }
             }
-        }
-        assert_eq!(w.written(), 0);
+            assert_eq!(w.written(), 0);
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn none_identity_reads_but_never_writes() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        for (name, args) in report_calls() {
-            let (error, text) = w.call(&Identity::None, name, args).await;
-            if name == "list_agents" {
-                assert_eq!((error, text.as_str()), (false, "null"));
-            } else {
-                assert!(
-                    error && text.contains("no agent identity"),
-                    "{name}: {text}"
-                );
-                // the hub takes identity from the session socket, never from an environment variable
-                assert!(!text.contains("DRGNX_AGENT"), "{name}: {text}");
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            for (name, args) in report_calls() {
+                let (error, text) = w.call(&Identity::None, name, args).await;
+                if name == "list_agents" {
+                    assert_eq!((error, text.as_str()), (false, "null"));
+                } else {
+                    assert!(
+                        error && text.contains("no agent identity"),
+                        "{name}: {text}"
+                    );
+                    // the hub takes identity from the session socket, never from an environment variable
+                    assert!(!text.contains("DRGNX_AGENT"), "{name}: {text}");
+                }
             }
-        }
-        assert_eq!(w.written(), 0);
+            assert_eq!(w.written(), 0);
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn outside_is_refused_the_job_tools() {
-    saman::block_on_current(async {
-        let w = World::new(&[
+    saman::entry(|b| saman::block_on_current(async {
+        let w = World::new(b, &[
             "insert into job (id, title, plan, repo, status, created, data) values ('j1', 'Job', null, null, 'running', 1.0, null)",
             "insert into jtask (id, job, n, title, role, status) values ('j1#1', 'j1', 1, 'One', 'implement', 'ready')",
         ]);
@@ -284,38 +293,41 @@ fn outside_is_refused_the_job_tools() {
             )),
             1
         );
-    })
+    })).unwrap()
 }
 
 #[test]
 fn report_rate_window_and_card_hour_end_exactly_on_the_boundary() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let who = session("s-1", Some("j1"), w.dir.path());
-        let report = || w.call(&who, "report_test", json!({"command": "make check"}));
-        let cards = || w.count("select count(*) from card where kind = 'rate' and job = 'j1'");
-        let t0 = 1_700_000_000.5;
-        w.at(t0);
-        for _ in 0..20 {
-            assert!(!held(&report().await.1));
-        }
-        assert!(held(&report().await.1));
-        assert_eq!(cards(), 1);
-        // reports exactly a minute old no longer count
-        w.at(t0 + 60.0);
-        for i in 0..20 {
-            assert!(!held(&report().await.1), "report {i} a minute on");
-        }
-        assert!(held(&report().await.1));
-        assert_eq!(cards(), 1);
-        // exactly an hour after the card, the user is told again
-        w.at(t0 + 3600.0);
-        for _ in 0..20 {
-            assert!(!held(&report().await.1));
-        }
-        assert!(held(&report().await.1));
-        assert_eq!(cards(), 2, "an hour is not within the hour");
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let who = session("s-1", Some("j1"), w.dir.path());
+            let report = || w.call(&who, "report_test", json!({"command": "make check"}));
+            let cards = || w.count("select count(*) from card where kind = 'rate' and job = 'j1'");
+            let t0 = 1_700_000_000.5;
+            w.at(t0);
+            for _ in 0..20 {
+                assert!(!held(&report().await.1));
+            }
+            assert!(held(&report().await.1));
+            assert_eq!(cards(), 1);
+            // reports exactly a minute old no longer count
+            w.at(t0 + 60.0);
+            for i in 0..20 {
+                assert!(!held(&report().await.1), "report {i} a minute on");
+            }
+            assert!(held(&report().await.1));
+            assert_eq!(cards(), 1);
+            // exactly an hour after the card, the user is told again
+            w.at(t0 + 3600.0);
+            for _ in 0..20 {
+                assert!(!held(&report().await.1));
+            }
+            assert!(held(&report().await.1));
+            assert_eq!(cards(), 2, "an hour is not within the hour");
+        })
     })
+    .unwrap()
 }
 
 fn held(text: &str) -> bool {
@@ -324,74 +336,77 @@ fn held(text: &str) -> bool {
 
 #[test]
 fn report_rate_holds_the_21st_and_tells_once_an_hour() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let who = session("s-1", Some("j1"), w.dir.path());
-        let report = || w.call(&who, "report_test", json!({"command": "make check"}));
-        let cards = || w.count("select count(*) from card where kind = 'rate' and job = 'j1'");
-        let t0 = 1_700_000_000.5;
-        w.at(t0);
-        for i in 0..20 {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let who = session("s-1", Some("j1"), w.dir.path());
+            let report = || w.call(&who, "report_test", json!({"command": "make check"}));
+            let cards = || w.count("select count(*) from card where kind = 'rate' and job = 'j1'");
+            let t0 = 1_700_000_000.5;
+            w.at(t0);
+            for i in 0..20 {
+                let (error, text) = report().await;
+                assert!(!error && !held(&text), "report {i}: {text}");
+            }
             let (error, text) = report().await;
-            assert!(!error && !held(&text), "report {i}: {text}");
-        }
-        let (error, text) = report().await;
-        assert!(!error && held(&text), "the 21st is held: {text}");
-        assert_eq!(
-            w.count("select count(*) from event where kind = 'test'"),
-            20,
-            "a held report writes nothing"
-        );
-        assert_eq!(cards(), 1, "the user is told");
-        assert_eq!(
-            w.text("select value from meta where key = 'rate-told:s-1'"),
-            Some(t0.to_string())
-        );
-        assert!(held(&report().await.1));
-        assert_eq!(cards(), 1, "told once");
-        // a minute on, the agent reports again; held again within the hour, nobody is told twice
-        w.at(t0 + 61.0);
-        for _ in 0..20 {
-            assert!(!held(&report().await.1));
-        }
-        assert!(held(&report().await.1));
-        assert_eq!(cards(), 1);
-        // an hour on, the user is told again
-        w.at(t0 + 3700.0);
-        for _ in 0..20 {
-            assert!(!held(&report().await.1));
-        }
-        assert!(held(&report().await.1));
-        assert_eq!(cards(), 2);
-        // a hub started again counts afresh, and the store's stamp keeps the card to one an hour
-        let again = w.restarted();
-        w.at(t0 + 3710.0);
-        for _ in 0..20 {
-            assert!(!held(
+            assert!(!error && held(&text), "the 21st is held: {text}");
+            assert_eq!(
+                w.count("select count(*) from event where kind = 'test'"),
+                20,
+                "a held report writes nothing"
+            );
+            assert_eq!(cards(), 1, "the user is told");
+            assert_eq!(
+                w.text("select value from meta where key = 'rate-told:s-1'"),
+                Some(t0.to_string())
+            );
+            assert!(held(&report().await.1));
+            assert_eq!(cards(), 1, "told once");
+            // a minute on, the agent reports again; held again within the hour, nobody is told twice
+            w.at(t0 + 61.0);
+            for _ in 0..20 {
+                assert!(!held(&report().await.1));
+            }
+            assert!(held(&report().await.1));
+            assert_eq!(cards(), 1);
+            // an hour on, the user is told again
+            w.at(t0 + 3700.0);
+            for _ in 0..20 {
+                assert!(!held(&report().await.1));
+            }
+            assert!(held(&report().await.1));
+            assert_eq!(cards(), 2);
+            // a hub started again counts afresh, and the store's stamp keeps the card to one an hour
+            let again = w.restarted();
+            w.at(t0 + 3710.0);
+            for _ in 0..20 {
+                assert!(!held(
+                    &call_on(&again, &who, "report_test", json!({"command": "x"}))
+                        .await
+                        .1
+                ));
+            }
+            assert!(held(
                 &call_on(&again, &who, "report_test", json!({"command": "x"}))
                     .await
                     .1
             ));
-        }
-        assert!(held(
-            &call_on(&again, &who, "report_test", json!({"command": "x"}))
-                .await
-                .1
-        ));
-        assert_eq!(cards(), 2, "the store remembers it told");
-        assert!(
-            w.hub.notified.load(Ordering::SeqCst) >= 80,
-            "every report tells the hub"
-        );
+            assert_eq!(cards(), 2, "the store remembers it told");
+            assert!(
+                w.hub.notified.load(Ordering::SeqCst) >= 80,
+                "every report tells the hub"
+            );
+        })
     })
+    .unwrap()
 }
 
 /// Pattern D. `report_edit` with `claim: true` (the org folder's shell hook, for a view file a command changed)
 /// records the claim in the edit event, which the view watcher reads.
 #[test]
 fn report_edit_records_a_claim() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
+    saman::entry(|b| saman::block_on_current(async {
+        let w = World::new(b, &[]);
         let proj = std::fs::canonicalize(w.dir.path()).unwrap().join("org");
         std::fs::create_dir(&proj).unwrap();
         let who = session("s-1", None, &proj);
@@ -409,147 +424,154 @@ fn report_edit_records_a_claim() {
             data,
             json!({"root": proj.to_str().unwrap(), "paths": ["docs/plans/drgnx/p.md"], "claim": true})
         );
-    })
+    })).unwrap()
 }
 
 #[test]
 fn report_edit_path_rules() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let proj = std::fs::canonicalize(w.dir.path()).unwrap().join("proj");
-        std::fs::create_dir(&proj).unwrap();
-        let who = session("s-1", None, &proj);
-        let (error, text) = w
-            .call(
-                &who,
-                "report_edit",
-                json!({"paths": ["src/a.rs", "./b.rs"]}),
-            )
-            .await;
-        assert!(!error, "{text}");
-        assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["paths"], 2);
-        let data: Value =
-            serde_json::from_str(&w.text("select data from event where id = 1").unwrap()).unwrap();
-        assert_eq!(
-            data,
-            json!({"root": proj.to_str().unwrap(), "paths": ["src/a.rs", "b.rs"]})
-        );
-        for (paths, n) in [
-            (json!("x.rs, y.rs"), 2),
-            (json!("one.rs\n two, three.rs\n"), 2),
-        ] {
-            let (error, text) = w.call(&who, "report_edit", json!({"paths": paths})).await;
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let proj = std::fs::canonicalize(w.dir.path()).unwrap().join("proj");
+            std::fs::create_dir(&proj).unwrap();
+            let who = session("s-1", None, &proj);
+            let (error, text) = w
+                .call(
+                    &who,
+                    "report_edit",
+                    json!({"paths": ["src/a.rs", "./b.rs"]}),
+                )
+                .await;
             assert!(!error, "{text}");
-            assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["paths"], n);
-        }
-        let refusals = [
-            (
-                "../x",
-                "../x has a `..': name it from the folder you work in".to_string(),
-            ),
-            (
-                "a/../../x",
-                "a/../../x has a `..': name it from the folder you work in".to_string(),
-            ),
-            ("/ssh:x:/y", "/ssh:x:/y is not a local path".to_string()),
-            (
-                "/sudo::/etc/x",
-                "/sudo::/etc/x is not a local path".to_string(),
-            ),
-            (
-                "/etc/passwd",
-                format!(
-                    "/etc/passwd is outside {}, the folder you work in",
-                    proj.display()
+            assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["paths"], 2);
+            let data: Value =
+                serde_json::from_str(&w.text("select data from event where id = 1").unwrap())
+                    .unwrap();
+            assert_eq!(
+                data,
+                json!({"root": proj.to_str().unwrap(), "paths": ["src/a.rs", "b.rs"]})
+            );
+            for (paths, n) in [
+                (json!("x.rs, y.rs"), 2),
+                (json!("one.rs\n two, three.rs\n"), 2),
+            ] {
+                let (error, text) = w.call(&who, "report_edit", json!({"paths": paths})).await;
+                assert!(!error, "{text}");
+                assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["paths"], n);
+            }
+            let refusals = [
+                (
+                    "../x",
+                    "../x has a `..': name it from the folder you work in".to_string(),
                 ),
-            ),
-        ];
-        for (path, says) in refusals {
-            let (error, text) = w.call(&who, "report_edit", json!({"paths": [path]})).await;
-            assert_eq!((error, text), (true, says), "{path}");
-        }
-        let many: Vec<String> = (0..1001).map(|i| format!("f{i}.rs")).collect();
-        let (error, text) = w.call(&who, "report_edit", json!({"paths": many})).await;
-        assert_eq!(
-            (error, text.as_str()),
-            (true, "1001 paths: at most 1000 in one report")
-        );
-        // a root of `/` is too wide: an agent started in the wrong place
-        let wide = session("s-2", None, Path::new("/"));
-        let (error, text) = w
-            .call(&wide, "report_edit", json!({"paths": ["etc/x"]}))
-            .await;
-        assert!(
-            error && text.starts_with("The folder you work in is / — "),
-            "{text}"
-        );
-        assert_eq!(
-            w.count("select count(*) from event"),
-            3,
-            "only the reports that passed"
-        );
+                (
+                    "a/../../x",
+                    "a/../../x has a `..': name it from the folder you work in".to_string(),
+                ),
+                ("/ssh:x:/y", "/ssh:x:/y is not a local path".to_string()),
+                (
+                    "/sudo::/etc/x",
+                    "/sudo::/etc/x is not a local path".to_string(),
+                ),
+                (
+                    "/etc/passwd",
+                    format!(
+                        "/etc/passwd is outside {}, the folder you work in",
+                        proj.display()
+                    ),
+                ),
+            ];
+            for (path, says) in refusals {
+                let (error, text) = w.call(&who, "report_edit", json!({"paths": [path]})).await;
+                assert_eq!((error, text), (true, says), "{path}");
+            }
+            let many: Vec<String> = (0..1001).map(|i| format!("f{i}.rs")).collect();
+            let (error, text) = w.call(&who, "report_edit", json!({"paths": many})).await;
+            assert_eq!(
+                (error, text.as_str()),
+                (true, "1001 paths: at most 1000 in one report")
+            );
+            // a root of `/` is too wide: an agent started in the wrong place
+            let wide = session("s-2", None, Path::new("/"));
+            let (error, text) = w
+                .call(&wide, "report_edit", json!({"paths": ["etc/x"]}))
+                .await;
+            assert!(
+                error && text.starts_with("The folder you work in is / — "),
+                "{text}"
+            );
+            assert_eq!(
+                w.count("select count(*) from event"),
+                3,
+                "only the reports that passed"
+            );
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn hello_cwd_must_be_inside_home() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let proj = std::fs::canonicalize(w.dir.path()).unwrap().join("proj");
-        std::fs::create_dir_all(proj.join("sub")).unwrap();
-        let who = session("s-1", None, &proj);
-        let (error, text) = w.call(&who, "hello", json!({"cwd": "/"})).await;
-        assert_eq!(
-            (error, text),
-            (
-                true,
-                format!(
-                    "/ is outside {}, the folder this server was started in",
-                    proj.display()
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let proj = std::fs::canonicalize(w.dir.path()).unwrap().join("proj");
+            std::fs::create_dir_all(proj.join("sub")).unwrap();
+            let who = session("s-1", None, &proj);
+            let (error, text) = w.call(&who, "hello", json!({"cwd": "/"})).await;
+            assert_eq!(
+                (error, text),
+                (
+                    true,
+                    format!(
+                        "/ is outside {}, the folder this server was started in",
+                        proj.display()
+                    )
                 )
-            )
-        );
-        let (error, text) = w.call(&who, "hello", json!({"cwd": "missing"})).await;
-        assert_eq!(
-            (error, text),
-            (true, format!("{}/missing is not a folder", proj.display()))
-        );
-        assert_eq!(w.written(), 0);
-        let (error, text) = w
-            .call(
-                &who,
-                "hello",
-                json!({"cwd": "sub", "name": "claude · test", "plan": "p\nq"}),
-            )
-            .await;
-        assert!(!error, "{text}");
-        let sub = proj.join("sub").to_str().unwrap().to_owned();
-        assert_eq!(
-            serde_json::from_str::<Value>(&text).unwrap(),
-            json!({"agent": "s-1", "version": 0, "cwd": sub, "worktree": null, "base": null})
-        );
-        assert_eq!(
-            w.text("select name || '|' || cwd || '|' || plan from agent where id = 's-1'"),
-            Some(format!("claude · test|{sub}|p q"))
-        );
-        assert_eq!(
-            w.text("select summary from event where kind = 'start'"),
-            Some(format!("claude · test started in {sub}"))
-        );
-        // a later hello without a cwd keeps the registered one
-        let (_, text) = w.call(&who, "hello", json!({})).await;
-        assert_eq!(
-            serde_json::from_str::<Value>(&text).unwrap()["cwd"],
-            json!(sub)
-        );
-        // an outside bridge that named no folder has none to register
-        let lost = Identity::outside("zed", 7, Some(1.0), None).unwrap();
-        let (error, text) = w.call(&lost, "hello", json!({})).await;
-        assert!(
-            error && text.starts_with("No folder is known for you"),
-            "{text}"
-        );
+            );
+            let (error, text) = w.call(&who, "hello", json!({"cwd": "missing"})).await;
+            assert_eq!(
+                (error, text),
+                (true, format!("{}/missing is not a folder", proj.display()))
+            );
+            assert_eq!(w.written(), 0);
+            let (error, text) = w
+                .call(
+                    &who,
+                    "hello",
+                    json!({"cwd": "sub", "name": "claude · test", "plan": "p\nq"}),
+                )
+                .await;
+            assert!(!error, "{text}");
+            let sub = proj.join("sub").to_str().unwrap().to_owned();
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).unwrap(),
+                json!({"agent": "s-1", "version": 0, "cwd": sub, "worktree": null, "base": null})
+            );
+            assert_eq!(
+                w.text("select name || '|' || cwd || '|' || plan from agent where id = 's-1'"),
+                Some(format!("claude · test|{sub}|p q"))
+            );
+            assert_eq!(
+                w.text("select summary from event where kind = 'start'"),
+                Some(format!("claude · test started in {sub}"))
+            );
+            // a later hello without a cwd keeps the registered one
+            let (_, text) = w.call(&who, "hello", json!({})).await;
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).unwrap()["cwd"],
+                json!(sub)
+            );
+            // an outside bridge that named no folder has none to register
+            let lost = Identity::outside("zed", 7, Some(1.0), None).unwrap();
+            let (error, text) = w.call(&lost, "hello", json!({})).await;
+            assert!(
+                error && text.starts_with("No folder is known for you"),
+                "{text}"
+            );
+        })
     })
+    .unwrap()
 }
 
 fn script(path: &Path, body: &str) {
@@ -570,74 +592,77 @@ fn plain_git(home: &Path, cwd: &Path, args: &[&str]) -> String {
 
 #[test]
 fn hello_git_read_runs_no_hook_or_fsmonitor() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let root = std::fs::canonicalize(w.dir.path()).unwrap();
-        let repo = root.join("repo");
-        plain_git(
-            &root,
-            &root,
-            &["-c", "init.defaultBranch=main", "init", "-q", "repo"],
-        );
-        crate::put_file(repo.join("a"), "a\n");
-        plain_git(&root, &repo, &["add", "a"]);
-        plain_git(
-            &root,
-            &repo,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@t",
-                "commit",
-                "-qm",
-                "one",
-            ],
-        );
-        let canary = root.join("canary");
-        let c = canary.display();
-        for hook in [
-            "post-checkout",
-            "post-index-change",
-            "reference-transaction",
-            "pre-auto-gc",
-        ] {
-            script(
-                &repo.join(".git/hooks").join(hook),
-                &format!("echo {hook} >> '{c}'"),
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let root = std::fs::canonicalize(w.dir.path()).unwrap();
+            let repo = root.join("repo");
+            plain_git(
+                &root,
+                &root,
+                &["-c", "init.defaultBranch=main", "init", "-q", "repo"],
             );
-        }
-        let fsmon = root.join("fsmonitor");
-        script(&fsmon, &format!("echo fsmonitor >> '{c}'; exit 1"));
-        plain_git(
-            &root,
-            &repo,
-            &["config", "core.fsmonitor", fsmon.to_str().unwrap()],
-        );
-        let head = plain_git(&root, &repo, &["rev-parse", "HEAD"]);
+            crate::put_file(repo.join("a"), "a\n");
+            plain_git(&root, &repo, &["add", "a"]);
+            plain_git(
+                &root,
+                &repo,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "-qm",
+                    "one",
+                ],
+            );
+            let canary = root.join("canary");
+            let c = canary.display();
+            for hook in [
+                "post-checkout",
+                "post-index-change",
+                "reference-transaction",
+                "pre-auto-gc",
+            ] {
+                script(
+                    &repo.join(".git/hooks").join(hook),
+                    &format!("echo {hook} >> '{c}'"),
+                );
+            }
+            let fsmon = root.join("fsmonitor");
+            script(&fsmon, &format!("echo fsmonitor >> '{c}'; exit 1"));
+            plain_git(
+                &root,
+                &repo,
+                &["config", "core.fsmonitor", fsmon.to_str().unwrap()],
+            );
+            let head = plain_git(&root, &repo, &["rev-parse", "HEAD"]);
 
-        let who = session("s-1", None, &repo);
-        let (error, text) = w.call(&who, "hello", json!({})).await;
-        assert!(!error, "{text}");
-        let answer: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(answer["worktree"], json!(repo.to_str().unwrap()));
-        assert_eq!(answer["base"], json!(head));
-        assert_eq!(
-            w.text("select branch from agent where id = 's-1'"),
-            Some("main".into())
-        );
-        assert!(
-            !canary.exists(),
-            "a hook or the fsmonitor ran: {:?}",
-            eitri::read_string(&canary, 1 << 20)
-        );
-        // the control: plain git runs the planted fsmonitor
-        plain_git(&root, &repo, &["status", "--porcelain"]);
-        assert!(
-            canary.exists(),
-            "the fixture's fsmonitor never ran, so the test proves nothing"
-        );
+            let who = session("s-1", None, &repo);
+            let (error, text) = w.call(&who, "hello", json!({})).await;
+            assert!(!error, "{text}");
+            let answer: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(answer["worktree"], json!(repo.to_str().unwrap()));
+            assert_eq!(answer["base"], json!(head));
+            assert_eq!(
+                w.text("select branch from agent where id = 's-1'"),
+                Some("main".into())
+            );
+            assert!(
+                !canary.exists(),
+                "a hook or the fsmonitor ran: {:?}",
+                eitri::read_string(&canary, 1 << 20)
+            );
+            // the control: plain git runs the planted fsmonitor
+            plain_git(&root, &repo, &["status", "--porcelain"]);
+            assert!(
+                canary.exists(),
+                "the fixture's fsmonitor never ran, so the test proves nothing"
+            );
+        })
     })
+    .unwrap()
 }
 
 // ---- the Lisp oracle's cases ----
@@ -934,72 +959,75 @@ fn answer(v: &Value) -> Value {
 
 #[test]
 fn every_tool_fixture_replays() {
-    saman::block_on_current(async {
-        let dir = fixtures().join("coord-parity");
-        let mut inputs: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| {
-                let name = p.file_name().unwrap().to_string_lossy();
-                name.starts_with("tools-") && name.ends_with(".input.json")
-            })
-            .collect();
-        inputs.sort();
-        assert!(!inputs.is_empty(), "no tool cases in {}", dir.display());
-        for path in inputs {
-            let name = path
-                .file_name()
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let dir = fixtures().join("coord-parity");
+            let mut inputs: Vec<PathBuf> = std::fs::read_dir(&dir)
                 .unwrap()
-                .to_string_lossy()
-                .replace(".input.json", "");
-            let input = expand(serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap());
-            let expect = expand(
-                serde_json::from_slice(
-                    &std::fs::read(dir.join(format!("{name}.expect.json"))).unwrap(),
-                )
-                .unwrap(),
-            );
-            let setup: Vec<&str> = input["setup"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|s| s.as_str().unwrap())
+                .map(|e| e.unwrap().path())
+                .filter(|p| {
+                    let name = p.file_name().unwrap().to_string_lossy();
+                    name.starts_with("tools-") && name.ends_with(".input.json")
+                })
                 .collect();
-            // the scan's rows are not the migration's to carry (see `Scanned`): the rest of the setup is
-            let (scan, setup): (Vec<&str>, Vec<&str>) = setup.into_iter().partition(|s| {
-                s.starts_with("insert into node ") || s.starts_with("insert into edge ")
-            });
-            let w = World::new(&setup);
-            if !scan.is_empty() {
-                w.put_scanned(Scanned::of(&scan)).await;
-            }
-            let calls = input["calls"].as_array().unwrap();
-            let wanted = expect["results"].as_array().unwrap();
-            assert_eq!(calls.len(), wanted.len(), "case {name}");
-            for (i, (call, want)) in calls.iter().zip(wanted).enumerate() {
-                w.at(call["now"].as_f64().expect("a tool call names its time"));
-                let who = identity_of(&call["identity"]);
-                let (error, text) = w
-                    .call(&who, call["tool"].as_str().unwrap(), call["args"].clone())
-                    .await;
-                let mut got = serde_json::Map::new();
-                got.insert(
-                    if error { "error" } else { "text" }.into(),
-                    Value::String(text),
+            inputs.sort();
+            assert!(!inputs.is_empty(), "no tool cases in {}", dir.display());
+            for path in inputs {
+                let name = path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace(".input.json", "");
+                let input = expand(serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap());
+                let expect = expand(
+                    serde_json::from_slice(
+                        &std::fs::read(dir.join(format!("{name}.expect.json"))).unwrap(),
+                    )
+                    .unwrap(),
                 );
-                let got = Value::Object(got);
-                assert_eq!(answer(&got), answer(want), "case {name}, call {i}");
+                let setup: Vec<&str> = input["setup"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|s| s.as_str().unwrap())
+                    .collect();
+                // the scan's rows are not the migration's to carry (see `Scanned`): the rest of the setup is
+                let (scan, setup): (Vec<&str>, Vec<&str>) = setup.into_iter().partition(|s| {
+                    s.starts_with("insert into node ") || s.starts_with("insert into edge ")
+                });
+                let w = World::new(b, &setup);
+                if !scan.is_empty() {
+                    w.put_scanned(Scanned::of(&scan)).await;
+                }
+                let calls = input["calls"].as_array().unwrap();
+                let wanted = expect["results"].as_array().unwrap();
+                assert_eq!(calls.len(), wanted.len(), "case {name}");
+                for (i, (call, want)) in calls.iter().zip(wanted).enumerate() {
+                    w.at(call["now"].as_f64().expect("a tool call names its time"));
+                    let who = identity_of(&call["identity"]);
+                    let (error, text) = w
+                        .call(&who, call["tool"].as_str().unwrap(), call["args"].clone())
+                        .await;
+                    let mut got = serde_json::Map::new();
+                    got.insert(
+                        if error { "error" } else { "text" }.into(),
+                        Value::String(text),
+                    );
+                    let got = Value::Object(got);
+                    assert_eq!(answer(&got), answer(want), "case {name}, call {i}");
+                }
+                let conn = w.conn();
+                for (table, rows) in expect["tables"].as_object().unwrap() {
+                    assert_eq!(
+                        norm(tidy(table, dump(&conn, table))),
+                        norm(tidy(table, rows.clone())),
+                        "case {name}, table {table}"
+                    );
+                }
             }
-            let conn = w.conn();
-            for (table, rows) in expect["tables"].as_object().unwrap() {
-                assert_eq!(
-                    norm(tidy(table, dump(&conn, table))),
-                    norm(tidy(table, rows.clone())),
-                    "case {name}, table {table}"
-                );
-            }
-        }
+        })
     })
+    .unwrap()
 }
 
 // ---- Task 8's rules the oracle cannot reach ----
@@ -1021,91 +1049,97 @@ impl Hub for SessionsHub {
 
 #[test]
 fn send_message_resolves_a_hub_session_by_id_or_name() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let coord = Arc::new(Coord::new(w.db.clone(), Arc::new(SessionsHub)));
-        let who = session("s-1", None, w.dir.path());
-        for (to, id) in [("hub-7", 1), ("claude · b", 2), ("hub-8", 3)] {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let coord = Arc::new(Coord::new(w.db.clone(), Arc::new(SessionsHub)));
+            let who = session("s-1", None, w.dir.path());
+            for (to, id) in [("hub-7", 1), ("claude · b", 2), ("hub-8", 3)] {
+                let (error, text) = call_on(
+                    &coord,
+                    &who,
+                    "send_message",
+                    json!({"to": to, "text": "hi", "seen_version": 0}),
+                )
+                .await;
+                assert!(!error, "{to}: {text}");
+                assert_eq!(
+                    serde_json::from_str::<Value>(&text).unwrap()["id"],
+                    id,
+                    "{to}"
+                );
+            }
+            assert_eq!(
+                w.count("select count(*) from message where recipient = 'hub-7'"),
+                2,
+                "a name is stored as the session's id"
+            );
             let (error, text) = call_on(
                 &coord,
                 &who,
                 "send_message",
-                json!({"to": to, "text": "hi", "seen_version": 0}),
+                json!({"to": "ghost", "text": "hi", "seen_version": 0}),
             )
             .await;
-            assert!(!error, "{to}: {text}");
             assert_eq!(
-                serde_json::from_str::<Value>(&text).unwrap()["id"],
-                id,
-                "{to}"
+                (error, text.as_str()),
+                (
+                    true,
+                    "No agent \"ghost\" (list_agents names them; \"user\" is the user)"
+                ),
+                "a hub answered, so the suffix about no hub is not there"
             );
-        }
-        assert_eq!(
-            w.count("select count(*) from message where recipient = 'hub-7'"),
-            2,
-            "a name is stored as the session's id"
-        );
-        let (error, text) = call_on(
-            &coord,
-            &who,
-            "send_message",
-            json!({"to": "ghost", "text": "hi", "seen_version": 0}),
-        )
-        .await;
-        assert_eq!(
-            (error, text.as_str()),
-            (
-                true,
-                "No agent \"ghost\" (list_agents names them; \"user\" is the user)"
-            ),
-            "a hub answered, so the suffix about no hub is not there"
-        );
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn read_decisions_sets_seen_only_when_it_changed() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let who = session("s-1", Some("j1"), w.dir.path());
-        let other = session("s-2", Some("j1"), w.dir.path());
-        let (error, text) = w
-            .call(
-                &who,
-                "record_decision",
-                json!({"kind": "build", "subject": "A", "reason": "r", "seen_version": 0}),
-            )
-            .await;
-        assert!(!error, "{text}");
-        let rowid = |agent: &str| {
-            w.text(&format!(
-                "select cast(rowid as text) from kv where key = 'seen:{agent}'"
-            ))
-        };
-        assert_eq!(rowid("s-2"), None);
-        assert!(!w.call(&other, "read_decisions", json!({})).await.0);
-        let first = rowid("s-2").expect("the first read sets seen");
-        assert_eq!(
-            w.text("select value from meta where key = 'seen:s-2'"),
-            Some("1".into())
-        );
-        // a row that would take the next rowid: a second `insert or replace` of seen:s-2 would move it
-        w.conn()
-            .execute("insert into kv values ('zz', '1')", [])
-            .unwrap();
-        assert!(!w.call(&other, "read_decisions", json!({})).await.0);
-        assert_eq!(
-            rowid("s-2"),
-            Some(first),
-            "nothing changed: nothing written"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let who = session("s-1", Some("j1"), w.dir.path());
+            let other = session("s-2", Some("j1"), w.dir.path());
+            let (error, text) = w
+                .call(
+                    &who,
+                    "record_decision",
+                    json!({"kind": "build", "subject": "A", "reason": "r", "seen_version": 0}),
+                )
+                .await;
+            assert!(!error, "{text}");
+            let rowid = |agent: &str| {
+                w.text(&format!(
+                    "select cast(rowid as text) from kv where key = 'seen:{agent}'"
+                ))
+            };
+            assert_eq!(rowid("s-2"), None);
+            assert!(!w.call(&other, "read_decisions", json!({})).await.0);
+            let first = rowid("s-2").expect("the first read sets seen");
+            assert_eq!(
+                w.text("select value from meta where key = 'seen:s-2'"),
+                Some("1".into())
+            );
+            // a row that would take the next rowid: a second `insert or replace` of seen:s-2 would move it
+            w.conn()
+                .execute("insert into kv values ('zz', '1')", [])
+                .unwrap();
+            assert!(!w.call(&other, "read_decisions", json!({})).await.0);
+            assert_eq!(
+                rowid("s-2"),
+                Some(first),
+                "nothing changed: nothing written"
+            );
+        })
     })
+    .unwrap()
 }
 
 #[test]
 fn a_held_write_is_counted_and_a_good_one_clears_it() {
-    saman::block_on_current(async {
-        let w = World::new(&[
+    saman::entry(|b| saman::block_on_current(async {
+        let w = World::new(b, &[
             "insert into job (id, title, plan, repo, status, created, data) values ('j1', 'Job', null, null, 'running', 1.0, null)",
         ]);
         let who = session("s-1", Some("j1"), w.dir.path());
@@ -1147,7 +1181,7 @@ fn a_held_write_is_counted_and_a_good_one_clears_it() {
             1,
             "a held write stored nothing"
         );
-    })
+    })).unwrap()
 }
 
 /// A hub that started where it cannot open the file yet (its folder is not there): the first tool call after the
@@ -1155,35 +1189,40 @@ fn a_held_write_is_counted_and_a_good_one_clears_it() {
 /// file once more itself).
 #[test]
 fn a_work_db_made_after_the_start_is_used_by_the_next_tool_call() {
-    saman::block_on_current(async {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("later");
-        let file = folder.join("work.db");
-        let db = CoordDb::spawn(&file);
-        let hub = Arc::new(CountingHub::default());
-        let coord = Arc::new(Coord::new(db, hub));
-        let who = session("s-1", None, dir.path());
-        let (error, text) = call_on(&coord, &who, "report_test", json!({"command": "make"})).await;
-        assert!(error && text.contains("cannot open"), "{text}");
-        std::fs::create_dir_all(&folder).unwrap();
-        crate::seeded_work_db(&file, &[]);
-        let (error, text) = call_on(&coord, &who, "report_test", json!({"command": "make"})).await;
-        assert!(!error, "{text}");
-        let events: i64 = Connection::open(&file)
-            .unwrap()
-            .query_row("select count(*) from event where kind = 'test'", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(events, 1);
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let folder = dir.path().join("later");
+            let file = folder.join("work.db");
+            let db = CoordDb::spawn(b, &file);
+            let hub = Arc::new(CountingHub::default());
+            let coord = Arc::new(Coord::new(db, hub));
+            let who = session("s-1", None, dir.path());
+            let (error, text) =
+                call_on(&coord, &who, "report_test", json!({"command": "make"})).await;
+            assert!(error && text.contains("cannot open"), "{text}");
+            std::fs::create_dir_all(&folder).unwrap();
+            crate::seeded_work_db(&file, &[]);
+            let (error, text) =
+                call_on(&coord, &who, "report_test", json!({"command": "make"})).await;
+            assert!(!error, "{text}");
+            let events: i64 = Connection::open(&file)
+                .unwrap()
+                .query_row("select count(*) from event where kind = 'test'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(events, 1);
+        })
     })
+    .unwrap()
 }
 
 // ---- work_status: paged, filtered, compact ----
 
 /// A world with plans `p01`.. whose paths and statuses are given: `(id suffix, path or None, status or None)`.
 async fn world_with_plans(plans: &[(&str, Option<&str>, Option<&str>)]) -> World {
-    let w = World::new(&[]);
+    let w = World::new(b, &[]);
     let stmts: Vec<String> = plans
         .iter()
         .map(|(id, path, status)| {
@@ -1275,7 +1314,7 @@ fn work_status_path_prefix_filters() {
 
 /// A plan `plan:p` at PATH with STATUS and one task per status in TASKS (`task:p#N`, under the plan).
 async fn world_with_tasks(path: &str, status: &str, tasks: &[&str]) -> World {
-    let w = World::new(&[]);
+    let w = World::new(b, &[]);
     let mut stmts = vec![format!(
         "insert into node values ('plan:p', 'plan', 'Plan p', '{path}', 1, '{status}', null, 0, 'f', null, 1.0)"
     )];
@@ -1336,7 +1375,7 @@ fn work_status_shows_the_plans_view_path() {
 /// A plan `plan:p` with open tasks `task:/p#N` of the given estimates (days) and `blocks` links (blocker, blocked) by
 /// task index.
 async fn world_with_estimates(estimates: &[f64], blocks: &[(usize, usize)]) -> World {
-    let w = World::new(&[]);
+    let w = World::new(b, &[]);
     let mut stmts = vec![
         "insert into node values ('plan:p', 'plan', 'Plan p', 'docs/plans/p.md', 1, 'open', null, 0, 'f', null, 1.0)"
             .to_owned(),
@@ -1552,128 +1591,133 @@ async fn call_in(
 /// bound and reaches nothing.
 #[test]
 fn the_outside_tools_reach_the_hub_as_a_bound_agent() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let hub = GateHub::new(Ok(()));
-        let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
-        let list = norn::tools::records::outside_tools();
-        let names: Vec<&str> = list.iter().map(|t| t.name()).collect();
-        assert_eq!(names, norn::tools::outside_tool_names());
-        let me = bound(&w, norn::matrix::Role::Worker).await;
-        let id = me.id().unwrap().to_owned();
-        let calls = [
-            ("plan_read", json!({"plan": "plan:p"}), "plans/get"),
-            (
-                "plan_write",
-                json!({"plan": "plan:p", "tasks": []}),
-                "plans/write",
-            ),
-            ("records_read", json!({"record": "spec:s"}), "records/read"),
-            (
-                "records_write",
-                json!({"record": "spec:s", "kind": "spec", "base_version": 1}),
-                "records/write",
-            ),
-        ];
-        for (tool, args, method) in calls.clone() {
-            let (error, text) = call_in(&list, &coord, &me, tool, args).await;
-            assert!(!error, "{tool}: {text}");
-            assert_eq!(hub.calls().last().unwrap(), &format!("exec {id} {method}"));
-        }
-        // a kind the user did not bind in this folder (the role is read from the binding at each call)
-        let unbound = Identity::outside(
-            "codex",
-            4243,
-            Some(1_700_000_000.0),
-            Some(w.dir.path().into()),
-        )
-        .unwrap();
-        let before = hub.calls().len();
-        for (tool, args, _) in calls {
-            let (error, text) = call_in(&list, &coord, &unbound, tool, args).await;
-            assert!(
-                error
-                    && text
-                        .starts_with(&format!("{tool} needs the user's binding for codex agents")),
-                "{tool}: {text}"
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let hub = GateHub::new(Ok(()));
+            let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
+            let list = norn::tools::records::outside_tools();
+            let names: Vec<&str> = list.iter().map(|t| t.name()).collect();
+            assert_eq!(names, norn::tools::outside_tool_names());
+            let me = bound(&w, norn::matrix::Role::Worker).await;
+            let id = me.id().unwrap().to_owned();
+            let calls = [
+                ("plan_read", json!({"plan": "plan:p"}), "plans/get"),
+                (
+                    "plan_write",
+                    json!({"plan": "plan:p", "tasks": []}),
+                    "plans/write",
+                ),
+                ("records_read", json!({"record": "spec:s"}), "records/read"),
+                (
+                    "records_write",
+                    json!({"record": "spec:s", "kind": "spec", "base_version": 1}),
+                    "records/write",
+                ),
+            ];
+            for (tool, args, method) in calls.clone() {
+                let (error, text) = call_in(&list, &coord, &me, tool, args).await;
+                assert!(!error, "{tool}: {text}");
+                assert_eq!(hub.calls().last().unwrap(), &format!("exec {id} {method}"));
+            }
+            // a kind the user did not bind in this folder (the role is read from the binding at each call)
+            let unbound = Identity::outside(
+                "codex",
+                4243,
+                Some(1_700_000_000.0),
+                Some(w.dir.path().into()),
+            )
+            .unwrap();
+            let before = hub.calls().len();
+            for (tool, args, _) in calls {
+                let (error, text) = call_in(&list, &coord, &unbound, tool, args).await;
+                assert!(
+                    error
+                        && text.starts_with(&format!(
+                            "{tool} needs the user's binding for codex agents"
+                        )),
+                    "{tool}: {text}"
+                );
+            }
+            assert_eq!(
+                hub.calls().len(),
+                before,
+                "an unbound agent reaches no hub method"
             );
-        }
-        assert_eq!(
-            hub.calls().len(),
-            before,
-            "an unbound agent reaches no hub method"
-        );
+        })
     })
+    .unwrap()
 }
 
 /// [MP-3] A bound outside agent's decision is proposed, names its origin (from-brief or needs-user) and its sources,
 /// and passes the matrix's `graph.change` (its own record unless it replaces one); the author is its id.
 #[test]
 fn record_decision_of_a_bound_outside_agent_is_proposed_with_sources() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let hub = GateHub::new(Ok(()));
-        let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
-        let me = bound(&w, norn::matrix::Role::Worker).await;
-        let base = json!({"kind": "build", "subject": "s", "reason": "r", "seen_version": 0});
-        let with = |extra: Value| {
-            let mut v = base.clone();
-            v.as_object_mut()
-                .unwrap()
-                .extend(extra.as_object().unwrap().clone());
-            v
-        };
-        let src = json!([{"path": "docs/specs/x.md"}]);
-        for (args, says) in [
-            (
-                with(json!({"origin": "own", "sources": src})),
-                "from-brief or needs-user",
-            ),
-            (with(json!({"sources": src})), "from-brief or needs-user"),
-            (with(json!({"origin": "from-brief"})), "names its sources"),
-            (
-                with(json!({"origin": "from-brief", "sources": []})),
-                "names its sources",
-            ),
-            (
-                with(json!({"origin": "from-brief", "sources": src, "task": "j1#1"})),
-                "task j1#1 is a drgnx job's task",
-            ),
-        ] {
-            let (error, text) = call_on(&coord, &me, "record_decision", args.clone()).await;
-            assert!(error && text.contains(says), "{args}: {text}");
-        }
-        assert_eq!(w.count("select count(*) from decision"), 0);
-        assert!(hub.calls().is_empty(), "{:?}", hub.calls());
-        let (error, text) = call_on(
-            &coord,
-            &me,
-            "record_decision",
-            // a worker's own decision comes from its brief (`needs-user` is the manager's: work tracking §5.8)
-            with(json!({"origin": "from-brief", "sources": src})),
-        )
-        .await;
-        assert!(!error, "{text}");
-        assert_eq!(
-            serde_json::from_str::<Value>(&text).unwrap()["status"],
-            "proposed"
-        );
-        assert_eq!(
-            w.text("select author || ':' || status from decision"),
-            Some(format!("{}:proposed", me.id().unwrap()))
-        );
-        assert_eq!(
-            hub.calls(),
-            [format!(
-                "gate {} graph.change own=true record_decision a new decision",
-                me.id().unwrap()
-            )]
-        );
-        // it replaces only its own decisions (review finding): another's, or a number nothing has, is refused before the
-        // matrix is asked
-        let no = GateHub::new(Err("the matrix asks the user first (card 3)".into()));
-        let coord = Arc::new(Coord::new(w.db.clone(), no.clone()));
-        let (error, text) = call_on(
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let hub = GateHub::new(Ok(()));
+            let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
+            let me = bound(&w, norn::matrix::Role::Worker).await;
+            let base = json!({"kind": "build", "subject": "s", "reason": "r", "seen_version": 0});
+            let with = |extra: Value| {
+                let mut v = base.clone();
+                v.as_object_mut()
+                    .unwrap()
+                    .extend(extra.as_object().unwrap().clone());
+                v
+            };
+            let src = json!([{"path": "docs/specs/x.md"}]);
+            for (args, says) in [
+                (
+                    with(json!({"origin": "own", "sources": src})),
+                    "from-brief or needs-user",
+                ),
+                (with(json!({"sources": src})), "from-brief or needs-user"),
+                (with(json!({"origin": "from-brief"})), "names its sources"),
+                (
+                    with(json!({"origin": "from-brief", "sources": []})),
+                    "names its sources",
+                ),
+                (
+                    with(json!({"origin": "from-brief", "sources": src, "task": "j1#1"})),
+                    "task j1#1 is a drgnx job's task",
+                ),
+            ] {
+                let (error, text) = call_on(&coord, &me, "record_decision", args.clone()).await;
+                assert!(error && text.contains(says), "{args}: {text}");
+            }
+            assert_eq!(w.count("select count(*) from decision"), 0);
+            assert!(hub.calls().is_empty(), "{:?}", hub.calls());
+            let (error, text) = call_on(
+                &coord,
+                &me,
+                "record_decision",
+                // a worker's own decision comes from its brief (`needs-user` is the manager's: work tracking §5.8)
+                with(json!({"origin": "from-brief", "sources": src})),
+            )
+            .await;
+            assert!(!error, "{text}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).unwrap()["status"],
+                "proposed"
+            );
+            assert_eq!(
+                w.text("select author || ':' || status from decision"),
+                Some(format!("{}:proposed", me.id().unwrap()))
+            );
+            assert_eq!(
+                hub.calls(),
+                [format!(
+                    "gate {} graph.change own=true record_decision a new decision",
+                    me.id().unwrap()
+                )]
+            );
+            // it replaces only its own decisions (review finding): another's, or a number nothing has, is refused before the
+            // matrix is asked
+            let no = GateHub::new(Err("the matrix asks the user first (card 3)".into()));
+            let coord = Arc::new(Coord::new(w.db.clone(), no.clone()));
+            let (error, text) = call_on(
             &coord,
             &me,
             "record_decision",
@@ -1682,32 +1726,34 @@ fn record_decision_of_a_bound_outside_agent_is_proposed_with_sources() {
             ),
         )
         .await;
-        assert!(
-            error && text.starts_with("an outside agent replaces only its own decisions"),
-            "{text}"
-        );
-        assert!(no.calls().is_empty(), "{:?}", no.calls());
-        // replacing its own decision #1 is its own record: the gate is asked with own=true, and its refusal is the answer
-        let (error, text) = call_on(
+            assert!(
+                error && text.starts_with("an outside agent replaces only its own decisions"),
+                "{text}"
+            );
+            assert!(no.calls().is_empty(), "{:?}", no.calls());
+            // replacing its own decision #1 is its own record: the gate is asked with own=true, and its refusal is the answer
+            let (error, text) = call_on(
             &coord,
             &me,
             "record_decision",
             with(json!({"origin": "from-brief", "sources": src, "replaces": 1, "seen_version": 1})),
         )
         .await;
-        assert_eq!(
-            (error, text.as_str()),
-            (true, "the matrix asks the user first (card 3)")
-        );
-        assert_eq!(
-            no.calls(),
-            [format!(
-                "gate {} graph.change own=true record_decision decision #1",
-                me.id().unwrap()
-            )]
-        );
-        assert_eq!(w.count("select count(*) from decision"), 1);
+            assert_eq!(
+                (error, text.as_str()),
+                (true, "the matrix asks the user first (card 3)")
+            );
+            assert_eq!(
+                no.calls(),
+                [format!(
+                    "gate {} graph.change own=true record_decision decision #1",
+                    me.id().unwrap()
+                )]
+            );
+            assert_eq!(w.count("select count(*) from decision"), 1);
+        })
     })
+    .unwrap()
 }
 
 /// A decision's arguments: the user's words as its source (`said`) besides ORIGIN.
@@ -1721,67 +1767,73 @@ fn users_decision(origin: &str) -> Value {
 /// proposed, with the words kept; without the user's words it is refused.
 #[test]
 fn the_manager_records_a_users_decision_as_proposed() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let hub = GateHub::new(Ok(()));
-        let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
-        let me = bound(&w, norn::matrix::Role::Manager).await;
-        let (error, text) = call_on(
-            &coord,
-            &me,
-            "record_decision",
-            json!({"kind": "build", "subject": "s", "reason": "r", "seen_version": 0,
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let hub = GateHub::new(Ok(()));
+            let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
+            let me = bound(&w, norn::matrix::Role::Manager).await;
+            let (error, text) = call_on(
+                &coord,
+                &me,
+                "record_decision",
+                json!({"kind": "build", "subject": "s", "reason": "r", "seen_version": 0,
                    "origin": "needs-user", "sources": [{"path": "docs/x.md"}]}),
-        )
-        .await;
-        assert!(error && text.contains("the user's words"), "{text}");
-        let (error, text) =
-            call_on(&coord, &me, "record_decision", users_decision("needs-user")).await;
-        assert!(!error, "{text}");
-        assert_eq!(
-            serde_json::from_str::<Value>(&text).unwrap()["status"],
-            "proposed"
-        );
-        assert_eq!(
+            )
+            .await;
+            assert!(error && text.contains("the user's words"), "{text}");
+            let (error, text) =
+                call_on(&coord, &me, "record_decision", users_decision("needs-user")).await;
+            assert!(!error, "{text}");
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).unwrap()["status"],
+                "proposed"
+            );
+            assert_eq!(
             w.text(
                 "select json_extract(data, '$.sources[0].said') from entity where kind = 'decision'"
             ),
             Some("one worktree per plan, kept for its whole life".into())
         );
-        assert_eq!(
-            w.text("select json_extract(data, '$.origin') from entity where kind = 'decision'"),
-            Some("needs-user".into())
-        );
+            assert_eq!(
+                w.text("select json_extract(data, '$.origin') from entity where kind = 'decision'"),
+                Some("needs-user".into())
+            );
+        })
     })
+    .unwrap()
 }
 
 /// [work tracking §5.8] Only the manager records the user's decisions: a bound worker's `needs-user` is refused and
 /// writes nothing, its `from-brief` still records.
 #[test]
 fn a_worker_cannot_record_needs_user() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let hub = GateHub::new(Ok(()));
-        let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
-        let me = bound(&w, norn::matrix::Role::Worker).await;
-        let (error, text) =
-            call_on(&coord, &me, "record_decision", users_decision("needs-user")).await;
-        assert!(error && text.contains("only the manager"), "{text}");
-        assert_eq!(w.count("select count(*) from decision"), 0);
-        assert!(hub.calls().is_empty(), "{:?}", hub.calls());
-        let (error, text) =
-            call_on(&coord, &me, "record_decision", users_decision("from-brief")).await;
-        assert!(!error, "{text}");
-        assert_eq!(w.count("select count(*) from decision"), 1);
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let hub = GateHub::new(Ok(()));
+            let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
+            let me = bound(&w, norn::matrix::Role::Worker).await;
+            let (error, text) =
+                call_on(&coord, &me, "record_decision", users_decision("needs-user")).await;
+            assert!(error && text.contains("only the manager"), "{text}");
+            assert_eq!(w.count("select count(*) from decision"), 0);
+            assert!(hub.calls().is_empty(), "{:?}", hub.calls());
+            let (error, text) =
+                call_on(&coord, &me, "record_decision", users_decision("from-brief")).await;
+            assert!(!error, "{text}");
+            assert_eq!(w.count("select count(*) from decision"), 1);
+        })
     })
+    .unwrap()
 }
 
 /// A bound outside agent's `claim_task`, `update_task` and `complete_task` ask the matrix first and write nothing when
 /// it refuses; `report_submit` still refuses it as an unbound one.
 #[test]
 fn the_task_tools_of_a_bound_outside_agent_ask_the_matrix_first() {
-    saman::block_on_current(async {
-        let w = World::new(&[
+    saman::entry(|b| saman::block_on_current(async {
+        let w = World::new(b, &[
             "insert into job (id, title, plan, repo, status, created, data) values ('j1', 'Job', null, null, 'running', 1.0, null)",
             "insert into jtask (id, job, n, title, role, status) values ('j1#1', 'j1', 1, 'One', 'implement', 'ready')",
         ]);
@@ -1816,7 +1868,7 @@ fn the_task_tools_of_a_bound_outside_agent_ask_the_matrix_first() {
         assert_eq!(w.written(), 0);
         // each of the three asked the matrix first
         assert_eq!(hub.calls().len(), 3, "{:?}", hub.calls());
-    })
+    })).unwrap()
 }
 
 #[test]
@@ -1888,38 +1940,44 @@ async fn hello_in(coord: &Arc<Coord>, agent: &str, home: &Path) -> (bool, String
 
 #[test]
 fn hello_reads_git_at_each_call_and_keeps_nothing() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let home = std::fs::canonicalize(w.dir.path()).unwrap().join("repo");
-        std::fs::create_dir_all(&home).unwrap();
-        let (git, run) = HeldGit::new(true);
-        let coord = Arc::new(World::coord_on(&w.db, &w.hub, &w.time).with_git(run));
-        let (error, text) = hello_in(&coord, "s-1", &home).await;
-        assert!(!error, "{text}");
-        assert!(text.contains("abc123"), "the base from git: {text}");
-        let (error, text) = hello_in(&coord, "s-2", &home).await;
-        assert!(!error && text.contains("abc123"), "{text}");
-        // each hello asked git itself: nothing was kept from the first
-        assert_eq!(git.count("rev-parse --show-toplevel"), 2, "{:?}", git.asked);
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let home = std::fs::canonicalize(w.dir.path()).unwrap().join("repo");
+            std::fs::create_dir_all(&home).unwrap();
+            let (git, run) = HeldGit::new(true);
+            let coord = Arc::new(World::coord_on(&w.db, &w.hub, &w.time).with_git(run));
+            let (error, text) = hello_in(&coord, "s-1", &home).await;
+            assert!(!error, "{text}");
+            assert!(text.contains("abc123"), "the base from git: {text}");
+            let (error, text) = hello_in(&coord, "s-2", &home).await;
+            assert!(!error && text.contains("abc123"), "{text}");
+            // each hello asked git itself: nothing was kept from the first
+            assert_eq!(git.count("rev-parse --show-toplevel"), 2, "{:?}", git.asked);
+        })
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_hello_waits_for_git_and_answers_when_it_does() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let home = std::fs::canonicalize(w.dir.path()).unwrap().join("repo");
-        std::fs::create_dir_all(&home).unwrap();
-        let (git, run) = HeldGit::new(false);
-        let coord = Arc::new(World::coord_on(&w.db, &w.hub, &w.time).with_git(run));
-        // git is held until it is asked, so the hello waits for it; then it is let go
-        let release = async {
-            git.note.notified().await;
-            git.open.send(true).unwrap();
-        };
-        let (a, ()) = tokio::join!(hello_in(&coord, "s-1", &home), release);
-        assert!(!a.0 && a.1.contains("abc123"), "{a:?}");
-    });
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let home = std::fs::canonicalize(w.dir.path()).unwrap().join("repo");
+            std::fs::create_dir_all(&home).unwrap();
+            let (git, run) = HeldGit::new(false);
+            let coord = Arc::new(World::coord_on(&w.db, &w.hub, &w.time).with_git(run));
+            // git is held until it is asked, so the hello waits for it; then it is let go
+            let release = async {
+                git.note.notified().await;
+                git.open.send(true).unwrap();
+            };
+            let (a, ()) = tokio::join!(hello_in(&coord, "s-1", &home), release);
+            assert!(!a.0 && a.1.contains("abc123"), "{a:?}");
+        })
+    })
+    .unwrap();
 }
 
 // ---- the guard's role rule (the tool table's `writes`) ----
@@ -1945,83 +2003,89 @@ async fn call_raw(coord: &Arc<Coord>, who: &Identity, name: &str, args: Value) -
 #[test]
 fn a_chat_binding_is_refused_every_write_and_keeps_every_read() {
     use norn::tools::table::{TOOL_TABLE, Writes};
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let hub = GateHub::new(Ok(()));
-        let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
-        let chat = bound(&w, norn::matrix::Role::Chat).await;
-        for r in TOOL_TABLE.iter().filter(|r| r.tier.is_some()) {
-            let before = w.written();
-            let (error, text) = call_raw(&coord, &chat, r.name, json!({})).await;
-            let refused = text.contains(norn::tools::guard::CHAT_CHANGES_NO_RECORD)
-                || text.contains(norn::tools::guard::MANAGERS_ONLY);
-            match r.writes {
-                Writes::BoundNotChat | Writes::Manager => {
-                    assert!(error && refused, "{}: {text}", r.name);
-                    assert!(
-                        text.contains("chat"),
-                        "{}: the role is named: {text}",
-                        r.name
-                    );
-                    assert_eq!(
-                        w.written(),
-                        before,
-                        "{}: a refused write wrote nothing",
-                        r.name
-                    );
-                }
-                Writes::None | Writes::Any | Writes::Bound => {
-                    assert!(!refused, "{} is open to a chat: {text}", r.name);
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let hub = GateHub::new(Ok(()));
+            let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
+            let chat = bound(&w, norn::matrix::Role::Chat).await;
+            for r in TOOL_TABLE.iter().filter(|r| r.tier.is_some()) {
+                let before = w.written();
+                let (error, text) = call_raw(&coord, &chat, r.name, json!({})).await;
+                let refused = text.contains(norn::tools::guard::CHAT_CHANGES_NO_RECORD)
+                    || text.contains(norn::tools::guard::MANAGERS_ONLY);
+                match r.writes {
+                    Writes::BoundNotChat | Writes::Manager => {
+                        assert!(error && refused, "{}: {text}", r.name);
+                        assert!(
+                            text.contains("chat"),
+                            "{}: the role is named: {text}",
+                            r.name
+                        );
+                        assert_eq!(
+                            w.written(),
+                            before,
+                            "{}: a refused write wrote nothing",
+                            r.name
+                        );
+                    }
+                    Writes::None | Writes::Any | Writes::Bound => {
+                        assert!(!refused, "{} is open to a chat: {text}", r.name);
+                    }
                 }
             }
-        }
-        assert!(
-            !hub.calls().iter().any(|c| c.starts_with("gate")),
-            "the matrix is never asked for a refused call: {:?}",
-            hub.calls()
-        );
+            assert!(
+                !hub.calls().iter().any(|c| c.starts_with("gate")),
+                "the matrix is never asked for a refused call: {:?}",
+                hub.calls()
+            );
+        })
     })
+    .unwrap()
 }
 
 /// [Doc A §3] A tool open to bound agents, called by an unbound one, is refused with the bind command to ask the user
 /// for; a report stays open to it.
 #[test]
 fn an_unbound_caller_is_told_the_bind_command() {
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let hub = GateHub::new(Ok(()));
-        let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
-        let unbound = Identity::outside(
-            "codex",
-            4243,
-            Some(1_700_000_000.0),
-            Some(w.dir.path().into()),
-        )
-        .unwrap();
-        for name in [
-            "settings_change",
-            "task_write",
-            "memory_write",
-            "dispatch",
-            "queue_write",
-        ] {
-            let (error, text) = call_raw(&coord, &unbound, name, json!({})).await;
-            assert!(
-                error && text.contains("ratatoskr outside bind --kind codex"),
-                "{name}: {text}"
-            );
-        }
-        let (_, text) = call_raw(&coord, &unbound, "report_test", json!({})).await;
-        assert!(!text.contains("ratatoskr outside bind"), "{text}");
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let hub = GateHub::new(Ok(()));
+            let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
+            let unbound = Identity::outside(
+                "codex",
+                4243,
+                Some(1_700_000_000.0),
+                Some(w.dir.path().into()),
+            )
+            .unwrap();
+            for name in [
+                "settings_change",
+                "task_write",
+                "memory_write",
+                "dispatch",
+                "queue_write",
+            ] {
+                let (error, text) = call_raw(&coord, &unbound, name, json!({})).await;
+                assert!(
+                    error && text.contains("ratatoskr outside bind --kind codex"),
+                    "{name}: {text}"
+                );
+            }
+            let (_, text) = call_raw(&coord, &unbound, "report_test", json!({})).await;
+            assert!(!text.contains("ratatoskr outside bind"), "{text}");
+        })
     })
+    .unwrap()
 }
 
 /// [Doc A §3 step 4] The guard lets a bound worker's `complete_task` through, and the matrix still decides: its Ask is
 /// the answer, and nothing is written.
 #[test]
 fn the_guard_never_widens_the_matrix() {
-    saman::block_on_current(async {
-        let w = World::new(&[
+    saman::entry(|b| saman::block_on_current(async {
+        let w = World::new(b, &[
             "insert into job (id, title, plan, repo, status, created, data) values ('j1', 'Job', null, null, 'running', 1.0, null)",
             "insert into jtask (id, job, n, title, role, status) values ('j1#1', 'j1', 1, 'One', 'implement', 'ready')",
         ]);
@@ -2041,7 +2105,7 @@ fn the_guard_never_widens_the_matrix() {
         assert_eq!(hub.calls().len(), 1, "{:?}", hub.calls());
         assert!(hub.calls()[0].contains("task.done"), "{:?}", hub.calls());
         assert_eq!(w.written(), before);
-    })
+    })).unwrap()
 }
 
 /// [Doc A §7] `record_decision` with `origin: needs-user` is the manager's only (the rule that stays in the body): an
@@ -2050,57 +2114,61 @@ fn the_guard_never_widens_the_matrix() {
 #[test]
 fn only_a_manager_records_the_users_words() {
     use norn::matrix::Role;
-    saman::block_on_current(async {
-        let w = World::new(&[]);
-        let hub = GateHub::new(Ok(()));
-        let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
-        let worker = bound_as(&w, "claude", Role::Worker).await;
-        let chat = bound_as(&w, "zed", Role::Chat).await;
-        let manager = bound_as(&w, "opencode", Role::Manager).await;
-        let unbound = Identity::outside(
-            "codex",
-            4243,
-            Some(1_700_000_000.0),
-            Some(w.dir.path().into()),
-        )
-        .unwrap();
-        // a bridge that says manager is a worker when the binding says worker
-        let claims = worker.clone().with_role(Some(Role::Manager));
-        for who in [&unbound, &chat, &worker, &claims] {
-            let (error, text) =
-                call_on(&coord, who, "record_decision", users_decision("needs-user")).await;
-            assert!(error, "{who:?}: {text}");
-        }
-        assert_eq!(w.count("select count(*) from decision"), 0);
-        let (error, text) = call_on(
-            &coord,
-            &manager,
-            "record_decision",
-            users_decision("needs-user"),
-        )
-        .await;
-        assert!(!error, "{text}");
-        // each write reads the version the one before it answered (a stale one is held, not written)
-        let version = |text: &str| serde_json::from_str::<Value>(text).unwrap()["version"].clone();
-        let mut seen = version(&text);
-        for who in [&worker, &manager] {
-            let mut args = users_decision("from-brief");
-            args["seen_version"] = seen.clone();
-            let (error, text) = call_on(&coord, who, "record_decision", args).await;
-            assert!(!error, "{who:?}: {text}");
-            seen = version(&text);
-        }
-        let (error, text) = call_on(
-            &coord,
-            &chat,
-            "record_decision",
-            users_decision("from-brief"),
-        )
-        .await;
-        assert!(
-            error && text.contains(norn::tools::guard::CHAT_CHANGES_NO_RECORD),
-            "{text}"
-        );
-        assert_eq!(w.count("select count(*) from decision"), 3);
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let w = World::new(b, &[]);
+            let hub = GateHub::new(Ok(()));
+            let coord = Arc::new(Coord::new(w.db.clone(), hub.clone()));
+            let worker = bound_as(&w, "claude", Role::Worker).await;
+            let chat = bound_as(&w, "zed", Role::Chat).await;
+            let manager = bound_as(&w, "opencode", Role::Manager).await;
+            let unbound = Identity::outside(
+                "codex",
+                4243,
+                Some(1_700_000_000.0),
+                Some(w.dir.path().into()),
+            )
+            .unwrap();
+            // a bridge that says manager is a worker when the binding says worker
+            let claims = worker.clone().with_role(Some(Role::Manager));
+            for who in [&unbound, &chat, &worker, &claims] {
+                let (error, text) =
+                    call_on(&coord, who, "record_decision", users_decision("needs-user")).await;
+                assert!(error, "{who:?}: {text}");
+            }
+            assert_eq!(w.count("select count(*) from decision"), 0);
+            let (error, text) = call_on(
+                &coord,
+                &manager,
+                "record_decision",
+                users_decision("needs-user"),
+            )
+            .await;
+            assert!(!error, "{text}");
+            // each write reads the version the one before it answered (a stale one is held, not written)
+            let version =
+                |text: &str| serde_json::from_str::<Value>(text).unwrap()["version"].clone();
+            let mut seen = version(&text);
+            for who in [&worker, &manager] {
+                let mut args = users_decision("from-brief");
+                args["seen_version"] = seen.clone();
+                let (error, text) = call_on(&coord, who, "record_decision", args).await;
+                assert!(!error, "{who:?}: {text}");
+                seen = version(&text);
+            }
+            let (error, text) = call_on(
+                &coord,
+                &chat,
+                "record_decision",
+                users_decision("from-brief"),
+            )
+            .await;
+            assert!(
+                error && text.contains(norn::tools::guard::CHAT_CHANGES_NO_RECORD),
+                "{text}"
+            );
+            assert_eq!(w.count("select count(*) from decision"), 3);
+        })
     })
+    .unwrap()
 }

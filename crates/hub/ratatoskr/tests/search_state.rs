@@ -158,13 +158,13 @@ async fn reopen(s: CodeStore, path: &Path) -> CodeStore {
     saman::spawn_blocking("search-state-test", move |_b| s.shutdown())
         .await
         .unwrap();
-    open(path)
+    open(b, path)
 }
 
 async fn run(events: Vec<Ev>) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("a.db");
-    let mut s = open(&db);
+    let mut s = open(b, &db);
     let mut m = Model {
         tree: BTreeMap::new(),
         next: 0,
@@ -314,7 +314,7 @@ fn of(snap: &hrafn::Snapshot) -> BTreeMap<String, String> {
 async fn run_snapshots(events: Vec<Sev>) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("a.db");
-    let mut s = open(&db);
+    let mut s = open(b, &db);
     let mut m = Model {
         tree: BTreeMap::new(),
         next: 0,

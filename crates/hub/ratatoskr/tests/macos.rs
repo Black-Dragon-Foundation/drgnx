@@ -669,38 +669,42 @@ mod macos {
     #[test]
     #[ignore = "macos-sshd"]
     fn the_generated_config_against_a_localhost_sshd() {
-        saman::block_on_current(async move {
-            use tokio::io::AsyncReadExt;
-            let host = std::env::var("DRGNX_TEST_SSHD_HOST")
-                .expect("DRGNX_TEST_SSHD_HOST: the lane sets it");
-            let dir = tempfile::tempdir().unwrap();
-            let run = dir.path().join("run");
-            std::fs::create_dir_all(&run).unwrap();
-            let cfg = RunnerCfg {
-                name: "localsshd".into(),
-                host: host.clone(),
-                linger: true,
-                cloud: None,
-                remote: Remote {
-                    control: vec!["echo".into(), "from-sshd".into()],
-                    bulk_in: vec!["true".into()],
-                    bulk_out: vec!["true".into()],
-                },
-            };
-            cfg.check().unwrap();
-            let config = ssh_config::write(&run, &cfg.name, &ssh_config::render(&cfg)).unwrap();
-            let effective = ratatoskr::runners::transport::effective(&config, &host)
-                .await
-                .unwrap();
-            assert!(!effective.forward_agent, "{effective:?}");
-            assert!(effective.forwards.is_empty(), "{effective:?}");
-            let transport = OpensshTransport::new(&run);
-            let channels = transport.open(&cfg).await.expect("the session opens");
-            let (_tx, mut rx, _err, _hold) = channels.control.split();
-            let mut out = String::new();
-            rx.read_to_string(&mut out).await.unwrap();
-            assert_eq!(out.trim(), "from-sshd");
-            transport.stop(&cfg.name).await;
+        saman::entry(|b| {
+            saman::block_on_current(async move {
+                use tokio::io::AsyncReadExt;
+                let host = std::env::var("DRGNX_TEST_SSHD_HOST")
+                    .expect("DRGNX_TEST_SSHD_HOST: the lane sets it");
+                let dir = tempfile::tempdir().unwrap();
+                let run = dir.path().join("run");
+                std::fs::create_dir_all(&run).unwrap();
+                let cfg = RunnerCfg {
+                    name: "localsshd".into(),
+                    host: host.clone(),
+                    linger: true,
+                    cloud: None,
+                    remote: Remote {
+                        control: vec!["echo".into(), "from-sshd".into()],
+                        bulk_in: vec!["true".into()],
+                        bulk_out: vec!["true".into()],
+                    },
+                };
+                cfg.check().unwrap();
+                let config =
+                    ssh_config::write(b, &run, &cfg.name, &ssh_config::render(&cfg)).unwrap();
+                let effective = ratatoskr::runners::transport::effective(&config, &host)
+                    .await
+                    .unwrap();
+                assert!(!effective.forward_agent, "{effective:?}");
+                assert!(effective.forwards.is_empty(), "{effective:?}");
+                let transport = OpensshTransport::new(&run);
+                let channels = transport.open(&cfg).await.expect("the session opens");
+                let (_tx, mut rx, _err, _hold) = channels.control.split();
+                let mut out = String::new();
+                rx.read_to_string(&mut out).await.unwrap();
+                assert_eq!(out.trim(), "from-sshd");
+                transport.stop(&cfg.name).await;
+            })
         })
+        .unwrap()
     }
 }

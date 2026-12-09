@@ -384,39 +384,44 @@ fn a_hub_restart_leaves_no_chromium() {
                 new_session: false,
             },
         );
-        saman::block_on_current(async {
-            let mut child = draugr::spawn_pinned(spec).await.expect("spawn");
-            gleipnir::inner::read_status_for(
-                status,
-                &|| child.stderr_tail(),
-                Duration::from_secs(20),
-                true,
-            )
-            .unwrap_or_else(|r| panic!("the sandbox did not start: {r}\n{}", child.stderr_tail()));
-            let pid = child.id();
-            let mut hub = Hub {
-                s: hub_end,
-                dec: FrameDecoder::new((1 << 20) + 64),
-                backlog: vec![],
-            };
-            hub.send(KIND_CONTROL, &json!({"op": "start"}).to_string());
-            let started = hub.event("started");
-            assert!(started["pid"].as_i64().is_some_and(|p| p > 0), "{started}");
-            assert!(!chromiums_under(pid).is_empty(), "the stand-in runs");
-            // the hub goes: its end of the socketpair closes with it
-            drop(hub);
-            until("no Chromium left", Duration::from_secs(15), || {
-                chromiums_under(pid).is_empty()
-            });
-            // the agent is not the browser's: it runs on until its session ends
-            assert!(
-                std::fs::metadata(format!("/proc/{pid}")).is_ok(),
-                "the sandbox ended with the browser"
-            );
-            // SAFETY: the sandbox's own process group, which draugr made.
-            unsafe { libc::kill(-pid, libc::SIGKILL) };
-            annall::done(child.wait().await, "browser_sandboxed");
-        });
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let mut child = draugr::spawn_pinned(spec).await.expect("spawn");
+                gleipnir::inner::read_status_for(
+                    status,
+                    &|| child.stderr_tail(),
+                    Duration::from_secs(20),
+                    true,
+                )
+                .unwrap_or_else(|r| {
+                    panic!("the sandbox did not start: {r}\n{}", child.stderr_tail())
+                });
+                let pid = child.id();
+                let mut hub = Hub {
+                    s: hub_end,
+                    dec: FrameDecoder::new((1 << 20) + 64),
+                    backlog: vec![],
+                };
+                hub.send(KIND_CONTROL, &json!({"op": "start"}).to_string());
+                let started = hub.event("started");
+                assert!(started["pid"].as_i64().is_some_and(|p| p > 0), "{started}");
+                assert!(!chromiums_under(b, pid).is_empty(), "the stand-in runs");
+                // the hub goes: its end of the socketpair closes with it
+                drop(hub);
+                until("no Chromium left", Duration::from_secs(15), || {
+                    chromiums_under(b, pid).is_empty()
+                });
+                // the agent is not the browser's: it runs on until its session ends
+                assert!(
+                    std::fs::metadata(format!("/proc/{pid}")).is_ok(),
+                    "the sandbox ended with the browser"
+                );
+                // SAFETY: the sandbox's own process group, which draugr made.
+                unsafe { libc::kill(-pid, libc::SIGKILL) };
+                annall::done(child.wait().await, "browser_sandboxed");
+            })
+        })
+        .unwrap();
         drop(l);
     })
     .unwrap();
@@ -668,51 +673,57 @@ fn everything_is_gone_after_the_session() {
     saman::entry(|b2| {
         let mut l = launch_with_browser(b2, "while [ ! -e go ]; do sleep 0.05; done; exit 0");
         let wt = l.b.join("wt");
-        saman::block_on_current(async {
-            let (mut child, hub) = spawn_and_start(&mut l).await;
-            let pid = child.id();
-            assert!(!chromiums_under(pid).is_empty(), "the stand-in runs");
-            let ran = procs_under(pid, "");
-            assert!(
-                ran.len() >= 3,
-                "the sandbox, the browser host, Chromium: {ran:?}"
-            );
-            // the agent ends: so does its session
-            eitri::fs::write_async(wt.join("go"), "").await.unwrap();
-            let status = stund::real::timeout(Duration::from_secs(20), child.wait())
-                .await
-                .unwrap_or_else(|_| {
-                    panic!("the agent's exit ended no sandbox\n{}", child.stderr_tail())
-                });
-            assert!(status.is_ok(), "{status:?}");
-            until(
-                "no process of the session left",
-                Duration::from_secs(10),
-                || {
-                    ran.iter().all(
-                        |p| match eitri::fs::read_to_string(format!("/proc/{p}/stat")) {
-                            Err(_) => true,
-                            Ok(s) => {
-                                s.rsplit_once(')')
-                                    .and_then(|(_, rest)| rest.split_whitespace().next())
-                                    == Some("Z")
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let (mut child, hub) = spawn_and_start(&mut l).await;
+                let pid = child.id();
+                assert!(!chromiums_under(b, pid).is_empty(), "the stand-in runs");
+                let ran = procs_under(b, pid, "");
+                assert!(
+                    ran.len() >= 3,
+                    "the sandbox, the browser host, Chromium: {ran:?}"
+                );
+                // the agent ends: so does its session
+                eitri::fs::write_async(wt.join("go"), "").await.unwrap();
+                let status = stund::real::timeout(Duration::from_secs(20), child.wait())
+                    .await
+                    .unwrap_or_else(|_| {
+                        panic!("the agent's exit ended no sandbox\n{}", child.stderr_tail())
+                    });
+                assert!(status.is_ok(), "{status:?}");
+                until(
+                    "no process of the session left",
+                    Duration::from_secs(10),
+                    || {
+                        ran.iter().all(|p| {
+                            match eitri::fs::read_to_string(b, format!("/proc/{p}/stat")) {
+                                Err(_) => true,
+                                Ok(s) => {
+                                    s.rsplit_once(')')
+                                        .and_then(|(_, rest)| rest.split_whitespace().next())
+                                        == Some("Z")
+                                }
                             }
-                        },
-                    )
-                },
-            );
-            assert!(chromiums_under(1).is_empty(), "a stand-in Chromium is left");
-            let mut s = hub.s;
-            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            let mut b = [0u8; 4096];
-            loop {
-                match s.read(&mut b) {
-                    Ok(0) => break,
-                    Ok(_) => continue,
-                    Err(e) => panic!("the hub's end did not read EOF: {e}"),
+                        })
+                    },
+                );
+                assert!(
+                    chromiums_under(b, 1).is_empty(),
+                    "a stand-in Chromium is left"
+                );
+                let mut s = hub.s;
+                s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                let mut b = [0u8; 4096];
+                loop {
+                    match s.read(&mut b) {
+                        Ok(0) => break,
+                        Ok(_) => continue,
+                        Err(e) => panic!("the hub's end did not read EOF: {e}"),
+                    }
                 }
-            }
-        });
+            })
+        })
+        .unwrap();
     })
     .unwrap();
 }

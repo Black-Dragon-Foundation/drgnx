@@ -73,7 +73,7 @@ impl Machine {
     /// The repo store `<state>/code/ID.db`, tier 1 over FILES only.
     async fn repo(&self, id: &str, files: &[(&str, &str)]) -> CodeStore {
         std::fs::create_dir_all(self.dir.path().join("code")).unwrap();
-        let s = CodeStore::open(&self.dir.path().join(format!("code/{id}.db"))).unwrap();
+        let s = CodeStore::open(b, &self.dir.path().join(format!("code/{id}.db"))).unwrap();
         let texts: HashMap<String, String> = files
             .iter()
             .map(|(p, t)| (p.to_string(), t.to_string()))

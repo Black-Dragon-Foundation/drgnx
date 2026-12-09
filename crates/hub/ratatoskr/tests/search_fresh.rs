@@ -218,7 +218,7 @@ async fn fixture(sources: Vec<Arc<dyn Source>>, power_root: &Path, permits: usiz
     let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let root = home.path().join("src/p");
     std::fs::create_dir_all(root.join("core")).unwrap();
-    git(&root, &["init", "-q", "-b", "main"]);
+    git(b, &root, &["init", "-q", "-b", "main"]);
     for (i, word) in ["alpha", "beta", "gamma"].iter().enumerate() {
         eitri::fs::write_async(
             root.join(format!("core/{word}.el")),
@@ -227,8 +227,8 @@ async fn fixture(sources: Vec<Arc<dyn Source>>, power_root: &Path, permits: usiz
         .await
         .unwrap();
     }
-    git(&root, &["add", "-A"]);
-    git(&root, &["commit", "-q", "-m", "three files"]);
+    git(b, &root, &["add", "-A"]);
+    git(b, &root, &["commit", "-q", "-m", "three files"]);
     let p = open_at(home.path(), state.path(), power_root, permits).await;
     p.refresh_now().await.unwrap();
     p.add_sources(sources);
@@ -243,7 +243,7 @@ async fn fixture(sources: Vec<Arc<dyn Source>>, power_root: &Path, permits: usiz
 /// The project of HOME/src/p with its state in STATE.
 async fn open_at(home: &Path, state: &Path, power_root: &Path, permits: usize) -> Project {
     Project::open(ProjectSpec {
-        door: norn::project::Door::in_dir(state),
+        door: norn::project::Door::in_dir(b, state),
         root: home.join("src/p"),
         caches: ratatoskr::search::caches::Caches::new(state),
         state: state.to_path_buf(),
@@ -367,7 +367,7 @@ fn a_query_right_after_an_edit_finds_the_new_text_by_meaning() {
     on_hub_runtime(async {
         let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
         let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
-        append(&fx.root, "core/alpha.el", SUITCASE);
+        append(b, &fx.root, "core/alpha.el", SUITCASE);
         fx.p.fresh_for_query().await.unwrap();
         let cache = fx.p.cache(&ident()).await.unwrap();
         let done =
@@ -406,7 +406,7 @@ fn a_dirty_set_over_the_limit_answers_in_time_and_names_the_rest() {
         let more: String = (0..10)
             .map(|i| format!("\n(defun dirty-{i} ()\n  \"Number {i}: {words}\"\n  {i})\n"))
             .collect();
-        append(&fx.root, "core/alpha.el", &more);
+        append(b, &fx.root, "core/alpha.el", &more);
         fx.p.fresh_for_query().await.unwrap();
         let cache = fx.p.cache(&ident()).await.unwrap();
         let begun = clock::now();
@@ -511,8 +511,8 @@ fn a_saved_edit_is_embedded_before_any_query() {
             s.tier2 == Tier2::Idle
         })
         .await;
-        let tx = watched(&fx.p);
-        append(&fx.root, "core/alpha.el", SUITCASE);
+        let tx = watched(b, &fx.p);
+        append(b, &fx.root, "core/alpha.el", SUITCASE);
         tx.send(saved("core/alpha.el")).unwrap();
         clock::advance(Duration::from_millis(100)).await;
         let filled = real_bound(BOUND, async {
@@ -553,8 +553,8 @@ fn a_watcher_set_while_tier2_waits_still_embeds_the_save() {
         // unwatched, before the watcher comes
         let left = clock::barrier().await;
         assert!(left.is_empty(), "every task parked: {left:?}");
-        let tx = watched(&fx.p);
-        append(&fx.root, "core/alpha.el", SUITCASE);
+        let tx = watched(b, &fx.p);
+        append(b, &fx.root, "core/alpha.el", SUITCASE);
         tx.send(saved("core/alpha.el")).unwrap();
         clock::advance(Duration::from_millis(100)).await;
         let filled = real_bound(BOUND, async {
@@ -587,8 +587,8 @@ fn a_watcher_set_while_tier2_waits_takes_the_save_in_that_round() {
         let left = clock::barrier().await;
         assert!(left.is_empty(), "every task parked: {left:?}");
         // the save is in the watcher's channel when the watcher is set, so the round its wake runs has it to take
-        append(&fx.root, "core/alpha.el", SUITCASE);
-        let _tx = watched_with(&fx.p, vec![saved("core/alpha.el")]);
+        append(b, &fx.root, "core/alpha.el", SUITCASE);
+        let _tx = watched_with(b, &fx.p, vec![saved("core/alpha.el")]);
         let left = clock::barrier().await;
         assert!(left.is_empty(), "every task parked: {left:?}");
         assert_eq!(
@@ -606,7 +606,7 @@ fn a_burst_of_saves_embeds_the_last_text_once() {
     on_hub_runtime(async {
         let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
         let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
-        let tx = watched(&fx.p);
+        let tx = watched(b, &fx.p);
         for n in 1..=3 {
             eitri::fs::write_async(
                 fx.root.join("core/alpha.el"),
@@ -650,16 +650,16 @@ fn a_branch_switch_goes_through_the_batch_path() {
     on_hub_runtime(async {
         let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
         let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
-        let tx = watched(&fx.p);
-        git(&fx.root, &["checkout", "-q", "-b", "other"]);
+        let tx = watched(b, &fx.p);
+        git(b, &fx.root, &["checkout", "-q", "-b", "other"]);
         eitri::fs::write_async(
             fx.root.join("core/delta.el"),
             ";;; delta.el\n(defun delta-run () 4)\n",
         )
         .await
         .unwrap();
-        git(&fx.root, &["add", "-A"]);
-        git(&fx.root, &["commit", "-q", "-m", "delta"]);
+        git(b, &fx.root, &["add", "-A"]);
+        git(b, &fx.root, &["commit", "-q", "-m", "delta"]);
         let git_moved = WatchEvent::Git {
             tree: hrafn::MAIN_TREE.into(),
         };
@@ -691,7 +691,7 @@ fn typing_does_not_hold_a_fresh_edit() {
         })
         .await;
         fx.p.note_typing();
-        append(&fx.root, "core/alpha.el", SUITCASE);
+        append(b, &fx.root, "core/alpha.el", SUITCASE);
         fx.p.refresh_now().await.unwrap();
         // the typing never stops, so a hold of the dirty set would never end
         let filled = real_bound(BOUND, async {
@@ -713,7 +713,7 @@ fn typing_does_not_hold_a_fresh_edit() {
 #[test]
 fn on_battery_a_fresh_edit_still_embeds_and_the_backlog_waits() {
     on_hub_runtime(async {
-        let bat = power(false);
+        let bat = power(b, false);
         let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
         let fx = fixture(vec![m.clone()], bat.path(), 1000).await;
         fx.p.start_tier2();
@@ -722,7 +722,7 @@ fn on_battery_a_fresh_edit_still_embeds_and_the_backlog_waits() {
         })
         .await;
         assert!(m.texts().is_empty(), "the backlog waits: {:?}", m.texts());
-        append(&fx.root, "core/alpha.el", SUITCASE);
+        append(b, &fx.root, "core/alpha.el", SUITCASE);
         fx.p.refresh_now().await.unwrap();
         let filled = real_bound(BOUND, async {
             loop {
@@ -750,11 +750,11 @@ fn on_battery_a_fresh_edit_still_embeds_and_the_backlog_waits() {
 #[test]
 fn an_edit_one_cache_has_stays_fresh_for_the_other() {
     on_hub_runtime(async {
-        let bat = power(false);
+        let bat = power(b, false);
         let a = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
         let b = Meaning::of(SourceKind::LocalEngine, Duration::ZERO, ident_of("other"));
         let fx = fixture(vec![a.clone(), b.clone()], bat.path(), 1000).await;
-        append(&fx.root, "core/alpha.el", SUITCASE);
+        append(b, &fx.root, "core/alpha.el", SUITCASE);
         fx.p.fresh_for_query().await.unwrap();
         let cache = fx.p.cache(&ident()).await.unwrap();
         let done =
@@ -803,8 +803,8 @@ fn f1a_a_save_survives_a_kill_before_its_pass() {
     on_hub_runtime(async {
         let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
         let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
-        let tx = watched(&fx.p);
-        append(&fx.root, "core/alpha.el", SUITCASE);
+        let tx = watched(b, &fx.p);
+        append(b, &fx.root, "core/alpha.el", SUITCASE);
         heard(&fx.p, &tx, saved("core/alpha.el")).await;
         clock::advance(Duration::from_millis(30)).await;
         assert!(fx.p.tick().await.unwrap().is_none(), "not settled yet");
@@ -830,7 +830,7 @@ fn f1b_an_edit_while_the_hub_was_down_is_caught_up_at_open() {
         let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
         let fx = fixture(vec![m.clone()], Path::new("/nonexistent"), 0).await;
         let fx = reopen(fx, vec![m.clone()], Path::new("/nonexistent"), 0, |root| {
-            append(root, "core/beta.el", SUITCASE);
+            append(b, root, "core/beta.el", SUITCASE);
         })
         .await;
         assert_eq!(dirty(&fx.p).await, ["core/beta.el"]);
@@ -849,12 +849,12 @@ fn f1b_an_edit_while_the_hub_was_down_is_caught_up_at_open() {
 #[test]
 fn f1c_an_edit_stays_fresh_when_its_pass_fills_nothing() {
     on_hub_runtime(async {
-        let bat = power(false);
+        let bat = power(b, false);
         let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
         m.down.store(true, Ordering::SeqCst);
         let fx = fixture(vec![m.clone()], bat.path(), 1000).await;
         fx.p.start_tier2();
-        append(&fx.root, "core/alpha.el", SUITCASE);
+        append(b, &fx.root, "core/alpha.el", SUITCASE);
         fx.p.refresh_now().await.unwrap();
         until("the fresh pass tried the source", || {
             m.calls.load(Ordering::SeqCst) > 0
@@ -933,7 +933,7 @@ fn f5_a_failed_pass_is_typed_and_tried_again() {
 #[test]
 fn f5_index_now_survives_a_restart() {
     on_hub_runtime(async {
-        let bat = power(false);
+        let bat = power(b, false);
         let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
         let fx = fixture(vec![m.clone()], bat.path(), 1000).await;
         fx.p.index_now().await.unwrap();
@@ -948,7 +948,12 @@ fn f5_index_now_survives_a_restart() {
         })
         .await;
         let fx = reopen(fx, vec![m.clone()], bat.path(), 1000, |root| {
-            append(root, "core/beta.el", ";;; more\n(defun beta-more () 2)\n");
+            append(
+                b,
+                root,
+                "core/beta.el",
+                ";;; more\n(defun beta-more () 2)\n",
+            );
         })
         .await;
         fx.p.start_tier2();

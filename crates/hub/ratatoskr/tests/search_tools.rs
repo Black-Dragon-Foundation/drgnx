@@ -578,11 +578,11 @@ fn a_worktree_root_answers_from_its_view() {
 /// with none; the same for usages; the MCP tools say "not found" for it.
 #[test]
 fn symbols_takes_a_list_of_names() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let (proj, _wt) = project(&root, "proj");
-        let (_hub, mut c) = ready(&root);
+    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+        let root = Root::new(b);
+        settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+        let (proj, _wt) = project(b, &root, "proj");
+        let (_hub, mut c) = ready(b, &root);
         let a = call(
             &mut c,
             1,
@@ -676,7 +676,7 @@ fn symbols_takes_a_list_of_names() {
             "{text}"
         );
         client.cancel().await.unwrap();
-    })
+    })).unwrap()
 }
 
 /// Pattern D on the checks. `names` and `name` together are refused, as are an empty list and more than 20 names, by the
@@ -761,11 +761,11 @@ const TOOLS: [&str; 14] = [
 /// Pattern C. A session's search socket serves the three tools; their text answers; refusals are tool errors.
 #[test]
 fn the_session_socket_serves_symbols_and_outline() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-    let root = Root::new();
-    settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-    let (proj, _wt) = project(&root, "proj");
-    let (_hub, mut c) = ready(&root);
+    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+    let root = Root::new(b);
+    settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+    let (proj, _wt) = project(b, &root, "proj");
+    let (_hub, mut c) = ready(b, &root);
     let a = call(
         &mut c,
         1,
@@ -886,18 +886,18 @@ fn the_session_socket_serves_symbols_and_outline() {
         assert!(refused, "{tool} {bad}");
     }
     client.cancel().await.unwrap();
-})
+})).unwrap()
 }
 
 /// Pattern C (Task 36 Wave B). The tools a session's socket got in Wave B answer through the real hub: `why`,
 /// `symbol_at`, `scope_bases`, `searches`, `find_usages` with a glob, and `search` with globs.
 #[test]
 fn the_wave_b_tools_answer_through_the_hub() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        settings(&root, "agents.mcp = [\"coordination\", \"search\"]");
-        let (proj, _wt) = project(&root, "proj");
-        let (_hub, mut c) = ready(&root);
+    saman::entry(|b| saman::Executor::new(2).unwrap().block_on(async move {
+        let root = Root::new(b);
+        settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+        let (proj, _wt) = project(b, &root, "proj");
+        let (_hub, mut c) = ready(b, &root);
         let a = call(
             &mut c,
             1,
@@ -948,7 +948,7 @@ fn the_wave_b_tools_answer_through_the_hub() {
         assert!(!err && t.contains("src/widget.rs:"), "{t}");
         assert!(!t.contains("src/user.rs") && !t.contains("tests/"), "{t}");
         client.cancel().await.unwrap();
-    })
+    })).unwrap()
 }
 
 /// Pattern C (Task 36 Wave B). `search/query` in a worktree takes a git scope: `changed` is the worktree's new file and
@@ -1046,44 +1046,47 @@ fn a_git_scope_narrows_a_worktree_query() {
 /// Pattern C. `ratatoskr search mcp ROOT` on stdio serves the same tools and answers as the socket does.
 #[test]
 fn stdio_serves_the_same_tools() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        let root = Root::new();
-        let (proj, _wt) = project(&root, "proj");
-        let (_hub, _c) = ready(&root);
-        let mut child = ratatoskr::proc::Command::new(env!("CARGO_BIN_EXE_ratatoskr"))
-            .args(["search", "mcp"])
-            .arg(&proj)
-            .envs(root.vars())
-            .spawn(
-                ratatoskr::proc::Io::Pipe,
-                ratatoskr::proc::Io::Pipe,
-                ratatoskr::proc::Io::Inherit,
-            )
-            .unwrap();
-        let (out, inp) = (
-            tokio::process::ChildStdout::from_std(child.stdout.take().unwrap()).unwrap(),
-            tokio::process::ChildStdin::from_std(child.stdin.take().unwrap()).unwrap(),
-        );
-        let client = mcp_on!(out, inp);
-        let tools = client.list_all_tools().await.unwrap();
-        assert_eq!(
-            tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(),
-            TOOLS
-        );
-        let r = client
-            .call_tool(
-                CallToolRequestParams::new("symbols")
-                    .with_arguments(args(json!({"name": "drgnx-hub", "match": "prefix"}))),
-            )
-            .await
-            .unwrap();
-        let text = text_of(&r);
-        assert!(
-            text.starts_with("matched: prefix\ncore/hub.el:3-5  function  drgnx-hub-call"),
-            "{text}"
-        );
-        client.cancel().await.unwrap();
-        annall::done(child.kill(), "search_tools");
-        annall::done(child.wait(), "search_tools");
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let root = Root::new(b);
+            let (proj, _wt) = project(b, &root, "proj");
+            let (_hub, _c) = ready(b, &root);
+            let mut child = ratatoskr::proc::Command::new(env!("CARGO_BIN_EXE_ratatoskr"))
+                .args(["search", "mcp"])
+                .arg(&proj)
+                .envs(root.vars())
+                .spawn(
+                    ratatoskr::proc::Io::Pipe,
+                    ratatoskr::proc::Io::Pipe,
+                    ratatoskr::proc::Io::Inherit,
+                )
+                .unwrap();
+            let (out, inp) = (
+                tokio::process::ChildStdout::from_std(child.stdout.take().unwrap()).unwrap(),
+                tokio::process::ChildStdin::from_std(child.stdin.take().unwrap()).unwrap(),
+            );
+            let client = mcp_on!(out, inp);
+            let tools = client.list_all_tools().await.unwrap();
+            assert_eq!(
+                tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(),
+                TOOLS
+            );
+            let r = client
+                .call_tool(
+                    CallToolRequestParams::new("symbols")
+                        .with_arguments(args(json!({"name": "drgnx-hub", "match": "prefix"}))),
+                )
+                .await
+                .unwrap();
+            let text = text_of(&r);
+            assert!(
+                text.starts_with("matched: prefix\ncore/hub.el:3-5  function  drgnx-hub-call"),
+                "{text}"
+            );
+            client.cancel().await.unwrap();
+            annall::done(child.kill(), "search_tools");
+            annall::done(child.wait(), "search_tools");
+        })
     })
+    .unwrap()
 }

@@ -37,7 +37,7 @@ fn repo(b: &saman::Blocking, home: &Path) -> PathBuf {
 
 async fn open(home: &Path, state: &Path, root: &Path) -> Project {
     Project::open(ProjectSpec {
-        door: norn::project::Door::in_dir(state),
+        door: norn::project::Door::in_dir(b, state),
         root: root.to_path_buf(),
         caches: Caches::new(state),
         state: state.to_path_buf(),
@@ -59,48 +59,54 @@ async fn open(home: &Path, state: &Path, root: &Path) -> Project {
 /// A second `close` of the old project finds nothing to do and leaves the new one alone.
 #[test]
 fn ending_a_project_closes_its_store_under_a_held_clone_before_a_reopen() {
-    saman::block_on_current(async move {
-        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let root = repo(home.path());
-        let first = Arc::new(open(home.path(), state.path(), &root).await);
-        let held = first.clone();
-        assert!(!held.store().is_closed(), "open before the end");
-        first.close().await;
-        assert!(held.store().is_closed(), "the held clone's store ended");
-        assert!(
-            held.store().meta_get("k").await.is_err(),
-            "the held clone answers nothing"
-        );
-        let again = open(home.path(), state.path(), &root).await;
-        assert!(
-            !again.store().is_closed(),
-            "the new project has a live store"
-        );
-        assert!(again.store().meta_get("k").await.is_ok());
-        first.close().await;
-        assert!(
-            !again.store().is_closed(),
-            "ending the old project again never ends the new one"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path());
+            let first = Arc::new(open(home.path(), state.path(), &root).await);
+            let held = first.clone();
+            assert!(!held.store().is_closed(), "open before the end");
+            first.close().await;
+            assert!(held.store().is_closed(), "the held clone's store ended");
+            assert!(
+                held.store().meta_get("k").await.is_err(),
+                "the held clone answers nothing"
+            );
+            let again = open(home.path(), state.path(), &root).await;
+            assert!(
+                !again.store().is_closed(),
+                "the new project has a live store"
+            );
+            assert!(again.store().meta_get("k").await.is_ok());
+            first.close().await;
+            assert!(
+                !again.store().is_closed(),
+                "ending the old project again never ends the new one"
+            );
+        })
     })
+    .unwrap()
 }
 
 /// [D] A project's end ends its history too: the history's thread is joined when `close` returns, so the file is free for
 /// a project opened on it next.
 #[test]
 fn ending_a_project_ends_its_history() {
-    saman::block_on_current(async move {
-        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let root = repo(home.path());
-        let p = open(home.path(), state.path(), &root).await;
-        let h = p.history().await.unwrap();
-        assert!(h.counts().await.is_ok(), "open before the end");
-        p.close().await;
-        assert!(
-            h.counts().await.is_err(),
-            "the project's end ended the history's thread"
-        );
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path());
+            let p = open(home.path(), state.path(), &root).await;
+            let h = p.history().await.unwrap();
+            assert!(h.counts().await.is_ok(), "open before the end");
+            p.close().await;
+            assert!(
+                h.counts().await.is_err(),
+                "the project's end ended the history's thread"
+            );
+        })
     })
+    .unwrap()
 }
 
 /// The projects the hub ended so far (`__test_projects_ended`).
