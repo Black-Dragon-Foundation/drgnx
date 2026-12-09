@@ -1427,10 +1427,17 @@ fn query_check_is_stat_bound_and_coalesced() {
         assert_eq!(tree_live(&p, &key).await.state, not_watched);
         let before = tree_live(&p, &key).await.checks;
         edit(&trees[0], "core/f1.el", "dirty-fn");
-        for _ in 0..3 {
-            let v = p.view_for(&trees[0], false).await.unwrap();
+        // a burst: the queries ask together, and each waits for the check that answers for it
+        let burst = tokio::join!(
+            p.view_for(&trees[0], false),
+            p.view_for(&trees[0], false),
+            p.view_for(&trees[0], false)
+        );
+        for v in [burst.0, burst.1, burst.2] {
+            let v = v.unwrap();
             assert!(matches!(v.view, hrafn::View::Tree(_)), "{v:?}");
             assert_eq!(v.state, Some(not_watched));
+            assert!(v.fresh.exact(), "{:?}", v.fresh);
         }
         p.settle_trees().await;
         let l = tree_live(&p, &key).await;
@@ -1523,8 +1530,10 @@ fn restart_rechecks_stale_tree() {
             .unwrap();
         let reopened = hrafn::TreeState::Stale(hrafn::StaleWhy::Reopened);
         assert_eq!(tree_live(&p, &key).await.state, reopened);
+        // the query waits for the check: the state is the one after it, and the edits are in the answer already
         let v = p.view_for(&trees[0], false).await.unwrap();
-        assert_eq!(v.state, Some(reopened));
+        let not_watched = hrafn::TreeState::Unwatched(hrafn::UnwatchedWhy::NotWatched);
+        assert_eq!(v.state, Some(not_watched));
         p.settle_trees().await;
         assert_eq!(
             tree_rows(&p, &key)
