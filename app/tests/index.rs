@@ -30,10 +30,10 @@ macro_rules! tests {
     };
 }
 
-fn app_at(dir: &Path, socket: PathBuf) -> App {
+fn app_at(b: &saman::Blocking, dir: &Path, socket: PathBuf) -> App {
     let pool = saman::Handle::current().unwrap();
     let hub = erindi::Hub::open_at(socket, erindi::Opts::default(), &pool);
-    let mut app = App::open(&Files::in_dir(dir), hub, pool).unwrap();
+    let mut app = App::open(b, &Files::in_dir(dir), hub, pool).unwrap();
     app.add_window(W, (1024, 768), 120);
     app
 }

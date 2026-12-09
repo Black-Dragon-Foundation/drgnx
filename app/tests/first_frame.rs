@@ -108,12 +108,12 @@ fn a_theme_change_redraws_the_live_window_at_once() {
         assert!(editor.is_some(), "no editor card in the frame");
         assert_ne!(
             editor,
-            shown_in("dark"),
+            shown_in(b, "dark"),
             "the editor card is still the dark theme's"
         );
         assert_eq!(
             editor,
-            shown_in("light"),
+            shown_in(b, "light"),
             "the editor card is not the light theme's"
         );
     })

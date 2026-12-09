@@ -297,57 +297,63 @@ fn a_scale_change_mid_frame_drops_the_stale_frame() {
 
 #[test]
 fn a_zoom_setting_change_applies_at_once() {
-    let mut app = App::new().unwrap();
-    app.add_window(W, (1024, 768), 120);
-    app.step(configure(1)).unwrap();
-    app.commit().unwrap();
-    assert_eq!(app.displays().scale(W).unwrap().app, 1.0);
-    app.settings()
-        .set_override(SETTING, json!(1.5), None, "test")
-        .unwrap();
-    let before = app.displays().generation(W);
-    assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
-    assert_eq!(app.displays().scale(W).unwrap().app, 1.5);
-    assert_eq!(
-        app.displays().generation(W),
-        before + 1,
-        "one layout for the change"
-    );
-    // nothing changed since: nothing to do
-    assert_eq!(app.poll_settings().unwrap(), Changed::Nothing);
+    saman::entry(|b| {
+        let mut app = App::new().unwrap();
+        app.add_window(W, (1024, 768), 120);
+        app.step(configure(1)).unwrap();
+        app.commit().unwrap();
+        assert_eq!(app.displays().scale(W).unwrap().app, 1.0);
+        app.settings()
+            .set_override(b, SETTING, json!(1.5), None, "test")
+            .unwrap();
+        let before = app.displays().generation(W);
+        assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
+        assert_eq!(app.displays().scale(W).unwrap().app, 1.5);
+        assert_eq!(
+            app.displays().generation(W),
+            before + 1,
+            "one layout for the change"
+        );
+        // nothing changed since: nothing to do
+        assert_eq!(app.poll_settings().unwrap(), Changed::Nothing);
+    })
+    .unwrap();
 }
 
 #[test]
 fn the_zoom_commands_change_the_levels_and_the_setting() {
-    let mut app = App::new().unwrap();
-    app.add_window(W, (1024, 768), 120);
-    // a window's zoom is remembered for the display it is on: put it on one
-    for r in [
-        rec(0, ShellEvent::OutputAdd(output(A, 0, 120))),
-        rec(
-            W,
-            ShellEvent::EnterOutput(OutputEv {
-                id: A,
-                ..OutputEv::default()
-            }),
-        ),
-    ] {
-        app.step(r).unwrap();
-    }
-    app.command(W, "zoom.pane-in").unwrap();
-    assert_eq!(app.displays().scale(W).unwrap().pane, 1.1);
-    app.command(W, "zoom.window-out").unwrap();
-    assert_eq!(app.displays().scale(W).unwrap().window, 0.9);
-    assert_eq!(app.command(W, "zoom.app-in").unwrap(), Changed::Redraw);
-    assert_eq!(app.displays().scale(W).unwrap().app, 1.1);
-    let z: f64 = app.settings().get(SETTING).unwrap();
-    assert!((z - 1.1).abs() < 1e-6, "{z}");
-    app.command(W, "zoom.app-reset").unwrap();
-    app.command(W, "zoom.pane-reset").unwrap();
-    app.command(W, "zoom.window-reset").unwrap();
-    let s = app.displays().scale(W).unwrap();
-    assert_eq!((s.app, s.window, s.pane), (1.0, 1.0, 1.0));
-    assert!(app.command(W, "zoom.sideways").is_err());
+    saman::entry(|b| {
+        let mut app = App::new().unwrap();
+        app.add_window(W, (1024, 768), 120);
+        // a window's zoom is remembered for the display it is on: put it on one
+        for r in [
+            rec(0, ShellEvent::OutputAdd(output(A, 0, 120))),
+            rec(
+                W,
+                ShellEvent::EnterOutput(OutputEv {
+                    id: A,
+                    ..OutputEv::default()
+                }),
+            ),
+        ] {
+            app.step(r).unwrap();
+        }
+        app.command(b, W, "zoom.pane-in").unwrap();
+        assert_eq!(app.displays().scale(W).unwrap().pane, 1.1);
+        app.command(b, W, "zoom.window-out").unwrap();
+        assert_eq!(app.displays().scale(W).unwrap().window, 0.9);
+        assert_eq!(app.command(b, W, "zoom.app-in").unwrap(), Changed::Redraw);
+        assert_eq!(app.displays().scale(W).unwrap().app, 1.1);
+        let z: f64 = app.settings().get(SETTING).unwrap();
+        assert!((z - 1.1).abs() < 1e-6, "{z}");
+        app.command(b, W, "zoom.app-reset").unwrap();
+        app.command(b, W, "zoom.pane-reset").unwrap();
+        app.command(b, W, "zoom.window-reset").unwrap();
+        let s = app.displays().scale(W).unwrap();
+        assert_eq!((s.app, s.window, s.pane), (1.0, 1.0, 1.0));
+        assert!(app.command(b, W, "zoom.sideways").is_err());
+    })
+    .unwrap();
 }
 
 #[test]
