@@ -191,56 +191,65 @@ fn imports_villa_result(text: &str) -> bool {
 }
 
 /// A function's body as the search reads it.
+#[derive(Clone)]
 struct Body {
     text: String,
     /// The functions it gives its token to.
     given: Vec<String>,
 }
 
-/// The bodies of the functions named NAME: those of CALLER's package when it has any, else every one.
-fn bodies(tree: &Tree<'_>, caller: &Path, name: &str) -> Vec<Body> {
-    let (call, generic) = (format!("fn {name}("), format!("fn {name}<"));
-    let home = tree.package_dir(caller);
-    let mut own = Vec::new();
-    let mut other = Vec::new();
+/// Every function body of the tree by its name, with the folder of its package: read once a round
+/// ([`Tree::derived`]), not once for each site (a pass over a large tree had thousands of sites, and read every file for
+/// each).
+type DefIndex = std::collections::HashMap<String, Vec<(Option<std::path::PathBuf>, Body)>>;
+
+fn def_index(tree: &Tree<'_>) -> DefIndex {
+    let mut index = DefIndex::new();
     for f in tree.files() {
         let Ok(src) = tree.source(f) else {
             continue;
         };
-        if !(src.text.contains(&call) || src.text.contains(&generic)) {
-            continue;
-        }
         let Some(parsed) = &src.parsed else {
             continue;
         };
         let lines = Lines::new(&src.text);
         let mut v = Defs {
-            name,
             lines: &lines,
             found: Vec::new(),
         };
         v.visit_file(parsed);
-        if home.is_some() && tree.package_dir(f) == home {
-            own.extend(v.found);
+        let home = tree.package_dir(f).map(Path::to_path_buf);
+        for (name, body) in v.found {
+            index.entry(name).or_default().push((home.clone(), body));
+        }
+    }
+    index
+}
+
+/// The bodies of the functions named NAME: those of CALLER's package when it has any, else every one.
+fn bodies(tree: &Tree<'_>, caller: &Path, name: &str) -> Vec<Body> {
+    let index = tree.derived("blocking::defs", || def_index(tree));
+    let home = tree.package_dir(caller);
+    let mut own = Vec::new();
+    let mut other = Vec::new();
+    for (dir, body) in index.get(name).into_iter().flatten() {
+        if home.is_some() && dir.as_deref() == home {
+            own.push(body.clone());
         } else {
-            other.extend(v.found);
+            other.push(body.clone());
         }
     }
     if own.is_empty() { other } else { own }
 }
 
-/// The definitions of one name in a file.
+/// The function definitions of a file, by name.
 struct Defs<'a> {
-    name: &'a str,
     lines: &'a Lines<'a>,
-    found: Vec<Body>,
+    found: Vec<(String, Body)>,
 }
 
 impl Defs<'_> {
     fn add(&mut self, sig: &Signature, block: &syn::Block) {
-        if sig.ident != self.name {
-            return;
-        }
         let range = self.lines.range(block.span());
         let text = self.lines.text().get(range).unwrap_or_default().to_string();
         let given = match sig_token(sig, self.lines) {
@@ -254,7 +263,8 @@ impl Defs<'_> {
             }
             None => Vec::new(),
         };
-        self.found.push(Body { text, given });
+        self.found
+            .push((sig.ident.to_string(), Body { text, given }));
     }
 }
 

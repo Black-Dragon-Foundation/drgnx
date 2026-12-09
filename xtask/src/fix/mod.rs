@@ -528,6 +528,8 @@ pub struct Tree<'a> {
     /// The folder of each package.
     dirs: Vec<PathBuf>,
     read: std::cell::RefCell<BTreeMap<PathBuf, std::rc::Rc<Source>>>,
+    /// What a rule derives from the whole tree once a round ([`Tree::derived`]), by its key.
+    derived: std::cell::RefCell<BTreeMap<&'static str, std::rc::Rc<dyn std::any::Any>>>,
 }
 
 impl<'a> Tree<'a> {
@@ -537,7 +539,28 @@ impl<'a> Tree<'a> {
             files,
             dirs,
             read: std::cell::RefCell::default(),
+            derived: std::cell::RefCell::default(),
         }
+    }
+
+    /// What MAKE derives from the tree, made on the first ask of KEY in this round. The files do not change within a
+    /// round (its edits are written after every rule has read them), and a round makes a new tree, so it is never
+    /// stale. A rule that reads every file for each site asks this once instead.
+    pub fn derived<T: 'static>(
+        &self,
+        key: &'static str,
+        make: impl FnOnce() -> T,
+    ) -> std::rc::Rc<T> {
+        if let Some(v) = self.derived.borrow().get(key).cloned()
+            && let Ok(v) = v.downcast::<T>()
+        {
+            return v;
+        }
+        let v = std::rc::Rc::new(make());
+        self.derived
+            .borrow_mut()
+            .insert(key, v.clone() as std::rc::Rc<dyn std::any::Any>);
+        v
     }
 
     /// Every file of the tree (absolute paths).
