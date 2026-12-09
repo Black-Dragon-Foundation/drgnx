@@ -294,7 +294,7 @@ impl Session {
                     };
                     if ending {
                         // the hub ends: the row stays as it is for the next start
-                        self.remove_stubs();
+                        self.remove_stubs().await;
                         drop(lock(&self.net).take());
                         self.changed();
                         return;

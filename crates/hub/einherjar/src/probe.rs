@@ -93,14 +93,28 @@ async fn run(
 ) -> Result<ProbeResult, Error> {
     let prep = prepare(front, profile, Role::Chat, sid, cwd, (None, None, &[]), &[]).await?;
     let command = profile.command.join(" ");
+    // the spec goes in and comes back: a spec with `pass_fds` is never cloned
+    let (tap, spec) = {
+        let (sid, name, spec, cwd) = (
+            sid.to_owned(),
+            profile.name.clone(),
+            prep.spec,
+            cwd.to_path_buf(),
+        );
+        crate::clock::blocking(move |b| {
+            let tap = crate::recording::acp_tap(b, &sid, None, &name, &spec, &cwd);
+            (tap, spec)
+        })
+        .await?
+    };
     let opts = ConnOpts {
         deadline: wait,
         stderr_tail: STDERR_MAX,
-        tap: crate::recording::acp_tap(sid, None, &profile.name, &prep.spec, cwd),
+        tap,
         v2: false,
         gateway_auth: false,
     };
-    let (conn, mut events) = match Conn::spawn(prep.spec, opts).await {
+    let (conn, mut events) = match Conn::spawn(spec, opts).await {
         Ok(c) => c,
         Err(e) => return Ok(failed(format!("{command}: {e}"), None)),
     };

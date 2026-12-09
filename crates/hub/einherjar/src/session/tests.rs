@@ -426,7 +426,7 @@ fn a_steps_row_carries_the_sessions_machine() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let writer = crate::coord::Writer {
-            db: norn::store::CoordDb::spawn(dir.path().join("work.db")),
+            db: coord_db(dir.path().join("work.db")).await,
             signals: Arc::new(crate::coord::Signals::default()),
         };
         let (bus, _seen) = tokio::sync::broadcast::channel(4);
@@ -496,7 +496,7 @@ fn closed_steps_reach_the_step_table_in_order_and_are_announced() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let writer = crate::coord::Writer {
-            db: norn::store::CoordDb::spawn(dir.path().join("work.db")),
+            db: coord_db(dir.path().join("work.db")).await,
             signals: Arc::new(crate::coord::Signals::default()),
         };
         let editors = Arc::new(crate::settings::agents::Editors::default());
@@ -607,7 +607,7 @@ fn queued_steps_are_written_in_one_transaction() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let writer = crate::coord::Writer {
-            db: norn::store::CoordDb::spawn(dir.path().join("work.db")),
+            db: coord_db(dir.path().join("work.db")).await,
             signals: Arc::new(crate::coord::Signals::default()),
         };
         let (bus, mut seen) = tokio::sync::broadcast::channel(64);
@@ -689,7 +689,7 @@ fn the_step_event_carries_the_unit() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let writer = crate::coord::Writer {
-            db: norn::store::CoordDb::spawn(dir.path().join("work.db")),
+            db: coord_db(dir.path().join("work.db")).await,
             signals: Arc::new(crate::coord::Signals::default()),
         };
         let (bus, mut seen) = tokio::sync::broadcast::channel(16);
@@ -767,7 +767,7 @@ fn an_edit_step_whose_row_is_lost_closes_its_checkpoint() {
             .await
             .unwrap();
         let writer = crate::coord::Writer {
-            db: norn::store::CoordDb::spawn(dir.path().join("not-a-folder/work.db")),
+            db: coord_db(dir.path().join("not-a-folder/work.db")).await,
             signals: Arc::new(crate::coord::Signals::default()),
         };
         let wt = dir.path().join("wt");
@@ -857,10 +857,17 @@ fn an_edit_step_whose_row_is_lost_closes_its_checkpoint() {
     })
 }
 
+/// The work store at FILE, with its own graph writer (the store opens on a blocking thread).
+async fn coord_db(file: PathBuf) -> norn::store::CoordDb {
+    crate::clock::blocking(move |b| norn::store::CoordDb::spawn(b, file))
+        .await
+        .unwrap()
+}
+
 /// Three steps of a turn through the writer: a think, an edit tool call, the turn's last think (with the turn id).
 async fn written_turn(dir: &Path) -> (crate::coord::Writer, Vec<norn::read::steps::Step>, PathBuf) {
     let writer = crate::coord::Writer {
-        db: norn::store::CoordDb::spawn(dir.join("work.db")),
+        db: coord_db(dir.join("work.db")).await,
         signals: Arc::new(crate::coord::Signals::default()),
     };
     let wt = dir.join("wt");

@@ -521,6 +521,11 @@ impl Door {
             // open nowhere: the disk, atomically, over the session's read
             Route::Disk => return self.disk(session, root, real, kind, record).await,
         };
+        // the file's text on disk, for a session with no served read of it: read before the lock, never under it
+        let served = lock(&self.st)
+            .served
+            .contains_key(&(session.to_string(), real.clone()));
+        let on_disk = if served { None } else { disk_text(&real).await };
         let (rx, id, range) = {
             let mut st = lock(&self.st);
             // the door may have closed since the checks above: decided again under the lock the close takes
@@ -532,7 +537,7 @@ impl Door {
             }
             let range = lines_of(
                 st.served.get(&(session.to_string(), real.clone())),
-                &real,
+                on_disk.as_deref(),
                 &kind,
             );
             let (planned, whole) = match kind {
@@ -630,8 +635,8 @@ impl Door {
             st.served.get(&(session.to_string(), real.clone())).cloned()
         };
         let (root, file) = (root.to_path_buf(), real.clone());
-        let text = crate::clock::blocking(move |_b| {
-            super::disk::write(&root, &file, served.as_ref(), &kind, record)
+        let text = crate::clock::blocking(move |b| {
+            super::disk::write(b, &root, &file, served.as_ref(), &kind, record)
         })
         .await
         .map_err(|e| Refusal(format!("the write did not run: {e}")))??;
@@ -929,31 +934,34 @@ fn presence_call(id: WriteId) -> String {
     format!("pair:{id}")
 }
 
-/// Where a write KIND of REAL lands, as the hub knows its text: the session's served read SERVED, else the file on
-/// disk (at most [`crate::work::detail::EDIT_TEXT_MAX`]); none when that text is not there or `old` is not in it once.
-fn lines_of(
-    b: &saman::Blocking,
-    served: Option<&Served>,
-    real: &Path,
-    kind: &WriteKind,
-) -> Option<EditRange> {
-    let disk;
+/// Where a write KIND lands, as the hub knows its text: the session's served read SERVED, else the file's text on
+/// DISK ([`disk_text`]); none when that text is not there or `old` is not in it once.
+fn lines_of(served: Option<&Served>, disk: Option<&str>, kind: &WriteKind) -> Option<EditRange> {
     let text = match served {
         Some(s) => s.text.as_str(),
-        None => {
-            let small = std::fs::metadata(real)
-                .is_ok_and(|m| m.len() <= crate::work::detail::EDIT_TEXT_MAX);
-            if !small {
-                return None;
-            }
-            disk = eitri::fs::read_to_string(b, real).ok()?;
-            disk.as_str()
-        }
+        None => disk?,
     };
     match kind {
         WriteKind::Edit { old, new } => of_diff(text, Some(old), new, false).ok(),
         WriteKind::Whole { content } => of_diff(text, Some(text), content, true).ok(),
     }
+}
+
+/// REAL's text on disk, read before the door's lock is taken: none when it is over
+/// [`crate::work::detail::EDIT_TEXT_MAX`] or cannot be read.
+async fn disk_text(real: &Path) -> Option<String> {
+    let real = real.to_path_buf();
+    crate::clock::blocking(move |b| {
+        let small =
+            std::fs::metadata(&real).is_ok_and(|m| m.len() <= crate::work::detail::EDIT_TEXT_MAX);
+        if !small {
+            return None;
+        }
+        eitri::fs::read_to_string(b, &real).ok()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// FILE as the wire spells it.
@@ -1067,7 +1075,7 @@ mod tests {
     fn large_and_remote_refuse() {
         saman::block_on_current(async move {
             use super::super::open_set::{FileKind, LARGE_OR_REMOTE};
-            let (_d, root, door, out) = fixture();
+            let (_d, root, door, out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
             for (name, kind) in [("big.log", FileKind::Large), ("far.txt", FileKind::Remote)] {
                 let f = root.join(name);
@@ -1109,7 +1117,7 @@ mod tests {
     fn a_write_carries_the_sessions_step() {
         saman::block_on_current(async move {
             use super::super::open_set::FileKind;
-            let (_d, root, door, out) = fixture();
+            let (_d, root, door, out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
             let f = root.join("a.txt");
             opened(&door, &f, FileKind::Normal);
@@ -1140,7 +1148,7 @@ mod tests {
     fn a_users_turn_and_pair_writes_take_turns() {
         saman::block_on_current(async move {
             use super::super::open_set::FileKind;
-            let (_d, root, door, out) = fixture();
+            let (_d, root, door, out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
             let f = root.join("a.txt");
             opened(&door, &f, FileKind::Normal);
@@ -1232,7 +1240,7 @@ mod tests {
     fn a_held_session_is_refused_at_the_door() {
         saman::block_on_current(async move {
             use super::super::open_set::FileKind;
-            let (_d, root, door, out) = fixture();
+            let (_d, root, door, out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
             let f = root.join("a.txt");
             opened(&door, &f, FileKind::Normal);
@@ -1299,7 +1307,7 @@ mod tests {
     fn a_never_cell_drops_the_queued_writes() {
         saman::block_on_current(async move {
             use super::super::open_set::FileKind;
-            let (_d, root, door, out) = fixture();
+            let (_d, root, door, out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
             let f = root.join("a.txt");
             opened(&door, &f, FileKind::Normal);
@@ -1359,7 +1367,7 @@ mod tests {
     #[test]
     fn disk_write_resolves_links_inside_the_roots_only() {
         saman::block_on_current(async move {
-            let (d, root, door, out) = fixture();
+            let (d, root, door, out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
             let outside = d
                 .path()
@@ -1446,7 +1454,7 @@ mod tests {
     fn disk_write_keeps_xattrs_and_selinux_context() {
         saman::block_on_current(async move {
             use std::os::unix::fs::PermissionsExt;
-            let (_d, root, door, _out) = fixture();
+            let (_d, root, door, _out) = crate::clock::blocking(fixture).await.unwrap();
             let eff = chat(Preset::Autonomous);
             let f = root.join("a.txt");
             std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();

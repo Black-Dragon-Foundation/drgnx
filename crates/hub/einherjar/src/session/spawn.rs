@@ -485,16 +485,22 @@ pub(crate) async fn prepare(
     {
         at = at.recording(PathBuf::from(rec.dir).join("hooks"));
     }
-    plan = plan
-        .with_hook_asks(&kinds)
-        .with_locks(profile, &kinds, &at)
+    let asked = plan.with_hook_asks(&kinds);
+    let (locked_for, lock_kinds) = (profile.clone(), kinds.clone());
+    plan = crate::clock::blocking(move |b| asked.with_locks(b, &locked_for, &lock_kinds, &at))
+        .await?
         .with_gateway_env(profile);
     // the writing style: the session's own choice, else the setting of its project
     let style_text = resolve_style(front, project.as_deref(), style)?;
     let (styled, style_applied) = plan.with_style(profile, style_text.as_ref());
-    plan = styled;
-    plan.make_home()
-        .map_err(|e| internal(format!("{}'s home: {e}", profile.name)))?;
+    let name = profile.name.clone();
+    plan = crate::clock::blocking(move |b| {
+        styled
+            .make_home(b)
+            .map(|()| styled)
+            .map_err(|e| internal(format!("{name}'s home: {e}")))
+    })
+    .await??;
     let hooked = plock::hooked(profile, &kinds, &plan);
     // a subscribed kind the agent would run unhooked: never started, whatever the role or preset
     if let Some(why) = plock::unhooked_refusal(profile, hooked.as_ref()) {
@@ -1137,14 +1143,29 @@ pub(super) async fn launch_steps(
         .open(front, sid, cwd, &run, prep.trace.clone())
         .map_err(|e| internal(format!("the session's trace socket: {e}")))?;
     // while recording, the connection's lines, MCP calls and worktree changes go into the run (in spawn order)
+    // the spec goes in and comes back: a spec with `pass_fds` is never cloned
+    let (tap, spec) = {
+        let (sid, job, name, spec, cwd) = (
+            sid.to_owned(),
+            job.map(str::to_owned),
+            profile.name.clone(),
+            prep.spec,
+            cwd.to_path_buf(),
+        );
+        crate::clock::blocking(move |b| {
+            let tap = crate::recording::acp_tap(b, &sid, job.as_deref(), &name, &spec, &cwd);
+            (tap, spec)
+        })
+        .await?
+    };
     let opts = ConnOpts {
-        tap: crate::recording::acp_tap(sid, job, &profile.name, &prep.spec, cwd),
+        tap,
         // ACP v2 is a draft: only a profile that asks for it (`:acp-v2 auto`, the default of claude and codex) does
         v2,
         gateway_auth: signin.is_some(),
         ..ConnOpts::default()
     };
-    let (conn, rx) = Conn::spawn(prep.spec, opts)
+    let (conn, rx) = Conn::spawn(spec, opts)
         .await
         .map_err(|e| internal(e.to_string()))?;
     stages.at("the agent spawned");

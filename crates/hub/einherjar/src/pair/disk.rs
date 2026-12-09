@@ -232,6 +232,7 @@ fn write_all(fd: BorrowedFd<'_>, mut bytes: &[u8]) -> Result<(), Errno> {
 /// kept, RECORD told the bytes before the rename.  The new canonical text, or why not (and then nothing is left
 /// behind).  Blocking.
 pub fn write(
+    b: &saman::Blocking,
     root: &Path,
     real: &Path,
     served: Option<&Served>,
@@ -240,6 +241,7 @@ pub fn write(
 ) -> Result<String, Refusal> {
     let mut new = String::new();
     replace(
+        b,
         root,
         real,
         |raw| {

@@ -82,7 +82,7 @@ impl Session {
                 draugr::kill_group(self.conn.pid(), grace, &draugr::RealSignaller).await;
             }
         }
-        self.remove_stubs();
+        self.remove_stubs().await;
         drop(lock(&self.net).take());
         let Some(front) = self.front() else { return };
         // its gateway token no longer forwards and its jobs are no longer booked (a next launch registers its own)

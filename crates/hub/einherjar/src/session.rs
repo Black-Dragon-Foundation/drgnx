@@ -727,10 +727,14 @@ impl Session {
     }
 
     /// Remove the empty `.envrc`-style stubs the hub made in the worktree to pin them (see `sandbox::remove_stubs`).
-    fn remove_stubs(&self, b: &saman::Blocking) {
+    async fn remove_stubs(&self) {
         let env = runstav::paths::Env::process();
         let scratch = launch::scratch_path(&env, &self.id);
-        crate::sandbox::remove_stubs(b, &scratch, &self.cwd);
+        let cwd = self.cwd.clone();
+        annall::done(
+            crate::clock::blocking(move |b| crate::sandbox::remove_stubs(b, &scratch, &cwd)).await,
+            "the session's stubs removed",
+        );
     }
 
     /// The folder the session works in.
