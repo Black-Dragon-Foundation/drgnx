@@ -20,6 +20,7 @@ fn lang_of(name: &str) -> Lang {
 
 /// PATH's notebook TEXT chunked cell by cell; none when TEXT is not a notebook.
 pub fn chunk(
+    b: &saman::Blocking,
     set: &ParserSet,
     path: &str,
     generated: bool,
@@ -46,7 +47,7 @@ pub fn chunk(
             Kind::Raw => Lang::Text,
         };
         let vpath = format!("{path}#{}", cell.id);
-        let (cs, ss, rs) = chunk_file_refs(set, &vpath, lang, generated, &cell.source, budget);
+        let (cs, ss, rs) = chunk_file_refs(b, set, &vpath, lang, generated, &cell.source, budget);
         let base = at.source.start as u32;
         let line0 = at.first_line - 1;
         let chunk_base = chunks.len() as u32;

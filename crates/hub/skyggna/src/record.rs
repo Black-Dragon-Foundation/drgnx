@@ -431,7 +431,7 @@ impl Records {
     /// F on the recorder after everything queued before it, off the hub's workers (it may write the run files).
     pub fn later(self: &Arc<Self>, what: &str, f: impl FnOnce(&Arc<Records>) + Send + 'static) {
         let me = self.clone();
-        self.disk.push(what.to_owned(), move || {
+        self.disk.push(what.to_owned(), move |_b| {
             f(&me);
             Ok(())
         });
@@ -569,7 +569,7 @@ impl Records {
             format!("refs/drgnx/debug/{id}"),
         );
         let held = self.snap.clone();
-        let r = crate::clock::blocking(move || {
+        let r = crate::clock::blocking(move |_b| {
             let _one = lock(&held);
             crate::timeline::snapshot::take_kept(&c, &s, "debug", &name)
         })
@@ -827,7 +827,7 @@ impl Records {
     }
 
     /// META to its record on disk; false: no key to seal it with.
-    fn write_meta(&self, meta: &RunMeta) -> bool {
+    fn write_meta(&self, b: &saman::Blocking, meta: &RunMeta) -> bool {
         annall::done(
             std::fs::create_dir_all(&self.opts.runs),
             "std::fs::create_dir_all",
@@ -838,20 +838,20 @@ impl Records {
         let mut sealed = meta.clone();
         sealed.start = seal_start(&key, &meta.start);
         let text = serde_json::to_string(&sealed).unwrap_or_default();
-        if let Err(e) = eitri::fs::write_atomic(&self.file(&meta.id, "json"), &text) {
+        if let Err(e) = eitri::fs::write_atomic(b, &self.file(&meta.id, "json"), &text) {
             tracing::warn!(target: "drgnx::debug", "run {}: {e}", meta.id);
         }
         true
     }
 
-    fn read_meta(&self, id: &str) -> Option<RunMeta> {
+    fn read_meta(&self, b: &saman::Blocking, id: &str) -> Option<RunMeta> {
         if !safe(id) {
             return None;
         }
         if let Some(l) = lock(&self.live).get(id) {
             return Some(l.meta.clone());
         }
-        let t = eitri::fs::read_to_string(self.file(id, "json")).ok()?;
+        let t = eitri::fs::read_to_string(b, self.file(id, "json")).ok()?;
         serde_json::from_str(&t).ok().map(|m| self.opened(m))
     }
 
@@ -886,14 +886,14 @@ impl Records {
     }
 
     /// Every run's record (ROOT's only, unless empty), newest first.
-    pub fn list(&self, root: &str) -> Vec<RunMeta> {
+    pub fn list(&self, b2: &saman::Blocking, root: &str) -> Vec<RunMeta> {
         let live = lock(&self.live);
         let mut v: Vec<RunMeta> = std::fs::read_dir(&self.opts.runs)
             .into_iter()
             .flatten()
             .flatten()
             .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-            .filter_map(|e| eitri::fs::read_to_string(e.path()).ok())
+            .filter_map(|e| eitri::fs::read_to_string(b2, e.path()).ok())
             .filter_map(|t| serde_json::from_str::<RunMeta>(&t).ok())
             .filter(|m| root.is_empty() || m.root == root)
             .map(|mut m| {
@@ -1007,7 +1007,13 @@ impl Records {
 
     /// Stop INDEX of run ID: its capture, the snapshot's tree, and FILE's text as it ran (the stop's top frame's file
     /// when none), marked when it was unsaved in the editor at the launch.
-    pub fn past_stop(&self, id: &str, index: u64, file: Option<&str>) -> villa::Result<Value> {
+    pub fn past_stop(
+        &self,
+        b: &saman::Blocking,
+        id: &str,
+        index: u64,
+        file: Option<&str>,
+    ) -> villa::Result<Value> {
         let meta = self
             .read_meta(id)
             .ok_or_else(|| villa::Error::invalid(format!("no run {id}")))?;
@@ -1021,6 +1027,7 @@ impl Records {
         let source = meta.snapshot.as_ref().and_then(|s| {
             let rel = Path::new(&path).strip_prefix(&s.source).ok()?;
             let bytes = crate::timeline::snapshot::blob(
+                b,
                 &s.checkpoints,
                 &s.source,
                 &s.tree,
@@ -1088,7 +1095,7 @@ impl Records {
             .flat_map(|id| ["drun", "drun.idx", "json"].map(|ext| self.file(id, ext)))
             .collect();
         annall::done(
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |_b| {
                 for f in files {
                     annall::done(std::fs::remove_file(f), "std::fs::remove_file");
                 }

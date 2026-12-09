@@ -143,7 +143,7 @@ pub async fn project_id(
 }
 
 /// The files of ROOT by git recency: those changed by the newest commits first, each once (blocking: runs git).
-fn git_recency(root: &Path) -> io::Result<Vec<String>> {
+fn git_recency(b: &saman::Blocking, root: &Path) -> io::Result<Vec<String>> {
     let out = crate::proc::Command::new("git")
         .arg("-C")
         .arg(root)
@@ -158,7 +158,7 @@ fn git_recency(root: &Path) -> io::Result<Vec<String>> {
             "300",
         ])
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()?;
+        .output(b)?;
     if !out.status.success() {
         return Ok(Vec::new());
     }
@@ -188,12 +188,12 @@ fn now_ms() -> i64 {
 
 /// Whether the checkout at ROOT has `index.lock` now (git is writing its index), read at need: its `.git` folder, or
 /// the gitdir a linked worktree's `.git` file names.
-fn index_locked(root: &Path) -> bool {
+fn index_locked(b: &saman::Blocking, root: &Path) -> bool {
     let dot = root.join(".git");
     let dir = if dot.is_dir() {
         dot
     } else {
-        eitri::fs::read_to_string(&dot)
+        eitri::fs::read_to_string(b, &dot)
             .ok()
             .and_then(|t| {
                 t.trim()
@@ -488,7 +488,7 @@ impl Project {
         let base = match spec.base {
             Some(b) => {
                 let b2 = b.clone();
-                let real = crate::clock::blocking(move || std::fs::canonicalize(&b2).ok())
+                let real = crate::clock::blocking(move |_b| std::fs::canonicalize(&b2).ok())
                     .await
                     .ok()
                     .flatten();
@@ -581,7 +581,7 @@ impl Project {
         // what changed while the hub was down is dirty now; a listing that fails leaves it to the first pass, which
         // says why
         let inner = p.inner.clone();
-        match clock::blocking(move || inner.list())
+        match clock::blocking(move |_b| inner.list())
             .await
             .map_err(io::Error::other)?
         {
@@ -634,7 +634,7 @@ impl Project {
     /// The watcher's events from now on; `tick` feeds them to the settle core, and tier 2 takes them while it waits. A
     /// tier 2 already waiting with no watcher waits for a wake alone (no timer), so the watcher wakes it: it looks
     /// again and settles the saves from now on.
-    pub fn watch(&self, w: Arc<hrafn::ProjectWatch>) {
+    pub fn watch(&self, b2: &saman::Blocking, w: Arc<hrafn::ProjectWatch>) {
         let rx = hrafn::Watch::events(&*w);
         {
             let mut e = saman::lock(&self.inner.events);
@@ -643,7 +643,7 @@ impl Project {
         // the watcher's stream is read by one thread that owns the blocking read; each event is pushed to the project
         // and wakes whoever waits on [`Inner::arrived`]. It ends with the stream (the watcher dropped) or the project.
         let weak = Arc::downgrade(&self.inner);
-        if let Err(e) = saman::spawn_thread("search:watch", move || {
+        if let Err(e) = saman::spawn_thread("search:watch", move |_b| {
             while let Ok(ev) = rx.recv() {
                 let Some(inner) = weak.upgrade() else { return };
                 {
@@ -665,7 +665,7 @@ impl Project {
         }
         {
             let mut b = saman::lock(&self.inner.watch_budget);
-            *b = eitri::fs::read_to_string(MAX_USER_WATCHES)
+            *b = eitri::fs::read_to_string(b2, MAX_USER_WATCHES)
                 .ok()
                 .and_then(|t| t.trim().parse::<usize>().ok())
                 .map(|n| n / 2);
@@ -674,13 +674,17 @@ impl Project {
 
     /// Another tree of this project (a worktree) joins the project's one watcher; its events are tagged with
     /// its key. Blocking: it walks the tree and runs git.
-    pub fn add_tree(&self, spec: hrafn::TreeSpec) -> Result<(), hrafn::AddError> {
+    pub fn add_tree(
+        &self,
+        b: &saman::Blocking,
+        spec: hrafn::TreeSpec,
+    ) -> Result<(), hrafn::AddError> {
         let w = {
             let h = saman::lock(&self.inner.watcher);
             h.clone()
         };
         match w {
-            Some(w) => w.add_tree(spec),
+            Some(w) => w.add_tree(b, spec),
             None => Err(hrafn::AddError::Other("the project has no watcher".into())),
         }
     }
@@ -870,7 +874,7 @@ impl Project {
             return self.tick().await;
         }
         let inner = self.inner.clone();
-        let listed = crate::clock::blocking(move || inner.list())
+        let listed = crate::clock::blocking(move |_b| inner.list())
             .await
             .map_err(io::Error::other)??;
         let d = hrafn::fresh::diff(&self.inner.store, &listed, DIFF_LIMIT).await?;
@@ -1058,7 +1062,7 @@ impl Project {
         }
         let closer = self.inner.store.closer();
         annall::done(
-            crate::clock::blocking(move || closer.close()).await,
+            crate::clock::blocking(move |_b| closer.close()).await,
             "project",
         );
     }
@@ -1118,7 +1122,7 @@ impl Project {
     /// runs, which answers for it). TOUCHED: an agent's sandbox worked in the tree, so its git door is gix, never the CLI.
     pub async fn view_for(&self, root: &Path, touched: bool) -> Result<ViewOf, ProjectError> {
         let (given, main) = (root.to_path_buf(), self.inner.base.clone());
-        let found = clock::blocking(move || tree_of(&given, &main))
+        let found = clock::blocking(move |_b| tree_of(&given, &main))
             .await
             .map_err(io::Error::other)??;
         let Some((given_root, given_git)) = found else {
@@ -1134,7 +1138,7 @@ impl Project {
         // overlay reads and watches the true names: `eitri` refuses a link in a path, and a watcher reports true names
         // (macOS's temporary folders are under /var, a link to /private/var)
         let key = super::key::worktree_key(&given_root, &given_git);
-        let (troot, git_dir) = clock::blocking(move || {
+        let (troot, git_dir) = clock::blocking(move |_b| {
             Ok::<_, io::Error>((
                 std::fs::canonicalize(&given_root)?,
                 std::fs::canonicalize(&given_git)?,
@@ -1287,9 +1291,10 @@ impl Project {
     }
 
     /// The file REL of the checkout at ROOT as it is now (as [`Project::read_now`]).
-    pub fn read_now_in(&self, root: &Path, rel: &str) -> Option<String> {
-        let root = eitri::open_path(root, eitri::Kind::Dir).ok()?;
+    pub fn read_now_in(&self, b: &saman::Blocking, root: &Path, rel: &str) -> Option<String> {
+        let root = eitri::open_path(b, root, eitri::Kind::Dir).ok()?;
         let bytes = eitri::read_regular(
+            b,
             root.fd.as_fd(),
             Path::new(rel),
             hrafn::files::MAX_FILE_BYTES,
@@ -1307,7 +1312,7 @@ impl Project {
     /// What is wrong with the index's coverage of the listed files (storage design §12A.3 item 9), one line each.
     pub async fn coverage_errors(&self) -> Result<Vec<String>, ProjectError> {
         let inner = self.inner.clone();
-        let listed = crate::clock::blocking(move || inner.list())
+        let listed = crate::clock::blocking(move |_b| inner.list())
             .await
             .map_err(io::Error::other)??;
         let per_file: std::collections::HashMap<String, u32> = self
@@ -1361,7 +1366,7 @@ impl Project {
         let allow: Arc<dyn Fn(&str) -> bool + Send + Sync> =
             Arc::new(move |p: &str| inner.allowed(p));
         let (base, user) = (self.inner.base.clone(), self.inner.config.user.clone());
-        let filter = clock::blocking(move || Filter::read(&base, &user, allow))
+        let filter = clock::blocking(move |_b| Filter::read(&base, &user, allow))
             .await
             .map_err(io::Error::other)??;
         let report = h.sync(&filter, clock::wall_secs() as i64, None).await?;
@@ -1415,14 +1420,18 @@ const MAX_USER_WATCHES: &str = "/proc/sys/fs/inotify/max_user_watches";
 
 /// The checkout GIVEN is in, when it is a linked worktree of the project whose main checkout is MAIN: its root and
 /// its own git directory (read with no link followed, and no git run in it). None: the main checkout, or no checkout.
-fn tree_of(given: &Path, main: &Path) -> io::Result<Option<(PathBuf, PathBuf)>> {
+fn tree_of(
+    b: &saman::Blocking,
+    given: &Path,
+    main: &Path,
+) -> io::Result<Option<(PathBuf, PathBuf)>> {
     let mut at = Some(given);
     while let Some(d) = at {
         if std::fs::symlink_metadata(d.join(".git")).is_ok() {
             if std::fs::canonicalize(d)? == main {
                 return Ok(None);
             }
-            return Ok(stofn::gitdirs::git_dirs(d).map(|(g, _)| (d.to_path_buf(), g)));
+            return Ok(stofn::gitdirs::git_dirs(b, d).map(|(g, _)| (d.to_path_buf(), g)));
         }
         at = d.parent();
     }
@@ -1430,13 +1439,13 @@ fn tree_of(given: &Path, main: &Path) -> io::Result<Option<(PathBuf, PathBuf)>> 
 }
 
 /// The worktrees `git worktree list --porcelain` names in the project at MAIN, and whether each is `locked`.
-fn worktree_list(main: &Path) -> io::Result<Vec<(PathBuf, bool)>> {
+fn worktree_list(b: &saman::Blocking, main: &Path) -> io::Result<Vec<(PathBuf, bool)>> {
     let out = crate::proc::Command::new("git")
         .arg("-C")
         .arg(main)
         .args(["worktree", "list", "--porcelain"])
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()?;
+        .output(b)?;
     if !out.status.success() {
         return Err(io::Error::other(format!(
             "git worktree list: {}",
@@ -1538,7 +1547,7 @@ impl Inner {
             gitdir: git_dir.to_path_buf(),
         };
         let add = |w: Arc<hrafn::ProjectWatch>, spec: hrafn::TreeSpec| async move {
-            clock::blocking(move || w.add_tree(spec))
+            clock::blocking(move |_b| w.add_tree(spec))
                 .await
                 .unwrap_or_else(|e| Err(hrafn::AddError::Other(e.to_string())))
         };
@@ -1584,7 +1593,7 @@ impl Inner {
         if let Some(w) = self.watcher() {
             let (w2, k) = (w.clone(), lru.key.clone());
             annall::done(
-                clock::blocking(move || w2.remove_tree(&k)).await,
+                clock::blocking(move |_b| w2.remove_tree(&k)).await,
                 "clock::blocking",
             );
             {
@@ -1619,7 +1628,7 @@ impl Inner {
         if let Some(w) = self.watcher() {
             let (w2, k) = (w.clone(), r.key.clone());
             annall::done(
-                clock::blocking(move || w2.remove_tree(&k)).await,
+                clock::blocking(move |_b| w2.remove_tree(&k)).await,
                 "clock::blocking",
             );
             {
@@ -1762,7 +1771,7 @@ impl Inner {
 
     async fn sweep(self: &Arc<Self>) -> Result<u32, ProjectError> {
         let main = self.root.clone();
-        let listed = clock::blocking(move || worktree_list(&main))
+        let listed = clock::blocking(move |_b| worktree_list(&main))
             .await
             .map_err(io::Error::other)??;
         let now = (clock::wall_secs() * 1000.0) as i64;
@@ -1789,9 +1798,10 @@ impl Inner {
     }
 
     /// The file list (blocking: git and a read of every file).
-    fn list(&self) -> io::Result<Vec<Listed>> {
+    fn list(&self, b: &saman::Blocking) -> io::Result<Vec<Listed>> {
         let mut snap = saman::lock(&self.listing);
         hrafn::files::list_with(
+            b,
             &self.base,
             &GitCli,
             &self.config,
@@ -1824,7 +1834,7 @@ impl Inner {
     /// by time alone).
     async fn quiet_in(&self) -> Result<Option<Duration>, ProjectError> {
         let base = self.base.clone();
-        let locked = clock::blocking(move || index_locked(&base))
+        let locked = clock::blocking(move |_b| index_locked(&base))
             .await
             .map_err(io::Error::other)?;
         // never sooner than one quiet period: a pass that failed to clear what is due is not tried again at once
@@ -1914,7 +1924,7 @@ impl Inner {
         }
         self.hints(hints, gits, overflow).await?;
         let base = self.base.clone();
-        let locked = clock::blocking(move || index_locked(&base))
+        let locked = clock::blocking(move |_b| index_locked(&base))
             .await
             .map_err(io::Error::other)?;
         Ok(hrafn::state::due(&self.store, now, &SETTLE, locked).await?)
@@ -1930,7 +1940,7 @@ impl Inner {
         let _one = self.tier1.lock().await;
         let job = self.clone();
         let rt = tokio::runtime::Handle::current();
-        let r = crate::clock::blocking(move || rt.block_on(job.refresh(cause, listed)))
+        let r = crate::clock::blocking(move |_b| rt.block_on(job.refresh(cause, listed)))
             .await
             .map_err(io::Error::other)??;
         if r.keys_missing > 0 || r.files_changed > 0 {
@@ -2112,7 +2122,7 @@ impl Inner {
                 let path = super::history::history_path(&self.state_dir, &self.id);
                 let root = self.root.clone();
                 let parsers = self.store.parsers().clone();
-                let h = clock::blocking(move || History::open(&path, &root, parsers))
+                let h = clock::blocking(move |_b| History::open(&path, &root, parsers))
                     .await
                     .map_err(io::Error::other)??;
                 Ok::<_, ProjectError>(Arc::new(h))
@@ -2326,7 +2336,7 @@ impl Inner {
             Some(r) => r,
             None => {
                 let base = self.base.clone();
-                let r = clock::blocking(move || git_recency(&base))
+                let r = clock::blocking(move |_b| git_recency(&base))
                     .await
                     .ok()
                     .and_then(Result::ok)

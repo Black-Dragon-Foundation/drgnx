@@ -157,8 +157,8 @@ enum Pending {
 
 /// L's rows from BYTES: its chunks, symbols and references, none for a file listed unparsed (its bytes are not looked
 /// at).
-pub(crate) fn build(set: &ParserSet, l: &Listed, bytes: &[u8]) -> Built {
-    build_with(set, l, bytes, BUDGET)
+pub(crate) fn build(b: &saman::Blocking, set: &ParserSet, l: &Listed, bytes: &[u8]) -> Built {
+    build_with(b, set, l, bytes, BUDGET)
 }
 
 /// [`build`] with a chunk budget of BUDGET non-whitespace characters, then every chunk that is embedded fitted to the
@@ -191,10 +191,24 @@ pub(crate) async fn build_fitted(
     }
 }
 
-fn build_with(set: &ParserSet, l: &Listed, bytes: &[u8], budget: usize) -> Built {
+fn build_with(
+    b: &saman::Blocking,
+    set: &ParserSet,
+    l: &Listed,
+    bytes: &[u8],
+    budget: usize,
+) -> Built {
     let (chunks, symbols, refs) = if l.parsed {
         let text = String::from_utf8_lossy(bytes);
-        chunk_file_refs(set, &l.path, l.lang, l.generated || !l.embed, &text, budget)
+        chunk_file_refs(
+            b,
+            set,
+            &l.path,
+            l.lang,
+            l.generated || !l.embed,
+            &text,
+            budget,
+        )
     } else {
         Default::default()
     };
@@ -249,18 +263,24 @@ fn build_with(set: &ParserSet, l: &Listed, bytes: &[u8], budget: usize) -> Built
 }
 
 /// A listed file's chunks and symbols as tier 1 writes them (what a worktree's overlay writes too).
-pub fn built(set: &ParserSet, l: &Listed, bytes: &[u8]) -> (Vec<ChunkIn>, Vec<SymbolIn>) {
-    let b = build(set, l, bytes);
+pub fn built(
+    b2: &saman::Blocking,
+    set: &ParserSet,
+    l: &Listed,
+    bytes: &[u8],
+) -> (Vec<ChunkIn>, Vec<SymbolIn>) {
+    let b = build(b2, set, l, bytes);
     (b.chunks, b.symbols)
 }
 
 /// [`built`] with the file's references.
 pub fn built_refs(
+    b2: &saman::Blocking,
     set: &ParserSet,
     l: &Listed,
     bytes: &[u8],
 ) -> (Vec<ChunkIn>, Vec<SymbolIn>, Vec<RefIn>) {
-    let b = build(set, l, bytes);
+    let b = build(b2, set, l, bytes);
     (b.chunks, b.symbols, b.refs)
 }
 

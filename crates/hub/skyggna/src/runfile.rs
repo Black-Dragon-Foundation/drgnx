@@ -160,14 +160,19 @@ pub struct RunFile {
 
 impl RunFile {
     /// A new run file at PATH, capped at CAP bytes, sealed under KEY.
-    pub fn create(path: &Path, cap: u64, key: &Key) -> std::io::Result<RunFile> {
+    pub fn create(
+        b: &saman::Blocking,
+        path: &Path,
+        cap: u64,
+        key: &Key,
+    ) -> std::io::Result<RunFile> {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
         let salt = super::runkey::new_salt();
         let mut head = MAGIC.to_vec();
         head.extend_from_slice(&salt);
-        eitri::fs::write(path, &head)?;
+        eitri::fs::write(b, path, &head)?;
         let f = RunFile {
             path: path.to_owned(),
             cap,
@@ -217,7 +222,7 @@ impl RunFile {
     }
 
     /// Write what is pending as a block (and the index).
-    pub fn flush(&mut self) {
+    pub fn flush(&mut self, b: &saman::Blocking) {
         if self.pending.is_empty() {
             return;
         }
@@ -229,7 +234,7 @@ impl RunFile {
         }
         let mut meta = meta;
         meta.off = self.size;
-        match eitri::fs::append(&self.path, false) {
+        match eitri::fs::append(b, &self.path, false) {
             Ok(mut f) => {
                 if let Err(e) = f.write_all(&bytes) {
                     tracing::warn!(target: "drgnx::debug", "run file {}: {e}", self.path.display());
@@ -256,7 +261,7 @@ impl RunFile {
 
     /// Room for NEED more bytes under the cap: the oldest blocks lose their hits until the file, written again, fits
     /// three quarters of the cap with NEED added. With no hit left, new hits are dropped from now on.
-    fn make_room(&mut self, need: u64) {
+    fn make_room(&mut self, b2: &saman::Blocking, need: u64) {
         let target = self.cap / 4 * 3;
         let Ok(r) = Reader::with(&self.path, self.key.clone()) else {
             return;
@@ -298,8 +303,8 @@ impl RunFile {
             metas.push(meta);
         }
         let tmp = self.path.with_extension("drun.tmp");
-        if eitri::fs::write(&tmp, &out)
-            .and_then(|()| eitri::fs::rename(&tmp, &self.path))
+        if eitri::fs::write(b2, &tmp, &out)
+            .and_then(|()| eitri::fs::rename(b2, &tmp, &self.path))
             .is_err()
         {
             return;
@@ -330,10 +335,10 @@ impl RunFile {
 }
 
 /// PATH's bytes written whole: a file beside it, renamed over it.
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_atomic(b: &saman::Blocking, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".drgnx-tmp");
-    eitri::fs::write_via(PathBuf::from(tmp), path, bytes)
+    eitri::fs::write_via(b, PathBuf::from(tmp), path, bytes)
 }
 
 /// FRAMES as one block sealed under KEY: its meta (offset OFF) and its bytes (the header and the sealed, compressed

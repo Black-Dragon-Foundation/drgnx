@@ -348,8 +348,8 @@ impl Saved {
 }
 
 /// BODY to PATH whole or not at all: a temporary file beside it with MODE, synced, then renamed over it.
-fn write_atomic(path: &Path, body: &[u8], mode: u32) -> std::io::Result<()> {
-    eitri::fs::write_mode(path, body, mode)
+fn write_atomic(b: &saman::Blocking, path: &Path, body: &[u8], mode: u32) -> std::io::Result<()> {
+    eitri::fs::write_mode(b, path, body, mode)
 }
 
 /// The `:name` of form N, when it is a list that has one.

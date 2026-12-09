@@ -116,13 +116,16 @@ impl JobKeys {
 
     /// Key NAME didn't come: the job's result is `infra: key not delivered` (unless it already ended otherwise), and
     /// its log says which key.
-    fn not_delivered(&self, name: &str) {
+    fn not_delivered(&self, b: &saman::Blocking, name: &str) {
         let why = self.dir.join("why");
         if !why.exists() {
-            annall::done(eitri::fs::write(&why, not_delivered()), "eitri::fs::write");
+            annall::done(
+                eitri::fs::write(b, &why, not_delivered()),
+                "eitri::fs::write",
+            );
         }
         use std::io::Write;
-        if let Ok(mut f) = eitri::fs::append(self.dir.join("log"), true) {
+        if let Ok(mut f) = eitri::fs::append(b, self.dir.join("log"), true) {
             annall::done(
                 writeln!(
                     f,
@@ -188,7 +191,7 @@ impl Drop for Socket {
 
 /// Binds PATH (mode 0600 before it is seen: bound under a temporary name beside it, then renamed) and answers each of
 /// this user's connections from KEYS: one request line, one answer.
-pub fn serve(path: &Path, keys: Arc<JobKeys>) -> io::Result<Socket> {
+pub fn serve(b: &saman::Blocking, path: &Path, keys: Arc<JobKeys>) -> io::Result<Socket> {
     use std::os::unix::fs::PermissionsExt;
     let dir = path.parent().unwrap_or(Path::new("/"));
     let mut tmp_name = std::ffi::OsString::from(".");
@@ -198,7 +201,7 @@ pub fn serve(path: &Path, keys: Arc<JobKeys>) -> io::Result<Socket> {
     annall::done(std::fs::remove_file(&tmp), "std::fs::remove_file");
     let l = std::os::unix::net::UnixListener::bind(&tmp)?;
     std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
-    eitri::fs::rename(&tmp, path)?;
+    eitri::fs::rename(b, &tmp, path)?;
     l.set_nonblocking(true)?;
     let l = tokio::net::UnixListener::from_std(l)?;
     let task = crate::clock::spawn("exec:key-socket", async move {
@@ -244,7 +247,10 @@ pub async fn pump(
     wrote: impl Fn(u64),
 ) {
     use zeroize::Zeroize;
-    let Ok(mut f) = eitri::fs::append(&log, true).map(tokio::fs::File::from_std) else {
+    let Ok(mut f) = eitri::fs::append_async(&log, true)
+        .await
+        .map(tokio::fs::File::from_std)
+    else {
         return;
     };
     let mut len = f.metadata().await.map_or(0, |m| m.len());
@@ -351,7 +357,7 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
             let p = path.clone();
-            let (a, b, c, e) = crate::clock::blocking(move || {
+            let (a, b, c, e) = crate::clock::blocking(move |_b| {
                 (
                     ask(&p, "get TOKEN"),
                     ask(&p, "get TOKEN"),
@@ -408,10 +414,14 @@ mod tests {
             assert!(!d.path().join("why").exists());
             assert_eq!(&jk.answer("get NEVER").await[..], keyline::TIMEOUT);
             assert_eq!(
-                eitri::fs::read_to_string(d.path().join("why")).unwrap(),
+                eitri::fs::read_to_string_async(d.path().join("why"))
+                    .await
+                    .unwrap(),
                 "infra: key not delivered"
             );
-            let log = eitri::fs::read_to_string(d.path().join("log")).unwrap();
+            let log = eitri::fs::read_to_string_async(d.path().join("log"))
+                .await
+                .unwrap();
             assert!(log.contains("NEVER"), "{log}");
         })
     }

@@ -1198,7 +1198,7 @@ mod tests {
     }
 
     /// A service-account key made for the test (ssh-keygen writes PKCS#8), as Google's JSON holds it.
-    fn test_service_account() -> (ServiceAccount, Vec<u8>) {
+    fn test_service_account(b: &saman::Blocking) -> (ServiceAccount, Vec<u8>) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("k");
         let ok = crate::proc::Command::new("ssh-keygen")
@@ -1207,11 +1207,11 @@ mod tests {
             ])
             .arg(&path)
             .stdin(std::process::Stdio::null())
-            .status()
+            .status(b)
             .unwrap()
             .success();
         assert!(ok, "ssh-keygen made no key");
-        let pem = eitri::fs::read_to_string(&path).unwrap();
+        let pem = eitri::fs::read_to_string(b, &path).unwrap();
         let json = json!({
             "type": "service_account", "project_id": "p1", "private_key_id": "k1", "private_key": pem,
             "client_email": "drgnx@p1.iam.gserviceaccount.com", "token_uri": "https://oauth2.googleapis.com/token",

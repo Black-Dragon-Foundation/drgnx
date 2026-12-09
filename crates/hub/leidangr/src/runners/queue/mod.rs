@@ -1245,9 +1245,9 @@ pub fn returned_file(dir: &std::path::Path, what: &str, ext: &str) -> PathBuf {
 }
 
 /// Appends BYTES at the end of the file at PATH.
-fn append_end(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+fn append_end(b: &saman::Blocking, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    eitri::fs::append(path, true)?.write_all(bytes)
+    eitri::fs::append(b, path, true)?.write_all(bytes)
 }
 
 fn nonce() -> Nonce {
@@ -1613,7 +1613,7 @@ impl Queue {
         let clock = saman::owner::inherit_clock();
         #[cfg(test)]
         let counted = OwnerCount::new();
-        let thread = saman::spawn_thread("runners-queue", move || {
+        let thread = saman::spawn_thread("runners-queue", move |_b| {
             #[cfg(test)]
             let _counted = counted;
             clock();

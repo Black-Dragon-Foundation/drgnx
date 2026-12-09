@@ -314,6 +314,7 @@ pub fn after_debug(
 }
 
 fn steps_for(
+    b: &saman::Blocking,
     field: &str,
     root: &Path,
     config: &Value,
@@ -324,7 +325,7 @@ fn steps_for(
         return Ok(vec![]);
     };
     let path = root.join(".vscode/tasks.json");
-    let text = eitri::fs::read_to_string(&path)
+    let text = eitri::fs::read_to_string(b, &path)
         .map_err(|e| villa::Error::io(format!("{field} {name}: {}: {e}", path.display())))?;
     let tasks = parse(&text).map_err(|e| villa::Error::io(format!("{}:{e}", path.display())))?;
     let tasks = tasks

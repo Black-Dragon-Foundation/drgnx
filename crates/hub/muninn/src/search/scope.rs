@@ -84,10 +84,11 @@ impl Added {
 /// `git ARGS` in DIR with the trusted git, read-only: its output, or its first line of complaint. (The history reader
 /// uses it too.)
 pub(super) fn git<S: AsRef<std::ffi::OsStr>>(
+    b: &saman::Blocking,
     dir: &Path,
     args: &[S],
 ) -> Result<Vec<u8>, ScopeError> {
-    let program = git_program().map_err(|e| ScopeError::Git(e.to_string()))?;
+    let program = git_program(b).map_err(|e| ScopeError::Git(e.to_string()))?;
     let call = GitCall {
         place: Place::Trusted { read_only: true },
         allow_protocols: vec![],
@@ -100,7 +101,7 @@ pub(super) fn git<S: AsRef<std::ffi::OsStr>>(
         .env("GIT_OPTIONAL_LOCKS", "0")
         .current_dir(dir)
         .stdin(Stdio::null())
-        .output()
+        .output(b)
         .map_err(|e| ScopeError::Git(e.to_string()))?;
     if out.status.success() {
         Ok(out.stdout)

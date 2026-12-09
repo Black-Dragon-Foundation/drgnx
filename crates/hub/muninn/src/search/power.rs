@@ -44,12 +44,12 @@ pub fn on_battery(b: &saman::Blocking, root: &Path) -> bool {
 }
 
 /// The sysfs rule: a `Mains` supply exists and none of them is online.
-pub fn sysfs_on_battery(root: &Path) -> bool {
+pub fn sysfs_on_battery(b: &saman::Blocking, root: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(root.join("class/power_supply")) else {
         return false;
     };
     // `class/power_supply/NAME` is a link into the device tree
-    let read = |p: &Path| eitri::fs::read_sys_to_string(root, p).unwrap_or_default();
+    let read = |p: &Path| eitri::fs::read_sys_to_string(b, root, p).unwrap_or_default();
     let (mut mains, mut online) = (false, false);
     for e in entries.flatten() {
         let dir = e.path();
@@ -72,12 +72,12 @@ pub fn pmset_on_battery(text: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn supply(root: &Path, name: &str, ty: &str, online: Option<&str>) {
+    fn supply(b: &saman::Blocking, root: &Path, name: &str, ty: &str, online: Option<&str>) {
         let d = root.join("class/power_supply").join(name);
         std::fs::create_dir_all(&d).unwrap();
-        eitri::fs::write(d.join("type"), format!("{ty}\n")).unwrap();
+        eitri::fs::write(b, d.join("type"), format!("{ty}\n")).unwrap();
         if let Some(o) = online {
-            eitri::fs::write(d.join("online"), format!("{o}\n")).unwrap();
+            eitri::fs::write(b, d.join("online"), format!("{o}\n")).unwrap();
         }
     }
 
@@ -99,14 +99,17 @@ mod tests {
     /// Pattern D. The kernel's `class/power_supply/NAME` entries are links into the device tree.
     #[test]
     fn supplies_are_read_through_the_kernels_links() {
-        let root = tempfile::tempdir().unwrap();
-        let real = root.path().join("devices/ACPI:00/AC");
-        std::fs::create_dir_all(&real).unwrap();
-        eitri::fs::write(real.join("type"), "Mains\n").unwrap();
-        eitri::fs::write(real.join("online"), "0\n").unwrap();
-        std::fs::create_dir_all(root.path().join("class/power_supply")).unwrap();
-        std::os::unix::fs::symlink(&real, root.path().join("class/power_supply/AC")).unwrap();
-        assert!(sysfs_on_battery(root.path()));
+        saman::entry(|b| {
+            let root = tempfile::tempdir().unwrap();
+            let real = root.path().join("devices/ACPI:00/AC");
+            std::fs::create_dir_all(&real).unwrap();
+            eitri::fs::write(b, real.join("type"), "Mains\n").unwrap();
+            eitri::fs::write(b, real.join("online"), "0\n").unwrap();
+            std::fs::create_dir_all(root.path().join("class/power_supply")).unwrap();
+            std::os::unix::fs::symlink(&real, root.path().join("class/power_supply/AC")).unwrap();
+            assert!(sysfs_on_battery(root.path()));
+        })
+        .unwrap();
     }
 
     /// Pattern D.

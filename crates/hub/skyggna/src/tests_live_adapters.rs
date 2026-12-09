@@ -240,18 +240,18 @@ fn live_dir(name: &str) -> PathBuf {
     std::fs::canonicalize(&d).unwrap()
 }
 
-fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
+fn write(b: &saman::Blocking, dir: &Path, name: &str, text: &str) -> PathBuf {
     let p = dir.join(name);
-    eitri::fs::write(&p, text).unwrap();
+    eitri::fs::write(b, &p, text).unwrap();
     p
 }
 
 /// Runs PROGRAM with ARGS in DIR; panics with its output when it fails.
-fn run(dir: &Path, program: &str, args: &[&str]) {
+fn run(b: &saman::Blocking, dir: &Path, program: &str, args: &[&str]) {
     let o = crate::proc::Command::new(program)
         .args(args)
         .current_dir(dir)
-        .output()
+        .output(b)
         .unwrap_or_else(|e| panic!("{program}: {e}"));
     assert!(
         o.status.success(),
@@ -290,8 +290,8 @@ fn int_of(value: &str) -> i64 {
 }
 
 /// Whether PID runs (not gone, a zombie or stopped by a tracer).
-fn running(pid: u32) -> bool {
-    let Ok(stat) = eitri::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+fn running(b: &saman::Blocking, pid: u32) -> bool {
+    let Ok(stat) = eitri::fs::read_to_string(b, format!("/proc/{pid}/stat")) else {
         return false;
     };
     let state = stat
@@ -1342,7 +1342,7 @@ fn debugpy_hot_reloads_a_saved_function() {
     let (c, _) = ev.stop(c).await;
     let x = local(&d.stop_of(&sid).unwrap(), "x").0;
     assert_eq!(int_of(&x), 1);
-    eitri::fs::write(&lib, "def val():\n    return 2\n").unwrap();
+    eitri::fs::write_async(&lib, "def val():\n    return 2\n").await.unwrap();
     let out = super::hot_reload::hot_reload(&d, &sid, &lib.display().to_string())
         .await
         .unwrap();
@@ -1626,7 +1626,7 @@ fn js_debug_detach_leaves_no_hidden_map() {
             .contains("drgnx.ids"),
         "the map is there while attached: {seen}"
     );
-    let at_stop = eitri::fs::read_to_string(&out).unwrap_or_default();
+    let at_stop = eitri::fs::read_to_string_async(&out).await.unwrap_or_default();
     remove(&d, &root, bp).await;
     d.control(
         &sid,
@@ -1638,7 +1638,7 @@ fn js_debug_detach_leaves_no_hidden_map() {
     .unwrap();
     d.shutdown().await;
     crate::clock::sleep(Duration::from_millis(600)).await;
-    let after = eitri::fs::read_to_string(&out).unwrap_or_default();
+    let after = eitri::fs::read_to_string_async(&out).await.unwrap_or_default();
     annall::done(prog.kill(), "tests_live_adapters");
     annall::done(prog.wait(), "tests_live_adapters");
     let n = |s: &str| {

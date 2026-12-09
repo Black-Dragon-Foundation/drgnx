@@ -60,7 +60,7 @@ impl Records {
             .map_err(|e| villa::Error::invalid(e.to_string()))?
             .frames();
         let to = to.to_owned();
-        crate::clock::blocking(move || export(&meta, &frames, &to))
+        crate::clock::blocking(move |_b| export(&meta, &frames, &to))
             .await
             .map_err(|e| villa::Error::invalid(e.to_string()))?
     }
@@ -76,7 +76,7 @@ impl Records {
             .map_err(|u| u.why())
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
         let from = from.to_owned();
-        let (meta, frames, pack) = crate::clock::blocking(move || open(&from, &key))
+        let (meta, frames, pack) = crate::clock::blocking(move |_b| open(&from, &key))
             .await
             .map_err(|e| villa::Error::invalid(e.to_string()))?
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -97,7 +97,7 @@ impl Records {
                 let source = PathBuf::from(root);
                 let held = self.snap.clone();
                 let (c, src) = (checkpoints.clone(), source.clone());
-                crate::clock::blocking(move || {
+                crate::clock::blocking(move |_b| {
                     let _one = lock(&held);
                     unpack(&c, &src, &pack, &tree, &name)
                 })
@@ -145,7 +145,7 @@ impl Records {
         };
         let path = self.file(&id, "drun");
         let cap = self.opts.file_cap;
-        let written = crate::clock::blocking(move || -> villa::Result<u64> {
+        let written = crate::clock::blocking(move |_b| -> villa::Result<u64> {
             let mut f = super::RunFile::create(&path, cap, &mine)
                 .map_err(|e| villa::Error::io(e.to_string()))?;
             for fr in frames {
@@ -171,7 +171,12 @@ impl Records {
 }
 
 /// META and FRAMES (and the snapshot's tree, as a pack) sealed into TO under a new key: the code.
-fn export(meta: &RunMeta, frames: &[Frame], to: &Path) -> villa::Result<Exported> {
+fn export(
+    b: &saman::Blocking,
+    meta: &RunMeta,
+    frames: &[Frame],
+    to: &Path,
+) -> villa::Result<Exported> {
     let key = runkey::random_key();
     let mut raw: Vec<u8> = Vec::new();
     let mut put = |kind: u8, bytes: &[u8]| -> villa::Result<()> {
@@ -237,7 +242,8 @@ fn export(meta: &RunMeta, frames: &[Frame], to: &Path) -> villa::Result<Exported
         Ok(size)
     };
     let bytes = write().map_err(|e| villa::Error::io(format!("{}: {e}", tmp.display())))?;
-    eitri::fs::rename(&tmp, to).map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))?;
+    eitri::fs::rename(b, &tmp, to)
+        .map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))?;
     Ok(Exported {
         code: code_of(&key),
         bytes,
@@ -340,6 +346,7 @@ fn pack(s: &RunSnapshot) -> villa::Result<Vec<u8>> {
 
 /// PACK into SOURCE's shadow repository under CHECKPOINTS (checked by git's fsck), TREE kept as the ref NAME.
 fn unpack(
+    b2: &saman::Blocking,
     checkpoints: &Path,
     source: &Path,
     pack: &[u8],
@@ -349,7 +356,7 @@ fn unpack(
     if tree.len() != 40 || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(villa::Error::invalid("the sent run names no tree"));
     }
-    let repo = crate::timeline::snapshot::ensure_repo(checkpoints, source)?;
+    let repo = crate::timeline::snapshot::ensure_repo(b2, checkpoints, source)?;
     git(&repo, &["index-pack", "--strict", "--stdin"], Some(pack))?;
     let kind = git(&repo, &["cat-file", "-t", tree], None)?;
     if String::from_utf8_lossy(&kind).trim() != "tree" {
@@ -357,7 +364,7 @@ fn unpack(
             "the sent run's snapshot is not a tree",
         ));
     }
-    crate::timeline::snapshot::keep(checkpoints, source, name, tree)
+    crate::timeline::snapshot::keep(b2, checkpoints, source, name, tree)
 }
 
 /// GIT ARGS in REPO (the snapshots' environment: no user or system config), INPUT on its stdin: its output.
@@ -381,7 +388,7 @@ fn git(repo: &Path, args: &[&str], input: Option<&[u8]>) -> villa::Result<Vec<u8
         .map_err(|e| villa::Error::invalid(format!("git: {e}")))?;
     let feed = input.map(<[u8]>::to_vec);
     let stdin = child.stdin.take();
-    let writer = saman::spawn_thread("ratatoskr:share", move || {
+    let writer = saman::spawn_thread("ratatoskr:share", move |_b| {
         if let (Some(mut s), Some(b)) = (stdin, feed) {
             annall::done(s.write_all(&b), "share");
         }

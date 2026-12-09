@@ -584,11 +584,11 @@ fn scratch(what: &str) -> PathBuf {
     std::env::temp_dir().join(format!("hrafn-eval-{what}-{}", std::process::id()))
 }
 
-fn gen_sets(root: &Path, out: Option<PathBuf>) -> villa::Result<String> {
+fn gen_sets(b: &saman::Blocking, root: &Path, out: Option<PathBuf>) -> villa::Result<String> {
     let rt = runtime()?;
     let state = scratch("gen");
     std::fs::create_dir_all(&state).map_err(|e| villa::Error::io(e.to_string()))?;
-    let store = CodeStore::open_scratch(&state, eval_parsers())
+    let store = CodeStore::open_scratch(b, &state, eval_parsers())
         .map_err(|e| villa::Error::io(e.to_string()))?;
     let rows = rt.block_on(async {
         index(&store, root, &[]).await?;
@@ -812,6 +812,7 @@ fn unique_code_names(all: Vec<(String, String, String, String)>) -> Vec<(String,
 /// texts, evenly spread over the project, to FILE as `{"texts": [...]}`. The texts are what tier 2 embeds (documents
 /// plain). No model is opened: the cache is keyed by a fingerprint of its own.
 fn dump_chunks(
+    b: &saman::Blocking,
     root: &Path,
     n: usize,
     state: Option<PathBuf>,
@@ -821,10 +822,10 @@ fn dump_chunks(
     let rt = runtime()?;
     let state_dir = state.unwrap_or_else(|| scratch("dump"));
     std::fs::create_dir_all(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
-    let store = CodeStore::open_scratch(&state_dir, eval_parsers())
+    let store = CodeStore::open_scratch(b, &state_dir, eval_parsers())
         .map_err(|e| villa::Error::io(e.to_string()))?;
     let (fp, record) = eval_fingerprint("dump-chunks", 0);
-    let cache = VectorCache::open_writer(&state_dir.join("vectors"), &fp, &record)
+    let cache = VectorCache::open_writer(b, &state_dir.join("vectors"), &fp, &record)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     rt.block_on(index(&store, root, &[&cache]))?;
     let texts: Vec<String> = rt
@@ -837,7 +838,7 @@ fn dump_chunks(
     let all = texts.len();
     let texts = spread(texts, n);
     let json = serde_json::json!({ "texts": texts }).to_string();
-    eitri::fs::write(&out, json)
+    eitri::fs::write(b, &out, json)
         .map_err(|e| villa::Error::io(format!("{}: {e}", out.display())))?;
     Ok(format!(
         "{} of {all} chunk texts written to {}",
@@ -875,6 +876,7 @@ impl Policy {
 
 #[allow(clippy::too_many_arguments)]
 fn run_set(
+    b: &saman::Blocking,
     root: &Path,
     model: Option<String>,
     set: &str,
@@ -928,11 +930,11 @@ fn run_set(
     }
     let state_dir = state.clone().unwrap_or_else(|| scratch("run"));
     std::fs::create_dir_all(&state_dir).map_err(|e| villa::Error::io(e.to_string()))?;
-    let store = CodeStore::open_scratch(&state_dir, eval_parsers())
+    let store = CodeStore::open_scratch(b, &state_dir, eval_parsers())
         .map_err(|e| villa::Error::io(e.to_string()))?;
     // the vectors in STATE's cache, the source's own (a second writer, a hub on the same state, is refused)
     let (fp, record) = eval_fingerprint(&model_id, dims);
-    let cache = VectorCache::open_writer(&state_dir.join("vectors"), &fp, &record)
+    let cache = VectorCache::open_writer(b, &state_dir.join("vectors"), &fp, &record)
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     rt.block_on(cache.set_centring(policy.centre))
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -1022,7 +1024,7 @@ fn run_set(
         let Ok(v) = asked else {
             return none();
         };
-        let now = |p: &str| eitri::fs::read_to_string(base.join(p)).ok();
+        let now = |p: &str| eitri::fs::read_to_string(b, base.join(p)).ok();
         rt.block_on(hrafn::rerank::search_reranked(
             &store,
             q,
@@ -1097,7 +1099,7 @@ fn run_set(
     let map_yield = match map {
         Some(budget) => {
             annall::err_line(&format!("map yield at {budget} tokens"));
-            let file = |p: &str| eitri::fs::read_to_string(base.join(p)).ok();
+            let file = |p: &str| eitri::fs::read_to_string(b, base.join(p)).ok();
             let y = map_yields(&rt, &store, &questions, budget, &ask, &file)?;
             text.push_str(&yield_table(&y));
             Some(y)
@@ -1123,7 +1125,7 @@ fn run_set(
     if let Some(out) = out {
         let json = serde_json::to_string_pretty(&file)
             .map_err(|e| villa::Error::invalid(e.to_string()))?;
-        eitri::fs::write(&out, json)
+        eitri::fs::write(b, &out, json)
             .map_err(|e| villa::Error::io(format!("{}: {e}", out.display())))?;
     }
     Ok(text)
@@ -1162,9 +1164,14 @@ fn summary(model: &str, set: &str, r: &Report, chunks: u64, secs: f64) -> String
     s
 }
 
-fn compare_files(a: &Path, b: &Path, by: eval::Gate) -> villa::Result<(String, bool)> {
+fn compare_files(
+    b2: &saman::Blocking,
+    a: &Path,
+    b: &Path,
+    by: eval::Gate,
+) -> villa::Result<(String, bool)> {
     let load = |p: &Path| -> villa::Result<RunFile> {
-        let text = eitri::fs::read_to_string(p)
+        let text = eitri::fs::read_to_string(b2, p)
             .map_err(|e| villa::Error::io(format!("{}: {e}", p.display())))?;
         serde_json::from_str(&text).map_err(|e| villa::Error::io(format!("{}: {e}", p.display())))
     };

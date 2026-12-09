@@ -286,14 +286,14 @@ pub struct PartStatus {
 
 /// The downloads of ADAPTER's `:install` (its `:parts`, or the one archive), each with the version pinned and the one
 /// installed under TOOLS (`.drgnx-installed`, written by the install; `unknown` for a folder from an older install).
-pub fn parts(adapter: &Adapter, tools: &Path) -> Vec<PartStatus> {
+pub fn parts(b: &saman::Blocking, adapter: &Adapter, tools: &Path) -> Vec<PartStatus> {
     let Some(install) = &adapter.install else {
         return Vec::new();
     };
     let one = |v: &Value| -> Option<PartStatus> {
         let part = v.get("into")?.as_str()?.to_owned();
         let installed = tools.join(&part).is_dir().then(|| {
-            eitri::fs::read_to_string(tools.join(&part).join(super::install::INSTALLED_MARKER))
+            eitri::fs::read_to_string(b, tools.join(&part).join(super::install::INSTALLED_MARKER))
                 .ok()
                 .and_then(|t| t.lines().next().map(str::to_owned))
                 .unwrap_or_else(|| "unknown".into())
@@ -391,32 +391,35 @@ mod pack_tests {
 
     #[test]
     fn an_adapter_only_in_a_fixture_pack_is_found_and_started() {
-        let pack = skald::read(FIXTURE.as_bytes()).unwrap();
-        let table = Table::builtin().with_pack(&pack);
-        // a launch type another entry serves stays with the first
-        assert!(table.by_id("stolen").is_none());
-        assert_eq!(table.for_type("python").unwrap().id, "debugpy");
-        let adapter = table.for_type("fixturedbg").unwrap();
-        assert_eq!(adapter.id, "fixture-dap");
-        let dir = std::env::temp_dir().join(format!("fixture-dap-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let prog = dir.join("fixture-dap");
-        eitri::fs::write(&prog, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let env = Env {
-            path: vec![dir.clone()],
-            tools: dir.join("tools"),
-        };
-        let found = find(adapter, &env).expect("found on PATH");
-        assert_eq!(found, Found::Program(prog.clone()));
-        let (how, argv) = command(adapter, &found, &env, None).unwrap();
-        assert_eq!(
-            (how, argv),
-            (
-                Transport::Stdio,
-                vec![prog.display().to_string(), "--dap".to_string()]
-            )
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
+        saman::entry(|b| {
+            let pack = skald::read(FIXTURE.as_bytes()).unwrap();
+            let table = Table::builtin().with_pack(&pack);
+            // a launch type another entry serves stays with the first
+            assert!(table.by_id("stolen").is_none());
+            assert_eq!(table.for_type("python").unwrap().id, "debugpy");
+            let adapter = table.for_type("fixturedbg").unwrap();
+            assert_eq!(adapter.id, "fixture-dap");
+            let dir = std::env::temp_dir().join(format!("fixture-dap-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let prog = dir.join("fixture-dap");
+            eitri::fs::write(b, &prog, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let env = Env {
+                path: vec![dir.clone()],
+                tools: dir.join("tools"),
+            };
+            let found = find(adapter, &env).expect("found on PATH");
+            assert_eq!(found, Found::Program(prog.clone()));
+            let (how, argv) = command(adapter, &found, &env, None).unwrap();
+            assert_eq!(
+                (how, argv),
+                (
+                    Transport::Stdio,
+                    vec![prog.display().to_string(), "--dap".to_string()]
+                )
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        })
+        .unwrap();
     }
 }

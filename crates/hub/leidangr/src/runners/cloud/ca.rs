@@ -651,32 +651,35 @@ mod tests {
     // [D] pure (a real ssh-agent; the user's agent is a listener that records any connection)
     #[test]
     fn the_users_agent_is_never_touched() {
-        let runtime = tempfile::tempdir().unwrap();
-        let users = runtime.path().join("users-agent.sock");
-        let fake = std::os::unix::net::UnixListener::bind(&users).unwrap();
-        fake.set_nonblocking(true).unwrap();
-        // SAFETY: no other test of this crate reads SSH_AUTH_SOCK from the process environment (the sandbox reads its
-        // own copy of the environment); it is set for this test's children to inherit if anything let them.
-        unsafe { std::env::set_var("SSH_AUTH_SOCK", &users) };
-        let agent = Agent::start(runtime.path()).unwrap();
-        let key = UserKey::generate();
-        agent.add(&key, Duration::from_secs(60)).unwrap();
-        // the key is in our agent
-        let listed = clean("ssh-add", Some(agent.socket()))
-            .arg("-L")
-            .output()
-            .unwrap();
-        assert!(
-            String::from_utf8_lossy(&listed.stdout).contains(&b64(key.public().blob())),
-            "{listed:?}"
-        );
-        drop(agent);
-        unsafe { std::env::remove_var("SSH_AUTH_SOCK") };
-        // every command above has finished: a request to the user's agent would be waiting to be accepted
-        match fake.accept() {
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-            other => panic!("the user's agent was asked: {other:?}"),
-        }
+        saman::entry(|b| {
+            let runtime = tempfile::tempdir().unwrap();
+            let users = runtime.path().join("users-agent.sock");
+            let fake = std::os::unix::net::UnixListener::bind(&users).unwrap();
+            fake.set_nonblocking(true).unwrap();
+            // SAFETY: no other test of this crate reads SSH_AUTH_SOCK from the process environment (the sandbox reads its
+            // own copy of the environment); it is set for this test's children to inherit if anything let them.
+            unsafe { std::env::set_var("SSH_AUTH_SOCK", &users) };
+            let agent = Agent::start(runtime.path()).unwrap();
+            let key = UserKey::generate();
+            agent.add(&key, Duration::from_secs(60)).unwrap();
+            // the key is in our agent
+            let listed = clean("ssh-add", Some(agent.socket()))
+                .arg("-L")
+                .output(b)
+                .unwrap();
+            assert!(
+                String::from_utf8_lossy(&listed.stdout).contains(&b64(key.public().blob())),
+                "{listed:?}"
+            );
+            drop(agent);
+            unsafe { std::env::remove_var("SSH_AUTH_SOCK") };
+            // every command above has finished: a request to the user's agent would be waiting to be accepted
+            match fake.accept() {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                other => panic!("the user's agent was asked: {other:?}"),
+            }
+        })
+        .unwrap();
     }
 
     /// A fake host key of ALGO: its wire blob with BODY.

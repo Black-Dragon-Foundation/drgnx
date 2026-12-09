@@ -95,7 +95,7 @@ impl Sandboxed {
 }
 
 impl Launch for Sandboxed {
-    fn start(&self, w: &WorkerSpec) -> Result<Started, String> {
+    fn start(&self, b: &saman::Blocking, w: &WorkerSpec) -> Result<Started, String> {
         if self.sandbox.tier() != gleipnir::Tier::Full {
             return Err(
                 "the sandbox is on its reduced tier: a fetched pack's grammar does not run".into(),
@@ -121,6 +121,7 @@ impl Launch for Sandboxed {
         let prepared = self
             .sandbox
             .prepare(
+                b,
                 valid,
                 command,
                 None,
@@ -197,7 +198,10 @@ impl Launch for Sandboxed {
 /// The fetched packs the hub chunks with a worker (`active.eld`: the installed packs the built-in set does not have, whose
 /// manifest names `:hrafn` queries and which have a built grammar), each with the library the lock hashes. A pack that
 /// does not read, lacks its library or its lock entry, or has no `:hrafn :chunks` is left out: its files read as text.
-pub fn fetched(env: &runstav::paths::Env) -> Vec<hrafn::chunk::worker::Fetched> {
+pub fn fetched(
+    b2: &saman::Blocking,
+    env: &runstav::paths::Env,
+) -> Vec<hrafn::chunk::worker::Fetched> {
     use hrafn::chunk::worker::{Fetched, Init};
     let Ok(active) = std::fs::read(runstav::paths::state_dir(env).join("packs/active.eld")) else {
         return Vec::new();
@@ -230,15 +234,17 @@ pub fn fetched(env: &runstav::paths::Env) -> Vec<hrafn::chunk::worker::Fetched> 
             continue;
         };
         let (Ok(chunks_scm), true) = (
-            eitri::fs::read_to_string(dir.join(chunks)),
+            eitri::fs::read_to_string(b2, dir.join(chunks)),
             entry.lib.is_file(),
         ) else {
             continue;
         };
         // the references' queries are `queries/tags.scm` unless the manifest names another file; a pack may have none
-        let tags_scm =
-            eitri::fs::read_to_string(dir.join(h.tags.as_deref().unwrap_or("queries/tags.scm")))
-                .ok();
+        let tags_scm = eitri::fs::read_to_string(
+            b2,
+            dir.join(h.tags.as_deref().unwrap_or("queries/tags.scm")),
+        )
+        .ok();
         out.push(Fetched {
             spec: hrafn::chunk::worker::WorkerSpec {
                 pack: p.name.clone(),
@@ -248,7 +254,7 @@ pub fn fetched(env: &runstav::paths::Env) -> Vec<hrafn::chunk::worker::Fetched> 
             },
             init: Init {
                 // the fold ranges' query is `queries/folds.scm` when the pack has one, else its `tags.scm`'s definitions
-                folds_scm: eitri::fs::read_to_string(dir.join("queries/folds.scm")).ok(),
+                folds_scm: eitri::fs::read_to_string(b2, dir.join("queries/folds.scm")).ok(),
                 ..Init::from_manifest(&m, chunks_scm, tags_scm)
             },
             extensions: m.files.extensions.clone(),
@@ -261,7 +267,7 @@ pub fn fetched(env: &runstav::paths::Env) -> Vec<hrafn::chunk::worker::Fetched> 
 struct Unavailable(String);
 
 impl Launch for Unavailable {
-    fn start(&self, _: &WorkerSpec) -> Result<Started, String> {
+    fn start(&self, _b: &saman::Blocking, _: &WorkerSpec) -> Result<Started, String> {
         Err(self.0.clone())
     }
 }
@@ -358,12 +364,12 @@ pub mod fixture {
     struct InProcess;
 
     impl Launch for InProcess {
-        fn start(&self, s: &WorkerSpec) -> Result<Started, String> {
+        fn start(&self, _b: &saman::Blocking, s: &WorkerSpec) -> Result<Started, String> {
             let (req_r, req_w) = std::io::pipe().map_err(|e| e.to_string())?;
             let (rep_r, rep_w) = std::io::pipe().map_err(|e| e.to_string())?;
             let (lib, grammar, sha) = (s.lib.clone(), s.grammar.clone(), s.sha256.clone());
             annall::done(
-                saman::spawn_thread("ratatoskr:parse_worker", move || {
+                saman::spawn_thread("ratatoskr:parse_worker", move |_b| {
                     let (mut r, mut w) = (req_r, rep_w);
                     serve(&lib, &grammar, &sha, &mut r, &mut w);
                 }),
@@ -380,7 +386,7 @@ pub mod fixture {
 
     /// The set of the tests' lock and grammars (`DRGNX_PACK_LOCK`, `DRGNX_PACK_GRAMMARS`) with the pack `PACK` claiming
     /// `.EXT` added: its worker runs in this process. Each caller owns its set, so tests need no turns.
-    pub fn install_csharp(pack: &str, ext: &str) -> hrafn::chunk::ParserSet {
+    pub fn install_csharp(b: &saman::Blocking, pack: &str, ext: &str) -> hrafn::chunk::ParserSet {
         let lock = PathBuf::from(std::env::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK"));
         let grammars =
             PathBuf::from(std::env::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS"));
@@ -392,7 +398,7 @@ pub mod fixture {
             .expect("c-sharp is in the lock");
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/csharp");
         let m = skald::builtin::get("csharp").expect("the csharp pack");
-        let read = |f: &str| eitri::fs::read_to_string(dir.join(f)).unwrap();
+        let read = |f: &str| eitri::fs::read_to_string(b, dir.join(f)).unwrap();
         hrafn::chunk::ParserSet::build(
             loaded,
             vec![Fetched {

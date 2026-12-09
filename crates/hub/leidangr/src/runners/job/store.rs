@@ -288,15 +288,18 @@ pub(super) struct Opened {
     pub found: urdr::outbox::Start,
 }
 
-fn open_connection(path: &Path) -> villa::Result<Opened> {
-    let c = urdr::open_store(&urdr::StoreSpec {
-        path: path.to_path_buf(),
-        mode: urdr::Mode::ReadWrite {
-            file_mode: 0o600,
-            synchronous_full: true,
+fn open_connection(b: &saman::Blocking, path: &Path) -> villa::Result<Opened> {
+    let c = urdr::open_store(
+        b,
+        &urdr::StoreSpec {
+            path: path.to_path_buf(),
+            mode: urdr::Mode::ReadWrite {
+                file_mode: 0o600,
+                synchronous_full: true,
+            },
+            schema: Some(&vitni::jobs_db::SCHEMA),
         },
-        schema: Some(&vitni::jobs_db::SCHEMA),
-    })
+    )
     .map_err(db)?;
     let found = urdr::outbox::on_start(&c, STORE).map_err(db)?;
     Ok(Opened { c, found })

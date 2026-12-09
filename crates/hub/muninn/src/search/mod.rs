@@ -264,7 +264,7 @@ impl Search {
         }
         let machine = self.machine();
         let (c, st, assets) = (cache.clone(), settings.clone(), ready.assets.clone());
-        let resolved = crate::clock::blocking(move || {
+        let resolved = crate::clock::blocking(move |_b| {
             engine_setup::resolve(
                 &c,
                 &machine,
@@ -352,7 +352,7 @@ impl Search {
                 let rr = hrafn_embed::RERANK_MODEL;
                 let path = self.models.join(rr.id).join(rr.file);
                 let at = path.clone();
-                let whole = crate::clock::blocking(move || std::fs::metadata(at))
+                let whole = crate::clock::blocking(move |_b| std::fs::metadata(at))
                     .await
                     .is_ok_and(|m| m.is_ok_and(|m| m.len() == rr.bytes));
                 if whole {

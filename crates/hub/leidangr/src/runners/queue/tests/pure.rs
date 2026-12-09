@@ -196,7 +196,9 @@ async fn a_rows_job_on_r1(
     // every listed row reached the hub's copy before the link was lost
     std::fs::create_dir_all(dir.join("x1")).unwrap();
     let rows = "ok 1 - t1\nok 2 - t2 # SKIP\nok 3 - t3\n";
-    eitri::fs::write(dir.join("x1/log"), rows).unwrap();
+    eitri::fs::write_async(dir.join("x1/log"), rows)
+        .await
+        .unwrap();
     (q, rx, clock)
 }
 
@@ -399,25 +401,29 @@ fn an_offer_caps_the_time_box_at_three_p95() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_local_job_counts_what_its_slice_uses() {
-    let dir = tempfile::tempdir().unwrap();
-    let manager = dir.path().join("cg");
-    let slice = crate::exec::unit::job_slice_name("x1");
-    let at = manager.join(sleipnir::linux::probe::slice_path(&slice));
-    std::fs::create_dir_all(&at).unwrap();
-    eitri::fs::write(at.join("memory.current"), format!("{}\n", 3u64 << 30)).unwrap();
-    eitri::fs::write(
-        at.join("memory.stat"),
-        format!("anon 1\nfile {}\n", 512u64 << 20),
-    )
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = dir.path().join("cg");
+        let slice = crate::exec::unit::job_slice_name("x1");
+        let at = manager.join(sleipnir::linux::probe::slice_path(&slice));
+        std::fs::create_dir_all(&at).unwrap();
+        eitri::fs::write(b, at.join("memory.current"), format!("{}\n", 3u64 << 30)).unwrap();
+        eitri::fs::write(
+            b,
+            at.join("memory.stat"),
+            format!("anon 1\nfile {}\n", 512u64 << 20),
+        )
+        .unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        q.read_local_use(Box::new(move |id| {
+            super::super::local::slice_used_mib(&manager, &crate::exec::unit::job_slice_name(id))
+        }));
+        q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
+        assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
+        q.tick(101);
+        assert_eq!(here(&q, "x1").current_mib, 2560);
+    })
     .unwrap();
-    let (q, _rx) = test_queue(dir.path(), None, false);
-    q.read_local_use(Box::new(move |id| {
-        super::super::local::slice_used_mib(&manager, &crate::exec::unit::job_slice_name(id))
-    }));
-    q.submit_on_owner(here_job("x1", Priority::P3, 4096), 100);
-    assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
-    q.tick(101);
-    assert_eq!(here(&q, "x1").current_mib, 2560);
 }
 
 /// Job ID as this machine's room counts it now (the store's job here, its use as last measured).
@@ -1205,38 +1211,41 @@ fn a_job_pinned_to_a_benched_runner_ends_at_once() {
 // state names each stage's log and how it ended
 #[test]
 fn a_finished_checks_stages_name_their_log_and_their_end() {
-    let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(dir.path(), None, false);
-    q.submit_on_owner(here_job("x1", Priority::P3, 64), 100);
-    assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
-    q.open_check_on_owner(
-        super::super::checks::CheckRec {
-            check: "c1".into(),
-            project: "p".into(),
-            tree: "t".into(),
-            commit: None,
-            worktree: None,
-            tag: None,
-            role: Default::default(),
-            stages: vec![super::super::checks::StageRec {
-                stage: "test".into(),
-                job: "x1".into(),
-                command: None,
-                filter: None,
-            }],
-            artifacts: vec![],
-        },
-        BTreeMap::new(),
-    );
-    std::fs::create_dir_all(dir.path().join("x1")).unwrap();
-    eitri::fs::write(dir.path().join("x1/log"), "boxed out\n").unwrap();
-    q.ended_on_owner("x1", Exited::new(Verdict::Timeout, 3.0), 104);
-    q.release_on_owner("x1");
-    q.take_check_ends();
-    let s = q.check_state_on_owner("c1").expect("the check");
-    let stage = &s.stages[0];
-    assert!(stage.log.is_some(), "{stage:?}");
-    assert!(stage.state.contains("timeout"), "{stage:?}");
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        q.submit_on_owner(here_job("x1", Priority::P3, 64), 100);
+        assert_eq!(q.tick(100).starts, vec!["x1".to_string()]);
+        q.open_check_on_owner(
+            super::super::checks::CheckRec {
+                check: "c1".into(),
+                project: "p".into(),
+                tree: "t".into(),
+                commit: None,
+                worktree: None,
+                tag: None,
+                role: Default::default(),
+                stages: vec![super::super::checks::StageRec {
+                    stage: "test".into(),
+                    job: "x1".into(),
+                    command: None,
+                    filter: None,
+                }],
+                artifacts: vec![],
+            },
+            BTreeMap::new(),
+        );
+        std::fs::create_dir_all(dir.path().join("x1")).unwrap();
+        eitri::fs::write(b, dir.path().join("x1/log"), "boxed out\n").unwrap();
+        q.ended_on_owner("x1", Exited::new(Verdict::Timeout, 3.0), 104);
+        q.release_on_owner("x1");
+        q.take_check_ends();
+        let s = q.check_state_on_owner("c1").expect("the check");
+        let stage = &s.stages[0];
+        assert!(stage.log.is_some(), "{stage:?}");
+        assert!(stage.state.contains("timeout"), "{stage:?}");
+    })
+    .unwrap();
 }
 
 /// A job of stage `lint` of project `drgnx` that declares HOSTS; its identity is `hash` (64 hex digits of C), the base's

@@ -464,7 +464,7 @@ mod tests {
             let (_store, db) = crate::search::kept::open_test(dir.path()).await;
             let i = Installs::new(db);
             let file = dir.path().join("w.bin");
-            eitri::fs::write(&file, b"four").unwrap();
+            eitri::fs::write_async(&file, b"four").await.unwrap();
             i.apply("m", Event::Start(By::Import)).await.unwrap();
             i.apply(
                 "m",
@@ -497,27 +497,30 @@ mod tests {
     /// An import checks the sum before it links or copies, and a wrong or missing file leaves nothing.
     #[test]
     fn place_checks_the_sum_first() {
-        let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        eitri::fs::write(from.path().join("f"), b"abc").unwrap();
-        let good = ModelFile {
-            name: "f",
-            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            bytes: 3,
-        };
-        let bad = ModelFile {
-            sha256: "00",
-            ..good
-        };
-        assert_eq!(
-            place(from.path(), to.path(), &bad),
-            Err(ImportError::Corrupt { file: "f".into() })
-        );
-        assert!(!to.path().join("f").exists());
-        assert_eq!(
-            place(from.path(), to.path(), &ModelFile { name: "g", ..good }),
-            Err(ImportError::Missing { file: "g".into() })
-        );
-        let dest = place(from.path(), to.path(), &good).unwrap();
-        assert_eq!(eitri::fs::read_to_string(dest).unwrap(), "abc");
+        saman::entry(|b| {
+            let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            eitri::fs::write(b, from.path().join("f"), b"abc").unwrap();
+            let good = ModelFile {
+                name: "f",
+                sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                bytes: 3,
+            };
+            let bad = ModelFile {
+                sha256: "00",
+                ..good
+            };
+            assert_eq!(
+                place(from.path(), to.path(), &bad),
+                Err(ImportError::Corrupt { file: "f".into() })
+            );
+            assert!(!to.path().join("f").exists());
+            assert_eq!(
+                place(from.path(), to.path(), &ModelFile { name: "g", ..good }),
+                Err(ImportError::Missing { file: "g".into() })
+            );
+            let dest = place(from.path(), to.path(), &good).unwrap();
+            assert_eq!(eitri::fs::read_to_string(b, dest).unwrap(), "abc");
+        })
+        .unwrap();
     }
 }

@@ -116,12 +116,14 @@ pub fn argv(
 
 /// Run `podman ARGS`; kill it and say so when it outlives LIMIT.
 fn run_limited(
+    b: &saman::Blocking,
     shell: &ShellEnv,
     podman: &Path,
     args: &[&str],
     limit: Duration,
 ) -> Result<sleipnir::tool::Output, Refusal> {
-    podman::run_limited(podman, args, &podman_env(shell), limit).map_err(|e| setup(e.to_string()))
+    podman::run_limited(b, podman, args, &podman_env(shell), limit)
+        .map_err(|e| setup(e.to_string()))
 }
 
 /// Make sure REF (an image pinned by digest) is in the local store: the hub pulls it, a job never does.  A pull that
@@ -178,11 +180,12 @@ pub fn label_of(shell: &ShellEnv, podman: &Path, id: &str) -> Result<Option<Stri
 /// Refuse the job unless PODMAN enforces its caps ([`limits_enforced`]), asked within LIMIT; answers the parsed
 /// `podman info`, for the networked job's checks (`sleipnir::linux::netcheck`).
 pub fn check_limits(
+    b: &saman::Blocking,
     shell: &ShellEnv,
     podman: &Path,
     limit: Duration,
 ) -> Result<serde_json::Value, Refusal> {
-    podman::check_limits(podman, &podman_env(shell), limit).map_err(|e| setup(e.to_string()))
+    podman::check_limits(b, podman, &podman_env(shell), limit).map_err(|e| setup(e.to_string()))
 }
 
 /// At hub start: remove what this hub (OWNER, its tag) left behind (a podman client killed with the hub leaves its
@@ -421,37 +424,40 @@ mod name_and_pull_tests {
     /// never busy when it is run.
     #[test]
     fn a_fake_podman_runs_while_another_thread_forks() {
-        let d = tempfile::tempdir().unwrap();
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let forks = {
-            let stop = stop.clone();
-            saman::spawn_thread("ratatoskr:container", move || {
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    annall::done(
-                        crate::proc::Command::new("true").status(),
-                        "std::process::Command::new",
-                    );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let forks = {
+                let stop = stop.clone();
+                saman::spawn_thread("ratatoskr:container", move |_b| {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        annall::done(
+                            crate::proc::Command::new("true").status(),
+                            "std::process::Command::new",
+                        );
+                    }
+                })
+                .unwrap()
+            };
+            let mut busy = vec![];
+            for i in 0..200 {
+                let dir = d.path().join(i.to_string());
+                std::fs::create_dir(&dir).unwrap();
+                let p = script(&dir, "echo ok");
+                if let Err(e) = crate::proc::Command::new(&p).output(b) {
+                    busy.push(e.to_string());
                 }
-            })
-            .unwrap()
-        };
-        let mut busy = vec![];
-        for i in 0..200 {
-            let dir = d.path().join(i.to_string());
-            std::fs::create_dir(&dir).unwrap();
-            let p = script(&dir, "echo ok");
-            if let Err(e) = crate::proc::Command::new(&p).output() {
-                busy.push(e.to_string());
             }
-        }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        forks.join().unwrap();
-        assert!(
-            busy.is_empty(),
-            "{} of 200 runs failed: {:?}",
-            busy.len(),
-            busy.first()
-        );
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            forks.join().unwrap();
+            assert!(
+                busy.is_empty(),
+                "{} of 200 runs failed: {:?}",
+                busy.len(),
+                busy.first()
+            );
+        })
+        .unwrap();
     }
 
     #[test]
@@ -490,6 +496,7 @@ mod name_and_pull_tests {
 
     #[test]
     fn leftovers_removal_touches_only_dead_hub_names() {
+        saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("log");
         let ps = r#"[{"Names":["drgnx-job-dead"],"Labels":{"drgnx.owner":"aaaa1111","drgnx.job":"dead"}},
@@ -515,7 +522,7 @@ mod name_and_pull_tests {
             Some("localhost/drgnx-px:11bb"),
         );
         assert_eq!(n, 2);
-        let said = eitri::fs::read_to_string(&log).unwrap();
+        let said = eitri::fs::read_to_string(b, &log).unwrap();
         assert!(
             said.contains("ps -a --filter label=drgnx.owner=aaaa1111"),
             "{said}"
@@ -536,5 +543,6 @@ mod name_and_pull_tests {
                 && !said.contains("rmi localhost/drgnx-px:11bb"),
             "{said}"
         );
+    }).unwrap();
     }
 }

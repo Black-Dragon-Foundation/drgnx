@@ -205,7 +205,8 @@ pub async fn delete_root(caches: &Caches, id: &str, base: Option<&Path>) -> vill
         base.map(Path::to_path_buf),
     );
     let mut gone =
-        crate::clock::blocking(move || remove_files(&state, &id_owned, base.as_deref())).await??;
+        crate::clock::blocking(move |_b| remove_files(&state, &id_owned, base.as_deref()))
+            .await??;
     for ident in caches.stored() {
         let cache = caches
             .get(&ident)

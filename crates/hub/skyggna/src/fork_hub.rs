@@ -43,6 +43,7 @@ pub trait Sealer: Send + Sync {
     /// files bound read-only; CONFIG is the resolved configuration, moved into the tree.
     fn launcher(
         &self,
+        b: &saman::Blocking,
         adapter: &str,
         run: &RunInfo,
         tree: &Path,
@@ -279,7 +280,8 @@ impl Forks {
                         .map_err(|e| format!("{}: {e}", d.display()))
                         .map_err(|e| villa::Error::invalid(e.to_string()))?;
                 }
-                eitri::fs::write(&at, bytes)
+                eitri::fs::write_async(&at, bytes)
+                    .await
                     .map_err(|e| format!("{}: {e}", at.display()))
                     .map_err(|e| villa::Error::invalid(e.to_string()))?;
             }
@@ -510,7 +512,8 @@ impl Forks {
                             .map_err(|e| format!("{rel}: {e}"))
                             .map_err(|e| villa::Error::invalid(e.to_string()))?;
                     }
-                    eitri::fs::write(&at, text)
+                    eitri::fs::write_async(&at, text)
+                        .await
                         .map_err(|e| format!("{rel}: {e}"))
                         .map_err(|e| villa::Error::invalid(e.to_string()))?;
                 }

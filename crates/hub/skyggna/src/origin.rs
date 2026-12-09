@@ -176,10 +176,10 @@ pub trait Replay: Send + Sync {
 }
 
 /// The tracer's files written into DIR (`<tree>/.drgnx-origin`): the folder to put first on `PYTHONPATH`.
-pub fn write_tracer(dir: &Path) -> std::io::Result<PathBuf> {
+pub fn write_tracer(b: &saman::Blocking, dir: &Path) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
-    eitri::fs::write(dir.join("drgnx_origin.py"), TRACER)?;
-    eitri::fs::write(dir.join("sitecustomize.py"), SITECUSTOMIZE)?;
+    eitri::fs::write(b, dir.join("drgnx_origin.py"), TRACER)?;
+    eitri::fs::write(b, dir.join("sitecustomize.py"), SITECUSTOMIZE)?;
     Ok(dir.to_owned())
 }
 
@@ -200,8 +200,8 @@ pub fn trace_env(tree: &Path, watch: &[String]) -> Vec<(String, String)> {
 }
 
 /// A replay's answer from its TREE: the tracer's records, their files named under ROOT (the project).
-pub fn read_trace(tree: &Path, root: &Path) -> villa::Result<Traced> {
-    let text = eitri::fs::read_to_string(tree.join(DIR).join(OUT)).unwrap_or_default();
+pub fn read_trace(b: &saman::Blocking, tree: &Path, root: &Path) -> villa::Result<Traced> {
+    let text = eitri::fs::read_to_string(b, tree.join(DIR).join(OUT)).unwrap_or_default();
     Ok(match traced(&text)? {
         Traced::Records(mut r) => {
             rebase(&mut r, tree, root);

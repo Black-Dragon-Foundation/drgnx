@@ -252,7 +252,7 @@ pub async fn prepare_net(
     let env = container::podman_env(shell);
     let binary = ferja::image::binary_for(px_dir, podman_arch());
     let (p, e) = (podman.to_path_buf(), env.clone());
-    let image = crate::clock::blocking(move || {
+    let image = crate::clock::blocking(move |_b| {
         let px = std::fs::read(&binary).map_err(|err| {
             format!(
                 "drgnx could not build its proxy image: {}: {err}",
@@ -318,7 +318,9 @@ pub async fn prepare_net(
     );
     handle.listen(proxy::Listener::Streams(streams_rx), 1);
     let px_log = ferja::shell::Log::default();
-    let log_file = eitri::fs::append(log, true).map(tokio::fs::File::from_std);
+    let log_file = eitri::fs::append_async(log, true)
+        .await
+        .map(tokio::fs::File::from_std);
     let drained = px_log.clone();
     let log = crate::clock::spawn_untracked(module_path!(), async move {
         if let Ok(f) = log_file {
@@ -433,7 +435,7 @@ mod tests {
             };
             let job = net.job.clone();
             assert_eq!(net.end().await, Some(0), "the sidecar exits by itself");
-            let rms = eitri::fs::read_to_string(&rms).unwrap();
+            let rms = eitri::fs::read_to_string_async(&rms).await.unwrap();
             assert_eq!(
                 rms.lines().next(),
                 Some(format!("rm -f -t 0 {job}").as_str()),

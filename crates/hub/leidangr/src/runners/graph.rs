@@ -712,8 +712,8 @@ mod tests {
         assert!(diff(&t2, &t2, 300).is_empty());
     }
 
-    fn db(dir: &std::path::Path) -> urdr::Connection {
-        let (store, _h) = crate::jobs_db::open(dir).unwrap();
+    fn db(b: &saman::Blocking, dir: &std::path::Path) -> urdr::Connection {
+        let (store, _h) = crate::jobs_db::open(b, dir).unwrap();
         store.shutdown();
         urdr::Connection::open(dir.join("jobs.db")).unwrap()
     }

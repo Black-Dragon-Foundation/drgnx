@@ -177,7 +177,7 @@ impl Inner {
             relay = Some(jn);
         } else {
             // caps podman cannot enforce refuse the job: a container without its limits is never run
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |_b| {
                 container::check_limits(&shell, &p, Duration::from_secs(30))?;
                 container::ensure_image(&shell, &p, &reference, container::PULL_TIMEOUT)
             })
@@ -437,7 +437,7 @@ impl Inner {
         #[cfg(target_os = "linux")]
         if name.is_some() {
             let (s, m) = (slice.clone(), memory.to_string());
-            let set = crate::clock::blocking(move || {
+            let set = crate::clock::blocking(move |_b| {
                 sleipnir::linux::slices::set(&s, &[("MemoryMax", m)])
             })
             .await
@@ -488,7 +488,7 @@ impl Inner {
         // The sandbox helper reports on a pipe; a launch whose status is not read hangs (Task 10).
         if let Some(fd) = status {
             let log = dir.join("log");
-            let read = crate::clock::blocking(move || {
+            let read = crate::clock::blocking(move |_b| {
                 gleipnir::read_status(
                     fd,
                     &|| {

@@ -1754,7 +1754,7 @@ fn terminal_args(a: &Value) -> (String, Vec<String>, Vec<(String, String)>) {
 /// DIR and its parents made, on the blocking pool (an async caller never blocks on the disk).
 pub(crate) async fn make_dirs(dir: &std::path::Path) -> std::io::Result<()> {
     let dir = dir.to_path_buf();
-    crate::clock::blocking(move || std::fs::create_dir_all(&dir))
+    crate::clock::blocking(move |_b| std::fs::create_dir_all(&dir))
         .await
         .map_err(std::io::Error::other)?
 }

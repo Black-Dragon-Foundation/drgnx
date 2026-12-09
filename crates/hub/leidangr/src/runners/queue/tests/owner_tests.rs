@@ -337,7 +337,7 @@ fn write_log_never_waits_on_the_owner() {
     // the write comes from a thread of its own, as a runner's read loop does
     let route = q.route();
     let (tx, rx) = std::sync::mpsc::channel();
-    let writer = saman::spawn_thread("test:write-log", move || {
+    let writer = saman::spawn_thread("test:write-log", move |_b| {
         annall::done(
             tx.send(route.write_log("r1", &r, 0, 0, b"hello")),
             "written",

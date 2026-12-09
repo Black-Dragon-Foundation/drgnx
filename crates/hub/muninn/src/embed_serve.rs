@@ -452,8 +452,8 @@ fn sha256(b: &[u8]) -> [u8; 32] {
 }
 
 /// BYTES written to DIR/NAME, 0600, replacing it whole (a new file renamed over the old).
-fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
-    eitri::fs::write_mode(dir.join(name), bytes, 0o600)
+fn write_private(b: &saman::Blocking, dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    eitri::fs::write_mode(b, dir.join(name), bytes, 0o600)
 }
 
 /// A new token (32 random bytes, hex), its sha256 kept in DIR.
@@ -523,7 +523,7 @@ pub async fn start(
     {
         use std::os::unix::fs::DirBuilderExt as _;
         let dir = spec.dir.clone();
-        crate::clock::blocking(move || {
+        crate::clock::blocking(move |_b| {
             std::fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
@@ -532,7 +532,8 @@ pub async fn start(
         .await?
         .map_err(|e| villa::Error::io(format!("{}: {e}", spec.dir.display())))?;
     }
-    let kept = eitri::fs::read_to_string(spec.dir.join(TOKEN_FILE))
+    let kept = eitri::fs::read_to_string_async(spec.dir.join(TOKEN_FILE))
+        .await
         .ok()
         .and_then(|t| key_of(t.trim()));
     let (token_sha, token) = match kept {

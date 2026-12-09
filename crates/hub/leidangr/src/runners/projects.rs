@@ -285,7 +285,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    fn git(dir: &Path, args: &[&str]) -> String {
+    fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -301,7 +301,7 @@ mod tests {
                 "protocol.file.allow=always",
             ])
             .args(args)
-            .output()
+            .output(b)
             .unwrap();
         assert!(
             out.status.success(),
@@ -312,11 +312,17 @@ mod tests {
     }
 
     /// A repo at DIR/NAME with one commit (a file SEED holding SEED, so two repos have two roots) and ORIGIN.
-    fn repo(dir: &Path, name: &str, seed: &str, origin: Option<&str>) -> PathBuf {
+    fn repo(
+        b: &saman::Blocking,
+        dir: &Path,
+        name: &str,
+        seed: &str,
+        origin: Option<&str>,
+    ) -> PathBuf {
         let r = dir.join(name);
         std::fs::create_dir_all(&r).unwrap();
         git(&r, &["init", "-q"]);
-        eitri::fs::write(r.join(seed), seed).unwrap();
+        eitri::fs::write(b, r.join(seed), seed).unwrap();
         git(&r, &["add", seed]);
         git(&r, &["commit", "-qm", seed]);
         if let Some(o) = origin {
@@ -332,7 +338,7 @@ mod tests {
     }
 
     /// [`registry`] whose git answers nothing in time (as the hub's does at its bound) while SILENT is set.
-    fn registry_silenced(temp: &Path, silent: Arc<AtomicBool>) -> Projects {
+    fn registry_silenced(b: &saman::Blocking, temp: &Path, silent: Arc<AtomicBool>) -> Projects {
         let git: norn::project::TestGit = Arc::new(move |dir, args| {
             if silent.load(Ordering::SeqCst) {
                 return Err(villa::Error::timeout(format!(
@@ -349,7 +355,7 @@ mod tests {
                 .env("GIT_CONFIG_NOSYSTEM", "1")
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")
                 .args(args)
-                .output()
+                .output(b)
                 .map_err(|e| villa::Error::unavailable(format!("git: {e}")))?;
             Ok(out
                 .status
@@ -357,7 +363,7 @@ mod tests {
                 .then(|| String::from_utf8_lossy(&out.stdout).into_owned()))
         });
         Projects::new(Some(
-            Door::new(norn::store::CoordDb::spawn(temp.join("work.db"))).with_git(git),
+            Door::new(norn::store::CoordDb::spawn(b, temp.join("work.db"))).with_git(git),
         ))
     }
 
@@ -496,7 +502,7 @@ mod tests {
         saman::block_on_current(async {
             let t = tempfile::tempdir().unwrap();
             let r = repo(t.path(), "r", "a", None);
-            eitri::fs::write(r.join("a"), "a2").unwrap();
+            eitri::fs::write_async(r.join("a"), "a2").await.unwrap();
             git(&r, &["commit", "-qam", "two"]);
             let url = format!("file://{}", r.display());
             git(t.path(), &["clone", "-q", "--depth", "1", &url, "s"]);

@@ -51,10 +51,10 @@ fn vars(dir: &std::path::Path) -> Vars {
     }
 }
 
-fn tmp() -> tempfile::TempDir {
+fn tmp(b: &saman::Blocking) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(d.path().join("src")).unwrap();
-    eitri::fs::write(d.path().join("src/main.py"), "").unwrap();
+    eitri::fs::write(b, d.path().join("src/main.py"), "").unwrap();
     d
 }
 

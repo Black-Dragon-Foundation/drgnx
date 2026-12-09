@@ -496,7 +496,15 @@ impl Queue {
         }
     }
 
-    fn frame(&self, st: &mut Core, runner: &str, f: Frame, now: u64, out: &mut Vec<Outcome>) {
+    fn frame(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        runner: &str,
+        f: Frame,
+        now: u64,
+        out: &mut Vec<Outcome>,
+    ) {
         self.watch.frame(runner, &f, now);
         let ev = match f {
             Frame::HelloOk {
@@ -783,7 +791,7 @@ impl Queue {
                         st,
                         "a late result kept",
                         move || {
-                            if let Err(e) = eitri::fs::write(&path, text) {
+                            if let Err(e) = eitri::fs::write(b, &path, text) {
                                 tracing::warn!("runners: {}: {e}", path.display());
                             }
                         },
@@ -1171,7 +1179,7 @@ impl Queue {
     /// A piece of what attempt R returned, written at its offset into the job's [`returned_file`]: the first piece
     /// starts it afresh (and writes what was left out, or that it was kept on the runner), the last is checked against
     /// its size and sha256 before it becomes the whole. A piece that doesn't follow on is refused.
-    fn returned_piece(&self, r: &JobRef, p: Piece<'_>) -> std::io::Result<()> {
+    fn returned_piece(&self, b: &saman::Blocking, r: &JobRef, p: Piece<'_>) -> std::io::Result<()> {
         use sha2::Digest;
         use std::io::{Error, ErrorKind};
         if !matches!(p.what, "patch" | "outputs") {
@@ -1194,10 +1202,10 @@ impl Queue {
                     .iter()
                     .map(|(path, why)| format!("{path}: {why}\n"))
                     .collect();
-                eitri::fs::write(file(".left"), lines)?;
+                eitri::fs::write(b, file(".left"), lines)?;
             }
             if p.kept {
-                return eitri::fs::write(file(".kept"), format!("{}\n", p.total));
+                return eitri::fs::write(b, file(".kept"), format!("{}\n", p.total));
             }
         }
         let part = file(".part");
@@ -1223,7 +1231,7 @@ impl Queue {
                 "its size or sha256 isn't what the runner announced",
             ));
         }
-        eitri::fs::rename(&part, file(""))
+        eitri::fs::rename(b, &part, file(""))
     }
 
     /// The second transition of a requeue whose job's suite reads rows (the first kept and read attempt N's LOG on the
@@ -1770,7 +1778,15 @@ impl Queue {
 
     /// Job ID's attempt on a runner ended as RAN says (its rows merged into the result): the store's end (a job the user
     /// stopped ends cancelled, whatever its runner said), and the job layer is told with that result, the runner named.
-    fn ended_there(&self, st: &mut Core, id: &str, ran: Ran, now: u64, out: &mut Vec<Outcome>) {
+    fn ended_there(
+        &self,
+        b: &saman::Blocking,
+        st: &mut Core,
+        id: &str,
+        ran: Ran,
+        now: u64,
+        out: &mut Vec<Outcome>,
+    ) {
         st.keep_counts(id, &ran.result);
         let fx = st.apply_ended(id, ran.verdict, &ran.evidence, ran.oom, now);
         // a job that ended before (its stop wait ran out) was told then
@@ -1796,7 +1812,7 @@ impl Queue {
                     "the oom attempt's log kept",
                     move || {
                         annall::done(
-                            eitri::fs::rename(dir.join("log"), &kept),
+                            eitri::fs::rename(b, dir.join("log"), &kept),
                             "eitri::fs::rename",
                         )
                     },
@@ -1874,6 +1890,7 @@ impl Queue {
     /// what the job layer hears into OUT.
     pub(super) fn apply(
         &self,
+        b2: &saman::Blocking,
         st: &mut Core,
         effects: Vec<Effect>,
         now: u64,
@@ -1979,7 +1996,7 @@ impl Queue {
                     let why = requeue_of(&reason);
                     let rename = move || {
                         annall::done(
-                            eitri::fs::rename(dir.join("log"), &kept),
+                            eitri::fs::rename(b2, dir.join("log"), &kept),
                             "eitri::fs::rename",
                         );
                         kept

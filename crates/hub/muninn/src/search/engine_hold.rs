@@ -162,7 +162,7 @@ pub fn parse_nvidia_free(text: &str) -> Option<u64> {
 /// DEVICE's free video memory in MiB without a GPU context of its own (a CUDA context costs a probe about 118 MB and
 /// takes the very memory it measures): `nvidia-smi --query-gpu=memory.free` for a CUDA device, the driver's
 /// `mem_info_vram_total` and `mem_info_vram_used` for an AMD one (ROCm, Vulkan); none when neither tells. Blocking.
-pub fn free_native(device: &str) -> Option<u64> {
+pub fn free_native(b: &saman::Blocking, device: &str) -> Option<u64> {
     let index: u32 = device
         .trim_start_matches(|c: char| !c.is_ascii_digit())
         .parse()
@@ -175,13 +175,13 @@ pub fn free_native(device: &str) -> Option<u64> {
                 "-i",
                 &index.to_string(),
             ])
-            .output()
+            .output(b)
             .ok()?;
         return parse_nvidia_free(&String::from_utf8_lossy(&out.stdout));
     }
     let dir = std::path::Path::new("/sys/bus/pci/devices").join(drm_pdev(index)?);
     let read = |f: &str| -> Option<u64> {
-        eitri::fs::read_to_string(dir.join(f))
+        eitri::fs::read_to_string(b, dir.join(f))
             .ok()?
             .trim()
             .parse()
@@ -349,7 +349,7 @@ impl Probe {
         r
     }
 
-    fn look(&self, device: &str, own: &[i32]) -> Option<String> {
+    fn look(&self, b: &saman::Blocking, device: &str, own: &[i32]) -> Option<String> {
         let index: u32 = device
             .trim_start_matches(|c: char| !c.is_ascii_digit())
             .parse()
@@ -357,7 +357,7 @@ impl Probe {
         if device.starts_with("CUDA") {
             let out = crate::proc::Command::new("nvidia-smi")
                 .args(["pmon", "-c", "1", "-s", "u"])
-                .output()
+                .output(b)
                 .ok()?;
             return busy_reason(&busy_nvidia(
                 &String::from_utf8_lossy(&out.stdout),
@@ -405,7 +405,7 @@ fn drm_pdev(index: u32) -> Option<String> {
 }
 
 /// Every DRM client of every process this user may read.
-fn read_clients() -> Vec<Client> {
+fn read_clients(b: &saman::Blocking) -> Vec<Client> {
     let mut out = Vec::new();
     let Ok(procs) = std::fs::read_dir("/proc") else {
         return out;
@@ -414,12 +414,12 @@ fn read_clients() -> Vec<Client> {
         let Some(pid) = p.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else {
             continue;
         };
-        let name = eitri::fs::read_to_string(p.path().join("comm")).unwrap_or_default();
+        let name = eitri::fs::read_to_string(b, p.path().join("comm")).unwrap_or_default();
         let Ok(fds) = std::fs::read_dir(p.path().join("fdinfo")) else {
             continue;
         };
         for fd in fds.flatten() {
-            if let Ok(text) = eitri::fs::read_to_string(fd.path())
+            if let Ok(text) = eitri::fs::read_to_string(b, fd.path())
                 && let Some(c) = parse_fdinfo(pid, name.trim(), &text)
             {
                 out.push(c);

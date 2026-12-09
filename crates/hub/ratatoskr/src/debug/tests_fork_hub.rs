@@ -147,6 +147,7 @@ impl Launcher for OneMock {
 impl Sealer for MockSealer {
     fn launcher(
         &self,
+        _b: &saman::Blocking,
         adapter: &str,
         _: &RunInfo,
         tree: &Path,

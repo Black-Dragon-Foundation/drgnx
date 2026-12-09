@@ -33,7 +33,7 @@ fn serve_dap(listener: std::net::TcpListener) {
     for conn in listener.incoming() {
         let Ok(s) = conn else { return };
         annall::done(
-            saman::spawn_thread("ratatoskr:lsp_mock", move || {
+            saman::spawn_thread("ratatoskr:lsp_mock", move |_b| {
                 let mut r = std::io::BufReader::new(s.try_clone().expect("clone"));
                 let mut w = s;
                 while let Some(req) = read_frame(&mut r) {
@@ -98,7 +98,7 @@ pub fn main(mode: &str, arg: Option<&str>) -> i32 {
                             let l = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind");
                             let port = l.local_addr().expect("addr").port();
                             annall::done(
-                                saman::spawn_thread("ratatoskr:lsp_mock", move || serve_dap(l)),
+                                saman::spawn_thread("ratatoskr:lsp_mock", move |_b| serve_dap(l)),
                                 "thread",
                             );
                             json!(port)

@@ -194,9 +194,9 @@ mod tests {
         (d, home, proj)
     }
 
-    fn file(d: &Path, text: &str) -> PathBuf {
+    fn file(b: &saman::Blocking, d: &Path, text: &str) -> PathBuf {
         let f = d.join("trusted-folders.eld");
-        eitri::fs::write(&f, text).unwrap();
+        eitri::fs::write(b, &f, text).unwrap();
         f
     }
 
@@ -299,22 +299,26 @@ mod tests {
 
     #[test]
     fn the_file_is_read_again_when_it_changes() {
-        let (d, home, proj) = dirs();
-        let f = file(d.path(), "(:version 2 :folders ())");
-        let hub = Trust::default();
-        assert!(!hub.trusts(&f, &home, &proj).trusted);
-        eitri::fs::write(
-            &f,
-            format!("(:version 2 :folders (\"{}/\"))", proj.display()),
-        )
-        .unwrap();
-        // a write within the same clock tick keeps the stamp: move it on, as an editor's later write does
-        let later = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(4_000_000_000);
-        eitri::open_existing(&f)
-            .map_err(std::io::Error::from)
-            .unwrap()
-            .set_modified(later)
+        saman::entry(|b| {
+            let (d, home, proj) = dirs();
+            let f = file(d.path(), "(:version 2 :folders ())");
+            let hub = Trust::default();
+            assert!(!hub.trusts(&f, &home, &proj).trusted);
+            eitri::fs::write(
+                b,
+                &f,
+                format!("(:version 2 :folders (\"{}/\"))", proj.display()),
+            )
             .unwrap();
-        assert!(hub.trusts(&f, &home, &proj).trusted);
+            // a write within the same clock tick keeps the stamp: move it on, as an editor's later write does
+            let later = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(4_000_000_000);
+            eitri::open_existing(&f)
+                .map_err(std::io::Error::from)
+                .unwrap()
+                .set_modified(later)
+                .unwrap();
+            assert!(hub.trusts(&f, &home, &proj).trusted);
+        })
+        .unwrap();
     }
 }

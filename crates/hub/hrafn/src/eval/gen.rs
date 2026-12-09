@@ -197,7 +197,7 @@ fn targets_of(
             continue;
         }
         let text = String::from_utf8_lossy(&bytes);
-        let (_, symbols) = chunk_file(set, &ch.path, lang, false, &text, BUDGET);
+        let (_, symbols) = chunk_file(b, set, &ch.path, lang, false, &text, BUDGET);
         let lines = line_offsets(&text);
         for (l1, l2) in &ch.hunks {
             let lo = lines

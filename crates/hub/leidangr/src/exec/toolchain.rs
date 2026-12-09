@@ -14,12 +14,12 @@ pub fn env_stamp() -> String {
 }
 
 /// The stamp of TOOLS: the first line of each one's `--version`, a line each.
-fn stamp_of(tools: &[&Path]) -> String {
+fn stamp_of(b: &saman::Blocking, tools: &[&Path]) -> String {
     let tool = |p: &Path| {
         crate::proc::Command::new(p)
             .arg("--version")
             .stdin(std::process::Stdio::null())
-            .output()
+            .output(b)
             .ok()
             .filter(|o| o.status.success())
             .and_then(|o| {

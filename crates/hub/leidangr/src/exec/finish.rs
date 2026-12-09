@@ -191,7 +191,7 @@ impl Inner {
         if self.hooks.systemd && here {
             let slice = unit::job_slice_name(id);
             annall::done(
-                crate::clock::blocking(move || sleipnir::linux::slices::forget(&slice)).await,
+                crate::clock::blocking(move |_b| sleipnir::linux::slices::forget(&slice)).await,
                 "crate::clock::blocking",
             );
         }
@@ -205,7 +205,7 @@ impl Inner {
                 .ok()
                 .and_then(|t| serde_json::from_slice(&t).ok());
             // the files that changed: what a user adds to .gitignore when a run writes them
-            let moved = crate::clock::blocking(move || {
+            let moved = crate::clock::blocking(move |_b| {
                 let (top, now, snap) = tree_key_at(&cwd)?;
                 (now != key).then(|| before.map(|b| b.moved(&snap, &top)).unwrap_or_default())
             })
@@ -218,11 +218,11 @@ impl Inner {
                     some_paths(&files)
                 );
                 annall::done(
-                    eitri::fs::rename(dir.join(FACTS), dir.join(FACTS_MOVED)),
+                    eitri::fs::rename_async(dir.join(FACTS), dir.join(FACTS_MOVED)).await,
                     "eitri::fs::rename",
                 );
                 annall::done(
-                    eitri::fs::write(dir.join(MOVED), files.join("\n")),
+                    eitri::fs::write_async(dir.join(MOVED), files.join("\n")).await,
                     "eitri::fs::write",
                 );
             }
@@ -239,7 +239,7 @@ impl Inner {
             .is_some_and(|j| j.phase.ended().is_none())
         {
             let exit = unit::read_exit(&dir);
-            let why = eitri::fs::read_to_string(dir.join("why")).ok();
+            let why = eitri::fs::read_to_string_async(dir.join("why")).await.ok();
             let verdict = match (why.as_deref(), exit) {
                 (Some("stopped"), _) => forseti::Verdict::Cancelled,
                 (Some("timed-out"), _) => forseti::Verdict::Timeout,
@@ -303,18 +303,18 @@ impl Inner {
             &dir.join("log").display().to_string(),
         );
         // rows that ran over several attempts: the split first
-        if let Ok(line) = eitri::fs::read_to_string(dir.join(SPLIT)) {
+        if let Ok(line) = eitri::fs::read_to_string_async(dir.join(SPLIT)).await {
             summary.lines.insert(0, line);
         }
         if let Some(files) = self.moved(id) {
             summary.lines.push(moved_line(&files));
         }
         // what a runner returned, and where it went
-        if let Ok(text) = eitri::fs::read_to_string(dir.join(RETURNED)) {
+        if let Ok(text) = eitri::fs::read_to_string_async(dir.join(RETURNED)).await {
             summary.lines.extend(text.lines().map(String::from));
         }
         // a shared runner's output reaches the summary, and so the starter's wake, labelled untrusted
-        if let Ok(runner) = eitri::fs::read_to_string(dir.join(SHARED)) {
+        if let Ok(runner) = eitri::fs::read_to_string_async(dir.join(SHARED)).await {
             summary
                 .lines
                 .insert(0, crate::runners::returned::shared_label(runner.trim()));
@@ -351,8 +351,10 @@ impl Inner {
             rows: end.rows.clone(),
         };
         let tmp = dir.join("summary.tmp");
-        let written = eitri::fs::write(&tmp, serde_json::to_vec(&recorded).unwrap_or_default())
-            .and_then(|()| eitri::fs::rename(&tmp, dir.join(RECORDED)));
+        let written =
+            eitri::fs::write_async(&tmp, serde_json::to_vec(&recorded).unwrap_or_default())
+                .await
+                .and_then(|()| eitri::fs::rename(&tmp, dir.join(RECORDED)));
         if let Err(e) = written {
             tracing::warn!("job {id}: summary not written: {e}");
         }
@@ -374,10 +376,12 @@ impl Inner {
         self.queue.set_guard_line(id, None);
         // the progress guard stopped it: its report is kept in the reports folder and one notice says so
         if status == ExecStatus::Infra
-            && let Ok(why) = eitri::fs::read_to_string(dir.join("why"))
+            && let Ok(why) = eitri::fs::read_to_string_async(dir.join("why")).await
             && why.starts_with("infra: stuck")
         {
-            let body = eitri::fs::read_to_string(dir.join("stuck.txt")).unwrap_or_default();
+            let body = eitri::fs::read_to_string_async(dir.join("stuck.txt"))
+                .await
+                .unwrap_or_default();
             let reports = self.root.with_file_name("reports");
             match crate::runners::waits::write_report(
                 &reports,
@@ -412,7 +416,7 @@ impl Inner {
     pub(super) async fn prune(&self) {
         let root = self.root.clone();
         // the folders and their ages, read on the blocking pool; the store is asked after, one job at a time
-        let Ok(entries) = crate::clock::blocking(move || {
+        let Ok(entries) = crate::clock::blocking(move |_b| {
             let Ok(rd) = std::fs::read_dir(&root) else {
                 return vec![];
             };
@@ -462,7 +466,7 @@ impl Inner {
             }
         }
         annall::done(
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |_b| {
                 for dir in gone {
                     annall::done(std::fs::remove_dir_all(dir), "std::fs::remove_dir_all");
                 }
@@ -694,7 +698,7 @@ impl Inner {
                         {
                             let shell = me.hooks.shell_env.clone();
                             annall::done(
-                                crate::clock::blocking(move || {
+                                crate::clock::blocking(move |_b| {
                                     sleipnir::linux::podman::run_limited(
                                         &podman,
                                         &["rm", "-f", "-t", "0", &name],
@@ -729,7 +733,7 @@ impl Inner {
                         }
                         let dir = me.dir(&id);
                         annall::done(
-                            eitri::fs::write(dir.join("why"), KEYED_RESTART),
+                            eitri::fs::write_async(dir.join("why"), KEYED_RESTART).await,
                             "eitri::fs::write",
                         );
                         me.finish(&id).await;
@@ -775,7 +779,7 @@ impl Inner {
         if let Some(podman) = self.hooks.podman.clone() {
             let shell = self.hooks.shell_env.clone();
             let px_dir = self.hooks.px_dir.clone();
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |_b| {
                 let current = px_dir.and_then(|d| net::px_image_ref(&d));
                 container::remove_leftovers(
                     &shell,

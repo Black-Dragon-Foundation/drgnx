@@ -730,8 +730,11 @@ mod tests {
     }
 
     /// A register whose writes run on a fresh `jobs.db` in DIR.
-    fn on_db(dir: &std::path::Path) -> (DiskRegister, Arc<Mutex<urdr::Connection>>) {
-        let (store, _h) = crate::jobs_db::open(dir).unwrap();
+    fn on_db(
+        b: &saman::Blocking,
+        dir: &std::path::Path,
+    ) -> (DiskRegister, Arc<Mutex<urdr::Connection>>) {
+        let (store, _h) = crate::jobs_db::open(b, dir).unwrap();
         store.shutdown();
         let c = Arc::new(Mutex::new(
             urdr::Connection::open(dir.join("jobs.db")).unwrap(),

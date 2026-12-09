@@ -123,12 +123,18 @@ pub fn write(runtime_dir: &Path, name: &str, text: &str) -> io::Result<PathBuf> 
 
 /// TEXT as the file FILE in the runner NAME's folder, as [`write`] writes the config: 0600 in 0700 folders, replaced in
 /// one rename. A cloud runner's public files go here: its certificate, its key's public half, its pinned host keys.
-pub fn write_in(runtime_dir: &Path, name: &str, file: &str, text: &str) -> io::Result<PathBuf> {
+pub fn write_in(
+    b: &saman::Blocking,
+    runtime_dir: &Path,
+    name: &str,
+    file: &str,
+    text: &str,
+) -> io::Result<PathBuf> {
     private_dir(&runtime_dir.join("drgnx-runners"))?;
     let d = dir(runtime_dir, name);
     private_dir(&d)?;
     let p = d.join(file);
-    eitri::fs::write_mode(&p, text, 0o600)?;
+    eitri::fs::write_mode(b, &p, text, 0o600)?;
     Ok(p)
 }
 
@@ -251,29 +257,35 @@ mod tests {
     // [D] pure
     #[test]
     fn the_file_is_0600() {
-        let t = tempfile::tempdir().unwrap();
-        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
-        let p = write(t.path(), "desktop", "ForwardAgent no\n").unwrap();
-        assert_eq!(p, t.path().join("drgnx-runners/desktop/ssh_config"));
-        assert_eq!(eitri::fs::read_to_string(&p).unwrap(), "ForwardAgent no\n");
-        assert_eq!(mode(&p), 0o600);
-        assert_eq!(mode(&t.path().join("drgnx-runners")), 0o700);
-        assert_eq!(mode(&t.path().join("drgnx-runners/desktop")), 0o700);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o7777;
+            let p = write(t.path(), "desktop", "ForwardAgent no\n").unwrap();
+            assert_eq!(p, t.path().join("drgnx-runners/desktop/ssh_config"));
+            assert_eq!(
+                eitri::fs::read_to_string(b, &p).unwrap(),
+                "ForwardAgent no\n"
+            );
+            assert_eq!(mode(&p), 0o600);
+            assert_eq!(mode(&t.path().join("drgnx-runners")), 0o700);
+            assert_eq!(mode(&t.path().join("drgnx-runners/desktop")), 0o700);
 
-        // a file someone widened is replaced by a 0600 one; a widened folder is narrowed
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let d = t.path().join("drgnx-runners/desktop");
-        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
-        write(t.path(), "desktop", "BatchMode yes\n").unwrap();
-        assert_eq!(eitri::fs::read_to_string(&p).unwrap(), "BatchMode yes\n");
-        assert_eq!(mode(&p), 0o600);
-        assert_eq!(mode(&d), 0o700);
+            // a file someone widened is replaced by a 0600 one; a widened folder is narrowed
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let d = t.path().join("drgnx-runners/desktop");
+            std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write(t.path(), "desktop", "BatchMode yes\n").unwrap();
+            assert_eq!(eitri::fs::read_to_string(b, &p).unwrap(), "BatchMode yes\n");
+            assert_eq!(mode(&p), 0o600);
+            assert_eq!(mode(&d), 0o700);
 
-        // a runner folder that is a link is never written through
-        let elsewhere = t.path().join("elsewhere");
-        std::fs::create_dir(&elsewhere).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, t.path().join("drgnx-runners/linked")).unwrap();
-        assert!(write(t.path(), "linked", "x\n").is_err());
-        assert!(!elsewhere.join("ssh_config").exists());
+            // a runner folder that is a link is never written through
+            let elsewhere = t.path().join("elsewhere");
+            std::fs::create_dir(&elsewhere).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, t.path().join("drgnx-runners/linked")).unwrap();
+            assert!(write(t.path(), "linked", "x\n").is_err());
+            assert!(!elsewhere.join("ssh_config").exists());
+        })
+        .unwrap();
     }
 }

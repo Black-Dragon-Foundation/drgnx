@@ -29,8 +29,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const GIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// GIT's output for ARGS, run for WHAT; its failure as words.
-fn git_out<S: AsRef<OsStr>>(git: &Git, what: &str, args: &[S]) -> villa::Result<Vec<u8>> {
-    let out = draugr::run(git.cmd(args), GIT_LIMIT)
+fn git_out<S: AsRef<OsStr>>(
+    b: &saman::Blocking,
+    git: &Git,
+    what: &str,
+    args: &[S],
+) -> villa::Result<Vec<u8>> {
+    let out = draugr::run(b, git.cmd(args), GIT_LIMIT)
         .map_err(|e| villa::Error::invalid(format!("git ({what}): {e}")))?;
     if out.status.success() {
         Ok(out.stdout)
@@ -61,11 +66,12 @@ fn user_git(top: &Path) -> villa::Result<Git> {
 }
 
 /// The REFS this repository holds as commits.
-fn present(git: &Git, refs: &[String]) -> Vec<String> {
+fn present(b: &saman::Blocking, git: &Git, refs: &[String]) -> Vec<String> {
     refs.iter()
         .filter(|r| oid(r))
         .filter(|r| {
             draugr::run(
+                b,
                 git.cmd(["cat-file", "-e", &format!("{r}^{{commit}}")]),
                 GIT_LIMIT,
             )
@@ -116,10 +122,14 @@ pub struct Origin {
 }
 
 /// The origin of the worktree at TOP, read through the hardened git.
-pub fn origin_of(top: &Path) -> villa::Result<Origin> {
+pub fn origin_of(b: &saman::Blocking, top: &Path) -> villa::Result<Origin> {
     let git = user_git(top).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    let url = draugr::run(git.cmd(["config", "--get", "remote.origin.url"]), GIT_LIMIT)
-        .map_err(|e| villa::Error::invalid(format!("git (read the origin): {e}")))?;
+    let url = draugr::run(
+        b,
+        git.cmd(["config", "--get", "remote.origin.url"]),
+        GIT_LIMIT,
+    )
+    .map_err(|e| villa::Error::invalid(format!("git (read the origin): {e}")))?;
     let url = match url.status.code() {
         Some(0) => Some(String::from_utf8_lossy(&url.stdout).trim().to_string()),
         // not set
@@ -440,13 +450,14 @@ impl Frozen {
 /// Freezes the inputs of the worktree at TOP with the declared EXTRAS: captured, and the overlay's bytes copied into
 /// the blob store BLOBS. A file that changes while it is copied refuses the freeze, naming it.
 pub fn freeze(
+    b: &saman::Blocking,
     top: &Path,
     extras: &[PathBuf],
     visibility: Visibility,
     shared_overlay: bool,
     blobs: &Path,
 ) -> villa::Result<Frozen> {
-    let mut inputs = capture::capture(top, extras)
+    let mut inputs = capture::capture(b, top, extras)
         .map_err(|e| villa::Error::invalid(format!("the job's inputs: {e}")))?;
     // the lock's protected paths (a check's own `--out` in `.claude/tmp`) reach no job: no input, no key
     inputs.manifest.retain(|e| !protected(e.path()));
@@ -608,7 +619,12 @@ pub fn tree_listing(top: &Path, tree: &str) -> villa::Result<Vec<(String, String
 }
 
 /// The text of PATH at COMMIT (`git show COMMIT:PATH`), or none when the commit has no such file.
-pub fn show_file(top: &Path, commit: &str, path: &str) -> villa::Result<Option<String>> {
+pub fn show_file(
+    b: &saman::Blocking,
+    top: &Path,
+    commit: &str,
+    path: &str,
+) -> villa::Result<Option<String>> {
     if !oid(commit) {
         return Err(villa::Error::invalid(format!(
             "{commit:?} is not an object id"
@@ -616,7 +632,7 @@ pub fn show_file(top: &Path, commit: &str, path: &str) -> villa::Result<Option<S
     }
     let git = user_git(top)?;
     let spec = format!("{commit}:{path}");
-    let exists = draugr::run(git.cmd(["cat-file", "-e", &spec]), GIT_LIMIT)
+    let exists = draugr::run(b, git.cmd(["cat-file", "-e", &spec]), GIT_LIMIT)
         .map_err(|e| villa::Error::invalid(format!("git (look for {path}): {e}")))?;
     if !exists.status.success() {
         return Ok(None);
@@ -911,6 +927,7 @@ impl Drop for BundleFile {
 /// file under DIR. The user's repository is only read: the bundle is made in a temporary bare repository that
 /// borrows its objects.
 pub fn make_bundle(
+    b: &saman::Blocking,
     top: &Path,
     commit: &str,
     mirror_refs: &[String],
@@ -947,7 +964,7 @@ pub fn make_bundle(
         )?;
         let mut alt = objects.into_os_string().into_vec();
         alt.push(b'\n');
-        eitri::fs::write(work.join("objects/info/alternates"), alt)
+        eitri::fs::write(b, work.join("objects/info/alternates"), alt)
             .map_err(|e| villa::Error::io(e.to_string()))?;
         git_out(
             &bare,
@@ -1033,7 +1050,7 @@ mod tests {
     use sleipnir::proto::{Nonce, Sha256};
 
     /// The user's git in DIR: no system or global config, a fixed identity.
-    fn git(dir: &Path, args: &[&str]) -> String {
+    fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
         let out = crate::proc::Command::new("git")
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -1047,7 +1064,7 @@ mod tests {
                 "init.defaultBranch=main",
             ])
             .args(args)
-            .output()
+            .output(b)
             .unwrap();
         assert!(
             out.status.success(),
@@ -1057,8 +1074,8 @@ mod tests {
         String::from_utf8(out.stdout).unwrap().trim().to_string()
     }
 
-    fn commit(dir: &Path, file: &str, text: &str) -> String {
-        eitri::fs::write(dir.join(file), text).unwrap();
+    fn commit(b: &saman::Blocking, dir: &Path, file: &str, text: &str) -> String {
+        eitri::fs::write(b, dir.join(file), text).unwrap();
         git(dir, &["add", "-A"]);
         git(dir, &["commit", "-qm", file]);
         git(dir, &["rev-parse", "HEAD"])
@@ -1460,112 +1477,118 @@ mod tests {
     // [D] pure (a temp repo, real git): the lock's protected files are never sent, to any runner
     #[test]
     fn the_lock_files_are_never_in_an_overlay() {
-        let t = tempfile::tempdir().unwrap();
-        let (work, _) = cloned(t.path());
-        std::fs::create_dir_all(work.join(".claude")).unwrap();
-        std::fs::create_dir_all(work.join("src")).unwrap();
-        for (f, text) in [
-            (".envrc", "export TOKEN=x\n"),
-            ("mise.toml", "[tools]\n"),
-            (".claude/settings.json", "{}\n"),
-            ("src/a.rs", "fn a() {}\n"),
-        ] {
-            eitri::fs::write(work.join(f), text).unwrap();
-        }
-        let blobs = t.path().join("blobs");
-        let mut f = freeze(&work, &[], Visibility::Public, true, &blobs).unwrap();
-        // the freeze itself leaves the protected files out: only src/a.rs is frozen
-        assert_eq!(
-            f.manifest.len(),
-            1,
-            "protected never frozen: {:?}",
-            f.manifest
-        );
-        let path = |e: &ManifestEntry| match e {
-            ManifestEntry::File { path, .. } | ManifestEntry::Deleted { path } => path.clone(),
-        };
-        for r in [RunnerTrust::Mine, RunnerTrust::MyCloud, RunnerTrust::Shared] {
-            let sent: Vec<Vec<u8>> = overlay_for(&f, r).unwrap().iter().map(path).collect();
-            assert_eq!(sent, vec![b"src/a.rs".to_vec()], "{r:?}");
-        }
-        // only protected files changed: nothing to send, so a shared runner may take it even with the overlay off
-        std::fs::remove_file(work.join("src/a.rs")).unwrap();
-        f = freeze(&work, &[], Visibility::Public, false, &blobs).unwrap();
-        assert_eq!(overlay_for(&f, RunnerTrust::Shared).unwrap(), vec![]);
-        // the bytes of every sent file are in the hub's store, under their hash
-        eitri::fs::write(work.join("src/a.rs"), "fn a() {}\n").unwrap();
-        f = freeze(&work, &[], Visibility::Public, true, &blobs).unwrap();
-        let Some(ManifestEntry::File {
-            sha256: Sha256(sha),
-            ..
-        }) = overlay_for(&f, RunnerTrust::Mine).unwrap().first().cloned()
-        else {
-            panic!("a file")
-        };
-        assert_eq!(std::fs::read(blob_path(&f, &sha)).unwrap(), b"fn a() {}\n");
-        assert_eq!(blob_path(&f, &sha), blobs.join("blobs").join(hex(&sha)));
-        // a protected file's bytes never reach the store
-        let kept = std::fs::read_dir(blobs.join("blobs")).unwrap().count();
-        assert_eq!(kept, 1, "only src/a.rs's bytes are kept");
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (work, _) = cloned(t.path());
+            std::fs::create_dir_all(work.join(".claude")).unwrap();
+            std::fs::create_dir_all(work.join("src")).unwrap();
+            for (f, text) in [
+                (".envrc", "export TOKEN=x\n"),
+                ("mise.toml", "[tools]\n"),
+                (".claude/settings.json", "{}\n"),
+                ("src/a.rs", "fn a() {}\n"),
+            ] {
+                eitri::fs::write(b, work.join(f), text).unwrap();
+            }
+            let blobs = t.path().join("blobs");
+            let mut f = freeze(&work, &[], Visibility::Public, true, &blobs).unwrap();
+            // the freeze itself leaves the protected files out: only src/a.rs is frozen
+            assert_eq!(
+                f.manifest.len(),
+                1,
+                "protected never frozen: {:?}",
+                f.manifest
+            );
+            let path = |e: &ManifestEntry| match e {
+                ManifestEntry::File { path, .. } | ManifestEntry::Deleted { path } => path.clone(),
+            };
+            for r in [RunnerTrust::Mine, RunnerTrust::MyCloud, RunnerTrust::Shared] {
+                let sent: Vec<Vec<u8>> = overlay_for(&f, r).unwrap().iter().map(path).collect();
+                assert_eq!(sent, vec![b"src/a.rs".to_vec()], "{r:?}");
+            }
+            // only protected files changed: nothing to send, so a shared runner may take it even with the overlay off
+            std::fs::remove_file(work.join("src/a.rs")).unwrap();
+            f = freeze(&work, &[], Visibility::Public, false, &blobs).unwrap();
+            assert_eq!(overlay_for(&f, RunnerTrust::Shared).unwrap(), vec![]);
+            // the bytes of every sent file are in the hub's store, under their hash
+            eitri::fs::write(b, work.join("src/a.rs"), "fn a() {}\n").unwrap();
+            f = freeze(&work, &[], Visibility::Public, true, &blobs).unwrap();
+            let Some(ManifestEntry::File {
+                sha256: Sha256(sha),
+                ..
+            }) = overlay_for(&f, RunnerTrust::Mine).unwrap().first().cloned()
+            else {
+                panic!("a file")
+            };
+            assert_eq!(std::fs::read(blob_path(&f, &sha)).unwrap(), b"fn a() {}\n");
+            assert_eq!(blob_path(&f, &sha), blobs.join("blobs").join(hex(&sha)));
+            // a protected file's bytes never reach the store
+            let kept = std::fs::read_dir(blobs.join("blobs")).unwrap().count();
+            assert_eq!(kept, 1, "only src/a.rs's bytes are kept");
+        })
+        .unwrap();
     }
 
     // [D] pure: a bundle goes in 1 MiB chunks from the offset, each with the total and the hash; its file goes with it
     #[test]
     fn a_bundle_is_sent_in_chunks_from_its_offset() {
-        let t = tempfile::tempdir().unwrap();
-        let (work, a) = cloned(t.path());
-        // bytes no compressor shrinks (xorshift)
-        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
-        let noise: Vec<u8> = (0..3_000_000)
-            .map(|_| {
-                x ^= x << 13;
-                x ^= x >> 7;
-                x ^= x << 17;
-                x as u8
-            })
-            .collect();
-        eitri::fs::write(work.join("noise"), &noise).unwrap();
-        git(&work, &["add", "-A"]);
-        git(&work, &["commit", "-qm", "noise"]);
-        let b = git(&work, &["rev-parse", "HEAD"]);
-        let file = make_bundle(&work, &b, &[a], &t.path().join("bundles")).unwrap();
-        assert!(file.size > 2 << 20, "{}", file.size);
-        let r = JobRef {
-            job: "x1".into(),
-            attempt: 1,
-            nonce: Nonce([3; 16]),
-        };
-        let sent = std::cell::RefCell::new(vec![]);
-        let send = |f: Frame| {
-            sent.borrow_mut().push(f);
-            true
-        };
-        let from = (1 << 20) + 5;
-        assert!(send_bundle(&send, &r, "b1", &file, from).unwrap());
-        let mut at = from;
-        let mut bytes = vec![];
-        for f in sent.borrow().iter() {
-            let Frame::Bundle {
-                r: x,
-                id,
-                offset,
-                total,
-                sha256,
-                bytes: chunk,
-            } = f
-            else {
-                panic!("{f:?}")
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let (work, a) = cloned(t.path());
+            // bytes no compressor shrinks (xorshift)
+            let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+            let noise: Vec<u8> = (0..3_000_000)
+                .map(|_| {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    x as u8
+                })
+                .collect();
+            eitri::fs::write(b2, work.join("noise"), &noise).unwrap();
+            git(&work, &["add", "-A"]);
+            git(&work, &["commit", "-qm", "noise"]);
+            let b = git(&work, &["rev-parse", "HEAD"]);
+            let file = make_bundle(&work, &b, &[a], &t.path().join("bundles")).unwrap();
+            assert!(file.size > 2 << 20, "{}", file.size);
+            let r = JobRef {
+                job: "x1".into(),
+                attempt: 1,
+                nonce: Nonce([3; 16]),
             };
-            assert_eq!((x, id.as_str(), *offset, *total), (&r, "b1", at, file.size));
-            assert_eq!(*sha256, Some(Sha256(file.sha256)));
-            assert!(chunk.len() <= 1 << 20 && !chunk.is_empty());
-            at += chunk.len() as u64;
-            bytes.extend_from_slice(chunk);
-        }
-        assert_eq!(at, file.size);
-        assert_eq!(bytes, std::fs::read(&file.path).unwrap()[from as usize..]);
-        let path = file.path.clone();
-        drop(file);
-        assert!(!path.exists(), "the hub's temporary file goes with it");
+            let sent = std::cell::RefCell::new(vec![]);
+            let send = |f: Frame| {
+                sent.borrow_mut().push(f);
+                true
+            };
+            let from = (1 << 20) + 5;
+            assert!(send_bundle(&send, &r, "b1", &file, from).unwrap());
+            let mut at = from;
+            let mut bytes = vec![];
+            for f in sent.borrow().iter() {
+                let Frame::Bundle {
+                    r: x,
+                    id,
+                    offset,
+                    total,
+                    sha256,
+                    bytes: chunk,
+                } = f
+                else {
+                    panic!("{f:?}")
+                };
+                assert_eq!((x, id.as_str(), *offset, *total), (&r, "b1", at, file.size));
+                assert_eq!(*sha256, Some(Sha256(file.sha256)));
+                assert!(chunk.len() <= 1 << 20 && !chunk.is_empty());
+                at += chunk.len() as u64;
+                bytes.extend_from_slice(chunk);
+            }
+            assert_eq!(at, file.size);
+            assert_eq!(bytes, std::fs::read(&file.path).unwrap()[from as usize..]);
+            let path = file.path.clone();
+            drop(file);
+            assert!(!path.exists(), "the hub's temporary file goes with it");
+        })
+        .unwrap();
     }
 }

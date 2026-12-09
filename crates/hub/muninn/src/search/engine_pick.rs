@@ -284,7 +284,7 @@ impl Machine {
     }
 
     /// [`Machine::read`] with SYS as the sysfs root (a test's stand-in tree).
-    pub fn read_from(sys: &Path) -> Machine {
+    pub fn read_from(b2: &saman::Blocking, sys: &Path) -> Machine {
         let mut m = Machine {
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
@@ -315,7 +315,7 @@ impl Machine {
         cards.sort();
         // `class/drm/cardN` and its `device` are links the kernel owns
         let read = |p: &Path| {
-            eitri::fs::read_sys_to_string(sys, p)
+            eitri::fs::read_sys_to_string(b2, sys, p)
                 .ok()
                 .map(|s| s.trim().to_owned())
         };
@@ -375,14 +375,14 @@ struct SmiRow {
 
 /// `nvidia-smi`'s rows, and its failure when it ran but did not answer ([`smi_failure`]); no rows and no failure when
 /// there is no `nvidia-smi`.
-fn nvidia_smi() -> (Vec<SmiRow>, Option<String>) {
+fn nvidia_smi(b: &saman::Blocking) -> (Vec<SmiRow>, Option<String>) {
     let out = crate::proc::Command::new("nvidia-smi")
         .args([
             "--query-gpu=name,memory.total,driver_version",
             "--format=csv,noheader,nounits",
         ])
         .stdin(std::process::Stdio::null())
-        .output();
+        .output(b);
     let Ok(out) = out else {
         return (Vec::new(), None);
     };
@@ -409,11 +409,11 @@ fn nvidia_smi() -> (Vec<SmiRow>, Option<String>) {
 /// The compute capability (`8.9` as `(8, 9)`) of each NVIDIA card, in `nvidia-smi` order, none for a card whose row does not
 /// parse (so the rows keep their places); empty when `nvidia-smi` is missing or too old to say (TEI's support table needs it,
 /// [`super::tei_support`]).
-pub fn nvidia_compute_caps() -> Vec<Option<(u32, u32)>> {
+pub fn nvidia_compute_caps(b2: &saman::Blocking) -> Vec<Option<(u32, u32)>> {
     let out = crate::proc::Command::new("nvidia-smi")
         .args(["--query-gpu=compute_cap", "--format=csv,noheader,nounits"])
         .stdin(std::process::Stdio::null())
-        .output();
+        .output(b2);
     let Ok(out) = out else { return Vec::new() };
     String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -425,7 +425,7 @@ pub fn nvidia_compute_caps() -> Vec<Option<(u32, u32)>> {
 }
 
 /// The gfx name of each GPU node of `/sys/class/kfd/kfd/topology/nodes`, in node order (a CPU node says 0).
-fn kfd_gfx(sys: &Path) -> Vec<String> {
+fn kfd_gfx(b: &saman::Blocking, sys: &Path) -> Vec<String> {
     let mut nodes: Vec<_> = std::fs::read_dir(sys.join("class/kfd/kfd/topology/nodes"))
         .into_iter()
         .flatten()
@@ -439,7 +439,7 @@ fn kfd_gfx(sys: &Path) -> Vec<String> {
     });
     nodes
         .iter()
-        .filter_map(|n| eitri::fs::read_sys_to_string(sys, n.join("properties")).ok())
+        .filter_map(|n| eitri::fs::read_sys_to_string(b, sys, n.join("properties")).ok())
         .filter_map(|props| {
             props.lines().find_map(|l| {
                 l.strip_prefix("gfx_target_version ")
@@ -947,13 +947,14 @@ impl Pin {
         })
     }
 
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+    pub fn save(&self, b: &saman::Blocking, path: &Path) -> std::io::Result<()> {
         let tmp = path.with_extension("json.new");
         eitri::fs::write(
+            b,
             &tmp,
             json!({"key": self.key, "rates": self.rates}).to_string(),
         )?;
-        eitri::fs::rename(tmp, path)
+        eitri::fs::rename(b, tmp, path)
     }
 }
 
@@ -980,11 +981,11 @@ mod sysfs_tests {
 
     /// A stand-in sysfs the way the kernel lays it out: `class/drm/cardN` is a link into `devices`, and its `device` is a
     /// link to the PCI device's folder, which holds the files.
-    fn card(sys: &Path, n: u32, vendor: &str) {
+    fn card(b: &saman::Blocking, sys: &Path, n: u32, vendor: &str) {
         let pci = sys.join(format!("devices/pci0000:00/0000:0{n}:00.0"));
         let drm = pci.join(format!("drm/card{n}"));
         std::fs::create_dir_all(&drm).unwrap();
-        eitri::fs::write(pci.join("vendor"), format!("{vendor}\n")).unwrap();
+        eitri::fs::write(b, pci.join("vendor"), format!("{vendor}\n")).unwrap();
         std::fs::create_dir_all(sys.join("class/drm")).unwrap();
         symlink(&drm, sys.join(format!("class/drm/card{n}"))).unwrap();
         symlink(&pci, drm.join("device")).unwrap();
@@ -1004,16 +1005,19 @@ mod sysfs_tests {
     /// Pattern D. A kfd node's `properties` is read through the `class/kfd/kfd` link.
     #[test]
     fn kfd_gfx_is_read_through_the_kernels_links() {
-        let sys = tempfile::tempdir().unwrap();
-        let topo = sys.path().join("devices/virtual/kfd/kfd/topology/nodes/1");
-        std::fs::create_dir_all(&topo).unwrap();
-        eitri::fs::write(topo.join("properties"), "gfx_target_version 110000\n").unwrap();
-        std::fs::create_dir_all(sys.path().join("class/kfd")).unwrap();
-        symlink(
-            sys.path().join("devices/virtual/kfd/kfd"),
-            sys.path().join("class/kfd/kfd"),
-        )
+        saman::entry(|b| {
+            let sys = tempfile::tempdir().unwrap();
+            let topo = sys.path().join("devices/virtual/kfd/kfd/topology/nodes/1");
+            std::fs::create_dir_all(&topo).unwrap();
+            eitri::fs::write(b, topo.join("properties"), "gfx_target_version 110000\n").unwrap();
+            std::fs::create_dir_all(sys.path().join("class/kfd")).unwrap();
+            symlink(
+                sys.path().join("devices/virtual/kfd/kfd"),
+                sys.path().join("class/kfd/kfd"),
+            )
+            .unwrap();
+            assert_eq!(kfd_gfx(sys.path()), ["gfx1100"]);
+        })
         .unwrap();
-        assert_eq!(kfd_gfx(sys.path()), ["gfx1100"]);
     }
 }

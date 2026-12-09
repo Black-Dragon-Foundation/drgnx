@@ -508,12 +508,15 @@ fn writers_of(path: &std::path::Path) -> usize {
 
 /// How many rows table TABLE of the `jobs.db` in DIR holds, read on a read-only connection of its own.
 #[cfg(target_os = "linux")]
-fn rows_of(dir: &std::path::Path, table: &str) -> i64 {
-    let file = urdr::open_store(&urdr::StoreSpec {
-        path: dir.join("jobs.db"),
-        mode: urdr::Mode::ReadOnly,
-        schema: Some(&crate::jobs_db::SCHEMA),
-    })
+fn rows_of(b: &saman::Blocking, dir: &std::path::Path, table: &str) -> i64 {
+    let file = urdr::open_store(
+        b,
+        &urdr::StoreSpec {
+            path: dir.join("jobs.db"),
+            mode: urdr::Mode::ReadOnly,
+            schema: Some(&crate::jobs_db::SCHEMA),
+        },
+    )
     .unwrap();
     file.query_row(&format!("select count(*) from {table}"), [], |r| r.get(0))
         .unwrap()

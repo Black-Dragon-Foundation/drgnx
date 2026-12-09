@@ -181,53 +181,59 @@ mod tests {
 
     #[test]
     fn the_file_is_private_redacted_and_read_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = Store::new(dir.path());
-        s.append(
-            "a1",
-            &[
-                (0, entry(EntryType::User, &format!("here: {}", key()))),
-                (1, entry(EntryType::Agent, "fine")),
-            ],
-        )
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let s = Store::new(dir.path());
+            s.append(
+                "a1",
+                &[
+                    (0, entry(EntryType::User, &format!("here: {}", key()))),
+                    (1, entry(EntryType::Agent, "fine")),
+                ],
+            )
+            .unwrap();
+            let path = dir.path().join("transcripts/a1.jsonl");
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+            let raw = eitri::fs::read_to_string(b, &path).unwrap();
+            assert!(!raw.contains("Zk3Qw9"), "{raw}");
+            let back = s.load(b, "a1");
+            assert_eq!(back.len(), 2);
+            assert!(
+                back[0].rest["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("[redacted: ")
+            );
+            assert_eq!(back[1].rest["text"], "fine");
+            assert!(s.load(b, "nobody").is_empty());
+        })
         .unwrap();
-        let path = dir.path().join("transcripts/a1.jsonl");
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-        let raw = eitri::fs::read_to_string(&path).unwrap();
-        assert!(!raw.contains("Zk3Qw9"), "{raw}");
-        let back = s.load("a1");
-        assert_eq!(back.len(), 2);
-        assert!(
-            back[0].rest["text"]
-                .as_str()
-                .unwrap()
-                .contains("[redacted: ")
-        );
-        assert_eq!(back[1].rest["text"], "fine");
-        assert!(s.load("nobody").is_empty());
     }
 
     /// A hub that died mid-line left a torn last line: the next append starts on a line of its own, so its entry reads
     /// back (it was merged into the torn line and lost).
     #[test]
     fn an_append_after_a_torn_tail_starts_on_its_own_line() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = Store::new(dir.path());
-        s.append("a1", &[(0, entry(EntryType::User, "first"))])
-            .unwrap();
-        let path = dir.path().join("transcripts/a1.jsonl");
-        let mut f = eitri::open_append(&path, Some(0o600)).unwrap();
-        f.write_all(b"{\"n\": 1, \"entry\": {\"ty").unwrap();
-        drop(f);
-        s.append("a1", &[(1, entry(EntryType::Agent, "second"))])
-            .unwrap();
-        let back = s.load("a1");
-        assert_eq!(
-            back.iter()
-                .map(|e| e.rest["text"].clone())
-                .collect::<Vec<_>>(),
-            [json!("first"), json!("second")]
-        );
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let s = Store::new(dir.path());
+            s.append("a1", &[(0, entry(EntryType::User, "first"))])
+                .unwrap();
+            let path = dir.path().join("transcripts/a1.jsonl");
+            let mut f = eitri::open_append(&path, Some(0o600)).unwrap();
+            f.write_all(b"{\"n\": 1, \"entry\": {\"ty").unwrap();
+            drop(f);
+            s.append("a1", &[(1, entry(EntryType::Agent, "second"))])
+                .unwrap();
+            let back = s.load(b, "a1");
+            assert_eq!(
+                back.iter()
+                    .map(|e| e.rest["text"].clone())
+                    .collect::<Vec<_>>(),
+                [json!("first"), json!("second")]
+            );
+        })
+        .unwrap();
     }
 }

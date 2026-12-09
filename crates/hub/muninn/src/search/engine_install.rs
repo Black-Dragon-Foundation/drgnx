@@ -33,8 +33,8 @@ pub fn exe_path(asset: &EngineAsset, dir: &Path) -> PathBuf {
 
 /// `llama-server` of ASSET in DIR, when the asset was unpacked whole there: the download's own check, so a download
 /// asked again skips what it holds. Whether the engine may run is the install row's, never this.
-pub fn installed(asset: &EngineAsset, dir: &Path) -> Option<PathBuf> {
-    let mark = eitri::fs::read_to_string(dir.join(MARKER)).ok()?;
+pub fn installed(b: &saman::Blocking, asset: &EngineAsset, dir: &Path) -> Option<PathBuf> {
+    let mark = eitri::fs::read_to_string(b, dir.join(MARKER)).ok()?;
     if mark.trim() != asset.sha256 {
         return None;
     }
@@ -62,7 +62,7 @@ pub async fn import(
         });
     }
     let (asset, from, dir) = (*asset, from.to_path_buf(), dir.to_path_buf());
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |_b| {
         for f in &files {
             super::install::place(&from, &dir, f)?;
         }
@@ -113,14 +113,14 @@ pub async fn install_with(
         fetch_one(url, dir, &file, true, &|have| progress(base + have)).await?;
     }
     let (asset, dir) = (*asset, dir.to_path_buf());
-    crate::clock::blocking(move || unpack(&asset, &dir))
+    crate::clock::blocking(move |_b| unpack(&asset, &dir))
         .await
         .map_err(|e| DownloadError::Archive(e.to_string()))?
 }
 
 /// The verified archive in DIR unpacked into `DIR/bin`, its server made executable, the archive removed and the marker
 /// written last.
-fn unpack(asset: &EngineAsset, dir: &Path) -> Result<PathBuf, DownloadError> {
+fn unpack(b: &saman::Blocking, asset: &EngineAsset, dir: &Path) -> Result<PathBuf, DownloadError> {
     let disk = |e: std::io::Error| {
         tracing::warn!("engine install: {e}");
         DownloadError::Disk
@@ -173,11 +173,11 @@ fn unpack(asset: &EngineAsset, dir: &Path) -> Result<PathBuf, DownloadError> {
     if bin.exists() {
         std::fs::remove_dir_all(&bin).map_err(disk)?;
     }
-    eitri::fs::rename(&staging, &bin).map_err(disk)?;
+    eitri::fs::rename(b, &staging, &bin).map_err(disk)?;
     std::fs::remove_file(&archive).map_err(disk)?;
     if let Some(rt) = asset.runtime {
         std::fs::remove_file(dir.join(rt.file_name())).map_err(disk)?;
     }
-    eitri::fs::write(dir.join(MARKER), asset.sha256).map_err(disk)?;
+    eitri::fs::write(b, dir.join(MARKER), asset.sha256).map_err(disk)?;
     Ok(bin.join(asset.binary))
 }

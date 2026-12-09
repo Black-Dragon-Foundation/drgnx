@@ -28,7 +28,7 @@ pub struct Host {
 
 impl Host {
     /// This machine's facts.
-    pub fn read() -> Host {
+    pub fn read(b: &saman::Blocking) -> Host {
         let mut render_nodes: Vec<(PathBuf, bool)> = std::fs::read_dir("/dev/dri")
             .into_iter()
             .flatten()
@@ -55,7 +55,7 @@ impl Host {
             .count();
         let groups = Command::new("id")
             .arg("-Gn")
-            .output()
+            .output(b)
             .ok()
             .map(|o| {
                 String::from_utf8_lossy(&o.stdout)
@@ -307,8 +307,8 @@ pub fn section_lines(v: &Value) -> String {
 
 /// Runs CMD with a limit of [`ASK_WAIT`]: its stdout and (the tail of) its stderr, or none when it could not start or
 /// did not finish (its process group is ended at the limit).
-fn ask(cmd: &mut Command) -> Option<(String, String)> {
-    let out = cmd.deadline(ASK_WAIT).output().ok()?;
+fn ask(b: &saman::Blocking, cmd: &mut Command) -> Option<(String, String)> {
+    let out = cmd.deadline(ASK_WAIT).output(b).ok()?;
     Some((
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
@@ -438,9 +438,9 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     /// A script named NAME in DIR that prints BODY's lines (a fake engine or `ldd`).
-    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    fn script(b: &saman::Blocking, dir: &Path, name: &str, body: &str) -> PathBuf {
         let p = dir.join(name);
-        eitri::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        eitri::fs::write(b, &p, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p
     }

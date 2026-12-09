@@ -52,7 +52,7 @@ pub async fn open(
 
 /// `search.db` in HUB_DIR on its own store thread (0600, WAL, every commit synced: a user's decision), made or moved
 /// forward by its schema; nothing moved in from `runtime.db` ([`open`] does that).
-pub fn spawn(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
+pub fn spawn(b: &saman::Blocking, hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
     let path = hub_dir.join("search.db");
     let spec = urdr::StoreSpec {
         path: path.clone(),
@@ -62,7 +62,7 @@ pub fn spawn(hub_dir: &Path) -> villa::Result<(urdr::Store, urdr::Handle)> {
         },
         schema: Some(&SCHEMA),
     };
-    urdr::Store::spawn(spec).map_err(|e| match e {
+    urdr::Store::spawn(b, spec).map_err(|e| match e {
         urdr::Error::Busy { .. } => {
             villa::Error::unavailable(format!("cannot open {}: {e}", path.display()))
         }
@@ -81,7 +81,7 @@ pub(crate) async fn open_test(dir: &Path) -> (urdr::Store, urdr::Handle) {
 /// the next open of the file finds no thread on it. A dropped store only queues its stop.
 #[cfg(test)]
 pub(crate) async fn end_test(store: urdr::Store) {
-    saman::spawn_blocking("test: a store ends", move || store.shutdown())
+    saman::spawn_blocking("test: a store ends", move |_b| store.shutdown())
         .await
         .unwrap();
 }
@@ -294,7 +294,7 @@ mod tests {
             let hub = dir.path();
             let gguf = hrafn_embed::default_gguf();
             let weights = hub.join("engine.gguf");
-            eitri::fs::write(&weights, b"w").unwrap();
+            eitri::fs::write_async(&weights, b"w").await.unwrap();
             let consent = consent_of(gguf.id, 7);
             {
                 let (runtime, (store, kept)) = start(hub).await;

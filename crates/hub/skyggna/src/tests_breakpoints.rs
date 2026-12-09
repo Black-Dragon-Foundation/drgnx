@@ -310,13 +310,18 @@ fn a_damaged_file_starts_empty_and_is_kept_aside() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("bps.json");
-        eitri::fs::write(&file, "{not json").unwrap();
+        eitri::fs::write_async(&file, "{not json").await.unwrap();
         let mut s = Store::open(Some(file.clone()));
         assert!(s.paths().is_empty());
         assert!(dir.path().join("bps.json.damaged").exists());
         s.apply(add("/p/a.py", 1));
         s.disk().unwrap().written().await;
-        assert!(eitri::fs::read_to_string(&file).unwrap().contains("a.py"));
+        assert!(
+            eitri::fs::read_to_string_async(&file)
+                .await
+                .unwrap()
+                .contains("a.py")
+        );
     })
 }
 

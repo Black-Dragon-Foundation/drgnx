@@ -334,14 +334,14 @@ fn text(v: Option<String>) -> Option<Option<String>> {
 impl Store {
     /// The store saved in FILE (none: kept in memory only). A file that cannot be read is moved aside to
     /// `FILE.damaged` and the store starts empty.
-    pub fn open(file: Option<PathBuf>) -> Store {
+    pub fn open(b: &saman::Blocking, file: Option<PathBuf>) -> Store {
         let data = match &file {
-            Some(f) => match eitri::fs::read_to_string(f) {
+            Some(f) => match eitri::fs::read_to_string(b, f) {
                 Ok(t) => serde_json::from_str(&t).unwrap_or_else(|e| {
                     tracing::warn!(target: "drgnx::debug", "breakpoints {}: {e}; kept aside", f.display());
                     let mut aside = f.as_os_str().to_owned();
                     aside.push(".damaged");
-                    annall::done(eitri::fs::rename(f, PathBuf::from(aside)), "eitri::fs::rename");
+                    annall::done(eitri::fs::rename(b, f, PathBuf::from(aside)), "eitri::fs::rename");
                     Data::default()
                 }),
                 Err(_) => Data::default(),
@@ -375,7 +375,7 @@ impl Store {
         };
         let text = serde_json::to_string(&self.data).unwrap_or_default();
         let f = f.clone();
-        disk.push(format!("breakpoints {}", f.display()), move || {
+        disk.push(format!("breakpoints {}", f.display()), move |_b| {
             if let Some(dir) = f.parent() {
                 std::fs::create_dir_all(dir)?;
             }

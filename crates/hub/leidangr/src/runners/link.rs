@@ -300,7 +300,7 @@ async fn pump_loop(
             } => {
                 let (route, who, at) = (route.clone(), runner.clone(), r.clone());
                 let written = saman::blocking::FS
-                    .run("link-log", move || {
+                    .run("link-log", move |_b| {
                         route.write_log(&who, &at, offset, at_ms, &bytes)
                     })
                     .await
@@ -466,13 +466,14 @@ pub(crate) async fn read_frame(rx: &mut BufReader<Reader>) -> std::io::Result<Op
 /// (a gap) is refused. What the copy gained; when it gained bytes, the time of the chunk is noted beside the copy
 /// ([`note_time`]).
 pub fn append_timed(
+    b: &saman::Blocking,
     path: &Path,
     offset: u64,
     at_ms: u64,
     bytes: &[u8],
 ) -> std::io::Result<Appended> {
     use std::io::Write;
-    let mut f = eitri::fs::append(path, true)?;
+    let mut f = eitri::fs::append(b, path, true)?;
     let len = f.metadata()?.len();
     if offset > len {
         return Err(std::io::Error::new(
@@ -502,13 +503,13 @@ pub fn times_file(path: &Path) -> PathBuf {
 
 /// Notes that the copy of the log at PATH grew to TO at AT_MS: one 16-byte record, `(to, at_ms)` little endian, in
 /// `log.at` ([`times_file`]). AT_MS 0 stands for the hub's clock now. This is the one writer of that file.
-pub fn note_time(path: &Path, to: u64, at_ms: u64) -> std::io::Result<()> {
+pub fn note_time(b: &saman::Blocking, path: &Path, to: u64, at_ms: u64) -> std::io::Result<()> {
     use std::io::Write;
     let at_ms = if at_ms == 0 { wall_ms() } else { at_ms };
     let mut record = [0u8; 16];
     record[..8].copy_from_slice(&to.to_le_bytes());
     record[8..].copy_from_slice(&at_ms.to_le_bytes());
-    eitri::fs::append(times_file(path), true)?.write_all(&record)
+    eitri::fs::append(b, times_file(path), true)?.write_all(&record)
 }
 
 #[cfg(test)]

@@ -61,14 +61,14 @@ fn pin_hub() {
 /// is a system python with debugpy installed or a venv of its own (the CI lane's): a symlink to a venv's python
 /// would not find the venv it names, since python looks for `pyvenv.cfg` beside the path it was started by, and
 /// debugpy is copied in.
-fn tools(at: &Path) -> PathBuf {
+fn tools(b: &saman::Blocking, at: &Path) -> PathBuf {
     let python = std::env::var("DRGNX_DEBUG_LIVE_PYTHON").unwrap_or_else(|_| "python3".into());
     let out = crate::proc::Command::new(&python)
         .args([
             "-c",
             "import debugpy, os, sys; print(os.path.dirname(debugpy.__file__)); print(os.path.realpath(sys.executable)); print('python%d.%d' % sys.version_info[:2])",
         ])
-        .output()
+        .output(b)
         .unwrap();
     // a lane without the adapters (.github/ci/debug-adapters.sh) says so, not "None"
     assert!(
@@ -89,6 +89,7 @@ fn tools(at: &Path) -> PathBuf {
     std::fs::create_dir_all(t.join("venv/bin")).unwrap();
     std::fs::create_dir_all(&site).unwrap();
     eitri::fs::write(
+        b,
         t.join("venv/pyvenv.cfg"),
         format!(
             "home = {}\ninclude-system-site-packages = false\n",
@@ -101,7 +102,7 @@ fn tools(at: &Path) -> PathBuf {
     let copied = crate::proc::Command::new("cp")
         .args(["-r", pkg])
         .arg(&site)
-        .status()
+        .status(b)
         .unwrap();
     assert!(copied.success(), "cp -r {pkg} {}", site.display());
     let js = std::env::var("DRGNX_DEBUG_LIVE_JS_DEBUG")
@@ -141,6 +142,7 @@ fn fixture(
 
 /// [`fixture`] with N passes of the probe and the point's stop at pass POINT of its line.
 fn fixture_at(
+    b: &saman::Blocking,
     file: &str,
     text: &str,
     config: impl Fn(&Path) -> Value,
@@ -157,13 +159,14 @@ fn fixture_at(
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&root).unwrap();
     eitri::fs::write(
+        b,
         root.join(file),
         text.replace("@ROOT@", &root.display().to_string()),
     )
     .unwrap();
-    eitri::fs::write(root.join(".env"), "API_TOKEN=s3cr3t-value\n").unwrap();
+    eitri::fs::write(b, root.join(".env"), "API_TOKEN=s3cr3t-value\n").unwrap();
     let checkpoints = base.as_path().join("checkpoints");
-    let tree = crate::timeline::snapshot::tree_now(&checkpoints, &root, &root, &[]).unwrap();
+    let tree = crate::timeline::snapshot::tree_now(b, &checkpoints, &root, &root, &[]).unwrap();
     let resolved = config(&root);
     let path = root.join(file).display().to_string();
     let (probe_line, point_line, end_line) = lines;
@@ -438,7 +441,9 @@ fn a_python_trace_sees_its_injected_env_and_file() {
             )
             .await
             .unwrap();
-        let seen = eitri::fs::read_to_string(g.path.join("seen.txt")).unwrap();
+        let seen = eitri::fs::read_to_string_async(g.path.join("seen.txt"))
+            .await
+            .unwrap();
         assert_eq!(seen, format!("{}|origin-17", g.path.display()));
         // no fork entry; the tree goes with the guard
         assert!(f.forks.list().is_empty());
@@ -661,10 +666,10 @@ fn python_runs_in_bisect_slots_report_a_probe_and_an_exception() {
         // slot 2: a version that raises (one caught on line 2 first): the watched raise is found
         let two = slots.join("s2");
         std::fs::create_dir_all(&two).unwrap();
-        eitri::fs::write(
+        eitri::fs::write_async(
         two.join("stock.py"),
         "def f():\n    raise ValueError('x')\ntry:\n    f()\nexcept ValueError:\n    pass\nraise KeyError('y')\n",
-    )
+    ).await
     .unwrap();
         let end = f
             .forks
@@ -684,10 +689,11 @@ fn python_runs_in_bisect_slots_report_a_probe_and_an_exception() {
         // slot 3: a program that never ends: the time box
         let three = slots.join("s3");
         std::fs::create_dir_all(&three).unwrap();
-        eitri::fs::write(
+        eitri::fs::write_async(
             three.join("stock.py"),
             "import time\nwhile True:\n    time.sleep(0.1)\n",
         )
+        .await
         .unwrap();
         let end = f
             .forks
@@ -768,7 +774,7 @@ fn a_recorded_python_run_is_forked_end_to_end() {
         std::fs::create_dir_all(&root).unwrap();
         let text = PY.replace("@ROOT@", &root.display().to_string());
         let file = root.join("stock.py");
-        eitri::fs::write(&file, &text).unwrap();
+        eitri::fs::write_async(&file, &text).await.unwrap();
         let path = file.display().to_string();
         let root_s = root.display().to_string();
         let resolved = py_config(&root);

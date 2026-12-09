@@ -30,7 +30,7 @@ impl Files {
         let (tx, rx) = std::sync::mpsc::channel::<Work>();
         let clock = saman::owner::inherit_clock();
         // the thread ends when the queue (the sender) goes: nobody joins it
-        saman::spawn_thread("queue-files", move || {
+        saman::spawn_thread("queue-files", move |_b| {
             clock();
             while let Ok(w) = rx.recv() {
                 w();

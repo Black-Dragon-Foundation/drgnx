@@ -78,7 +78,7 @@ impl FrozenFiles {
     pub async fn open(frozen: &Frozen) -> villa::Result<std::sync::Arc<FrozenFiles>> {
         let frozen = frozen.clone();
         saman::blocking::GIT
-            .run("frozen-open", move || FrozenFiles::new(&frozen))
+            .run("frozen-open", move |_b| FrozenFiles::new(&frozen))
             .await?
             .map(std::sync::Arc::new)
     }
@@ -90,7 +90,7 @@ impl FrozenFiles {
     ) -> villa::Result<Vec<Option<String>>> {
         let files = self.clone();
         saman::blocking::GIT
-            .run("frozen-texts", move || {
+            .run("frozen-texts", move |_b| {
                 paths.iter().map(|p| files.text(p)).collect()
             })
             .await
@@ -164,7 +164,7 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    fn git(dir: &Path, args: &[&str]) -> String {
+    fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
         let out = crate::proc::Command::new("git")
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -178,7 +178,7 @@ mod tests {
                 "init.defaultBranch=main",
             ])
             .args(args)
-            .output()
+            .output(b)
             .unwrap();
         assert!(
             out.status.success(),
@@ -189,17 +189,17 @@ mod tests {
     }
 
     /// A repository with a committed `.drgnx/jobs.toml` and `a`, and a worktree edit of `a`.
-    fn frozen_repo(t: &Path) -> (PathBuf, Frozen) {
+    fn frozen_repo(b: &saman::Blocking, t: &Path) -> (PathBuf, Frozen) {
         let work = t.join("work");
         std::fs::create_dir_all(work.join(".drgnx")).unwrap();
         git(t, &["init", "-q", work.to_str().unwrap()]);
-        eitri::fs::write(work.join(".drgnx/jobs.toml"), "project = \"p\"\n").unwrap();
-        eitri::fs::write(work.join("a"), "one\n").unwrap();
+        eitri::fs::write(b, work.join(".drgnx/jobs.toml"), "project = \"p\"\n").unwrap();
+        eitri::fs::write(b, work.join("a"), "one\n").unwrap();
         git(&work, &["add", "-A"]);
         git(&work, &["commit", "-qm", "first"]);
         // an uncommitted edit and a new file: the overlay
-        eitri::fs::write(work.join("a"), "two\n").unwrap();
-        eitri::fs::write(work.join("new"), "n\n").unwrap();
+        eitri::fs::write(b, work.join("a"), "two\n").unwrap();
+        eitri::fs::write(b, work.join("new"), "n\n").unwrap();
         let f = sync::freeze(
             &work,
             &[],
@@ -214,57 +214,63 @@ mod tests {
     /// [D] pure (temp repo, real git): the tree as frozen: the overlay over the commit, whatever the worktree holds later
     #[test]
     fn an_edit_after_submit_never_reaches_the_job() {
-        let t = tempfile::tempdir().unwrap();
-        let (work, frozen) = frozen_repo(t.path());
-        let files = FrozenFiles::new(&frozen).unwrap();
-        assert_eq!(
-            files.text("a").as_deref(),
-            Some("two\n"),
-            "the overlay is laid over the commit"
-        );
-        assert_eq!(files.text("new").as_deref(), Some("n\n"));
-        assert_eq!(
-            files.text(".drgnx/jobs.toml").as_deref(),
-            Some("project = \"p\"\n")
-        );
-        let before = files.sha256("a");
-        let listed = files.listing().to_vec();
-        // edits after the freeze: the changed file, the committed project file, a file deleted
-        eitri::fs::write(work.join("a"), "three\n").unwrap();
-        eitri::fs::write(work.join(".drgnx/jobs.toml"), "project = \"other\"\n").unwrap();
-        std::fs::remove_file(work.join("new")).unwrap();
-        assert_eq!(files.text("a").as_deref(), Some("two\n"));
-        assert_eq!(files.sha256("a"), before);
-        assert_eq!(files.text("new").as_deref(), Some("n\n"));
-        assert_eq!(
-            files.text(".drgnx/jobs.toml").as_deref(),
-            Some("project = \"p\"\n")
-        );
-        assert_eq!(files.listing(), listed.as_slice());
-        // and a second reader built from the same freeze agrees
-        let again = FrozenFiles::new(&frozen).unwrap();
-        assert_eq!(again.text("a").as_deref(), Some("two\n"));
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (work, frozen) = frozen_repo(t.path());
+            let files = FrozenFiles::new(&frozen).unwrap();
+            assert_eq!(
+                files.text("a").as_deref(),
+                Some("two\n"),
+                "the overlay is laid over the commit"
+            );
+            assert_eq!(files.text("new").as_deref(), Some("n\n"));
+            assert_eq!(
+                files.text(".drgnx/jobs.toml").as_deref(),
+                Some("project = \"p\"\n")
+            );
+            let before = files.sha256("a");
+            let listed = files.listing().to_vec();
+            // edits after the freeze: the changed file, the committed project file, a file deleted
+            eitri::fs::write(b, work.join("a"), "three\n").unwrap();
+            eitri::fs::write(b, work.join(".drgnx/jobs.toml"), "project = \"other\"\n").unwrap();
+            std::fs::remove_file(work.join("new")).unwrap();
+            assert_eq!(files.text("a").as_deref(), Some("two\n"));
+            assert_eq!(files.sha256("a"), before);
+            assert_eq!(files.text("new").as_deref(), Some("n\n"));
+            assert_eq!(
+                files.text(".drgnx/jobs.toml").as_deref(),
+                Some("project = \"p\"\n")
+            );
+            assert_eq!(files.listing(), listed.as_slice());
+            // and a second reader built from the same freeze agrees
+            let again = FrozenFiles::new(&frozen).unwrap();
+            assert_eq!(again.text("a").as_deref(), Some("two\n"));
+        })
+        .unwrap();
     }
 
     /// [D] pure (temp repo, real git; step 9 rows v8): an untracked file under a protected path (a check's own `--out`
     /// folder in `.claude/tmp`) is no input: the freeze leaves it out, so the frozen tree reads and its key ignores it
     #[test]
     fn a_protected_untracked_file_is_no_input() {
-        let t = tempfile::tempdir().unwrap();
-        let (work, before) = frozen_repo(t.path());
-        std::fs::create_dir_all(work.join(".claude/tmp/check/fx1")).unwrap();
-        eitri::fs::write(work.join(".claude/tmp/check/fx1/summary.txt"), "x\n").unwrap();
-        let after = sync::freeze(
-            &work,
-            &[],
-            sync::Visibility::Private,
-            false,
-            &t.path().join("blobs"),
-        )
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (work, before) = frozen_repo(t.path());
+            std::fs::create_dir_all(work.join(".claude/tmp/check/fx1")).unwrap();
+            eitri::fs::write(b, work.join(".claude/tmp/check/fx1/summary.txt"), "x\n").unwrap();
+            let after = sync::freeze(
+                &work,
+                &[],
+                sync::Visibility::Private,
+                false,
+                &t.path().join("blobs"),
+            )
+            .unwrap();
+            let files = FrozenFiles::new(&after);
+            assert!(files.is_ok(), "the tree reads: {:?}", files.err());
+            assert_eq!(after.input_key, before.input_key, "the key ignores it");
+        })
         .unwrap();
-        let files = FrozenFiles::new(&after);
-        assert!(files.is_ok(), "the tree reads: {:?}", files.err());
-        assert_eq!(after.input_key, before.input_key, "the key ignores it");
     }
 
     /// [C] handshake (temp repo, real git, the git class held): opening a frozen tree and reading its texts wait for a

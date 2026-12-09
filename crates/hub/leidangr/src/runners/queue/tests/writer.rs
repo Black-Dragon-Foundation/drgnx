@@ -464,7 +464,7 @@ fn a_blocking_ask_past_its_bound_gets_store_too_slow() {
         // the asker's clock moves a second each few real milliseconds while it waits
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
         let mover = clock.clone();
-        let moving = saman::spawn_thread("test-clock", move || {
+        let moving = saman::spawn_thread("test-clock", move |_b| {
             while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
                 stopped.recv_timeout(std::time::Duration::from_millis(5))
             {
@@ -496,7 +496,7 @@ fn moving_clock(
 ) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let mover = clock.clone();
-    let moving = saman::spawn_thread("test-clock", move || {
+    let moving = saman::spawn_thread("test-clock", move |_b| {
         while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
             stopped.recv_timeout(std::time::Duration::from_millis(5))
         {
@@ -530,7 +530,7 @@ fn a_stop_with_a_stuck_writer_takes_the_forced_end() {
     let (stop, moving) = moving_clock(&clock);
     let (tx, done) = std::sync::mpsc::channel::<()>();
     let q2 = q.clone();
-    let stopper = saman::spawn_thread("test-stop", move || {
+    let stopper = saman::spawn_thread("test-stop", move |_b| {
         q2.shutdown();
         saman::delivered(tx.send(()), "test stop");
     })

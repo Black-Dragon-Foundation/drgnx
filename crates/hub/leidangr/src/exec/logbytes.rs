@@ -20,18 +20,18 @@ pub struct LogBytes {
 }
 
 /// The first byte of the log at PATH that the hub still holds.
-pub fn first_of(path: &Path) -> u64 {
+pub fn first_of(b: &saman::Blocking, path: &Path) -> u64 {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".first");
-    eitri::fs::read_to_string(path.with_file_name(name))
+    eitri::fs::read_to_string(b, path.with_file_name(name))
         .ok()
         .and_then(|t| t.trim().parse().ok())
         .unwrap_or(0)
 }
 
 /// The notes of the log at PATH, `(to, at_ms)` each, oldest first: the chunk that ended at `to` was read at `at_ms`.
-fn notes_of(path: &Path) -> Vec<(u64, u64)> {
-    let bytes = eitri::fs::read(crate::runners::link::times_file(path)).unwrap_or_default();
+fn notes_of(b2: &saman::Blocking, path: &Path) -> Vec<(u64, u64)> {
+    let bytes = eitri::fs::read(b2, crate::runners::link::times_file(path)).unwrap_or_default();
     let (records, _) = bytes.as_chunks::<16>();
     records
         .iter()

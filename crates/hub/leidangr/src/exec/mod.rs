@@ -578,13 +578,16 @@ const DRAIN: Duration = Duration::from_secs(5);
 
 /// Ends job DIR `infra: proxy` for REASON: the reason line goes to its log, and `why` says so (before the job's
 /// process is ended, so its result reads it).
-fn write_infra(dir: &Path, reason: &str) {
+fn write_infra(b: &saman::Blocking, dir: &Path, reason: &str) {
     use std::io::Write;
     let line = format!("{}: {reason}", net::INFRA);
-    if let Ok(mut f) = eitri::fs::append(dir.join("log"), true) {
+    if let Ok(mut f) = eitri::fs::append(b, dir.join("log"), true) {
         annall::done(writeln!(f, "drgnx: {line}"), "writeln");
     }
-    annall::done(eitri::fs::write(dir.join("why"), line), "eitri::fs::write");
+    annall::done(
+        eitri::fs::write(b, dir.join("why"), line),
+        "eitri::fs::write",
+    );
 }
 
 /// What a queued job is started from, kept with it in the job store (its `job` row's `pending`; an older hub wrote it as
@@ -850,7 +853,7 @@ async fn facts_of(spec: &ExecSpec) -> Option<(vordr::facts::Facts, Snap)> {
     let argv = spec.argv.clone();
     let env = spec.user.env.clone();
     let image = spec.container.as_ref().map(|c| c.image.clone());
-    crate::clock::blocking(move || {
+    crate::clock::blocking(move |_b| {
         let (top, tree_key, snap) = tree_key_at(&cwd)?;
         let rel = cwd.strip_prefix(&top).ok()?.to_string_lossy().into_owned();
         let mut stamp = env_stamp();
@@ -908,7 +911,7 @@ impl Snap {
 
     /// The paths that differ between this snap and NOW, in git TOP: the commits' trees' changes, then an uncommitted
     /// path changed, added or gone; sorted, each once.  Blocking.
-    fn moved(&self, now: &Snap, top: &Path) -> Vec<String> {
+    fn moved(&self, b2: &saman::Blocking, now: &Snap, top: &Path) -> Vec<String> {
         let mut out = std::collections::BTreeSet::new();
         if self.tree != now.tree
             && let Ok(o) = crate::proc::Command::new("git")
@@ -921,7 +924,7 @@ impl Snap {
                     &now.tree,
                 ])
                 .current_dir(top)
-                .output()
+                .output(b2)
         {
             out.extend(
                 o.stdout
@@ -950,12 +953,12 @@ fn some_paths(paths: &[String]) -> String {
 
 /// The git tree holding CWD, its key now (the commit's tree, plus the overlay's input key when anything is
 /// uncommitted) and the tree as read.  Blocking.
-fn tree_key_at(cwd: &Path) -> Option<(PathBuf, String, Snap)> {
+fn tree_key_at(b: &saman::Blocking, cwd: &Path) -> Option<(PathBuf, String, Snap)> {
     let top = cwd
         .ancestors()
         .find(|d| d.join(".git").exists())?
         .to_path_buf();
-    let inputs = sleipnir::sync::capture::capture(&top, &[]).ok()?;
+    let inputs = sleipnir::sync::capture::capture(b, &top, &[]).ok()?;
     let overlay =
         (!inputs.manifest.is_empty()).then(|| sleipnir::sync::capture::input_key(&inputs));
     let key = vordr::facts::tree_key(&inputs.tree, overlay.as_deref());
@@ -1387,7 +1390,7 @@ impl Runner {
     /// recorded by its true name, and a tree may be named through a link (macOS's `/var` is `/private/var`).
     pub async fn busy_in_tree(&self, top: &Path) -> bool {
         let t = top.to_path_buf();
-        let real = crate::clock::blocking(move || std::fs::canonicalize(&t).unwrap_or(t))
+        let real = crate::clock::blocking(move |_b| std::fs::canonicalize(&t).unwrap_or(t))
             .await
             .unwrap_or_else(|_| top.to_path_buf());
         let busy = self.busy_in(&real).await;
@@ -1442,7 +1445,7 @@ impl Runner {
 
     /// The memory peaks a runner measured for job ID (biggest first); none for a job that ran here or was not
     /// sampled.
-    pub fn peaks(&self, id: &str) -> Vec<runstav::methods::runners::PeakLine> {
+    pub fn peaks(&self, b: &saman::Blocking, id: &str) -> Vec<runstav::methods::runners::PeakLine> {
         #[derive(serde::Deserialize)]
         struct One {
             comm: String,
@@ -1452,7 +1455,7 @@ impl Runner {
         let Some(i) = self.inner.get() else {
             return vec![];
         };
-        let Ok(text) = eitri::fs::read_to_string(i.dir(id).join(PEAKS)) else {
+        let Ok(text) = eitri::fs::read_to_string(b, i.dir(id).join(PEAKS)) else {
             return vec![];
         };
         serde_json::from_str::<Vec<One>>(&text)

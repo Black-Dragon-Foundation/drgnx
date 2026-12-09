@@ -289,14 +289,15 @@ fn meta(id: &str, root: &str, ended_days_ago: Option<f64>, now: f64) -> RunMeta 
     }
 }
 
-fn put_run(dir: &Path, m: &RunMeta, bytes: usize) {
+fn put_run(b: &saman::Blocking, dir: &Path, m: &RunMeta, bytes: usize) {
     std::fs::create_dir_all(dir).unwrap();
     eitri::fs::write(
+        b,
         dir.join(format!("{}.json", m.id)),
         serde_json::to_string(m).unwrap(),
     )
     .unwrap();
-    eitri::fs::write(dir.join(format!("{}.drun", m.id)), vec![0u8; bytes]).unwrap();
+    eitri::fs::write(b, dir.join(format!("{}.drun", m.id)), vec![0u8; bytes]).unwrap();
 }
 
 #[test]
@@ -444,9 +445,11 @@ fn a_run_is_recorded_against_the_files_that_ran() {
         let project = d.path().join("proj");
         std::fs::create_dir_all(&project).unwrap();
         let file = project.join("stock.py");
-        eitri::fs::write(&file, "shortfall = 16\nprint(shortfall)\nprint('done')\n").unwrap();
+        eitri::fs::write_async(&file, "shortfall = 16\nprint(shortfall)\nprint('done')\n")
+            .await
+            .unwrap();
         let other = project.join("other.py");
-        eitri::fs::write(&other, "x = 1\n").unwrap();
+        eitri::fs::write_async(&other, "x = 1\n").await.unwrap();
         let root = project.to_string_lossy().into_owned();
         let path = file.to_string_lossy().into_owned();
 
@@ -518,7 +521,7 @@ fn a_run_is_recorded_against_the_files_that_ran() {
         rec.heap(&id, epoch, json!({"graph": "h1", "nodes": [], "n": 2}));
         rec.heap(&id, epoch, json!({"graph": "h2", "nodes": []}));
         // the file changes on disk after the launch: the run keeps the launch's text
-        eitri::fs::write(&file, "changed\n").unwrap();
+        eitri::fs::write_async(&file, "changed\n").await.unwrap();
         dbg.control(&id, Op::Next { thread: None }).await.unwrap();
         until("the step stop", || {
             dbg.stop_of(&id).is_some_and(|s| s.reason == "step")
@@ -636,7 +639,9 @@ fn a_run_write_that_waits_on_the_disk_holds_no_worker() {
         let project = d.path().join("proj");
         std::fs::create_dir_all(&project).unwrap();
         let file = project.join("app.py");
-        eitri::fs::write(&file, "a = 1\nb = 2\nc = 3\nd = 4\n").unwrap();
+        eitri::fs::write_async(&file, "a = 1\nb = 2\nc = 3\nd = 4\n")
+            .await
+            .unwrap();
         let root = project.to_string_lossy().into_owned();
         let path = file.to_string_lossy().into_owned();
         let ev = Arc::new(Events::default());

@@ -347,8 +347,8 @@ mod tests {
     }
 
     /// Appends BYTES to the log at PATH: the log's end after it.
-    fn append(path: &Path, bytes: &[u8]) -> u64 {
-        let mut f = eitri::fs::append(path, true).unwrap();
+    fn append(b: &saman::Blocking, path: &Path, bytes: &[u8]) -> u64 {
+        let mut f = eitri::fs::append(b, path, true).unwrap();
         f.write_all(bytes).unwrap();
         f.metadata().unwrap().len()
     }

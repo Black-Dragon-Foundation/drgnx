@@ -19,7 +19,7 @@ use std::sync::Arc;
 struct InProcess;
 
 impl Launch for InProcess {
-    fn start(&self, s: &WorkerSpec) -> Result<Started, String> {
+    fn start(&self, _b2: &saman::Blocking, s: &WorkerSpec) -> Result<Started, String> {
         let (req_r, req_w) = io::pipe().map_err(|e| e.to_string())?;
         let (rep_r, rep_w) = io::pipe().map_err(|e| e.to_string())?;
         let (lib, grammar, sha) = (s.lib.clone(), s.grammar.clone(), s.sha256.clone());
@@ -40,7 +40,7 @@ impl Launch for InProcess {
 struct Refuses;
 
 impl Launch for Refuses {
-    fn start(&self, _: &WorkerSpec) -> Result<Started, String> {
+    fn start(&self, _b: &saman::Blocking, _: &WorkerSpec) -> Result<Started, String> {
         Err("the sandbox is on its reduced tier".into())
     }
 }

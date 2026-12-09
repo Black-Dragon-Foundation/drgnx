@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn git(dir: &Path, args: &[&str]) -> String {
+fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     let out = crate::proc::Command::new("git")
         .args([
             "-c",
@@ -18,16 +18,16 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
+        .output(b)
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {out:?}");
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-fn write(dir: &Path, name: &str, text: &str) {
+fn write(b: &saman::Blocking, dir: &Path, name: &str, text: &str) {
     let p = dir.join(name);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-    eitri::fs::write(p, text).unwrap();
+    eitri::fs::write(b, p, text).unwrap();
 }
 
 /// A repository on `main` with one commit: a.txt, b.txt, c.txt, old.txt (four lines each) and an ignore rule.

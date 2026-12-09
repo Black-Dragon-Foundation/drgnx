@@ -291,7 +291,7 @@ impl Writer {
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
         let clock = saman::owner::inherit_clock();
-        let thread = saman::spawn_thread("jobs-writer", move || {
+        let thread = saman::spawn_thread("jobs-writer", move |_b| {
             clock();
             // the connection is closed when `run` returns, and only then is the lease free
             run(c, rx, s);
@@ -816,7 +816,7 @@ mod tests {
         s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
         s.seal();
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
-        let mover = saman::spawn_thread("clock-mover", move || {
+        let mover = saman::spawn_thread("clock-mover", move |_b| {
             while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
                 stopped.recv_timeout(std::time::Duration::from_millis(5))
             {

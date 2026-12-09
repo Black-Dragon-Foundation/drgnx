@@ -176,7 +176,13 @@ pub(super) fn folds_source(kind: Kind) -> &'static str {
 /// The fold ranges of TEXT of PATH (language LANG), by its pack's grammar in the set SET: here for a built-in pack, in its
 /// worker for a fetched one. None for a file no tree-sitter pack parses (Lisp, Org, Markdown and plain text fold by the
 /// editor's own rules) or one that does not parse.
-pub fn of_file(set: &ParserSet, path: &str, lang: Lang, text: &str) -> Option<Vec<Fold>> {
+pub fn of_file(
+    b: &saman::Blocking,
+    set: &ParserSet,
+    path: &str,
+    lang: Lang,
+    text: &str,
+) -> Option<Vec<Fold>> {
     let kind = match lang {
         Lang::Rust => Kind::Rust,
         Lang::C => Kind::C,
@@ -189,7 +195,7 @@ pub fn of_file(set: &ParserSet, path: &str, lang: Lang, text: &str) -> Option<Ve
         Lang::Go => Kind::Go,
         Lang::Java => Kind::Java,
         Lang::Csharp => Kind::Csharp,
-        Lang::Text => return set.claims(path)?.folds(text).ok(),
+        Lang::Text => return set.claims(path)?.folds(b, text).ok(),
         _ => return None,
     };
     let q = set.folds(kind)?;

@@ -149,7 +149,7 @@ pub async fn export_with(
         .collect();
     let path = out.to_path_buf();
     let sha = joined(
-        crate::clock::blocking(move || {
+        crate::clock::blocking(move |_b| {
             write_pack_with_history(&path, &header, rows.into_iter(), &history_rows)
         })
         .await,
@@ -245,7 +245,7 @@ pub async fn import_with(
     now_ms: i64,
 ) -> Result<Imported, PackError> {
     let f = file.to_path_buf();
-    let (header, reader) = joined(crate::clock::blocking(move || read_pack(&f)).await)??;
+    let (header, reader) = joined(crate::clock::blocking(move |_b| read_pack(&f)).await)??;
     let reader: Arc<PackReader> = Arc::new(reader);
     let record = FingerprintRecord::from_json(&header.record)
         .map_err(|e| refused(format!("the pack's fingerprint record: {e}")))?;
@@ -263,7 +263,7 @@ pub async fn import_with(
     let by_kind = {
         let r = reader.clone();
         joined(
-            crate::clock::blocking(move || -> Result<_, StoreError> {
+            crate::clock::blocking(move |_b| -> Result<_, StoreError> {
                 Ok([
                     (KeyKind::Chunk, r.keys(KeyKind::Chunk)?),
                     (KeyKind::Path, r.keys(KeyKind::Path)?),
@@ -283,7 +283,7 @@ pub async fn import_with(
     }
     let rows_of_history = {
         let r = reader.clone();
-        joined(crate::clock::blocking(move || r.history_rows()).await)??
+        joined(crate::clock::blocking(move |_b| r.history_rows()).await)??
     };
     let (mut history_kept, mut history_dropped) = (0u64, 0u64);
     let mut keep_keys: std::collections::HashSet<(KeyKind, [u8; 32])> = Default::default();
@@ -340,7 +340,7 @@ pub async fn import_with(
                 continue;
             }
             let (r, kind2) = (reader.clone(), *kind);
-            let rows = joined(crate::clock::blocking(move || r.rows(kind2, &put)).await)??;
+            let rows = joined(crate::clock::blocking(move |_b| r.rows(kind2, &put)).await)??;
             if let Some(bad) = rows.iter().find(|r| !row_fits(r, dims)) {
                 return Err(refused(format!(
                     "the pack's vector for key {} is not {dims} dimensions of int8: not written",
@@ -384,7 +384,7 @@ async fn hold_all(
         // a store that is open already is that one handle, never a second thread on its file
         let opener = caches.clone();
         let store = joined(
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |_b| {
                 opener.open_store(&id, Arc::new(hrafn::chunk::Parsers::text_only()))
             })
             .await,
@@ -400,7 +400,7 @@ async fn hold_all(
 async fn end_if_sole(store: Arc<CodeStore>) -> Result<bool, PackError> {
     match Arc::try_unwrap(store) {
         Ok(only) => {
-            joined(crate::clock::blocking(move || only.shutdown()).await)?;
+            joined(crate::clock::blocking(move |_b| only.shutdown()).await)?;
             Ok(true)
         }
         Err(_) => Ok(false),
