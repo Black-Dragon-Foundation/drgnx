@@ -313,8 +313,8 @@ files no built-in language takes) goes through `chunk_file_refs` to the worker; 
   inside the text, on character boundaries and in order, symbols pointing at chunks that exist, the id of the request.
 - **Failure costs the worker.** A request has a deadline (20 s, set by the hub, not by the worker: a scanner that never
   returns cannot check a flag). A fault, a bad frame, a wrong answer or a missed deadline ends the process and its group, fails
-  that file (it reads as text) and the next file starts a fresh worker; three failures in a row (an answer between two
-  resets the count; no clock) and the pack reads as text until its set is replaced or the hub restarts. The worker's state is
+  that file (it reads as text) and the next file starts a fresh worker; a fourth crash in 60 s (the supervisor's window of 3 restarts is the one count
+  of crashes; an answer between two crashes does not end it) and the pack reads as text until its set is replaced or the hub restarts. The worker's state is
   one enum (`Idle`, `Live`, `Dead`, `Stopped`, each with a typed reason) moved by one `transition`. A reason, with the end of the worker's stderr, goes to the log once and to `ratatoskr doctor`
   (`pack X not built (why): its files read as text`).
 - **The sandbox** (`parse_worker.rs`): Gleipnir's full tier, a spec with two read-only files (the library and this
