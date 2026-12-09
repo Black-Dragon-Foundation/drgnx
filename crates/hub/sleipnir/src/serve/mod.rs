@@ -1083,7 +1083,7 @@ impl<W: Write + 'static> Serve<W> {
             .map(|l| l.meta.r.clone())
             .collect();
         self.ladder(&m, s.pressure);
-        self.grow(b2, s.candidates, &m.running);
+        self.grow(s.candidates, &m.running);
         self.jobserver_tick(&m, &b);
         self.weigh(&m.running, &s.units);
         self.io_tick(b2, &m, &s.units);

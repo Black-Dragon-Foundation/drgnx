@@ -261,7 +261,6 @@ impl<W: Write + 'static> Serve<W> {
     /// grant is recorded in the attempt's folder there, and here when the call ends.
     pub(super) fn grow(
         &mut self,
-        b: &saman::Blocking,
         candidates: Vec<(AttemptKey, resize::Sized)>,
         ours: &[RunningJob],
     ) {

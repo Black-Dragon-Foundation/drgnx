@@ -224,14 +224,6 @@ pub(crate) fn run_blocking(
     draugr::run(b, spec, timeout)
 }
 
-/// [`run_blocking`] for an async caller.
-pub(crate) async fn run_blocking_async(
-    spec: draugr::Spec,
-    timeout: Duration,
-) -> std::io::Result<draugr::Output> {
-    draugr::run_async(spec, timeout).await
-}
-
 fn first_line(text: &str) -> Option<&str> {
     text.lines().find(|l| !l.is_empty())
 }
