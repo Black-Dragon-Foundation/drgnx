@@ -98,6 +98,18 @@ fn intake_doc(
     if events.is_empty() && pos == from {
         return Ok(sum);
     }
+    // the records that are rows already (a pass that did not move the position reads them again) are not told again,
+    // and an event that was quarantined is not taken when a later pass reads it again
+    let known: Vec<BadRecord> = st.quarantined(root, doc)?;
+    let (events, at): (Vec<Event>, Vec<(u32, u64)>) = events
+        .into_iter()
+        .zip(at)
+        .filter(|(_, (segment, offset))| {
+            !known
+                .iter()
+                .any(|k| k.segment == *segment && k.offset == *offset)
+        })
+        .unzip();
     let place: HashMap<EventId, (u32, u64)> = events
         .iter()
         .map(|e| e.id)
@@ -143,8 +155,6 @@ fn intake_doc(
     // an event that is not waiting any more (it landed, or it was quarantined) needs no time kept
     seen.retain(|k, _| k.0 != root || k.1 != doc || waiting.contains(&k.2));
     drop(seen);
-    // the records that are rows already (a pass that did not move the position reads them again) are not told again
-    let known: Vec<BadRecord> = st.quarantined(root, doc)?;
     let fresh: Vec<Quarantined> = bad
         .iter()
         .filter(|b| !known.contains(b))
