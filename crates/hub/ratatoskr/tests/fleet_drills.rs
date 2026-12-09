@@ -1302,18 +1302,40 @@ mod drill {
     }
 
     /// The other hub's job and its reservation on r1 go at the end of the row, failed or not: a live one would stand
-    /// in the next rows' ladders. It is made on the row's entry thread, outside its runtime, and holds its token: its drop
-    /// runs there, after the runtime ended (or as the row's panic leaves it).
-    struct OtherHubGoes<'a>(&'a saman::Blocking);
+    /// in the next rows' ladders. The row ends it ([`OtherHubGoes::end`]) after its runtime ended. A row that fails
+    /// drops it unended: the drop cleans up on that panic path only (it runs on the row's entry thread, outside the
+    /// runtime, as the panic leaves it); an unended guard on the normal path is a bug of the row, and fails it.
+    struct OtherHubGoes {
+        ended: bool,
+    }
 
-    impl Drop for OtherHubGoes<'_> {
-        fn drop(&mut self) {
+    impl OtherHubGoes {
+        fn clean(b: &saman::Blocking) {
             ssh(
-                self.0,
+                b,
                 "r1",
                 "systemctl --user stop dr-other-hub; \
                  rm -f $XDG_RUNTIME_DIR/forseti/reservations/drgnx-hub-other.xother-1.json",
             );
+        }
+
+        /// The row's end: the other hub's job and its reservation gone.
+        fn end(mut self, b: &saman::Blocking) {
+            Self::clean(b);
+            self.ended = true;
+        }
+    }
+
+    impl Drop for OtherHubGoes {
+        fn drop(&mut self) {
+            if self.ended {
+                return;
+            }
+            if std::thread::panicking() {
+                annall::done(saman::entry(Self::clean), "the other hub's cleanup");
+            } else {
+                panic!("OtherHubGoes dropped without its end");
+            }
         }
     }
 
@@ -1325,7 +1347,7 @@ mod drill {
     #[ignore = "fleet"]
     fn ladder_beside_another_hub_acts_by_the_counting_rule() {
         saman::entry(|b| {
-        let _gone = OtherHubGoes(b);
+        let gone = OtherHubGoes { ended: false };
             saman::Executor::new(2).unwrap().block_on(async move {
         let mut d = Drill::new(b, "ladder2", "r1", "workstation");
         d.link().await;
@@ -1373,7 +1395,8 @@ mod drill {
             "{result}"
         );
         d.end(b).await;
-        })
+        });
+        gone.end(b);
         })
         .unwrap()
     }
@@ -1494,24 +1517,42 @@ mod drill {
         std::fs::remove_file(&file).unwrap();
     }
 
-    /// Puts linger back on when a row that turned it off fails before it did so itself. Made on the row's entry thread
-    /// with its token, as [`OtherHubGoes`].
-    struct LingerBack<'a>(&'a saman::Blocking);
+    /// Puts linger back on when a row that turned it off fails before it did so itself. On the normal path the row
+    /// turns linger on again itself and ends the guard ([`LingerBack::end`], no work); a row that fails drops it
+    /// unended, and the drop puts linger back on that panic path only (on the row's entry thread, outside the
+    /// runtime). An unended guard on the normal path is a bug of the row, and fails it.
+    struct LingerBack {
+        ended: bool,
+    }
 
-    impl Drop for LingerBack<'_> {
-        fn drop(&mut self) {
-            if !std::thread::panicking() {
-                return;
-            }
+    impl LingerBack {
+        fn end(mut self) {
+            self.ended = true;
+        }
+
+        fn put_back(b: &saman::Blocking) {
             let share = PathBuf::from(std::env::var("DRGNX_FLEET_SHARE").unwrap());
             annall::done(
                 std::fs::remove_file(share.join("disable-linger")),
                 "std::fs::remove_file",
             );
             annall::done(
-                eitri::fs::write(self.0, share.join("enable-linger"), b""),
+                eitri::fs::write(b, share.join("enable-linger"), b""),
                 "eitri::fs::write",
             );
+        }
+    }
+
+    impl Drop for LingerBack {
+        fn drop(&mut self) {
+            if self.ended {
+                return;
+            }
+            if std::thread::panicking() {
+                annall::done(saman::entry(Self::put_back), "linger put back");
+            } else {
+                panic!("LingerBack dropped without its end");
+            }
         }
     }
 
@@ -1523,7 +1564,7 @@ mod drill {
     #[ignore = "fleet"]
     fn linger_removed_between_two_hellos() {
         saman::entry(|b| {
-            let _back = LingerBack(b);
+            let back = LingerBack { ended: false };
             saman::Executor::new(2).unwrap().block_on(async move {
                 let mut d = Drill::new(b, "nolinger", "r1", "dedicated");
                 d.link().await;
@@ -1556,7 +1597,8 @@ mod drill {
                     ),
                 );
                 d.end(b).await;
-            })
+            });
+            back.end();
         })
         .unwrap()
     }

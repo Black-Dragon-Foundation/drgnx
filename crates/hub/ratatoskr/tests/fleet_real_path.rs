@@ -247,5 +247,6 @@ fn a_check_runs_on_a_real_runner_through_the_cli() {
     assert_eq!(ran.len(), 1, "one job ran on rone: {:?}", store.jobs());
     let end = ran[0].phase.ended().expect("the job ended");
     assert_eq!(end.verdict, forseti::Verdict::Pass, "{:?}", ran[0].phase);
+    hub.end(b);
 }).unwrap();
 }
