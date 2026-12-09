@@ -705,9 +705,9 @@ fn label_and_link_need_no_ver() {
 fn concurrent_label_adds_lose_none() {
     saman::block_on_current(async {
         use crate::project::{self, ProjectRef};
-        use crate::store::{CoordDb, CoordError};
+        use crate::store::CoordError;
         let dir = tempfile::tempdir().unwrap();
-        let db = CoordDb::spawn(dir.path().join("work.db"));
+        let db = crate::store::tests::coord_at(dir.path().join("work.db")).await;
         let root = ProjectRef::fixture(
             dir.path().join("alpha").to_str().unwrap(),
             "alpha",

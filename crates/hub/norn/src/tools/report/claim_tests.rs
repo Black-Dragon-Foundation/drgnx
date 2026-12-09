@@ -84,7 +84,7 @@ async fn test_events(db: &CoordDb) -> Vec<Value> {
 fn report_test_without_a_run_record_satisfies_no_gate() {
     saman::block_on_current(async {
         let dir = tempfile::tempdir().unwrap();
-        let db = CoordDb::spawn(dir.path().join("work.db"));
+        let db = crate::store::tests::coord_at(dir.path().join("work.db")).await;
         let coord = Arc::new(Coord::new(db.clone(), Arc::new(NoHub)));
         db.write(hub(), |tx| {
             entity::create(tx, new("task:t1", "task"))?;

@@ -9,7 +9,6 @@ use mimir::ToolResult;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::store::CoordDb;
 use crate::tools::{Coord, Hub, SessionRow};
 
 struct NoHub;
@@ -49,10 +48,10 @@ async fn call(ctx: &super::super::Ctx, name: &str, args: Value) -> Result<Value,
     }
 }
 
-fn world(b: &saman::Blocking) -> (tempfile::TempDir, super::super::Ctx) {
+async fn world() -> (tempfile::TempDir, super::super::Ctx) {
     let dir = tempfile::tempdir().unwrap();
     let coord = Coord::new(
-        CoordDb::spawn(b, dir.path().join("work.db")),
+        crate::store::tests::coord_at(dir.path().join("work.db")).await,
         Arc::new(NoHub),
     );
     (dir, (Arc::new(coord), me()))
@@ -74,7 +73,7 @@ fn memory(name: &str, extra: Value) -> Value {
 #[test]
 fn an_agents_memory_is_a_fact_and_a_rule_needs_words() {
     saman::block_on_current(async {
-        let (_d, ctx) = world();
+        let (_d, ctx) = world().await;
         let fact = call(
             &ctx,
             "memory_write",
@@ -105,7 +104,7 @@ fn an_agents_memory_is_a_fact_and_a_rule_needs_words() {
 #[test]
 fn a_lean_body_and_an_identity_argument_are_refused() {
     saman::block_on_current(async {
-        let (_d, ctx) = world();
+        let (_d, ctx) = world().await;
         let e = call(
             &ctx,
             "memory_write",
@@ -124,7 +123,7 @@ fn a_lean_body_and_an_identity_argument_are_refused() {
 #[test]
 fn a_candidate_waits_for_the_user_and_is_not_confirmed_by_an_agent() {
     saman::block_on_current(async {
-        let (_d, ctx) = world();
+        let (_d, ctx) = world().await;
         let c = call(
             &ctx,
             "memory_write",
@@ -147,7 +146,7 @@ fn a_candidate_waits_for_the_user_and_is_not_confirmed_by_an_agent() {
 #[test]
 fn a_forgotten_memory_keeps_its_history_and_a_reason() {
     saman::block_on_current(async {
-        let (_d, ctx) = world();
+        let (_d, ctx) = world().await;
         let w = call(&ctx, "memory_write", memory("old", json!({})))
             .await
             .unwrap();
@@ -197,7 +196,7 @@ fn research_and_recall_tools_are_in_the_outside_list_and_recall_needs_the_hub() 
         assert!(names.iter().any(|x| x == n), "{n} is not served");
     }
     saman::block_on_current(async {
-        let (_d, ctx) = world();
+        let (_d, ctx) = world().await;
         let e = call(&ctx, "memory_recall", json!({"query": "slot queue"}))
             .await
             .unwrap_err();
