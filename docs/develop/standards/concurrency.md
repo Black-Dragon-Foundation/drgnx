@@ -85,6 +85,10 @@ async task has none:
   for `Drop` and for messages that must not wait. A tell after the thread ended is dropped, with a debug line.
 - The thread calls `inbox.batch(max)`: one blocking take, then only what is already queued. There is no timed wait, so a
   test fills the mailbox first and the batch is the same each run.
+- A job the owner runs gets the OWNER thread's token, never the caller's: the job type takes `&saman::Blocking` first
+  (`ratatoskr::streams`' `Job = Box<dyn FnOnce(&saman::Blocking, &mut Store) + Send>`, so `Service::call(|b, st| …)`;
+  the hang record thread's sink `FnMut(&saman::Blocking, Out)`). The same holds for a callback that runs on a blocking
+  thread (einherjar's pair-write `Record`: `FnOnce(&saman::Blocking, &Path, &[u8])`).
 - Each message carries the wait hook's guard from its send (`saman::wait`); `Batch::holds` gives them back, and the
   owner drops them when the work the batch causes is done, so a test clock's barrier waits for all of it.
 - `OwnerReport` (atomics: phase, since, depth, oldest wait, last batch, batch count) is what `debug stacks` reads. Its

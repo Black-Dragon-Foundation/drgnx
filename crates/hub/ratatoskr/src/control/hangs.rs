@@ -46,14 +46,18 @@ impl Hangs {
     /// The count in `<state_dir>/hang-restarts`, read now, written behind by a thread of its own.
     pub fn start(b: &saman::Blocking, state_dir: &Path) -> Hangs {
         let dir = state_dir.to_path_buf();
-        let times = read(&dir.join("hang-restarts"));
-        Hangs::with_sink(times, move |out| write_out(b, &dir, out))
+        let times = read(b, &dir.join("hang-restarts"));
+        Hangs::with_sink(times, move |b, out| write_out(b, &dir, out))
     }
 
-    /// A count that starts as TIMES, whose changes go to SINK on the record thread (a test holds it).
-    pub fn with_sink(times: Vec<u64>, mut sink: impl FnMut(Out) + Send + 'static) -> Hangs {
+    /// A count that starts as TIMES, whose changes go to SINK on the record thread (a test holds it), with that
+    /// thread's token.
+    pub fn with_sink(
+        times: Vec<u64>,
+        mut sink: impl FnMut(&saman::Blocking, Out) + Send + 'static,
+    ) -> Hangs {
         let (out, rx) = sync_channel(WAITING);
-        let spawned = saman::spawn_thread("hub-control-record", move |_b| serve(rx, &mut sink));
+        let spawned = saman::spawn_thread("hub-control-record", move |b| serve(b, rx, &mut sink));
         if let Err(e) = spawned {
             tracing::warn!("the hang record thread did not start: {e}");
         }
@@ -104,21 +108,23 @@ impl Hangs {
 }
 
 /// The record thread's loop: the newest list wins over the lists that waited behind it.
-fn serve(rx: Receiver<Out>, sink: &mut impl FnMut(Out)) {
+fn serve(b: &saman::Blocking, rx: Receiver<Out>, sink: &mut impl FnMut(&saman::Blocking, Out)) {
     while let Ok(mut out) = rx.recv() {
         while let Ok(next) = rx.try_recv() {
             if matches!((&out, &next), (Out::Times(_), Out::Times(_))) {
                 out = next;
             } else {
-                sink(std::mem::replace(&mut out, next));
+                sink(b, std::mem::replace(&mut out, next));
             }
         }
-        sink(out);
+        sink(b, out);
     }
 }
 
-fn read(path: &Path) -> Vec<u64> {
-    eitri::read_string(path, CAP)
+fn read(b: &saman::Blocking, path: &Path) -> Vec<u64> {
+    eitri::fs::read_capped(b, path, CAP)
+        .ok()
+        .and_then(|v| String::from_utf8(v).ok())
         .unwrap_or_default()
         .lines()
         .filter_map(|l| l.trim().parse().ok())
@@ -146,7 +152,7 @@ mod tests {
     #[test]
     fn the_count_changes_while_the_record_thread_is_held() {
         let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
-        let mut hangs = Hangs::with_sink(vec![100], move |_out| {
+        let mut hangs = Hangs::with_sink(vec![100], move |_b, _out| {
             // the first request waits here, as a disk that does not answer
             saman::delivered(hold_rx.recv(), "test: the hold");
         });
@@ -166,7 +172,7 @@ mod tests {
     #[test]
     fn a_full_record_channel_never_holds_the_control_thread() {
         let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
-        let mut hangs = Hangs::with_sink(Vec::new(), move |_out| {
+        let mut hangs = Hangs::with_sink(Vec::new(), move |_b, _out| {
             saman::delivered(hold_rx.recv(), "test: the hold");
         });
         let (done_tx, done) = std::sync::mpsc::channel::<usize>();

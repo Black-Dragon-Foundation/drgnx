@@ -31,7 +31,7 @@ pub trait DiskSource: Send + Sync {
     /// `streams`, `records`, `recordings`.
     fn name(&self) -> &'static str;
     /// Its items now, sized lazily (an `st_blocks` walk).
-    fn items(&self, now: u64) -> villa::Result<Vec<DiskItem>>;
+    fn items(&self, b: &saman::Blocking, now: u64) -> villa::Result<Vec<DiskItem>>;
     /// True: keep it (a pin of the source's own).
     fn live(&self, b: &saman::Blocking, id: &str) -> bool;
     /// Removes item ID under the source's own root (`eitri`, no link followed): the bytes freed; `Kind::Refused` when
@@ -533,7 +533,7 @@ impl DiskRegister {
     ) -> Vec<Evicted> {
         let mut owned: Vec<(DiskItem, usize)> = Vec::new();
         for (n, s) in self.sources.iter().enumerate() {
-            match s.items(now) {
+            match s.items(b, now) {
                 Ok(items) => owned.extend(items.into_iter().map(|i| (i, n))),
                 Err(e) => tracing::warn!("runners: the disk source {}: {e}", s.name()),
             }
@@ -1240,7 +1240,7 @@ mod tests {
         fn name(&self) -> &'static str {
             "records"
         }
-        fn items(&self, _now: u64) -> villa::Result<Vec<DiskItem>> {
+        fn items(&self, _b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
             Ok(vec![
                 item("records:kept", ItemKind::RecordsBackup, 9 * DAY),
                 item("records:old", ItemKind::RecordsBackup, 9 * DAY),

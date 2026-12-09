@@ -157,9 +157,9 @@ pub(crate) async fn take(f: &Front, id: i64) -> Option<Plan> {
 /// kept on the revert's row and listed in its `kept_patches`, never applied.  The returned-patch path (the job layer's
 /// `take_back`) asks this before it applies anything (a patch after the revert is refused anyway: its files are not
 /// what the runner changed).
-pub(crate) fn patch_returned(f: &Front, sid: &str, job: &str) -> bool {
+pub(crate) fn patch_returned(b: &saman::Blocking, f: &Front, sid: &str, job: &str) -> bool {
     crate::streams::service_of(f)
-        .is_some_and(|svc| crate::streams::revert::hold_patch(&svc, sid, job))
+        .is_some_and(|svc| crate::streams::revert::hold_patch(b, &svc, sid, job))
 }
 
 /// The worktree a revert holds, given back when it ends.

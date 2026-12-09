@@ -595,7 +595,7 @@ pub(super) fn usage_cost_total(update: &Value) -> Option<f64> {
 pub(super) async fn newest_record(ctx: &StepCtx, end: f64, step: Option<i64>) -> Option<i64> {
     let hubs = ctx.history.clone()?;
     let (cwd, sid) = (ctx.cwd.clone(), ctx.session.clone());
-    crate::clock::blocking(move |b| hubs.of_tree(b, &cwd)?.newest_caused(&sid, end, step))
+    crate::clock::blocking(move |b| hubs.of_tree(b, &cwd)?.newest_caused(b, &sid, end, step))
         .await
         .ok()
         .flatten()

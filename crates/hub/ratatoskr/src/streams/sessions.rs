@@ -232,7 +232,7 @@ impl TreeHistory for InTree {
             },
         );
         let task = task_of(&cause);
-        self.svc.call_sync(move |b, st| -> villa::Result<()> {
+        self.svc.call_sync(b2, move |b, st| -> villa::Result<()> {
             let s = st.stream_for(task, &branch)?;
             let w = agent_writer(st, &who)?;
             let mut rest = Vec::new();
@@ -240,7 +240,7 @@ impl TreeHistory for InTree {
                 if !st.paths(s)?.contains_key(&p) {
                     let base = if before {
                         std::fs::File::open(&root).ok().and_then(|dir| {
-                            eitri::read_regular(b2, dir.as_fd(), &p, 64 << 20)
+                            eitri::read_regular(b, dir.as_fd(), &p, 64 << 20)
                                 .ok()
                                 .and_then(|b| String::from_utf8(b).ok())
                         })
@@ -266,15 +266,21 @@ impl TreeHistory for InTree {
                 seen: &seen,
                 cause: &cause,
             };
-            bru::ingest_dir(b2, st, s, &root, &rest, by)?;
+            bru::ingest_dir(b, st, s, &root, &rest, by)?;
             Ok(())
         })?
     }
 
-    fn newest_caused(&self, sid: &str, _end: f64, step: Option<i64>) -> Option<i64> {
+    fn newest_caused(
+        &self,
+        b2: &saman::Blocking,
+        sid: &str,
+        _end: f64,
+        step: Option<i64>,
+    ) -> Option<i64> {
         let (sid, step) = (sid.to_owned(), step.map(|n| n.to_string()));
         self.svc
-            .call_sync(move |b, st| -> villa::Result<Option<i64>> {
+            .call_sync(b2, move |b, st| -> villa::Result<Option<i64>> {
                 let mut newest: Option<(u64, usize)> = None;
                 for stream in st.streams()? {
                     for t in st.takes(stream.id)? {
@@ -294,18 +300,24 @@ impl TreeHistory for InTree {
             .ok()?
     }
 
-    fn boundary(&self, _now: f64) -> villa::Result<i64> {
+    fn boundary(&self, b2: &saman::Blocking, _now: f64) -> villa::Result<i64> {
         let branch = self.branch.clone();
-        let len = self.svc.call_sync(move |b, st| -> villa::Result<usize> {
-            let s = st.trunk(&branch)?;
-            st.list_len(s)
-        })??;
+        let len = self
+            .svc
+            .call_sync(b2, move |b, st| -> villa::Result<usize> {
+                let s = st.trunk(&branch)?;
+                st.list_len(s)
+            })??;
         i64::try_from(len).map_err(|_| villa::Error::internal("a stream list is longer than i64"))
     }
 
-    fn changes_since(&self, since: i64) -> villa::Result<(String, Vec<String>)> {
+    fn changes_since(
+        &self,
+        b2: &saman::Blocking,
+        since: i64,
+    ) -> villa::Result<(String, Vec<String>)> {
         let (branch, len) = (self.branch.clone(), usize::try_from(since).unwrap_or(0));
-        self.svc.call_sync(move |b, st| -> villa::Result<_> {
+        self.svc.call_sync(b2, move |b, st| -> villa::Result<_> {
             let s = st.trunk(&branch)?;
             let (then, now) = (st.version_at(s, len)?, st.stream_version(s)?);
             let (mut diff, mut tracked) = (String::new(), Vec::new());
@@ -354,13 +366,13 @@ impl TreeHistory for InTree {
         };
         let task = task_of(&cause);
         let root = self.root.clone();
-        let done = self.svc.call_sync(move |b, st| -> villa::Result<()> {
+        let done = self.svc.call_sync(b2, move |b, st| -> villa::Result<()> {
             let s = st.stream_for(task, &branch)?;
             // a file the stream does not have yet but the disk has: its text is the base the agent's write changes, so
             // the unchanged lines are no one's and the change is a change
             if !st.paths(s)?.contains_key(&rel) {
                 let base = std::fs::File::open(&root).ok().and_then(|dir| {
-                    eitri::read_regular(b2, dir.as_fd(), &rel, 64 << 20)
+                    eitri::read_regular(b, dir.as_fd(), &rel, 64 << 20)
                         .ok()
                         .and_then(|b| String::from_utf8(b).ok())
                 });

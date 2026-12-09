@@ -141,9 +141,9 @@ pub(crate) async fn held(svc: &Service, id: i64) -> Vec<String> {
 
 /// A runner returned job `job`'s patch for session `sid`: kept on the row of its running revert, in the same transition
 /// that notes it (so a restart loses none). Whether a revert of the session runs; then the patch is never applied.
-pub(crate) fn hold_patch(svc: &Service, sid: &str, job: &str) -> bool {
+pub(crate) fn hold_patch(b2: &saman::Blocking, svc: &Service, sid: &str, job: &str) -> bool {
     let (sid, job) = (sid.to_owned(), job.to_owned());
-    let held = svc.call_sync(move |b, st| -> villa::Result<bool> {
+    let held = svc.call_sync(b2, move |b, st| -> villa::Result<bool> {
         let Some(row) = st.revert_running_of(&sid)? else {
             return Ok(false);
         };

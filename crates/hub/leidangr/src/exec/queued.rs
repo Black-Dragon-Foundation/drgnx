@@ -826,7 +826,7 @@ impl Inner {
                 let patch = crate::runners::queue::returned_file(&dir, "patch", "");
                 let held = match (&history, &session) {
                     (Some(history), Some(sid)) if patch.metadata().is_ok_and(|m| m.len() > 0) => {
-                        history.patch_returned(sid, &id)
+                        history.patch_returned(b, sid, &id)
                     }
                     _ => false,
                 };

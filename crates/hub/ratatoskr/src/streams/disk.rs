@@ -138,50 +138,51 @@ impl DiskSource for StreamsSource {
         "streams"
     }
 
-    fn items(&self, _now: u64) -> villa::Result<Vec<DiskItem>> {
+    fn items(&self, b2: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
         let svc = self.service.clone();
-        self.service.call_sync(move |b, st| -> villa::Result<_> {
-            let mut out = Vec::new();
-            for (s, state) in st.worktrees()? {
-                let dir = svc.worktree_path(s);
-                let Ok(md) = std::fs::symlink_metadata(&dir) else {
-                    continue;
-                };
-                let diff = unlogged(b, st, s, &dir)?;
-                match (&state, diff.is_empty()) {
-                    (WorktreeState::Materialised { .. }, false) => {
-                        let since = st.stream_version(s)?;
-                        st.worktree_event(s, &WtEvent::SawUnlogged { paths: diff, since })?;
+        self.service
+            .call_sync(b2, move |b, st| -> villa::Result<_> {
+                let mut out = Vec::new();
+                for (s, state) in st.worktrees()? {
+                    let dir = svc.worktree_path(s);
+                    let Ok(md) = std::fs::symlink_metadata(&dir) else {
+                        continue;
+                    };
+                    let diff = unlogged(b, st, s, &dir)?;
+                    match (&state, diff.is_empty()) {
+                        (WorktreeState::Materialised { .. }, false) => {
+                            let since = st.stream_version(s)?;
+                            st.worktree_event(s, &WtEvent::SawUnlogged { paths: diff, since })?;
+                        }
+                        (WorktreeState::Unlogged { .. }, true) => {
+                            st.worktree_event(s, &WtEvent::Settled)?;
+                        }
+                        _ => {}
                     }
-                    (WorktreeState::Unlogged { .. }, true) => {
-                        st.worktree_event(s, &WtEvent::Settled)?;
-                    }
-                    _ => {}
+                    out.push(item(
+                        worktree_id(s),
+                        ItemKind::StreamWorktree,
+                        tree_bytes(&dir),
+                        Some(&md),
+                    ));
                 }
                 out.push(item(
-                    worktree_id(s),
-                    ItemKind::StreamWorktree,
-                    tree_bytes(&dir),
-                    Some(&md),
+                    LOG_ID.into(),
+                    ItemKind::StreamLog,
+                    st.log_bytes()?,
+                    None,
                 ));
-            }
-            out.push(item(
-                LOG_ID.into(),
-                ItemKind::StreamLog,
-                st.log_bytes()?,
-                None,
-            ));
-            Ok(out)
-        })?
+                Ok(out)
+            })?
     }
 
-    fn live(&self, _b: &saman::Blocking, id: &str) -> bool {
+    fn live(&self, b2: &saman::Blocking, id: &str) -> bool {
         let Some(s) = stream_of(id) else {
             // the log store, and anything this source does not know: kept
             return true;
         };
         self.service
-            .call_sync(move |b, st| -> villa::Result<bool> {
+            .call_sync(b2, move |b, st| -> villa::Result<bool> {
                 let open = st.stream_is_open(s)?;
                 let state = st.worktree_state(s)?;
                 Ok(match state {
@@ -194,32 +195,33 @@ impl DiskSource for StreamsSource {
             .unwrap_or(true)
     }
 
-    fn remove(&self, _b: &saman::Blocking, id: &str) -> villa::Result<u64> {
+    fn remove(&self, b2: &saman::Blocking, id: &str) -> villa::Result<u64> {
         let Some(s) = stream_of(id) else {
             return Err(villa::Error::refused(format!(
                 "{id} is not removed: the log store is the truth of every stream"
             )));
         };
         let svc = self.service.clone();
-        self.service.call_sync(move |b, st| -> villa::Result<u64> {
-            let open = st.stream_is_open(s)?;
-            if !st.worktree_state(s)?.evictable(open) {
-                return Err(villa::Error::refused(format!(
-                    "the worktree of stream {} is in use or holds edits the log has not: kept",
-                    s.0
-                )));
-            }
-            let why = if open {
-                DropWhy::Evicted
-            } else {
-                DropWhy::StreamEnded
-            };
-            st.worktree_event(s, &WtEvent::Drop(why))?;
-            let dir = svc.worktree_path(s);
-            match (dir.parent(), dir.file_name().and_then(|n| n.to_str())) {
-                (Some(root), Some(name)) => remove_tree(root, name),
-                _ => Ok(0),
-            }
-        })?
+        self.service
+            .call_sync(b2, move |b, st| -> villa::Result<u64> {
+                let open = st.stream_is_open(s)?;
+                if !st.worktree_state(s)?.evictable(open) {
+                    return Err(villa::Error::refused(format!(
+                        "the worktree of stream {} is in use or holds edits the log has not: kept",
+                        s.0
+                    )));
+                }
+                let why = if open {
+                    DropWhy::Evicted
+                } else {
+                    DropWhy::StreamEnded
+                };
+                st.worktree_event(s, &WtEvent::Drop(why))?;
+                let dir = svc.worktree_path(s);
+                match (dir.parent(), dir.file_name().and_then(|n| n.to_str())) {
+                    (Some(root), Some(name)) => remove_tree(root, name),
+                    _ => Ok(0),
+                }
+            })?
     }
 }

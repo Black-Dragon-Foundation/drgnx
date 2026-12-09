@@ -96,9 +96,9 @@ impl ReturnedHistory for Histories {
         .map_err(|e| e.to_string())
     }
 
-    fn patch_returned(&self, sid: &str, job: &str) -> bool {
+    fn patch_returned(&self, b: &saman::Blocking, sid: &str, job: &str) -> bool {
         self.front()
-            .is_some_and(|f| crate::undo::revert::patch_returned(&f, sid, job))
+            .is_some_and(|f| crate::undo::revert::patch_returned(b, &f, sid, job))
     }
 }
 

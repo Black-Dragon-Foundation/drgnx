@@ -161,7 +161,7 @@ impl DiskSource for RecordsSource {
         "records"
     }
 
-    fn items(&self, _now: u64) -> villa::Result<Vec<DiskItem>> {
+    fn items(&self, _b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
         let mut out = Vec::new();
         for e in entries(&self.records_dir())? {
             let (path, name) = (e.path(), e.file_name());
@@ -409,7 +409,7 @@ impl DiskSource for RecordingsSource {
         "recordings"
     }
 
-    fn items(&self, _now: u64) -> villa::Result<Vec<DiskItem>> {
+    fn items(&self, _b: &saman::Blocking, _now: u64) -> villa::Result<Vec<DiskItem>> {
         let recs = self.recordings()?;
         self.record_runs(&recs);
         Ok(recs

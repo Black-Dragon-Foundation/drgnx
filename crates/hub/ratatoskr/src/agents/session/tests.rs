@@ -63,11 +63,13 @@ async fn streams_in(
     Arc<crate::streams::Service>,
     Arc<dyn einherjar::history::EditHistory>,
 ) {
+    let at = dir.join("streams");
     let svc = Arc::new(
-        crate::streams::Service::open(
-            &dir.join("streams"),
-            straumr::Bus::new(straumr::Limits::default()),
-        )
+        crate::clock::blocking(move |b| {
+            crate::streams::Service::open(b, &at, straumr::Bus::new(straumr::Limits::default()))
+        })
+        .await
+        .unwrap()
         .unwrap(),
     );
     svc.open_project(work, "main").await.unwrap();
@@ -109,16 +111,22 @@ fn an_edit_step_anchors_the_history_record_of_its_write() {
             session: Some("a1".into()),
             ..Default::default()
         };
-        let tree = sessions
-            .of_tree(&work)
-            .expect("a checkout the editor opened");
-        tree.on_agent_write("a.txt", b"one\ntwo\n", "a1", cause, 10.5)
-            .unwrap();
-        let made = tree
-            .newest_caused("a1", 11.0, None)
-            .expect("the write is a take of the session");
+        let (sessions, at, db_file) = (sessions.clone(), work.clone(), dir.path().join("work.db"));
+        let (made, db) = crate::clock::blocking(move |b| {
+            let tree = sessions
+                .of_tree(b, &at)
+                .expect("a checkout the editor opened");
+            tree.on_agent_write(b, "a.txt", b"one\ntwo\n", "a1", cause, 10.5)
+                .unwrap();
+            let made = tree
+                .newest_caused(b, "a1", 11.0, None)
+                .expect("the write is a take of the session");
+            (made, norn::store::CoordDb::spawn(b, db_file))
+        })
+        .await
+        .unwrap();
         let writer = crate::coord::Writer {
-            db: norn::store::CoordDb::spawn(dir.path().join("work.db")),
+            db,
             signals: Arc::new(crate::coord::Signals::default()),
         };
         let (bus, mut seen) = tokio::sync::broadcast::channel(16);

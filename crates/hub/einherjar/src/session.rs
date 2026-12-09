@@ -1545,7 +1545,7 @@ impl Session {
     async fn history_boundary(&self) -> Option<i64> {
         let (hubs, cwd) = (self.history.clone()?, self.cwd.clone());
         let now = crate::clock::wall_secs();
-        crate::clock::blocking(move |b| hubs.of_tree(b, &cwd).map(|hub| hub.boundary(now)))
+        crate::clock::blocking(move |b| hubs.of_tree(b, &cwd).map(|hub| hub.boundary(b, now)))
             .await
             .ok()??
             .map_err(|e| tracing::info!(sid = self.id, "no history boundary for the hold: {e}"))
@@ -1560,7 +1560,7 @@ impl Session {
         };
         let cwd = self.cwd.clone();
         match crate::clock::blocking(move |b| {
-            hubs.of_tree(b, &cwd).map(|hub| hub.changes_since(op))
+            hubs.of_tree(b, &cwd).map(|hub| hub.changes_since(b, op))
         })
         .await
         {

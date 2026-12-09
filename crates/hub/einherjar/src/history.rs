@@ -46,11 +46,21 @@ pub trait TreeHistory: Send + Sync {
         end: f64,
     ) -> villa::Result<()>;
     /// The newest record session SID caused at or before END; with STEP, only one that step caused.
-    fn newest_caused(&self, sid: &str, end: f64, step: Option<i64>) -> Option<i64>;
+    fn newest_caused(
+        &self,
+        b: &saman::Blocking,
+        sid: &str,
+        end: f64,
+        step: Option<i64>,
+    ) -> Option<i64>;
     /// The boundary of a hold at NOW: the record the user's changes are read from.
-    fn boundary(&self, now: f64) -> villa::Result<i64>;
+    fn boundary(&self, b: &saman::Blocking, now: f64) -> villa::Result<i64>;
     /// The user's changes since record SINCE in the files the editor tracks, and those files.
-    fn changes_since(&self, since: i64) -> villa::Result<(String, Vec<String>)>;
+    fn changes_since(
+        &self,
+        b: &saman::Blocking,
+        since: i64,
+    ) -> villa::Result<(String, Vec<String>)>;
     /// The cause the next batch of an open buffer's editor carries.
     fn note_cause(&self, cause: spor::Cause);
     /// The agent's write of BYTES to REL, recorded before it lands: one record of session SID caused by CAUSE.

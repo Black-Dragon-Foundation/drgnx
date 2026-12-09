@@ -1336,7 +1336,7 @@ A revert takes an agent's work back to one of its steps: the files, the decision
   a failed commit is reported and the record cleared. A crash forgets the revert; the next start finishes it from the
   pending record (`Files` on, each step idempotent). A message or a Stop sent meanwhile is the turn core's (queued or
   held until the reattach); the cancelled turn's answer changes nothing; a runner's patch returned meanwhile is kept
-  on its job, never applied: the returned-patch path asks `history::revert::patch_returned(front, sid, job)` first,
+  on its job, never applied: the returned-patch path asks `history::revert::patch_returned(b, front, sid, job)` first (on the take-back's blocking thread),
   which is true while the session's revert runs, and the job is listed in `Applied.kept_patches`. Every order of these
   is tested with skuld, composed with the turn and origin cores; the steps on a live session of the mock agent, a
   hub stopped after a step and a second one finishing, are tested with a park hook (test builds only).

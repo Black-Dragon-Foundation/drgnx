@@ -417,7 +417,7 @@ pub trait ReturnedHistory: Send + Sync {
         at: f64,
     ) -> Result<(), String>;
     /// Whether job JOB's patch is held for session SID, whose revert runs now (the revert lists it).
-    fn patch_returned(&self, sid: &str, job: &str) -> bool;
+    fn patch_returned(&self, b: &saman::Blocking, sid: &str, job: &str) -> bool;
 }
 
 impl Default for Hooks {
