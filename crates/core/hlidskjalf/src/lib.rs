@@ -77,6 +77,75 @@ pub struct Stale;
 /// What the build thread hands back: the lines, the MARK sections and the headings found in them.
 type Built = (LineIndex, Vec<Section>, Vec<Section>);
 
+/// A background build reads its text in parts of about this many bytes, and looks for its end between them.
+const BUILD_PART: usize = 1 << 20;
+
+/// TEXT cut after a newline in parts of PART bytes or a little more: every part holds whole lines. A text with no
+/// newline is one part, and an empty text is one empty part.
+fn split_lines(text: &[u8], part: usize) -> Vec<&[u8]> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let from = (start + part).min(text.len());
+        let end = text[from - 1..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(text.len(), |at| from + at);
+        parts.push(&text[start..end]);
+        start = end;
+    }
+    if parts.is_empty() {
+        parts.push(text);
+    }
+    parts
+}
+
+/// What a test sees of the builds: a gate that holds a build before it reads, and the bytes the builds read.
+#[cfg(test)]
+#[derive(Clone, Default)]
+struct BuildProbe {
+    gate: Arc<std::sync::atomic::AtomicBool>,
+    read: Arc<std::sync::atomic::AtomicU64>,
+    /// The build threads that were started and have not ended.
+    alive: Arc<std::sync::atomic::AtomicU64>,
+}
+
+#[cfg(test)]
+impl BuildProbe {
+    /// A build thread starts: counted until the guard ends with the thread.
+    fn launch(&self) -> Launched {
+        self.alive.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Launched(self.clone())
+    }
+
+    fn parsed(&self, bytes: usize) {
+        self.read
+            .fetch_add(bytes as u64, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// A build thread in the probe's count.
+#[cfg(test)]
+struct Launched(BuildProbe);
+
+#[cfg(test)]
+impl Launched {
+    fn wait_for_gate(&self) {
+        while self.0.gate.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for Launched {
+    fn drop(&mut self) {
+        self.0
+            .alive
+            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 /// The host's current character widths (`hlid_set_widths`): a model's lines are built with the snapshot current then.
 static WIDTHS: Mutex<Option<Arc<Widths>>> = Mutex::new(None);
 
@@ -107,6 +176,10 @@ pub struct Model {
     widest: Option<(u64, u32)>,
     idx: Option<LineIndex>,
     building: Option<(JoinHandle<Built>, Vec<Pending>)>,
+    /// The running build's token: another build, or the end of the model, tells it to stop.
+    build_cancel: saman::Cancel,
+    #[cfg(test)]
+    probe: BuildProbe,
     /// The MARK sections' expression, and the sections found with it (kept with the lines: built and edited with them).
     section_re: Option<Regex>,
     sections: Vec<Section>,
@@ -157,6 +230,9 @@ impl Model {
             widest: None,
             idx: None,
             building: None,
+            build_cancel: saman::Cancel::new(),
+            #[cfg(test)]
+            probe: BuildProbe::default(),
             section_re: None,
             sections: Vec::new(),
             heading_re: None,
@@ -185,6 +261,8 @@ impl Model {
     /// Read the text again (lines only: marks, folds and the trail are positions and stay).
     pub fn rebuild(&mut self, buf: &Buffer) {
         let background = buf.len_bytes() >= BACKGROUND_BYTES;
+        // the build that runs reads a text that is gone: it ends, with its copy of it
+        self.build_cancel.cancel();
         self.generation += 1;
         self.text_gen += 1;
         self.widths = widths();
@@ -204,8 +282,28 @@ impl Model {
             let (tw, ws) = (self.tab_width, self.widths.clone());
             let (re, hre) = (self.section_re.clone(), self.heading_re.clone());
             let owned = text.clone();
+            let cancel = saman::Cancel::new();
+            #[cfg(test)]
+            let probe = self.probe.launch();
+            let mine = cancel.clone();
             let h = saman::spawn_thread("hlidskjalf-build", move || {
-                let idx = LineIndex::new(index::parse_with(&[&owned], tw, true, &ws));
+                #[cfg(test)]
+                probe.wait_for_gate();
+                let parts = split_lines(&owned, BUILD_PART);
+                let mut lines = Vec::new();
+                for (n, part) in parts.iter().enumerate() {
+                    // another build began: this one's lines would be dropped, so it ends and frees its copy of the text
+                    if mine.is_cancelled() {
+                        return (LineIndex::new(Vec::new()), Vec::new(), Vec::new());
+                    }
+                    #[cfg(test)]
+                    probe.0.parsed(part.len());
+                    lines.extend(index::parse_with(&[part], tw, n + 1 == parts.len(), &ws));
+                }
+                let idx = LineIndex::new(lines);
+                if mine.is_cancelled() {
+                    return (idx, Vec::new(), Vec::new());
+                }
                 let found = re.map_or_else(Vec::new, |re| sections::scan(&re, &owned, 0));
                 let heads = hre.map_or_else(Vec::new, |re| sections::scan(&re, &owned, 0));
                 (idx, found, heads)
@@ -216,6 +314,7 @@ impl Model {
                 self.sections.clear();
                 self.headings.clear();
                 self.building = Some((h, Vec::new()));
+                self.build_cancel = cancel;
                 return;
             }
         }
@@ -1077,4 +1176,72 @@ fn whole_lines(idx: &LineIndex, f: &Fold, source: u8) -> Option<Fold> {
         depth: 0,
         source,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: pure (memory only; the background builds wait at a gate the test opens).
+    use super::*;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    /// The parts hold whole lines and put the text together again, whatever the cut falls on.
+    #[test]
+    fn the_parts_are_whole_lines_that_make_the_text() {
+        for text in ["", "a", "a\n", "ab\ncd\nef", "\n\n\n", "été\nöl\n"] {
+            for part in 1..8 {
+                let parts = split_lines(text.as_bytes(), part);
+                assert_eq!(parts.concat(), text.as_bytes(), "{text:?} by {part}");
+                let (last, whole) = parts.split_last().unwrap();
+                assert!(
+                    whole.iter().all(|p| p.ends_with(b"\n")),
+                    "{text:?} by {part}"
+                );
+                assert!(!last.is_empty() || text.is_empty());
+            }
+        }
+    }
+
+    /// The lines of a build in parts are the lines of the text in one piece.
+    #[test]
+    fn a_build_in_parts_has_the_lines_of_the_whole() {
+        // over BACKGROUND_BYTES, and so in more than one part
+        let text = "ab\n\tcd\nété\n".repeat(100_000) + "tail";
+        assert!(text.len() > BUILD_PART);
+        let buf = Buffer::from_bytes(text.as_bytes());
+        let mut m = Model::build(&buf, 8);
+        m.poll(true);
+        let whole = index::parse_with(&[text.as_bytes()], 8, true, &widths());
+        let idx = m.index().unwrap();
+        assert_eq!(idx.lines() as usize, whole.len());
+        assert_eq!(idx.line((whole.len() - 1) as _).len, 4);
+    }
+
+    /// A rebuild while a build runs ends that build: no build thread keeps a full copy of a text that nobody will read.
+    /// Four builds are held at the gate; only the last reads.
+    #[test]
+    fn a_new_build_ends_the_one_that_runs() {
+        let text = "line of the text\n".repeat(BACKGROUND_BYTES / 16);
+        assert!(text.len() >= BACKGROUND_BYTES);
+        let buf = Buffer::from_bytes(text.as_bytes());
+        let mut m = Model::build(&buf, 8);
+        // the first build was not held: let it end, then hold the next ones
+        m.poll(true);
+        let probe = m.probe.clone();
+        let before = probe.read.load(SeqCst);
+        probe.gate.store(true, SeqCst);
+        for _ in 0..4 {
+            m.rebuild(&buf);
+        }
+        probe.gate.store(false, SeqCst);
+        m.poll(true);
+        while probe.alive.load(SeqCst) > 0 {
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            probe.read.load(SeqCst) - before,
+            text.len() as u64,
+            "only the last build read the text"
+        );
+        assert!(m.index().is_some_and(|i| i.lines() > 1));
+    }
 }

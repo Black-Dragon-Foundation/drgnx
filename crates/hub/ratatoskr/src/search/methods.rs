@@ -19,6 +19,7 @@
 
 mod models;
 mod serve;
+mod slots;
 mod transfer;
 
 use super::engine_pool::EnginePool;
@@ -83,14 +84,18 @@ struct Open {
 /// `max_user_watches`: the user's inotify budget.
 const MAX_USER_WATCHES: &str = "/proc/sys/fs/inotify/max_user_watches";
 
-type Projects = Arc<tokio::sync::Mutex<HashMap<String, Open>>>;
+/// The open projects, one slot each: a project's open, close or delete holds its own slot, never the others'.
+type Projects = Arc<slots::Slots<Open>>;
 
 /// An install has finished: the open projects are dropped (their embedders are formed again) and each root is opened
 /// again at once, so tier 2 starts with the new engine or model rather than at the next call that names the root.
 async fn reopen(projects: &Projects, front: Option<Weak<Front>>) {
     // each project ends (its store closed and awaited) before any root is opened again: the new project never meets the
     // old connection on the file, whoever still holds a clone of the old one
-    let ended: Vec<Open> = projects.lock().await.drain().map(|(_, o)| o).collect();
+    let mut ended: Vec<Open> = Vec::new();
+    for slot in projects.all().await {
+        ended.extend(slot.lock().await.take());
+    }
     let roots: Vec<PathBuf> = ended
         .iter()
         .map(|o| o.project.root().to_path_buf())
@@ -784,9 +789,11 @@ impl Hub {
     }
 
     /// The open project whose id is ID, without opening one (a reader of its watcher, `search/files`). None when it is
-    /// not open, or while another call holds the list.
+    /// not open (or opening now), or while another call holds the map of slots.
     pub fn opened(&self, id: &str) -> Option<Arc<Project>> {
-        Some(self.projects.try_lock().ok()?.get(id)?.project.clone())
+        let slot = self.projects.find(id)?;
+        let open = slot.try_lock().ok()?;
+        Some(open.as_ref()?.project.clone())
     }
 
     /// How many projects were ended since the hub started (test-hooks: `__test_projects_ended`).
@@ -858,10 +865,12 @@ impl Hub {
             fingerprints.join(","),
             wait.as_deref().unwrap_or_default()
         );
-        let mut open = self.projects.lock().await;
+        // this project's own slot, held for its whole open: no other project waits for it
+        let slot = self.projects.slot(&id).await;
+        let mut open = slot.lock().await;
         // `search.battery-engine` as it is now: a change counts from the next pass of tier 2
         let battery_engine = front.settings.current().loaded.values.search_battery_engine;
-        if let Some(o) = open.get_mut(&id)
+        if let Some(o) = open.as_mut()
             && o.sig == sig
         {
             o.project.set_battery_engine(battery_engine);
@@ -878,7 +887,7 @@ impl Hub {
             .await
             .map_err(unread)?;
         // another base: the old project ends (its store closed and awaited) before the new one opens the file
-        if let Some(old) = open.remove(&id) {
+        if let Some(old) = open.take() {
             old.project.close().await;
         }
         let project = Arc::new(
@@ -916,14 +925,18 @@ impl Hub {
         }));
         // the base checkout's events arm tier 1: it is the watcher's main tree
         let base_root = project.base_root().to_path_buf();
-        let main = match stofn::gitdirs::git_dirs(&base_root) {
-            Some((gitdir, _)) if base_root != real => hrafn::TreeSpec {
+        let at = real.clone();
+        // reads the git files: on the blocking pool, not on a runtime worker
+        let main = clock::blocking(move || match stofn::gitdirs::git_dirs(&base_root) {
+            Some((gitdir, _)) if base_root != at => hrafn::TreeSpec {
                 key: hrafn::MAIN_TREE.into(),
                 root: base_root,
                 gitdir,
             },
-            _ => hrafn::TreeSpec::main(&real),
-        };
+            _ => hrafn::TreeSpec::main(&at),
+        })
+        .await
+        .map_err(internal)?;
         let w2 = watch.clone();
         let added = crate::clock::blocking(move || w2.add_tree(main))
             .await
@@ -978,16 +991,13 @@ impl Hub {
                 }
             }
         });
-        open.insert(
-            id,
-            Open {
-                project: project.clone(),
-                sig,
-                sources: sources_sig,
-                _watch: watch,
-                _watch_state: state,
-            },
-        );
+        *open = Some(Open {
+            project: project.clone(),
+            sig,
+            sources: sources_sig,
+            _watch: watch,
+            _watch_state: state,
+        });
         Ok(project)
     }
 
@@ -2077,8 +2087,13 @@ impl Hub {
     }
 
     async fn typing(&self) {
-        for o in self.projects.lock().await.values() {
-            o.project.note_typing();
+        for slot in self.projects.all().await {
+            // a project that opens now has no typing to note yet, and its call must not wait for the open
+            if let Ok(open) = slot.try_lock()
+                && let Some(o) = open.as_ref()
+            {
+                o.project.note_typing();
+            }
         }
     }
 
@@ -2277,7 +2292,9 @@ impl Hub {
             ));
         }
         // closed first: its tier 2 ends with it
-        let base = match self.projects.lock().await.remove(&id) {
+        let slot = self.projects.slot(&id).await;
+        let mut open = slot.lock().await;
+        let base = match open.take() {
             Some(o) => {
                 let base = o.project.base_root().to_path_buf();
                 o.project.stop().await.map_err(project_error)?;
@@ -2291,6 +2308,7 @@ impl Hub {
         let gone = super::manage::delete_root(&caches, &id, Some(&base))
             .await
             .map_err(internal)?;
+        drop(open);
         let record = json!({
             "root": real, "reason": "the user's search/delete", "at": clock::wall_secs() as i64,
             "bytes": gone.bytes, "vectors": gone.vectors, "packs": gone.packs,

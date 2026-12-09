@@ -222,7 +222,7 @@ fn row_fits(r: &QuantRow, dims: usize) -> bool {
 /// fingerprints this machine's sources and engines can make query vectors for; a pack of another one is refused unless
 /// KEEP_ALL. NOW_MS stamps the holders' refresh.
 pub async fn import(
-    caches: &Caches,
+    caches: &Arc<Caches>,
     file: &Path,
     open: &[HeldStore<'_>],
     known: &[Fingerprint],
@@ -236,7 +236,7 @@ pub async fn import(
 /// of them has is kept, and its history holds the vector; a row of a commit none has is dropped, and a vector only such
 /// rows use stays out, even with KEEP_ALL.
 pub async fn import_with(
-    caches: &Caches,
+    caches: &Arc<Caches>,
     file: &Path,
     open: &[HeldStore<'_>],
     histories: &[&super::history::History],
@@ -367,7 +367,7 @@ pub async fn import_with(
 /// (files under `<state>/code/`) opened for it and closed again, held with no checkout (as the first open of a cache
 /// registers them: never released as gone).
 async fn hold_all(
-    caches: &Caches,
+    caches: &Arc<Caches>,
     cache: &hrafn::VectorCache,
     open: &[HeldStore<'_>],
     now_ms: i64,
@@ -380,17 +380,95 @@ async fn hold_all(
         if open_ids.contains(&id) {
             continue;
         }
-        // opened only to report its keys: nothing here chunks, so no parsers
-        let state = caches.state().to_path_buf();
+        // opened only to report its keys: nothing here chunks, so no parsers. It opens through the caches' registry:
+        // a store that is open already is that one handle, never a second thread on its file
+        let opener = caches.clone();
         let store = joined(
             crate::clock::blocking(move || {
-                CodeStore::open_project(&state, &id, Arc::new(hrafn::chunk::Parsers::text_only()))
+                opener.open_store(&id, Arc::new(hrafn::chunk::Parsers::text_only()))
             })
             .await,
         )??;
         let held = hrafn::hold(&store, cache, Path::new(""), now_ms).await;
-        joined(crate::clock::blocking(move || store.shutdown()).await)?;
+        end_if_sole(store).await?;
         held?;
     }
     Ok(())
+}
+
+/// The sweep ends the store it opened; one another holds (a project opened meanwhile) stays open. True when it ended it.
+async fn end_if_sole(store: Arc<CodeStore>) -> Result<bool, PackError> {
+    match Arc::try_unwrap(store) {
+        Ok(only) => {
+            joined(crate::clock::blocking(move || only.shutdown()).await)?;
+            Ok(true)
+        }
+        Err(_) => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: pure (files in a temp dir).
+    use super::*;
+
+    /// A store the registry holds open, and the caller's `open` list does not name, is reported through that one open
+    /// handle. No second opener runs on its file: that would delete the `building` segment of a merge in flight.
+    #[test]
+    fn the_sweep_reuses_the_open_store_and_opens_no_second() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let caches = Caches::new(dir.path());
+            let store = caches
+                .open_store("proj", Arc::new(hrafn::chunk::Parsers::text_only()))
+                .unwrap();
+            let path = CodeStore::path_of(dir.path(), "proj");
+            let building = |c: &rusqlite::Connection| -> i64 {
+                c.query_row(
+                    "select count(*) from ngram_seg where state = 'building'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+            };
+            // a merge in flight: its `building` segment is in the file
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute("insert into ngram_seg(state) values ('building')", [])
+                .unwrap();
+            assert_eq!(building(&c), 1);
+            let cache = hrafn::VectorCache::open_writer(
+                dir.path(),
+                &"a".repeat(64),
+                r#"{"model_id":"test-model","dims":4}"#,
+            )
+            .unwrap();
+            hold_all(&caches, &cache, &[], 1).await.unwrap();
+            assert_eq!(building(&c), 1, "the sweep did not open the file again");
+            assert!(!store.is_closed(), "the open store is still the open one");
+        });
+    }
+
+    /// The sweep ends a store only when it is the store's sole holder.
+    #[test]
+    fn the_sweep_ends_only_a_store_it_alone_holds() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let caches = Caches::new(dir.path());
+            let parsers = || Arc::new(hrafn::chunk::Parsers::text_only());
+            let kept = caches.open_store("kept", parsers()).unwrap();
+            assert!(
+                !end_if_sole(caches.open_store("kept", parsers()).unwrap())
+                    .await
+                    .unwrap(),
+                "another holds it"
+            );
+            assert!(!kept.is_closed(), "a store another holds stays open");
+            assert!(
+                end_if_sole(caches.open_store("lone", parsers()).unwrap())
+                    .await
+                    .unwrap(),
+                "no other holder"
+            );
+        });
+    }
 }

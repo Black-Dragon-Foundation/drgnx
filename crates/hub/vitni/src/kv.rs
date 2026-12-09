@@ -21,20 +21,26 @@ pub async fn kv_get(db: &urdr::Handle, key: &str) -> Option<String> {
     }
 }
 
-/// KEY set to VALUE (replacing one); a write that fails is told in the log.
+/// KEY set to VALUE (replacing one); a write that fails is told in the log. For a caller that must not go on when the
+/// write failed: [`kv_try_set`].
 pub async fn kv_set(db: &urdr::Handle, key: &str, value: &str) {
-    let (k, v) = (key.to_owned(), value.to_owned());
-    if let Err(e) = db
-        .write(move |c| {
-            Ok(c.execute(
-                "insert or replace into kv(key, value) values (?1, ?2)",
-                (k, v),
-            )?)
-        })
-        .await
-    {
-        tracing::warn!(key, "cannot write runtime.db's kv: {e}");
+    if let Err(e) = kv_try_set(db, key, value).await {
+        tracing::warn!(key, "{e}");
     }
+}
+
+/// KEY set to VALUE (replacing one): an error when the write did not commit (the store's thread ended, the disk is full).
+pub async fn kv_try_set(db: &urdr::Handle, key: &str, value: &str) -> villa::Result<()> {
+    let (k, v) = (key.to_owned(), value.to_owned());
+    db.write(move |c| {
+        Ok(c.execute(
+            "insert or replace into kv(key, value) values (?1, ?2)",
+            (k, v),
+        )?)
+    })
+    .await
+    .map(|_| ())
+    .map_err(|e| villa::Error::io(format!("cannot write runtime.db's kv ({key}): {e}")))
 }
 
 /// KEY gone from `runtime.db`'s `kv`: whether it was there.

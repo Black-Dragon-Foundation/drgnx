@@ -27,8 +27,8 @@ fastwebsockets.workspace = true  # the CDP broker's websocket
 hyper.workspace = true           # the CDP broker's HTTP/1.1 upgrade
 hyper-util.workspace = true
 http-body-util.workspace = true  # the download's body
-http = "1"
-bytes = "1"
+http = { workspace = true }
+bytes = { workspace = true }
 subtle.workspace = true          # the CDP secret, compared in constant time
 serde.workspace = true
 serde_json.workspace = true

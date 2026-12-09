@@ -307,6 +307,18 @@ pub(crate) static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
 
 inventory::submit!(urdr::schema::Registered(&SCHEMA_CHAIN));
 
+/// The index at DB_PATH and its side files, deleted. The one place that deletes them.
+fn remove_index(db_path: &Path) {
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        let mut p = db_path.as_os_str().to_owned();
+        p.push(suffix);
+        annall::done(
+            std::fs::remove_file(PathBuf::from(p)),
+            "std::fs::remove_file",
+        );
+    }
+}
+
 /// The index at PATH, made with mode 0600 when missing (and set back to it when it is not).
 pub fn open_db(path: &Path) -> villa::Result<Connection> {
     if let Some(dir) = path.parent() {
@@ -356,20 +368,37 @@ const DRIFT_PCT: i64 = 20;
 const DRIFT_LINES: i64 = 10;
 
 /// The past sessions: where the index is, what it reads and the readers kept.
+///
+/// Two locks. `cfg` is short: a handler on a runtime worker takes it for a copy, never across IO. `state` is the scan's
+/// own: only the scans, which run on the blocking pool, take it, for a whole scan; no handler waits for it. A read of the
+/// index (`search`, `find`, `drift`) opens its own read-only connection, so it never waits for a scan either.
 #[derive(Default)]
 pub struct History {
-    inner: Mutex<Inner>,
+    cfg: Mutex<Cfg>,
+    state: Mutex<ScanState>,
     /// The list as last read from the index, newest first.
     list: Mutex<Vec<PastSession>>,
     /// Files opened to read since the start.
     reads: std::sync::atomic::AtomicU64,
 }
 
+/// What the scan reads and where it writes, as `configure` and `off` last said.
 #[derive(Default)]
-struct Inner {
-    db: Option<Connection>,
+struct Cfg {
     db_path: Option<PathBuf>,
     roots: Option<Roots>,
+    /// Bumped when the index is another file, or gone (`off`): the scan's state is made again.
+    db_epoch: u64,
+    /// Bumped when the roots (or the index) change: every folder is read again.
+    walk_epoch: u64,
+}
+
+#[derive(Default)]
+struct ScanState {
+    db: Option<Connection>,
+    /// The epochs of `Cfg` this state was made at.
+    db_epoch: u64,
+    walk_epoch: u64,
     readers: Vec<(PathBuf, Reader)>,
     /// The indexed files by path, as the index has them (loaded once, kept current by each scan).
     known: Option<HashMap<String, Indexed>>,
@@ -388,45 +417,34 @@ impl History {
 
     /// Read the CLIs' folders ROOTS into the index at DB_PATH from now on.
     pub fn configure(&self, db_path: PathBuf, roots: Roots) {
-        let mut i = lock(&self.inner);
-        if i.db_path.as_ref() != Some(&db_path) {
-            i.db = None;
-            i.known = None;
-            i.walk = Walk::default();
-            i.listed = false;
+        let mut c = lock(&self.cfg);
+        if c.db_path.as_ref() != Some(&db_path) {
+            c.db_epoch += 1;
+            c.walk_epoch += 1;
         }
-        i.db_path = Some(db_path);
-        if i.roots.as_ref() != Some(&roots) {
+        c.db_path = Some(db_path);
+        if c.roots.as_ref() != Some(&roots) {
             // other roots (or another cap): every folder is read again
-            i.walk = Walk::default();
+            c.walk_epoch += 1;
         }
-        i.roots = Some(roots);
+        c.roots = Some(roots);
     }
 
     /// Past sessions turned off (`agents.history`): nothing is read any more, and the index at DB_PATH is
-    /// deleted with what it holds.
+    /// deleted with what it holds. A scan that runs meanwhile ends with nothing kept (it sees the epoch moved).
     pub fn off(&self, db_path: &Path) {
-        let mut i = lock(&self.inner);
-        i.db = None;
-        i.known = None;
-        i.walk = Walk::default();
-        i.listed = false;
-        i.roots = None;
-        i.readers.clear();
-        for suffix in ["", "-journal", "-wal", "-shm"] {
-            let mut p = db_path.as_os_str().to_owned();
-            p.push(suffix);
-            annall::done(
-                std::fs::remove_file(PathBuf::from(p)),
-                "std::fs::remove_file",
-            );
+        {
+            let mut c = lock(&self.cfg);
+            c.db_epoch += 1;
+            c.walk_epoch += 1;
+            c.roots = None;
         }
-        drop(i);
+        remove_index(db_path);
         lock(&self.list).clear();
     }
 
     pub fn roots(&self) -> Option<Roots> {
-        lock(&self.inner).roots.clone()
+        lock(&self.cfg).roots.clone()
     }
 
     /// The folders scanned (the indexer's deny list takes them too).
@@ -456,6 +474,12 @@ impl History {
         self.reads.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Test: what a scan holds while it runs; a handler's call must answer while this is held.
+    #[cfg(test)]
+    fn hold_scan(&self) -> MutexGuard<'_, ScanState> {
+        lock(&self.state)
+    }
+
     /// `scan`, and whether the index changed: every folder is read again (the start, or the OS lost events).  The walk
     /// is stat-only: the files' size and change time are compared with the known ones held in memory; when nothing is
     /// new, changed or gone nothing is opened, written or listed.
@@ -469,16 +493,54 @@ impl History {
         self.scan_with(Some(paths))
     }
 
+    /// One scan: it takes what `configure` said (a short lock), then the scan's own state for as long as it runs. A
+    /// `configure` or `off` meanwhile moves an epoch, and the list of this scan is then not kept.
     fn scan_with(&self, touched: Option<&[PathBuf]>) -> villa::Result<(u64, bool)> {
-        let mut i = lock(&self.inner);
-        let Some(roots) = i.roots.clone() else {
-            return Ok((0, false));
-        };
-        if i.db.is_none() {
-            let Some(p) = i.db_path.clone() else {
+        let (roots, db_path, db_epoch, walk_epoch) = {
+            let c = lock(&self.cfg);
+            let (Some(roots), Some(path)) = (c.roots.clone(), c.db_path.clone()) else {
                 return Ok((0, false));
             };
-            i.db = Some(open_db(&p)?);
+            (roots, path, c.db_epoch, c.walk_epoch)
+        };
+        let mut st = lock(&self.state);
+        if st.db_epoch != db_epoch {
+            st.db = None;
+            st.known = None;
+            st.listed = false;
+            st.readers.clear();
+            st.walk = Walk::default();
+            st.db_epoch = db_epoch;
+            st.walk_epoch = walk_epoch;
+        } else if st.walk_epoch != walk_epoch {
+            // other roots (or another cap): every folder is read again
+            st.walk = Walk::default();
+            st.walk_epoch = walk_epoch;
+        }
+        let (n, changed, list) = self.scan_in(&mut st, &db_path, &roots, touched)?;
+        drop(st);
+        if let Some(list) = list {
+            let c = lock(&self.cfg);
+            if c.db_epoch == db_epoch {
+                *lock(&self.list) = list;
+            } else if c.roots.is_none() {
+                // turned off while this scan ran: the file it made is not kept
+                remove_index(&db_path);
+            }
+        }
+        Ok((n, changed))
+    }
+
+    /// The scan over STATE (the scan's own, held by the caller): the new list when the index changed.
+    fn scan_in(
+        &self,
+        i: &mut ScanState,
+        db_path: &Path,
+        roots: &Roots,
+        touched: Option<&[PathBuf]>,
+    ) -> villa::Result<(u64, bool, Option<Vec<PastSession>>)> {
+        if i.db.is_none() {
+            i.db = Some(open_db(db_path)?);
             i.known = None;
             i.walk = Walk::default();
             i.listed = false;
@@ -491,7 +553,7 @@ impl History {
             }
             _ => i.walk = Walk::default(),
         }
-        let Inner {
+        let ScanState {
             db,
             readers,
             known,
@@ -499,7 +561,7 @@ impl History {
             per_dir,
             walk,
             ..
-        } = &mut *i;
+        } = i;
         let db = db.as_mut().expect("opened above");
         if known.is_none() {
             let k = indexed(db).map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -535,7 +597,7 @@ impl History {
                 || (walked.read.contains(d) && matched.get(d.as_path()).copied().unwrap_or(0) == *n)
         });
         if todo.is_empty() && steady && *listed {
-            return Ok((known_map.len() as u64, false));
+            return Ok((known_map.len() as u64, false, None));
         }
         let paths: HashSet<&Path> = found.iter().map(|f| f.path.as_path()).collect();
         let gone: Vec<Indexed> = known_map
@@ -615,16 +677,33 @@ impl History {
         }
         let list = list_of(db).map_err(|e| villa::Error::invalid(e.to_string()))?;
         let n = known_map.len() as u64;
-        *lock(&self.list) = list;
         *listed = true;
-        Ok((n, true))
+        Ok((n, true, Some(list)))
+    }
+
+    /// A read-only connection on the index, none when it is not there (nothing was scanned yet, or past sessions are
+    /// off). It never waits for a scan: SQLite readers do not block on the writer.
+    fn reader(&self) -> villa::Result<Option<Connection>> {
+        let Some(path) = lock(&self.cfg).db_path.clone() else {
+            return Ok(None);
+        };
+        if !path.exists() {
+            return Ok(None);
+        }
+        let spec = urdr::StoreSpec {
+            path: path.clone(),
+            mode: urdr::Mode::ReadOnly,
+            schema: None,
+        };
+        urdr::open_store(&spec)
+            .map(Some)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))
     }
 
     /// The CLIs whose files read with a share of lines this build does not know: per provider, how many files had at
     /// least `DRIFT_PCT` percent unknown lines over at least `DRIFT_LINES` lines, and the share over those files.
     pub fn drift(&self) -> villa::Result<Vec<PastDrift>> {
-        let i = lock(&self.inner);
-        let Some(db) = i.db.as_ref() else {
+        let Some(db) = self.reader()? else {
             return Ok(Vec::new());
         };
         let mut st = db
@@ -649,19 +728,17 @@ impl History {
 
     /// The sessions whose title or transcript hold every word of QUERY, best first.
     pub fn search(&self, query: &str) -> villa::Result<Vec<PastHit>> {
-        let mut i = lock(&self.inner);
-        let Some(db) = i.db.as_mut() else {
+        let Some(db) = self.reader()? else {
             return Ok(Vec::new());
         };
-        search_in(db, query)
+        search_in(&db, query)
     }
 
     /// The session PROVIDER:ID as the list has it, and its file.
     pub fn find(&self, p: PastProvider, id: &str) -> villa::Result<(PastSession, PathBuf)> {
-        let i = lock(&self.inner);
-        let db =
-            i.db.as_ref()
-                .ok_or_else(|| villa::Error::invalid("no past sessions are indexed"))?;
+        let db = self
+            .reader()?
+            .ok_or_else(|| villa::Error::invalid("no past sessions are indexed"))?;
         let key = format!("{}:{id}", provider_of(p).name());
         let mut st = db
             .prepare("select path from session where key = ?1")

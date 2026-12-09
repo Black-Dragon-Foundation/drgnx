@@ -214,6 +214,9 @@ pub struct Settings {
     /// start, so a restart is a new instance and every subscriber reads them again) and the version after each change.
     bus: OnceLock<(straumr::Bus, String)>,
     version: AtomicU64,
+    /// Held across the replace of `current`, the step of `version` and the publish of that version, so that versions
+    /// reach the bus in order and an older build of `current` never replaces a newer one.
+    order: Mutex<()>,
 }
 
 /// The settings' name on the change bus.
@@ -259,6 +262,7 @@ impl Settings {
             door: OnceLock::new(),
             bus: OnceLock::new(),
             version: AtomicU64::new(0),
+            order: Mutex::new(()),
         }
     }
 
@@ -806,24 +810,29 @@ impl Settings {
         let user = self.store.get().map(|(dir, _)| dir.join(load::FILE));
         let loaded = load::assemble(&self.stack, user.as_deref(), problems);
         let editor = editor_values(&self.stack);
+        // the compare, the replace and the publish are one step: another recompute waits for it
+        let order = saman::lock(&self.order);
         let moved = {
-            let cur = saman::lock(&self.current);
-            cur.loaded != loaded || cur.editor != editor
+            let mut cur = saman::lock(&self.current);
+            let moved = cur.loaded != loaded || cur.editor != editor;
+            *cur = Arc::new(Current { loaded, editor });
+            moved
         };
-        *saman::lock(&self.current) = Arc::new(Current { loaded, editor });
         if moved {
-            self.transition();
+            self.transition(&order);
         }
     }
 
     /// What is in effect for some project moved though the values for no project did not (a project's override): one
     /// more version, one change on the bus. The caller has put the override in place.
     pub fn moved(&self) {
-        self.transition();
+        let order = saman::lock(&self.order);
+        self.transition(&order);
     }
 
-    /// What is in effect moved: one more version, one change on the bus (after the new values are in place).
-    fn transition(&self) {
+    /// What is in effect moved: one more version, one change on the bus (after the new values are in place). ORDER is
+    /// the held `order` lock: the version and its publish are one step.
+    fn transition(&self, _order: &std::sync::MutexGuard<'_, ()>) {
         let version = self.version.fetch_add(1, Ordering::AcqRel) + 1;
         if let Some((bus, instance)) = self.bus.get() {
             bus.publish(straumr::Change::new(
@@ -915,21 +924,28 @@ impl Settings {
         let key = self.project_key(project);
         let project = key.as_deref();
         check_set(project, &list)?;
-        Ok(self.store_set(project, list).await)
+        self.store_set(project, list).await
     }
 
-    /// LIST as PROJECT's whole set: kept in `kv`, put on the stack as the `override` level, in effect at once.
-    async fn store_set(&self, project: Option<&str>, list: Vec<Override>) -> u64 {
+    /// LIST as PROJECT's whole set: kept in `kv`, put on the stack as the `override` level, in effect at once. The write
+    /// comes first: when it fails, the call fails, and nothing is put in effect or published.
+    async fn store_set(
+        &self,
+        project: Option<&str>,
+        list: Vec<Override>,
+    ) -> Result<u64, runstav::wire::Error> {
         // one at a time with refresh and each other: the kv row and memory hold the same last set
         let _one = self.reading.lock().await;
         if let Some((_, db)) = self.store.get() {
-            vitni::kv::kv_set(db, &overrides::kv_key(project), &overrides::to_text(&list)).await;
+            vitni::kv::kv_try_set(db, &overrides::kv_key(project), &overrides::to_text(&list))
+                .await
+                .map_err(|e| stofn::errors::internal(format!("the overrides are not kept: {e}")))?;
         }
         let n = list.len() as u64;
         self.mirror(project, &list);
         saman::lock(&self.overrides).set(project, list);
         self.recompute();
-        n
+        Ok(n)
     }
 
     /// `config/settings` from the editor: like [`Settings::set_overrides`], but an override of a trust key
@@ -961,7 +977,7 @@ impl Settings {
                 applied.push(o);
             }
         }
-        let n = self.store_set(project, applied).await;
+        let n = self.store_set(project, applied).await?;
         let mut held = saman::lock(&self.held);
         // a new ask for a key replaces the one still waiting
         held.list.retain(|h| {
@@ -1011,7 +1027,11 @@ impl Settings {
                 .position(|h| h.pending.id == id)
                 .map(|i| held.list.remove(i))
         };
-        let Some(Held { pending: p, .. }) = taken else {
+        let Some(Held {
+            pending: p,
+            deadline,
+        }) = taken
+        else {
             return Err(runstav::wire::Error {
                 code: runstav::wire::ErrorCode::InvalidParams,
                 message:
@@ -1031,7 +1051,14 @@ impl Settings {
                 value: p.new.clone(),
                 source: p.origin.clone(),
             });
-            self.store_set(p.project.as_deref(), set).await;
+            if let Err(e) = self.store_set(p.project.as_deref(), set).await {
+                // the write failed: the override still waits for an answer
+                saman::lock(&self.held).list.push(Held {
+                    pending: p,
+                    deadline,
+                });
+                return Err(e);
+            }
         } else {
             notices.push(refused_notice(&p, "the user denied it"));
         }

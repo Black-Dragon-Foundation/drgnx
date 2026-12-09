@@ -23,7 +23,7 @@ hermod = { path = "../hermod", version = "0.1.0" }  # the agents' line tap
 mimir = { path = "../mimir", version = "0.1.0" }  # the MCP calls' results
 draugr = { path = "../draugr", version = "0.1.0" }
 stund = { path = "../stund", version = "0.1.0" }
-http = "1"
+http = { workspace = true }
 villa.workspace = true
 annall.workspace = true
 saman.workspace = true

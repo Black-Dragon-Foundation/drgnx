@@ -18,7 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tokio-util.workspace = true
-bytes = "1"              # the read buffer the line codec decodes from (already in the tree through tokio)
+bytes = { workspace = true }              # the read buffer the line codec decodes from (already in the tree through tokio)
 
 [dev-dependencies]
 eitri.workspace = true

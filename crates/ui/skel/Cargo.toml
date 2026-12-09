@@ -52,7 +52,7 @@ wayland-protocols = { version = "0.32", features = ["client", "staging", "unstab
 wayland-scanner = { version = "0.31", optional = true }
 xkbcommon = { version = "0.9", default-features = false, optional = true }
 rustix = { version = "1", features = ["fs", "mm", "event", "pipe", "net", "process"], optional = true }
-libc = "0.2"
+libc = { workspace = true }
 # text and the system's fonts, as librsvg has them; no raster images inside SVG (their decoders would duplicate Glitnir's)
 resvg = { version = "0.45.1", default-features = false, features = ["text", "system-fonts", "memmap-fonts"], optional = true }
 
