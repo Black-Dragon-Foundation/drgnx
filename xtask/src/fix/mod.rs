@@ -1085,10 +1085,11 @@ pub fn run_with(
         })
         .collect();
     // a package the last check did not check had no site seen: the run is not done, whatever ended the rounds
-    report.not_checked = not_checked(&pkgs, packages, &units);
-    if !report.not_checked.is_empty() && !dry_run {
+    let unchecked = not_checked(&pkgs, packages, &units);
+    if !unchecked.is_empty() && !dry_run {
         report.ended = format!("{INCOMPLETE} (the rounds ended: {})", report.ended);
     }
+    report.not_checked = unchecked;
     report.left.extend(inactive_sites(b, rules, root, &files)?);
     format_changed(b, root, &pkgs, &changed)?;
     write_report(b, root, &report)?;
