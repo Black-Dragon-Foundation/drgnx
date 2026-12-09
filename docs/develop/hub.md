@@ -4965,7 +4965,9 @@ state.
   - An ask waits at most 30 s on the hub's clock for its ack (`ASK_ACK_BOUND`), then gets a `timeout` error,
     `StoreTooSlow`. Its transition stays in its batch: the same `(actor, req)` asked again finds its first outcome. An
     ask from a thread with no runtime (the hub's start, the hand-fed tests) has the same bound and error: it blocks on
-    the reply with a deadline on the `stund` clock (`saman::owner::Mailbox::ask_within`), with no tokio timer.
+    the reply with a deadline on the `stund` clock (`saman::owner::Mailbox::ask_within`), with no tokio timer. The
+    thread parks until the reply wakes it or the deadline passes (a virtual clock's timer, else the real deadline):
+    it never looks at a fixed interval.
   - No ack for more than 2 s while a batch waits is a stall of "jobs.db's writer": one warning in the log and one
     `notice` (key `jobs-writer-stall`) for the episode; the ack clears it.
   - The owner's report has a second wait figure, `head_wait_ms`: how long the message at the head of its mailbox

@@ -333,41 +333,77 @@ impl<M: Send + 'static> Mailbox<M> {
 
     /// [`Mailbox::ask`] for a thread with no runtime, which blocks: MAKE's message goes with no permit (a blocked thread
     /// cannot wait for one), and its reply is waited for at most BOUND on the clock this thread reads (`stund`'s: a
-    /// test's virtual one moves it), looking every [`ASK_LOOK`] of real time. A `timeout` error once BOUND has passed,
-    /// `Cancelled` when the owner thread ended first, and an error at once on the owner thread.
+    /// test's virtual one moves it). The thread parks until the reply comes (its sender wakes it) or the bound's deadline
+    /// passes (the virtual clock's timer wakes it, else the park ends at the real deadline): no look at a fixed interval.
+    /// A `timeout` error once BOUND has passed, `Cancelled` when the owner thread ended first, and an error at once on
+    /// the owner thread.
     pub fn ask_within<R: Send + 'static>(
         &self,
         make: impl FnOnce(oneshot::Sender<R>) -> M,
         bound: std::time::Duration,
     ) -> villa::Result<R> {
+        use std::future::Future;
+        use std::task::{Context, Poll, Wake, Waker};
+        struct Unpark(std::thread::Thread);
+        impl Wake for Unpark {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+        }
         if on_owner_thread() {
             return Err(villa::Error::invalid(
                 "An owner thread asked its own mailbox.",
             ));
         }
         let _waiting = crate::wait::begin();
-        let (reply, mut answer) = oneshot::channel();
+        let (reply, answer) = oneshot::channel();
+        // the deadline is from the send: a virtual clock's timer, made before the message goes, else a real instant
+        let mut late = stund::current_provider().map(|p| p.sleep(bound));
+        let until = stund::real::Instant::now() + bound;
         if !self.put(make(reply), None, crate::wait::begin()) {
             return Err(closed());
         }
-        let until = stund::Instant::now() + bound;
+        let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        // polled by hand: unconstrained, so tokio's cooperative budget never reads a reply that is there as Pending
+        let mut answer = std::pin::pin!(tokio::task::unconstrained(answer));
+        let timeout = || {
+            Err(villa::Error::timeout(format!(
+                "The owner thread did not answer within {bound:?}."
+            )))
+        };
         loop {
-            match answer.try_recv() {
-                Ok(v) => return Ok(v),
-                Err(oneshot::error::TryRecvError::Closed) => return Err(closed()),
-                Err(oneshot::error::TryRecvError::Empty) if stund::Instant::now() >= until => {
-                    return Err(villa::Error::timeout(format!(
-                        "The owner thread did not answer within {bound:?}."
-                    )));
-                }
-                Err(oneshot::error::TryRecvError::Empty) => stund::real::sleep_blocking(ASK_LOOK),
+            match answer.as_mut().poll(&mut cx) {
+                Poll::Ready(Ok(v)) => return Ok(v),
+                Poll::Ready(Err(_)) => return Err(closed()),
+                Poll::Pending => {}
             }
+            match late.as_mut() {
+                Some(s) => {
+                    if s.as_mut().poll(&mut cx).is_ready() {
+                        return timeout();
+                    }
+                    std::thread::park();
+                }
+                None => {
+                    let left = until.saturating_duration_since(stund::real::Instant::now());
+                    if left.is_zero() {
+                        return timeout();
+                    }
+                    std::thread::park_timeout(left);
+                }
+            }
+            #[cfg(test)]
+            ASK_WAKES.with(|w| w.set(w.get() + 1));
         }
     }
 }
 
-/// How often [`Mailbox::ask_within`] looks for its reply and at the clock again.
-pub const ASK_LOOK: std::time::Duration = std::time::Duration::from_millis(5);
+#[cfg(test)]
+thread_local! {
+    /// How many times [`Mailbox::ask_within`] woke on this thread (a test counts them, never a clock).
+    static ASK_WAKES: Cell<u32> = const { Cell::new(0) };
+}
 
 impl<M> Inbox<M> {
     /// The next batch: one blocking take, then at most MAX - 1 more, only those already queued (no timed wait). None
@@ -560,6 +596,27 @@ mod tests {
         let late = mb.ask_within(M::Ask, bound).expect_err("past its bound");
         assert_eq!(late.kind(), villa::Kind::Timeout, "{late}");
         assert_eq!(owner.join().expect("the owner ran").len(), 1);
+    }
+
+    // a blocking ask that the owner answers at once returns on the reply itself: at most one wake (the reply's), never a
+    // look at an interval; counted in wakes, never on a clock
+    #[test]
+    fn a_blocking_ask_answered_at_once_wakes_once_at_most() {
+        let (mb, mut inbox) = Mailbox::<M>::new("t", 4);
+        let owner = crate::spawn_thread("t-owner", move || {
+            for m in inbox.batch(8).expect("a batch").msgs {
+                if let M::Ask(reply) = m {
+                    assert!(reply.send(41).is_ok());
+                }
+            }
+        })
+        .expect("a thread");
+        ASK_WAKES.with(|w| w.set(0));
+        let got = mb.ask_within(M::Ask, std::time::Duration::from_secs(30));
+        assert_eq!(got.ok(), Some(41));
+        let wakes = ASK_WAKES.with(Cell::get);
+        assert!(wakes <= 1, "woken {wakes} times for one reply");
+        assert!(owner.join().is_ok());
     }
 
     // an ask gets the owner's reply
