@@ -111,12 +111,31 @@ fn agreed(yes: bool, terminal: bool, question: &str) -> bool {
     }
 }
 
+/// The hub's lock, taken for the whole of a change to store files: the hub is the files' one writer, so a hub that runs
+/// refuses the change (`ratatoskr stop` first), and no hub starts while the change runs. The lock lets go when the
+/// returned value drops.
+fn hold_hub_lock(env: &Env, what: &str) -> Result<crate::lock::Lock, String> {
+    let lock = paths::lock_path(&paths::socket_path(env));
+    if let Some(dir) = lock.parent() {
+        paths::private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    match crate::lock::acquire(&lock, &crate::lock::System) {
+        Ok(held) => Ok(held),
+        Err(crate::lock::LockError::Io(e)) => Err(format!("cannot tell whether a hub runs: {e}")),
+        Err(_) => Err(format!("a hub runs: `ratatoskr stop` first, then {what}")),
+    }
+}
+
 /// Run COMMAND for ENV. TERMINAL is whether the user can be asked. Exit codes: 0 done, 1 refused or failed.
 pub fn run_with(env: &Env, command: &StoreCommand, terminal: bool) -> i32 {
     let (name, yes) = match command {
         StoreCommand::Reset { name, yes } | StoreCommand::Restore { name, yes, .. } => (name, *yes),
         StoreCommand::Plan { json } => return crate::update::plan::run_plan(env, *json),
         StoreCommand::Apply { accept_loss, json } => {
+            let _hub = match hold_hub_lock(env, "apply the stores") {
+                Ok(l) => l,
+                Err(why) => return failed(&why),
+            };
             return crate::update::plan::run_apply(env, *accept_loss, *json);
         }
     };
@@ -124,17 +143,10 @@ pub fn run_with(env: &Env, command: &StoreCommand, terminal: bool) -> i32 {
         Ok(found) => found,
         Err(why) => return failed(&why),
     };
-    // the hub is the file's one writer: a running hub holds the lock
-    let lock = paths::lock_path(&paths::socket_path(env));
-    match crate::lock::holder(&lock, &crate::lock::System) {
-        Ok(crate::lock::Holder::Nobody) => {}
-        Ok(_) => {
-            return failed(&format!(
-                "a hub runs: `ratatoskr stop` first, then change {name}"
-            ));
-        }
-        Err(e) => return failed(&format!("cannot tell whether a hub runs: {e}")),
-    }
+    let _hub = match hold_hub_lock(env, &format!("change {name}")) {
+        Ok(l) => l,
+        Err(why) => return failed(&why),
+    };
     let install = urdr::schema::Install {
         commit: crate::version::COMMIT,
         backup_root: paths::data_dir(env).join("backup"),
@@ -362,6 +374,52 @@ mod tests {
             "the file is untouched"
         );
         assert!(!runstav::paths::data_dir(&env).join("backup").exists());
+    }
+
+    #[test]
+    fn store_apply_refuses_while_a_hub_runs_and_holds_the_lock_while_it_runs() {
+        let d = tempfile::tempdir().unwrap();
+        let env = data_env(d.path());
+        let file = work_db_at_19(&env);
+        let socket = runstav::paths::socket_path(&env);
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        std::fs::set_permissions(
+            socket.parent().unwrap(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let hub = crate::lock::acquire(&runstav::paths::lock_path(&socket), &crate::lock::System)
+            .expect("the lock of a running hub");
+        let before = std::fs::read(&file).unwrap();
+        let code = run_with(
+            &env,
+            &StoreCommand::Apply {
+                accept_loss: true,
+                json: false,
+            },
+            false,
+        );
+        assert_eq!(code, 1, "a hub runs");
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            before,
+            "the file is untouched"
+        );
+        drop(hub);
+        // no hub: it runs, and lets the lock go at its end
+        assert_eq!(
+            run_with(
+                &env,
+                &StoreCommand::Apply {
+                    accept_loss: true,
+                    json: false
+                },
+                false
+            ),
+            0
+        );
+        crate::lock::acquire(&runstav::paths::lock_path(&socket), &crate::lock::System)
+            .expect("the lock is free after the command");
     }
 
     #[test]

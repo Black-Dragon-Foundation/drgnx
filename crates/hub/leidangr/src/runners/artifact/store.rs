@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::Variant;
 use super::state::{CopyState, Effect, Event, absent, transition};
 use crate::runners::job::Store;
-use crate::runners::job::store::{db, decode, encode};
+use crate::runners::job::store::{db, decode, encode, row_op};
 
 /// One artifact: what it is, the anchor digest of its first passed build, its size and cost, its strictest trust, the
 /// user's pins and when a job last used it.
@@ -60,30 +60,33 @@ pub fn apply(s: &mut Store, k: &CopyId, ev: Event, now: u64) -> villa::Result<Ve
     })?;
     let before = copy(s, k).unwrap_or_else(absent);
     let (after, fx) = transition(&before, &ev, &a, &k.machine, now)?;
-    let tx = s.c.unchecked_transaction().map_err(db)?;
-    if after != before {
-        tx.execute(
-            "insert into artifact_copy(project, key, variant, machine, body) values (?1, ?2, ?3, ?4, ?5) \
-             on conflict(project, key, variant, machine) do update set body = excluded.body",
-            (
-                &k.project,
-                &k.key,
-                k.variant.name(),
-                &k.machine,
-                encode(&after)?,
-            ),
-        )
-        .map_err(db)?;
-    }
-    for e in &fx {
-        if let Effect::Anchor(b) = e {
+    let changed = after != before;
+    let body = encode(&after)?;
+    let anchors: Vec<_> = fx
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Anchor(b) => Some(b.clone()),
+            _ => None,
+        })
+        .collect();
+    let id = k.clone();
+    s.stage_op(row_op(move |tx| {
+        if changed {
+            tx.execute(
+                "insert into artifact_copy(project, key, variant, machine, body) values (?1, ?2, ?3, ?4, ?5) \
+                 on conflict(project, key, variant, machine) do update set body = excluded.body",
+                (&id.project, &id.key, id.variant.name(), &id.machine, &body),
+            )
+            .map_err(db)?;
+        }
+        for b in &anchors {
             tx.execute(
                 "update artifact set digest = ?4, bytes = ?5, cost_s = ?6 \
                  where project = ?1 and key = ?2 and variant = ?3 and digest is null",
                 (
-                    &k.project,
-                    &k.key,
-                    k.variant.name(),
+                    &id.project,
+                    &id.key,
+                    id.variant.name(),
                     &b.digest,
                     b.bytes as i64,
                     b.cost_s,
@@ -91,8 +94,24 @@ pub fn apply(s: &mut Store, k: &CopyId, ev: Event, now: u64) -> villa::Result<Ve
             )
             .map_err(db)?;
         }
+        Ok(())
+    }));
+    // memory follows in the same call: the one writer keeps both
+    if changed {
+        s.art.copies.insert(k.clone(), after);
     }
-    tx.commit().map_err(db)?;
+    for b in fx.iter().filter_map(|e| match e {
+        Effect::Anchor(b) => Some(b),
+        _ => None,
+    }) {
+        if let Some(r) = s.art.row_mut(&k.project, &k.key, k.variant)
+            && r.digest.is_none()
+        {
+            r.digest = Some(b.digest.clone());
+            r.bytes = b.bytes;
+            r.cost_s = b.cost_s;
+        }
+    }
     Ok(fx)
 }
 
@@ -119,26 +138,43 @@ pub fn ensure(s: &mut Store, row: &ArtifactRow) -> villa::Result<()> {
         Some(had) if strictness(had.trust) >= strictness(row.trust) => had.trust,
         _ => row.trust,
     };
-    s.c.execute(
-        "insert into artifact(project, key, variant, kind, use, digest, bytes, cost_s, trust, pins, last_used) \
-         values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
-         on conflict(project, key, variant) do update set trust = excluded.trust, \
-         digest = coalesce(artifact.digest, excluded.digest)",
-        (
-            &row.project,
-            &row.key,
-            row.variant.name(),
-            &row.kind,
-            &row.use_,
-            &row.digest,
-            row.bytes as i64,
-            row.cost_s,
-            trust_word(trust)?,
-            encode(&row.pins)?,
-            row.last_used as i64,
-        ),
-    )
-    .map_err(db)?;
+    let (r, word, pins) = (row.clone(), trust_word(trust)?, encode(&row.pins)?);
+    s.stage_op(row_op(move |tx| {
+        tx.execute(
+            "insert into artifact(project, key, variant, kind, use, digest, bytes, cost_s, trust, pins, last_used) \
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+             on conflict(project, key, variant) do update set trust = excluded.trust, \
+             digest = coalesce(artifact.digest, excluded.digest)",
+            (
+                &r.project,
+                &r.key,
+                r.variant.name(),
+                &r.kind,
+                &r.use_,
+                &r.digest,
+                r.bytes as i64,
+                r.cost_s,
+                &word,
+                &pins,
+                r.last_used as i64,
+            ),
+        )
+        .map_err(db)?;
+        Ok(())
+    }));
+    match s.art.row_mut(&row.project, &row.key, row.variant) {
+        Some(had) => {
+            had.trust = trust;
+            if had.digest.is_none() {
+                had.digest = row.digest.clone();
+            }
+        }
+        None => {
+            let mut new = row.clone();
+            new.trust = trust;
+            s.art.put(new);
+        }
+    }
     Ok(())
 }
 
@@ -162,11 +198,29 @@ pub fn pin(
     } else {
         r.pins.remove(reason);
     }
-    s.c.execute(
-        "update artifact set pins = ?4 where project = ?1 and key = ?2 and variant = ?3",
-        (project, key, variant.name(), encode(&r.pins)?),
-    )
-    .map_err(db)?;
+    set_pins(s, project, key, variant, r.pins)
+}
+
+/// The pins of artifact (PROJECT, KEY, VARIANT) are PINS now: its row and memory.
+fn set_pins(
+    s: &mut Store,
+    project: &str,
+    key: &str,
+    variant: Variant,
+    pins: BTreeSet<String>,
+) -> villa::Result<()> {
+    let (p, k, body) = (project.to_string(), key.to_string(), encode(&pins)?);
+    s.stage_op(row_op(move |tx| {
+        tx.execute(
+            "update artifact set pins = ?4 where project = ?1 and key = ?2 and variant = ?3",
+            (&p, &k, variant.name(), &body),
+        )
+        .map_err(db)?;
+        Ok(())
+    }));
+    if let Some(r) = s.art.row_mut(project, key, variant) {
+        r.pins = pins;
+    }
     Ok(())
 }
 
@@ -179,11 +233,7 @@ pub fn unpin_where(s: &mut Store, is: impl Fn(&str) -> bool) -> villa::Result<u3
             continue;
         }
         n += (r.pins.len() - kept.len()) as u32;
-        s.c.execute(
-            "update artifact set pins = ?4 where project = ?1 and key = ?2 and variant = ?3",
-            (&r.project, &r.key, r.variant.name(), encode(&kept)?),
-        )
-        .map_err(db)?;
+        set_pins(s, &r.project, &r.key, r.variant, kept)?;
     }
     Ok(n)
 }
@@ -196,12 +246,19 @@ pub fn used(
     variant: Variant,
     now: u64,
 ) -> villa::Result<()> {
-    s.c.execute(
-        "update artifact set last_used = max(last_used, ?4) \
-         where project = ?1 and key = ?2 and variant = ?3",
-        (project, key, variant.name(), now as i64),
-    )
-    .map_err(db)?;
+    let (p, k) = (project.to_string(), key.to_string());
+    s.stage_op(row_op(move |tx| {
+        tx.execute(
+            "update artifact set last_used = max(last_used, ?4) \
+             where project = ?1 and key = ?2 and variant = ?3",
+            (&p, &k, variant.name(), now as i64),
+        )
+        .map_err(db)?;
+        Ok(())
+    }));
+    if let Some(r) = s.art.row_mut(project, key, variant) {
+        r.last_used = r.last_used.max(now);
+    }
     Ok(())
 }
 
@@ -260,51 +317,45 @@ fn row_of(r: Raw) -> villa::Result<ArtifactRow> {
     })
 }
 
-/// The row of artifact (PROJECT, KEY, VARIANT).
-pub fn row(s: &Store, project: &str, key: &str, variant: Variant) -> Option<ArtifactRow> {
-    let raw =
-        s.c.query_row(
-            &format!("{ROW} where project = ?1 and key = ?2 and variant = ?3"),
-            (project, key, variant.name()),
-            |r| raw!(r),
-        )
-        .ok()?;
-    row_of(raw).ok()
+/// The artifact tables in memory: every row and every copy (a row per artifact and machine: few). The store's owner
+/// changes them in the same call that stages their row operations, so memory and the file have one writer.
+#[derive(Default)]
+pub struct ArtState {
+    rows: std::collections::BTreeMap<(String, String, String), ArtifactRow>,
+    copies: std::collections::BTreeMap<CopyId, CopyState>,
 }
 
-/// Every artifact's row, by project, key and variant.
-pub fn rows(s: &Store) -> Vec<ArtifactRow> {
-    let read = || -> villa::Result<Vec<ArtifactRow>> {
-        let mut st =
-            s.c.prepare(&format!("{ROW} order by project, key, variant"))
-                .map_err(db)?;
-        let raw = st.query_map([], |r| raw!(r)).map_err(db)?;
-        raw.map(|r| row_of(r.map_err(db)?)).collect()
-    };
-    read().unwrap_or_default()
-}
+impl ArtState {
+    fn row_mut(&mut self, project: &str, key: &str, variant: Variant) -> Option<&mut ArtifactRow> {
+        self.rows.get_mut(&(
+            project.to_string(),
+            key.to_string(),
+            variant.name().to_string(),
+        ))
+    }
 
-/// The copy K's state; none when it has no row.
-pub fn copy(s: &Store, k: &CopyId) -> Option<CopyState> {
-    let body: String = s
-        .c
-        .query_row(
-            "select body from artifact_copy where project = ?1 and key = ?2 and variant = ?3 and machine = ?4",
-            (&k.project, &k.key, k.variant.name(), &k.machine),
-            |r| r.get(0),
-        )
-        .ok()?;
-    decode(&body).ok()
-}
+    fn put(&mut self, r: ArtifactRow) {
+        self.rows.insert(
+            (
+                r.project.clone(),
+                r.key.clone(),
+                r.variant.name().to_string(),
+            ),
+            r,
+        );
+    }
 
-/// Every copy, by artifact and machine (a row per artifact and machine: few).
-fn all(s: &Store) -> Vec<(CopyId, CopyState)> {
-    let read = || -> villa::Result<Vec<(CopyId, CopyState)>> {
-        let mut st =
-            s.c.prepare(
-                "select project, key, variant, machine, body from artifact_copy \
-                 order by project, key, variant, machine",
-            )
+    /// Every artifact row and copy of the file on C.
+    pub(in crate::runners) fn load(c: &urdr::Connection) -> villa::Result<ArtState> {
+        let mut out = ArtState::default();
+        let mut st = c
+            .prepare(&format!("{ROW} order by project, key, variant"))
+            .map_err(db)?;
+        for r in st.query_map([], |r| raw!(r)).map_err(db)? {
+            out.put(row_of(r.map_err(db)?)?);
+        }
+        let mut st = c
+            .prepare("select project, key, variant, machine, body from artifact_copy")
             .map_err(db)?;
         let raw = st
             .query_map([], |r| {
@@ -317,13 +368,12 @@ fn all(s: &Store) -> Vec<(CopyId, CopyState)> {
                 ))
             })
             .map_err(db)?;
-        let mut out = vec![];
         for r in raw {
             let (project, key, variant, machine, body) = r.map_err(db)?;
             let Some(variant) = Variant::parse(&variant) else {
                 continue;
             };
-            out.push((
+            out.copies.insert(
                 CopyId {
                     project,
                     key,
@@ -331,11 +381,41 @@ fn all(s: &Store) -> Vec<(CopyId, CopyState)> {
                     machine,
                 },
                 decode(&body)?,
-            ));
+            );
         }
         Ok(out)
-    };
-    read().unwrap_or_default()
+    }
+}
+
+/// The row of artifact (PROJECT, KEY, VARIANT).
+pub fn row(s: &Store, project: &str, key: &str, variant: Variant) -> Option<ArtifactRow> {
+    s.art
+        .rows
+        .get(&(
+            project.to_string(),
+            key.to_string(),
+            variant.name().to_string(),
+        ))
+        .cloned()
+}
+
+/// Every artifact's row, by project, key and variant.
+pub fn rows(s: &Store) -> Vec<ArtifactRow> {
+    s.art.rows.values().cloned().collect()
+}
+
+/// The copy K's state; none when it has no row.
+pub fn copy(s: &Store, k: &CopyId) -> Option<CopyState> {
+    s.art.copies.get(k).cloned()
+}
+
+/// Every copy, by artifact and machine (a row per artifact and machine: few).
+fn all(s: &Store) -> Vec<(CopyId, CopyState)> {
+    s.art
+        .copies
+        .iter()
+        .map(|(k, c)| (k.clone(), c.clone()))
+        .collect()
 }
 
 /// Every copy of artifact (PROJECT, KEY, VARIANT), by machine.

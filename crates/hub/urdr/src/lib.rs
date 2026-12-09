@@ -25,7 +25,7 @@ use std::fmt;
 pub use migrate::new_instance;
 pub use open::{
     Mode, StoreSpec, open_fixture, open_readonly, open_scratch, open_store, open_store_within,
-    query_json, run_script,
+    query_json, run_script, set_meta,
 };
 pub use rusqlite::types::Value;
 pub use rusqlite::{Connection, Transaction, params_from_iter};

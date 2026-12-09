@@ -46,6 +46,9 @@ pub struct Stop {
     /// Test hooks (`--test-ignore-shutdown`): the control socket's `stop` is answered and ignored.
     #[cfg(feature = "test-hooks")]
     ignore_control_stop: AtomicBool,
+    /// The forced end is asked for now, with its stall record ([`Stop::force`]): the control thread ends the process at
+    /// its next turn, not after [`forced::STOP_WITHIN`].
+    forced: std::sync::Mutex<Option<String>>,
 }
 
 impl Stop {
@@ -77,6 +80,19 @@ impl Stop {
             self.asked.fetch_max(1, Ordering::SeqCst);
         }
         self.notify.notify_one();
+    }
+
+    /// The forced end at once, for RECORD (the stall record: what is stuck, and since when): a restart. A part of the hub
+    /// that cannot end in order asks for it (`jobs.db`'s writer stuck past its close's bound); the control thread writes
+    /// the record and ends the process, and the hub's lock goes with the process only.
+    pub fn force(&self, record: String) {
+        saman::lock(&self.forced).get_or_insert(record);
+        self.ask(true);
+    }
+
+    /// The stall record of the forced end asked for ([`Stop::force`]), if one is.
+    pub fn forced(&self) -> Option<String> {
+        saman::lock(&self.forced).clone()
     }
 
     /// Whether a stop is asked for now, and whether it is a restart.
@@ -112,6 +128,9 @@ pub struct Published {
     pub queue: AtomicUsize,
     /// The agent sessions the hub holds, written by the hub once a second.
     pub sessions: AtomicUsize,
+    /// The job store's batches that wait for `jobs.db`'s writer, and the age of the oldest, written with `queue`.
+    pub writer_depth: AtomicU64,
+    pub writer_age_ms: AtomicU64,
     /// The open descriptors and the limit, written by the control thread once a second.
     pub fds: AtomicUsize,
     pub fd_limit: AtomicU64,
@@ -129,10 +148,18 @@ impl Published {
             stopping: AtomicBool::new(false),
             queue: AtomicUsize::new(0),
             sessions: AtomicUsize::new(0),
+            writer_depth: AtomicU64::new(0),
+            writer_age_ms: AtomicU64::new(0),
             fds: AtomicUsize::new(0),
             fd_limit: AtomicU64::new(0),
             published_ms: AtomicU64::new(0),
         })
+    }
+
+    /// How far `jobs.db`'s writer is behind the queue's owner: DEPTH batches wait, the oldest for AGE_MS.
+    pub fn publish_writer(&self, depth: u64, age_ms: u64) {
+        self.writer_depth.store(depth, Ordering::Relaxed);
+        self.writer_age_ms.store(age_ms, Ordering::Relaxed);
     }
 
     /// The hub's once-a-second numbers: the queue's depth and the session count.

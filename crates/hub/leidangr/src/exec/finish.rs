@@ -558,13 +558,14 @@ impl Inner {
     /// The jobs whose process lives now: their folder has meta with a pid and a start time that still name a process, and
     /// no record of an end. What the queue's restart takes as `alive` when its state is built again after a panic: such a
     /// job keeps running, whatever the job store says of how it started. Blocking (it reads the job folders). It
-    /// reads the job store from its file ([`Queue::read_jobs`]), as [`Inner::reattach`] does: no ask, so it never waits
-    /// for the owner, which holds every ask until its restore has run.
+    /// reads the job store as its last acknowledged batch left it ([`Queue::read_jobs_acked`]: it acts outside on what it
+    /// reads), as [`Inner::reattach`] does: no ask, so it never waits for the owner, which holds every ask until its
+    /// restore has run.
     pub(super) fn live_units(&self) -> HashSet<String> {
         let mut alive = HashSet::new();
         let jobs: std::collections::HashMap<String, crate::runners::job::Job> = self
             .queue
-            .read_jobs()
+            .read_jobs_acked()
             .into_iter()
             .map(|j| (j.id.clone(), j))
             .collect();
@@ -587,10 +588,10 @@ impl Inner {
 
     /// The jobs the store ended whose end no folder records: the queue's state was built again, and an end its old state
     /// gave out (to the job layer's ends of the batch that panicked) may not have been carried out. Blocking (it reads
-    /// the job folders); the store from its file, as [`Inner::live_units`] does.
+    /// the job folders); the store as acknowledged, as [`Inner::live_units`] reads it.
     pub(super) fn unrecorded_ends(&self) -> Vec<String> {
         self.queue
-            .read_jobs()
+            .read_jobs_acked()
             .into_iter()
             .filter(|j| {
                 j.phase.ended().is_some()
@@ -624,10 +625,10 @@ impl Inner {
         let mut running = HashSet::new();
         // ended by this hub itself (a networked or keyed job): the store's restart leaves them to it
         let mut ending = HashSet::new();
-        // before the queue's restore the owner answers no ask: the store is read from its file
+        // before the queue's restore the owner answers no ask: the store is read as acknowledged (it acts on what it reads)
         let jobs: std::collections::HashMap<String, crate::runners::job::Job> = self
             .queue
-            .read_jobs()
+            .read_jobs_acked()
             .into_iter()
             .map(|j| (j.id.clone(), j))
             .collect();
@@ -639,7 +640,7 @@ impl Inner {
             let id = e.file_name().to_string_lossy().to_string();
             let job = jobs.get(&id).cloned();
             if let Some(j) = &job
-                && let Some(m) = Self::meta_from(j)
+                && let Some(mut m) = Self::meta_from(j)
                 && self.end_from(j).is_none()
             {
                 if job
@@ -648,9 +649,43 @@ impl Inner {
                 {
                     continue;
                 }
+                // a start here whose process the store does not hold (the last hub stopped between the launch and its
+                // record): its unit is looked up by its fixed name, and a live one is the job's process, kept in the
+                // store before the restart story runs. What kind of job it is (a relay, keys) is the row's, never the
+                // OS's: it takes the restart story of a job of that kind that ran (a keyed or networked one ends with
+                // its reason, a plain one is adopted). The row is read here (`meta_from` above parsed its start
+                // request). No unit: the store's restart puts it back in the queue (it never ran), and no second unit
+                // of the job starts while the first lives
+                let mut relayed = m.relay.is_some();
+                if m.pid.is_none()
+                    && matches!(
+                        j.phase,
+                        crate::runners::job::Phase::Starting {
+                            site: crate::runners::job::Site::Local,
+                            ..
+                        }
+                    )
+                    && let Some((needs_relay, keyed)) = Self::kind_from(j)
+                    && let Some((pid, start_time)) = self.scope_leader(&id)
+                {
+                    self.queue.found_unit(
+                        &id,
+                        crate::runners::job::Proc {
+                            pid,
+                            start_time,
+                            unit: Some(unit::unit_name(&id)),
+                            relay: None,
+                            keyed,
+                            entity: None,
+                            at: now(),
+                        },
+                    );
+                    (m.pid, m.start_time, m.keyed) = (Some(pid), Some(start_time), keyed);
+                    relayed |= needs_relay;
+                }
                 // a networked job lost its relay with the last hub: it is ended, not adopted (B3), and left out of
                 // `running`, so the sweep below takes its sidecar
-                if m.relay.is_some() {
+                if relayed {
                     ending.insert(id.clone());
                     let me = self.clone();
                     crate::clock::spawn("exec:end-relayed", async move {

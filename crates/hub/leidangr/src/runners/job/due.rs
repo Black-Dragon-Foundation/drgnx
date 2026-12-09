@@ -3,37 +3,29 @@
 //! queue sleeps until the earliest, then asks the store to run what is due ([`Store::run_due`]): [`Event::Clock`] goes to
 //! the jobs whose time has come, never to every live job on every tick. A job whose time has not come is not looked at.
 
-use super::store::{Store, db};
+use super::store::Store;
 use super::transition::{Ctx, Effect, Event};
 
 impl Store {
     /// When the earliest time any job waits for comes (a ready job's deadline, a detached job's grace, a stop's wait); none
     /// when no job waits for a time.
     pub fn next_due(&self) -> Option<u64> {
-        self.c
-            .query_row(
-                "select min(due_at) from job where due_at is not null",
-                [],
-                |r| r.get::<_, Option<i64>>(0),
-            )
-            .ok()
-            .flatten()
+        self.jobs
+            .values()
+            .filter_map(|e| e.due)
+            .min()
             .map(|t| t.max(0) as u64)
     }
 
     /// The clock reached CTX's now: [`Event::Clock`] to each job whose time has come (and to no other), each in its own
     /// transaction; what they cause.
     pub fn run_due(&mut self, ctx: &Ctx) -> villa::Result<Vec<(String, Effect)>> {
-        let due: Vec<String> = {
-            let mut st = self
-                .c
-                .prepare("select id from job where due_at is not null and due_at <= ?1 order by id")
-                .map_err(db)?;
-            st.query_map([ctx.now as i64], |r| r.get::<_, String>(0))
-                .map_err(db)?
-                .collect::<Result<_, _>>()
-                .map_err(db)?
-        };
+        let due: Vec<String> = self
+            .jobs
+            .iter()
+            .filter(|(_, e)| e.due.is_some_and(|d| d <= ctx.now as i64))
+            .map(|(id, _)| id.clone())
+            .collect();
         let mut out = vec![];
         for id in due {
             out.extend(self.apply(&id, Event::Clock, ctx)?);

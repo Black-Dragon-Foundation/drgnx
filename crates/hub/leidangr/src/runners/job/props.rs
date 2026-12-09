@@ -42,6 +42,8 @@ const IDS: [&str; 6] = ["xj0", "xj1", "xb0", "xu0", "xs0", "xc0"];
 enum Op {
     Submit(usize),
     Place(usize, u8),
+    /// Its start (launch here, offer there) is out.
+    Started(usize),
     Accept(usize),
     Verdict(usize, bool),
     Lost(usize, bool),
@@ -65,6 +67,7 @@ fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         i.clone().prop_map(Op::Submit),
         (i.clone(), 0u8..3).prop_map(|(i, s)| Op::Place(i, s)),
+        i.clone().prop_map(Op::Started),
         i.clone().prop_map(Op::Accept),
         (i.clone(), any::<bool>()).prop_map(|(i, p)| Op::Verdict(i, p)),
         (i.clone(), any::<bool>()).prop_map(|(i, g)| Op::Lost(i, g)),
@@ -235,6 +238,7 @@ impl Run {
                 };
                 self.apply(id, placed(site, j.attempt + 1, self.now));
             }
+            Op::Started(i) => self.apply(IDS[*i], Event::Started),
             Op::Accept(i) => self.apply(IDS[*i], Event::Accepted),
             Op::Verdict(i, pass) => {
                 let v = if *pass { Verdict::Pass } else { Verdict::Red };
@@ -263,10 +267,22 @@ impl Run {
                 self.apply(id, Event::Launched(p.clone()));
                 if let Some(was) = was {
                     let now = self.store.get(id).unwrap();
+                    // a start here runs once its process is kept
+                    let started = match was.phase {
+                        Phase::Starting {
+                            site: Site::Local,
+                            attempt,
+                            ..
+                        } => Some(Phase::Running {
+                            site: Site::Local,
+                            attempt,
+                        }),
+                        _ => None,
+                    };
                     assert_eq!(
                         (now.proc.as_ref(), &now.phase),
                         if was.phase.here() {
-                            (Some(&p), &was.phase)
+                            (Some(&p), started.as_ref().unwrap_or(&was.phase))
                         } else {
                             (was.proc.as_ref(), &was.phase)
                         },
@@ -388,7 +404,10 @@ impl Run {
                 assert!(
                     matches!(
                         j.phase,
-                        Phase::Running {
+                        Phase::Starting {
+                            site: Site::Local,
+                            ..
+                        } | Phase::Running {
                             site: Site::Local,
                             ..
                         } | Phase::Stopping {
@@ -516,7 +535,161 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+
+    // [D] property (temp jobs.db per case, the writer thread; test 5 of the stage 2 design): the same sequences, with the
+    // process ending at random points of the writer's protocol: before the ack of a step's batch, after it, after it and a
+    // restart, and with the writer stuck in a call at the stop (the forced end). A batch never acknowledged is not on the
+    // file, one acknowledged is, a second restart changes nothing, every path ends in `Ended` or the forced end and never
+    // in two writers, and every invariant above holds after each step.
+    #[test]
+    fn a_crash_at_any_point_of_the_writer_keeps_the_invariants(
+        ops in proptest::collection::vec(op(), 1..30),
+        at in proptest::collection::vec(any::<bool>(), 30),
+        points in proptest::collection::vec(0u8..4, 30),
+    ) {
+        let t = tempfile::tempdir().unwrap();
+        let mut run = Run {
+            store: Store::open_writer(&t.path().join("jobs.db")).unwrap(),
+            dir: t,
+            now: 100,
+            ends: BTreeMap::new(),
+            stopped: BTreeSet::new(),
+            ran_here: BTreeSet::new(),
+        };
+        for (n, op) in ops.iter().enumerate() {
+            match op {
+                // a restart of this sequence is a crash after the ack, and the store's restart
+                Op::Restart(_) => run.crash(&Op::Clock(0), 2),
+                _ if at[n] && points[n] == 3 => run.stuck(op),
+                _ if at[n] => run.crash(op, points[n]),
+                _ => {
+                    run.step(op);
+                    run.store.seal();
+                }
+            }
+            run.check();
+        }
+        run.store.seal();
+        run.store.flush();
+        run.settle();
+    }
+}
+
 impl Run {
+    /// The case's file opened again by a writer-thread store: what a restarted hub reads. The old writer's connection ends
+    /// first (one writing connection at a time; a crashed writer's thread is joined).
+    fn reopen(&mut self) {
+        let closed = self.store.close(super::CLOSE_BOUND);
+        assert!(
+            matches!(closed, super::WriterState::Ended { .. }),
+            "the old writer ends: {closed:?}"
+        );
+        self.store.reopen().unwrap();
+    }
+
+    /// OP, and the writer is stuck in a call when the stop comes (a test's hold): the close gives `Stuck` at its bound,
+    /// no second writer opens beside it (neither the store's reopen nor another store), and the forced end ends the
+    /// process, which ends the writer with no commit of what it held. The restart then reads the file as the last ack
+    /// left it.
+    fn stuck(&mut self, op: &Op) {
+        self.acked();
+        let before = snapshot(&self.store);
+        let tracked = (self.stopped.clone(), self.ran_here.clone());
+        let hold = self.store.pause_writer();
+        self.step(op);
+        self.store.seal();
+        let state = self.store.close(std::time::Duration::ZERO);
+        assert!(
+            matches!(
+                state,
+                super::WriterState::Stuck {
+                    call: super::WriterCall::Held,
+                    ..
+                }
+            ),
+            "a held writer past the bound is stuck: {state:?}"
+        );
+        assert!(
+            self.store.reopen().is_err(),
+            "never two writers: the reopen"
+        );
+        assert!(
+            Store::open_writer(&self.dir.path().join("jobs.db")).is_err(),
+            "never two writers: another store"
+        );
+        // the forced end: the process ends, and the writer with it, with no commit of what it held
+        hold.crash();
+        assert_eq!(
+            self.store.join_writer(),
+            super::WriterState::Ended {
+                reason: super::WriterEnd::Crashed
+            }
+        );
+        self.store.reopen().unwrap();
+        assert_eq!(
+            snapshot(&self.store),
+            before,
+            "a batch the stuck writer never acknowledged is not on the file"
+        );
+        (self.stopped, self.ran_here) = tracked;
+    }
+
+    /// The store sealed and every batch acknowledged.
+    fn acked(&mut self) {
+        self.store.seal();
+        self.store.flush();
+    }
+
+    /// OP, and the process ends at POINT of the writer's protocol: 0, before the ack of OP's batch (it never reaches the
+    /// file); 1, after that ack; 2, after that ack and the store's restart (run twice: the second changes nothing).
+    fn crash(&mut self, op: &Op, point: u8) {
+        self.acked();
+        let before = snapshot(&self.store);
+        let tracked = (self.stopped.clone(), self.ran_here.clone());
+        if point == 0 {
+            let hold = self.store.pause_writer();
+            self.step(op);
+            self.store.seal();
+            hold.crash();
+        } else {
+            self.step(op);
+            self.acked();
+        }
+        let after = snapshot(&self.store);
+        self.reopen();
+        if point == 0 {
+            assert_eq!(
+                snapshot(&self.store),
+                before,
+                "test 5: a batch never acknowledged is not on the file"
+            );
+            // the step is lost with its batch: what it stopped or ran is not so
+            (self.stopped, self.ran_here) = tracked;
+            return;
+        }
+        assert_eq!(
+            snapshot(&self.store),
+            after,
+            "test 5: an acknowledged batch is on the file"
+        );
+        if point == 2 {
+            let alive = |_: &str| false;
+            self.store.restart(&alive, &ctx(self.now)).unwrap();
+            self.acked();
+            let once = snapshot(&self.store);
+            self.reopen();
+            self.store.restart(&alive, &ctx(self.now)).unwrap();
+            self.acked();
+            assert_eq!(
+                snapshot(&self.store),
+                once,
+                "test 5: a second restart changes nothing"
+            );
+        }
+    }
+
     /// Invariant 8 (everything reaches an end, or waits only on the user): the clock past every bound, the jobs ahead
     /// end (each attempt's verdict comes), so a wait they bound meets only the machines that may never take it, and
     /// its deadline ends it; a card waits for the user, without a deadline.
@@ -524,7 +697,8 @@ impl Run {
         for _ in 0..IDS.len() + 1 {
             for j in self.store.live_all() {
                 match &j.phase {
-                    Phase::Offered { .. }
+                    Phase::Starting { .. }
+                    | Phase::Offered { .. }
                     | Phase::Running { .. }
                     | Phase::Detached { .. }
                     | Phase::Stopping { .. } => self.apply(&j.id, Event::verdict(Verdict::Pass)),

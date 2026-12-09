@@ -88,11 +88,8 @@ const MAX_USER_WATCHES: &str = "/proc/sys/fs/inotify/max_user_watches";
 /// The open projects, one slot each: a project's open, close or delete holds its own slot, never the others'.
 type Projects = Arc<slots::Slots<Open>>;
 
-/// An install has finished: the open projects are dropped (their embedders are formed again) and each root is opened
-/// again at once, so tier 2 starts with the new engine or model rather than at the next call that names the root.
-async fn reopen(projects: &Projects, front: Option<Weak<Front>>) {
-    // each project ends (its store closed and awaited) before any root is opened again: the new project never meets the
-    // old connection on the file, whoever still holds a clone of the old one
+/// Every open project ended, its store closed and awaited: the roots they had.
+async fn close_all(projects: &Projects) -> Vec<PathBuf> {
     let mut ended: Vec<Open> = Vec::new();
     for slot in projects.all().await {
         ended.extend(slot.lock().await.take());
@@ -104,6 +101,15 @@ async fn reopen(projects: &Projects, front: Option<Weak<Front>>) {
     for o in ended {
         o.project.close().await;
     }
+    roots
+}
+
+/// An install has finished: the open projects are dropped (their embedders are formed again) and each root is opened
+/// again at once, so tier 2 starts with the new engine or model rather than at the next call that names the root.
+async fn reopen(projects: &Projects, front: Option<Weak<Front>>) {
+    // each project ends (its store closed and awaited) before any root is opened again: the new project never meets the
+    // old connection on the file, whoever still holds a clone of the old one
+    let roots = close_all(projects).await;
     let Some(front) = front.and_then(|f| f.upgrade()) else {
         return;
     };
@@ -402,6 +408,12 @@ impl Hub {
     /// The front, once it is in its `Arc` (the MCP tool reaches the hub through it).
     pub fn bind(&self, front: &Arc<Front>) {
         annall::done(self.front.set(Arc::downgrade(front)), "methods");
+    }
+
+    /// The hub is stopping: every open project ends and its store is closed and awaited, so no code store's write is
+    /// dropped at the exit.
+    pub async fn close_projects(&self) {
+        close_all(&self.projects).await;
     }
 
     /// The front the hub was bound to, while it lives.

@@ -239,6 +239,9 @@ pub struct Facts {
     pub disk_total_gb: u64,
     /// The canary's verdict.
     pub canary: Option<Verdict>,
+    /// Why the runner turned the last canary down, in words ("on battery"): the canary never ran, so it has no verdict.
+    /// A later canary that ends clears it.
+    pub turned_down: Option<String>,
     /// The runner's clock against the hub's, from its last `pong`.
     pub skew: Option<Skew>,
 }
@@ -271,7 +274,10 @@ pub fn judge(f: &Facts) -> villa::Result<()> {
         }
     }
     match &f.canary {
-        None => failed.push("the canary `true` didn't finish".into()),
+        None => match &f.turned_down {
+            Some(why) => failed.push(format!("the canary `true` was turned down: {why}")),
+            None => failed.push("the canary `true` didn't finish".into()),
+        },
         Some(Verdict::Pass) => {}
         Some(v) => failed.push(format!("the canary `true` ended {v}")),
     }
@@ -405,6 +411,7 @@ mod tests {
             disk_free_gb: 100,
             disk_total_gb: 200,
             canary: Some(Verdict::Pass),
+            turned_down: None,
             skew: Some(Skew {
                 ms: 1_000,
                 within_ms: 0,
@@ -485,6 +492,33 @@ mod tests {
                 ..ok
             }),
             Ok(())
+        );
+    }
+
+    // [D] pure: a canary the runner turned down never ran: the check says why, never "didn't finish"
+    #[test]
+    fn a_canary_turned_down_says_why_and_not_that_it_did_not_finish() {
+        let turned = Facts {
+            canary: None,
+            turned_down: Some("on battery".into()),
+            ..with_clock(Skew {
+                ms: 0,
+                within_ms: 0,
+            })
+        };
+        let said = judge(&turned).unwrap_err().message().to_string();
+        assert!(said.contains("turned down: on battery"), "{said}");
+        assert!(!said.contains("didn't finish"), "{said}");
+        // no reason known: the old words
+        let unknown = Facts {
+            turned_down: None,
+            ..turned
+        };
+        assert!(
+            judge(&unknown)
+                .unwrap_err()
+                .message()
+                .contains("didn't finish")
         );
     }
 

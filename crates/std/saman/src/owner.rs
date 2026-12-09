@@ -93,6 +93,12 @@ pub struct OwnerReport {
     oldest_wait_ms: AtomicU64,
     last_batch_ms: AtomicU64,
     batches: AtomicU64,
+    /// When each message in the mailbox now was sent, oldest first: the head's wait is read from it.
+    queued_at: std::sync::Mutex<std::collections::VecDeque<u64>>,
+    /// The work the owner handed on and that is not done yet (a store writer's batches): how many, and since when the
+    /// oldest waits (0: none waits).
+    behind_depth: AtomicU64,
+    behind_since_ms: AtomicU64,
     beat: Arc<crate::beat::Beat>,
 }
 
@@ -114,10 +120,17 @@ pub struct ReportNow {
     pub depth: usize,
     /// How long the first message of the last batch waited, ms.
     pub oldest_wait_ms: u64,
+    /// How long the message at the head of the mailbox has waited now, ms (0: the mailbox is empty): a stuck owner shows
+    /// how long its next message waits.
+    pub head_wait_ms: u64,
     /// How long the last batch took, ms.
     pub last_batch_ms: u64,
     /// How many batches the thread has taken.
     pub batches: u64,
+    /// The work the owner handed on and that is not done yet (the job store's batches that wait for its writer).
+    pub behind_depth: u64,
+    /// How long the oldest of that work has waited, ms (0: none waits).
+    pub behind_age_ms: u64,
 }
 
 impl OwnerReport {
@@ -130,8 +143,19 @@ impl OwnerReport {
             oldest_wait_ms: AtomicU64::new(0),
             last_batch_ms: AtomicU64::new(0),
             batches: AtomicU64::new(0),
+            queued_at: std::sync::Mutex::default(),
+            behind_depth: AtomicU64::new(0),
+            behind_since_ms: AtomicU64::new(0),
             beat: crate::beat::Beat::new(name, PHASE_LABELS, BEAT_BUDGET, true),
         }
+    }
+
+    /// The owner handed on DEPTH pieces of work that are not done yet, the oldest since OLDEST_MS (the clock's reading;
+    /// none when nothing waits).
+    pub fn behind(&self, depth: u64, oldest_ms: Option<u64>) {
+        self.behind_depth.store(depth, Ordering::Relaxed);
+        self.behind_since_ms
+            .store(oldest_ms.map_or(0, |m| m.max(1)), Ordering::Relaxed);
     }
 
     /// The owner thread's beat: the control thread reads it, and [`Inbox`] holds its guard.
@@ -157,14 +181,24 @@ impl OwnerReport {
 
     pub fn now(&self) -> ReportNow {
         let since_ms = self.since_ms.load(Ordering::Relaxed);
+        let now = clock_ms();
+        let head = crate::lock(&self.queued_at).front().copied();
+        let behind_since = self.behind_since_ms.load(Ordering::Relaxed);
         ReportNow {
             phase: Phase::of(self.phase.load(Ordering::Relaxed)),
             since_ms,
-            age_ms: clock_ms().saturating_sub(since_ms),
+            age_ms: now.saturating_sub(since_ms),
             depth: self.depth.load(Ordering::Relaxed),
             oldest_wait_ms: self.oldest_wait_ms.load(Ordering::Relaxed),
+            head_wait_ms: head.map_or(0, |at| now.saturating_sub(at)),
             last_batch_ms: self.last_batch_ms.load(Ordering::Relaxed),
             batches: self.batches.load(Ordering::Relaxed),
+            behind_depth: self.behind_depth.load(Ordering::Relaxed),
+            behind_age_ms: if behind_since == 0 {
+                0
+            } else {
+                now.saturating_sub(behind_since)
+            },
         }
     }
 }
@@ -233,14 +267,19 @@ impl<M: Send + 'static> Mailbox<M> {
 
     fn put(&self, msg: M, permit: Option<OwnedSemaphorePermit>, hold: Option<Hold>) -> bool {
         self.report.depth.fetch_add(1, Ordering::Relaxed);
+        let at_ms = clock_ms();
+        // the send and its time go in under one lock: the times stay in the mailbox's order
+        let mut queued = crate::lock(&self.report.queued_at);
         let sent = self.tx.send(Env {
             msg,
             permit,
             hold,
-            at_ms: clock_ms(),
+            at_ms,
         });
         if sent.is_err() {
             self.report.depth.fetch_sub(1, Ordering::Relaxed);
+        } else {
+            queued.push_back(at_ms);
         }
         sent.is_ok()
     }
@@ -291,6 +330,79 @@ impl<M: Send + 'static> Mailbox<M> {
             tracing::debug!("a message to an ended owner thread was dropped");
         }
     }
+
+    /// [`Mailbox::ask`] for a thread with no runtime, which blocks: MAKE's message goes with no permit (a blocked thread
+    /// cannot wait for one), and its reply is waited for at most BOUND on the clock this thread reads (`stund`'s: a
+    /// test's virtual one moves it). The thread parks until the reply comes (its sender wakes it) or the bound's deadline
+    /// passes (the virtual clock's timer wakes it, else the park ends at the real deadline): no look at a fixed interval.
+    /// A `timeout` error once BOUND has passed, `Cancelled` when the owner thread ended first, and an error at once on
+    /// the owner thread.
+    pub fn ask_within<R: Send + 'static>(
+        &self,
+        make: impl FnOnce(oneshot::Sender<R>) -> M,
+        bound: std::time::Duration,
+    ) -> villa::Result<R> {
+        use std::future::Future;
+        use std::task::{Context, Poll, Wake, Waker};
+        struct Unpark(std::thread::Thread);
+        impl Wake for Unpark {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        if on_owner_thread() {
+            return Err(villa::Error::invalid(
+                "An owner thread asked its own mailbox.",
+            ));
+        }
+        let _waiting = crate::wait::begin();
+        let (reply, answer) = oneshot::channel();
+        // the deadline is from the send: a virtual clock's timer, made before the message goes, else a real instant
+        let mut late = stund::current_provider().map(|p| p.sleep(bound));
+        let until = stund::real::Instant::now() + bound;
+        if !self.put(make(reply), None, crate::wait::begin()) {
+            return Err(closed());
+        }
+        let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        // polled by hand: unconstrained, so tokio's cooperative budget never reads a reply that is there as Pending
+        let mut answer = std::pin::pin!(tokio::task::unconstrained(answer));
+        let timeout = || {
+            Err(villa::Error::timeout(format!(
+                "The owner thread did not answer within {bound:?}."
+            )))
+        };
+        loop {
+            match answer.as_mut().poll(&mut cx) {
+                Poll::Ready(Ok(v)) => return Ok(v),
+                Poll::Ready(Err(_)) => return Err(closed()),
+                Poll::Pending => {}
+            }
+            match late.as_mut() {
+                Some(s) => {
+                    if s.as_mut().poll(&mut cx).is_ready() {
+                        return timeout();
+                    }
+                    std::thread::park();
+                }
+                None => {
+                    let left = until.saturating_duration_since(stund::real::Instant::now());
+                    if left.is_zero() {
+                        return timeout();
+                    }
+                    std::thread::park_timeout(left);
+                }
+            }
+            #[cfg(test)]
+            ASK_WAKES.with(|w| w.set(w.get() + 1));
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`Mailbox::ask_within`] woke on this thread (a test counts them, never a clock).
+    static ASK_WAKES: Cell<u32> = const { Cell::new(0) };
 }
 
 impl<M> Inbox<M> {
@@ -321,6 +433,7 @@ impl<M> Inbox<M> {
 
     fn take(&self, env: Env<M>, batch: &mut Batch<M>) {
         self.report.depth.fetch_sub(1, Ordering::Relaxed);
+        crate::lock(&self.report.queued_at).pop_front();
         let Env {
             msg, permit, hold, ..
         } = env;
@@ -399,6 +512,25 @@ mod tests {
         })
     }
 
+    // a tell takes no permit: with every permit held it is still queued, and the owner takes it with the rest (the job
+    // store's ack, `Msg::Acked`, is a tell, so a full mailbox never loses it)
+    #[test]
+    fn a_tell_is_queued_when_every_permit_is_held() {
+        crate::block_on_current(async move {
+            let (mb, mut inbox) = Mailbox::<M>::new("t", 1);
+            assert!(mb.send(M::Plain(1)).await.is_ok());
+            mb.tell(M::Plain(2));
+            let owner = crate::spawn_thread("t-owner", move || {
+                inbox.batch(8).expect("a batch").msgs.len()
+            })
+            .expect("a thread");
+            let took = crate::spawn_blocking("t-join", move || owner.join().expect("ran"))
+                .await
+                .expect("joined");
+            assert_eq!(took, 2, "the tell came with the held message");
+        })
+    }
+
     // the report's ages follow the clock the thread reads: a test moves a phase's age by advancing its virtual clock
     #[test]
     fn the_report_ages_with_the_clock_it_reads() {
@@ -410,6 +542,84 @@ mod tests {
         clock.advance(std::time::Duration::from_secs(3));
         let now = report.now();
         assert_eq!((now.phase, now.age_ms), (Phase::Tick, 3000));
+    }
+
+    // the report names how long the head of the mailbox waits now, and what the owner handed on that is not done: both
+    // age with the clock the reader reads
+    #[test]
+    fn the_report_ages_the_head_of_the_mailbox_and_the_work_behind() {
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        let (mb, _inbox) = Mailbox::<M>::new("t", 4);
+        assert_eq!(mb.report().now().head_wait_ms, 0, "an empty mailbox");
+        mb.tell(M::Plain(1));
+        clock.advance(std::time::Duration::from_millis(1500));
+        mb.tell(M::Plain(2));
+        mb.report().behind(3, Some(clock_ms()));
+        clock.advance(std::time::Duration::from_millis(500));
+        let now = mb.report().now();
+        assert_eq!(now.head_wait_ms, 2000, "the first message's wait");
+        assert_eq!((now.behind_depth, now.behind_age_ms), (3, 500));
+        mb.report().behind(0, None);
+        assert_eq!(mb.report().now().behind_age_ms, 0, "nothing waits");
+    }
+
+    // a blocking ask from a thread with no runtime gets the owner's reply; an owner that holds the reply past the bound
+    // on the asker's clock gives it a `timeout` error, with no tokio timer
+    #[test]
+    fn a_blocking_ask_ends_at_its_bound_on_the_clock_it_reads() {
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        let (mb, mut inbox) = Mailbox::<M>::new("t", 4);
+        let mover = clock.clone();
+        let owner = crate::spawn_thread("t-owner", move || {
+            let mut held = vec![];
+            for n in 0..2 {
+                for m in inbox.batch(8).expect("a batch").msgs {
+                    if let M::Ask(reply) = m {
+                        if n == 0 {
+                            assert!(reply.send(41).is_ok());
+                        } else {
+                            // the second ask is held, and its asker's clock passes the bound
+                            held.push(reply);
+                            mover.advance(std::time::Duration::from_secs(31));
+                        }
+                    }
+                }
+            }
+            // the held reply goes back with the thread's result: it is never dropped before the asker's bound
+            held
+        })
+        .expect("a thread");
+        let bound = std::time::Duration::from_secs(30);
+        assert_eq!(mb.ask_within(M::Ask, bound).ok(), Some(41));
+        let late = mb.ask_within(M::Ask, bound).expect_err("past its bound");
+        assert_eq!(late.kind(), villa::Kind::Timeout, "{late}");
+        assert_eq!(owner.join().expect("the owner ran").len(), 1);
+    }
+
+    // a blocking ask that the owner answers at once returns on the reply itself: at most one wake (the reply's), never a
+    // look at an interval; counted in wakes, never on a clock. The asker's clock is a `stund::Manual` that never moves,
+    // so its deadline never passes: an `Ok` is the reply's end of the wait (a wait for the deadline would hang here)
+    #[test]
+    fn a_blocking_ask_answered_at_once_wakes_once_at_most() {
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        let (mb, mut inbox) = Mailbox::<M>::new("t", 4);
+        let owner = crate::spawn_thread("t-owner", move || {
+            for m in inbox.batch(8).expect("a batch").msgs {
+                if let M::Ask(reply) = m {
+                    assert!(reply.send(41).is_ok());
+                }
+            }
+        })
+        .expect("a thread");
+        ASK_WAKES.with(|w| w.set(0));
+        let got = mb.ask_within(M::Ask, std::time::Duration::from_secs(30));
+        assert_eq!(got.ok(), Some(41));
+        let wakes = ASK_WAKES.with(Cell::get);
+        assert!(wakes <= 1, "woken {wakes} times for one reply");
+        assert!(owner.join().is_ok());
     }
 
     // an ask gets the owner's reply

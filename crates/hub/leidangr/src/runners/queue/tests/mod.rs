@@ -17,6 +17,7 @@ mod owner_tests;
 mod probe_hold;
 mod pure;
 mod sizing;
+mod writer;
 
 use super::super::transport::{Channel, Channels, LinkError, Login, Transport};
 
@@ -1462,6 +1463,8 @@ async fn plans_heard(
     lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::io::DuplexStream>>,
     mark: u64,
 ) -> Vec<Value> {
+    // the plan is answered from the writer's read of the passes: let it come before the ping
+    q.settle();
     let name = runner.to_string();
     assert!(q.core(move |st| {
         st.runners[&name]
@@ -2342,6 +2345,8 @@ fn a_sessions_machine_comes_back_after_a_restart() {
             .unwrap();
         }
         q.flush().await;
+        // one writer per file: the last hub's queue ends before the next one opens, as a hub's stop does
+        q.shutdown();
         let (again, _rx2) = test_queue(dir.path(), None, true);
         again.restore_kept_on_owner(kept(&again, Some(&db)).await);
         two_runners(&again, 200);

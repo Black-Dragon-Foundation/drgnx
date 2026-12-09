@@ -17,6 +17,19 @@ impl Inner {
         Some(meta_of(j, &p))
     }
 
+    /// What job J's row says it needs of the hub that starts it, beside its process: a relay (a container job granted a
+    /// network or keys: its sidecar), and keys. Read from its `pending`, never from what the OS shows; none when the row
+    /// has no start request.
+    pub(super) fn kind_from(j: &crate::runners::job::Job) -> Option<(bool, bool)> {
+        let p = serde_json::from_value::<Pending>(j.pending.clone()).ok()?;
+        let keyed = !p.place.keys.is_empty();
+        let relay = p
+            .container
+            .as_ref()
+            .is_some_and(|c| c.net.is_some() || keyed);
+        Some((relay, keyed))
+    }
+
     /// How job ID ended, once the job layer recorded it: the job store's end (its status, its exit, when), and the
     /// summary and rows of its log that [`Inner::finish`] wrote beside it ([`Recorded`], an output). None while it runs,
     /// and between the store's end and that record, so a reader never sees an end without its summary.
@@ -810,14 +823,15 @@ impl Inner {
         let dir = self.dir(&id);
         let pending = pending.and_then(|v| serde_json::from_value::<Pending>(v).ok());
         let mut permit = Some(slot);
-        // stopped since the tick placed it (the store holds it stopping, or ended): it never starts
-        let stopped = !self
-            .queue
-            .job(&id)
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|j| matches!(j.phase, crate::runners::job::Phase::Running { .. }));
+        // stopped since the tick placed it (the store holds it stopping, or ended): it never starts. Placed here, it is
+        // starting until its launch is out ([`queue::Slot::to_process`])
+        let stopped = !self.queue.job(&id).await.ok().flatten().is_some_and(|j| {
+            matches!(
+                j.phase,
+                crate::runners::job::Phase::Starting { .. }
+                    | crate::runners::job::Phase::Running { .. }
+            )
+        });
         let failed = if stopped {
             None
         } else {

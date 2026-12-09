@@ -79,6 +79,25 @@ impl Queue {
         }
     }
 
+    /// The start of job ID's attempt on SITE is out (launched here, offered to a runner): a job still `Starting` there is
+    /// running here or offered there ([`jb::Event::Started`]; a launch here usually got there first, with its process),
+    /// and the start is acknowledged ([`Queue::started_ack`]). A job no longer starting there (stopped, ended meanwhile)
+    /// changes phase no more.
+    pub(super) fn started_in(&self, st: &mut Core, id: &str, site: &jb::Site) {
+        let starting = st
+            .store
+            .get(id)
+            .is_some_and(|j| matches!(&j.phase, Phase::Starting { site: s, .. } if s == site));
+        if starting {
+            let now = crate::clock::wall_secs() as u64;
+            let fx = st.apply(id, jb::Event::Started, now);
+            let mut out = vec![];
+            self.carry(st, fx, None, now, &mut out);
+            st.outbox.append(&mut out);
+        }
+        Self::started_ack(st, id, site);
+    }
+
     /// The start of job ID's current attempt was carried out (launched here, offered to a runner): acknowledged in the
     /// store's outbox, so a restart finds no start it must call lost.
     pub(super) fn started_ack(st: &mut Core, id: &str, site: &jb::Site) {
@@ -183,23 +202,28 @@ impl Queue {
             inputs: None,
         };
         let ctx = st.ctx(now);
-        let entered = st.store.submit(new_job(&s, now), &ctx).and_then(|_| {
-            st.store.apply(
-                id,
-                jb::Event::Placed {
-                    site: Site::Local,
-                    attempt: 1,
-                    room: Some(jb::Room {
-                        reserve_mib: 512,
-                        cores: 1,
-                        expected_s: forseti::history::DEFAULT_MINUTES * 60.0,
-                        since: now,
-                        priority: own,
-                    }),
-                },
-                &ctx,
-            )
-        });
+        let entered = st
+            .store
+            .submit(new_job(&s, now), &ctx)
+            .and_then(|_| {
+                st.store.apply(
+                    id,
+                    jb::Event::Placed {
+                        site: Site::Local,
+                        attempt: 1,
+                        room: Some(jb::Room {
+                            reserve_mib: 512,
+                            cores: 1,
+                            expected_s: forseti::history::DEFAULT_MINUTES * 60.0,
+                            since: now,
+                            priority: own,
+                        }),
+                    },
+                    &ctx,
+                )
+            })
+            // its process runs already: started
+            .and_then(|_| st.store.apply(id, jb::Event::Started, &ctx));
         if let Err(e) = entered {
             tracing::warn!("runners: job {id}: not adopted: {}", e.message());
         }

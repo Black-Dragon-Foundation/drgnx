@@ -374,10 +374,11 @@ fn a_launch_in_flight_is_counted_and_awaited() {
     assert_eq!(q.launching(), 0);
 }
 
-// a job that was given its slot and never launched when the panic hit: its unit does not live, so the restart story ends
-// it and the room is free again; its old slot's drop changes nothing
+// a job that was given its slot and never launched when the panic hit: it is still starting and its unit does not live,
+// so the restart story puts it back in the queue (it never ran) and it is placed again; its old slot's drop changes
+// nothing
 #[test]
-fn a_job_not_yet_launched_when_the_panic_hits_ends_with_the_restart() {
+fn a_job_not_yet_launched_when_the_panic_hits_runs_again_after_the_restart() {
     let rt = saman::Executor::new(2).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let (q, mut out) = owned(&rt, dir.path(), false);
@@ -389,11 +390,11 @@ fn a_job_not_yet_launched_when_the_panic_hits_ends_with_the_restart() {
     rebuilt_and_restored(&rt, &q, &mut out, &[]);
     assert!(
         q.job_on_owner("x1")
-            .is_some_and(|j| j.phase.ended().is_some()),
-        "no process: the job ended with the restart: {:?}",
+            .is_some_and(|j| j.phase.ended().is_none() && j.attempt == 2),
+        "no process: the job runs again after the restart: {:?}",
         q.job_on_owner("x1").map(|j| j.phase)
     );
-    assert_eq!(q.local_slots_on_owner(), (1, 1), "its room is free");
+    let slots = q.local_slots_on_owner();
     drop(slot);
     assert!(
         rt.block_on(q.ask_owner(|_, _| ())).is_ok(),
@@ -401,7 +402,7 @@ fn a_job_not_yet_launched_when_the_panic_hits_ends_with_the_restart() {
     );
     assert_eq!(
         q.local_slots_on_owner(),
-        (1, 1),
+        slots,
         "the old slot's drop changes nothing"
     );
 }
@@ -598,16 +599,22 @@ fn the_disk_registers_rows_reach_jobs_db_on_a_flush() {
     );
 }
 
-// a store that lets go of its file holds no connection to it: the rebuild calls it before it opens the fresh store
+// a store whose writer ended holds no connection to its file: the rebuild closes it before it opens the fresh store
 #[cfg(target_os = "linux")]
 #[test]
-fn a_released_store_holds_no_connection_to_its_file() {
+fn a_closed_store_holds_no_connection_to_its_file() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("jobs.db");
-    let mut store = jb::Store::open(&file).unwrap();
+    let mut store = jb::Store::open_writer(&file).unwrap();
     assert_eq!(writers_of(&file), 1, "open");
-    store.release();
-    assert_eq!(writers_of(&file), 0, "released");
+    assert_eq!(
+        store.close(jb::CLOSE_BOUND),
+        jb::WriterState::Ended {
+            reason: jb::WriterEnd::Closed
+        },
+        "the writer ended in time"
+    );
+    assert_eq!(writers_of(&file), 0, "closed");
 }
 
 // the rebuild's own panic is caught: the owner stays up with its old state
@@ -897,15 +904,7 @@ impl Run {
 
     /// A tick, and the job layer's acknowledgement of each start (the launch carried out); what it ended.
     fn tick(&mut self) -> Vec<Outcome> {
-        let before = self.q.core(|st| st.store.reads().live_all);
         let t = self.q.tick(self.now);
-        let after = self.q.core(|st| st.store.reads().live_all);
-        assert_eq!(after - before, 1, "a tick reads the live jobs once");
-        assert_eq!(
-            self.q.core(|st| st.store.view_matched()),
-            Some(true),
-            "the tick's view equals the store's reading"
-        );
         for id in t.starts {
             self.q
                 .core(move |st| Queue::started_ack(st, &id, &jb::Site::Local));
@@ -974,12 +973,11 @@ impl Run {
                 let generation = self.q.generation();
                 self.panics += 1;
                 let lost = format!("lost{}", self.panics);
-                // a panic inside a message, on a half changed state: a view open, an end given outside a tick
+                // a panic inside a message, on a half changed state: an end given outside a tick
                 let end = lost.clone();
                 let asked = bounded(
                     "Op::Panic's ask",
                     self.q.ask_owner(move |_, st| {
-                        st.store.begin_view();
                         st.outbox.push(Outcome::Lost { id: end });
                         panic!("a panic inside a message, on a half changed state");
                     }),

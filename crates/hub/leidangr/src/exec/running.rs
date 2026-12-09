@@ -16,6 +16,18 @@ impl Inner {
         None
     }
 
+    /// The process that leads job ID's unit, looked up by the unit's fixed name: the test hook's, else the scope under
+    /// this process's user manager when systemd runs the jobs; none: no unit lives.
+    pub(super) fn scope_leader(&self, id: &str) -> Option<(i32, u64)> {
+        if let Some(f) = &self.hooks.scope_of {
+            return f(id);
+        }
+        if self.hooks.systemd {
+            return unit::scope_leader(id);
+        }
+        None
+    }
+
     /// The progress guard over local job ID (its slice and log) under limits L: the stop, when a rule is hit; it
     /// reads every [`pguard::period_s`].
     pub(super) async fn guard(&self, id: &str, l: GuardLimits) -> pguard::Stop {

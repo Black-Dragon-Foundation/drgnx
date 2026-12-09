@@ -11,8 +11,11 @@ use std::future::Future;
 use std::task::{Context, Poll, Wake, Waker};
 
 /// FUT to its end on this thread, with no runtime: the thread parks while the owner works. The wait is bounded (30 s of
-/// parks): an owner that never answers fails the test with a message and does not hang it.
+/// parks): an owner that never answers fails the test with a message and does not hang it. FUT runs `unconstrained`:
+/// called inside a tokio task's poll, these polls would use up the task's cooperative budget (128), and every channel
+/// would then answer Pending though its reply is there.
 pub(super) fn block<F: Future>(fut: F) -> F::Output {
+    let fut = tokio::task::unconstrained(fut);
     struct Unpark(std::thread::Thread);
     impl Wake for Unpark {
         fn wake(self: Arc<Self>) {
@@ -31,13 +34,17 @@ pub(super) fn block<F: Future>(fut: F) -> F::Output {
     panic!("the queue's owner did not answer within 30 s");
 }
 
+/// The test door's refusal of a link event that filed work before the restore.
+pub const NOT_RESTORED: &str = "the queue is not restored: this link event filed work whose answer waits for the restore \
+     (restore the queue first, as a hub does)";
+
 impl Queue {
     /// F run on the owner thread over its state, and its answer: the one door of everything below.
     pub(super) fn hand<R: Send + 'static>(
         &self,
         f: impl FnOnce(&Queue, &mut Core) -> R + Send + 'static,
     ) -> R {
-        match block(self.setup_ask(f)) {
+        match self.setup_ask_blocking(f) {
             Ok(r) => r,
             Err(e) => panic!("the queue's owner did not answer: {}", e.message()),
         }
@@ -51,12 +58,23 @@ impl Queue {
         })
     }
 
-    /// A runner's link event at NOW: frames into the attempt state machine, its effects carried out.
+    /// A runner's link event at NOW: frames into the attempt state machine, its effects carried out. A panic names the
+    /// refusal of [`Queue::try_on_link`].
     pub fn on_link(&self, ev: LinkEvent, now: u64) -> Vec<Outcome> {
+        self.try_on_link(ev, now)
+            .unwrap_or_else(|e| panic!("{}", e.message()))
+    }
+
+    /// [`Queue::on_link`], refused at once with [`NOT_RESTORED`] when the event filed work whose answer the owner holds
+    /// until a restore (a hand-fed queue that was never restored would wait for it for ever).
+    pub fn try_on_link(&self, ev: LinkEvent, now: u64) -> villa::Result<Vec<Outcome>> {
         self.hand(move |q, st| {
             let out = st.handle(q, Msg::Link(Box::new(ev)), now).outcomes;
             q.heard.notify_waiters();
-            out
+            if st.answer_held {
+                return Err(villa::Error::new(villa::Kind::Conflict, NOT_RESTORED));
+            }
+            Ok(out)
         })
     }
 
@@ -271,8 +289,13 @@ impl Queue {
         &self,
         check: &str,
     ) -> Option<runstav::methods::runners::CheckState> {
-        let check = check.to_string();
-        self.hand(move |q, st| q.check_state_in(st, &check))
+        let name = check.to_string();
+        let (later, jobs) = self.hand(move |q, st| q.check_state_in(st, &name));
+        let found = match block(jb::answered(later)) {
+            Ok(f) => f,
+            Err(e) => panic!("the job store's writer did not answer: {}", e.message()),
+        };
+        self.check_state_from(&jobs, check, found)
     }
 
     pub fn open_check_on_owner(
@@ -292,7 +315,12 @@ impl Queue {
         timing: bool,
     ) -> Option<(String, u64)> {
         let (id, tree_key, files) = (id.clone(), tree_key.to_string(), files.to_vec());
-        self.hand(move |q, st| q.reusable_in(st, &id, &tree_key, &files, fresh, timing))
+        let later =
+            self.hand(move |q, st| q.reusable_in(st, &id, &tree_key, &files, fresh, timing));
+        match block(jb::answered(later)) {
+            Ok(r) => r,
+            Err(e) => panic!("the job store's writer did not answer: {}", e.message()),
+        }
     }
 
     pub fn switches_on_owner(
@@ -319,7 +347,10 @@ impl Queue {
 
     pub fn wait_lines_on_owner(&self, id: &str, now: u64) -> Vec<String> {
         let id = id.to_string();
-        self.hand(move |q, st| q.wait_lines_in(st, &id, now))
+        self.hand(move |q, st| {
+            let hist = std::iter::once((id.clone(), st.store.events(&id))).collect();
+            q.wait_lines_in(st, &id, now, &hist)
+        })
     }
 
     pub fn machine_block_on_owner(&self, now: u64) -> Vec<runstav::methods::runners::MachineLine> {
@@ -406,6 +437,76 @@ impl Queue {
         f: impl FnOnce(&mut Core) -> R + Send + 'static,
     ) -> R {
         self.hand(move |_, st| f(st))
+    }
+
+    /// The job store's writer takes no batch until the guard is dropped (a test holds it to look at an owner whose disk is
+    /// slow).
+    #[cfg(test)]
+    pub(crate) fn pause_writer(&self) -> jb::writer::Pause {
+        self.hand(|_, st| st.store.pause_writer())
+    }
+
+    /// The last batch the owner sent to the writer.
+    #[cfg(test)]
+    pub(super) fn writer_seq(&self) -> u64 {
+        self.hand(|_, st| st.store.seq())
+    }
+
+    /// The last batch the writer acknowledged.
+    #[cfg(test)]
+    pub(super) fn writer_acked(&self) -> u64 {
+        self.hand(|_, st| st.store.acked())
+    }
+
+    /// The owner's start count.
+    #[cfg(test)]
+    pub(super) fn owner_epoch(&self) -> u64 {
+        self.hand(|_, st| st.store.epoch())
+    }
+
+    /// The next batch fails in the writer (a test of the commit's failure).
+    #[cfg(test)]
+    pub(super) fn fail_next_batch(&self) {
+        self.hand(|_, st| st.store.fail_next_batch())
+    }
+
+    /// Everything sent so far is committed and what it set going is done: the reads the writer made answered, the owner's
+    /// steps from them taken, the frames behind their acks sent (a few rounds: each round hands the owner what the
+    /// writer made of the one before).
+    /// The file work of each round is done too ([`Queue::files_idle`]), and the owner's steps from its answers taken.
+    #[cfg(test)]
+    pub(super) fn settle(&self) {
+        for _ in 0..3 {
+            for _ in 0..3 {
+                self.hand(|_, st| st.store.flush());
+            }
+            self.files_idle();
+        }
+        for _ in 0..3 {
+            if self.held_effects() == 0 {
+                return;
+            }
+            self.hand(|_, st| st.store.flush());
+        }
+    }
+
+    /// Every piece of file work sent so far is done (what it sends the owner is in the mailbox).
+    #[cfg(test)]
+    pub(super) fn files_idle(&self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.files.run(Box::new(move || {
+            saman::delivered(tx.send(()), "the file thread's turn");
+        }));
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok(),
+            "the queue's file thread did not reach the test's turn within 10 s"
+        );
+    }
+
+    /// How many effects wait for an ack.
+    #[cfg(test)]
+    pub(super) fn held_effects(&self) -> usize {
+        self.hand(|_, st| st.gate.len())
     }
 
     /// Runner NAME's bundle passed a check at AT, before the test (a runner recorded and proven).

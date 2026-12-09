@@ -85,6 +85,16 @@ pub fn run_script(conn: &Connection, sql: &str) -> Result<()> {
     Ok(())
 }
 
+/// The value of `meta` key KEY on CONN is VALUE now (the key is made when it is not there): a store's own count, such as
+/// the job store's owner epoch, kept beside its schema number.
+pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "insert into meta(key, value) values (?1, ?2) on conflict(key) do update set value = excluded.value",
+        [key, value],
+    )?;
+    Ok(())
+}
+
 /// SQL's rows as JSON: an array of arrays, each value an integer, a real, a string or null (a blob as null).
 pub fn query_json(conn: &Connection, sql: &str) -> Result<serde_json::Value> {
     use rusqlite::types::ValueRef;

@@ -94,102 +94,153 @@ fn a_requeue_runs_only_the_rows_without_a_result() {
     assert!(selects_rows(&spec, Some(&suite)));
 }
 
+/// A queue over DIR whose job `x1` (a suite of three rows) runs on runner `r1`, and whose log holds every row, ready for
+/// the link to be lost. RESTORE: the restore story runs first, as in a hub (until it has, the owner holds every message
+/// that is not a setup, and the file thread's answer `Msg::FileDone` is one). The clock (kept by the caller) is a
+/// `stund::Manual` at the test's time 100, so the owner's own ticks are at the test's time too.
+async fn a_rows_job_on_r1(
+    dir: &std::path::Path,
+    restore: bool,
+) -> (
+    Arc<Queue>,
+    mpsc::UnboundedReceiver<LinkEvent>,
+    stund::ThreadClock,
+) {
+    use super::super::super::transport::{Channel, Channels};
+    let clock =
+        stund::Manual::with_wall(std::time::UNIX_EPOCH + std::time::Duration::from_secs(100))
+            .on_this_thread();
+    let (q, rx) = Queue::new(QueueCfg {
+        hub_id: "h".into(),
+        exec_root: dir.to_path_buf(),
+        local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir),
+        store: dir.join("jobs.db"),
+    });
+    if restore {
+        q.restore_owned(kept(&q, None).await, Default::default())
+            .await
+            .expect("the restore");
+    }
+    q.adopt_on_owner("xbusy", Priority::P1, 100);
+    let idle = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
+    let session = Session::start(
+        "r1",
+        Channels {
+            control: idle(),
+            bulk_in: idle(),
+            bulk_out: idle(),
+        },
+        q.route(),
+        q.link_events(),
+    );
+    super::prove(&q, "r1");
+    q.add_runner_on_owner(
+        RemoteRunner {
+            os: Default::default(),
+            arch: "x86_64".into(),
+            name: "r1".into(),
+            trust: RunnerTrust::Mine,
+            accept: Accept::All,
+            grace_s: 0,
+            image: None,
+        },
+        session,
+    );
+    let hello = Frame::HelloOk {
+        version: PROTO_VERSION,
+        bundle: String::new(),
+        hub_id: "h".into(),
+        runner_id: String::new(),
+        boot_id: String::new(),
+        linger: false,
+        attempts: vec![],
+        missing: vec![],
+    };
+    q.on_link(
+        LinkEvent::Frame {
+            runner: "r1".into(),
+            link: 0,
+            frame: hello,
+        },
+        100,
+    );
+    let listed: Vec<String> = ["t1", "t2", "t3"].map(String::from).to_vec();
+    let mut spec = blank_spec("x1");
+    spec.command = vec!["run".into(), ROWS.into()];
+    q.submit_on_owner(
+        Submit {
+            id: "x1".into(),
+            session: Some("s1".into()),
+            own: Priority::P3,
+            spec,
+            place: Placement {
+                heavy: true,
+                suite: Some(Suite {
+                    parser: "tap".into(),
+                    dialect: Some("args:{name}".into()),
+                    listed,
+                    classes: Default::default(),
+                }),
+                ..Placement::default()
+            },
+            pending: Value::Null,
+            inputs: None,
+        },
+        100,
+    );
+    q.tick(100);
+    assert_eq!(
+        q.row_on_owner("x1").and_then(|r| r.machine),
+        Some("r1".into())
+    );
+    // every listed row reached the hub's copy before the link was lost
+    std::fs::create_dir_all(dir.join("x1")).unwrap();
+    let rows = "ok 1 - t1\nok 2 - t2 # SKIP\nok 3 - t3\n";
+    eitri::fs::write(dir.join("x1/log"), rows).unwrap();
+    (q, rx, clock)
+}
+
+/// The link of `a_rows_job_on_r1`'s runner, lost.
+fn r1_lost() -> LinkEvent {
+    LinkEvent::Lost {
+        runner: "r1".into(),
+        why: "test".into(),
+    }
+}
+
+// [D] pure (a runner's link fed by hand): a queue that was never restored refuses a link event that files work whose
+// answer the owner would hold until the restore: at once, with the reason, never a job that waits for ever
+#[test]
+fn a_link_event_before_the_restore_that_files_work_is_refused() {
+    saman::block_on_current(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx, _clock) = a_rows_job_on_r1(dir.path(), false).await;
+        let e = q
+            .try_on_link(r1_lost(), 110)
+            .expect_err("refused before the restore");
+        assert!(
+            e.message().contains("the queue is not restored"),
+            "{}",
+            e.message()
+        );
+    })
+}
+
 // [D] pure (a runner's link fed by hand): attempt 1 is lost after every row is in the hub's copy of its log; the
 // job ends from those rows, judged as a finish is, and nothing runs again
 #[test]
 fn a_requeue_with_every_row_done_finishes_from_the_rows() {
     saman::block_on_current(async move {
-        use super::super::super::transport::{Channel, Channels};
         let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = Queue::new(QueueCfg {
-            hub_id: "h".into(),
-            exec_root: dir.path().to_path_buf(),
-            local: LocalRunner::new(super::super::local::Admission::Fixed(1), dir.path()),
-            store: dir.path().join("jobs.db"),
-        });
-        q.adopt_on_owner("xbusy", Priority::P1, 100);
-        let idle = || Channel::new(Box::new(tokio::io::sink()), Box::new(tokio::io::empty()));
-        let session = Session::start(
-            "r1",
-            Channels {
-                control: idle(),
-                bulk_in: idle(),
-                bulk_out: idle(),
-            },
-            q.route(),
-            q.link_events(),
-        );
-        super::prove(&q, "r1");
-        q.add_runner_on_owner(
-            RemoteRunner {
-                os: Default::default(),
-                arch: "x86_64".into(),
-                name: "r1".into(),
-                trust: RunnerTrust::Mine,
-                accept: Accept::All,
-                grace_s: 0,
-                image: None,
-            },
-            session,
-        );
-        let hello = Frame::HelloOk {
-            version: PROTO_VERSION,
-            bundle: String::new(),
-            hub_id: "h".into(),
-            runner_id: String::new(),
-            boot_id: String::new(),
-            linger: false,
-            attempts: vec![],
-            missing: vec![],
-        };
-        q.on_link(
-            LinkEvent::Frame {
-                runner: "r1".into(),
-                link: 0,
-                frame: hello,
-            },
-            100,
-        );
-        let listed: Vec<String> = ["t1", "t2", "t3"].map(String::from).to_vec();
-        let mut spec = blank_spec("x1");
-        spec.command = vec!["run".into(), ROWS.into()];
-        q.submit_on_owner(
-            Submit {
-                id: "x1".into(),
-                session: Some("s1".into()),
-                own: Priority::P3,
-                spec,
-                place: Placement {
-                    heavy: true,
-                    suite: Some(Suite {
-                        parser: "tap".into(),
-                        dialect: Some("args:{name}".into()),
-                        listed,
-                        classes: Default::default(),
-                    }),
-                    ..Placement::default()
-                },
-                pending: Value::Null,
-                inputs: None,
-            },
-            100,
-        );
-        q.tick(100);
-        assert_eq!(
-            q.row_on_owner("x1").and_then(|r| r.machine),
-            Some("r1".into())
-        );
-        // every listed row reached the hub's copy before the link was lost
-        std::fs::create_dir_all(dir.path().join("x1")).unwrap();
-        let rows = "ok 1 - t1\nok 2 - t2 # SKIP\nok 3 - t3\n";
-        eitri::fs::write(dir.path().join("x1/log"), rows).unwrap();
-        let out = q.on_link(
-            LinkEvent::Lost {
-                runner: "r1".into(),
-                why: "test".into(),
-            },
-            110,
-        );
+        let (q, _rx, _clock) = a_rows_job_on_r1(dir.path(), true).await;
+        let mut outs = q.take_out().expect("the queue's output");
+        let mut out = q.on_link(r1_lost(), 110);
+        // the log is kept and read on the queue's file thread, and the rows decide the job on the owner after it
+        q.settle();
+        while let Ok(o) = outs.try_recv() {
+            out.extend(o.fx.outcomes);
+        }
+        out.extend(q.tick(110).outcomes);
         let [
             Outcome::Done {
                 id,
@@ -200,7 +251,13 @@ fn a_requeue_with_every_row_done_finishes_from_the_rows() {
             },
         ] = &out[..]
         else {
-            panic!("the job didn't end from its rows: {out:?}");
+            let job = q.core(|st| st.job("x1").map(|j| (j.attempt, j.phase)));
+            let files: Vec<_> = std::fs::read_dir(dir.path().join("x1"))
+                .map(|d| d.filter_map(Result::ok).map(|e| e.file_name()).collect())
+                .unwrap_or_default();
+            panic!(
+                "the job didn't end from its rows: {out:?}; the job: {job:?}; its folder: {files:?}"
+            );
         };
         assert_eq!(id, "x1");
         assert_eq!(result["verdict"], "Pass", "{result}");
@@ -232,6 +289,8 @@ fn learned_placement_comes_back_after_a_restart() {
         fresh.restore_kept_on_owner(kept(&fresh, None).await);
         assert_eq!(fresh.core(|st| st.learned.clone()), Learned::default());
         assert!(fresh.core(|st| st.history.is_empty()));
+        // one writer per file: each hub's queue ends before the next one opens, as a hub's stop does
+        fresh.shutdown();
         let mut spec = blank_spec("x1");
         spec.command = vec!["make".into(), "check".into()];
         let ran = |verdict: &str, wall: f64, disturbed: bool| json!({"verdict": verdict, "wall_s": wall, "cpu_s": wall, "mem_peak_mib": 100, "io_mib": 1200, "disturbed": disturbed});
@@ -252,6 +311,7 @@ fn learned_placement_comes_back_after_a_restart() {
         q.flush().await;
         let live = q.core(|st| st.learned.clone());
         assert_eq!(live.ratio("laptop", "desktop"), Some(1.5));
+        q.shutdown();
         let again = queue();
         again.restore_kept_on_owner(kept(&again, None).await);
         let key = forseti::history_key(&spec);

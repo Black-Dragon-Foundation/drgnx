@@ -372,18 +372,22 @@ fn exec_survives_a_hub_restart() {
     let go = d.path().join("go");
     fifo(&go);
     let first = tokio::runtime::Runtime::new().unwrap();
-    let id = first.block_on(async {
+    let (last, id) = first.block_on(async {
         let r = open(d.path());
-        r.start(spec(
-            Starter::User,
-            d.path(),
-            &format!("read x < {}; echo survived", go.display()),
-            Duration::from_secs(60),
-        ))
-        .await
-        .unwrap()
+        let id = r
+            .start(spec(
+                Starter::User,
+                d.path(),
+                &format!("read x < {}; echo survived", go.display()),
+                Duration::from_secs(60),
+            ))
+            .await
+            .unwrap();
+        (r, id)
     });
-    // The hub goes away: its monitor tasks end, the job's process does not.
+    // The hub goes away: its queue ends (one writer per file, as a hub's stop does), its monitor tasks end, the job's
+    // process does not.
+    last.shutdown_queue();
     first.shutdown_background();
     let second = tokio::runtime::Runtime::new().unwrap();
     second.block_on(async {
@@ -1464,6 +1468,8 @@ fn a_queued_job_can_be_stopped_and_survives_a_restart() {
         let late = gone.start(agents(e.path(), "echo late")).await.unwrap();
         assert_eq!(gone.get(&late).await.unwrap().status, ExecStatus::Queued);
         assert_eq!(gone.get(&late).await.unwrap().priority, Some(3));
+        // one writer per file: the last hub's queue ends before the next one opens, as a hub's stop does
+        gone.shutdown_queue();
         drop(gone);
         let next = one_slot(e.path());
         let row = ended(&next, &late).await;
@@ -1827,6 +1833,26 @@ fn left_running(
     pid: i32,
     start_time: u64,
 ) {
+    left_starting(root, id, &[])
+        .launched_on_owner(
+            id,
+            crate::runners::job::Proc {
+                pid,
+                start_time,
+                unit: None,
+                relay: relay.map(str::to_string),
+                keyed,
+                entity: None,
+                at: now(),
+            },
+        )
+        .unwrap();
+}
+
+/// A server the last hub placed here and stopped before it kept the server's process (between the launch and its
+/// record): its row in the job store is `Starting` here, with KEYS, and it has its folder. The queue over ROOT's store,
+/// to go on with.
+fn left_starting(root: &Path, id: &str, keys: &[&str]) -> Arc<Queue> {
     let exec = root.join("exec");
     std::fs::create_dir_all(exec.join(id)).unwrap();
     let (q, _links) = Queue::new(QueueCfg {
@@ -1835,38 +1861,121 @@ fn left_running(
         local: LocalRunner::new(Admission::Fixed(1), &exec),
         store: root.join("jobs.db"),
     });
-    let s = spec(
+    let mut s = spec(
         Starter::User,
         Path::new("/"),
         "make",
         Duration::from_secs(60),
     );
+    s.place.keys = keys.iter().map(|k| k.to_string()).collect();
     q.serve_on_owner(
         Submit {
             id: id.into(),
             session: None,
             own: forseti::Priority::P1,
             spec: s.forseti_spec(id, "1G", &Default::default()),
-            place: Placement::default(),
+            place: Placement {
+                keys: s.place.keys.clone(),
+                ..Placement::default()
+            },
             pending: serde_json::to_value(Pending::of(&s)).unwrap(),
             inputs: None,
         },
         now() as u64,
     )
     .unwrap();
-    q.launched_on_owner(
-        id,
-        crate::runners::job::Proc {
-            pid,
-            start_time,
-            unit: None,
-            relay: relay.map(str::to_string),
-            keyed,
-            entity: None,
-            at: now(),
-        },
-    )
-    .unwrap();
+    q
+}
+
+/// The last hub stopped between a launch here and its record: the store holds the job `Starting` with no process. The
+/// restart looks its unit up by the unit's fixed name, and the kind of job is the row's: a plain one with a live unit is
+/// adopted, its process kept; a keyed one with a live unit ends with the keyed restart's reason, as a keyed job that ran, and its unit's process group is ended; one
+/// with no unit takes the store's restart (a server ends: it never started; a queued job goes back to the queue,
+/// `owner_end::a_job_not_yet_launched_when_the_panic_hits_runs_again_after_the_restart`).
+#[test]
+fn a_restart_finds_a_starting_jobs_unit_by_its_name() {
+    use crate::runners::job::{Phase, Site};
+    let d = tempfile::tempdir().unwrap();
+    let sleeper = || {
+        crate::proc::Command::new("sleep")
+            .arg("30")
+            .spawn(
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+                crate::proc::Io::Inherit,
+            )
+            .unwrap()
+    };
+    let (mut unit, mut keyed_unit) = (sleeper(), sleeper());
+    let pid = unit.id() as i32;
+    let start = draugr::start_time(pid).unwrap();
+    let kpid = keyed_unit.id() as i32;
+    let kstart = draugr::start_time(kpid).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        drop(left_starting(d.path(), "xfound", &[]));
+        drop(left_starting(d.path(), "xkeyed", &["K"]));
+        drop(left_starting(d.path(), "xgone", &[]));
+        let r = Runner::default();
+        r.open(
+            d.path().join("exec"),
+            Hooks {
+                scope_of: Some(Arc::new(move |id| match id {
+                    "xfound" => Some((pid, start)),
+                    "xkeyed" => Some((kpid, kstart)),
+                    _ => None,
+                })),
+                ..hooks()
+            },
+        );
+        let keyed = ended(&r, "xkeyed").await;
+        assert_eq!(keyed.status, ExecStatus::Infra, "{keyed:?}");
+        assert!(
+            end_text(&r, "xkeyed").await.contains("key socket"),
+            "the keyed restart's reason ({KEYED_RESTART}), never plain: {}",
+            end_text(&r, "xkeyed").await
+        );
+        assert_eq!(r.get("xfound").await.unwrap().status, ExecStatus::Running);
+        let found = r.queue().unwrap().job("xfound").await.unwrap().unwrap();
+        assert!(
+            matches!(
+                found.phase,
+                Phase::Running {
+                    site: Site::Local,
+                    attempt: 1
+                }
+            ),
+            "adopted: {:?}",
+            found.phase
+        );
+        assert_eq!(
+            found.proc.map(|p| (p.pid, p.start_time)),
+            Some((pid, start)),
+            "its process is the store's"
+        );
+        let gone = ended(&r, "xgone").await;
+        assert_eq!(gone.status, ExecStatus::Infra, "{gone:?}");
+        // the store's end says why (`jobs why` renders the restart, not the verdict's words)
+        let kept = r.queue().unwrap().job("xgone").await.unwrap().unwrap();
+        let verdict = kept.phase.ended().map(|e| e.verdict.to_string());
+        assert!(
+            verdict
+                .as_deref()
+                .is_some_and(|v| v.contains("never started")),
+            "no unit: the server never started: {verdict:?}"
+        );
+    });
+    annall::done(unit.kill(), "tests");
+    annall::done(unit.wait(), "tests");
+    // the keyed unit leads its own process group (a child the test spawns through draugr has one): the restart ended
+    // that group by a signal before the job's end, and the wait collects it. A unit the restart missed would sleep its
+    // 30 s out and exit 0
+    use std::os::unix::process::ExitStatusExt;
+    let status = keyed_unit.wait().unwrap();
+    assert!(
+        status.signal().is_some(),
+        "the keyed unit's process was ended by the restart: {status:?}"
+    );
 }
 
 /// A hub restart meets the store's three kinds of `proc`: one whose process lives is adopted, one whose process is gone
@@ -1907,6 +2016,12 @@ fn a_restart_adopts_a_live_proc_and_ends_a_dead_and_a_keyed_one() {
         let r = open(d.path());
         assert_eq!(ended(&r, "xdead").await.status, ExecStatus::Infra);
         assert_eq!(ended(&r, "xkeyed").await.status, ExecStatus::Infra);
+        // one restart story for a keyed job: the same reason as a keyed `Starting` one whose unit is found
+        assert!(
+            end_text(&r, "xkeyed").await.contains("key socket"),
+            "{}",
+            end_text(&r, "xkeyed").await
+        );
         assert_eq!(r.get("xalive").await.unwrap().status, ExecStatus::Running);
     });
     annall::done(alive.kill(), "tests");
@@ -1962,14 +2077,19 @@ fn reattach_ends_a_networked_job() {
 /// After a restart the queue is put back in the background ([`Runner::restored`]); a job queued under the last hub is
 /// the job store's, so its row reads queued, with its priority, before and after: the store holds it, never the
 /// restore. On a single-threaded runtime nothing of the restore has run when `open` returns, so the order is forced.
+/// The last hub's queue is shut and joined before the next one opens, as a hub's stop does: a runtime's background
+/// shutdown leaves its owner and writer threads holding `jobs.db` for a while, and the next hub's stop then could not
+/// write (it read `Queued` where the stop's `Stopped` should be).
 #[test]
 fn a_read_after_a_restart_waits_for_the_queue_to_be_put_back() {
     let d = tempfile::tempdir().unwrap();
     let first = tokio::runtime::Runtime::new().unwrap();
-    let id = first.block_on(async {
+    let (last, id) = first.block_on(async {
         let r = plain(d.path(), 0);
-        r.start(agents(d.path(), "sleep 60")).await.unwrap()
+        let id = r.start(agents(d.path(), "sleep 60")).await.unwrap();
+        (r, id)
     });
+    last.shutdown_queue();
     first.shutdown_background();
     saman::block_on_current(async move {
         let r = plain(d.path(), 0);

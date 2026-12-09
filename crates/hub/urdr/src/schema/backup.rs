@@ -182,6 +182,22 @@ pub fn restore(backup: &Path, live: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Delete the store file at PATH with its `-journal`, `-wal` and `-shm`: the one way a store file goes (the user turned
+/// the feature that fills it off). Only a [`Class::Derived`](super::Class) store goes: it is read again from its source
+/// when the feature is on again; a source or live store holds what nothing else can make again, and is refused. The
+/// caller holds the file's one writer (no connection to it stays open).
+pub fn remove_derived(s: &Schema, path: &Path) -> Result<()> {
+    if !matches!(s.class, super::Class::Derived) {
+        return Err(Error::Refused(format!(
+            "{} is not a derived store: it is never deleted",
+            s.file
+        )));
+    }
+    remove_if_there(path)?;
+    remove_if_there(&sibling(path, "-journal"))?;
+    drop_wal(path)
+}
+
 /// Delete the temporary files that an earlier run left under BACKUP_ROOT; how many.
 pub fn sweep(backup_root: &Path) -> Result<u32> {
     let mut n = 0;

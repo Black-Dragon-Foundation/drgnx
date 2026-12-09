@@ -74,32 +74,7 @@ fn ping_answers_during_a_long_tick() {
     );
 }
 
-// a tick reads the job store once: one `live_all`, no `live`, and the frozen inputs of a job read before are not read
-// again. Green with B2.
-#[test]
-fn a_tick_reads_the_store_once() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, true);
-        for n in 1..=5 {
-            q.submit_on_owner(job(&format!("x{n}"), Priority::P3, 64), 100);
-        }
-        q.tick(100);
-        let before = q.core(|st| st.store.reads());
-        q.tick(101);
-        let after = q.core(|st| st.store.reads());
-        assert_eq!(
-            after.live_all - before.live_all,
-            1,
-            "one read of the live jobs per tick: {before:?} then {after:?}"
-        );
-        assert_eq!(after.live, before.live, "no other read of them: {after:?}");
-        assert_eq!(
-            after.input, before.input,
-            "inputs read before are not read again: {after:?}"
-        );
-    })
-}
+// (a tick reads no file: the job store is the owner's memory, so its reads are not counted any more)
 
 /// Link event of RUNNER's frame F (no artifact frame: the link's number is not read).
 fn event(runner: &str, f: Frame) -> LinkEvent {
@@ -204,7 +179,8 @@ fn link_frames_apply_in_order_across_a_batch() {
         }
     });
     assert!(
-        reached("the frames wait", || q.owner_depth() == 3),
+        // the writer's ack of the batch before may wait beside them
+        reached("the frames wait", || q.owner_depth() >= 3),
         "three frames in the mailbox"
     );
     gate.release();
@@ -609,58 +585,7 @@ fn ask_on_the_owner_thread_is_an_error() {
     );
 }
 
-/// Job ID (see [`here_job`]) that needs the jobs NEEDS.
-fn needing(id: &str, needs: &[&str]) -> Submit {
-    let mut s = here_job(id, Priority::P3, 64);
-    s.spec.needs = needs.iter().map(|n| JobId((*n).into())).collect();
-    s
-}
-
-/// What the view of the tick that just ended held, against the live jobs the store reads: equal, or no view was made.
-fn view_matched(q: &Queue) -> Option<bool> {
-    q.core(|st| st.store.view_matched())
-}
-
-// the tick's view of the live jobs equals what the store reads, after each tick and after a transaction that
-// cascades (a stop of a need ends the jobs that wait for it, and the ones that wait for those). Green with B2.
-#[test]
-fn tick_view_equals_live_after_each_tick() {
-    saman::block_on_current(async move {
-        let dir = tempfile::tempdir().unwrap();
-        let (q, _rx) = test_queue(dir.path(), None, false);
-        q.tick(99);
-        assert_eq!(view_matched(&q), Some(true), "a tick over no job");
-        q.submit_on_owner(here_job("a", Priority::P3, 64), 100);
-        q.submit_on_owner(needing("b", &["a"]), 100);
-        q.submit_on_owner(needing("c", &["b"]), 100);
-        q.submit_on_owner(here_job("d", Priority::P2, 64), 100);
-        q.tick(100);
-        assert_eq!(view_matched(&q), Some(true), "the first tick places d");
-        q.tick(101);
-        assert_eq!(view_matched(&q), Some(true), "a tick that changes nothing");
-        // a stop of a, inside a view: three jobs written by one transition
-        let cascade = q.core(|st| {
-            let ctx = st.ctx(102);
-            st.store.begin_view();
-            let stop = jb::Stop {
-                by: "t".into(),
-                at: 102,
-            };
-            st.store
-                .apply("a", jb::Event::Stop(stop), &ctx)
-                .expect("a stops");
-            st.store.end_view();
-            st.store.view_matched()
-        });
-        assert_eq!(cascade, Some(true), "a cascade over a, b and c");
-        q.tick(103);
-        assert_eq!(view_matched(&q), Some(true), "the tick after the cascade");
-        q.ended_on_owner("d", Exited::new(forseti::Verdict::Pass, 5.0), 110);
-        q.release_on_owner("d");
-        q.tick(111);
-        assert_eq!(view_matched(&q), Some(true), "the tick after d ends");
-    })
-}
+// (the tick has no view of its own any more: every look reads the store's memory, which the owner alone changes)
 
 // a job's frozen inputs are read once, and kept by their key until no live job uses it; a job id submitted again with
 // other inputs reads them again, never the old ones. Green with B2.
@@ -680,13 +605,7 @@ fn a_resubmitted_id_with_new_inputs_reads_them_again() {
         };
         q.submit_on_owner(with("K1"), 100);
         assert_eq!(key_of(&q), Some("K1".to_string()), "the first inputs");
-        let before = q.core(|st| st.store.reads().input);
         assert_eq!(key_of(&q), Some("K1".to_string()));
-        assert_eq!(
-            q.core(|st| st.store.reads().input),
-            before,
-            "the inputs of a job are read once"
-        );
         q.stop_on_owner("x1", "t", 101).expect("x1 stops");
         q.tick(102);
         assert!(

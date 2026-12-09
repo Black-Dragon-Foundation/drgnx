@@ -10,6 +10,8 @@ use std::time::Duration;
 
 #[derive(Default)]
 struct State {
+    /// The time of day when the clock was made: none, the system's time of day is the clock's ([`Manual::with_wall`]).
+    wall: Option<std::time::SystemTime>,
     elapsed: Duration,
     next: u64,
     /// (due, seq) of each waiting sleeper
@@ -24,6 +26,14 @@ struct State {
 pub struct Manual(Arc<Mutex<State>>);
 
 impl Manual {
+    /// A clock whose time of day starts at WALL and moves only with [`Manual::advance`]: for code under test that reads
+    /// the time of day ([`crate::wall`]) as well as the clock. A plain [`Manual`] gives the system's time of day.
+    pub fn with_wall(wall: std::time::SystemTime) -> Manual {
+        let m = Manual::default();
+        m.state().wall = Some(wall);
+        m
+    }
+
     /// This clock as the clock of the current thread until the guard drops: for a `#[tokio::test]` (current-thread
     /// runtime), where every task the test spawns runs on its thread.
     pub fn on_this_thread(&self) -> crate::ThreadClock {
@@ -136,6 +146,14 @@ impl Provider for Manual {
         self.elapsed()
     }
 
+    fn wall(&self) -> std::time::SystemTime {
+        let st = self.state();
+        match st.wall {
+            Some(w) => w + st.elapsed,
+            None => std::time::SystemTime::now(),
+        }
+    }
+
     fn sleep(&self, d: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         let due = self.elapsed() + d;
         Box::pin(Sleep {
@@ -176,6 +194,17 @@ mod tests {
         tokio::join!(sleeper, driver);
         assert!(done.load(Ordering::SeqCst));
         assert_eq!(c.elapsed(), Duration::from_secs(5));
+    }
+
+    /// A clock made with a time of day gives it on its thread, and that time moves only with an advance.
+    #[test]
+    fn a_clock_with_a_wall_moves_its_wall_only_with_an_advance() {
+        let base = std::time::UNIX_EPOCH + Duration::from_secs(100);
+        let c = Manual::with_wall(base);
+        let _on = c.on_this_thread();
+        assert_eq!(crate::wall(), base, "the time of day it was made with");
+        c.advance(Duration::from_secs(3));
+        assert_eq!(crate::wall(), base + Duration::from_secs(3));
     }
 
     /// `timeout` gives the future its answer when it comes first, and `Elapsed` when the clock reaches the deadline first.

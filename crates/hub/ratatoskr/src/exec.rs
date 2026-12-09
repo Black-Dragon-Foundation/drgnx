@@ -183,6 +183,11 @@ fn runner(f: &Front) -> Result<&Runner, Error> {
         hooks.history = Some(Arc::new(Histories {
             tools: f.tool_hub.clone(),
         }));
+        // `jobs.db`'s writer stuck past its close's bound: the control thread's forced end, with the stall record
+        let stop = f.stop_request();
+        hooks.forced_end = Some(Arc::new(move |state| {
+            stop.force(format!("jobs.db's writer: {state:?}"));
+        }));
         // test-hooks: admission by this many slots (the fixed-slot path a macOS hub takes; 0: nothing is admitted)
         #[cfg(feature = "test-hooks")]
         if let Some(n) = std::env::var("DRGNX_TEST_JOB_SLOTS")

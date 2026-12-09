@@ -17,6 +17,7 @@ use super::transition::Ctx;
 use runstav::methods::runners::{CheckEnded, TestRow};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[cfg(test)]
 use super::super::check::{wire_verdict, worst};
@@ -133,7 +134,14 @@ fn held_rows(
 
 /// The jobs ENDED ended in transaction TX: every open check one of them is a stage of, whose stages have all ended now,
 /// ends in the same transaction, with the effect that tells it (the outbox's `check-ended`).
-pub(super) fn end_checks(tx: &urdr::Connection, ended: &[String]) -> villa::Result<()> {
+///
+/// This runs in the writer's transaction. The ends it makes are given to the owner through SHARED, which the owner takes
+/// after the ack of the batch that holds them.
+pub(super) fn end_checks(
+    tx: &urdr::Connection,
+    ended: &[String],
+    shared: &super::writer::Shared,
+) -> villa::Result<()> {
     if ended.is_empty() {
         return Ok(());
     }
@@ -156,9 +164,85 @@ pub(super) fn end_checks(tx: &urdr::Connection, ended: &[String]) -> villa::Resu
                 done.stages.iter().map(|s| s.ended).max().unwrap_or(0),
             )
             .map_err(db)?;
+            shared.push_ended(done);
         }
     }
     Ok(())
+}
+
+/// A check as `jobs/check-state` shows it: its record, its state, and how each stage's job ended (by job id).
+pub type CheckView = (CheckRec, CheckState, BTreeMap<String, Option<JobEnd>>);
+
+/// The checks that ended and were not told yet, on C, oldest first: what a start reads.
+pub(super) fn untold_in(c: &urdr::Connection) -> villa::Result<Vec<CheckEnded>> {
+    let mut out = vec![];
+    for e in urdr::outbox::pending(c, super::publish::STORE)
+        .map_err(db)?
+        .into_iter()
+        .filter(|e| e.kind == TOLD)
+    {
+        let Ok(id) = decode::<String>(&e.payload) else {
+            continue;
+        };
+        if let Some((_, CheckState::Ended(done))) = check_in(c, &id) {
+            out.push(done);
+        }
+    }
+    Ok(out)
+}
+
+/// Check ID on C, with its state.
+pub(super) fn check_in(c: &urdr::Connection, id: &str) -> Option<(CheckRec, CheckState)> {
+    let (rec, ended): (String, Option<String>) = c
+        .query_row(
+            "select rec, ended from job_check where id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()?;
+    let held: Held = decode(&rec).ok()?;
+    let state = match ended {
+        Some(e) => CheckState::Ended(decode(&e).ok()?),
+        None => state_in(c, &held),
+    };
+    Some((held.rec, state))
+}
+
+/// The row operation that opens check REC: its row, and its end at once when no stage is left to wait for.
+fn open_op(
+    rec: CheckRec,
+    reused: BTreeMap<String, JobEnd>,
+    at: u64,
+    shared: Arc<super::writer::Shared>,
+) -> villa::Result<super::writer::RowOp> {
+    let held = Held { rec, reused };
+    let body = encode(&held)?;
+    Ok(super::store::row_op(move |tx| {
+        tx.execute(
+            "insert into job_check(id, seq, rec, ended) \
+             values (?1, (select coalesce(max(seq), 0) + 1 from job_check), ?2, null)",
+            (&held.rec.check, &body),
+        )
+        .map_err(db)?;
+        if let CheckState::Ended(done) = state_in(tx, &held) {
+            tx.execute(
+                "update job_check set ended = ?2 where id = ?1",
+                (&held.rec.check, encode(&done)?),
+            )
+            .map_err(db)?;
+            urdr::outbox::put(
+                tx,
+                super::publish::STORE,
+                TOLD,
+                &encode(&held.rec.check)?,
+                urdr::outbox::Delivery::AtLeastOnce,
+                at,
+            )
+            .map_err(db)?;
+            shared.push_ended(done);
+        }
+        Ok(())
+    }))
 }
 
 /// A check's one state.
@@ -180,19 +264,24 @@ impl Store {
         failed: u32,
         rows: &[TestRow],
     ) -> villa::Result<()> {
-        self.c
-            .execute(
+        let (job, body) = (job.to_string(), encode(&rows)?);
+        self.stage_op(super::store::row_op(move |tx| {
+            tx.execute(
                 "insert or replace into job_tests(job, ran, failed, rows) values (?1, ?2, ?3, ?4)",
-                (job, ran, failed, encode(&rows)?),
+                (&job, ran, failed, &body),
             )
             .map_err(db)?;
+            Ok(())
+        }));
         Ok(())
     }
 
     /// How job ID ended, as a check's stage row says it (none while it goes on): its end, the machine its last attempt
-    /// ran on and when that attempt started (its phase history), and its test rows.
-    pub fn job_end(&self, id: &str) -> Option<JobEnd> {
-        job_end_in(&self.c, id)
+    /// ran on and when that attempt started (its phase history), and its test rows. The writer reads it, after the commit
+    /// of the batch before it.
+    pub fn job_end_later(&mut self, id: &str) -> super::store::Later<Option<JobEnd>> {
+        let id = id.to_string();
+        self.later(move |c| job_end_in(c, &id))
     }
 
     /// A check REC is under way. REUSED: the stages a pass answered (no job ran them), by job id. It ends at once when no
@@ -202,105 +291,78 @@ impl Store {
         rec: &CheckRec,
         reused: &BTreeMap<String, JobEnd>,
         ctx: &Ctx,
-    ) -> villa::Result<CheckState> {
-        let exists: bool = self
-            .c
-            .query_row(
-                "select count(*) from job_check where id = ?1",
-                [&rec.check],
-                |r| r.get::<_, i64>(0),
-            )
-            .map_err(db)?
-            > 0;
-        if exists {
+    ) -> villa::Result<()> {
+        if self.checks.contains(&rec.check) {
             return Err(villa::Error::invalid(format!(
                 "check {} is in the store already",
                 rec.check
             )));
         }
-        let held = Held {
-            rec: rec.clone(),
-            reused: reused.clone(),
-        };
-        let tx = self.c.unchecked_transaction().map_err(db)?;
-        tx.execute(
-            "insert into job_check(id, seq, rec, ended) \
-             values (?1, (select coalesce(max(seq), 0) + 1 from job_check), ?2, null)",
-            (&rec.check, encode(&held)?),
-        )
-        .map_err(db)?;
-        let state = state_in(&tx, &held);
-        if let CheckState::Ended(done) = &state {
-            tx.execute(
-                "update job_check set ended = ?2 where id = ?1",
-                (&rec.check, encode(done)?),
-            )
-            .map_err(db)?;
-            urdr::outbox::put(
-                &tx,
-                super::publish::STORE,
-                TOLD,
-                &encode(&rec.check)?,
-                urdr::outbox::Delivery::AtLeastOnce,
-                ctx.now,
-            )
-            .map_err(db)?;
-        }
-        tx.commit().map_err(db)?;
-        Ok(state)
+        let op = open_op(
+            rec.clone(),
+            reused.clone(),
+            ctx.now,
+            self.writer_shared().clone(),
+        )?;
+        self.note_check(&rec.check);
+        self.stage_op(op);
+        Ok(())
     }
 
-    /// Check ID, with its state.
-    pub fn check(&self, id: &str) -> Option<(CheckRec, CheckState)> {
-        let (rec, ended): (String, Option<String>) = self
-            .c
-            .query_row(
-                "select rec, ended from job_check where id = ?1",
-                [id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok()?;
-        let held: Held = decode(&rec).ok()?;
-        let state = match ended {
-            Some(e) => CheckState::Ended(decode(&e).ok()?),
-            None => state_in(&self.c, &held),
-        };
-        Some((held.rec, state))
-    }
-
-    /// The checks the store holds that have not ended, by id.
-    pub fn open_checks(&self) -> Vec<(CheckRec, CheckState)> {
-        held_rows(&self.c, true)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(h, _)| {
-                let state = state_in(&self.c, &h);
-                (h.rec, state)
-            })
-            .collect()
-    }
-
-    /// The checks that ended and were not told yet, oldest first.
-    pub fn untold(&self) -> Vec<CheckEnded> {
-        let mut out = vec![];
-        for e in self
-            .pending_effects()
-            .into_iter()
-            .filter(|e| e.kind == TOLD)
-        {
-            let Ok(id) = decode::<String>(&e.payload) else {
-                continue;
-            };
-            if let Some((_, CheckState::Ended(done))) = self.check(&id) {
-                out.push(done);
-            }
-        }
-        out
+    /// Check ID, with its state and how each of its stages' jobs ended, read by the writer after the commit of the batch
+    /// before it.
+    pub fn check_later(&mut self, id: &str) -> super::store::Later<Option<CheckView>> {
+        let id = id.to_string();
+        self.later(move |c| {
+            let (rec, state) = check_in(c, &id)?;
+            let ends = rec
+                .stages
+                .iter()
+                .map(|s| (s.job.clone(), job_end_in(c, &s.job)))
+                .collect();
+            Some((rec, state, ends))
+        })
     }
 
     /// Check ID's end was told: acknowledged. A second call changes nothing.
     pub fn told(&mut self, id: &str) -> villa::Result<()> {
+        self.forget_untold(id);
         self.settle_row(TOLD, &encode(&id)?)
+    }
+
+    /// Whether the store holds check ID (opened here, in memory).
+    pub fn has_check(&self, id: &str) -> bool {
+        self.checks.contains(id)
+    }
+}
+
+/// The readers the tests of the store itself use: the writer answers after the batches before.
+#[cfg(any(test, feature = "test-support"))]
+impl Store {
+    /// How job ID ended, as a check's stage row says it.
+    pub fn job_end(&self, id: &str) -> Option<JobEnd> {
+        let id = id.to_string();
+        self.read_sync(move |c| job_end_in(c, &id))
+    }
+
+    /// Check ID, with its state.
+    pub fn check(&self, id: &str) -> Option<(CheckRec, CheckState)> {
+        let id = id.to_string();
+        self.read_sync(move |c| check_in(c, &id))
+    }
+
+    /// The checks the store holds that have not ended, by id.
+    pub fn open_checks(&self) -> Vec<(CheckRec, CheckState)> {
+        self.read_sync(|c| {
+            held_rows(c, true)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(h, _)| {
+                    let state = state_in(c, &h);
+                    (h.rec, state)
+                })
+                .collect()
+        })
     }
 }
 
@@ -361,14 +423,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut s = store(dir.path());
         ready(&mut s, &["xj0", "xj1"]);
-        let state = s
-            .open_check(&rec("c1", &["xj0", "xj1"]), &BTreeMap::new(), &ctx(101))
+        s.open_check(&rec("c1", &["xj0", "xj1"]), &BTreeMap::new(), &ctx(101))
             .unwrap();
         assert_eq!(
-            state,
-            CheckState::Open {
-                waiting: vec!["xj0".into(), "xj1".into()]
-            }
+            waiting(&s, "c1"),
+            Some(vec!["xj0".to_string(), "xj1".to_string()])
         );
         end(&mut s, "xj0", Verdict::Pass, 110);
         assert_eq!(waiting(&s, "c1"), Some(vec!["xj1".to_string()]));
@@ -457,9 +516,9 @@ mod tests {
             rows: vec![],
         };
         let only = BTreeMap::from([("xj9".to_string(), reused(Verdict::Pass))]);
-        let state = s
-            .open_check(&rec("c1", &["xj9"]), &only, &ctx(101))
+        s.open_check(&rec("c1", &["xj9"]), &only, &ctx(101))
             .unwrap();
+        let state = s.check("c1").unwrap().1;
         assert!(matches!(state, CheckState::Ended(ref e) if e.verdict == Wire::Pass));
         assert_eq!(s.untold().len(), 1);
         // a mix: it waits for the job only
@@ -511,7 +570,7 @@ mod tests {
             vec!["c1"]
         );
         // a second restart changes nothing
-        let s = reload(dir.path());
+        let mut s = reload(dir.path());
         assert_eq!(s.untold().len(), 1);
         assert!(s.open_checks().is_empty());
     }

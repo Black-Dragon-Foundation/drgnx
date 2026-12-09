@@ -220,14 +220,19 @@ impl Queue {
                 && c.canary.as_deref() == Some(job)
             {
                 match verdict {
-                    Some(v) => c.facts.canary = Some(v),
+                    Some(v) => {
+                        c.facts.canary = Some(v);
+                        c.facts.turned_down = None;
+                    }
                     None => {
                         c.canary = None;
                         if let Some(why) = &why {
-                            tracing::debug!(
-                                "runners: a health check's canary was refused ({why:?}): the next waits for the battery to change, or {} s",
+                            let words = turned_down_words(why);
+                            tracing::info!(
+                                "runners: a health check's canary was turned down: {words}; the next waits for the battery to change, or {} s",
                                 health::CANARY_HOLD_S
                             );
+                            c.facts.turned_down = Some(words);
                         }
                         c.refused = Some(Refused {
                             on_battery,
@@ -731,9 +736,17 @@ impl Queue {
                         .exec_root
                         .join(&job)
                         .join(format!("result.{}.json", r.attempt));
-                    if let Err(e) = eitri::fs::write(&path, result.to_string()) {
-                        tracing::warn!("runners: {}: {e}", path.display());
-                    }
+                    let text = result.to_string();
+                    Self::file_effect(
+                        st,
+                        "a late result kept",
+                        move || {
+                            if let Err(e) = eitri::fs::write(&path, text) {
+                                tracing::warn!("runners: {}: {e}", path.display());
+                            }
+                        },
+                        None,
+                    );
                     out.push(Outcome::Late {
                         id: job.clone(),
                         attempt: r.attempt,
@@ -1171,6 +1184,67 @@ impl Queue {
         eitri::fs::rename(&part, file(""))
     }
 
+    /// The second transition of a requeue whose job's suite reads rows (the first kept and read attempt N's LOG on the
+    /// queue's file thread): the rows it shows are recorded, so the next attempt runs only the rest; with every listed row
+    /// done the job ends from them, judged as a finish is; else it goes back to the queue for WHY. A job that moved on
+    /// meanwhile (stopped, ended, another attempt) changes nothing. The outcomes are this transition's own: they go out
+    /// with its batch, after the ack of the rows' write and the transition, never at a later tick.
+    fn requeued_with_rows(
+        &self,
+        st: &mut Core,
+        job: &str,
+        n: u32,
+        suite: &Suite,
+        why: jb::Requeue,
+        log: &[u8],
+    ) -> Vec<Outcome> {
+        let now = crate::clock::wall_secs() as u64;
+        let Some(j) = st
+            .job(job)
+            .filter(|j| j.attempt == n && j.phase.ended().is_none() && !j.phase.queued())
+        else {
+            return vec![];
+        };
+        let mut out = vec![];
+        self.rows_from_log(st, job, n, &suite.parser, log);
+        if selects_rows(&j.spec, Some(suite)) {
+            // this attempt stops once its runner is heard from again
+            st.cancel_late.insert((job.to_string(), n));
+            let done = st.rows.get(job).map(Rows::done).unwrap_or_default();
+            if forseti::split::remaining_rows(&suite.listed, &done).is_empty() {
+                let rows = st.rows.remove(job).unwrap_or_default();
+                let ran = json!({"verdict": "Pass"});
+                let result = merged(&ran, &rows, &j.spec, Some(suite));
+                let runner = st.attempts.attempt(job, n).map(|a| a.runner.clone());
+                let shared = runner.clone().filter(|r| {
+                    st.runners
+                        .get(r)
+                        .is_some_and(|x| x.r.trust == RunnerTrust::Shared)
+                });
+                let evidence = Self::evidence_of(st, job, &result, runner.as_deref());
+                let ran = Ran {
+                    attempt: n,
+                    verdict: verdict_of(&result).unwrap_or(forseti::Verdict::Pass),
+                    result,
+                    shared,
+                    machine: runner,
+                    back: None,
+                    evidence,
+                    oom: None,
+                };
+                self.ended_there(st, job, ran, now, &mut out);
+                // the jobs that waited for it may start
+                self.tick_soon();
+                return out;
+            }
+        }
+        let fx = st.apply(job, jb::Event::Requeued(why), now);
+        self.carry(st, fx, None, now, &mut out);
+        // the requeued job is placed again at the next tick
+        self.tick_soon();
+        out
+    }
+
     /// Attempt R on RUNNER sent its result: its log's redactor gives back what it held, and the heuristic's notices
     /// (never a change to the log) go to the user, read off the queue's lock.
     fn end_redaction(&self, st: &mut Core, runner: &str, r: &JobRef) {
@@ -1179,25 +1253,32 @@ impl Queue {
             return;
         };
         let path = log_file(&self.exec_root, r, late);
-        if let Some(mut rd) = self.redactors().remove(&(r.job.clone(), r.attempt)) {
-            let tail = rd.r.finish();
-            if !tail.is_empty()
-                && let Err(e) = append_end(&path, &tail)
-            {
-                tracing::warn!("runners: {}: {e}", path.display());
-            }
-        }
-        if is_canary(&r.job) {
-            return;
-        }
-        let (keys, job, attempt, runner) = (
-            self.keys.clone(),
-            r.job.clone(),
-            r.attempt,
-            runner.to_string(),
-        );
-        annall::done(
-            saman::spawn_thread("ratatoskr:queue", move || {
+        let tail = self
+            .redactors()
+            .remove(&(r.job.clone(), r.attempt))
+            .map(|mut rd| rd.r.finish())
+            .unwrap_or_default();
+        // the log's held tail, then the heuristic's notices read off the whole log: file work, on the queue's file thread
+        let notices = (!is_canary(&r.job)).then(|| {
+            (
+                self.keys.clone(),
+                r.job.clone(),
+                r.attempt,
+                runner.to_string(),
+            )
+        });
+        Self::file_effect(
+            st,
+            "a redacted log's end",
+            move || {
+                if !tail.is_empty()
+                    && let Err(e) = append_end(&path, &tail)
+                {
+                    tracing::warn!("runners: {}: {e}", path.display());
+                }
+                let Some((keys, job, attempt, runner)) = notices else {
+                    return;
+                };
                 let log = std::fs::read(&path).unwrap_or_default();
                 let found = redact::notices(&log);
                 // one notice per log: the first line, and how many more
@@ -1217,8 +1298,8 @@ impl Queue {
                         }),
                     );
                 }
-            }),
-            "thread",
+            },
+            None,
         );
     }
 
@@ -1258,7 +1339,62 @@ impl Queue {
         if st.attempts.frame_ok(runner, r) != Some(false) {
             return;
         }
-        let ans = Self::plan_units(st, &r.job, text, err, now);
+        let off = super::unitcache::Answer {
+            argv: None,
+            skip: false,
+            run: None,
+        };
+        let job = &r.job;
+        let Some(j) = st.job(job) else {
+            return self.units_planned(st, runner, r, off);
+        };
+        let Some(mut uc) = j.place.pack.as_ref().and_then(|p| p.units.clone()) else {
+            return self.units_planned(st, runner, r, off);
+        };
+        let id = j.place.pack.map(|p| p.stage_id).unwrap_or_default();
+        if let Some(e) = err {
+            tracing::warn!("runners: {job}: the units could not be listed ({e}): no passes for it");
+            return self.units_planned(st, runner, r, off);
+        }
+        // the files the keys are of are kept beside the job, not in its row
+        uc.files = st.store.unit_files(job);
+        // the passes are read by the writer, after every batch sent before: the owner reads no file. The plan comes back
+        // as a message of the owner's own.
+        let (fresh, text, mail) = (j.spec.fresh, text.to_string(), self.mail.clone());
+        let (runner, r) = (runner.to_string(), r.clone());
+        st.store.on_writer(move |c| {
+            let digest = id.digest();
+            let have = |u: &str, k: &str| jb::passes::pass_in(c, &digest, u, k).map(|(_, at)| at);
+            let ans = super::unitcache::answer(&uc, &id, &text, fresh, now, &have);
+            mail.tell(Msg::Setup(Box::new(move |q: &Queue, st: &mut Core| {
+                q.units_planned(st, &runner, &r, ans)
+            })));
+        });
+    }
+
+    /// The answer to a listing of job R's stage's units (`units-plan`): the command to run, from the passes the job store
+    /// holds at the units' keys. What the listing and the plan are is kept beside the job, for its end.
+    fn units_planned(
+        &self,
+        st: &mut Core,
+        runner: &str,
+        r: &JobRef,
+        ans: super::unitcache::Answer,
+    ) {
+        if let Some(run) = &ans.run {
+            let plan = jb::passes::Listed {
+                units: run.units.clone(),
+                record: run.record.clone(),
+                whole: run.whole.clone(),
+            };
+            if let Err(e) = st.store.put_plan(&r.job, &plan) {
+                tracing::warn!(
+                    "runners: {}: its units are not kept: {}",
+                    r.job,
+                    e.message()
+                );
+            }
+        }
         if let Some(rr) = st.runners.get(runner) {
             rr.session.send(Frame::UnitsPlan {
                 r: r.clone(),
@@ -1266,53 +1402,6 @@ impl Queue {
                 skip: ans.skip,
             });
         }
-    }
-
-    /// The answer to job JOB's listing TEXT of its stage's units (`units-plan`): the command to run, from the passes the
-    /// job store holds at the units' keys. A listing that failed (ERR), or that cannot be keyed, answers none: the job
-    /// runs whole and leaves no evidence. What the listing and the plan are is kept beside the job, for its end.
-    pub(super) fn plan_units(
-        st: &mut Core,
-        job: &str,
-        text: &str,
-        err: Option<&str>,
-        now: u64,
-    ) -> super::unitcache::Answer {
-        let off = super::unitcache::Answer {
-            argv: None,
-            skip: false,
-            run: None,
-        };
-        let Some(j) = st.job(job) else {
-            return off;
-        };
-        let Some(mut uc) = j.place.pack.as_ref().and_then(|p| p.units.clone()) else {
-            return off;
-        };
-        let id = j.place.pack.map(|p| p.stage_id).unwrap_or_default();
-        if let Some(e) = err {
-            tracing::warn!("runners: {job}: the units could not be listed ({e}): no passes for it");
-            return off;
-        }
-        // the files the keys are of are kept beside the job, not in its row
-        uc.files = st.store.unit_files(job);
-        let digest = id.digest();
-        let ans = {
-            let store = &st.store;
-            let have = |u: &str, k: &str| store.pass(&digest, u, k).map(|(_, at)| at);
-            super::unitcache::answer(&uc, &id, text, j.spec.fresh, now, &have)
-        };
-        if let Some(run) = &ans.run {
-            let plan = jb::passes::Listed {
-                units: run.units.clone(),
-                record: run.record.clone(),
-                whole: run.whole.clone(),
-            };
-            if let Err(e) = st.store.put_plan(job, &plan) {
-                tracing::warn!("runners: {job}: its units are not kept: {}", e.message());
-            }
-        }
-        ans
     }
 
     /// What a finished stage job gives the pass index with its end: each unit it ran that passed, from the plan kept
@@ -1660,9 +1749,16 @@ impl Queue {
             {
                 let dir = self.exec_root.join(id);
                 let kept = dir.join(format!("log.{}", ran.attempt));
-                annall::done(
-                    eitri::fs::rename(dir.join("log"), &kept),
-                    "eitri::fs::rename",
+                Self::file_effect(
+                    st,
+                    "the oom attempt's log kept",
+                    move || {
+                        annall::done(
+                            eitri::fs::rename(dir.join("log"), &kept),
+                            "eitri::fs::rename",
+                        )
+                    },
+                    None,
                 );
             }
             return;
@@ -1698,9 +1794,11 @@ impl Queue {
             return;
         }
         let ev = match (&j.phase, a.state) {
-            (Phase::Offered { .. }, attempts::AttemptState::Running) => jb::Event::Accepted,
+            (Phase::Offered { .. } | Phase::Starting { .. }, attempts::AttemptState::Running) => {
+                jb::Event::Accepted
+            }
             (
-                Phase::Offered { .. } | Phase::Running { .. },
+                Phase::Offered { .. } | Phase::Starting { .. } | Phase::Running { .. },
                 attempts::AttemptState::Detached { grace_until, .. },
             ) => jb::Event::LinkLost {
                 grace_until: Some(grace_until),
@@ -1831,51 +1929,39 @@ impl Queue {
                     let Some(j) = st.job(&job) else {
                         continue;
                     };
-                    // the next attempt's log starts afresh; this one's is kept as its own
+                    // the next attempt's log starts afresh; this one's is kept as its own (file work, after the ack)
                     let (dir, n) = (self.exec_root.join(&job), j.attempt);
                     let kept = dir.join(format!("log.{n}"));
-                    annall::done(
-                        eitri::fs::rename(dir.join("log"), &kept),
-                        "eitri::fs::rename",
+                    let why = requeue_of(&reason);
+                    let rename = move || {
+                        annall::done(
+                            eitri::fs::rename(dir.join("log"), &kept),
+                            "eitri::fs::rename",
+                        );
+                        kept
+                    };
+                    let Some(suite) = j.place.suite.clone() else {
+                        Self::file_effect(st, "a requeued attempt's log kept", rename, None);
+                        let fx = st.apply(&job, jb::Event::Requeued(why), now);
+                        self.carry(st, fx, None, now, out);
+                        continue;
+                    };
+                    // the rows its log shows have their results, so the next attempt runs only the rest: two
+                    // transitions, the log kept and read on the file thread, the rows and the requeue decided on the owner
+                    Self::file_effect(
+                        st,
+                        "a requeued attempt's rows",
+                        move || {
+                            let mut log = std::fs::read(rename()).unwrap_or_default();
+                            log.truncate(
+                                log.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1),
+                            );
+                            log
+                        },
+                        Some(Box::new(move |q: &Queue, st: &mut Core, log: Vec<u8>| {
+                            q.requeued_with_rows(st, &job, n, &suite, why, &log)
+                        })),
                     );
-                    // the rows its log shows have their results, so the next attempt runs only the rest; this one
-                    // stops once its runner is heard from again
-                    if let Some(suite) = &j.place.suite {
-                        self.rows_from_log(st, &job, n, &suite.parser, &kept);
-                        if selects_rows(&j.spec, Some(suite)) {
-                            st.cancel_late.insert((job.clone(), n));
-                            // every listed row has its result already: the job ends from them, judged as a finish
-                            // is, and nothing runs again
-                            let done = st.rows.get(&job).map(Rows::done).unwrap_or_default();
-                            if forseti::split::remaining_rows(&suite.listed, &done).is_empty() {
-                                let rows = st.rows.remove(&job).unwrap_or_default();
-                                let ran = json!({"verdict": "Pass"});
-                                let result = merged(&ran, &rows, &j.spec, Some(suite));
-                                let runner = st.attempts.attempt(&job, n).map(|a| a.runner.clone());
-                                let shared = runner.clone().filter(|r| {
-                                    st.runners
-                                        .get(r)
-                                        .is_some_and(|x| x.r.trust == RunnerTrust::Shared)
-                                });
-                                let evidence =
-                                    Self::evidence_of(st, &job, &result, runner.as_deref());
-                                let ran = Ran {
-                                    attempt: n,
-                                    verdict: verdict_of(&result).unwrap_or(forseti::Verdict::Pass),
-                                    result,
-                                    shared,
-                                    machine: runner,
-                                    back: None,
-                                    evidence,
-                                    oom: None,
-                                };
-                                self.ended_there(st, &job, ran, now, out);
-                                continue;
-                            }
-                        }
-                    }
-                    let fx = st.apply(&job, jb::Event::Requeued(requeue_of(&reason)), now);
-                    self.carry(st, fx, None, now, out);
                 }
                 Effect::Lost { job } if is_canary(&job) => {
                     let lost =
