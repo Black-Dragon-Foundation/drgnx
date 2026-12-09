@@ -253,7 +253,8 @@ fn a_tip_editing_the_gates_policy_asks_and_is_read_from_the_base() {
             &t,
             "test/frozen.eld",
             "((\"test/unit/x-test.el\" :tests (x/one x/two)))\n",
-        );
+        )
+        .await;
         let tip =
             crate::orch::policy::Policy::at(&e.repo, &t.branch, &vordr::pack::Pack::default())
                 .await
