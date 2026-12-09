@@ -201,7 +201,7 @@ fn line(id: &str, kind: &str, title: &str, data: Value, source: Option<&str>) ->
     .to_string()
 }
 
-async fn run_doors(fx: &Fx) -> Ran {
+async fn run_doors(b: &saman::Blocking, fx: &Fx) -> Ran {
     fx.fresh();
     let db = CoordDb::spawn(b, fx.db());
     db.write(TxMeta::new("hub", Class::System, "test"), |_| Ok(()))

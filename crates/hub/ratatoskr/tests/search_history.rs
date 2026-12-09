@@ -940,6 +940,7 @@ fn git_plain(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 
 /// A project of three commits in the folder HOME/src/NAME, with its file list read and SOURCES added.
 async fn project(
+    b: &saman::Blocking,
     home: &Path,
     state: &Path,
     sources: Vec<Arc<dyn Source>>,
@@ -1180,7 +1181,7 @@ async fn fill(h: &History, caches: &Caches) {
 }
 
 /// A repo store of one file, its vectors in the cache of the test model.
-async fn one_file_store(state: &Path, caches: &Caches) -> hrafn::CodeStore {
+async fn one_file_store(b: &saman::Blocking, state: &Path, caches: &Caches) -> hrafn::CodeStore {
     std::fs::create_dir_all(state.join("code")).unwrap();
     let s = hrafn::CodeStore::open(b, &state.join("code/s.db")).unwrap();
     let listed = vec![hrafn::Listed {

@@ -35,7 +35,7 @@ fn repo(b: &saman::Blocking, home: &Path) -> PathBuf {
     root
 }
 
-async fn open(home: &Path, state: &Path, root: &Path) -> Project {
+async fn open(b: &saman::Blocking, home: &Path, state: &Path, root: &Path) -> Project {
     Project::open(ProjectSpec {
         door: norn::project::Door::in_dir(b, state),
         root: root.to_path_buf(),

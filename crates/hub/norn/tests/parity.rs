@@ -355,7 +355,7 @@ struct Replayed {
 }
 
 /// A schema-6 database with the case's setup, opened by the graph writer, and every call as one write of it.
-async fn run(input: &Value) -> Replayed {
+async fn run(b: &saman::Blocking, input: &Value) -> Replayed {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("work.db");
     let setup: Vec<&str> = input["setup"]

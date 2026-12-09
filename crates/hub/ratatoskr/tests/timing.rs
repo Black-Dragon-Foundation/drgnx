@@ -119,7 +119,12 @@ fn vector(seed: u64) -> Vec<f32> {
 
 /// A store of about CHUNKS chunks (files of synthetic functions) with a vector for each key in its cache (under DIR);
 /// with REFS, the functions call each other ([`callees`]).
-async fn synthetic(dir: &Path, chunks: usize, refs: bool) -> (CodeStore, VectorCache) {
+async fn synthetic(
+    b: &saman::Blocking,
+    dir: &Path,
+    chunks: usize,
+    refs: bool,
+) -> (CodeStore, VectorCache) {
     let store = CodeStore::open(b, &dir.join("code.db")).unwrap();
     let cache = VectorCache::open_writer(b, &dir.join("vectors"), FP, "{}").unwrap();
     let files = chunks / 2;

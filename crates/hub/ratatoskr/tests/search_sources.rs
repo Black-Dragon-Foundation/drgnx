@@ -580,7 +580,7 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
 }
 
 /// A project of N one-chunk Lisp files, tier 1 done; no tier 2 runs: the test steps the chains itself.
-async fn project(n: usize) -> (tempfile::TempDir, tempfile::TempDir, Project) {
+async fn project(b: &saman::Blocking, n: usize) -> (tempfile::TempDir, tempfile::TempDir, Project) {
     let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let root = home.path().join("src/proj");
     std::fs::create_dir_all(root.join("core")).unwrap();

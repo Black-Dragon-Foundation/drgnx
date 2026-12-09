@@ -145,7 +145,7 @@ struct Fixture {
     project: Arc<Project>,
 }
 
-async fn project(embedders: Vec<Arc<dyn DocEmbedder>>) -> Fixture {
+async fn project(b: &saman::Blocking, embedders: Vec<Arc<dyn DocEmbedder>>) -> Fixture {
     let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let root = home.path().join("src/proj");
     repo(b, &root);

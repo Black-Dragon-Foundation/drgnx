@@ -951,7 +951,7 @@ fn rebuild_runtime_db(hub: &std::path::Path) {
 }
 
 /// The install property's run of EVS against its model (see `an_install_ends_and_restarts_idempotently`).
-fn run_installs(evs: Vec<InstallEv>) {
+fn run_installs(b: &saman::Blocking, evs: Vec<InstallEv>) {
     {
         use ratatoskr::search::install::{By, Event, Install, InstallFailure, Installs, Refused};
         saman::block_on_current(async move {

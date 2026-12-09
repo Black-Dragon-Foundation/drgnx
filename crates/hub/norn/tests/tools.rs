@@ -1221,7 +1221,10 @@ fn a_work_db_made_after_the_start_is_used_by_the_next_tool_call() {
 // ---- work_status: paged, filtered, compact ----
 
 /// A world with plans `p01`.. whose paths and statuses are given: `(id suffix, path or None, status or None)`.
-async fn world_with_plans(plans: &[(&str, Option<&str>, Option<&str>)]) -> World {
+async fn world_with_plans(
+    b: &saman::Blocking,
+    plans: &[(&str, Option<&str>, Option<&str>)],
+) -> World {
     let w = World::new(b, &[]);
     let stmts: Vec<String> = plans
         .iter()
@@ -1313,7 +1316,7 @@ fn work_status_path_prefix_filters() {
 }
 
 /// A plan `plan:p` at PATH with STATUS and one task per status in TASKS (`task:p#N`, under the plan).
-async fn world_with_tasks(path: &str, status: &str, tasks: &[&str]) -> World {
+async fn world_with_tasks(b: &saman::Blocking, path: &str, status: &str, tasks: &[&str]) -> World {
     let w = World::new(b, &[]);
     let mut stmts = vec![format!(
         "insert into node values ('plan:p', 'plan', 'Plan p', '{path}', 1, '{status}', null, 0, 'f', null, 1.0)"
@@ -1374,7 +1377,11 @@ fn work_status_shows_the_plans_view_path() {
 
 /// A plan `plan:p` with open tasks `task:/p#N` of the given estimates (days) and `blocks` links (blocker, blocked) by
 /// task index.
-async fn world_with_estimates(estimates: &[f64], blocks: &[(usize, usize)]) -> World {
+async fn world_with_estimates(
+    b: &saman::Blocking,
+    estimates: &[f64],
+    blocks: &[(usize, usize)],
+) -> World {
     let w = World::new(b, &[]);
     let mut stmts = vec![
         "insert into node values ('plan:p', 'plan', 'Plan p', 'docs/plans/p.md', 1, 'open', null, 0, 'f', null, 1.0)"

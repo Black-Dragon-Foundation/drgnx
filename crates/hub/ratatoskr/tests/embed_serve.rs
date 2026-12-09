@@ -89,7 +89,7 @@ impl Spent {
 
 impl Machine {
     /// Serving on 127.0.0.1: PLAIN or TLS, NO_EMBED or not. The cache holds one chunk vector, under `chunk_key("held")`.
-    async fn start(plain: bool, no_embed: bool) -> Machine {
+    async fn start(b: &saman::Blocking, plain: bool, no_embed: bool) -> Machine {
         let dir = tempfile::tempdir().unwrap();
         let tei_server = Server::start(b, dir.path());
         let g = gate(

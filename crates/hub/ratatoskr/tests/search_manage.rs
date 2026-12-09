@@ -179,6 +179,7 @@ fn repo(b: &saman::Blocking, home: &Path, name: &str, n: usize, shared: bool) ->
 /// ROOT's project in STATE, tier 1 done, with SOURCES, POWER the sysfs root, tier 2 taking one of PERMITS per pass
 /// (not started).
 async fn open(
+    b: &saman::Blocking,
     home: &Path,
     state: &Path,
     root: &Path,
@@ -1071,37 +1072,40 @@ fn on_hub_runtime<F: std::future::Future>(f: F) -> F::Output {
 /// `advance`: before `PROBE_POLL` the index still waits, after it the vectors are written.
 #[test]
 fn no_embedder_waits_then_resumes_when_one_answers() {
-    on_hub_runtime(async {
-        let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let root = repo(b, home.path(), "a", 5, false);
-        let id = ident("main");
-        let e = Gated::new(SourceKind::Embed, &id, None);
-        e.set_up(false);
-        let permits = Arc::new(Semaphore::new(1000));
-        let p = open(
-            home.path(),
-            state.path(),
-            &root,
-            vec![e.clone()],
-            &no_power(),
-            &permits,
-        )
-        .await;
-        p.start_tier2();
-        until(&p, "settled", |t| *t != Tier2::Waiting(Wait::User)).await;
-        assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
-        assert!(missing(&p, &id).await > 0);
-        e.set_up(true);
-        clock::advance(Duration::from_secs(1)).await;
-        assert!(
-            missing(&p, &id).await > 0,
-            "it went on before the probe was due"
-        );
-        clock::advance(PROBE_POLL).await;
-        until(&p, "idle", |t| *t == Tier2::Idle).await;
-        assert_eq!(missing(&p, &id).await, 0);
-        assert_eq!(p.state(), RootState::Idle);
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (home, state) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let root = repo(b, home.path(), "a", 5, false);
+            let id = ident("main");
+            let e = Gated::new(SourceKind::Embed, &id, None);
+            e.set_up(false);
+            let permits = Arc::new(Semaphore::new(1000));
+            let p = open(
+                home.path(),
+                state.path(),
+                &root,
+                vec![e.clone()],
+                &no_power(),
+                &permits,
+            )
+            .await;
+            p.start_tier2();
+            until(&p, "settled", |t| *t != Tier2::Waiting(Wait::User)).await;
+            assert_eq!(p.state(), RootState::Paused(PauseWhy::NoEmbedder));
+            assert!(missing(&p, &id).await > 0);
+            e.set_up(true);
+            clock::advance(Duration::from_secs(1)).await;
+            assert!(
+                missing(&p, &id).await > 0,
+                "it went on before the probe was due"
+            );
+            clock::advance(PROBE_POLL).await;
+            until(&p, "idle", |t| *t == Tier2::Idle).await;
+            assert_eq!(missing(&p, &id).await, 0);
+            assert_eq!(p.state(), RootState::Idle);
+        })
     })
+    .unwrap()
 }
 
 /// Pattern C (viewer Task 25). The root's state is a store on the bus, `hrafn-state/<id>`: a pause is one change of it

@@ -747,122 +747,133 @@ fn denied_root_refused_and_canary_never_embedded() {
 /// tier 2 takes each request on a permit the test gives.
 #[test]
 fn typing_holds_tier2_between_requests() {
-    on_hub_runtime(async {
-        let (cache, ac) = (tempfile::tempdir().unwrap(), power(b, true));
-        let f = fixture(b, &lisp_files(20));
-        let embedder = Arc::new(WorkerEmbedder::new(spec(
-            cache.path(),
-            ac.path(),
-            &["--device", "cpu"],
-        )));
-        let permits = Arc::new(Semaphore::new(0));
-        let mut s = project_spec(b, &f, vec![embedder], ac.path());
-        s.test_permits = Some(permits.clone());
-        let p = Project::open(s).await.unwrap();
-        let total = p.refresh_now().await.unwrap().keys_missing as u64;
-        assert_eq!(total, 20);
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (cache, ac) = (tempfile::tempdir().unwrap(), power(b, true));
+            let f = fixture(b, &lisp_files(20));
+            let embedder = Arc::new(WorkerEmbedder::new(spec(
+                cache.path(),
+                ac.path(),
+                &["--device", "cpu"],
+            )));
+            let permits = Arc::new(Semaphore::new(0));
+            let mut s = project_spec(b, &f, vec![embedder], ac.path());
+            s.test_permits = Some(permits.clone());
+            let p = Project::open(s).await.unwrap();
+            let total = p.refresh_now().await.unwrap().keys_missing as u64;
+            assert_eq!(total, 20);
 
-        p.note_typing();
-        p.start_tier2();
-        permits.add_permits(1);
-        let held = status_until(&p, "typing", |s| s.tier2 == Tier2::Waiting(Wait::Typing)).await;
-        assert_eq!(held.embedded, 0);
-        for _ in 0..11 {
+            p.note_typing();
+            p.start_tier2();
+            permits.add_permits(1);
+            let held =
+                status_until(&p, "typing", |s| s.tier2 == Tier2::Waiting(Wait::Typing)).await;
+            assert_eq!(held.embedded, 0);
+            for _ in 0..11 {
+                clock::advance(Duration::from_millis(250)).await;
+                let now = p.status().borrow().clone();
+                assert_eq!(
+                    (now.tier2, now.embedded),
+                    (Tier2::Waiting(Wait::Typing), 0),
+                    "held for 3 s from the last keystroke"
+                );
+            }
             clock::advance(Duration::from_millis(250)).await;
-            let now = p.status().borrow().clone();
+            // one request of 8 keys (4 one-chunk files: each chunk's key, then its path's), then tier 2 waits for its
+            // next permit
+            let after_one = status_until(&p, "the first request", |s| s.embedded == 4).await;
+            assert_eq!(after_one.tier2, Tier2::Running);
+
+            p.note_typing();
+            permits.add_permits(1);
+            let again = status_until(&p, "typing again", |s| {
+                s.tier2 == Tier2::Waiting(Wait::Typing)
+            })
+            .await;
+            assert_eq!(again.embedded, 4, "held between requests, never inside one");
             assert_eq!(
-                (now.tier2, now.embedded),
-                (Tier2::Waiting(Wait::Typing), 0),
-                "held for 3 s from the last keystroke"
+                p.lag(Some(&model_id())).await.unwrap().chunks_behind as u64,
+                total - 4
             );
-        }
-        clock::advance(Duration::from_millis(250)).await;
-        // one request of 8 keys (4 one-chunk files: each chunk's key, then its path's), then tier 2 waits for its
-        // next permit
-        let after_one = status_until(&p, "the first request", |s| s.embedded == 4).await;
-        assert_eq!(after_one.tier2, Tier2::Running);
 
-        p.note_typing();
-        permits.add_permits(1);
-        let again = status_until(&p, "typing again", |s| {
-            s.tier2 == Tier2::Waiting(Wait::Typing)
+            permits.add_permits(100);
+            for _ in 0..12 {
+                clock::advance(Duration::from_millis(250)).await;
+            }
+            let done = status_until(&p, "idle", |s| s.tier2 == Tier2::Idle).await;
+            assert_eq!(done.embedded, total);
+            assert_eq!(p.lag(Some(&model_id())).await.unwrap().chunks_behind, 0);
         })
-        .await;
-        assert_eq!(again.embedded, 4, "held between requests, never inside one");
-        assert_eq!(
-            p.lag(Some(&model_id())).await.unwrap().chunks_behind as u64,
-            total - 4
-        );
-
-        permits.add_permits(100);
-        for _ in 0..12 {
-            clock::advance(Duration::from_millis(250)).await;
-        }
-        let done = status_until(&p, "idle", |s| s.tier2 == Tier2::Idle).await;
-        assert_eq!(done.embedded, total);
-        assert_eq!(p.lag(Some(&model_id())).await.unwrap().chunks_behind, 0);
     })
+    .unwrap()
 }
 
 /// Pattern B (the gate is the power supply's state). On battery tier 2 waits for AC and no worker starts; tier 1
 /// goes on.
 #[test]
 fn battery_holds_tier2_and_tier1_goes_on() {
-    on_hub_runtime(async {
-        let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
-        let f = fixture(b, &lisp_files(3));
-        let embedder = Arc::new(WorkerEmbedder::new(spec(cache.path(), bat.path(), &[])));
-        let p = Project::open(project_spec(b, &f, vec![embedder.clone()], bat.path()))
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
+            let f = fixture(b, &lisp_files(3));
+            let embedder = Arc::new(WorkerEmbedder::new(spec(cache.path(), bat.path(), &[])));
+            let p = Project::open(project_spec(b, &f, vec![embedder.clone()], bat.path()))
+                .await
+                .unwrap();
+            assert_eq!(p.refresh_now().await.unwrap().files_changed, 3);
+            p.start_tier2();
+            let held =
+                status_until(&p, "battery", |s| s.tier2 == Tier2::Waiting(Wait::Battery)).await;
+            assert_eq!(held.embedded, 0);
+            assert_eq!(embedder.facts().spawns, 0, "no worker on battery");
+
+            eitri::fs::write_async(
+                f.root.join("core/f1.el"),
+                ";;; f1.el\n(defun f1-run () \"Changed.\" 10)\n",
+            )
             .await
             .unwrap();
-        assert_eq!(p.refresh_now().await.unwrap().files_changed, 3);
-        p.start_tier2();
-        let held = status_until(&p, "battery", |s| s.tier2 == Tier2::Waiting(Wait::Battery)).await;
-        assert_eq!(held.embedded, 0);
-        assert_eq!(embedder.facts().spawns, 0, "no worker on battery");
-
-        eitri::fs::write_async(
-            f.root.join("core/f1.el"),
-            ";;; f1.el\n(defun f1-run () \"Changed.\" 10)\n",
-        )
-        .await
-        .unwrap();
-        assert_eq!(p.refresh_now().await.unwrap().files_changed, 1);
-        assert_eq!(p.status().borrow().tier2, Tier2::Waiting(Wait::Battery));
-        assert_eq!(embedder.facts().spawns, 0);
+            assert_eq!(p.refresh_now().await.unwrap().files_changed, 1);
+            assert_eq!(p.status().borrow().tier2, Tier2::Waiting(Wait::Battery));
+            assert_eq!(embedder.facts().spawns, 0);
+        })
     })
+    .unwrap()
 }
 
 /// Pattern B. `index now` overrides the battery wait, in a worker started with `--device auto`; on battery that
 /// worker measures nothing and caches nothing.
 #[test]
 fn index_now_overrides_battery() {
-    on_hub_runtime(async {
-        let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
-        let f = fixture(b, &lisp_files(3));
-        let embedder = Arc::new(WorkerEmbedder::new(spec(cache.path(), bat.path(), &[])));
-        let p = Project::open(project_spec(b, &f, vec![embedder.clone()], bat.path()))
-            .await
-            .unwrap();
-        p.refresh_now().await.unwrap();
-        p.start_tier2();
-        status_until(&p, "battery", |s| s.tier2 == Tier2::Waiting(Wait::Battery)).await;
-        p.index_now().await.unwrap();
-        let done = status_until(&p, "idle", |s| s.tier2 == Tier2::Idle).await;
-        assert_eq!(done.embedded, 3);
-        let facts = embedder.facts();
-        assert_eq!(facts.device_arg.as_deref(), Some("auto"), "{facts:?}");
-        let ready = facts.ready.expect("the worker said its device");
-        assert_eq!(ready["device"], "cpu");
-        assert!(
-            ready["why"].as_str().unwrap().contains("battery"),
-            "{ready}"
-        );
-        assert!(
-            !cache.path().join("device.json").exists(),
-            "nothing measured on battery is kept"
-        );
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
+            let f = fixture(b, &lisp_files(3));
+            let embedder = Arc::new(WorkerEmbedder::new(spec(cache.path(), bat.path(), &[])));
+            let p = Project::open(project_spec(b, &f, vec![embedder.clone()], bat.path()))
+                .await
+                .unwrap();
+            p.refresh_now().await.unwrap();
+            p.start_tier2();
+            status_until(&p, "battery", |s| s.tier2 == Tier2::Waiting(Wait::Battery)).await;
+            p.index_now().await.unwrap();
+            let done = status_until(&p, "idle", |s| s.tier2 == Tier2::Idle).await;
+            assert_eq!(done.embedded, 3);
+            let facts = embedder.facts();
+            assert_eq!(facts.device_arg.as_deref(), Some("auto"), "{facts:?}");
+            let ready = facts.ready.expect("the worker said its device");
+            assert_eq!(ready["device"], "cpu");
+            assert!(
+                ready["why"].as_str().unwrap().contains("battery"),
+                "{ready}"
+            );
+            assert!(
+                !cache.path().join("device.json").exists(),
+                "nothing measured on battery is kept"
+            );
+        })
     })
+    .unwrap()
 }
 
 /// Pattern B. A wake that finds nothing missing leaves tier 2 idle. The refresh before tier 2 starts leaves a wake
@@ -871,38 +882,41 @@ fn index_now_overrides_battery() {
 /// test gives one more than the request and the pass that finds nothing; the hub's barrier is the gate after them.
 #[test]
 fn a_wake_with_nothing_missing_stays_idle() {
-    on_hub_runtime(async {
-        let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
-        let f = fixture(b, &lisp_files(3));
-        let embedder = Arc::new(WorkerEmbedder::new(spec(cache.path(), bat.path(), &[])));
-        let permits = Arc::new(Semaphore::new(0));
-        let mut s = project_spec(b, &f, vec![embedder], bat.path());
-        s.test_permits = Some(permits.clone());
-        let p = Project::open(s).await.unwrap();
-        assert_eq!(p.refresh_now().await.unwrap().keys_missing, 3);
-        p.start_tier2();
-        p.index_now().await.unwrap();
-        permits.add_permits(3);
-        let done = status_until(&p, "the request's end", |s| {
-            s.embedded == 3 && s.tier2 != Tier2::Running
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let (cache, bat) = (tempfile::tempdir().unwrap(), power(b, false));
+            let f = fixture(b, &lisp_files(3));
+            let embedder = Arc::new(WorkerEmbedder::new(spec(cache.path(), bat.path(), &[])));
+            let permits = Arc::new(Semaphore::new(0));
+            let mut s = project_spec(b, &f, vec![embedder], bat.path());
+            s.test_permits = Some(permits.clone());
+            let p = Project::open(s).await.unwrap();
+            assert_eq!(p.refresh_now().await.unwrap().keys_missing, 3);
+            p.start_tier2();
+            p.index_now().await.unwrap();
+            permits.add_permits(3);
+            let done = status_until(&p, "the request's end", |s| {
+                s.embedded == 3 && s.tier2 != Tier2::Running
+            })
+            .await;
+            assert_eq!(done.tier2, Tier2::Idle);
+            assert_eq!(
+                clock::barrier().await,
+                Vec::<String>::new(),
+                "the barrier held"
+            );
+            assert_eq!(
+                *p.status().borrow(),
+                Status {
+                    tier2: Tier2::Idle,
+                    embedded: 3
+                },
+                "nothing is missing: tier 2 stays idle"
+            );
+            assert_eq!(permits.available_permits(), 1, "no pass after the last");
         })
-        .await;
-        assert_eq!(done.tier2, Tier2::Idle);
-        assert_eq!(
-            clock::barrier().await,
-            Vec::<String>::new(),
-            "the barrier held"
-        );
-        assert_eq!(
-            *p.status().borrow(),
-            Status {
-                tier2: Tier2::Idle,
-                embedded: 3
-            },
-            "nothing is missing: tier 2 stays idle"
-        );
-        assert_eq!(permits.available_permits(), 1, "no pass after the last");
     })
+    .unwrap()
 }
 
 /// Pattern B. A query on battery uses the CPU path, so it doesn't wake a sleeping dGPU.
@@ -929,7 +943,7 @@ fn query_on_battery_uses_the_cpu() {
 // ---- worktree overlays in the hub (H16 overlay design §6, O6) ----
 
 /// A project of three Lisp files, its base built, and N linked worktrees `wt-0`… on branches `b0`….
-async fn with_trees(n: usize) -> (Fixture, Project, Vec<PathBuf>) {
+async fn with_trees(b: &saman::Blocking, n: usize) -> (Fixture, Project, Vec<PathBuf>) {
     let f = fixture(b, &lisp_files(3));
     let trees: Vec<PathBuf> = (0..n)
         .map(|i| {

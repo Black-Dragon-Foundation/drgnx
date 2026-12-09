@@ -53,7 +53,10 @@ mod tools {
         }
 
         /// A world whose tools ask SOURCE whether only the user closes tasks (none: the default, the user closes).
-        async fn with_closes(source: Option<norn::tracker::CloseSource>) -> World {
+        async fn with_closes(
+            b: &saman::Blocking,
+            source: Option<norn::tracker::CloseSource>,
+        ) -> World {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
             let db = CoordDb::spawn(b, &file);

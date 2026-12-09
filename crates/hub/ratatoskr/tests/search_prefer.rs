@@ -133,7 +133,7 @@ fn dead_port() -> u16 {
 }
 
 /// A gateway listening, with these providers.
-pub(crate) async fn gate(dir: &Path, providers: Value) -> Gate {
+pub(crate) async fn gate(b: &saman::Blocking, dir: &Path, providers: Value) -> Gate {
     let gate = Gate::new(CoordDb::spawn(b, dir.join("gw.db")));
     let table: Vec<ProviderConfig> = serde_json::from_value(providers).unwrap();
     gate.apply(&table).unwrap();

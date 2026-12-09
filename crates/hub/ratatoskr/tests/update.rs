@@ -288,7 +288,7 @@ impl Host for Fake {
         plan::apply_with(b, &self.env, &self.schemas.borrow(), commit, accept_loss)
     }
 
-    fn hub(&self) -> Option<HubNow> {
+    fn hub(&self, b: &saman::Blocking) -> Option<HubNow> {
         if !self.running.get() {
             return None;
         }
@@ -340,7 +340,7 @@ impl Host for Fake {
         Ok(())
     }
 
-    fn check(&self, _: &Layout, _: &StorePlan) -> villa::Result<Checked> {
+    fn check(&self, b: &saman::Blocking, _: &Layout, _: &StorePlan) -> villa::Result<Checked> {
         self.note("check");
         if let Some(file) = self.allow_in_check.borrow().as_ref() {
             put_allow_row(file, "q", "host", &["make-docs"]);
