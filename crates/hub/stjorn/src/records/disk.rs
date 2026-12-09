@@ -573,7 +573,7 @@ pub fn set_pin(pins: &Path, name: &str, on: bool) -> villa::Result<()> {
 }
 
 /// The hub's two sources join its disk register (`R/server.rs`, one line): the records and the recordings.
-pub fn add_sources(b: &saman::Blocking, f: &dyn crate::host::Host, data: &Path) {
+pub fn add_sources(f: &dyn crate::host::Host, data: &Path) {
     let Some(dirs) = f.dirs().get() else {
         return;
     };

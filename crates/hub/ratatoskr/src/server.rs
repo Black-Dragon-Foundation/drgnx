@@ -723,7 +723,7 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
         annall::done(
             crate::clock::blocking(move |b| {
                 crate::exec::ensure_open(b, &f);
-                crate::records::disk::add_sources(b, &f, &data);
+                crate::records::disk::add_sources(&f, &data);
                 crate::streams::start(b, &f, &t);
             })
             .await,
