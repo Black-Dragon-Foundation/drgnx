@@ -44,6 +44,17 @@ the same function. The parts of the chrome are Luau files in `app/chrome/`, comp
 of the user's `chrome` folder ([customising the window](../guide/customising.md)). A part that `User` defines replaces the
 shipped part of the same name. `ChromeDocs` is the one owner of which definition a part has.
 
+A load runs a check first (`ChromeDocs::probe`): a scratch `tafl` engine, `Documents` and Luau state of its own, the part
+built once on an empty model, inside `Lua::bounded` (250 ms of CPU time). The whole scratch is dropped after the check,
+so no load leaves a cell in the app's engine. The check refuses a part that does not build, runs too long or has an icon
+button with no name. A build that fails later (`build_later`, a branch or a presentation) cannot raise an error to the
+caller, so it adds a line to the Luau state's problem list; `App::commit` hands the list to `ChromeDocs::report_problems`,
+which posts one notice per problem. A button with no name gets the title of its command (`bod`).
+
+An OS window's size is the workbench window's size (`App::step` runs `resize_workbench` on a configure that changes it), so
+the docks fold and unfold by the one rule of `smidja::fold`. The right dock folds when the centre would be under 760 px,
+so the look's 1440 px window shows its three cards.
+
 ## Clicks and drags
 
 A button in a document carries a `bod` command and an object. A click is `Documents::hit`, then the command of the hit

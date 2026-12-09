@@ -175,6 +175,19 @@ impl App {
         self.wins.remove(&id);
     }
 
+    /// OS window ID is SIZE (logical px) now: its workbench window is that size, so the docks fold and unfold by the one
+    /// rule of the fold (a window that starts small and is then given room shows its docks).
+    pub(crate) fn resize_workbench(&mut self, id: u64, size: (i32, i32)) {
+        let scale = self.displays.scale(id).unwrap_or_default();
+        let size = WinSize::Px {
+            w: size.0.max(1) as u32,
+            h: size.1.max(1) as u32,
+        };
+        if let Err(e) = self.intent(id, |d, w| d.set_window_size(w, size, scale.output)) {
+            tracing::warn!("window {id}: its workbench did not follow its size: {e:?}");
+        }
+    }
+
     /// The workbench window of OS window ID.
     pub fn workbench_window(&self, id: u64) -> Option<WinId> {
         self.wins.get(&id).copied()

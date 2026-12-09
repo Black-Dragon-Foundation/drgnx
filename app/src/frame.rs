@@ -637,9 +637,13 @@ impl App {
         let Some(w) = self.windows.get_mut(&ev.window) else {
             return Ok(scaled);
         };
+        let mut resized = None;
         let redraw = match ev.event {
             ShellEvent::Configure(c) => {
                 if c.w > 0 && c.h > 0 {
+                    if w.size != (c.w, c.h) {
+                        resized = Some((c.w, c.h));
+                    }
                     w.size = (c.w, c.h);
                 }
                 // a configure is acked by the frame drawn for it
@@ -690,6 +694,10 @@ impl App {
             }
             _ => false,
         };
+        if let Some(size) = resized {
+            // the workbench's window is the size of the OS window: its docks fold and unfold by the one rule
+            self.resize_workbench(ev.window, size);
+        }
         Ok(if redraw || scaled == Changed::Redraw {
             Changed::Redraw
         } else {

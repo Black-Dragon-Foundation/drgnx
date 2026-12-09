@@ -30,7 +30,8 @@ pub const FOLD_PX: FoldTable = FoldTable {
     rail_from: 0,
     strip: 44,
     gap: 6,
-    right_center_min: 900,
+    // the approved look's 1440 px window shows all three cards: its center is 776 px (docs/specs/drgnx/the-look)
+    right_center_min: 760,
     left_center_min: 800,
 };
 

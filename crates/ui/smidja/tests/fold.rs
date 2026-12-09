@@ -20,11 +20,11 @@ fn tty_at(cols: u32) -> (Draft, WinId) {
 }
 
 #[test]
-fn right_folds_when_center_drops_under_900() {
-    // 44 rail + 272 left + 392 right + 4 gaps of 6: the center is 900 at 1632
-    assert_eq!(fold_at(1631).right, Folded);
-    assert_eq!(fold_at(1632).right, Open);
-    assert_eq!(fold_at(1632).left, Open);
+fn right_folds_when_center_drops_under_760() {
+    // 44 rail + 272 left + 392 right + 4 gaps of 6: the center is 760 at 1492
+    assert_eq!(fold_at(1491).right, Folded);
+    assert_eq!(fold_at(1492).right, Open);
+    assert_eq!(fold_at(1492).left, Open);
 }
 
 #[test]
@@ -37,7 +37,7 @@ fn left_folds_when_center_drops_under_800() {
 
 #[test]
 fn right_folds_first() {
-    for w in [1631, 1400, 1200, 1184] {
+    for w in [1491, 1400, 1200, 1184] {
         let f = fold_at(w);
         assert_eq!((f.left, f.right), (Open, Folded), "{w}");
     }

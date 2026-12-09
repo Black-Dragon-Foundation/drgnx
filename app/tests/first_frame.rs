@@ -342,7 +342,19 @@ mod live_frame_path {
             let (_, px) = live(m, None);
             let scene = scene_px(m);
             assert_eq!(px.len(), scene.len(), "s{m}: sizes differ");
-            let diff = px.iter().zip(&scene).filter(|(a, b)| a != b).count();
+            // all but the status bar: its hub segment tells the live link's state (the editor dials a hub that is not
+            // there); the scene's editor has no link
+            let s = Scale {
+                output: m as f32,
+                ..Scale::default()
+            };
+            let status_h = kvardi::Lp(24.0).to_px(&s).0 as usize;
+            let above = px.len() - 1440 * m as usize * status_h;
+            let diff = px[..above]
+                .iter()
+                .zip(&scene[..above])
+                .filter(|(a, b)| a != b)
+                .count();
             assert_eq!(
                 diff, 0,
                 "s{m}: {diff} pixels of the live window differ from the scene"
