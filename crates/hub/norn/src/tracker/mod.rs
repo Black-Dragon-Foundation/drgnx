@@ -217,6 +217,20 @@ impl TaskOp {
         }
     }
 
+    /// The task the op may close (a `complete`, or an `update` to `done`): the one whose project's close rule the op
+    /// takes ([`CloseRule`]); `None` for every other op, which takes none.
+    pub fn closing(&self) -> Option<&str> {
+        match self {
+            TaskOp::Complete { id, .. } => Some(id),
+            TaskOp::Update {
+                id,
+                status: Some(s),
+                ..
+            } if s == "done" => Some(id),
+            _ => None,
+        }
+    }
+
     /// The existing entity the op is about (a link's source); `None` for `Create`.
     fn subject(&self) -> Option<&str> {
         match self {

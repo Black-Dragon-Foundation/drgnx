@@ -5,6 +5,7 @@
 
 use runstav::methods::hub::{EventRow, EventsPage};
 use serde_json::Value;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use tokio::sync::{mpsc, oneshot};
 
@@ -27,10 +28,20 @@ impl WorkDb {
         let (tx, mut rx) = mpsc::channel::<Job>(64);
         saman::spawn_thread("work-db", move || {
             let mut conn: Option<urdr::Connection> = None;
+            // `(dev, inode)` of the file the connection holds: a file put in its place (a restore while the hub runs,
+            // as the writer's own tick sees it) is opened again, not read through the unlinked old one
+            let mut held: Option<(u64, u64)> = None;
             while let Some(job) = rx.blocking_recv() {
-                if conn.is_none() && path.exists() {
+                let now = std::fs::metadata(&path).ok().map(|m| (m.dev(), m.ino()));
+                if conn.is_some() && now != held {
+                    conn = None;
+                }
+                if conn.is_none() && now.is_some() {
                     match urdr::open_readonly(&path) {
-                        Ok(c) => conn = Some(c),
+                        Ok(c) => {
+                            conn = Some(c);
+                            held = now;
+                        }
                         Err(e) => {
                             tracing::warn!("cannot open {} read-only: {e}", path.display())
                         }

@@ -186,12 +186,18 @@ impl CoordDb {
 
     /// [`tick`](Self::tick) with OPEN as the open of the read connection (a test holds it).
     fn tick_with(&self, open: impl FnOnce(&Path) -> Open) {
-        let mut st = saman::lock(&self.state);
         let now = file_id(&self.path);
-        let keep = st.id.is_some() && st.id == now;
-        if !keep {
-            *st = open(&self.path);
+        {
+            let st = saman::lock(&self.state);
+            if st.id.is_some() && st.id == now {
+                return;
+            }
         }
+        // the open runs without the lock: every read looks at the state, and none waits for an open
+        let fresh = open(&self.path);
+        // the old connection ends after the lock is let go
+        let old = std::mem::replace(&mut *saman::lock(&self.state), fresh);
+        drop(old);
     }
 
     /// Why the store is not open: the writer's rule says (a migration that failed or waits).

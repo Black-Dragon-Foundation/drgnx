@@ -459,13 +459,13 @@ async fn memory_check_with(
     now: f64,
     files: impl FnOnce(Vec<AnchorWork>) -> Vec<(String, Finding)> + Send + 'static,
 ) -> villa::Result<Vec<(String, Finding)>> {
-    db.read(move |c| {
-        let (mut found, work) = check_in(c, now)?;
-        found.extend(files(work));
-        Ok(settled(found))
-    })
-    .await
-    .map_err(vil)
+    let (mut found, work) = db.read(move |c| check_in(c, now)).await.map_err(vil)?;
+    found.extend(
+        saman::blocking::GIT
+            .run("health-anchors", move || files(work))
+            .await?,
+    );
+    Ok(settled(found))
 }
 
 /// The research part of the check; it is the same pass (sources, findings and what rests on them).

@@ -1004,7 +1004,9 @@ impl State {
         beat: &saman::beat::Beat,
     ) -> Result<ScrubReport, WriteError> {
         self.writable()?;
-        beat.busy(crate::thread::MAINTAIN);
+        // `VACUUM` and the checkpoint take as long as the disk and the readers take: no stall, whatever their age; the
+        // serve loop sets the beat again when the thread takes its next message
+        beat.slow(crate::thread::MAINTAIN);
         if let Some(h) = &self.hooks.before_maintain {
             h();
         }
