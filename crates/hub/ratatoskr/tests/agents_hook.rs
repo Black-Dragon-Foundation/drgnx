@@ -633,7 +633,7 @@ fn the_hook_command_asks_the_running_hub() {
     c.hello(&root.socket());
     c.send(json!({"id": 1, "method": "search/index", "params": {"root": repo}}));
     let (a, _) = c.answer(1);
-    assert!(a.get("error").is_none(), "{a}");
+    assert!(a.get("error").is_none(), "{a}\nthe hub's stderr:\n{}", hub.stderr_text(b));
     let (code, out) = run(&grep_def);
     assert_eq!(code, 0);
     let out: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {out:?}"));
@@ -694,7 +694,11 @@ fn the_hook_command_guards_a_repositorys_worktree() {
         c.hello(&root.socket());
         c.send(json!({"id": 1, "method": "search/index", "params": {"root": repo}}));
         let (a, _) = c.answer(1);
-        assert!(a.get("error").is_none(), "{a}");
+        assert!(
+            a.get("error").is_none(),
+            "{a}\nthe hub's stderr:\n{}",
+            hub.stderr_text(b)
+        );
         let input_file = root.dir.path().join("t/hook-input.json");
         let cmd = format!("grep -n 'fn alpha' {}/x.rs", wt.display());
         eitri::fs::write(
@@ -1453,7 +1457,7 @@ fn the_hook_search_setting_changes_the_search_verdict() {
         c.hello(&root.socket());
         c.send(json!({"id": 1, "method": "search/index", "params": {"root": repo}}));
         let (a, _) = c.answer(1);
-        assert!(a.get("error").is_none(), "{a}");
+        assert!(a.get("error").is_none(), "{a}\nthe hub's stderr:\n{}", hub.stderr_text(b));
         let input = json!({"tool_name": "Bash", "cwd": proj, "session_id": "s-hs",
                            "tool_input": {"command": format!("grep -n 'fn alpha' {}/x.rs", repo.display())}});
         let (code, out) = hook_call(b, &root, &proj, "pre-bash", &input);
