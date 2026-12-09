@@ -198,6 +198,8 @@ impl Relay {
                 let mut out = self.samples(now_ms);
                 out.push(Out::End(match (digest, error) {
                     (Some(d), None) => Ok(d.clone()),
+                    // the stop reached the target before the load: the answer is its cancel, not a failed load
+                    (_, Some(_)) if self.stopped => Err(CopyFailure::Stopped),
                     (_, Some(e)) if e.contains("no room") || e.contains("disk full") => {
                         Err(CopyFailure::TargetDiskFull)
                     }
@@ -495,5 +497,26 @@ mod tests {
         assert_eq!(told, vec!["s".to_string(), "t".to_string()]);
         let (mut r, _) = Relay::start("cp", "s", "t", item(), TOTAL, "sha256:d", 0);
         assert_eq!(r.lost("s"), vec![Out::End(Err(CopyFailure::LinkLost))]);
+    }
+
+    // [D] pure (W3 row try 3: a stopped copy ended nowhere): the target's `imported` with an error, after the stop,
+    // ends the copy as stopped, not as a failed load
+    #[test]
+    fn a_stopped_copy_ends_on_the_targets_imported_as_stopped() {
+        let (mut r, _) = Relay::start("cp", "s", "t", item(), TOTAL, "sha256:d", 0);
+        r.stop();
+        let out = r.on_frame(
+            "t",
+            &Frame::Imported {
+                copy: "cp".into(),
+                digest: None,
+                error: Some("cancelled".into()),
+            },
+            1000,
+        );
+        assert!(
+            out.contains(&Out::End(Err(CopyFailure::Stopped))),
+            "{out:?}"
+        );
     }
 }

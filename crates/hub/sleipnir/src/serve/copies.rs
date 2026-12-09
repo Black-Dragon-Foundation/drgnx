@@ -11,7 +11,8 @@
 //! - **Target.** `import-begin` answers what the target has (`import-part`); each `import-chunk` at that offset is
 //!   added; at the stream's end the artifact is unpacked or loaded, checked against the digest and committed, and
 //!   `imported` says how it ended. A lost link keeps the bytes for the resume.
-//! - `copy-cancel` ends either side (an import keeps its bytes).
+//! - `copy-cancel` ends either side (an import keeps its bytes) and is answered by `imported` with an error, which is
+//!   what ends a stopped copy at the hub.
 
 use super::calls::{self, copy_key};
 use super::{Next, Serve};
@@ -249,12 +250,19 @@ impl<W: Write + 'static> Serve<W> {
                 bytes,
             } => self.import_chunk(copy, offset, total, bytes),
             Frame::CopyCancel { copy } => {
-                // an import keeps its bytes for a resume; an export lets its artifact and its file go
+                // an import keeps its bytes for a resume; an export lets its artifact and its file go. The hub ends a
+                // stopped copy on its target's `imported`, so any end but an export answers it (a source's is not
+                // read: the hub takes `imported` from the target only)
                 self.disk.copies.imports.remove(&copy);
                 if let Some(x) = self.disk.copies.exports.remove(&copy) {
                     self.export_end(x);
+                    return Next::Go;
                 }
-                Next::Go
+                self.send(&Frame::Imported {
+                    copy,
+                    digest: None,
+                    error: Some("cancelled".into()),
+                })
             }
             other => {
                 if let Some(line) = other.loggable() {

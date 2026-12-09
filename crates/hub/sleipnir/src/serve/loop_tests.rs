@@ -377,3 +377,39 @@ fn a_full_class_refuses_an_offer_and_never_waits() {
     drop(open);
     hub.close();
 }
+
+/// [D] (artifact placement spec §5.4: a stopped copy ends; W3 row try 3, 2026-12-09: a consumer's stop left its copy
+/// "stopping" for ever) The hub's `copy-cancel` of a copy this runner imports is answered by an `imported` frame
+/// that says the import was cancelled: the hub ends a stopped copy on the target's `imported` alone.
+#[test]
+fn a_cancelled_import_answers_imported_so_the_hub_ends_the_copy() {
+    let d = tempfile::tempdir().unwrap();
+    let hub = start(d.path(), Fake::new(d.path().join("run")));
+    hub.hello();
+    hub.next("the hello-ok", |f| {
+        matches!(f, Frame::HelloOk { .. }).then_some(())
+    });
+    hub.send(&Frame::ImportBegin {
+        copy: "cp1".into(),
+        project: "p".into(),
+        key: "a".repeat(64),
+        variant: forseti::artifact::Variant::Author,
+        kind: "image".into(),
+        total: 4096,
+        digest: "sha256:d".into(),
+    });
+    hub.next("the import-part", |f| {
+        matches!(f, Frame::ImportPart { copy, .. } if copy == "cp1").then_some(())
+    });
+    hub.send(&Frame::CopyCancel { copy: "cp1".into() });
+    let error = hub.next("the imported of a cancelled import", |f| match f {
+        Frame::Imported {
+            copy,
+            digest,
+            error,
+        } if copy == "cp1" => Some((digest.clone(), error.clone())),
+        _ => None,
+    });
+    assert!(error.0.is_none() && error.1.is_some(), "{error:?}");
+    hub.close();
+}
