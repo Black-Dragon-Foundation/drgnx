@@ -359,6 +359,65 @@ fn a_hub_killed_with_sigkill_leaves_a_group_that_the_next_start_reaps_once() {
     })
 }
 
+/// The pids in the `proc` table of the `runtime.db` in DIR, read on a read-only connection of its own.
+fn proc_pids(dir: &Path) -> Vec<i32> {
+    let file = urdr::open_store(&urdr::StoreSpec {
+        path: dir.join("runtime.db"),
+        mode: urdr::Mode::ReadOnly,
+        schema: Some(&runtime_db::SCHEMA),
+    })
+    .unwrap();
+    let mut st = file.prepare("select pid from proc order by pid").unwrap();
+    st.query_map([], |r| r.get::<_, i32>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+}
+
+/// The parent of process PID, from `/proc` (none when it is gone).
+fn parent_of(pid: i32) -> Option<i32> {
+    let stat = eitri::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // after the last `)`: the state, then the parent
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// The wiring: a hub that never calls `proc_record::start` writes no row, and this fails. The hub's own child is the
+/// local runner (`sleipnir serve`, under the supervisor); the rows counted are the ones of the hub's own children, so
+/// what else a hub runs does not make the count.
+#[test]
+fn a_running_hub_has_a_row_for_a_child_it_owns_and_none_after_its_end() {
+    use crate::support::{FAILED_AFTER, Hub, Root};
+    let root = Root::new();
+    let mut hub = Hub::start(&root, 1);
+    hub.wait_ready(&root.socket());
+    let dir = root.dir.path().join("s/drgnx/hub");
+    let hub_pid = i32::try_from(hub.pid()).unwrap();
+    let owned = skuld::wait_until(
+        "a row for a child the hub owns",
+        FAILED_AFTER.as_secs(),
+        || {
+            let mine: Vec<i32> = proc_pids(&dir)
+                .into_iter()
+                .filter(|p| parent_of(*p) == Some(hub_pid))
+                .collect();
+            (!mine.is_empty()).then_some(mine)
+        },
+    );
+    assert!(!owned.is_empty());
+    hub.term();
+    assert!(hub.wait_exit().success(), "{}", hub.stderr_text());
+    assert_eq!(
+        proc_pids(&dir),
+        Vec::<i32>::new(),
+        "a clean end leaves no row"
+    );
+}
+
 #[test]
 fn a_row_of_a_reused_pid_is_never_killed() {
     saman::block_on_current(async {
