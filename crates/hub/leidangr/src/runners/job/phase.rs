@@ -60,6 +60,7 @@ impl Refusal {
                     | WaitReason::Threads
                     | WaitReason::IoBandwidth { .. }
                     | WaitReason::OutputBusy { .. }
+                    | WaitReason::StoreBehind { .. }
             )
     }
 }
@@ -72,6 +73,8 @@ pub enum Requeue {
     Refused,
     Moved,
     Evicted,
+    /// The hub restarted while its launch here was starting, and no process of it lived: it never ran.
+    NotStarted,
     /// Its attempt ended `oom` and the re-run rule gives a strictly larger next attempt ([`forseti::rerun`]); counted
     /// apart from evictions and from the attempt count.
     Oom,
@@ -232,6 +235,15 @@ pub enum Phase {
         since: u64,
         deadline: Option<u64>,
     },
+    /// Placed on SITE as ATTEMPT at SINCE, and stored before its launch here or its offer to a runner: the start may have
+    /// left or not. UNIT is the id of its start row (`<job>.<attempt>`), which a launch here carries in its unit's name. The
+    /// launch or the offer, once out, makes it [`super::Event::Started`] (running here, offered there).
+    Starting {
+        site: Site,
+        attempt: u32,
+        since: u64,
+        unit: String,
+    },
     /// Offered to RUNNER as ATTEMPT; not admitted yet.
     Offered {
         runner: String,
@@ -266,6 +278,7 @@ impl Phase {
         match self {
             Phase::Held(_) => "held",
             Phase::Ready { .. } => "ready",
+            Phase::Starting { .. } => "starting",
             Phase::Offered { .. } => "offered",
             Phase::Running { .. } => "running",
             Phase::Detached { .. } => "detached",
@@ -287,7 +300,9 @@ impl Phase {
             Phase::Offered { runner, .. } | Phase::Detached { runner, .. } => {
                 Some(Site::Runner(runner.clone()))
             }
-            Phase::Running { site, .. } | Phase::Stopping { site, .. } => Some(site.clone()),
+            Phase::Starting { site, .. }
+            | Phase::Running { site, .. }
+            | Phase::Stopping { site, .. } => Some(site.clone()),
             Phase::Ended(End {
                 how: How::Ran(site),
                 ..
@@ -404,7 +419,11 @@ impl Phase {
     pub fn runner(&self) -> Option<&str> {
         match self {
             Phase::Offered { runner, .. } | Phase::Detached { runner, .. } => Some(runner),
-            Phase::Running {
+            Phase::Starting {
+                site: Site::Runner(r),
+                ..
+            }
+            | Phase::Running {
                 site: Site::Runner(r),
                 ..
             }
@@ -416,11 +435,14 @@ impl Phase {
         }
     }
 
-    /// Its attempt runs here now (running or stopping).
+    /// Its attempt runs here now (starting, running or stopping).
     pub fn here(&self) -> bool {
         matches!(
             self,
-            Phase::Running {
+            Phase::Starting {
+                site: Site::Local,
+                ..
+            } | Phase::Running {
                 site: Site::Local,
                 ..
             } | Phase::Stopping {

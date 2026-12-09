@@ -23,8 +23,59 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+/// The writer's stall bound: no ack for this long while a batch waits is a stall of "jobs.db's writer" (M12).
+pub const WRITER_ACK_BOUND: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// How long the stop and the rebuild wait for the writer to commit what it holds, in all: ten times the stall bound.
-pub const CLOSE_BOUND: std::time::Duration = std::time::Duration::from_secs(20);
+pub const CLOSE_BOUND: std::time::Duration = std::time::Duration::from_secs(10 * 2);
+
+/// While more batches than this wait for the writer, or the oldest waits longer than [`WRITER_AGE_MAX`], the owner
+/// decides no new start (`WaitReason::StoreBehind`).
+pub const WRITER_DEPTH_MAX: u64 = 256;
+pub const WRITER_AGE_MAX: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long an ask waits for the ack of its own batch: past it the asker gets `StoreTooSlow` (its transition stays in its
+/// batch; the same `(actor, req)` asked again finds the first outcome).
+pub const ASK_ACK_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How far the writer is behind the owner: batches sent and not acknowledged, and the age of the oldest of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Behind {
+    pub depth: u64,
+    pub age_ms: u64,
+}
+
+impl Behind {
+    /// Whether the owner holds new starts back ([`WRITER_DEPTH_MAX`], [`WRITER_AGE_MAX`]).
+    pub fn holds_starts(&self) -> bool {
+        self.depth > WRITER_DEPTH_MAX || u128::from(self.age_ms) > WRITER_AGE_MAX.as_millis()
+    }
+
+    /// Whether the writer stalls: a batch waits past [`WRITER_ACK_BOUND`].
+    pub fn stalled(&self) -> bool {
+        self.depth > 0 && u128::from(self.age_ms) > WRITER_ACK_BOUND.as_millis()
+    }
+}
+
+/// What [`Store::derived`] reads.
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
+pub(super) struct Derived {
+    pub version: u64,
+    pub revs: BTreeMap<String, u64>,
+    pub waiting_on: BTreeMap<String, BTreeSet<String>>,
+    pub cmds: BTreeMap<(String, String), Outcome>,
+}
+
+/// The hub's clock now, in milliseconds since its origin (the owner's report reads the same: `saman::owner`).
+pub fn clock_ms() -> u64 {
+    u64::try_from(
+        stund::Instant::now()
+            .saturating_duration_since(stund::Instant::ORIGIN)
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
 
 /// One row of a job's phase history (`job_event`): when its phase (or the reason in it) changed, and to what.
 #[derive(Clone, Debug, PartialEq)]
@@ -225,6 +276,8 @@ pub struct Store {
     views: ViewSlot,
     snaps: VecDeque<(u64, Arc<BTreeMap<String, Entry>>)>,
     dirty: bool,
+    /// The batches sent and not known as acknowledged, with when each was sent ([`clock_ms`]): how far the writer is behind.
+    sent: VecDeque<(u64, u64)>,
 }
 
 /// What [`Store::open`] makes a store of.
@@ -310,6 +363,7 @@ impl Store {
             views: Arc::new(Mutex::new(views)),
             snaps: VecDeque::new(),
             dirty: false,
+            sent: VecDeque::new(),
         }
     }
 
@@ -450,6 +504,7 @@ impl Store {
             saman::lock(&self.views).mem = snap.clone();
             self.snaps.push_back((self.seq, snap));
         }
+        self.sent.push_back((self.seq, clock_ms()));
         match self.sink.send(b) {
             Ok(true) => {}
             Ok(false) => self
@@ -458,6 +513,27 @@ impl Store {
             Err(e) => self.shared.fail_with(e),
         }
         self.publish_acked();
+    }
+
+    /// How far the writer is behind now: the batches sent and not acknowledged, and how long the oldest of them waits.
+    pub fn behind(&mut self) -> Behind {
+        let acked = self.acked();
+        while self.sent.front().is_some_and(|(n, _)| *n <= acked) {
+            self.sent.pop_front();
+        }
+        Behind {
+            depth: self.seq.saturating_sub(acked),
+            age_ms: self
+                .sent
+                .front()
+                .map_or(0, |(_, at)| clock_ms().saturating_sub(*at)),
+        }
+    }
+
+    /// When the oldest batch that waits for the writer was sent ([`clock_ms`]), if one waits.
+    pub fn oldest_sent_ms(&mut self) -> Option<u64> {
+        self.behind();
+        self.sent.front().map(|(_, at)| *at)
     }
 
     /// The acknowledged view moves to the last snapshot the writer has committed.
@@ -488,7 +564,7 @@ impl Store {
         });
         self.sink.post(post);
         // a writer that ended answers nothing: the owner learns it from the failure, not from this wait
-        if rx.recv_timeout(std::time::Duration::from_secs(30)).is_err() {
+        if super::writer::recv_within(&rx, ASK_ACK_BOUND).is_none() {
             tracing::debug!("runners: the job store's writer did not answer a flush");
         }
         self.publish_acked();
@@ -520,6 +596,31 @@ impl Store {
         self.cmds
             .get(&(cmd.actor.to_string(), cmd.req.to_string()))
             .map(|k| k.batch)
+    }
+
+    /// The fields a start derives from the file, as they stand: the version, each job's rev (without the epoch), the index of
+    /// the held jobs by the job they wait on (no empty set), and the outcomes kept for duplicates (test 19).
+    #[cfg(test)]
+    pub(super) fn derived(&self) -> Derived {
+        Derived {
+            version: self.version,
+            revs: self
+                .jobs
+                .iter()
+                .map(|(id, e)| (id.clone(), e.rev))
+                .collect(),
+            waiting_on: self
+                .waiting_on
+                .iter()
+                .filter(|(_, held)| !held.is_empty())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            cmds: self
+                .cmds
+                .iter()
+                .map(|(k, v)| (k.clone(), v.outcome.clone()))
+                .collect(),
+        }
     }
 
     /// Job ID, ended or not.
@@ -570,7 +671,10 @@ impl Store {
                 && j.phase.ended().is_none()
                 && !matches!(
                     j.phase,
-                    Phase::Running {
+                    Phase::Starting {
+                        site: super::phase::Site::Local,
+                        ..
+                    } | Phase::Running {
                         site: super::phase::Site::Local,
                         ..
                     }
@@ -1339,7 +1443,8 @@ pub(super) fn effect_ops(fx: &[(String, Effect)], at: u64) -> villa::Result<Vec<
 /// The attempt PHASE is about, if any.
 pub(super) fn attempt_of(p: &Phase) -> Option<u32> {
     match p {
-        Phase::Offered { attempt, .. }
+        Phase::Starting { attempt, .. }
+        | Phase::Offered { attempt, .. }
         | Phase::Running { attempt, .. }
         | Phase::Detached { attempt, .. }
         | Phase::Stopping { attempt, .. } => Some(*attempt),

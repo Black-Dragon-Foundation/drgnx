@@ -42,6 +42,7 @@ use tokio::sync::mpsc;
 mod asks;
 mod core;
 mod failure;
+mod files;
 mod frames;
 pub(crate) mod gate;
 #[cfg(any(test, feature = "test-support"))]
@@ -1150,6 +1151,8 @@ pub struct Queue {
     /// Where a runner's log frames go, written by the owner and read by every link's read loop (`routes.rs`). A rebuild
     /// keeps this one table ([`Queue::rebuild`]).
     routes: Arc<Routes>,
+    /// The thread of the queue's file work, in order, after each piece's ack ([`files`]).
+    files: files::Files,
     /// The job store's file: the rebuild after a panic opens it again ([`Queue::rebuild`]).
     store_file: PathBuf,
     /// Where the job store publishes its commits, kept for a store that is opened again ([`Queue::on_job_change`]).
@@ -1351,6 +1354,10 @@ pub fn wait_text(r: &WaitReason) -> String {
         WaitReason::InputEvicted { name, machine } => {
             format!("its input {name} was evicted on {machine}; it is made again")
         }
+        WaitReason::StoreBehind { depth, age_ms } => format!(
+            "the hub's job store is behind ({depth} writes wait, the oldest for {} s): no new start until it catches up",
+            age_ms / 1000
+        ),
     }
 }
 
@@ -1557,6 +1564,9 @@ impl Queue {
             check_cb: Mutex::default(),
             watch: watch::Watch::default(),
             mail,
+            files: files::Files::start().map_err(|e| {
+                villa::Error::unavailable(format!("the queue's file thread: {}", e.message()))
+            })?,
             out_rx: Mutex::new(Some(out_rx)),
             tick_pending: Default::default(),
             held: Default::default(),
@@ -2366,16 +2376,10 @@ impl Queue {
         );
     }
 
-    /// The rows the hub's copy of attempt N's log at PATH shows, read with PARSER up to its last whole line, recorded
-    /// as that attempt's: a runner sends its `row` frames at an attempt's end, and a lost attempt sends none.
-    fn rows_from_log(
-        &self,
-        st: &mut Core,
-        job: &str,
-        n: u32,
-        parser: &str,
-        path: &std::path::Path,
-    ) {
+    /// The rows the hub's copy of attempt N's LOG shows (up to its last whole line, read on the queue's file thread), read
+    /// with PARSER and recorded as that attempt's: a runner sends its `row` frames at an attempt's end, and a lost attempt
+    /// sends none.
+    fn rows_from_log(&self, st: &mut Core, job: &str, n: u32, parser: &str, log: &[u8]) {
         use sleipnir::linux::parse;
         let Some(a) = st.attempts.attempt(job, n) else {
             return;
@@ -2391,9 +2395,7 @@ impl Queue {
         let Ok(parser) = parse::Parser::from_name(parser) else {
             return;
         };
-        let mut log = std::fs::read(path).unwrap_or_default();
-        log.truncate(log.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1));
-        for row in parse::parse(&parser, &log).rows {
+        for row in parse::parse(&parser, log).rows {
             let verdict = serde_json::to_value(parse::RowVerdict::of(&row))
                 .ok()
                 .and_then(|v| v.as_str().map(String::from))
@@ -2780,7 +2782,7 @@ impl Slot {
         // in a launch task, and in a `Drop`)
         let id = self.id.clone();
         self.q
-            .tell_owner(move |_, st| Queue::started_ack(st, &id, &jb::Site::Local));
+            .tell_owner(move |q, st| q.started_in(st, &id, &jb::Site::Local));
     }
 }
 

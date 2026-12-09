@@ -21,6 +21,17 @@ fn polled<F: Future + Unpin>(f: &mut F) -> Option<F::Output> {
     }
 }
 
+/// The time the tests' jobs and machines are at (seconds since the epoch).
+const T0: u64 = 100;
+
+/// The test's clock: a `stund::Manual` whose time of day is [`T0`] and moves only when the test advances it. The queue's
+/// owner and writer threads inherit it from this thread at their start, so the owner's own ticks are at T0 too.
+fn clock() -> (stund::Manual, stund::ThreadClock) {
+    let c = stund::Manual::with_wall(std::time::UNIX_EPOCH + std::time::Duration::from_secs(T0));
+    let on = c.on_this_thread();
+    (c, on)
+}
+
 /// F awaited with a bound that only a failure reaches: a lost ack fails the test in seconds, it never hangs it.
 async fn bounded<F: Future>(what: &str, f: F) -> F::Output {
     match stund::real::timeout(std::time::Duration::from_secs(10), f).await {
@@ -69,6 +80,7 @@ fn one_runner(dir: &std::path::Path) -> (Arc<Queue>, Heard, tokio::io::DuplexStr
 #[test]
 fn an_effect_made_in_a_turn_waits_for_that_turns_batch() {
     saman::block_on_current(async move {
+        let (_clock, _on) = clock();
         let dir = tempfile::tempdir().unwrap();
         let (q, mut heard, _answer) = one_runner(dir.path());
         q.submit_on_owner(job("xa", Priority::P4, 100), 100);
@@ -97,6 +109,7 @@ fn an_effect_made_in_a_turn_waits_for_that_turns_batch() {
 #[test]
 fn a_held_writer_does_not_hold_the_owner() {
     saman::block_on_current(async move {
+        let (_clock, _on) = clock();
         let dir = tempfile::tempdir().unwrap();
         let (q, _heard, _answer) = one_runner(dir.path());
         let hold = q.pause_writer();
@@ -120,6 +133,7 @@ fn a_held_writer_does_not_hold_the_owner() {
 #[test]
 fn a_crash_between_queue_and_ack_sends_no_frame_and_stores_the_old_state() {
     saman::block_on_current(async move {
+        let (_clock, _on) = clock();
         let dir = tempfile::tempdir().unwrap();
         let (q, mut heard, _answer) = one_runner(dir.path());
         q.submit_on_owner(job("xa", Priority::P4, 100), 100);
@@ -149,6 +163,7 @@ fn a_crash_between_queue_and_ack_sends_no_frame_and_stores_the_old_state() {
 #[test]
 fn no_effect_runs_before_its_ack() {
     saman::block_on_current(async move {
+        let (_clock, _on) = clock();
         let dir = tempfile::tempdir().unwrap();
         let (q, mut heard, _answer) = one_runner(dir.path());
         q.submit_on_owner(job("xa", Priority::P4, 100), 100);
@@ -191,6 +206,7 @@ fn no_effect_runs_before_its_ack() {
 #[test]
 fn a_panic_with_a_pending_ask_keeps_the_sent_batches_effects_and_cancels_the_open_one() {
     saman::block_on_current(async move {
+        let (_clock, _on) = clock();
         let dir = tempfile::tempdir().unwrap();
         let (q, _heard, _answer) = one_runner(dir.path());
         let generation = q.generation();
@@ -226,6 +242,7 @@ fn a_panic_with_a_pending_ask_keeps_the_sent_batches_effects_and_cancels_the_ope
 #[test]
 fn a_rev_from_before_a_restart_never_matches_after_it() {
     saman::block_on_current(async move {
+        let (_clock, _on) = clock();
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         let first = q.owner_epoch();
@@ -243,6 +260,7 @@ fn a_rev_from_before_a_restart_never_matches_after_it() {
 #[test]
 fn a_failed_commit_ends_the_owner_and_the_restart_reads_the_old_state() {
     saman::block_on_current(async move {
+        let (_clock, _on) = clock();
         let dir = tempfile::tempdir().unwrap();
         let (q, _heard, _answer) = one_runner(dir.path());
         q.submit_on_owner(job("xa", Priority::P4, 100), 100);
@@ -263,21 +281,307 @@ fn a_failed_commit_ends_the_owner_and_the_restart_reads_the_old_state() {
     })
 }
 
+// [D] pure (the `Starting` phase, test 4's queue half): a placing on a runner is stored as starting; its offer leaves
+// after the ack of that batch, and only then is the job offered. The offer goes once.
+#[test]
+fn a_job_is_starting_until_its_offer_is_out() {
+    saman::block_on_current(async move {
+        let (_clock, _on) = clock();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, mut heard, _answer) = one_runner(dir.path());
+        q.submit_on_owner(job("xo", Priority::P4, T0), T0);
+        q.settle();
+        let hold = q.pause_writer();
+        q.tell_owner(|q, st| {
+            st.handle(q, Msg::Tick, T0);
+        });
+        let phase = q.job_on_owner("xo").expect("the job").phase;
+        assert!(
+            matches!(&phase, Phase::Starting { site: jb::Site::Runner(r), attempt: 1, unit, .. }
+                if r == "r1" && unit == "xo.1"),
+            "stored starting before the offer: {phase:?}"
+        );
+        assert!(
+            heard_now(&q, "r1", &mut heard, 1).await.is_empty(),
+            "no offer before the ack"
+        );
+        hold.release();
+        q.settle();
+        let offers = bounded("the offer", frames_heard(&q, "r1", &mut heard, 2, "offer")).await;
+        assert_eq!(offers.len(), 1, "the offer goes once");
+        let phase = q.job_on_owner("xo").expect("the job").phase;
+        assert!(
+            matches!(&phase, Phase::Offered { runner, attempt: 1 } if runner == "r1"),
+            "offered once the offer is out: {phase:?}"
+        );
+    })
+}
+
+// [D] pure (test 18, finding 11): file work leaves the owner: it starts on the queue's file thread only after the ack of
+// the batch whose turn asked for it, and its result comes back to the owner as a message of its own (`FileDone`).
+#[test]
+fn a_file_effect_runs_only_after_its_ack() {
+    saman::block_on_current(async move {
+        let (_clock, _on) = clock();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        let hold = q.pause_writer();
+        let (ran, did) = std::sync::mpsc::channel::<()>();
+        let (back, came) = std::sync::mpsc::channel::<u64>();
+        q.tell_owner(move |q, st| {
+            q.submit_in(st, job("xe", Priority::P4, T0), T0);
+            Queue::file_effect(
+                st,
+                "a test's file work",
+                move || {
+                    saman::delivered(ran.send(()), "the file work ran");
+                    7u64
+                },
+                Some(Box::new(move |_: &Queue, st: &mut Core, n: u64| {
+                    saman::delivered(back.send(n + st.store.seq()), "the file work's result");
+                })),
+            );
+        });
+        q.job_on_owner("xe");
+        assert!(q.writer_seq() > q.writer_acked(), "the batch waits");
+        assert!(did.try_recv().is_err(), "no file work before the ack");
+        hold.release();
+        q.settle();
+        did.recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the file work after the ack");
+        let got = came
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("its result on the owner");
+        assert!(got >= 7, "the result came back to the owner: {got}");
+    })
+}
+
+/// The queue's notices, as the user's connections get them.
+fn notices(q: &Queue) -> Arc<std::sync::Mutex<Vec<Value>>> {
+    let seen: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
+    let s = seen.clone();
+    q.keys.set_tell(move |event, data| {
+        if event == "notice" {
+            saman::lock(&s).push(data);
+        }
+    });
+    seen
+}
+
+/// Job ID entered at T0 on the owner, and its batch sent (a read is the owner's next turn).
+fn entered(q: &Queue, id: &str) {
+    let i = id.to_string();
+    q.tell_owner(move |q, st| q.submit_in(st, job(&i, Priority::P4, T0), T0));
+    q.job_on_owner(id);
+}
+
+// [D] pure (M12, test 16): while the writer is behind past its age bound, a tick decides no start: the job waits with
+// the typed reason `StoreBehind`. Once the writer catches up, the next tick places it.
+#[test]
+fn a_store_behind_holds_new_starts_with_its_reason() {
+    saman::block_on_current(async move {
+        let (clock, _on) = clock();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        let hold = q.pause_writer();
+        entered(&q, "xs");
+        clock.advance(jb::WRITER_AGE_MAX + std::time::Duration::from_secs(1));
+        let t = q.hand(|q, st| st.handle(q, Msg::Tick, T0));
+        assert!(t.starts.is_empty(), "no start while the store is behind");
+        let phase = q.job_on_owner("xs").expect("the job").phase;
+        assert!(
+            matches!(&phase, Phase::Ready { why: jb::Why::Machines(each), .. }
+                if each.iter().any(|r| matches!(r.reason, forseti::WaitReason::StoreBehind { .. }))),
+            "the job waits for the store: {phase:?}"
+        );
+        hold.release();
+        q.settle();
+        let t = q.hand(|q, st| st.handle(q, Msg::Tick, T0));
+        assert_eq!(t.starts, vec!["xs".to_string()], "placed once it caught up");
+    })
+}
+
+// [D] pure (M12, test 16): an ask whose batch is not acknowledged within its bound gets `StoreTooSlow`; its transition
+// stays: the job is in the store.
+#[test]
+fn an_ask_past_its_bound_gets_store_too_slow() {
+    saman::block_on_current(async move {
+        let (clock, _on) = clock();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        let hold = q.pause_writer();
+        let q2 = q.clone();
+        let mut ask = Box::pin(async move {
+            q2.ask_owner(|q, st| q.submit_in(st, job("xt", Priority::P4, T0), T0))
+                .await
+        });
+        assert!(polled(&mut ask).is_none(), "the answer waits for the ack");
+        q.job_on_owner("xt");
+        clock.advance(jb::ASK_ACK_BOUND + std::time::Duration::from_secs(1));
+        let answer = bounded("the ask's end", ask).await;
+        let err = answer.expect_err("past its bound");
+        assert_eq!(err.kind(), villa::Kind::Timeout);
+        assert!(
+            err.message().contains(super::super::owner::STORE_TOO_SLOW),
+            "{}",
+            err.message()
+        );
+        assert!(q.job_on_owner("xt").is_some(), "its transition stays");
+        hold.release();
+        q.settle();
+    })
+}
+
+// [D] pure (M12): a writer with no ack past the stall bound while a batch waits is reported once per episode, with a
+// notice, and the owner's report names how far it is behind; the ack clears the notice.
+#[test]
+fn a_stalled_writer_is_reported_once_with_a_notice() {
+    saman::block_on_current(async move {
+        let (clock, _on) = clock();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        let seen = notices(&q);
+        let hold = q.pause_writer();
+        entered(&q, "xw");
+        clock.advance(jb::WRITER_ACK_BOUND + std::time::Duration::from_millis(500));
+        q.job_on_owner("xw");
+        q.job_on_owner("xw");
+        let report = q.owner_report();
+        assert!(report.behind_depth >= 1, "batches wait: {report:?}");
+        assert!(report.behind_age_ms >= 2500, "the oldest's age: {report:?}");
+        let stalls = |level: &str| {
+            saman::lock(&seen)
+                .iter()
+                .filter(|n| n["key"] == super::super::owner::WRITER_NOTICE && n["level"] == level)
+                .count()
+        };
+        assert_eq!(stalls("warning"), 1, "one report for the episode");
+        hold.release();
+        q.settle();
+        q.job_on_owner("xw");
+        assert_eq!(stalls("info"), 1, "the ack clears it");
+        assert_eq!(q.owner_report().behind_depth, 0);
+    })
+}
+
+// [D] pure (test 17, finding 10): with every permit of the mailbox taken, the writer's ack still reaches the owner (a
+// tell needs no permit), and what waited for it runs.
+#[test]
+fn the_ack_reaches_a_full_mailbox() {
+    saman::block_on_current(async move {
+        let (_clock, _on) = clock();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        let hold = q.pause_writer();
+        let q2 = q.clone();
+        let mut sub = Box::pin(async move {
+            q2.ask_owner(|q, st| q.submit_in(st, job("xf", Priority::P4, T0), T0))
+                .await
+        });
+        assert!(polled(&mut sub).is_none());
+        q.job_on_owner("xf");
+        // the owner is held in a turn of its own while the mailbox fills
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (inside, entered_turn) = std::sync::mpsc::channel::<()>();
+        q.tell_owner(move |_, _| {
+            saman::delivered(inside.send(()), "the held turn");
+            assert!(wait.recv().is_ok(), "the test lets the held turn go");
+        });
+        entered_turn
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the owner took the held turn");
+        for _ in 0..MAILBOX {
+            let mut send = Box::pin(q.mail.send(Msg::Ask(Box::new(|_, _| {}))));
+            assert!(polled(&mut send).is_some(), "a permit is free");
+        }
+        let mut extra = Box::pin(q.mail.send(Msg::Ask(Box::new(|_, _| {}))));
+        assert!(polled(&mut extra).is_none(), "every permit is taken");
+        let full = q.owner_report().depth;
+        hold.release();
+        bounded("the ack in the mailbox", async {
+            while q.owner_report().depth <= full {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        drop(go);
+        assert!(bounded("the extra send", extra).await.is_ok());
+        assert!(bounded("the submit's answer", sub).await.is_ok());
+        q.settle();
+        assert_eq!(q.writer_acked(), q.writer_seq());
+    })
+}
+
+// [D] pure (test 14, finding 7): the writer is held and the same `(actor, req)` comes twice: neither answer comes
+// before the ack of the original's batch, and both are the same outcome.
+#[test]
+fn a_duplicate_answers_only_after_the_originals_ack() {
+    saman::block_on_current(async move {
+        let (_clock, _on) = clock();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        entered(&q, "xd");
+        q.settle();
+        let hold = q.pause_writer();
+        let stop = |q: &Arc<Queue>| {
+            let q = q.clone();
+            Box::pin(async move {
+                q.ask_owner(|_, st| {
+                    let ctx = st.ctx(T0);
+                    let stop = jb::Stop {
+                        by: "you".into(),
+                        at: T0,
+                    };
+                    st.store.apply_as(
+                        &jb::Cmd {
+                            actor: "t",
+                            req: "1",
+                        },
+                        "xd",
+                        None,
+                        jb::Event::Stop(stop),
+                        &ctx,
+                    )
+                })
+                .await
+            })
+        };
+        let mut first = stop(&q);
+        assert!(polled(&mut first).is_none());
+        q.job_on_owner("xd");
+        let mut again = stop(&q);
+        assert!(polled(&mut again).is_none());
+        q.job_on_owner("xd");
+        assert!(
+            polled(&mut first).is_none(),
+            "the original waits for its ack"
+        );
+        assert!(
+            polled(&mut again).is_none(),
+            "the duplicate waits for the original's ack"
+        );
+        hold.release();
+        let a = bounded("the original", first).await.unwrap().unwrap();
+        let b = bounded("the duplicate", again).await.unwrap().unwrap();
+        assert_eq!(a, b, "the same outcome");
+    })
+}
+
 // [D] pure (finding 11): what leaves the owner for the job layer (starts, ends) waits for the ack, so the job layer's file
 // work (renames, the end record, the attempt files) never runs on a state the disk does not hold.
 #[test]
 fn what_the_job_layer_gets_waits_for_the_ack() {
     saman::block_on_current(async move {
+        let (_clock, _on) = clock();
         let dir = tempfile::tempdir().unwrap();
         let (q, _rx) = test_queue(dir.path(), None, false);
         let mut out = q.take_out().expect("the job layer's door");
         let hold = q.pause_writer();
         // the tick is the owner's own message: a tick an ask runs by hand gives its starts to nobody
         // the tick is asked for after the job entered: a tick that came first would find nothing to start
-        // the owner's own tick reads the real clock: the job and the machine are at that time
-        let t0 = crate::clock::wall_secs() as u64;
+        // the owner's own tick reads the test's clock: the job and the machine are at its time
         q.tell_owner(move |q, st| {
-            q.submit_in(st, job("xl", Priority::P4, t0), t0);
+            q.submit_in(st, job("xl", Priority::P4, T0), T0);
             q.tick_soon();
         });
         q.job_on_owner("xl");

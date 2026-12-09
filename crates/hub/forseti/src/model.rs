@@ -683,6 +683,12 @@ pub enum WaitReason {
         name: String,
         machine: String,
     },
+    /// The hub's job store is behind: DEPTH batches wait for its writer, the oldest for AGE_MS. No new start is decided
+    /// until the writer catches up (a decision with a reason, not a retry); the writer's own bounds end the wait.
+    StoreBehind {
+        depth: u64,
+        age_ms: u64,
+    },
 }
 
 /// How one input of a held job is made present on its machine (artifact placement spec §8).

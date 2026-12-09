@@ -112,6 +112,9 @@ pub struct Published {
     pub queue: AtomicUsize,
     /// The agent sessions the hub holds, written by the hub once a second.
     pub sessions: AtomicUsize,
+    /// The job store's batches that wait for `jobs.db`'s writer, and the age of the oldest, written with `queue`.
+    pub writer_depth: AtomicU64,
+    pub writer_age_ms: AtomicU64,
     /// The open descriptors and the limit, written by the control thread once a second.
     pub fds: AtomicUsize,
     pub fd_limit: AtomicU64,
@@ -129,10 +132,18 @@ impl Published {
             stopping: AtomicBool::new(false),
             queue: AtomicUsize::new(0),
             sessions: AtomicUsize::new(0),
+            writer_depth: AtomicU64::new(0),
+            writer_age_ms: AtomicU64::new(0),
             fds: AtomicUsize::new(0),
             fd_limit: AtomicU64::new(0),
             published_ms: AtomicU64::new(0),
         })
+    }
+
+    /// How far `jobs.db`'s writer is behind the queue's owner: DEPTH batches wait, the oldest for AGE_MS.
+    pub fn publish_writer(&self, depth: u64, age_ms: u64) {
+        self.writer_depth.store(depth, Ordering::Relaxed);
+        self.writer_age_ms.store(age_ms, Ordering::Relaxed);
     }
 
     /// The hub's once-a-second numbers: the queue's depth and the session count.

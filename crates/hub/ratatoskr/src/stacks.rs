@@ -174,8 +174,15 @@ pub fn owner_text(r: &saman::owner::ReportNow) -> String {
         Phase::Tick => "running a tick",
     };
     format!(
-        "{phase}, for {} ms\nmessages waiting: {}; the first of the last batch waited {} ms\nthe last batch took {} ms; batches taken: {}",
-        r.age_ms, r.depth, r.oldest_wait_ms, r.last_batch_ms, r.batches
+        "{phase}, for {} ms\nmessages waiting: {}; the next waits {} ms; the first of the last batch waited {} ms\nthe last batch took {} ms; batches taken: {}\njobs.db's writer: {} batches wait, the oldest {} ms",
+        r.age_ms,
+        r.depth,
+        r.head_wait_ms,
+        r.oldest_wait_ms,
+        r.last_batch_ms,
+        r.batches,
+        r.behind_depth,
+        r.behind_age_ms
     )
 }
 

@@ -205,6 +205,21 @@ pub(super) fn serve(
     }
 }
 
+/// The words of `StoreTooSlow`: an ask that waited [`jb::ASK_ACK_BOUND`] for the ack of its batch.
+pub const STORE_TOO_SLOW: &str =
+    "the job store is too slow: the answer waits for its write to jobs.db";
+
+/// ASK's answer, or a `timeout` error with [`STORE_TOO_SLOW`] once [`jb::ASK_ACK_BOUND`] has passed on the clock `stund`
+/// has installed (the hub's, virtual in its tests; a unit test's `stund::Manual`), else the system's. The ask's transition
+/// stays in its batch: the same request asked again finds its first outcome.
+async fn acked_within<R>(
+    ask: impl std::future::Future<Output = villa::Result<R>>,
+) -> villa::Result<R> {
+    stund::timeout(jb::ASK_ACK_BOUND, ask)
+        .await
+        .map_err(|_| villa::Error::timeout(STORE_TOO_SLOW))?
+}
+
 /// One batch: its messages in order, one tick when it needs one, the submits answered, the effects to the job layer.
 /// False once a `Stop` ended the thread.
 fn run(
@@ -258,6 +273,10 @@ fn run(
                 }
             },
             Msg::Ask(f) | Msg::Setup(f) => f(q, core),
+            Msg::FileDone { what, then } => {
+                tracing::trace!("runners: file work done: {what}");
+                then(q, core);
+            }
             Msg::Told(checks) => {
                 for c in checks {
                     sent.remove(&c);
@@ -374,10 +393,13 @@ fn run(
             pending,
             rebuilt: false,
         };
-        // what the job layer gets is carried out after the ack of what it follows
+        // what the job layer gets is carried out after the ack of what it follows, and after the file work decided before
+        // it (one file thread, in order): the job layer never reads a file the hub has not written yet
         let out = out.clone();
-        core.gate.push(Box::new(move |_, _| {
-            saman::delivered(out.send(made), "the queue's output");
+        core.gate.push(Box::new(move |q, _| {
+            q.files.run(Box::new(move || {
+                saman::delivered(out.send(made), "the queue's output");
+            }));
         }));
     }
     // the disk register's decided rows go to the file on the store's one connection, as the batch ends
@@ -395,6 +417,7 @@ fn run(
         core.end_turn(q);
         core.gate.drop_all();
     }
+    q.writer_look(core);
     let took = began.elapsed();
     report.batch_took(u64::try_from(took.as_millis()).unwrap_or(u64::MAX));
     if took > Duration::from_millis(100) {
@@ -403,7 +426,47 @@ fn run(
     !stop
 }
 
+/// The name the stall report and its notice give the writer.
+pub const WRITER_NAME: &str = "jobs.db's writer";
+/// The key of the stall's notice: one condition, cleared when the writer catches up.
+pub const WRITER_NOTICE: &str = "jobs-writer-stall";
+
 impl Queue {
+    /// At the end of each batch: the owner's report names how far the writer is behind, and a stall (no ack for
+    /// [`jb::WRITER_ACK_BOUND`] while a batch waits) is reported once per episode, with a notice to the user.
+    pub(super) fn writer_look(&self, core: &mut Core) {
+        let behind = core.store.behind();
+        self.mail
+            .report()
+            .behind(behind.depth, core.store.oldest_sent_ms());
+        match (behind.stalled(), core.writer_stalled) {
+            (true, false) => {
+                core.writer_stalled = true;
+                let text = format!(
+                    "{WRITER_NAME} stalls: {} batches wait, the oldest for {} ms",
+                    behind.depth, behind.age_ms
+                );
+                tracing::warn!("runners: {text}");
+                self.keys.tell_event(
+                    "notice",
+                    serde_json::json!({"source": "hub", "level": "warning", "key": WRITER_NOTICE,
+                                       "life": "condition", "text": text}),
+                );
+            }
+            (false, true) => {
+                core.writer_stalled = false;
+                let text = format!("{WRITER_NAME} caught up");
+                tracing::info!("runners: {text}");
+                self.keys.tell_event(
+                    "notice",
+                    serde_json::json!({"source": "hub", "level": "info", "key": WRITER_NOTICE,
+                                       "life": "condition", "text": text, "clear": true}),
+                );
+            }
+            _ => {}
+        }
+    }
+
     /// What each batch gives the job layer: taken once, by the task that carries it out.
     pub fn take_out(&self) -> Option<mpsc::UnboundedReceiver<Out>> {
         saman::lock(&self.out_rx).take()
@@ -432,12 +495,11 @@ impl Queue {
         self: &Arc<Self>,
         s: Submit,
     ) -> villa::Result<Result<Option<Slot>, String>> {
-        self.mail
-            .ask(|reply| Msg::Submit {
-                s: Box::new(s),
-                reply,
-            })
-            .await
+        acked_within(self.mail.ask(|reply| Msg::Submit {
+            s: Box::new(s),
+            reply,
+        }))
+        .await
     }
 
     /// The restart story: KEPT put back, the store's restart over the jobs ALIVE says still run here. Until it has run
@@ -458,15 +520,14 @@ impl Queue {
         &self,
         f: impl FnOnce(&Queue, &mut Core) -> R + Send + 'static,
     ) -> villa::Result<R> {
-        self.mail
-            .ask(|reply| {
-                Msg::Ask(Box::new(move |q: &Queue, st: &mut Core| {
-                    let touched = st.store.touched();
-                    let answer = f(q, st);
-                    st.answer(reply, answer, touched, "owner ask reply");
-                }))
-            })
-            .await
+        acked_within(self.mail.ask(|reply| {
+            Msg::Ask(Box::new(move |q: &Queue, st: &mut Core| {
+                let touched = st.store.touched();
+                let answer = f(q, st);
+                st.answer(reply, answer, touched, "owner ask reply");
+            }))
+        }))
+        .await
     }
 
     /// F run on the owner thread over the state, with no answer and no permit: a message made where nothing can wait (in
@@ -481,6 +542,7 @@ impl Queue {
         &self,
         f: impl FnOnce(&Queue, &mut Core) -> R + Send + 'static,
     ) -> villa::Result<R> {
+        // not bounded by `acked_within`: the hub's start and the hand-fed tests ask it from a thread with no runtime timer
         self.mail
             .ask(|reply| {
                 Msg::Setup(Box::new(move |q: &Queue, st: &mut Core| {

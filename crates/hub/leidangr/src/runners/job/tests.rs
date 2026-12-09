@@ -774,3 +774,121 @@ fn a_job_held_for_inputs_keeps_its_machine_and_is_placed_again() {
     // only a held job's inputs come ready
     assert!(!tried(&mut s, "xa", Event::InputsReady, &ctx(302)));
 }
+
+// [D] pure (temp jobs.db; the `Starting` phase of the stage 2 design): a placing is stored as starting, with the start
+// row's id as its unit, before its launch or its offer; `Started` makes it running here or offered there, and a second
+// `Started` changes nothing.
+#[test]
+fn a_placing_is_stored_starting_and_its_start_makes_it_run() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
+    s.submit(job("xa", &[]), &ctx(100)).unwrap();
+    s.submit(job("xb", &[]), &ctx(100)).unwrap();
+    placed(&mut s, "xa", Site::Local, 101);
+    placed(&mut s, "xb", Site::Runner("r1".into()), 101);
+    assert_eq!(
+        phase(&s, "xa"),
+        Phase::Starting {
+            site: Site::Local,
+            attempt: 1,
+            since: 101,
+            unit: "xa.1".into()
+        }
+    );
+    assert!(phase(&s, "xa").here(), "a start here holds its room");
+    assert_eq!(phase(&s, "xb").runner(), Some("r1"));
+    s.apply("xa", Event::Started, &ctx(102)).unwrap();
+    s.apply("xb", Event::Started, &ctx(102)).unwrap();
+    assert!(matches!(
+        phase(&s, "xa"),
+        Phase::Running {
+            site: Site::Local,
+            attempt: 1
+        }
+    ));
+    assert!(matches!(phase(&s, "xb"), Phase::Offered { ref runner, attempt: 1 } if runner == "r1"));
+    let before = s.jobs();
+    s.apply("xb", Event::Started, &ctx(103)).unwrap();
+    assert_eq!(s.jobs(), before, "a second start changes nothing");
+}
+
+// [D] pure (temp jobs.db; the restart table of the `Starting` phase, test 11's store half): a start on a runner comes
+// back detached, for the runner's `hello` to reconcile; a start here is adopted when its unit lives, else it goes back
+// to the queue: it never ran, and one process runs at most. A second restart changes nothing.
+#[test]
+fn a_restart_takes_each_starting_job_by_its_table() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
+    for id in ["xr", "xl", "xg"] {
+        s.submit(job(id, &[]), &ctx(100)).unwrap();
+    }
+    placed(&mut s, "xr", Site::Runner("r1".into()), 101);
+    placed(&mut s, "xl", Site::Local, 101);
+    placed(&mut s, "xg", Site::Local, 101);
+    let mut s = reload(t.path());
+    s.restart(&|id: &str| id == "xl", &ctx(200)).unwrap();
+    assert!(
+        matches!(phase(&s, "xr"), Phase::Detached { ref runner, attempt: 1, .. } if runner == "r1"),
+        "{:?}",
+        phase(&s, "xr")
+    );
+    assert!(
+        matches!(
+            phase(&s, "xl"),
+            Phase::Running {
+                site: Site::Local,
+                attempt: 1
+            }
+        ),
+        "a live unit is adopted: {:?}",
+        phase(&s, "xl")
+    );
+    assert!(
+        matches!(
+            phase(&s, "xg"),
+            Phase::Ready {
+                why: Why::New(Some(super::phase::Requeue::NotStarted)),
+                ..
+            }
+        ),
+        "no process of it lives: back to the queue: {:?}",
+        phase(&s, "xg")
+    );
+    assert!(s.get("xg").unwrap().room.is_none(), "it holds no room");
+    let once = s.jobs();
+    s.restart(&|id: &str| id == "xl", &ctx(201)).unwrap();
+    assert_eq!(s.jobs(), once, "a second restart changes nothing");
+}
+
+// [D] pure (temp jobs.db): a stop takes a starting job as it takes the phase its start leads to: a cancel on its runner,
+// a kill here.
+#[test]
+fn a_stop_takes_a_starting_job() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = store(t.path());
+    s.submit(job("xr", &[]), &ctx(100)).unwrap();
+    s.submit(job("xl", &[]), &ctx(100)).unwrap();
+    placed(&mut s, "xr", Site::Runner("r1".into()), 101);
+    placed(&mut s, "xl", Site::Local, 101);
+    let stop = Stop {
+        by: "you".into(),
+        at: 102,
+    };
+    let fx = s.apply("xr", Event::Stop(stop.clone()), &ctx(102)).unwrap();
+    assert!(fx.contains(&(
+        "xr".into(),
+        Effect::Cancel {
+            runner: "r1".into(),
+            attempt: 1
+        }
+    )));
+    let fx = s.apply("xl", Event::Stop(stop), &ctx(102)).unwrap();
+    assert!(fx.contains(&("xl".into(), Effect::Kill)));
+    assert!(matches!(
+        phase(&s, "xl"),
+        Phase::Stopping {
+            site: Site::Local,
+            ..
+        }
+    ));
+}

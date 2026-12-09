@@ -32,6 +32,9 @@ pub(super) enum Msg {
     },
     /// The job store's writer acknowledged a batch, or failed: what waited for the ack runs, or the owner ends.
     Acked,
+    /// File work WHAT is done on the queue's file thread ([`Queue::file_effect`]): THEN takes its result, the transition
+    /// that needed it.
+    FileDone { what: &'static str, then: OwnerFn },
     /// The queue is gone: the owner thread ends.
     Stop,
 }
@@ -55,6 +58,8 @@ pub(crate) struct Core {
     pub(super) sizing: Option<SizingRead>,
     /// When the store last dropped its old ended jobs ([`ENDED_KEPT_S`]).
     pub(super) store_pruned: u64,
+    /// The store's writer stalls now ([`jb::Behind::stalled`]): the stall was reported once, for this episode.
+    pub(super) writer_stalled: bool,
     /// The reader of `jobs.wait-limit` ([`Queue::read_wait_limit`]), asked at every transition; none: the default.
     pub(super) wait_limit: Option<WaitLimit>,
     /// The reader of `jobs.quiet-minutes` ([`Queue::read_quiet_minutes`]), asked at every read of a quiet mark; none:
@@ -161,6 +166,7 @@ impl Core {
             | Msg::Told(_)
             | Msg::Restore { .. }
             | Msg::Acked
+            | Msg::FileDone { .. }
             | Msg::Stop => Effects::default(),
         }
     }
@@ -186,6 +192,7 @@ impl Core {
             outbox: vec![],
             sizing: None,
             store_pruned: 0,
+            writer_stalled: false,
             wait_limit: None,
             quiet_minutes: None,
             live: Default::default(),

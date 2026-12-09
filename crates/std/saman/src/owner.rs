@@ -93,6 +93,12 @@ pub struct OwnerReport {
     oldest_wait_ms: AtomicU64,
     last_batch_ms: AtomicU64,
     batches: AtomicU64,
+    /// When each message in the mailbox now was sent, oldest first: the head's wait is read from it.
+    queued_at: std::sync::Mutex<std::collections::VecDeque<u64>>,
+    /// The work the owner handed on and that is not done yet (a store writer's batches): how many, and since when the
+    /// oldest waits (0: none waits).
+    behind_depth: AtomicU64,
+    behind_since_ms: AtomicU64,
     beat: Arc<crate::beat::Beat>,
 }
 
@@ -114,10 +120,17 @@ pub struct ReportNow {
     pub depth: usize,
     /// How long the first message of the last batch waited, ms.
     pub oldest_wait_ms: u64,
+    /// How long the message at the head of the mailbox has waited now, ms (0: the mailbox is empty): a stuck owner shows
+    /// how long its next message waits.
+    pub head_wait_ms: u64,
     /// How long the last batch took, ms.
     pub last_batch_ms: u64,
     /// How many batches the thread has taken.
     pub batches: u64,
+    /// The work the owner handed on and that is not done yet (the job store's batches that wait for its writer).
+    pub behind_depth: u64,
+    /// How long the oldest of that work has waited, ms (0: none waits).
+    pub behind_age_ms: u64,
 }
 
 impl OwnerReport {
@@ -130,8 +143,19 @@ impl OwnerReport {
             oldest_wait_ms: AtomicU64::new(0),
             last_batch_ms: AtomicU64::new(0),
             batches: AtomicU64::new(0),
+            queued_at: std::sync::Mutex::default(),
+            behind_depth: AtomicU64::new(0),
+            behind_since_ms: AtomicU64::new(0),
             beat: crate::beat::Beat::new(name, PHASE_LABELS, BEAT_BUDGET, true),
         }
+    }
+
+    /// The owner handed on DEPTH pieces of work that are not done yet, the oldest since OLDEST_MS (the clock's reading;
+    /// none when nothing waits).
+    pub fn behind(&self, depth: u64, oldest_ms: Option<u64>) {
+        self.behind_depth.store(depth, Ordering::Relaxed);
+        self.behind_since_ms
+            .store(oldest_ms.map_or(0, |m| m.max(1)), Ordering::Relaxed);
     }
 
     /// The owner thread's beat: the control thread reads it, and [`Inbox`] holds its guard.
@@ -157,14 +181,24 @@ impl OwnerReport {
 
     pub fn now(&self) -> ReportNow {
         let since_ms = self.since_ms.load(Ordering::Relaxed);
+        let now = clock_ms();
+        let head = crate::lock(&self.queued_at).front().copied();
+        let behind_since = self.behind_since_ms.load(Ordering::Relaxed);
         ReportNow {
             phase: Phase::of(self.phase.load(Ordering::Relaxed)),
             since_ms,
-            age_ms: clock_ms().saturating_sub(since_ms),
+            age_ms: now.saturating_sub(since_ms),
             depth: self.depth.load(Ordering::Relaxed),
             oldest_wait_ms: self.oldest_wait_ms.load(Ordering::Relaxed),
+            head_wait_ms: head.map_or(0, |at| now.saturating_sub(at)),
             last_batch_ms: self.last_batch_ms.load(Ordering::Relaxed),
             batches: self.batches.load(Ordering::Relaxed),
+            behind_depth: self.behind_depth.load(Ordering::Relaxed),
+            behind_age_ms: if behind_since == 0 {
+                0
+            } else {
+                now.saturating_sub(behind_since)
+            },
         }
     }
 }
@@ -233,14 +267,19 @@ impl<M: Send + 'static> Mailbox<M> {
 
     fn put(&self, msg: M, permit: Option<OwnedSemaphorePermit>, hold: Option<Hold>) -> bool {
         self.report.depth.fetch_add(1, Ordering::Relaxed);
+        let at_ms = clock_ms();
+        // the send and its time go in under one lock: the times stay in the mailbox's order
+        let mut queued = crate::lock(&self.report.queued_at);
         let sent = self.tx.send(Env {
             msg,
             permit,
             hold,
-            at_ms: clock_ms(),
+            at_ms,
         });
         if sent.is_err() {
             self.report.depth.fetch_sub(1, Ordering::Relaxed);
+        } else {
+            queued.push_back(at_ms);
         }
         sent.is_ok()
     }
@@ -321,6 +360,7 @@ impl<M> Inbox<M> {
 
     fn take(&self, env: Env<M>, batch: &mut Batch<M>) {
         self.report.depth.fetch_sub(1, Ordering::Relaxed);
+        crate::lock(&self.report.queued_at).pop_front();
         let Env {
             msg, permit, hold, ..
         } = env;
@@ -429,6 +469,26 @@ mod tests {
         clock.advance(std::time::Duration::from_secs(3));
         let now = report.now();
         assert_eq!((now.phase, now.age_ms), (Phase::Tick, 3000));
+    }
+
+    // the report names how long the head of the mailbox waits now, and what the owner handed on that is not done: both
+    // age with the clock the reader reads
+    #[test]
+    fn the_report_ages_the_head_of_the_mailbox_and_the_work_behind() {
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        let (mb, _inbox) = Mailbox::<M>::new("t", 4);
+        assert_eq!(mb.report().now().head_wait_ms, 0, "an empty mailbox");
+        mb.tell(M::Plain(1));
+        clock.advance(std::time::Duration::from_millis(1500));
+        mb.tell(M::Plain(2));
+        mb.report().behind(3, Some(clock_ms()));
+        clock.advance(std::time::Duration::from_millis(500));
+        let now = mb.report().now();
+        assert_eq!(now.head_wait_ms, 2000, "the first message's wait");
+        assert_eq!((now.behind_depth, now.behind_age_ms), (3, 500));
+        mb.report().behind(0, None);
+        assert_eq!(mb.report().now().behind_age_ms, 0, "nothing waits");
     }
 
     // an ask gets the owner's reply

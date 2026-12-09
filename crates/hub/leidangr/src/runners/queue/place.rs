@@ -126,6 +126,16 @@ impl Queue {
             Self::tell_head(st, None);
             return t;
         }
+        // the writer is behind (M12): no new start is decided until it catches up; each queued job waits with the reason,
+        // written once per episode (a write each tick would put the writer further behind)
+        let behind = st.store.behind();
+        if behind.holds_starts() {
+            for job in &queued {
+                self.store_behind(st, &job.id.0, behind, now, &mut t.outcomes);
+            }
+            Self::tell_head(st, None);
+            return t;
+        }
         // the order reads each job's history (its runs on this machine, else anywhere)
         let expected: HashMap<JobId, Expected> = queued
             .iter()
@@ -938,6 +948,35 @@ impl Queue {
         }
     }
 
+    /// Job ID waits while the job store's writer is BEHIND: the reason `StoreBehind`, unless it already waits for it.
+    fn store_behind(
+        &self,
+        st: &mut Core,
+        id: &str,
+        behind: jb::Behind,
+        now: u64,
+        out: &mut Vec<Outcome>,
+    ) {
+        let waits = st.job(id).is_some_and(|j| {
+            matches!(&j.phase, Phase::Ready { why: Why::Machines(each), .. }
+                if each.iter().any(|r| matches!(r.reason, WaitReason::StoreBehind { .. })))
+        });
+        if waits {
+            return;
+        }
+        let why = Why::Machines(vec![refusal(
+            LOCAL,
+            WaitReason::StoreBehind {
+                depth: behind.depth,
+                age_ms: behind.age_ms,
+            },
+            Class::Transient,
+            None,
+        )]);
+        let fx = st.apply(id, jb::Event::Waits(why), now);
+        self.carry(st, fx, None, now, out);
+    }
+
     /// Why whole-machine run JOB waits before placing: behind P1–P2 work while its drain can't start, then while
     /// anything else still runs on its machine, or while its drain is off after giving up. None for any other job,
     /// and once its machine is empty.
@@ -1064,8 +1103,11 @@ impl Queue {
             });
         }
         Self::put_attempts(st, &id);
-        // the offer is out: its start is carried out
-        Self::started_ack(st, &id, &Site::Runner(name.into()));
+        // the offer leaves after the ack of the batch that holds the job's `Starting`; once it is out, the job is offered
+        // and its start acknowledged (in the gate, after the offer's send: one gate, in order)
+        let (started, on) = (id.clone(), Site::Runner(name.into()));
+        st.gate
+            .push(Box::new(move |q, st| q.started_in(st, &started, &on)));
         self.carry(st, fx, None, now, out);
     }
 }

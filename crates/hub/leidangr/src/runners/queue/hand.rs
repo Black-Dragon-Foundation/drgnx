@@ -424,7 +424,7 @@ impl Queue {
     /// The job store's writer takes no batch until the guard is dropped (a test holds it to look at an owner whose disk is
     /// slow).
     #[cfg(test)]
-    pub(super) fn pause_writer(&self) -> jb::writer::Pause {
+    pub(crate) fn pause_writer(&self) -> jb::writer::Pause {
         self.hand(|_, st| st.store.pause_writer())
     }
 

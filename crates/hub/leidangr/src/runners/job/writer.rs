@@ -13,6 +13,23 @@ use super::publish::STORE;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
+/// How often a bounded wait for the writer looks at the clock again (a wait on a channel has no clock of its own).
+const LOOK: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// What RX gives within BOUND on the hub's clock (stund's: the hub's own, or a test's `stund::Manual`, which this thread
+/// may have inherited); none when it gave nothing by then or its sender ended.
+pub(super) fn recv_within<T>(rx: &mpsc::Receiver<T>, bound: std::time::Duration) -> Option<T> {
+    let until = stund::Instant::now() + bound;
+    loop {
+        match rx.recv_timeout(LOOK) {
+            Ok(v) => return Some(v),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) if stund::Instant::now() >= until => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
 /// A write of the queue's own rows, run by the writer in its transaction.
 pub type RowOp = Box<dyn FnOnce(&urdr::Connection) -> Result<(), urdr::Error> + Send>;
 
@@ -128,6 +145,15 @@ impl Pause {
     pub fn release(mut self) {
         self.0.take();
     }
+
+    /// The process ends here, for the writer: it ends with no commit of what it was sent while held (a test's crash between
+    /// the queue and the ack).
+    #[cfg(test)]
+    pub fn crash(mut self) {
+        if let Some(hold) = self.0.take() {
+            saman::delivered(hold.send(()), "the writer's crash");
+        }
+    }
 }
 
 impl Writer {
@@ -173,10 +199,7 @@ impl Writer {
             self.tx.send(Wmsg::Pause(wait, reached)),
             "the writer's pause",
         );
-        if here
-            .recv_timeout(std::time::Duration::from_secs(30))
-            .is_err()
-        {
+        if recv_within(&here, super::store::CLOSE_BOUND).is_none() {
             tracing::debug!("runners: the job store's writer did not reach its pause");
         }
         Pause(Some(hold))
@@ -190,7 +213,7 @@ impl Writer {
         };
         let (done, wait) = mpsc::channel();
         let sent = self.tx.send(Wmsg::Close(done)).is_ok();
-        if sent && wait.recv_timeout(bound).is_err() {
+        if sent && recv_within(&wait, bound).is_none() {
             return false;
         }
         if thread.join().is_err() {
@@ -217,9 +240,11 @@ fn run(c: urdr::Connection, rx: mpsc::Receiver<Wmsg>, shared: Arc<Shared>) {
             Wmsg::Post(p) => p(&c),
             Wmsg::Pause(wait, reached) => {
                 saman::delivered(reached.send(()), "the writer's pause reached");
-                // held until the guard is dropped (the sender ends: `recv` fails, which is the release)
+                // held until the guard is dropped (the sender ends: `recv` fails, which is the release); a message on it is
+                // a test's crash ([`Pause::crash`]): the writer ends with no commit of what waits
                 if wait.recv().is_ok() {
-                    tracing::debug!("runners: the job store's writer was told to go on");
+                    tracing::debug!("runners: the job store's writer ends at a test's crash");
+                    return;
                 }
             }
             Wmsg::Close(done) => {
@@ -521,5 +546,195 @@ mod tests {
             "a duplicate answers with the first version"
         );
         again.flush();
+    }
+
+    /// A `stund::Manual` as this thread's clock: the writer thread a store opens after it inherits it.
+    fn manual() -> (stund::Manual, stund::ThreadClock) {
+        let c = stund::Manual::default();
+        let on = c.on_this_thread();
+        (c, on)
+    }
+
+    // [D] pure (M12): how far the writer is behind: the batches sent and not acknowledged, and the age of the oldest on the
+    // hub's clock. Past the stall bound it stalls, past the age bound it holds new starts, and the ack ends both.
+    #[test]
+    fn the_writer_behind_ages_on_the_hub_clock_and_ends_at_the_ack() {
+        use super::super::store::{Behind, WRITER_ACK_BOUND, WRITER_AGE_MAX};
+        let (clock, _on) = manual();
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open_writer(&dir.path().join("jobs.db")).unwrap();
+        let c = ctx(100);
+        let hold = s.pause_writer();
+        s.enter(job("xa", &[]), None, &c).unwrap();
+        s.seal();
+        s.enter(job("xb", &[]), None, &c).unwrap();
+        s.seal();
+        let b = s.behind();
+        assert_eq!(
+            (b.depth, b.age_ms),
+            (2, 0),
+            "two batches wait, none for long"
+        );
+        assert!(!b.stalled());
+        clock.advance(WRITER_ACK_BOUND + std::time::Duration::from_millis(500));
+        let b = s.behind();
+        assert_eq!(b.age_ms, 2500, "the oldest's age on the hub's clock");
+        assert!(b.stalled(), "no ack past the stall bound");
+        assert!(!b.holds_starts(), "not yet past the age bound");
+        clock.advance(WRITER_AGE_MAX);
+        assert!(s.behind().holds_starts(), "past the age bound");
+        hold.release();
+        s.flush();
+        assert_eq!(s.behind(), Behind::default(), "the ack ends it");
+    }
+
+    // [D] pure (M12, test 16): a close with a held writer ends at its bound on the hub's clock, not after real time: a
+    // thread moves the test's clock while the close waits.
+    #[test]
+    fn a_close_with_a_held_writer_ends_at_its_bound_on_the_hub_clock() {
+        let (clock, _on) = manual();
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open_writer(&dir.path().join("jobs.db")).unwrap();
+        let hold = s.pause_writer();
+        s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
+        s.seal();
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let mover = saman::spawn_thread("clock-mover", move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                stopped.recv_timeout(std::time::Duration::from_millis(5))
+            {
+                clock.advance(std::time::Duration::from_secs(1));
+            }
+        })
+        .unwrap();
+        let began = stund::real::instant();
+        let closed = s.close(super::super::store::CLOSE_BOUND);
+        drop(stop);
+        mover.join().unwrap();
+        assert!(!closed, "the held writer did not end within the bound");
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(10),
+            "the bound is on the hub's clock, not on real time"
+        );
+        hold.release();
+    }
+
+    // [D] pure: the prune drops the outcomes kept for duplicates that are old and on the file; one whose batch waits for
+    // the writer stays, old or not, so its duplicate still waits for that ack.
+    #[test]
+    fn the_prune_keeps_the_outcomes_whose_batch_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open_writer(&dir.path().join("jobs.db")).unwrap();
+        s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
+        s.enter(job("xb", &[]), None, &ctx(100)).unwrap();
+        s.apply_as(&cmd("t", "old"), "xa", None, placed_event(), &ctx(100))
+            .unwrap();
+        s.seal();
+        s.flush();
+        let hold = s.pause_writer();
+        s.apply_as(&cmd("t", "held"), "xb", None, placed_event(), &ctx(100))
+            .unwrap();
+        s.seal();
+        s.prune(1000).unwrap();
+        s.seal();
+        assert_eq!(
+            s.outcome_batch(&cmd("t", "old")),
+            None,
+            "old and on the file"
+        );
+        assert!(
+            s.outcome_batch(&cmd("t", "held")).is_some(),
+            "its batch waits: kept"
+        );
+        hold.release();
+        s.flush();
+        s.prune(1000).unwrap();
+        s.seal();
+        s.flush();
+        assert_eq!(
+            s.outcome_batch(&cmd("t", "held")),
+            None,
+            "acknowledged now: pruned"
+        );
+    }
+
+    use proptest::prelude::*;
+
+    /// One step of test 19's run: enter job I (needing the one before it), or place, stop or end it as command N.
+    #[derive(Clone, Debug)]
+    enum Step {
+        Enter(usize),
+        Place(usize, u8),
+        Stop(usize, u8),
+        End(usize, u8),
+        Seal,
+    }
+
+    fn step() -> impl Strategy<Value = Step> {
+        prop_oneof![
+            (0usize..4).prop_map(Step::Enter),
+            (0usize..4, 0u8..3).prop_map(|(i, n)| Step::Place(i, n)),
+            (0usize..4, 0u8..3).prop_map(|(i, n)| Step::Stop(i, n)),
+            (0usize..4, 0u8..3).prop_map(|(i, n)| Step::End(i, n)),
+            Just(Step::Seal),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
+
+        // [D] property (temp jobs.db per case; test 19 of the stage 2 design, finding 12): after a random run, a store
+        // opened on the file derives what the live one holds: the version, each job's rev, the held jobs' index and the
+        // outcomes kept for duplicates; its epoch is one more.
+        #[test]
+        fn every_derived_field_is_rebuilt_from_the_file_after_any_run(
+            steps in proptest::collection::vec(step(), 1..30),
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("jobs.db");
+            let mut s = Store::open_writer(&file).unwrap();
+            let c = ctx(100);
+            let ids = ["xa", "xb", "xc", "xd"];
+            for st in &steps {
+                let tried = match st {
+                    Step::Enter(i) => {
+                        let needs: Vec<&str> = if *i > 0 { vec![ids[i - 1]] } else { vec![] };
+                        s.get(ids[*i]).is_none() && s.enter(job(ids[*i], &needs), None, &c).is_ok()
+                    }
+                    Step::Place(i, n) => s
+                        .apply_as(&cmd("p", &n.to_string()), ids[*i], None, placed_event(), &c)
+                        .is_ok(),
+                    Step::Stop(i, n) => {
+                        let stop = super::super::phase::Stop { by: "you".into(), at: 100 };
+                        s.apply_as(&cmd("s", &n.to_string()), ids[*i], None, Event::Stop(stop), &c)
+                            .is_ok()
+                    }
+                    Step::End(i, n) => s
+                        .apply_as(
+                            &cmd("e", &n.to_string()),
+                            ids[*i],
+                            None,
+                            Event::verdict(forseti::Verdict::Pass),
+                            &c,
+                        )
+                        .is_ok(),
+                    Step::Seal => {
+                        s.seal();
+                        true
+                    }
+                };
+                if !tried {
+                    // refused: the live store holds what it held before, as the file does
+                    continue;
+                }
+            }
+            s.seal();
+            s.flush();
+            let (live, epoch) = (s.derived(), s.epoch());
+            drop(s);
+            let again = Store::open_writer(&file).unwrap();
+            prop_assert_eq!(again.derived(), live);
+            prop_assert!(again.epoch() > epoch, "the epoch is one more");
+        }
     }
 }

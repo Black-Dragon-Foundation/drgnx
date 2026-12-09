@@ -41,6 +41,7 @@ fn requeue(r: Requeue) -> &'static str {
         Requeue::Moved => "moved by you",
         Requeue::Evicted => "evicted for a whole-machine run",
         Requeue::Oom => "ended `oom`: it runs again with more memory or fewer jobs",
+        Requeue::NotStarted => "the hub restarted before its start here, which never ran",
     }
 }
 
@@ -93,6 +94,7 @@ pub fn phase(p: &Phase) -> String {
             format!("held on {machine} while {} is made there", waits.join(", "))
         }
         Phase::Ready { why: w, .. } => format!("queued: {}", why(w)),
+        Phase::Starting { site, .. } => format!("starting on {}", site.name()),
         Phase::Offered { runner, .. } => format!("offered to {runner}"),
         Phase::Running { site, .. } => format!("running on {}", site.name()),
         Phase::Detached { runner, .. } => format!("running on {runner}, which can't be heard"),

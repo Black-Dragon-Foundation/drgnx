@@ -434,6 +434,11 @@ impl Server {
             "beats": rows,
             "runners_queue": p.queue.load(Ordering::Relaxed),
             "sessions": p.sessions.load(Ordering::Relaxed),
+            // jobs.db's writer behind the queue's owner: the batches that wait for it, and the oldest one's age
+            "jobs_writer": {
+                "depth": p.writer_depth.load(Ordering::Relaxed),
+                "age_ms": p.writer_age_ms.load(Ordering::Relaxed),
+            },
             // how old the queue and session numbers are: they come from the runtime, once a second
             "published_ago_ms": if at == 0 { Value::Null } else { json!((up.as_millis() as u64).saturating_sub(at)) },
             "fds": p.fds.load(Ordering::Relaxed),

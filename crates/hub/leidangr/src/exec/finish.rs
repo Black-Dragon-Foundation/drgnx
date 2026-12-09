@@ -558,13 +558,14 @@ impl Inner {
     /// The jobs whose process lives now: their folder has meta with a pid and a start time that still name a process, and
     /// no record of an end. What the queue's restart takes as `alive` when its state is built again after a panic: such a
     /// job keeps running, whatever the job store says of how it started. Blocking (it reads the job folders). It
-    /// reads the job store from its file ([`Queue::read_jobs`]), as [`Inner::reattach`] does: no ask, so it never waits
-    /// for the owner, which holds every ask until its restore has run.
+    /// reads the job store as its last acknowledged batch left it ([`Queue::read_jobs_acked`]: it acts outside on what it
+    /// reads), as [`Inner::reattach`] does: no ask, so it never waits for the owner, which holds every ask until its
+    /// restore has run.
     pub(super) fn live_units(&self) -> HashSet<String> {
         let mut alive = HashSet::new();
         let jobs: std::collections::HashMap<String, crate::runners::job::Job> = self
             .queue
-            .read_jobs()
+            .read_jobs_acked()
             .into_iter()
             .map(|j| (j.id.clone(), j))
             .collect();
@@ -587,10 +588,10 @@ impl Inner {
 
     /// The jobs the store ended whose end no folder records: the queue's state was built again, and an end its old state
     /// gave out (to the job layer's ends of the batch that panicked) may not have been carried out. Blocking (it reads
-    /// the job folders); the store from its file, as [`Inner::live_units`] does.
+    /// the job folders); the store as acknowledged, as [`Inner::live_units`] reads it.
     pub(super) fn unrecorded_ends(&self) -> Vec<String> {
         self.queue
-            .read_jobs()
+            .read_jobs_acked()
             .into_iter()
             .filter(|j| {
                 j.phase.ended().is_some()
@@ -624,10 +625,10 @@ impl Inner {
         let mut running = HashSet::new();
         // ended by this hub itself (a networked or keyed job): the store's restart leaves them to it
         let mut ending = HashSet::new();
-        // before the queue's restore the owner answers no ask: the store is read from its file
+        // before the queue's restore the owner answers no ask: the store is read as acknowledged (it acts on what it reads)
         let jobs: std::collections::HashMap<String, crate::runners::job::Job> = self
             .queue
-            .read_jobs()
+            .read_jobs_acked()
             .into_iter()
             .map(|j| (j.id.clone(), j))
             .collect();

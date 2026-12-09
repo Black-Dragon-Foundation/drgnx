@@ -810,14 +810,15 @@ impl Inner {
         let dir = self.dir(&id);
         let pending = pending.and_then(|v| serde_json::from_value::<Pending>(v).ok());
         let mut permit = Some(slot);
-        // stopped since the tick placed it (the store holds it stopping, or ended): it never starts
-        let stopped = !self
-            .queue
-            .job(&id)
-            .await
-            .ok()
-            .flatten()
-            .is_some_and(|j| matches!(j.phase, crate::runners::job::Phase::Running { .. }));
+        // stopped since the tick placed it (the store holds it stopping, or ended): it never starts. Placed here, it is
+        // starting until its launch is out ([`queue::Slot::to_process`])
+        let stopped = !self.queue.job(&id).await.ok().flatten().is_some_and(|j| {
+            matches!(
+                j.phase,
+                crate::runners::job::Phase::Starting { .. }
+                    | crate::runners::job::Phase::Running { .. }
+            )
+        });
         let failed = if stopped {
             None
         } else {

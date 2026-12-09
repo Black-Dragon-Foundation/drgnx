@@ -73,13 +73,21 @@ fn the_owner_part_names_the_phase_and_how_long_it_lasts() {
         age_ms: 4200,
         depth: 3,
         oldest_wait_ms: 7,
+        head_wait_ms: 900,
         last_batch_ms: 15,
         batches: 9,
+        behind_depth: 5,
+        behind_age_ms: 2500,
     };
     let text = owner_text(&tick);
     assert!(text.contains("running a tick, for 4200 ms"), "{text}");
     assert!(text.contains("messages waiting: 3"), "{text}");
+    assert!(text.contains("the next waits 900 ms"), "{text}");
     assert!(text.contains("batches taken: 9"), "{text}");
+    assert!(
+        text.contains("jobs.db's writer: 5 batches wait, the oldest 2500 ms"),
+        "{text}"
+    );
     let idle = owner_text(&ReportNow {
         phase: Phase::Idle,
         ..tick
