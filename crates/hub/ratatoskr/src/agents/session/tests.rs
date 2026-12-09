@@ -113,11 +113,9 @@ fn an_edit_step_anchors_the_history_record_of_its_write() {
             session: Some("a1".into()),
             ..Default::default()
         };
-        let (sessions, at, db_file) = (sessions.clone(), work.clone(), dir.path().join("work.db"));
+        let (s, at, db_file) = (sessions.clone(), work.clone(), dir.path().join("work.db"));
         let (made, db) = crate::clock::blocking(move |b| {
-            let tree = sessions
-                .of_tree(b, &at)
-                .expect("a checkout the editor opened");
+            let tree = s.of_tree(b, &at).expect("a checkout the editor opened");
             tree.on_agent_write(b, "a.txt", b"one\ntwo\n", "a1", cause, 10.5)
                 .unwrap();
             let made = tree

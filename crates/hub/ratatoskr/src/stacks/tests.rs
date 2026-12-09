@@ -146,7 +146,7 @@ fn a_stuck_part_is_not_asked_again_while_its_thread_runs() {
     let s = started.clone();
     let released = std::sync::Mutex::new(released);
     static FLAG: AtomicBool = AtomicBool::new(false);
-    let stuck = Part::flagged("stuck-twice", &FLAG, move || {
+    let stuck = Part::flagged("stuck-twice", &FLAG, move |_b| {
         s.fetch_add(1, Ordering::SeqCst);
         saman::delivered(saman::lock(&released).recv(), "test: the release");
         "late".into()

@@ -98,7 +98,7 @@ fn world_in(b: &saman::Blocking) -> World {
     let f = Arc::new(front_in(b, &hub));
     f.tool_hub.bind(&f);
     // the debugger is made by its bind, as at the server's start
-    f.debug.bind(b, &f);
+    f.debug.bind(&f);
     let config = dir.path().join("config");
     std::fs::create_dir_all(&config).unwrap();
     let (store, runtime) = crate::runtime_db::open(b, dir.path()).unwrap();
@@ -280,10 +280,7 @@ impl World {
         crate::sessions::OutsideSeat,
         tokio::sync::watch::Receiver<crate::sessions::ToolList>,
     ) {
-        let (f, who) = (self.f.clone(), who.clone());
-        crate::clock::blocking(move |b| f.mcp.outside_watch(b, &who, tier))
-            .await
-            .unwrap()
+        self.f.mcp.outside_watch(who, tier).await
     }
 }
 

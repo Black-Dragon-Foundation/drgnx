@@ -350,16 +350,12 @@ fn the_status_names_the_busy_sessions() {
             .id;
         let s = fx.front.core.agents.find_process(&sid).unwrap();
         s.steps_written().await;
-        // the status reads the stores' files: one blocking hop each
-        let busy = || {
-            let f = fx.front.clone();
-            crate::clock::blocking(move |b| f.status(b).busy)
-        };
-        assert!(busy().await.unwrap().is_empty(), "an idle session");
+        let busy = || fx.front.status().busy;
+        assert!(busy().is_empty(), "an idle session");
         s.flow.sent.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(busy().await.unwrap(), vec![sid.clone()]);
+        assert_eq!(busy(), vec![sid.clone()]);
         s.flow.written.send_modify(|w| *w += 1);
-        assert!(busy().await.unwrap().is_empty(), "written: idle again");
+        assert!(busy().is_empty(), "written: idle again");
         fx.front.end_now().await;
     })
 }

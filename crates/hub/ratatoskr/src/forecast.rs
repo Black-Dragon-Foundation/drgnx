@@ -832,7 +832,7 @@ mod tests {
     fn the_slot_count_is_the_runners() {
         saman::entry(|b| {
             let dir = tempfile::tempdir().unwrap();
-            let f = front(b, dir.path());
+            let f = crate::runner::graph_plan_tests::front_in(b, dir.path());
             assert_eq!(crate::runner::agent_slots(&f), crate::runner::MAX_AGENTS);
             let tick = include_str!("../../stjorn/src/runner/tick.rs");
             assert!(tick.contains("agent_slots("));
