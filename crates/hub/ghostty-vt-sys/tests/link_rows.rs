@@ -16,18 +16,22 @@ fn run(
     set: &[(&str, &std::ffi::OsStr)],
     wait: Duration,
 ) -> std::io::Result<draugr::Output> {
-    draugr::run(
-        draugr::Spec {
-            program: program.into(),
-            args,
-            env: draugr::env::build(allow, &[], set),
-            cwd: None,
-            stdin_null: true,
-            pass_fds: vec![],
-            new_session: false,
-        },
-        wait,
-    )
+    saman::entry(|b| {
+        draugr::run(
+            b,
+            draugr::Spec {
+                program: program.into(),
+                args,
+                env: draugr::env::build(allow, &[], set),
+                cwd: None,
+                stdin_null: true,
+                pass_fds: vec![],
+                new_session: false,
+            },
+            wait,
+        )
+    })
+    .map_err(std::io::Error::other)?
 }
 
 fn tool(name: &str, args: &[&str], file: &str) -> String {
