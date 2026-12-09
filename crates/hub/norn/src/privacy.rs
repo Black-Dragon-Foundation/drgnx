@@ -388,6 +388,8 @@ pub async fn apply(writer: &WriterHandle, deny: Arc<DenyList>) -> villa::Result<
         if let Err(e) = excise::scrub(writer).await {
             tracing::warn!("the scrub after a personal file's excise failed: {e}");
         }
+        #[cfg(test)]
+        tests::hooks::copies(writer.path());
         let deletable = deletable_copies(writer.path());
         for f in excise::holding(&excise::kept_copies(writer.path()), &needles) {
             if deletable.contains(&f) {

@@ -195,6 +195,9 @@ pub struct Hooks {
     pub before_commit: Option<Arc<dyn Fn(usize) + Send + Sync>>,
     /// Runs on the writer thread right after `COMMIT` returned, before any answer is sent.
     pub after_commit: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Runs on the writer thread when maintenance (`VACUUM`, the checkpoint) is about to begin, with the beat's
+    /// state as it is then.
+    pub before_maintain: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// The bounded channel's size.
@@ -833,7 +836,7 @@ impl State {
                     saman::delivered(reply.send(()), "urdr writer reply");
                 }
                 Msg::Maintain(m, reply) => {
-                    saman::delivered(reply.send(self.maintain(m)), "urdr maintenance reply");
+                    saman::delivered(reply.send(self.maintain(m, beat)), "urdr maintenance reply");
                 }
                 Msg::Write {
                     meta,
@@ -995,8 +998,16 @@ impl State {
     }
 
     /// `VACUUM` (Scrub only), then `wal_checkpoint(TRUNCATE)`, outside any transaction.
-    fn maintain(&mut self, m: Maintenance) -> Result<ScrubReport, WriteError> {
+    fn maintain(
+        &mut self,
+        m: Maintenance,
+        beat: &saman::beat::Beat,
+    ) -> Result<ScrubReport, WriteError> {
         self.writable()?;
+        beat.busy(crate::thread::MAINTAIN);
+        if let Some(h) = &self.hooks.before_maintain {
+            h();
+        }
         let Some(conn) = self.conn.as_ref() else {
             return Err(WriteError::NotReady("the store is not open".into()));
         };
@@ -1201,6 +1212,46 @@ pub(crate) mod tests {
             let state = (now.state, now.label);
             assert_eq!(state, (saman::beat::State::Slow, "commit"));
             write.await.unwrap().unwrap();
+            stop(w).await;
+        })
+    }
+
+    // maintenance (`VACUUM`, the checkpoint) takes as long as the disk takes: the writer's beat reads `Slow` with the
+    // label `maintain` while it runs, and `Busy` again after it
+    #[test]
+    fn the_writers_maintenance_reads_slow_in_its_beat() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (held_tx, held) = mpsc::channel::<()>();
+            let (release, released) = mpsc::channel::<()>();
+            let seam = Arc::new(Mutex::new(Some((held_tx, released))));
+            let hooks = Hooks {
+                before_maintain: Some(Arc::new(move || {
+                    if let Some((held_tx, released)) = saman::lock(&seam).take() {
+                        saman::delivered(held_tx.send(()), "test: the maintenance began");
+                        // a bound on a failure only: the test releases the hook as soon as it has looked
+                        saman::delivered(
+                            released.recv_timeout(Duration::from_secs(30)),
+                            "test: the release",
+                        );
+                    }
+                })),
+                ..Hooks::default()
+            };
+            let (w, h, _) = spawn_at(&dir, opts(256, 5), hooks);
+            h.write(meta(), put(1)).await.unwrap();
+            let run = saman::spawn("urdr-test", {
+                let h = h.clone();
+                async move { h.maintain(Maintenance::Scrub).await }
+            });
+            reached(held).await;
+            let now = w.beat().now();
+            release.send(()).unwrap();
+            let state = (now.state, now.label);
+            run.await.unwrap().unwrap();
+            assert_eq!(state, (saman::beat::State::Slow, "maintain"));
+            // a write after it: the beat is `Busy` for a request again
+            h.write(meta(), put(2)).await.unwrap();
             stop(w).await;
         })
     }

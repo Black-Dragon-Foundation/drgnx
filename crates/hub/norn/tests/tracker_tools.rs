@@ -49,6 +49,11 @@ mod tools {
 
     impl World {
         async fn new() -> World {
+            World::with_closes(None).await
+        }
+
+        /// A world whose tools ask SOURCE whether only the user closes tasks (none: the default, the user closes).
+        async fn with_closes(source: Option<norn::tracker::CloseSource>) -> World {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
             let db = CoordDb::spawn(&file);
@@ -65,7 +70,11 @@ mod tools {
                 )))),
             };
             let hub = Arc::new(QuietHub::default());
-            let coord = Arc::new(Coord::new(db.clone(), hub.clone()).with_graph(graph));
+            let coord = Coord::new(db.clone(), hub.clone()).with_graph(graph);
+            let coord = Arc::new(match source {
+                Some(s) => coord.with_closes(s),
+                None => coord,
+            });
             World {
                 dir,
                 file,
@@ -420,6 +429,80 @@ mod tools {
                 beat.text
             );
             assert_eq!(w.count("select count(*) from tx"), txs + 1);
+        })
+    }
+
+    // the setting "only the user closes tasks" is asked before the writer's transaction, never inside it: while the answer
+    // is held (the real one reads a file and the project table), the one writer of work.db still takes other writes.
+    // The waits are looks at channels, bounded in real time on a failure only.
+    #[test]
+    fn the_close_setting_is_asked_before_the_writer_is_entered() {
+        use std::time::Duration;
+        saman::block_on_current(async {
+            let (asked_tx, asked) = std::sync::mpsc::channel::<()>();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let held = Arc::new(std::sync::Mutex::new(Some((asked_tx, released))));
+            let source: norn::tracker::CloseSource = Arc::new(move |_folder| {
+                let held = held.clone();
+                Box::pin(async move {
+                    let seam = saman::lock(&held).take();
+                    if let Some((asked_tx, released)) = seam {
+                        saman::delivered(asked_tx.send(()), "test: the setting was asked");
+                        saman::spawn_blocking("test-close-held", move || {
+                            saman::delivered(
+                                released.recv_timeout(Duration::from_secs(30)),
+                                "test: the release",
+                            );
+                        })
+                        .await
+                        .unwrap();
+                    }
+                    true
+                })
+            });
+            let w = World::with_closes(Some(source)).await;
+            let h = w.place("pa");
+            let a = w.agent("a1", &h);
+            let made = create(&w, &a, "first").await;
+            let (id, ver) = (id_of(&made), ver_of(&made));
+            let w = Arc::new(w);
+            let update = saman::spawn("test-close-update", {
+                let (w, a) = (w.clone(), a.clone());
+                async move {
+                    w.call(
+                        &a,
+                        "task_write",
+                        json!({"op": "update", "id": id, "ver": ver, "status": "done"}),
+                    )
+                    .await
+                }
+            });
+            let was_asked = saman::spawn_blocking("test-close-asked", move || {
+                asked.recv_timeout(Duration::from_secs(10)).is_ok()
+            })
+            .await
+            .unwrap();
+            let (done_tx, done) = std::sync::mpsc::channel::<()>();
+            let other = saman::spawn("test-close-other", {
+                let w = w.clone();
+                async move {
+                    w.db.write(TxMeta::new("hub", Class::System, "test"), |_| Ok(()))
+                        .await
+                        .unwrap();
+                    saman::delivered(done_tx.send(()), "test: the other write ended");
+                }
+            });
+            let answered = saman::spawn_blocking("test-close-other-done", move || {
+                done.recv_timeout(Duration::from_secs(10)).is_ok()
+            })
+            .await
+            .unwrap();
+            // let everything go before any assert, so a failure leaves no task waiting
+            release.send(()).unwrap();
+            other.await.unwrap();
+            update.await.unwrap();
+            assert!(was_asked, "the setting was not asked before the write");
+            assert!(answered, "the writer waited while the setting was asked");
         })
     }
 

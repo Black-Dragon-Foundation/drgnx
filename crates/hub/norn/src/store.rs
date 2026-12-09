@@ -181,6 +181,11 @@ impl CoordDb {
     /// changed (dev, inode).  Blocking for the length of an open: call it from a blocking context (the graph writer's
     /// own tick first).
     pub fn tick(&self) {
+        self.tick_with(open);
+    }
+
+    /// [`tick`](Self::tick) with OPEN as the open of the read connection (a test holds it).
+    fn tick_with(&self, open: impl FnOnce(&Path) -> Open) {
         let mut st = saman::lock(&self.state);
         let now = file_id(&self.path);
         let keep = st.id.is_some() && st.id == now;
@@ -446,6 +451,55 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
         })
+    }
+
+    // a tick that opens the read connection holds no lock of the state while it opens: a look at the state (every read
+    // takes it) does not wait for an open. The waits are looks at channels, bounded in real time on a failure only.
+    #[test]
+    fn a_tick_that_opens_does_not_hold_the_states_lock() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("work.db");
+        make(&file, SCHEMA);
+        let db = CoordDb::spawn(&file);
+        // a replaced file: the tick has to open again
+        let next = dir.path().join("next.db");
+        make(&next, SCHEMA);
+        eitri::rename_file(&next, &file).unwrap();
+        let (reached_tx, reached) = mpsc::channel::<()>();
+        let (release, released) = mpsc::channel::<()>();
+        let ticking = {
+            let db = db.clone();
+            saman::spawn_thread("test-tick-open", move || {
+                db.tick_with(|p| {
+                    saman::delivered(reached_tx.send(()), "test: the open began");
+                    saman::delivered(
+                        released.recv_timeout(Duration::from_secs(30)),
+                        "test: the release",
+                    );
+                    open(p)
+                });
+            })
+            .unwrap()
+        };
+        let began = reached.recv_timeout(Duration::from_secs(10)).is_ok();
+        let (done_tx, done) = mpsc::channel::<()>();
+        let looking = {
+            let db = db.clone();
+            saman::spawn_thread("test-state-look", move || {
+                drop(saman::lock(&db.state));
+                saman::delivered(done_tx.send(()), "test: the look ended");
+            })
+            .unwrap()
+        };
+        let answered = done.recv_timeout(Duration::from_secs(10)).is_ok();
+        // let everything go before any assert, so a failure leaves no thread waiting
+        saman::delivered(release.send(()), "test: the release send");
+        ticking.join().unwrap();
+        looking.join().unwrap();
+        assert!(began, "the tick did not open the replaced file");
+        assert!(answered, "a look at the state waited for the open");
     }
 
     /// The install of `ratatoskr update --accept-loss`: a source store that a rebuild would empty is rebuilt.

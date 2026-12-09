@@ -2009,7 +2009,7 @@ async fn settings(
             .map_err(|e| invalid("set", e.to_string()))?;
     }
     Ok(json!(api::Settings {
-        only_user_closes: hub.only_user_closes_for(None)
+        only_user_closes: hub.only_user_closes_default()
     }))
 }
 

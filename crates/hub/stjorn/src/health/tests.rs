@@ -64,6 +64,67 @@ fn a_memory_whose_anchor_file_is_gone_is_found() {
     })
 }
 
+// the files and git work on the anchors runs outside the store's one read thread: while it is held, another read of the
+// store is answered. The waits are looks at channels, bounded in real time on a failure only.
+#[test]
+fn the_anchor_work_is_held_and_the_stores_read_thread_still_answers() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    saman::block_on_current(async move {
+        let f = fix();
+        add(
+            &f,
+            "anchored",
+            "The old module keeps the table of the slot queue for builds.",
+            vec![Anchor::File("crates/nothing/src/lib.rs".into())],
+        )
+        .await;
+        let (reached_tx, reached) = mpsc::channel::<usize>();
+        let (release, released) = mpsc::channel::<()>();
+        let check = saman::spawn("test-health-check", {
+            let db = f.db.clone();
+            async move {
+                memory_check_with(&db, 2_000_000_000.0, move |work| {
+                    saman::delivered(reached_tx.send(work.len()), "test: the anchor work began");
+                    saman::delivered(
+                        released.recv_timeout(Duration::from_secs(30)),
+                        "test: the release",
+                    );
+                    Vec::new()
+                })
+                .await
+            }
+        });
+        let began = saman::spawn_blocking("test-health-began", move || {
+            reached.recv_timeout(Duration::from_secs(10))
+        })
+        .await
+        .unwrap();
+        let (done_tx, done) = mpsc::channel::<()>();
+        let other = saman::spawn("test-health-read", {
+            let db = f.db.clone();
+            async move {
+                db.read(|_| Ok(())).await.unwrap();
+                saman::delivered(done_tx.send(()), "test: the other read ended");
+            }
+        });
+        let answered = saman::spawn_blocking("test-health-answered", move || {
+            done.recv_timeout(Duration::from_secs(10)).is_ok()
+        })
+        .await
+        .unwrap();
+        // let everything go before any assert, so a failure leaves no task waiting
+        release.send(()).unwrap();
+        other.await.unwrap();
+        check.await.unwrap().unwrap();
+        assert_eq!(began, Ok(1), "the anchor work got the memory's anchors");
+        assert!(
+            answered,
+            "the store's read thread waited for the anchor work"
+        );
+    })
+}
+
 #[test]
 fn the_weekly_run_writes_its_notes_once_and_waits_a_week() {
     saman::block_on_current(async move {

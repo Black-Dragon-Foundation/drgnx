@@ -761,20 +761,36 @@ impl Settings {
 
     /// Whether only the user closes the tasks of FOLDER's project (none: the user's own value): the project-local
     /// file's value when it has one, else the user's. Reads the file itself, so the project need not be served, and
-    /// the project is the one the table already holds for the folder ([`norn::project::Door::holding_blocking`]: a read,
-    /// no git, never a write: this runs inside the tracker's own transaction).
-    pub fn only_user_closes_for(&self, folder: Option<&Path>) -> bool {
+    /// the project is the one the table already holds for the folder ([`norn::project::Door::holding`]: a read, no git,
+    /// never a write). The folder's real path and the file are read on the `fs` blocking class; never ask it inside
+    /// the tracker's transaction.
+    pub async fn only_user_closes_in(self: &Arc<Self>, folder: Option<PathBuf>) -> bool {
         const KEY: &str = "work.only-user-closes";
         if let Some(f) = folder
             && let Some(door) = self.door.get()
         {
-            let real = f.canonicalize().unwrap_or_else(|_| f.to_path_buf());
-            if let Ok(Some(id)) = door.holding_blocking(&real)
-                && let Some(Value::Bool(on)) = self.local_value_of(&id, KEY)
+            let real = saman::blocking::FS
+                .run("settings-folder", move || {
+                    f.canonicalize().unwrap_or_else(|_| f.clone())
+                })
+                .await;
+            if let Ok(real) = real
+                && let Ok(Some(id)) = door.holding(&real).await
             {
-                return on;
+                let me = self.clone();
+                let local = saman::blocking::FS
+                    .run("settings-local", move || me.local_value_of(&id, KEY))
+                    .await;
+                if let Ok(Some(Value::Bool(on))) = local {
+                    return on;
+                }
             }
         }
+        self.only_user_closes_default()
+    }
+
+    /// The user's own value of "only the user closes tasks" (no project): a read of the settings in memory.
+    pub fn only_user_closes_default(&self) -> bool {
         self.values_for(None).work_only_user_closes
     }
 

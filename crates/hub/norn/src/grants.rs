@@ -1101,7 +1101,7 @@ pub fn may_write_task(
     if t.kind != "task" || t.retired_tx.is_some() {
         return Ok(false);
     }
-    let inert = ops.contains(&"status.done") && closes.only_user_closes(conn, t.project)?;
+    let inert = ops.contains(&"status.done") && closes.only_user_closes();
     if inert {
         return Ok(false);
     }

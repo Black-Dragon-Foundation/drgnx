@@ -904,13 +904,45 @@ async fn granted_done(
         Scope::Anyone => None,
     };
     let at = now();
-    let closes = f.tools().closes().clone();
-    f.writer()
+    // the tasks and their projects' folders first: the close setting reads files and the project table, which the one
+    // read thread of the store never does
+    let found = f
+        .writer()
         .db
         .read(move |conn| {
             let Some(plan) = live_by_id(conn, &plan)? else {
-                return Ok(false);
+                return Ok(None);
             };
+            let mut tasks = Vec::new();
+            for number in &numbers {
+                let Some(t) = task_by_number(conn, plan.n, number)? else {
+                    return Ok(None);
+                };
+                tasks.push((t.n, norn::tracker::project_folder(conn, t.project)?));
+            }
+            Ok(Some(tasks))
+        })
+        .await
+        .map_err(fail)?;
+    let Some(tasks) = found else {
+        return Ok(false);
+    };
+    let mut rules: Vec<(i64, norn::tracker::CloseRule)> = Vec::new();
+    let mut asked: Vec<(Option<PathBuf>, norn::tracker::CloseRule)> = Vec::new();
+    for (n, folder) in tasks {
+        let rule = match asked.iter().find(|(known, _)| *known == folder) {
+            Some((_, rule)) => *rule,
+            None => {
+                let rule = f.tools().closes_in(folder.clone()).await;
+                asked.push((folder, rule));
+                rule
+            }
+        };
+        rules.push((n, rule));
+    }
+    f.writer()
+        .db
+        .read(move |conn| {
             let project = match project {
                 Some(id) => live_by_id(conn, &id)?.map(|e| e.n),
                 None => None,
@@ -932,12 +964,8 @@ async fn granted_done(
                 job: None,
                 project,
             };
-            for number in &numbers {
-                let Some(t) = task_by_number(conn, plan.n, number)? else {
-                    return Ok(false);
-                };
-                if !norn::grants::may_write_task(conn, &caller, &closes, t.n, &["status.done"], at)?
-                {
+            for (n, closes) in &rules {
+                if !norn::grants::may_write_task(conn, &caller, closes, *n, &["status.done"], at)? {
                     return Ok(false);
                 }
             }

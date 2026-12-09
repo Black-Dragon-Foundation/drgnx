@@ -207,6 +207,31 @@ mod tests {
         })
     }
 
+    // a file put in the place of the one the reader holds (a restore while the hub runs) is read, not the unlinked old one
+    #[test]
+    fn a_file_replaced_under_the_reader_is_opened_again() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let table = "create table event (id integer primary key autoincrement, at real, agent text, job text, \
+                         task text, kind text, summary text, data text);";
+            let path = db(
+                dir.path(),
+                &format!("{table} insert into event(at, kind) values (1, 'a');"),
+            );
+            let w = WorkDb::spawn(path.clone()).unwrap();
+            assert_eq!(w.last_event_id().await.unwrap(), 1);
+            let next = dir.path().join("next.db");
+            urdr::Connection::open(&next)
+                .unwrap()
+                .execute_batch(&format!(
+                    "{table} insert into event(at, kind) values (1, 'a'), (2, 'b');"
+                ))
+                .unwrap();
+            eitri::rename_file(&next, &path).unwrap();
+            assert_eq!(w.last_event_id().await.unwrap(), 2);
+        })
+    }
+
     #[test]
     fn events_are_paged_oldest_first_with_their_data_parsed() {
         saman::block_on_current(async move {

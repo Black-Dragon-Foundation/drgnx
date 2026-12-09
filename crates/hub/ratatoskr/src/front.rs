@@ -179,11 +179,11 @@ impl Front {
         let uid = rustix::process::geteuid().as_raw();
         // the tools ask the hub's settings, by the task's project folder, whether only the user closes tasks
         let for_tasks = settings.clone();
-        let coord = norn::tools::Coord::new(coord_db.clone(), hub).with_closes(
-            norn::tracker::CloseRule::from_settings(move |folder| {
-                for_tasks.only_user_closes_for(folder)
-            }),
-        );
+        let coord =
+            norn::tools::Coord::new(coord_db.clone(), hub).with_closes(Arc::new(move |folder| {
+                let settings = for_tasks.clone();
+                Box::pin(async move { settings.only_user_closes_in(folder).await })
+            }));
         let tools = Arc::new(match graph {
             Some(g) => coord.with_graph(g),
             None => coord,
