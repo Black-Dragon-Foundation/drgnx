@@ -956,6 +956,8 @@ fn a_base_that_never_rests_ends_the_seed_at_its_bound_with_a_reason() {
         };
         let hook = || {
             let r = rounds.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            // a seed with no bound would never end: the test fails at the first round past it
+            assert!(r <= overlay::BASE_ROUNDS, "round {r} is past the bound");
             std::thread::scope(|s| {
                 s.spawn(|| {
                     saman::block_on_current(async {
