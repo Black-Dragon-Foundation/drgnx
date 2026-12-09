@@ -8,9 +8,9 @@ use super::life::{AgentExit, EndReason, Hold, Life, Row, Source, TurnMark, Wheel
 use super::store;
 use crate::queue::{Origin, Queued};
 
-fn db() -> (tempfile::TempDir, urdr::Store, urdr::Handle) {
+fn db(b: &saman::Blocking) -> (tempfile::TempDir, urdr::Store, urdr::Handle) {
     let dir = tempfile::tempdir().unwrap();
-    let (s, h) = vitni::runtime_db::open(dir.path()).unwrap();
+    let (s, h) = vitni::runtime_db::open(b, dir.path()).unwrap();
     (dir, s, h)
 }
 

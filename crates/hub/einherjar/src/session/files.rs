@@ -577,8 +577,9 @@ impl Session {
             content.as_bytes().to_vec(),
             crate::clock::wall_secs(),
         );
-        let r = crate::clock::blocking(move || hub.on_agent_write(&rel, &bytes, &sid, cause, now))
-            .await;
+        let r =
+            crate::clock::blocking(move |_b| hub.on_agent_write(&rel, &bytes, &sid, cause, now))
+                .await;
         if let Ok(Err(e)) = r {
             tracing::info!(
                 sid = self.id,
@@ -594,7 +595,7 @@ impl Session {
 /// let one read it empty, which the history recorded as an outside change that emptied the file, and the version that
 /// refilled it then took the lines from the agent's write and the reason that went with them.
 pub(super) async fn write_whole(real: PathBuf, content: String) -> std::io::Result<()> {
-    let joined = crate::clock::blocking(move || {
+    let joined = crate::clock::blocking(move |_b| {
         let (Some(parent), Some(name)) = (real.parent(), real.file_name()) else {
             return Err(std::io::Error::other("the path names no file"));
         };
@@ -634,7 +635,7 @@ mod write_tests {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
             let f = dir.path().join("b.txt");
-            eitri::fs::write(&f, "one\n").unwrap();
+            eitri::fs::write_async(&f, "one\n").await.unwrap();
             std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
             let mut reader = std::fs::File::open(&f).unwrap();
             write_whole(f.clone(), "one\ntwo\n".to_owned())
@@ -646,7 +647,10 @@ mod write_tests {
                 old, "one\n",
                 "the open reader still sees the whole old file"
             );
-            assert_eq!(eitri::fs::read_to_string(&f).unwrap(), "one\ntwo\n");
+            assert_eq!(
+                eitri::fs::read_to_string_async(&f).await.unwrap(),
+                "one\ntwo\n"
+            );
             assert_eq!(
                 std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
                 0o640
@@ -663,7 +667,7 @@ mod write_tests {
             let dir = tempfile::tempdir().unwrap();
             let f = dir.path().join("new.txt");
             write_whole(f.clone(), "x\n".to_owned()).await.unwrap();
-            assert_eq!(eitri::fs::read_to_string(&f).unwrap(), "x\n");
+            assert_eq!(eitri::fs::read_to_string_async(&f).await.unwrap(), "x\n");
         })
     }
 }

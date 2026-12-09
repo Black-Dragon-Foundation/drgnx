@@ -274,6 +274,7 @@ pub fn write(
 /// with RACED, and nothing is written.  Why not, else the names of the attributes not kept (`copy_xattrs`); a refusal
 /// leaves nothing behind.  Blocking.
 pub fn replace(
+    b2: &saman::Blocking,
     root: &Path,
     real: &Path,
     make: impl FnOnce(Option<&[u8]>) -> Result<Vec<u8>, Refusal>,
@@ -296,7 +297,8 @@ pub fn replace(
     let Some(name) = names.pop() else {
         return Err(Refusal("the path names no file".into()));
     };
-    let root_fd = eitri::open_path(&root, eitri::Kind::Dir).map_err(|e| io("the checkout", e))?;
+    let root_fd =
+        eitri::open_path(b2, &root, eitri::Kind::Dir).map_err(|e| io("the checkout", e))?;
     // every check before anything is made: the parent as it is, the file, its text and the plan
     let mut none = Vec::new();
     let parent = folders(root_fd.fd.as_fd(), &names, false, &mut none)?;
@@ -483,41 +485,47 @@ mod tests {
     /// copied, and nothing is reported lost.
     #[test]
     fn attributes_are_kept_and_only_real_losses_reported() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
-        let f = root.join("a.txt");
-        eitri::fs::write(&f, "one\n").unwrap();
-        let user = rustix::fs::setxattr(&f, "user.drgnx", b"1", XattrFlags::empty()).is_ok();
-        let label = xattr(&f, "security.selinux");
-        let lost = replace(&root, &f, |_| Ok(b"two\n".to_vec()), None, "raced").unwrap();
-        assert_eq!(eitri::fs::read_to_string(&f).unwrap(), "two\n");
-        assert_eq!(
-            xattr(&f, "security.selinux"),
-            label,
-            "the SELinux context changed"
-        );
-        if user {
-            assert_eq!(xattr(&f, "user.drgnx").as_deref(), Some(&b"1"[..]));
-        }
-        assert!(lost.is_empty(), "{lost:?}");
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().canonicalize().unwrap();
+            let f = root.join("a.txt");
+            eitri::fs::write(b, &f, "one\n").unwrap();
+            let user = rustix::fs::setxattr(&f, "user.drgnx", b"1", XattrFlags::empty()).is_ok();
+            let label = xattr(&f, "security.selinux");
+            let lost = replace(b, &root, &f, |_| Ok(b"two\n".to_vec()), None, "raced").unwrap();
+            assert_eq!(eitri::fs::read_to_string(b, &f).unwrap(), "two\n");
+            assert_eq!(
+                xattr(&f, "security.selinux"),
+                label,
+                "the SELinux context changed"
+            );
+            if user {
+                assert_eq!(xattr(&f, "user.drgnx").as_deref(), Some(&b"1"[..]));
+            }
+            assert!(lost.is_empty(), "{lost:?}");
+        })
+        .unwrap();
     }
 
     /// [D] Missing folders are made inside the checkout, never for a path outside it.
     #[test]
     fn parent_folders_are_created_inside_the_checkout_only() {
-        let d = tempfile::tempdir().unwrap();
-        let root = d.path().canonicalize().unwrap();
-        std::fs::create_dir(root.join("co")).unwrap();
-        let co = root.join("co");
-        let f = co.join("x/y/new.txt");
-        assert_eq!(write(&co, &f, None, &whole("hi\n"), None).unwrap(), "hi\n");
-        assert_eq!(eitri::fs::read_to_string(&f).unwrap(), "hi\n");
-        let out = root.join("out/new.txt");
-        assert!(write(&co, &out, None, &whole("hi\n"), None).is_err());
-        assert!(
-            !root.join("out").exists(),
-            "nothing made outside the checkout"
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().canonicalize().unwrap();
+            std::fs::create_dir(root.join("co")).unwrap();
+            let co = root.join("co");
+            let f = co.join("x/y/new.txt");
+            assert_eq!(write(&co, &f, None, &whole("hi\n"), None).unwrap(), "hi\n");
+            assert_eq!(eitri::fs::read_to_string(b, &f).unwrap(), "hi\n");
+            let out = root.join("out/new.txt");
+            assert!(write(&co, &out, None, &whole("hi\n"), None).is_err());
+            assert!(
+                !root.join("out").exists(),
+                "nothing made outside the checkout"
+            );
+        })
+        .unwrap();
     }
 
     /// [D] A write that fails after its folders were made (a name too long for the file system) removes them; a

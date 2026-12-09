@@ -370,9 +370,9 @@ impl Session {
             (detail, None)
         } else {
             let (dir, fallback) = (dir.clone(), detail.clone());
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |b| {
                 let mut d = detail;
-                let r = crate::work::detail::edit_lines_now(&mut d, &dir, diffs);
+                let r = crate::work::detail::edit_lines_now(b, &mut d, &dir, diffs);
                 (d, r)
             })
             .await

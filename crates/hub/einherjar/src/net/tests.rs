@@ -245,7 +245,7 @@ fn the_keychain_bus_is_ready_at_start_and_ends_with_its_holder() {
                 .is_socket(),
             "no socket at start"
         );
-        let asked = eitri::fs::read_to_string(&log).unwrap();
+        let asked = eitri::fs::read_to_string_async(&log).await.unwrap();
         for want in [
             "unix:path=/run/user/0/bus",
             "--filter",
@@ -304,7 +304,7 @@ fn socket_is_0600_and_closed_with_the_session() {
         let dir = d.path();
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let sock = dir.join(runstav::paths::SESSION_PROXY_SOCKET);
-        eitri::fs::write(&sock, b"stale").unwrap();
+        eitri::fs::write_async(&sock, b"stale").await.unwrap();
 
         let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = upstream.local_addr().unwrap().port();

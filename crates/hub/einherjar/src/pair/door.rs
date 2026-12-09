@@ -630,7 +630,7 @@ impl Door {
             st.served.get(&(session.to_string(), real.clone())).cloned()
         };
         let (root, file) = (root.to_path_buf(), real.clone());
-        let text = crate::clock::blocking(move || {
+        let text = crate::clock::blocking(move |_b| {
             super::disk::write(&root, &file, served.as_ref(), &kind, record)
         })
         .await
@@ -931,7 +931,12 @@ fn presence_call(id: WriteId) -> String {
 
 /// Where a write KIND of REAL lands, as the hub knows its text: the session's served read SERVED, else the file on
 /// disk (at most [`crate::work::detail::EDIT_TEXT_MAX`]); none when that text is not there or `old` is not in it once.
-fn lines_of(served: Option<&Served>, real: &Path, kind: &WriteKind) -> Option<EditRange> {
+fn lines_of(
+    b: &saman::Blocking,
+    served: Option<&Served>,
+    real: &Path,
+    kind: &WriteKind,
+) -> Option<EditRange> {
     let disk;
     let text = match served {
         Some(s) => s.text.as_str(),
@@ -941,7 +946,7 @@ fn lines_of(served: Option<&Served>, real: &Path, kind: &WriteKind) -> Option<Ed
             if !small {
                 return None;
             }
-            disk = eitri::fs::read_to_string(real).ok()?;
+            disk = eitri::fs::read_to_string(b, real).ok()?;
             disk.as_str()
         }
     };
@@ -1000,7 +1005,9 @@ mod tests {
         saman::block_on_current(async move {
             let d = tempfile::tempdir().unwrap();
             let root = d.path().canonicalize().unwrap();
-            eitri::fs::write(root.join("a.txt"), "a\n").unwrap();
+            eitri::fs::write_async(root.join("a.txt"), "a\n")
+                .await
+                .unwrap();
             let editors = Arc::new(Editors::default());
             let out = Arc::new(Outbox::new(1));
             editors.subscribe(1, out.clone());
@@ -1029,10 +1036,10 @@ mod tests {
     }
 
     /// A checkout with a.txt, and a door whose editor (connection 1) is OUT.
-    fn fixture() -> (tempfile::TempDir, PathBuf, Arc<Door>, Arc<Outbox>) {
+    fn fixture(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf, Arc<Door>, Arc<Outbox>) {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().canonicalize().unwrap();
-        eitri::fs::write(root.join("a.txt"), "a\n").unwrap();
+        eitri::fs::write(b, root.join("a.txt"), "a\n").unwrap();
         let editors = Arc::new(Editors::default());
         let out = Arc::new(Outbox::new(1));
         editors.subscribe(1, out.clone());
@@ -1360,7 +1367,7 @@ mod tests {
                 .canonicalize()
                 .unwrap()
                 .join(format!("pair-out-{}", std::process::id()));
-            eitri::fs::write(&outside, "secret\n").unwrap();
+            eitri::fs::write_async(&outside, "secret\n").await.unwrap();
             std::os::unix::fs::symlink(root.join("a.txt"), root.join("in.txt")).unwrap();
             std::os::unix::fs::symlink(&outside, root.join("out.txt")).unwrap();
             std::os::unix::fs::symlink(root.join("nothing"), root.join("dangling.txt")).unwrap();
@@ -1377,7 +1384,9 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(
-                eitri::fs::read_to_string(root.join("a.txt")).unwrap(),
+                eitri::fs::read_to_string_async(root.join("a.txt"))
+                    .await
+                    .unwrap(),
                 "A\n"
             );
             assert!(
@@ -1388,7 +1397,9 @@ mod tests {
                     .is_symlink()
             );
             assert_eq!(
-                eitri::fs::read_to_string(root.join("hard.txt")).unwrap(),
+                eitri::fs::read_to_string_async(root.join("hard.txt"))
+                    .await
+                    .unwrap(),
                 "a\n",
                 "the hard link is broken"
             );
@@ -1419,7 +1430,10 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(r.0.contains("names nothing"), "{r}");
-            assert_eq!(eitri::fs::read_to_string(&outside).unwrap(), "secret\n");
+            assert_eq!(
+                eitri::fs::read_to_string_async(&outside).await.unwrap(),
+                "secret\n"
+            );
             assert!(!root.join("nothing").exists());
             std::fs::remove_file(&outside).unwrap();
             assert!(events(&out).is_empty(), "no editor was asked");
@@ -1463,7 +1477,7 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(eitri::fs::read_to_string(&f).unwrap(), "b\n");
+            assert_eq!(eitri::fs::read_to_string_async(&f).await.unwrap(), "b\n");
             assert_eq!(f.metadata().unwrap().permissions().mode() & 0o777, 0o640);
             if user.is_ok() {
                 let mut v = [0u8; 16];

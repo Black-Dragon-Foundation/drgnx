@@ -147,7 +147,7 @@ pub async fn start(
     let socket = dir.join(runstav::paths::SESSION_WEB_SOCKET);
     let listener = stofn::socket::bind_socket(&socket)?;
     let at = socket.clone();
-    let m = crate::clock::blocking(move || std::fs::symlink_metadata(&at))
+    let m = crate::clock::blocking(move |_b| std::fs::symlink_metadata(&at))
         .await
         .map_err(io::Error::other)??;
     let (step_tx, steps) = watch::channel(0);

@@ -763,14 +763,18 @@ fn the_step_event_carries_the_unit() {
 fn an_edit_step_whose_row_is_lost_closes_its_checkpoint() {
     saman::block_on_current(async move {
         let dir = tempfile::tempdir().unwrap();
-        eitri::fs::write(dir.path().join("not-a-folder"), "").unwrap();
+        eitri::fs::write_async(dir.path().join("not-a-folder"), "")
+            .await
+            .unwrap();
         let writer = crate::coord::Writer {
             db: norn::store::CoordDb::spawn(dir.path().join("not-a-folder/work.db")),
             signals: Arc::new(crate::coord::Signals::default()),
         };
         let wt = dir.path().join("wt");
         std::fs::create_dir_all(&wt).unwrap();
-        eitri::fs::write(wt.join("a.txt"), "edited").unwrap();
+        eitri::fs::write_async(wt.join("a.txt"), "edited")
+            .await
+            .unwrap();
         let snap = crate::timeline::Snap::for_test(
             dir.path().join("cp"),
             Arc::new(crate::settings::Settings::new()),
@@ -842,7 +846,8 @@ fn an_edit_step_whose_row_is_lost_closes_its_checkpoint() {
                 .arg("--git-dir")
                 .arg(&repo)
                 .args(["for-each-ref", "--format=%(refname)"])
-                .output()
+                .output_async()
+                .await
                 .unwrap();
             String::from_utf8_lossy(&out.stdout).trim().to_owned()
         } else {
@@ -860,8 +865,12 @@ async fn written_turn(dir: &Path) -> (crate::coord::Writer, Vec<norn::read::step
     };
     let wt = dir.join("wt");
     std::fs::create_dir_all(&wt).unwrap();
-    eitri::fs::write(wt.join("a.txt"), "edited").unwrap();
-    eitri::fs::write(wt.join(".env"), "KEY=1").unwrap();
+    eitri::fs::write_async(wt.join("a.txt"), "edited")
+        .await
+        .unwrap();
+    eitri::fs::write_async(wt.join(".env"), "KEY=1")
+        .await
+        .unwrap();
     let settings = Arc::new(crate::settings::Settings::new());
     let sink = StepSink {
         writer: writer.clone(),
@@ -953,7 +962,8 @@ fn timeline_every_step_has_its_anchors() {
             .args(["--git-dir"])
             .arg(&repo)
             .args(["ls-tree", "-r", "--name-only", &tree])
-            .output()
+            .output_async()
+            .await
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "a.txt");
     })
@@ -1257,34 +1267,37 @@ fn a_workers_fs_write_keeps_the_fence() {
 
 #[test]
 fn the_fence_keeps_files_inside_the_directory() {
-    let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path().join("work");
-    std::fs::create_dir(&cwd).unwrap();
-    eitri::fs::write(dir.path().join("secret"), "x").unwrap();
-    std::os::unix::fs::symlink(dir.path().join("secret"), cwd.join("link")).unwrap();
-    let f = Fence {
-        cwd: cwd.clone(),
-        document: None,
-        read_only: false,
-        held: false,
-    };
-    let s = |p: &Path| p.to_string_lossy().into_owned();
-    assert!(f.check(&s(&cwd.join("a.txt")), true).is_ok());
-    assert!(f.check(&s(&cwd.join("sub/new.txt")), true).is_ok());
-    assert!(f.check(&s(&dir.path().join("secret")), false).is_err());
-    assert!(f.check(&s(&cwd.join("../secret")), false).is_err());
-    assert!(f.check(&s(&cwd.join("link")), false).is_err());
-    assert!(f.check("relative.txt", false).is_err());
-    // while the user holds the wheel nothing is written; reads stay
-    let held = Fence {
-        cwd: cwd.clone(),
-        document: None,
-        read_only: false,
-        held: true,
-    };
-    let refused = held.check(&s(&cwd.join("a.txt")), true).unwrap_err();
-    assert!(refused.contains(wheel::HELD), "{refused}");
-    assert!(held.check(&s(&cwd.join("a.txt")), false).is_ok());
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("work");
+        std::fs::create_dir(&cwd).unwrap();
+        eitri::fs::write(b, dir.path().join("secret"), "x").unwrap();
+        std::os::unix::fs::symlink(dir.path().join("secret"), cwd.join("link")).unwrap();
+        let f = Fence {
+            cwd: cwd.clone(),
+            document: None,
+            read_only: false,
+            held: false,
+        };
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        assert!(f.check(&s(&cwd.join("a.txt")), true).is_ok());
+        assert!(f.check(&s(&cwd.join("sub/new.txt")), true).is_ok());
+        assert!(f.check(&s(&dir.path().join("secret")), false).is_err());
+        assert!(f.check(&s(&cwd.join("../secret")), false).is_err());
+        assert!(f.check(&s(&cwd.join("link")), false).is_err());
+        assert!(f.check("relative.txt", false).is_err());
+        // while the user holds the wheel nothing is written; reads stay
+        let held = Fence {
+            cwd: cwd.clone(),
+            document: None,
+            read_only: false,
+            held: true,
+        };
+        let refused = held.check(&s(&cwd.join("a.txt")), true).unwrap_err();
+        assert!(refused.contains(wheel::HELD), "{refused}");
+        assert!(held.check(&s(&cwd.join("a.txt")), false).is_ok());
+    })
+    .unwrap();
 }
 
 #[test]

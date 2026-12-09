@@ -252,7 +252,7 @@ pub async fn start_browser_with(
     let cdp = dir.join(runstav::paths::SESSION_CDP_SOCKET);
     let listener = stofn::socket::bind_socket(&cdp)?;
     let at = cdp.clone();
-    let m = crate::clock::blocking(move || std::fs::symlink_metadata(&at))
+    let m = crate::clock::blocking(move |_b| std::fs::symlink_metadata(&at))
         .await
         .map_err(io::Error::other)??;
     b.hub.set_nonblocking(true)?;
@@ -464,7 +464,7 @@ impl SecretsBus {
         const READY_FD: i32 = 3;
         let socket = dir.join(runstav::paths::SESSION_SECRETS_SOCKET);
         let stale = socket.clone();
-        crate::clock::blocking(move || match std::fs::remove_file(&stale) {
+        crate::clock::blocking(move |_b| match std::fs::remove_file(&stale) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         })
@@ -503,7 +503,7 @@ impl SecretsBus {
         let reading = read.try_clone()?;
         let said = stund::real::timeout(
             SECRETS_READY,
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |_b| {
                 let mut b = [0u8; 1];
                 rustix::io::read(&reading, &mut b).map_err(io::Error::from)
             }),
@@ -530,7 +530,7 @@ impl SecretsBus {
             )));
         }
         let made = socket.clone();
-        let m = crate::clock::blocking(move || std::fs::symlink_metadata(&made))
+        let m = crate::clock::blocking(move |_b| std::fs::symlink_metadata(&made))
             .await
             .map_err(|e| io::Error::other(e.to_string()))??;
         Ok(SecretsBus {

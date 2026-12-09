@@ -138,9 +138,9 @@ pub(super) async fn edit_lines(c: &mut ClosedStep, cwd: &std::path::Path) -> Opt
     }
     let d = c.detail.clone()?;
     let (dir, diffs) = (cwd.to_path_buf(), std::mem::take(&mut c.diffs));
-    let (d, r) = crate::clock::blocking(move || {
+    let (d, r) = crate::clock::blocking(move |b| {
         let mut d = d;
-        let r = crate::work::detail::edit_lines_now(&mut d, &dir, diffs);
+        let r = crate::work::detail::edit_lines_now(b, &mut d, &dir, diffs);
         (d, r)
     })
     .await
@@ -283,7 +283,7 @@ pub async fn write_steps(
             {
                 use crate::work::presence::{self as presence, CallStatus};
                 let (d, cmd, dir) = (c.detail.clone(), c.command.clone(), ctx.cwd.clone());
-                let (mine, mut files) = crate::clock::blocking(move || {
+                let (mine, mut files) = crate::clock::blocking(move |_b| {
                     (
                         d.as_ref()
                             .map(|d| presence::touches_of_detail(d, &dir))
@@ -454,7 +454,7 @@ pub(super) async fn anchor(
     let head = match &snapshot {
         Some(_) => {
             let wt = ctx.cwd.clone();
-            crate::clock::blocking(move || eykt::snapshot::head_of(&wt))
+            crate::clock::blocking(move |b| eykt::snapshot::head_of(b, &wt))
                 .await
                 .ok()
                 .flatten()
@@ -512,7 +512,7 @@ pub async fn claim_steps(
     let found = match ctx.history.clone() {
         Some(hubs) => {
             let cwd = ctx.cwd.clone();
-            crate::clock::blocking(move || hubs.of_tree(&cwd))
+            crate::clock::blocking(move |_b| hubs.of_tree(&cwd))
                 .await
                 .ok()
                 .flatten()
@@ -530,7 +530,7 @@ pub async fn claim_steps(
                 ..Default::default()
             };
             let (hub, sid, end) = (hub.clone(), ctx.session.clone(), c.end);
-            let r = crate::clock::blocking(move || {
+            let r = crate::clock::blocking(move |_b| {
                 hub.claim(&named, plain_git, &sid, cause, end).err()
             })
             .await;
@@ -595,7 +595,7 @@ pub(super) fn usage_cost_total(update: &Value) -> Option<f64> {
 pub(super) async fn newest_record(ctx: &StepCtx, end: f64, step: Option<i64>) -> Option<i64> {
     let hubs = ctx.history.clone()?;
     let (cwd, sid) = (ctx.cwd.clone(), ctx.session.clone());
-    crate::clock::blocking(move || hubs.of_tree(&cwd)?.newest_caused(&sid, end, step))
+    crate::clock::blocking(move |_b| hubs.of_tree(&cwd)?.newest_caused(&sid, end, step))
         .await
         .ok()
         .flatten()

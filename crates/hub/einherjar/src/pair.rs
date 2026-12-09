@@ -185,126 +185,138 @@ mod tests {
         )
     }
 
-    fn checkout() -> (tempfile::TempDir, PathBuf) {
+    fn checkout(b: &saman::Blocking) -> (tempfile::TempDir, PathBuf) {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().canonicalize().unwrap();
         std::fs::create_dir_all(root.join("src")).unwrap();
-        eitri::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+        eitri::fs::write(b, root.join("src/main.rs"), "fn main() {}\n").unwrap();
         (d, root)
     }
 
     /// [D] The chat's `code.edit` is never in every preset and decides nothing here; `chat.project-edit` does.
     #[test]
     fn gate_uses_project_edit_not_code_edit() {
-        let (_d, root) = checkout();
-        let f = root.join("src/main.rs");
-        assert_eq!(gate(&chat(Preset::Balanced), &root, &f), Ok(f.clone()));
-        assert_eq!(gate(&chat(Preset::Autonomous), &root, &f), Ok(f.clone()));
-        let r = gate(&chat(Preset::Cautious), &root, &f).unwrap_err();
-        assert!(r.0.contains("chat.project-edit"), "{r}");
-        // code.edit allowed, chat.project-edit never: refused
-        let mut e = chat(Preset::Cautious);
-        e.cells.insert(Action::CodeEdit, cell(Verdict::Allow));
-        assert!(gate(&e, &root, &f).is_err());
-        // code.edit never, chat.project-edit allowed: the door opens
-        let mut e = chat(Preset::Autonomous);
-        e.cells.insert(Action::CodeEdit, cell(Verdict::Never));
-        assert_eq!(gate(&e, &root, &f), Ok(f.clone()));
-        // a write needs the read too
-        e.cells
-            .insert(Action::ChatProjectRead, cell(Verdict::Never));
-        let r = gate(&e, &root, &f).unwrap_err();
-        assert!(r.0.contains("chat.project-read"), "{r}");
+        saman::entry(|b| {
+            let (_d, root) = checkout(b);
+            let f = root.join("src/main.rs");
+            assert_eq!(gate(&chat(Preset::Balanced), &root, &f), Ok(f.clone()));
+            assert_eq!(gate(&chat(Preset::Autonomous), &root, &f), Ok(f.clone()));
+            let r = gate(&chat(Preset::Cautious), &root, &f).unwrap_err();
+            assert!(r.0.contains("chat.project-edit"), "{r}");
+            // code.edit allowed, chat.project-edit never: refused
+            let mut e = chat(Preset::Cautious);
+            e.cells.insert(Action::CodeEdit, cell(Verdict::Allow));
+            assert!(gate(&e, &root, &f).is_err());
+            // code.edit never, chat.project-edit allowed: the door opens
+            let mut e = chat(Preset::Autonomous);
+            e.cells.insert(Action::CodeEdit, cell(Verdict::Never));
+            assert_eq!(gate(&e, &root, &f), Ok(f.clone()));
+            // a write needs the read too
+            e.cells
+                .insert(Action::ChatProjectRead, cell(Verdict::Never));
+            let r = gate(&e, &root, &f).unwrap_err();
+            assert!(r.0.contains("chat.project-read"), "{r}");
+        })
+        .unwrap();
     }
 
     /// [D] `.git/`, the agents' own configuration and a path out of the checkout (through `..` or a link) are never
     /// written, each with its reason.
     #[test]
     fn door_refuses_protected_paths() {
-        let (_d, root) = checkout();
-        let outside = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(outside.path(), root.join("out")).unwrap();
-        let e = chat(Preset::Autonomous);
-        for (rel, why) in [
-            (".git/config", ".git"),
-            (".git/hooks/pre-commit", ".git"),
-            (".claude/settings.json", "configuration"),
-            (".codex/config.toml", "configuration"),
-            (".gemini/settings.json", "configuration"),
-            (".envrc", "configuration"),
-            ("mise.toml", "configuration"),
-            ("out/x.txt", "outside"),
-            ("src/../../escape.txt", "outside"),
-            (".env", "credential"),
-            ("deploy/id_ed25519", "credential"),
-            ("certs/server.key", "credential"),
-        ] {
-            let r = gate(&e, &root, &root.join(rel)).unwrap_err();
-            assert!(r.0.contains(why), "{rel}: {r}");
-        }
-        let r = gate(&e, &root, Path::new("src/main.rs")).unwrap_err();
-        assert!(r.0.contains("absolute"), "{r}");
-        assert!(gate(&e, &root, &root.join("src/new.rs")).is_ok());
+        saman::entry(|b| {
+            let (_d, root) = checkout(b);
+            let outside = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.join("out")).unwrap();
+            let e = chat(Preset::Autonomous);
+            for (rel, why) in [
+                (".git/config", ".git"),
+                (".git/hooks/pre-commit", ".git"),
+                (".claude/settings.json", "configuration"),
+                (".codex/config.toml", "configuration"),
+                (".gemini/settings.json", "configuration"),
+                (".envrc", "configuration"),
+                ("mise.toml", "configuration"),
+                ("out/x.txt", "outside"),
+                ("src/../../escape.txt", "outside"),
+                (".env", "credential"),
+                ("deploy/id_ed25519", "credential"),
+                ("certs/server.key", "credential"),
+            ] {
+                let r = gate(&e, &root, &root.join(rel)).unwrap_err();
+                assert!(r.0.contains(why), "{rel}: {r}");
+            }
+            let r = gate(&e, &root, Path::new("src/main.rs")).unwrap_err();
+            assert!(r.0.contains("absolute"), "{r}");
+            assert!(gate(&e, &root, &root.join("src/new.rs")).is_ok());
+        })
+        .unwrap();
     }
 
     /// [D] A chat never writes a CI or build file, whatever its cells say: `code.ci-config` is never for a chat.
     #[test]
     fn ci_files_are_never_writable_by_a_chat() {
-        let (_d, root) = checkout();
-        let mut e = chat(Preset::Autonomous);
-        e.cells.insert(Action::CodeCiConfig, cell(Verdict::Allow));
-        for rel in [
-            ".github/workflows/ci.yml",
-            ".github/ci.yml",
-            "Makefile",
-            "sub/Makefile.am",
-            "build.rs",
-            "scripts/release.sh",
-        ] {
-            let r = gate(&e, &root, &root.join(rel)).unwrap_err();
-            assert!(r.0.contains("code.ci-config"), "{rel}: {r}");
-        }
+        saman::entry(|b| {
+            let (_d, root) = checkout(b);
+            let mut e = chat(Preset::Autonomous);
+            e.cells.insert(Action::CodeCiConfig, cell(Verdict::Allow));
+            for rel in [
+                ".github/workflows/ci.yml",
+                ".github/ci.yml",
+                "Makefile",
+                "sub/Makefile.am",
+                "build.rs",
+                "scripts/release.sh",
+            ] {
+                let r = gate(&e, &root, &root.join(rel)).unwrap_err();
+                assert!(r.0.contains("code.ci-config"), "{rel}: {r}");
+            }
+        })
+        .unwrap();
     }
 
     /// [D] A hub-served read never hands over what the sandbox hides: Gleipnir's credential files and the secrets
     /// table, at any depth; other files read, `.git/` included.
     #[test]
     fn read_refuses_hidden_credential_files() {
-        let (_d, root) = checkout();
-        std::fs::create_dir_all(root.join("a/b")).unwrap();
-        for f in [
-            ".npmrc",
-            "a/.pypirc",
-            "a/b/.env",
-            "credentials.toml",
-            "secrets.env",
-        ] {
-            eitri::fs::write(root.join(f), "token").unwrap();
-        }
-        let e = chat(Preset::Balanced);
-        for rel in [
-            ".npmrc",
-            "a/.pypirc",
-            "a/b/.env",
-            "credentials.toml",
-            "secrets.env",
-            "keys/id_rsa",
-            "tls/site.pem",
-        ] {
-            let r = read_gate(&e, &root, &root.join(rel)).unwrap_err();
-            assert!(r.0.contains("credential"), "{rel}: {r}");
-        }
-        let f = root.join("src/main.rs");
-        assert_eq!(read_gate(&e, &root, &f), Ok(f));
-        assert!(read_gate(&e, &root, &root.join(".git/HEAD")).is_ok());
-        let outside = tempfile::tempdir().unwrap();
-        let r = read_gate(&e, &root, &outside.path().join("x")).unwrap_err();
-        assert!(r.0.contains("outside"), "{r}");
-        let mut never = chat(Preset::Balanced);
-        never
-            .cells
-            .insert(Action::ChatProjectRead, cell(Verdict::Never));
-        let r = read_gate(&never, &root, &root.join("src/main.rs")).unwrap_err();
-        assert!(r.0.contains("chat.project-read"), "{r}");
+        saman::entry(|b| {
+            let (_d, root) = checkout(b);
+            std::fs::create_dir_all(root.join("a/b")).unwrap();
+            for f in [
+                ".npmrc",
+                "a/.pypirc",
+                "a/b/.env",
+                "credentials.toml",
+                "secrets.env",
+            ] {
+                eitri::fs::write(b, root.join(f), "token").unwrap();
+            }
+            let e = chat(Preset::Balanced);
+            for rel in [
+                ".npmrc",
+                "a/.pypirc",
+                "a/b/.env",
+                "credentials.toml",
+                "secrets.env",
+                "keys/id_rsa",
+                "tls/site.pem",
+            ] {
+                let r = read_gate(&e, &root, &root.join(rel)).unwrap_err();
+                assert!(r.0.contains("credential"), "{rel}: {r}");
+            }
+            let f = root.join("src/main.rs");
+            assert_eq!(read_gate(&e, &root, &f), Ok(f));
+            assert!(read_gate(&e, &root, &root.join(".git/HEAD")).is_ok());
+            let outside = tempfile::tempdir().unwrap();
+            let r = read_gate(&e, &root, &outside.path().join("x")).unwrap_err();
+            assert!(r.0.contains("outside"), "{r}");
+            let mut never = chat(Preset::Balanced);
+            never
+                .cells
+                .insert(Action::ChatProjectRead, cell(Verdict::Never));
+            let r = read_gate(&never, &root, &root.join("src/main.rs")).unwrap_err();
+            assert!(r.0.contains("chat.project-read"), "{r}");
+        })
+        .unwrap();
     }
 }

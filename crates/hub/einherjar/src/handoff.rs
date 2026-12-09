@@ -72,12 +72,12 @@ pub fn compose(f: &Facts) -> String {
 }
 
 /// HEAD of the repository at CWD, `<short sha> <subject>`.
-fn head_of(cwd: &Path) -> Option<String> {
+fn head_of(b: &saman::Blocking, cwd: &Path) -> Option<String> {
     let o = crate::proc::Command::new("git")
         .arg("-C")
         .arg(cwd)
         .args(["log", "-1", "--format=%h %s"])
-        .output()
+        .output(b)
         .ok()?;
     let t = String::from_utf8_lossy(&o.stdout).trim().to_owned();
     (o.status.success() && !t.is_empty()).then_some(t)
@@ -243,7 +243,7 @@ pub async fn gather(
         (Some(_), head) => head,
         (None, _) => {
             let cwd = cwd.to_owned();
-            crate::clock::blocking(move || head_of(&cwd))
+            crate::clock::blocking(move |b| head_of(b, &cwd))
                 .await
                 .ok()
                 .flatten()

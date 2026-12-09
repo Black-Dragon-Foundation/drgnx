@@ -727,10 +727,10 @@ impl Session {
     }
 
     /// Remove the empty `.envrc`-style stubs the hub made in the worktree to pin them (see `sandbox::remove_stubs`).
-    fn remove_stubs(&self) {
+    fn remove_stubs(&self, b: &saman::Blocking) {
         let env = runstav::paths::Env::process();
         let scratch = launch::scratch_path(&env, &self.id);
-        crate::sandbox::remove_stubs(&scratch, &self.cwd);
+        crate::sandbox::remove_stubs(b, &scratch, &self.cwd);
     }
 
     /// The folder the session works in.
@@ -797,7 +797,7 @@ impl Session {
         let (store, sid) = (store.clone(), self.id.clone());
         self.disk.push(
             format!("session {sid}: transcript not written"),
-            move || store.append(&sid, &fresh),
+            move |_b| store.append(&sid, &fresh),
         );
     }
 
@@ -1541,7 +1541,7 @@ impl Session {
     async fn history_boundary(&self) -> Option<i64> {
         let hub = self.history.as_ref()?.of_tree(&self.cwd)?;
         let now = crate::clock::wall_secs();
-        crate::clock::blocking(move || hub.boundary(now))
+        crate::clock::blocking(move |_b| hub.boundary(now))
             .await
             .ok()?
             .map_err(|e| tracing::info!(sid = self.id, "no history boundary for the hold: {e}"))
@@ -1557,7 +1557,7 @@ impl Session {
         let Some(hub) = hubs.of_tree(&self.cwd) else {
             return (String::new(), Vec::new());
         };
-        match crate::clock::blocking(move || hub.changes_since(op)).await {
+        match crate::clock::blocking(move |_b| hub.changes_since(op)).await {
             Ok(Ok(c)) => c,
             Ok(Err(e)) => {
                 tracing::warn!(sid = self.id, "the changes since the hold not read: {e}");

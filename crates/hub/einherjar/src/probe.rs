@@ -72,7 +72,7 @@ pub async fn probe(
     // the sandboxed launch made its session dir (and, on macOS, its profile file in it)
     let session = runstav::paths::session_dir(&env, &runstav::paths::socket_path(&env), &sid).ok();
     annall::done(
-        crate::clock::blocking(move || {
+        crate::clock::blocking(move |_b| {
             annall::done(std::fs::remove_dir_all(&cwd), "std::fs::remove_dir_all");
             if let Some(dir) = session {
                 annall::done(std::fs::remove_dir_all(dir), "std::fs::remove_dir_all");
@@ -113,7 +113,7 @@ async fn run(
     // the sandbox helper reports on a pipe; a launch whose status is not read hangs
     if let Some(fd) = prep.status {
         let stderr = conn.stderr();
-        let read = crate::clock::blocking(move || {
+        let read = crate::clock::blocking(move |_b| {
             gleipnir::read_status(fd, &|| stderr.get(), Duration::from_secs(20))
         })
         .await;

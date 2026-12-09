@@ -549,7 +549,9 @@ impl SessionCell {
         let kept = match s.store.clone() {
             Some(store) => {
                 let id = sid.clone();
-                crate::clock::blocking(move || store.load(&id)).await.ok()
+                crate::clock::blocking(move |b| store.load(b, &id))
+                    .await
+                    .ok()
             }
             None => None,
         };

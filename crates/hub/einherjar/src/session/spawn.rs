@@ -141,12 +141,12 @@ pub(super) async fn spawn_spec(
         .filter(|(p, _)| !p.starts_with("/etc"))
         .cloned()
         .collect();
-    crate::clock::blocking(move || -> Result<(), String> {
+    crate::clock::blocking(move |b| -> Result<(), String> {
         for (path, bytes) in files {
             if let Some(d) = path.parent() {
                 annall::done(std::fs::create_dir_all(d), "std::fs::create_dir_all");
             }
-            eitri::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+            eitri::fs::write(b, &path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         }
         Ok(())
     })
@@ -168,7 +168,7 @@ pub(super) async fn spawn_spec(
         let link = run.join(gleipnir::trace::WRAPPER_NAME);
         let exe = std::env::current_exe().map_err(|e| internal(e.to_string()))?;
         let at = link.clone();
-        crate::clock::blocking(move || -> Result<(), String> {
+        crate::clock::blocking(move |_b| -> Result<(), String> {
             annall::done(std::fs::remove_file(&at), "std::fs::remove_file");
             std::os::unix::fs::symlink(&exe, &at).map_err(|e| format!("{}: {e}", at.display()))
         })
@@ -1154,7 +1154,7 @@ pub(super) async fn launch_steps(
     // host is layered and ready.
     if let Some(fd) = prep.status {
         let stderr = conn.stderr();
-        let read = crate::clock::blocking(move || {
+        let read = crate::clock::blocking(move |_b| {
             gleipnir::inner::read_status_for(
                 fd,
                 &|| stderr.get(),

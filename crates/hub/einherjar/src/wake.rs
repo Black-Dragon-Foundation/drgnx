@@ -141,7 +141,7 @@ async fn transcript_holds(front: &dyn Host, sid: &str, job: &str) -> bool {
         return false;
     };
     let (id, key) = (sid.to_owned(), wake_key(job));
-    let entries = crate::clock::blocking(move || store.load(&id))
+    let entries = crate::clock::blocking(move |b| store.load(b, &id))
         .await
         .unwrap_or_default();
     entries.iter().any(|e| {
