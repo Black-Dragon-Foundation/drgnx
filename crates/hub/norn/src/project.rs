@@ -716,9 +716,11 @@ pub struct Door {
     git: Option<TestGit>,
 }
 
-/// A git a test supplies: the answer for git ARGS in DIR, as [`git`] gives it.
+/// A git a test supplies: the answer for git ARGS in DIR, as [`git`] gives it. It runs where the door reads git, with
+/// that thread's token.
 #[cfg(feature = "test-hooks")]
-pub type TestGit = std::sync::Arc<dyn Fn(&Path, &[&str]) -> GitAnswer + Send + Sync>;
+pub type TestGit =
+    std::sync::Arc<dyn Fn(&saman::Blocking, &Path, &[&str]) -> GitAnswer + Send + Sync>;
 
 impl Door {
     pub fn new(db: CoordDb) -> Door {
@@ -741,7 +743,7 @@ impl Door {
     fn observe_here(&self, b: &saman::Blocking, dir: &Path) -> villa::Result<Observed> {
         #[cfg(feature = "test-hooks")]
         if let Some(g) = &self.git {
-            return observe_by(dir, |d, a| g(d, a));
+            return observe_by(dir, |d, a| g(b, d, a));
         }
         observe(b, dir)
     }

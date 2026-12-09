@@ -42,6 +42,19 @@ mod idle {
 pub mod exec;
 pub mod runners;
 
+/// F, a blocking step of a test (a store's open, a repository's commits), on a thread of its own, which gives it its
+/// token; the calling thread waits for it. An async test calls it inside its own `block_on`, as it calls the queue's
+/// hand-fed methods: the wait blocks the test's thread, never a runtime the hub shares.
+#[cfg(test)]
+pub(crate) fn blocking<T: Send + 'static>(
+    f: impl FnOnce(&saman::Blocking) -> T + Send + 'static,
+) -> T {
+    saman::spawn_thread("leidangr-test-step", f)
+        .expect("the step's thread")
+        .join()
+        .expect("the step ended")
+}
+
 /// What an async caller asks of the disk: each runs on the blocking pool, never on an async worker.
 pub(crate) mod disk {
     use std::io;

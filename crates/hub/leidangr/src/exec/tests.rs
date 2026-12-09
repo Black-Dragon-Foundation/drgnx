@@ -1,6 +1,7 @@
 //! Task 11's rows: `exec/*` in this crate (the hub-level ones are `test/conformance/exec/*.jsonl`).
 
 use super::*;
+use crate::blocking;
 use runstav::methods::exec::{ExecKind, StartParams};
 
 mod freeze;
@@ -2331,16 +2332,6 @@ fn a_moved_job_names_the_files_that_changed() {
 fn repo_with_a_commit(dir: &Path) -> String {
     let dir = dir.to_path_buf();
     blocking(move |b| repo_with_a_commit_on(b, &dir))
-}
-
-/// F, a blocking step of a test (a runner's open, a repository's commits), on a thread of its own, which gives it its
-/// token; the calling thread waits for it. An async test calls it inside its own `block_on`, as it calls the queue's
-/// hand-fed methods.
-fn blocking<T: Send + 'static>(f: impl FnOnce(&saman::Blocking) -> T + Send + 'static) -> T {
-    saman::spawn_thread("exec-test-step", f)
-        .expect("the step's thread")
-        .join()
-        .expect("the step ended")
 }
 
 fn repo_with_a_commit_on(b: &saman::Blocking, dir: &Path) -> String {

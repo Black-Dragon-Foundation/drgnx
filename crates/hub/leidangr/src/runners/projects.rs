@@ -285,7 +285,20 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
+    /// git ARGS in DIR, on a thread of its own ([`crate::blocking`]): the tests call it inside their `block_on`.
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let dir = dir.to_path_buf();
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        crate::blocking(move |b| {
+            git_on(
+                b,
+                &dir,
+                &args.iter().map(String::as_str).collect::<Vec<_>>(),
+            )
+        })
+    }
+
+    fn git_on(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -311,35 +324,33 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    /// A repo at DIR/NAME with one commit (a file SEED holding SEED, so two repos have two roots) and ORIGIN.
-    fn repo(
-        b: &saman::Blocking,
-        dir: &Path,
-        name: &str,
-        seed: &str,
-        origin: Option<&str>,
-    ) -> PathBuf {
+    /// A repo at DIR/NAME with one commit (a file SEED holding SEED, so two repos have two roots) and ORIGIN. It is made on
+    /// a thread of its own ([`crate::blocking`]).
+    fn repo(dir: &Path, name: &str, seed: &str, origin: Option<&str>) -> PathBuf {
         let r = dir.join(name);
         std::fs::create_dir_all(&r).unwrap();
-        git(b, &r, &["init", "-q"]);
-        eitri::fs::write(b, r.join(seed), seed).unwrap();
-        git(b, &r, &["add", seed]);
-        git(b, &r, &["commit", "-qm", seed]);
-        if let Some(o) = origin {
-            git(b, &r, &["remote", "add", "origin", o]);
-        }
+        let (at, seed, origin) = (r.clone(), seed.to_string(), origin.map(str::to_string));
+        crate::blocking(move |b| {
+            git_on(b, &at, &["init", "-q"]);
+            eitri::fs::write(b, at.join(&seed), &seed).unwrap();
+            git_on(b, &at, &["add", &seed]);
+            git_on(b, &at, &["commit", "-qm", &seed]);
+            if let Some(o) = &origin {
+                git_on(b, &at, &["remote", "add", "origin", o]);
+            }
+        });
         r
     }
 
     /// A registry over a project table of its own, in TEMP, that reads git through a git with no time bound: the hub's
     /// own gives up after 3 s, and a row about what the registry maps must not depend on how busy the machine is.
-    fn registry(b: &saman::Blocking, temp: &Path) -> Projects {
-        registry_silenced(b, temp, Arc::new(AtomicBool::new(false)))
+    fn registry(temp: &Path) -> Projects {
+        registry_silenced(temp, Arc::new(AtomicBool::new(false)))
     }
 
     /// [`registry`] whose git answers nothing in time (as the hub's does at its bound) while SILENT is set.
-    fn registry_silenced(b: &saman::Blocking, temp: &Path, silent: Arc<AtomicBool>) -> Projects {
-        let git: norn::project::TestGit = Arc::new(move |dir, args| {
+    fn registry_silenced(temp: &Path, silent: Arc<AtomicBool>) -> Projects {
+        let git: norn::project::TestGit = Arc::new(move |b, dir, args| {
             if silent.load(Ordering::SeqCst) {
                 return Err(villa::Error::timeout(format!(
                     "git {} in {}: no answer within 3000 ms, git was killed",
@@ -362,9 +373,9 @@ mod tests {
                 .success()
                 .then(|| String::from_utf8_lossy(&out.stdout).into_owned()))
         });
-        Projects::new(Some(
-            Door::new(norn::store::CoordDb::spawn(b, temp.join("work.db"))).with_git(git),
-        ))
+        let db = temp.join("work.db");
+        let db = crate::blocking(move |b| norn::store::CoordDb::spawn(b, db));
+        Projects::new(Some(Door::new(db).with_git(git)))
     }
 
     fn id(r: &Resolved) -> ProjectId {
