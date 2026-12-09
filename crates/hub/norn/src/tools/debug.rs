@@ -195,7 +195,6 @@ pub fn tools() -> Vec<Box<dyn Tool<Ctx>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::CoordDb;
     use crate::tools::{Hub, SessionRow};
     use mimir::ToolResult;
     use std::sync::{Arc, Mutex};
@@ -227,7 +226,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let hub = Arc::new(Calls::default());
             let coord = Arc::new(Coord::new(
-                CoordDb::spawn(dir.path().join("work.db")),
+                crate::store::tests::coord_at(dir.path().join("work.db")).await,
                 hub.clone(),
             ));
             let who = Identity::Session {
@@ -284,7 +283,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let hub = Arc::new(Calls::default());
             let coord = Arc::new(Coord::new(
-                CoordDb::spawn(dir.path().join("work.db")),
+                crate::store::tests::coord_at(dir.path().join("work.db")).await,
                 hub.clone(),
             ));
             let outside = |role| Identity::Outside {

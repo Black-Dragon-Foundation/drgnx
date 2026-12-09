@@ -384,6 +384,16 @@ pub(crate) mod tests {
         .unwrap();
     }
 
+    /// The store at FILE for an async test: opened on a blocking thread.
+    pub(crate) async fn coord_at(file: std::path::PathBuf) -> CoordDb {
+        hop(move |b| CoordDb::spawn(b, &file)).await
+    }
+
+    /// F with a blocking token, from an async test: on a blocking thread.
+    async fn hop<R: Send + 'static>(f: impl FnOnce(&saman::Blocking) -> R + Send + 'static) -> R {
+        saman::spawn_blocking("test-hop", f).await.unwrap()
+    }
+
     #[test]
     fn a_file_of_another_schema_is_made_again_and_a_replaced_file_is_opened_at_the_tick() {
         saman::block_on_current(async {
@@ -394,14 +404,12 @@ pub(crate) mod tests {
             // with a new instance and the rebuilt note
             make(&file, 5);
             job_task(&urdr::Connection::open(&file).unwrap(), "j#1");
-            let (writer, handle) = Writer::spawn(
-                &file,
-                WriterOpts::default(),
-                crate::schema::open_rule_with(&file, &accepting(dir.path())),
-            )
-            .unwrap();
+            let (f2, install) = (file.clone(), accepting(dir.path()));
+            let rule = hop(move |b| crate::schema::open_rule_with(b, &f2, &install)).await;
+            let (writer, handle) = Writer::spawn(&file, WriterOpts::default(), rule).unwrap();
             handle.tick().await;
-            let db = CoordDb::with_graph(handle.clone());
+            let h2 = handle.clone();
+            let db = hop(move |b| CoordDb::with_graph(b, h2)).await;
             assert!(jtasks(&db).await.is_empty(), "the old rows are gone");
             let rebuilt: Option<String> = db
                 .read(|c| urdr::meta(c, "rebuilt").map_err(|e| CoordError::Sql(e.to_string())))
@@ -443,14 +451,16 @@ pub(crate) mod tests {
             job_task(&urdr::Connection::open(&next).unwrap(), "j#2");
             replace(&next);
             handle.tick().await;
-            db.tick();
+            let d = db.clone();
+            hop(move |b| d.tick(b)).await;
             assert_eq!(jtasks(&db).await, ["j#2"], "the store follows the new file");
             // A file of another schema put in place while the hub runs: not opened, with the rule's text (the next
             // start deletes it).
             make(&next, 99);
             replace(&next);
             handle.tick().await;
-            db.tick();
+            let d = db.clone();
+            hop(move |b| d.tick(b)).await;
             let e = db.write(hub_meta(), |_| Ok(())).await.unwrap_err();
             assert!(e.to_string().starts_with("work.db is schema 99"), "{e}");
             saman::spawn_blocking("writer-shutdown", move |_b| writer.shutdown())
@@ -526,7 +536,8 @@ pub(crate) mod tests {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
-            let db = CoordDb::spawn(&file);
+            let f2 = file.clone();
+            let db = hop(move |b| CoordDb::spawn(b, &f2)).await;
             db.write(hub_meta(), |tx| {
                 Ok(tx
                     .sql()
@@ -550,7 +561,8 @@ pub(crate) mod tests {
             std::fs::create_dir_all(other.parent().unwrap()).unwrap();
             make(&other, 6);
             job_task(&urdr::Connection::open(&other).unwrap(), "j#1");
-            let db = CoordDb::spawn(&other);
+            let o2 = other.clone();
+            let db = hop(move |b| CoordDb::spawn(b, &o2)).await;
             let e = db.write(hub_meta(), |_| Ok(())).await.unwrap_err();
             assert!(
                 e.to_string().contains("ratatoskr store reset work.db"),
@@ -585,13 +597,15 @@ pub(crate) mod tests {
             make(&file, 6);
             let mut guard = urdr::graph::guard::Guard::default();
             crate::grants::register(&mut guard);
+            let (f2, install) = (file.clone(), accepting(dir.path()));
+            let rule = hop(move |b| crate::schema::open_rule_with(b, &f2, &install)).await;
             let (writer, handle) = Writer::spawn(
                 &file,
                 WriterOpts {
                     guard: Arc::new(guard),
                     ..WriterOpts::default()
                 },
-                crate::schema::open_rule_with(&file, &accepting(dir.path())),
+                rule,
             )
             .unwrap();
             handle.tick().await;
@@ -600,7 +614,8 @@ pub(crate) mod tests {
                 Some(OpenOutcome::Ready { schema: SCHEMA })
             ));
             let pool = ReadPool::open(&file, 4);
-            let db = CoordDb::with_graph(handle.clone());
+            let h2 = handle.clone();
+            let db = hop(move |b| CoordDb::with_graph(b, h2)).await;
             // the front's reads at start: the schema, the instance, the newest event; then the tools'
             let front = urdr::open_readonly(&file).unwrap();
             assert_eq!(
@@ -662,7 +677,8 @@ pub(crate) mod tests {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
-            let db = CoordDb::spawn(&file);
+            let f2 = file.clone();
+            let db = hop(move |b| CoordDb::spawn(b, &f2)).await;
             let me = std::thread::current().id();
             let there = db
                 .write(hub_meta(), |_| Ok(std::thread::current().id()))

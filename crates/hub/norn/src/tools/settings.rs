@@ -652,7 +652,7 @@ mod tests {
         async fn new(hub: EditorHub) -> World {
             let dir = tempfile::tempdir().unwrap();
             let file = dir.path().join("work.db");
-            let db = CoordDb::spawn(&file);
+            let db = crate::store::tests::coord_at(file.clone()).await;
             db.write(TxMeta::new("hub", Class::System, "test"), |_| Ok(()))
                 .await
                 .unwrap();

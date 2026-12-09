@@ -413,7 +413,6 @@ pub(crate) fn text_cut(text: Option<&str>, what: &str) -> Result<(String, usize)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::CoordDb;
     use crate::tools::{Hub, SessionRow};
     use serde::Deserialize;
     use std::path::PathBuf;
@@ -455,7 +454,10 @@ mod tests {
     fn refuses_identity_names_even_if_a_schema_allowed_them() {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
-            let coord = Coord::new(CoordDb::spawn(dir.path().join("work.db")), Arc::new(NoHub));
+            let coord = Coord::new(
+                crate::store::tests::coord_at(dir.path().join("work.db")).await,
+                Arc::new(NoHub),
+            );
             let tool = guarded(Ran);
             assert_eq!(tool.description(), "a tool that would take an identity");
             assert!(tool.input_schema().to_string().contains("agent"));
@@ -504,7 +506,10 @@ mod tests {
     fn the_report_memory_forgets_what_can_no_longer_matter() {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
-            let coord = Coord::new(CoordDb::spawn(dir.path().join("work.db")), Arc::new(NoHub));
+            let coord = Coord::new(
+                crate::store::tests::coord_at(dir.path().join("work.db")).await,
+                Arc::new(NoHub),
+            );
             let now = coord.now();
             {
                 let mut r = saman::lock(&coord.rates);

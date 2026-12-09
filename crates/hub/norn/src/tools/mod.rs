@@ -817,7 +817,7 @@ mod core_tests {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let coord = Arc::new(Coord::new(
-                CoordDb::spawn(dir.path().join("work.db")),
+                crate::store::tests::coord_at(dir.path().join("work.db")).await,
                 Arc::new(NoHub),
             ));
             let who = Identity::Session {

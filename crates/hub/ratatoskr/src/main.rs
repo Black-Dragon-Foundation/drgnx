@@ -31,13 +31,25 @@ fn main() -> ExitCode {
             return ExitCode::from(Exit::Usage as u8);
         }
     };
-    let command = match kvedja::run_client(command, version::BUILD_ID) {
+    // no runtime owns this thread yet: the commands get its token
+    match saman::entry(|b| run(b, command)) {
+        Ok(c) => c,
+        Err(e) => {
+            annall::err_line(&format!("ratatoskr: cannot start: {e}"));
+            ExitCode::from(Exit::CannotStart as u8)
+        }
+    }
+}
+
+/// COMMAND on the main thread, B its token: `kvedja`'s commands, then the ones that need the hub's crates.
+fn run(b: &saman::Blocking, command: Command) -> ExitCode {
+    let command = match kvedja::run_client(b, command, version::BUILD_ID) {
         Ok(done) => return done,
         Err(command) => *command,
     };
     match command {
-        Command::Status { json } => code(doctor::status(&Env::process(), json)),
-        Command::Doctor { json } => code(doctor::doctor(&Env::process(), json)),
+        Command::Status { json } => code(doctor::status(b, &Env::process(), json)),
+        Command::Doctor { json } => code(doctor::doctor(b, &Env::process(), json)),
         Command::SandboxCheck(args) => code(ratatoskr::sandbox::check_command(args)),
         Command::Restart => code(doctor::restart(&Env::process())),
         // Before any thread or runtime exists: the helper asserts it is single-threaded. Not Linux: it exits 125 with
@@ -59,10 +71,10 @@ fn main() -> ExitCode {
             &mut std::io::stdin().lock(),
             &mut annall::raw_out(),
         )),
-        Command::EmbedWorker(args) => code(ratatoskr::search::worker::run(args)),
+        Command::EmbedWorker(args) => code(ratatoskr::search::worker::run(b, args)),
         // Test builds only: one command under the sandbox, judged by its --result file.
         #[cfg(feature = "test-hooks")]
-        Command::SandboxRun(args) => code(ratatoskr::sandbox::run(args)),
+        Command::SandboxRun(args) => code(ratatoskr::sandbox::run(b, args)),
         // Test builds only: the mock language server for the lsp-command debug rows.
         #[cfg(feature = "test-hooks")]
         Command::DebugLspMock { mode, arg } => {

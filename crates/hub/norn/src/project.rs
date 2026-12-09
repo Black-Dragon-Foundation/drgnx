@@ -1497,11 +1497,22 @@ pub(crate) mod tests {
         saman::block_on_current(async {
             let base = tempfile::tempdir().unwrap();
             let work = base.path().join("work.db");
-            let dir = repo(base.path(), "alpha", Some(1_600_000_000));
+            // the fixture's git and the store's opening block: on a blocking thread
+            let spawn = |work: PathBuf| async move {
+                saman::spawn_blocking("test-coord", move |b| CoordDb::spawn(b, &work))
+                    .await
+                    .unwrap()
+            };
+            let at = base.path().to_path_buf();
+            let dir = saman::spawn_blocking("test-repo", move |b| {
+                repo(b, &at, "alpha", Some(1_600_000_000))
+            })
+            .await
+            .unwrap();
             let plain = base.path().join("plain");
             std::fs::create_dir(&plain).unwrap();
             let (a_id, plain_id) = {
-                let door = Door::new(CoordDb::spawn(&work));
+                let door = Door::new(spawn(work.clone()).await);
                 let a = door.identify(&dir).await.unwrap();
                 assert_eq!(a.state, State::Bound);
                 assert!(a.id.starts_with('p') && a.id.len() == 13, "{}", a.id);
@@ -1525,7 +1536,7 @@ pub(crate) mod tests {
                 );
                 (a.id, p.id)
             };
-            let door = Door::new(CoordDb::spawn(&work));
+            let door = Door::new(spawn(work.clone()).await);
             assert_eq!(door.identify(&dir).await.unwrap().id, a_id);
             assert_eq!(door.identify(&plain).await.unwrap().id, plain_id);
             let all = door.projects().await.unwrap();

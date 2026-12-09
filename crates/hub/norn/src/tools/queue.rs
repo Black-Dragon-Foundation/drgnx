@@ -237,7 +237,6 @@ mod tests {
     /// A hub session writes the queue when the hub says its role is manager; a worker's call is the managers-only refusal.
     #[test]
     fn a_manager_session_writes_the_queue_and_a_worker_session_does_not() {
-        use crate::store::CoordDb;
         use crate::tools::SessionRow;
         use std::sync::Arc;
 
@@ -258,7 +257,7 @@ mod tests {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
             let coord = Arc::new(Coord::new(
-                CoordDb::spawn(dir.path().join("work.db")),
+                crate::store::tests::coord_at(dir.path().join("work.db")).await,
                 Arc::new(Roles),
             ));
             let session = |sid: &str| Identity::Session {

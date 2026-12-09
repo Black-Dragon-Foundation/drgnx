@@ -153,7 +153,8 @@ fn peak_rss_kib(b: &saman::Blocking) -> f64 {
 /// One rep on a fresh store under STATE: the four timings, ms.
 async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
     let fail = |e: runstav::wire::Error| villa::Error::internal(e.message);
-    let db = CoordDb::spawn(state.join(urdr::graph::WORK_DB));
+    let file = state.join(urdr::graph::WORK_DB);
+    let db = ratatoskr::clock::blocking(move |b| CoordDb::spawn(b, file)).await?;
     let mirrors = Mirrors::default();
     let deny = DenyList::load(&state.join("home"), &state.join("config"));
     let hub = state.join("hub");
@@ -188,6 +189,11 @@ async fn rep(root: &Path, state: &Path) -> villa::Result<[f64; 4]> {
 }
 
 fn main() -> villa::Result<()> {
+    saman::entry(run)?
+}
+
+/// The measurement, on the main thread (B its token).
+fn run(b: &saman::Blocking) -> villa::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(tree), Some(out)) = (args.first(), args.get(1)) else {
         return Err(villa::Error::invalid(
@@ -201,7 +207,7 @@ fn main() -> villa::Result<()> {
         std::fs::remove_dir_all(&tree).map_err(io)?;
     }
     let root = tree.join("folder");
-    let bytes = generate(&root)?;
+    let bytes = generate(b, &root)?;
     let mut runs: Vec<[f64; 4]> = Vec::new();
     for r in 0..reps {
         let state = tree.join(format!("state-{r}"));
@@ -220,12 +226,12 @@ fn main() -> villa::Result<()> {
         "import_again_ms": col(1),
         "sync_all_ms": col(2),
         "status_ms": col(3),
-        "peak_rss_kib": peak_rss_kib(),
+        "peak_rss_kib": peak_rss_kib(b),
         "tree_bytes": bytes as f64,
         "tree_files": (PLANS + LEDGERS + SPECS + DECISIONS + 1) as f64,
         "reps": reps as f64,
     });
-    put(Path::new(out), &report.to_string())?;
+    put(b, Path::new(out), &report.to_string())?;
     std::fs::remove_dir_all(&tree).map_err(io)?;
     Ok(())
 }

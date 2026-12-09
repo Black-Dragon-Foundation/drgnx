@@ -177,7 +177,6 @@ pub fn record(tx: &mut Tx<'_>, changes: &[OptionChange]) -> Result<(), WriteErro
 mod tests {
     use super::*;
     use crate::scope::testkit::{db, project, user, write};
-    use crate::store::CoordDb;
     use serde_json::json;
     use urdr::graph::Class;
 
@@ -396,7 +395,7 @@ mod tests {
     fn a_retry_is_one_tx() {
         saman::block_on_current(async {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = crate::store::tests::coord_at(dir.path().join("work.db")).await;
             let w = db.graph_writer().unwrap().clone();
             w.tick().await;
             let p = params(

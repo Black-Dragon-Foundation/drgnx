@@ -348,7 +348,7 @@ mod tests {
     impl World {
         async fn new() -> World {
             let dir = tempfile::tempdir().unwrap();
-            let db = CoordDb::spawn(dir.path().join("work.db"));
+            let db = crate::store::tests::coord_at(dir.path().join("work.db")).await;
             db.write(TxMeta::new("hub", Class::System, "test"), |_| Ok(()))
                 .await
                 .unwrap();
