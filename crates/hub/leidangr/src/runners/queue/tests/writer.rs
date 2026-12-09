@@ -124,6 +124,8 @@ fn a_held_writer_does_not_hold_the_owner() {
         hold.release();
         let answer = bounded("the submit's answer", sub).await.unwrap();
         assert!(answer.is_ok(), "the submit is answered");
+        // the offer that left after the ack makes the job `Started`: one batch more
+        q.settle();
         assert_eq!(q.writer_acked(), q.writer_seq(), "nothing waits now");
     })
 }
@@ -386,8 +388,16 @@ fn a_store_behind_holds_new_starts_with_its_reason() {
         let hold = q.pause_writer();
         entered(&q, "xs");
         clock.advance(jb::WRITER_AGE_MAX + std::time::Duration::from_secs(1));
-        let t = q.hand(|q, st| st.handle(q, Msg::Tick, T0));
-        assert!(t.starts.is_empty(), "no start while the store is behind");
+        // the tick writes the wait: an answer would wait for the held writer, so the tick tells what it started
+        let (tx, rx) = std::sync::mpsc::channel();
+        q.tell_owner(move |q, st| {
+            let t = st.handle(q, Msg::Tick, T0);
+            saman::delivered(tx.send(t.starts), "the tick's starts");
+        });
+        let starts = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the tick ran");
+        assert!(starts.is_empty(), "no start while the store is behind");
         let phase = q.job_on_owner("xs").expect("the job").phase;
         assert!(
             matches!(&phase, Phase::Ready { why: jb::Why::Machines(each), .. }
@@ -432,6 +442,44 @@ fn an_ask_past_its_bound_gets_store_too_slow() {
     })
 }
 
+// [D] pure (M12, test 16): a blocking setup ask (the hub's start and the hand-fed tests ask from a thread with no
+// runtime) whose batch is not acknowledged within the same bound gets the same `StoreTooSlow`, on the asker's clock and
+// with no tokio timer; its transition stays.
+#[test]
+fn a_blocking_ask_past_its_bound_gets_store_too_slow() {
+    saman::block_on_current(async move {
+        let (clock, _on) = clock();
+        let dir = tempfile::tempdir().unwrap();
+        let (q, _rx) = test_queue(dir.path(), None, false);
+        let hold = q.pause_writer();
+        // the asker's clock moves a second each few real milliseconds while it waits
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let mover = clock.clone();
+        let moving = saman::spawn_thread("test-clock", move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                stopped.recv_timeout(std::time::Duration::from_millis(5))
+            {
+                mover.advance(std::time::Duration::from_secs(1));
+            }
+        })
+        .unwrap();
+        let err = q
+            .setup_ask_blocking(|q, st| q.submit_in(st, job("xu", Priority::P4, T0), T0))
+            .expect_err("past its bound");
+        drop(stop);
+        assert!(moving.join().is_ok());
+        assert_eq!(err.kind(), villa::Kind::Timeout);
+        assert!(
+            err.message().contains(super::super::owner::STORE_TOO_SLOW),
+            "{}",
+            err.message()
+        );
+        assert!(q.job_on_owner("xu").is_some(), "its transition stays");
+        hold.release();
+        q.settle();
+    })
+}
+
 // [D] pure (M12): a writer with no ack past the stall bound while a batch waits is reported once per episode, with a
 // notice, and the owner's report names how far it is behind; the ack clears the notice.
 #[test]
@@ -448,7 +496,10 @@ fn a_stalled_writer_is_reported_once_with_a_notice() {
         q.job_on_owner("xw");
         let report = q.owner_report();
         assert!(report.behind_depth >= 1, "batches wait: {report:?}");
-        assert!(report.behind_age_ms >= 2500, "the oldest's age: {report:?}");
+        assert!(
+            u128::from(report.behind_age_ms) > jb::WRITER_ACK_BOUND.as_millis(),
+            "the oldest's age is past the stall bound: {report:?}"
+        );
         let stalls = |level: &str| {
             saman::lock(&seen)
                 .iter()
@@ -490,8 +541,11 @@ fn the_ack_reaches_a_full_mailbox() {
         entered_turn
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the owner took the held turn");
+        // unconstrained: tokio's per-task budget would make a free permit read as pending after a hundred polls
         for _ in 0..MAILBOX {
-            let mut send = Box::pin(q.mail.send(Msg::Ask(Box::new(|_, _| {}))));
+            let mut send = Box::pin(tokio::task::unconstrained(
+                q.mail.send(Msg::Ask(Box::new(|_, _| {}))),
+            ));
             assert!(polled(&mut send).is_some(), "a permit is free");
         }
         let mut extra = Box::pin(q.mail.send(Msg::Ask(Box::new(|_, _| {}))));

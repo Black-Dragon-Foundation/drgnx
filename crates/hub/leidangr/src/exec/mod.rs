@@ -338,6 +338,10 @@ pub struct Hooks {
     /// Awaited after each reading of the progress guard (tests): the order of a job's output against the guard's
     /// readings is the test's, not a race against the clock.  None: the guard goes straight on.
     pub guard_read: Option<GuardRead>,
+    /// The process that leads a job's unit, found by the unit's fixed name (`drgnx-exec-<id>`): what the restart reads
+    /// for a job the store says was starting here with no process kept. None: the scope under this process's user
+    /// manager ([`unit::scope_leader`]; tests pass their own).
+    pub scope_of: Option<ScopeOf>,
     /// The projects' edit histories and the state folder they live in: a runner's applied changes are one version
     /// there. None: they are applied unrecorded (tests).
     pub history: Option<Arc<dyn ReturnedHistory>>,
@@ -371,6 +375,9 @@ pub struct Hooks {
 /// at each change of it; the answer is the watch, which ends when it is dropped. None: the file cannot be watched.
 pub type LogWatcher =
     Arc<dyn Fn(&Path, Box<dyn Fn() + Send + Sync>) -> Option<Box<dyn Send>> + Send + Sync>;
+
+/// [`Hooks::scope_of`]: job ID's unit's leading process and its start time; none when the unit does not live.
+pub type ScopeOf = Arc<dyn Fn(&str) -> Option<(i32, u64)> + Send + Sync>;
 
 /// [`Hooks::freezer`]: the tree's freeze, as `sync::freeze` makes it.
 #[cfg(any(test, feature = "test-support"))]
@@ -432,6 +439,7 @@ impl Default for Hooks {
             key_envs: Arc::new(Vec::new),
             guard_slice: None,
             guard_read: None,
+            scope_of: None,
             history: None,
             wait_limit: None,
             quiet_minutes: None,
@@ -547,7 +555,6 @@ impl Net {
 /// The end of a keyed job a restarted hub found running.
 const KEYED_RESTART: &str =
     "infra: the hub restarted (a keyed job's key socket and log went with it)";
-
 /// A keyed job's keys and the `drgnx-key` that asks for them, made before its launch: a command job's own key socket
 /// and the hub's `drgnx-key`; a container job's copy of the static one in its folder (it asks its sidecar, no socket).
 struct KeySocket {

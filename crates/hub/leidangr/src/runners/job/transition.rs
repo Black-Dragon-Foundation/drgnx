@@ -608,6 +608,21 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
         ) if now >= *grace_until => Ok(lost(runner)),
         (_, Event::Clock) => same(),
 
+        // a start here is out once its process is: the process that runs it is the store's, in this one transition
+        (
+            Phase::Starting {
+                site: Site::Local,
+                attempt,
+                ..
+            },
+            Event::Launched(_),
+        ) => Ok((
+            Phase::Running {
+                site: Site::Local,
+                attempt: *attempt,
+            },
+            vec![],
+        )),
         // a process is the job's only while an attempt runs here: the store keeps it beside the phase
         (p, Event::Launched(_) | Event::Exited(_)) if p.here() => same(),
 
@@ -659,6 +674,19 @@ pub fn transition(job: &Job, ev: &Event, ctx: &Ctx) -> villa::Result<(Phase, Vec
             },
             Event::HubRestarted { alive: false },
         ) => Ok(end(Verdict::Cancelled, How::Cancelled(stop.clone()))),
+        // a user's server never queues: one that never started is gone with the hub that was to start it
+        (
+            Phase::Starting {
+                site: Site::Local, ..
+            },
+            Event::HubRestarted { alive: false },
+        ) if job.kind == Kind::Server => Ok(end(
+            Verdict::Infra(format!(
+                "hub restarted: the server {} never started",
+                job.id
+            )),
+            How::HubRestarted,
+        )),
         // a launch here that may have left: its unit lives (adopted: it runs), or no process of it lives and it goes back
         // to the queue (it never ran), so one process runs at most
         (

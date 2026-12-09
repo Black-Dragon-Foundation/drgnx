@@ -598,6 +598,20 @@ impl Queue {
             .await
     }
 
+    /// Job ID's process P, found at the hub's start by its unit's name (the last hub stopped before it kept it): the
+    /// store's before the restart story runs (a setup is taken before the restore), so the restart adopts the job.
+    pub fn found_unit(&self, id: &str, p: jb::Proc) {
+        let id = id.to_string();
+        self.setup_tell(move |q, st| {
+            if let Err(e) = q.launched_in(st, &id, p) {
+                tracing::warn!(
+                    "runners: job {id}: the process found by its unit is not kept: {}",
+                    e.message()
+                );
+            }
+        });
+    }
+
     /// Job ID's process started here (P: what the hub finds it by after a restart, and stops it by).
     pub async fn launched(&self, id: &str, p: jb::Proc) -> villa::Result<()> {
         let id = id.to_string();

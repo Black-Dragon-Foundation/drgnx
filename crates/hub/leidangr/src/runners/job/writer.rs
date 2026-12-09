@@ -19,12 +19,12 @@ const LOOK: std::time::Duration = std::time::Duration::from_millis(5);
 /// What RX gives within BOUND on the hub's clock (stund's: the hub's own, or a test's `stund::Manual`, which this thread
 /// may have inherited); none when it gave nothing by then or its sender ended.
 pub(super) fn recv_within<T>(rx: &mpsc::Receiver<T>, bound: std::time::Duration) -> Option<T> {
-    let until = stund::Instant::now() + bound;
+    let until = crate::clock::now() + bound;
     loop {
         match rx.recv_timeout(LOOK) {
             Ok(v) => return Some(v),
             Err(mpsc::RecvTimeoutError::Disconnected) => return None,
-            Err(mpsc::RecvTimeoutError::Timeout) if stund::Instant::now() >= until => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) if crate::clock::now() >= until => return None,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
@@ -731,6 +731,8 @@ mod tests {
             s.seal();
             s.flush();
             let (live, epoch) = (s.derived(), s.epoch());
+            // one writing connection: the old one ends before the file opens again
+            prop_assert!(s.close(super::super::CLOSE_BOUND), "the writer ends");
             drop(s);
             let again = Store::open_writer(&file).unwrap();
             prop_assert_eq!(again.derived(), live);

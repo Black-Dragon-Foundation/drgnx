@@ -189,16 +189,20 @@ pub(super) fn serve(
                     q.held.store(0, Ordering::SeqCst);
                     // every end of a check is told again: the job layer's acknowledgements of the old state are void
                     sent.clear();
-                    saman::delivered(
-                        out.send(Out {
-                            fx: Ticked::default(),
-                            ends: vec![],
-                            holds: vec![],
-                            pending: HashMap::new(),
-                            rebuilt: true,
-                        }),
-                        "the queue's rebuild",
-                    );
+                    // after every output of the old state (the same file thread, in order)
+                    let out = out.clone();
+                    q.files.run(Box::new(move || {
+                        saman::delivered(
+                            out.send(Out {
+                                fx: Ticked::default(),
+                                ends: vec![],
+                                holds: vec![],
+                                pending: HashMap::new(),
+                                rebuilt: true,
+                            }),
+                            "the queue's rebuild",
+                        );
+                    }));
                 }
             }
         }
@@ -212,12 +216,21 @@ pub const STORE_TOO_SLOW: &str =
 /// ASK's answer, or a `timeout` error with [`STORE_TOO_SLOW`] once [`jb::ASK_ACK_BOUND`] has passed on the clock `stund`
 /// has installed (the hub's, virtual in its tests; a unit test's `stund::Manual`), else the system's. The ask's transition
 /// stays in its batch: the same request asked again finds its first outcome.
-async fn acked_within<R>(
-    ask: impl std::future::Future<Output = villa::Result<R>>,
-) -> villa::Result<R> {
-    stund::timeout(jb::ASK_ACK_BOUND, ask)
-        .await
-        .map_err(|_| villa::Error::timeout(STORE_TOO_SLOW))?
+/// The wait is on the heap: every method of the hub awaits an ask, and a timer beside each would grow their futures past
+/// a small stack.
+fn acked_within<'a, R: 'a>(
+    ask: impl std::future::Future<Output = villa::Result<R>> + Send + 'a,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = villa::Result<R>> + Send + 'a>> {
+    Box::pin(async move {
+        stund::timeout(jb::ASK_ACK_BOUND, ask)
+            .await
+            .map_err(|_| store_too_slow())?
+    })
+}
+
+/// `StoreTooSlow`: a `timeout` error with [`STORE_TOO_SLOW`], whichever wait reached the bound.
+fn store_too_slow() -> villa::Error {
+    villa::Error::timeout(STORE_TOO_SLOW)
 }
 
 /// One batch: its messages in order, one tick when it needs one, the submits answered, the effects to the job layer.
@@ -353,23 +366,24 @@ fn run(
         }
         let out = out.clone();
         core.gate
-            .push(Box::new(move |_, _| match reply.send(Ok(slot)) {
+            .push(Box::new(move |q, _| match reply.send(Ok(slot)) {
                 Ok(()) => {}
                 Err(Ok(Some(slot))) => {
                     slot.disarm();
-                    saman::delivered(
-                        out.send(Out {
-                            fx: Ticked {
-                                starts: vec![id],
-                                ..Ticked::default()
-                            },
-                            ends: vec![],
-                            holds: vec![],
-                            pending,
-                            rebuilt: false,
-                        }),
-                        "the queue's output",
-                    );
+                    let made = Out {
+                        fx: Ticked {
+                            starts: vec![id],
+                            ..Ticked::default()
+                        },
+                        ends: vec![],
+                        holds: vec![],
+                        pending,
+                        rebuilt: false,
+                    };
+                    // every output goes through the file thread, in order
+                    q.files.run(Box::new(move || {
+                        saman::delivered(out.send(made), "the queue's output");
+                    }));
                 }
                 Err(_) => {}
             }));
@@ -404,10 +418,13 @@ fn run(
     }
     // the disk register's decided rows go to the file on the store's one connection, as the batch ends
     Queue::write_disk_rows(core);
-    // the restore is answered when what it decided is on the disk: the job layer then runs its restart story over it
+    // the restore is answered when what it decided is on the disk, and after what it gave the job layer (the same file
+    // thread, in order): the job layer then runs its restart story over it
     for r in restores {
-        core.gate.push(Box::new(move |_, _| {
-            saman::delivered(r.send(()), "restore reply");
+        core.gate.push(Box::new(move |q, _| {
+            q.files.run(Box::new(move || {
+                saman::delivered(r.send(()), "restore reply");
+            }));
         }));
     }
     core.end_turn(q);
@@ -542,16 +559,37 @@ impl Queue {
         &self,
         f: impl FnOnce(&Queue, &mut Core) -> R + Send + 'static,
     ) -> villa::Result<R> {
-        // not bounded by `acked_within`: the hub's start and the hand-fed tests ask it from a thread with no runtime timer
+        acked_within(self.mail.ask(|reply| Self::setup_msg(f, reply))).await
+    }
+
+    /// [`Queue::setup_ask`] from a thread with no runtime, which blocks: the answer, or `StoreTooSlow` once
+    /// [`jb::ASK_ACK_BOUND`] has passed on the clock this thread reads (the same bound and error as an async ask's, with
+    /// no tokio timer).
+    pub(super) fn setup_ask_blocking<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Queue, &mut Core) -> R + Send + 'static,
+    ) -> villa::Result<R> {
         self.mail
-            .ask(|reply| {
-                Msg::Setup(Box::new(move |q: &Queue, st: &mut Core| {
-                    let touched = st.store.touched();
-                    let answer = f(q, st);
-                    st.answer(reply, answer, touched, "owner setup reply");
-                }))
+            .ask_within(|reply| Self::setup_msg(f, reply), jb::ASK_ACK_BOUND)
+            .map_err(|e| {
+                if e.kind() == villa::Kind::Timeout {
+                    store_too_slow()
+                } else {
+                    e
+                }
             })
-            .await
+    }
+
+    /// The setup message that runs F and sends its answer to REPLY, after the ack of what F wrote.
+    fn setup_msg<R: Send + 'static>(
+        f: impl FnOnce(&Queue, &mut Core) -> R + Send + 'static,
+        reply: tokio::sync::oneshot::Sender<R>,
+    ) -> Msg {
+        Msg::Setup(Box::new(move |q: &Queue, st: &mut Core| {
+            let touched = st.store.touched();
+            let answer = f(q, st);
+            st.answer(reply, answer, touched, "owner setup reply");
+        }))
     }
 
     /// F run on the owner thread at once, even before the restore, with no answer and no permit: a registration the

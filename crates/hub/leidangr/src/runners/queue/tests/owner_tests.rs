@@ -179,7 +179,8 @@ fn link_frames_apply_in_order_across_a_batch() {
         }
     });
     assert!(
-        reached("the frames wait", || q.owner_depth() == 3),
+        // the writer's ack of the batch before may wait beside them
+        reached("the frames wait", || q.owner_depth() >= 3),
         "three frames in the mailbox"
     );
     gate.release();

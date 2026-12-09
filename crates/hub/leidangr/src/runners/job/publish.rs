@@ -307,7 +307,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.kind(), villa::Kind::Conflict, "stale: {}", e.message());
         assert!(
-            matches!(s.get("xj0").unwrap().phase, Phase::Offered { .. }),
+            matches!(s.get("xj0").unwrap().phase, Phase::Starting { .. }),
             "nothing was written"
         );
         // read again: the same command goes through
@@ -333,7 +333,7 @@ mod tests {
             .unwrap();
         assert_eq!(s.version(), 2);
         // a refused event commits nothing
-        assert!(s.apply("xj0", Event::Accepted, &ctx(111)).is_ok());
+        assert!(s.apply("xj0", Event::Started, &ctx(111)).is_ok());
         let v = s.version();
         assert!(s.apply("nope", Event::Accepted, &ctx(112)).is_err());
         assert_eq!(s.version(), v);

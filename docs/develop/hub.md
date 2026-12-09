@@ -4963,7 +4963,9 @@ state.
   - While `wdepth > 256` or `wage_ms > 30 s`, a tick decides no new start: each queued job waits with the typed reason
     `StoreBehind {depth, age_ms}` (written once for the episode). The jobs ahead bound this wait: it has no deadline.
   - An ask waits at most 30 s on the hub's clock for its ack (`ASK_ACK_BOUND`), then gets a `timeout` error,
-    `StoreTooSlow`. Its transition stays in its batch: the same `(actor, req)` asked again finds its first outcome.
+    `StoreTooSlow`. Its transition stays in its batch: the same `(actor, req)` asked again finds its first outcome. An
+    ask from a thread with no runtime (the hub's start, the hand-fed tests) has the same bound and error: it blocks on
+    the reply with a deadline on the `stund` clock (`saman::owner::Mailbox::ask_within`), with no tokio timer.
   - No ack for more than 2 s while a batch waits is a stall of "jobs.db's writer": one warning in the log and one
     `notice` (key `jobs-writer-stall`) for the episode; the ack clears it.
   - The stop and the rebuild wait for the writer at most 20 s on the hub's clock (`CLOSE_BOUND`).
@@ -4971,19 +4973,25 @@ state.
     waits now.
 - **The start and the restart story.** A placing is stored as `Starting {site, attempt, since, unit}` before its launch
   or its offer; `unit` is the start row's id (`<job>.<attempt>`). The launch here or the offer leaves after the ack of
-  that batch, and then `Started` makes the job `Running` here or `Offered` there. At a restart:
+  that batch. Here, the transition that keeps the job's process (`Launched`) makes it `Running`; there, `Started`
+  after the offer makes it `Offered`. At a restart:
   - a batch that was not acknowledged is not on the file: the job is as before it, and no effect of it left;
   - `Starting` on a runner becomes `Detached` (its grace): the runner's `hello` lists the attempt (it runs) or not
     (lost, and back to the queue when it may run again);
-  - `Starting` here is adopted (`Running`) when its unit lives; else it goes back to the queue
-    (`Requeue::NotStarted`): it never ran. The unit's name is the job's (`drgnx-exec-<id>`), so systemd refuses a second
-    unit of one job, and one process runs at most;
+  - `Starting` here with no process kept (the hub stopped between the launch and its record): the job layer looks the
+    unit up by its fixed name (`drgnx-exec-<id>.scope` in the job's slice, `exec::unit::scope_leader`). A live unit is
+    adopted: its first process is kept in the store (`Queue::found_unit`, a setup message, so before the restore). What
+    kind of job it is comes from the job's row (its `pending`: keys, a container's network), never from the OS: a plain
+    job is `Running` like any adopted job; a keyed or networked one ends with the restart reason of its kind, as one that
+    ran does. No unit: the job goes back to the queue (`Requeue::NotStarted`), as it never ran; a user's server, which
+    never queues, ends `infra` ("the server never started"). A second unit of one job never starts beside a live one;
   - the other phases are as before.
 - **File work** (`queue/files.rs`): the renames of a job's log, the end of a redacted log, a late result's file and the
   rows read back from a requeued attempt's log run on one thread of the queue, `queue-files`, in order, each after the
   ack of its batch. Work whose answer the owner decides from comes back as `Msg::FileDone`: a requeue whose suite reads
   rows is two transitions (the log is kept and read, then the rows and the requeue are decided). What the job layer
-  gets goes through the same thread, after the file work decided before it.
+  gets, the restore's answer and the rebuild's word go through the same thread, after the file work decided before
+  them. `Queue::flush` waits in the gate for the ack of the last batch sent.
 
   Tests: `runners::job::writer::tests`, `runners::queue::tests::writer`, the crash property test
   `a_crash_at_any_point_of_the_writer_keeps_the_invariants` (`runners::job::props`) and

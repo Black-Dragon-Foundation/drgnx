@@ -70,7 +70,7 @@ pub(super) struct Derived {
 /// The hub's clock now, in milliseconds since its origin (the owner's report reads the same: `saman::owner`).
 pub fn clock_ms() -> u64 {
     u64::try_from(
-        stund::Instant::now()
+        crate::clock::now()
             .saturating_duration_since(stund::Instant::ORIGIN)
             .as_millis(),
     )

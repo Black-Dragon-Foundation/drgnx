@@ -37,7 +37,7 @@ impl Queue {
         &self,
         f: impl FnOnce(&Queue, &mut Core) -> R + Send + 'static,
     ) -> R {
-        match block(self.setup_ask(f)) {
+        match self.setup_ask_blocking(f) {
             Ok(r) => r,
             Err(e) => panic!("the queue's owner did not answer: {}", e.message()),
         }
@@ -455,10 +455,14 @@ impl Queue {
     /// Everything sent so far is committed and what it set going is done: the reads the writer made answered, the owner's
     /// steps from them taken, the frames behind their acks sent (a few rounds: each round hands the owner what the
     /// writer made of the one before).
+    /// The file work of each round is done too ([`Queue::files_idle`]), and the owner's steps from its answers taken.
     #[cfg(test)]
     pub(super) fn settle(&self) {
         for _ in 0..3 {
-            self.hand(|_, st| st.store.flush());
+            for _ in 0..3 {
+                self.hand(|_, st| st.store.flush());
+            }
+            self.files_idle();
         }
         for _ in 0..3 {
             if self.held_effects() == 0 {
@@ -466,6 +470,19 @@ impl Queue {
             }
             self.hand(|_, st| st.store.flush());
         }
+    }
+
+    /// Every piece of file work sent so far is done (what it sends the owner is in the mailbox).
+    #[cfg(test)]
+    pub(super) fn files_idle(&self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.files.run(Box::new(move || {
+            saman::delivered(tx.send(()), "the file thread's turn");
+        }));
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_secs(10)).is_ok(),
+            "the queue's file thread did not reach the test's turn within 10 s"
+        );
     }
 
     /// How many effects wait for an ack.

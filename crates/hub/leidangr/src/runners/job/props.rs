@@ -267,10 +267,22 @@ impl Run {
                 self.apply(id, Event::Launched(p.clone()));
                 if let Some(was) = was {
                     let now = self.store.get(id).unwrap();
+                    // a start here runs once its process is kept
+                    let started = match was.phase {
+                        Phase::Starting {
+                            site: Site::Local,
+                            attempt,
+                            ..
+                        } => Some(Phase::Running {
+                            site: Site::Local,
+                            attempt,
+                        }),
+                        _ => None,
+                    };
                     assert_eq!(
                         (now.proc.as_ref(), &now.phase),
                         if was.phase.here() {
-                            (Some(&p), &was.phase)
+                            (Some(&p), started.as_ref().unwrap_or(&was.phase))
                         } else {
                             (was.proc.as_ref(), &was.phase)
                         },
@@ -392,7 +404,10 @@ impl Run {
                 assert!(
                     matches!(
                         j.phase,
-                        Phase::Running {
+                        Phase::Starting {
+                            site: Site::Local,
+                            ..
+                        } | Phase::Running {
                             site: Site::Local,
                             ..
                         } | Phase::Stopping {
@@ -561,9 +576,11 @@ proptest! {
 }
 
 impl Run {
-    /// The case's file opened again by a writer-thread store: what a restarted hub reads.
-    fn reopen(&self) -> Store {
-        Store::open_writer(&self.dir.path().join("jobs.db")).unwrap()
+    /// The case's file opened again by a writer-thread store: what a restarted hub reads. The old writer's connection ends
+    /// first (one writing connection at a time; a crashed writer's thread is joined).
+    fn reopen(&mut self) {
+        assert!(self.store.close(super::CLOSE_BOUND), "the old writer ends");
+        self.store = Store::open_writer(&self.dir.path().join("jobs.db")).unwrap();
     }
 
     /// The store sealed and every batch acknowledged.
@@ -588,7 +605,7 @@ impl Run {
             self.acked();
         }
         let after = snapshot(&self.store);
-        self.store = self.reopen();
+        self.reopen();
         if point == 0 {
             assert_eq!(
                 snapshot(&self.store),
@@ -609,7 +626,7 @@ impl Run {
             self.store.restart(&alive, &ctx(self.now)).unwrap();
             self.acked();
             let once = snapshot(&self.store);
-            self.store = self.reopen();
+            self.reopen();
             self.store.restart(&alive, &ctx(self.now)).unwrap();
             self.acked();
             assert_eq!(

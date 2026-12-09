@@ -374,10 +374,11 @@ fn a_launch_in_flight_is_counted_and_awaited() {
     assert_eq!(q.launching(), 0);
 }
 
-// a job that was given its slot and never launched when the panic hit: its unit does not live, so the restart story ends
-// it and the room is free again; its old slot's drop changes nothing
+// a job that was given its slot and never launched when the panic hit: it is still starting and its unit does not live,
+// so the restart story puts it back in the queue (it never ran) and it is placed again; its old slot's drop changes
+// nothing
 #[test]
-fn a_job_not_yet_launched_when_the_panic_hits_ends_with_the_restart() {
+fn a_job_not_yet_launched_when_the_panic_hits_runs_again_after_the_restart() {
     let rt = saman::Executor::new(2).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let (q, mut out) = owned(&rt, dir.path(), false);
@@ -389,11 +390,11 @@ fn a_job_not_yet_launched_when_the_panic_hits_ends_with_the_restart() {
     rebuilt_and_restored(&rt, &q, &mut out, &[]);
     assert!(
         q.job_on_owner("x1")
-            .is_some_and(|j| j.phase.ended().is_some()),
-        "no process: the job ended with the restart: {:?}",
+            .is_some_and(|j| j.phase.ended().is_none() && j.attempt == 2),
+        "no process: the job runs again after the restart: {:?}",
         q.job_on_owner("x1").map(|j| j.phase)
     );
-    assert_eq!(q.local_slots_on_owner(), (1, 1), "its room is free");
+    let slots = q.local_slots_on_owner();
     drop(slot);
     assert!(
         rt.block_on(q.ask_owner(|_, _| ())).is_ok(),
@@ -401,7 +402,7 @@ fn a_job_not_yet_launched_when_the_panic_hits_ends_with_the_restart() {
     );
     assert_eq!(
         q.local_slots_on_owner(),
-        (1, 1),
+        slots,
         "the old slot's drop changes nothing"
     );
 }

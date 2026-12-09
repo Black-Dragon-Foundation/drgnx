@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 853fedf28e34d36e25a7d35e1cd507cf326c1cc50bd69b43243d4c37f9068007 # shrinks to ops = [Panic]
+cc 0861791dc1af7cf7cebf6edd668a2f3021d81f2342e4d07c7d3f0eb4b406bbb7 # shrinks to ops = [Panic]

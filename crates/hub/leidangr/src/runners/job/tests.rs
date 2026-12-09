@@ -176,6 +176,8 @@ fn a_job_here_whose_unit_is_gone_ends_at_the_restart_once() {
     let mut s = store(t.path());
     s.submit(job("xl", &[]), &ctx(100)).unwrap();
     placed(&mut s, "xl", Site::Local, 101);
+    // it ran: its start went out
+    s.apply("xl", Event::Started, &ctx(101)).unwrap();
     let mut s = reload(t.path());
     s.restart(&|_| false, &ctx(200)).unwrap();
     let once = phase(&s, "xl");

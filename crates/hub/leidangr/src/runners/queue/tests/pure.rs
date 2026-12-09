@@ -183,13 +183,20 @@ fn a_requeue_with_every_row_done_finishes_from_the_rows() {
         std::fs::create_dir_all(dir.path().join("x1")).unwrap();
         let rows = "ok 1 - t1\nok 2 - t2 # SKIP\nok 3 - t3\n";
         eitri::fs::write(dir.path().join("x1/log"), rows).unwrap();
-        let out = q.on_link(
+        let mut outs = q.take_out().expect("the queue's output");
+        let mut out = q.on_link(
             LinkEvent::Lost {
                 runner: "r1".into(),
                 why: "test".into(),
             },
             110,
         );
+        // the log is kept and read on the queue's file thread, and the rows decide the job on the owner after it
+        q.settle();
+        while let Ok(o) = outs.try_recv() {
+            out.extend(o.fx.outcomes);
+        }
+        out.extend(q.tick(110).outcomes);
         let [
             Outcome::Done {
                 id,

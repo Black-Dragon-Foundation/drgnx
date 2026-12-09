@@ -224,6 +224,34 @@ pub fn session_scope(spec: Spec, sid: &str, memory: &str) -> Spec {
     }
 }
 
+/// The process that leads job ID's scope, found by the scope's fixed name ([`unit_name`]) in the job's slice, with its
+/// start time; none when the scope does not live (its cgroup goes with its last process) or no user systemd runs here.
+#[cfg(target_os = "linux")]
+pub fn scope_leader(id: &str) -> Option<(i32, u64)> {
+    if !systemd_user() {
+        return None;
+    }
+    let scope = crate::runners::local::job_slice_dir(id).join(format!("{}.scope", unit_name(id)));
+    leader_in(&scope)
+}
+
+/// See the Linux one: no scope elsewhere.
+#[cfg(not(target_os = "linux"))]
+pub fn scope_leader(_id: &str) -> Option<(i32, u64)> {
+    None
+}
+
+/// The process of the cgroup folder DIR (its `cgroup.procs`) that started first, with its start time: a scope's
+/// wrapper shell, which starts before everything it runs. None: no folder, or no process in it.
+pub fn leader_in(dir: &Path) -> Option<(i32, u64)> {
+    let procs = eitri::read_string(&dir.join("cgroup.procs"), eitri::SMALL_FILE).ok()?;
+    procs
+        .split_whitespace()
+        .filter_map(|p| p.parse::<i32>().ok())
+        .filter_map(|p| draugr::start_time(p).ok().map(|t| (p, t)))
+        .min_by_key(|&(_, t)| t)
+}
+
 /// Whether PID is still the process that started at START_TIME (a reused pid is not).
 pub fn same_process(pid: i32, start_time: u64) -> bool {
     draugr::alive(pid) && draugr::start_time(pid).is_ok_and(|t| t == start_time)

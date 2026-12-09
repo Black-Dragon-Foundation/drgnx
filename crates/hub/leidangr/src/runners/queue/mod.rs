@@ -1823,13 +1823,28 @@ impl Queue {
         }
     }
 
-    /// Waits until every write made so far is done: the owner runs each write itself, so a turn of the owner is the
-    /// barrier.
+    /// Waits until every write made so far is on the file: the disk register's rows go into the open batch, and the answer
+    /// waits in the gate for the ack of the last batch sent (a write of an earlier turn, too, which this turn's own
+    /// `touched` does not see).
     pub async fn flush(&self) {
-        annall::done(
-            self.setup_ask(|_, st| Queue::write_disk_rows(st)).await,
-            "queue flush",
-        );
+        let acked = self
+            .setup_ask(|_, st| {
+                Queue::write_disk_rows(st);
+                let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+                st.gate.push(Box::new(move |_, _| {
+                    saman::delivered(tx.send(()), "queue flush");
+                }));
+                rx
+            })
+            .await;
+        match acked {
+            Ok(rx) => annall::done(
+                rx.await
+                    .map_err(|_| villa::Error::cancelled("the job store's writer ended")),
+                "queue flush",
+            ),
+            Err(e) => annall::done(Err::<(), _>(e), "queue flush"),
+        };
     }
 
     /// Where a runner's session sends its events.

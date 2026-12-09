@@ -640,7 +640,7 @@ impl Inner {
             let id = e.file_name().to_string_lossy().to_string();
             let job = jobs.get(&id).cloned();
             if let Some(j) = &job
-                && let Some(m) = Self::meta_from(j)
+                && let Some(mut m) = Self::meta_from(j)
                 && self.end_from(j).is_none()
             {
                 if job
@@ -649,9 +649,43 @@ impl Inner {
                 {
                     continue;
                 }
+                // a start here whose process the store does not hold (the last hub stopped between the launch and its
+                // record): its unit is looked up by its fixed name, and a live one is the job's process, kept in the
+                // store before the restart story runs. What kind of job it is (a relay, keys) is the row's, never the
+                // OS's: it takes the restart story of a job of that kind that ran (a keyed or networked one ends with
+                // its reason, a plain one is adopted). The row is read here (`meta_from` above parsed its start
+                // request). No unit: the store's restart puts it back in the queue (it never ran), and no second unit
+                // of the job starts while the first lives
+                let mut relayed = m.relay.is_some();
+                if m.pid.is_none()
+                    && matches!(
+                        j.phase,
+                        crate::runners::job::Phase::Starting {
+                            site: crate::runners::job::Site::Local,
+                            ..
+                        }
+                    )
+                    && let Some((needs_relay, keyed)) = Self::kind_from(j)
+                    && let Some((pid, start_time)) = self.scope_leader(&id)
+                {
+                    self.queue.found_unit(
+                        &id,
+                        crate::runners::job::Proc {
+                            pid,
+                            start_time,
+                            unit: Some(unit::unit_name(&id)),
+                            relay: None,
+                            keyed,
+                            entity: None,
+                            at: now(),
+                        },
+                    );
+                    (m.pid, m.start_time, m.keyed) = (Some(pid), Some(start_time), keyed);
+                    relayed |= needs_relay;
+                }
                 // a networked job lost its relay with the last hub: it is ended, not adopted (B3), and left out of
                 // `running`, so the sweep below takes its sidecar
-                if m.relay.is_some() {
+                if relayed {
                     ending.insert(id.clone());
                     let me = self.clone();
                     crate::clock::spawn("exec:end-relayed", async move {

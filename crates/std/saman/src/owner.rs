@@ -330,7 +330,44 @@ impl<M: Send + 'static> Mailbox<M> {
             tracing::debug!("a message to an ended owner thread was dropped");
         }
     }
+
+    /// [`Mailbox::ask`] for a thread with no runtime, which blocks: MAKE's message goes with no permit (a blocked thread
+    /// cannot wait for one), and its reply is waited for at most BOUND on the clock this thread reads (`stund`'s: a
+    /// test's virtual one moves it), looking every [`ASK_LOOK`] of real time. A `timeout` error once BOUND has passed,
+    /// `Cancelled` when the owner thread ended first, and an error at once on the owner thread.
+    pub fn ask_within<R: Send + 'static>(
+        &self,
+        make: impl FnOnce(oneshot::Sender<R>) -> M,
+        bound: std::time::Duration,
+    ) -> villa::Result<R> {
+        if on_owner_thread() {
+            return Err(villa::Error::invalid(
+                "An owner thread asked its own mailbox.",
+            ));
+        }
+        let _waiting = crate::wait::begin();
+        let (reply, mut answer) = oneshot::channel();
+        if !self.put(make(reply), None, crate::wait::begin()) {
+            return Err(closed());
+        }
+        let until = stund::Instant::now() + bound;
+        loop {
+            match answer.try_recv() {
+                Ok(v) => return Ok(v),
+                Err(oneshot::error::TryRecvError::Closed) => return Err(closed()),
+                Err(oneshot::error::TryRecvError::Empty) if stund::Instant::now() >= until => {
+                    return Err(villa::Error::timeout(format!(
+                        "The owner thread did not answer within {bound:?}."
+                    )));
+                }
+                Err(oneshot::error::TryRecvError::Empty) => stund::real::sleep_blocking(ASK_LOOK),
+            }
+        }
+    }
 }
+
+/// How often [`Mailbox::ask_within`] looks for its reply and at the clock again.
+pub const ASK_LOOK: std::time::Duration = std::time::Duration::from_millis(5);
 
 impl<M> Inbox<M> {
     /// The next batch: one blocking take, then at most MAX - 1 more, only those already queued (no timed wait). None
@@ -489,6 +526,40 @@ mod tests {
         assert_eq!((now.behind_depth, now.behind_age_ms), (3, 500));
         mb.report().behind(0, None);
         assert_eq!(mb.report().now().behind_age_ms, 0, "nothing waits");
+    }
+
+    // a blocking ask from a thread with no runtime gets the owner's reply; an owner that holds the reply past the bound
+    // on the asker's clock gives it a `timeout` error, with no tokio timer
+    #[test]
+    fn a_blocking_ask_ends_at_its_bound_on_the_clock_it_reads() {
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        let (mb, mut inbox) = Mailbox::<M>::new("t", 4);
+        let mover = clock.clone();
+        let owner = crate::spawn_thread("t-owner", move || {
+            let mut held = vec![];
+            for n in 0..2 {
+                for m in inbox.batch(8).expect("a batch").msgs {
+                    if let M::Ask(reply) = m {
+                        if n == 0 {
+                            assert!(reply.send(41).is_ok());
+                        } else {
+                            // the second ask is held, and its asker's clock passes the bound
+                            held.push(reply);
+                            mover.advance(std::time::Duration::from_secs(31));
+                        }
+                    }
+                }
+            }
+            // the held reply goes back with the thread's result: it is never dropped before the asker's bound
+            held
+        })
+        .expect("a thread");
+        let bound = std::time::Duration::from_secs(30);
+        assert_eq!(mb.ask_within(M::Ask, bound).ok(), Some(41));
+        let late = mb.ask_within(M::Ask, bound).expect_err("past its bound");
+        assert_eq!(late.kind(), villa::Kind::Timeout, "{late}");
+        assert_eq!(owner.join().expect("the owner ran").len(), 1);
     }
 
     // an ask gets the owner's reply
