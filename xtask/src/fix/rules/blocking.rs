@@ -468,31 +468,63 @@ fn call_site(d: &Diag, file: &syn::File, lines: &Lines<'_>) -> Outcome {
     Outcome::Edit(vec![add, arg("b")])
 }
 
-/// E0593 at a closure that must take the token.
+/// E0593 at a closure that must take the token. rustc puts the primary span on the callee (`spawn_thread` in
+/// `saman::spawn_thread(|| 1)`, the method's name in `x.run(|| 1)`) and only labels the closure, so the closure is the
+/// callee's argument with no parameters; a span at the closure's own `|` is taken too.
 fn closure_arity(d: &Diag, file: &syn::File, lines: &Lines<'_>) -> Outcome {
-    if !d
-        .message
-        .contains("expected to take 1 argument, but it takes 0 arguments")
+    if !(d.message.contains("expected to take 1 argument")
+        && d.message.contains("but it takes 0 arguments"))
     {
         return Outcome::Report("a closure of the wrong arity: fix it by hand".into());
     }
     struct Closures<'a> {
         lines: &'a Lines<'a>,
-        at: usize,
+        at: Range<usize>,
         header: Option<Range<usize>>,
     }
+    impl Closures<'_> {
+        fn header_of(&self, c: &ExprClosure) -> Range<usize> {
+            self.lines.range(c.or1_token.spans[0]).start..self.lines.range(c.or2_token.spans[0]).end
+        }
+
+        /// The first closure with no parameters among the arguments of a callee where the span starts.
+        fn from_args<'e>(&mut self, callee: Range<usize>, args: impl Iterator<Item = &'e Expr>) {
+            if self.header.is_some() || !callee.contains(&self.at.start) {
+                return;
+            }
+            let found = args
+                .filter_map(|a| match a {
+                    Expr::Closure(c) if c.inputs.is_empty() => Some(self.header_of(c)),
+                    _ => None,
+                })
+                .next();
+            self.header = found;
+        }
+    }
     impl<'ast> Visit<'ast> for Closures<'_> {
+        fn visit_expr_call(&mut self, c: &'ast ExprCall) {
+            let callee = self.lines.range(c.func.span());
+            self.from_args(callee, c.args.iter());
+            visit::visit_expr_call(self, c);
+        }
+
+        fn visit_expr_method_call(&mut self, m: &'ast ExprMethodCall) {
+            let callee = self.lines.range(m.method.span());
+            self.from_args(callee, m.args.iter());
+            visit::visit_expr_method_call(self, m);
+        }
+
         fn visit_expr_closure(&mut self, c: &'ast ExprClosure) {
-            let start = self.lines.range(c.or1_token.spans[0]).start;
-            if start == self.at && c.inputs.is_empty() {
-                self.header = Some(start..self.lines.range(c.or2_token.spans[0]).end);
+            let header = self.header_of(c);
+            if self.header.is_none() && header.start == self.at.start && c.inputs.is_empty() {
+                self.header = Some(header);
             }
             visit::visit_expr_closure(self, c);
         }
     }
     let mut v = Closures {
         lines,
-        at: d.byte_start,
+        at: d.byte_start..d.byte_end,
         header: None,
     };
     v.visit_file(file);

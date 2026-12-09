@@ -1,4 +1,4 @@
-//! The fixer engine, apart from the real rules. test-pattern: F (fixture): each test copies a small crate from
+//! The fixer engine, apart from the real rules. test-pattern: F (fixture): a test copies a small crate from
 //! `xtask/tests/fix/engine/<case>/in`, runs the engine with a test-only rule that renames `clippy::disallowed_names`
 //! sites (`foo` to `renamed`), and compares the file with `lib.rs.expected` and the report with what it must say.
 
@@ -114,19 +114,25 @@ fn an_edit_that_breaks_the_build_is_reverted_and_reported() {
     assert!(why.contains("breaks the build"), "{why}");
 }
 
+/// clippy does not report its lints inside a `macro_rules!` body, so no fixture crate makes such a span: the test gives
+/// the engine a diagnostic as the compiler writes one for a span in an expansion.
 #[test]
 fn a_span_from_a_macro_is_reported_not_rewritten() {
-    let dir = copy_case("macro");
-    let report = run(&[&Rename], dir.path(), &[]).unwrap();
-    assert_eq!(lib_of(dir.path()), expected("macro"));
-    assert_eq!(report.applied.len(), 1, "{report:?}");
-    assert!(
-        report
-            .left
-            .iter()
-            .any(|(_, _, _, why)| why.contains("macro expansion")),
-        "{report:?}"
+    let root = Path::new("/work");
+    let line = r#"{"reason":"compiler-message","message":{"level":"warning","message":"use of a disallowed/placeholder name `foo`","code":{"code":"clippy::disallowed_names"},"spans":[{"file_name":"src/lib.rs","byte_start":3,"byte_end":6,"line_start":1,"is_primary":true,"expansion":{"macro_decl_name":"make!"}}]}}"#;
+    let diags = super::diag::parse(line, root);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(diags[0].from_macro, "{diags:?}");
+    let mut left = Vec::new();
+    let groups = super::groups_of(&[&Rename], root, &diags, &mut left).unwrap();
+    assert!(groups.is_empty());
+    assert_eq!(left.len(), 1, "{left:?}");
+    let (rule, file, at, why) = &left[0];
+    assert_eq!(
+        (rule.as_str(), file.as_path(), *at),
+        ("rename", Path::new("src/lib.rs"), 1)
     );
+    assert!(why.contains("macro expansion"), "{why}");
 }
 
 #[cfg(target_os = "linux")]
