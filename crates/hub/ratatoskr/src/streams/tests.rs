@@ -888,8 +888,12 @@ async fn source(d: &Path) -> (Arc<Service>, StreamsSource, StreamId) {
     (svc, src, s)
 }
 
-fn items_of(src: &StreamsSource, kind: forseti::disk::ItemKind) -> Vec<forseti::disk::DiskItem> {
-    src.items(0)
+fn items_of(
+    b: &saman::Blocking,
+    src: &StreamsSource,
+    kind: forseti::disk::ItemKind,
+) -> Vec<forseti::disk::DiskItem> {
+    src.items(b, 0)
         .unwrap()
         .into_iter()
         .filter(|i| i.kind == kind)

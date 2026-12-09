@@ -577,7 +577,7 @@ pub fn add_sources(b: &saman::Blocking, f: &dyn crate::host::Host, data: &Path) 
     let Some(dirs) = f.dirs().get() else {
         return;
     };
-    let Ok(queue) = f.exec_queue(b) else {
+    let Ok(queue) = f.exec_queue() else {
         return;
     };
     queue.add_disk_source(Arc::new(RecordsSource::new(

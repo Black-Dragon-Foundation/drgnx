@@ -35,26 +35,28 @@ fn n(v: usize) -> i64 {
     i64::try_from(v).unwrap_or(i64::MAX)
 }
 
-/// `f` on the store's thread, its error as the wire's.
+/// `f` on the store's thread (with that thread's token), its error as the wire's.
 async fn on<T: Send + 'static>(
     svc: &Service,
-    f: impl FnOnce(&mut Store) -> villa::Result<T> + Send + 'static,
+    f: impl FnOnce(&saman::Blocking, &mut Store) -> villa::Result<T> + Send + 'static,
 ) -> Result<T, Error> {
     svc.call(f).await.map_err(wire)?.map_err(wire)
 }
 
-/// The service, the checkout's folder and the branch it follows.
-fn at(
-    b: &saman::Blocking,
-    f: &Front,
-    worktree: &str,
-) -> Result<(Arc<Service>, PathBuf, String), Error> {
+/// The service, the checkout's folder and the branch it follows (the checkout's `HEAD` is read on a blocking thread).
+async fn at(f: &Front, worktree: &str) -> Result<(Arc<Service>, PathBuf, String), Error> {
     let svc = service(f)?.clone();
     let root = PathBuf::from(worktree);
-    let branch = svc
-        .opened_branch(&root)
-        .or_else(|| super::sessions::head_branch(b, &root))
-        .ok_or_else(|| invalid("worktree", format!("{worktree} follows no branch")))?;
+    let branch = match svc.opened_branch(&root) {
+        Some(branch) => Some(branch),
+        None => {
+            let at = root.clone();
+            crate::clock::blocking(move |b| super::sessions::head_branch(b, &at))
+                .await
+                .map_err(wire)?
+        }
+    }
+    .ok_or_else(|| invalid("worktree", format!("{worktree} follows no branch")))?;
     Ok((svc, root, branch))
 }
 
@@ -249,9 +251,9 @@ pub async fn blame(f: &Front, c: &Caller, p: w::BlameParams) -> Result<w::Blamed
     if end < start {
         return Err(invalid("end", "the range ends before it starts"));
     }
-    let (svc, _, branch) = at(f, &p.worktree_root)?;
+    let (svc, _, branch) = at(f, &p.worktree_root).await?;
     let rel = PathBuf::from(&p.path);
-    let spans = on(&svc, move |st| {
+    let spans = on(&svc, move |b, st| {
         let s = stream_with_path(st, &branch, &rel)?;
         spans_of(st, s, &rel, start..end)
     })
@@ -307,7 +309,7 @@ pub async fn hunks(
     let svc = service(f)?.clone();
     let since = usize::try_from(p.since).map_err(|_| invalid("since", "a negative record"))?;
     let name = p.branch.clone();
-    let files = on(&svc, move |st| {
+    let files = on(&svc, move |b, st| {
         let found = match name.strip_prefix("stream:").map(str::parse::<u64>) {
             Some(Ok(id)) => st
                 .streams()?
@@ -415,12 +417,12 @@ pub async fn op_hunks(f: &Front, c: &Caller, p: w::OpHunksParams) -> Result<w::O
     if p.op.is_some() == p.session.is_some() {
         return Err(invalid("op", "name one record (op) or one session"));
     }
-    let (svc, _, branch) = at(f, &p.worktree)?;
+    let (svc, _, branch) = at(f, &p.worktree).await?;
     let session = p
         .session
         .map(|s| s.trim_start_matches("session:").to_owned());
     let op = p.op;
-    let hunks = on(&svc, move |st| {
+    let hunks = on(&svc, move |b, st| {
         hunks_of(st, &branch, op, session.as_deref())
     })
     .await?;
@@ -479,19 +481,19 @@ pub async fn provenance(
     p: w::ProvenanceParams,
 ) -> Result<w::Provenance, Error> {
     user_only(c)?;
-    let (svc, _, branch) = at(f, &p.worktree)?;
+    let (svc, _, branch) = at(f, &p.worktree).await?;
     let (op, path, index, cause) = match (p.path, p.line, p.op, p.index) {
         (Some(path), Some(line), None, None) => {
             let line = usize::try_from(line)
                 .ok()
                 .filter(|l| *l > 0)
                 .ok_or_else(|| invalid("line", "lines count from 1"))?;
-            let (rel, b) = (PathBuf::from(&path), branch.clone());
-            let found = on(&svc, move |st| {
-                let Some((op, index)) = hunk_at(st, &b, &rel, line)? else {
+            let (rel, br) = (PathBuf::from(&path), branch.clone());
+            let found = on(&svc, move |b, st| {
+                let Some((op, index)) = hunk_at(st, &br, &rel, line)? else {
                     return Ok(None);
                 };
-                let s = stream_with_take(st, &b, usize::try_from(op).unwrap_or(0))?;
+                let s = stream_with_take(st, &br, usize::try_from(op).unwrap_or(0))?;
                 let cause = st
                     .takes(s)?
                     .into_iter()
@@ -510,16 +512,16 @@ pub async fn provenance(
             (op, path, n(index), cause)
         }
         (None, None, Some(op), Some(index)) => {
-            let b = branch.clone();
-            let (hunk, cause) = on(&svc, move |st| {
-                let s = stream_with_take(st, &b, usize::try_from(op).unwrap_or(0))?;
+            let br = branch.clone();
+            let (hunk, cause) = on(&svc, move |b, st| {
+                let s = stream_with_take(st, &br, usize::try_from(op).unwrap_or(0))?;
                 let cause = st
                     .takes(s)?
                     .into_iter()
                     .find(|t| n(t.index) == op)
                     .map(|t| t.cause)
                     .unwrap_or_default();
-                let hunk = hunks_of(st, &b, Some(op), None)?
+                let hunk = hunks_of(st, &br, Some(op), None)?
                     .into_iter()
                     .find(|h| h.index == index);
                 Ok((hunk, cause))
@@ -707,7 +709,7 @@ pub async fn revert_hunk(
             format!("protected: the hub never writes {}", p.path),
         ));
     }
-    let (svc, root, branch) = at(f, &p.worktree)?;
+    let (svc, root, branch) = at(f, &p.worktree).await?;
     let Some(_held) = f.core.reverts.hold(&root) else {
         return Err(refused(
             "busy",
@@ -715,7 +717,7 @@ pub async fn revert_hunk(
         ));
     };
     let (r2, rel, journals) = (root.clone(), PathBuf::from(&p.path), svc.journal_dir(&root));
-    let out = on(&svc, move |st| {
+    let out = on(&svc, move |b, st| {
         revert_in(st, &r2, &journals, &branch, op, &rel, index)
     })
     .await?;
@@ -831,7 +833,7 @@ fn blocked<T>(r: Result<villa::Result<T>, impl std::fmt::Display>) -> Result<T, 
 /// `git/blame`.
 pub async fn git_blame(f: &Front, c: &Caller, p: w::GitBlameParams) -> Result<w::GitBlamed, Error> {
     user_only(c)?;
-    let (svc, root, branch) = at(f, &p.worktree_root)?;
+    let (svc, root, branch) = at(f, &p.worktree_root).await?;
     let held = held(&svc, branch, PathBuf::from(&p.path)).await?;
     let (text, agents) = match held {
         Some((t, a)) => (Some(t), a),
@@ -849,7 +851,7 @@ pub async fn git_blame(f: &Front, c: &Caller, p: w::GitBlameParams) -> Result<w:
 pub async fn eol_fit(f: &Front, c: &Caller, p: w::EolFitParams) -> Result<w::EolFits, Error> {
     use crate::editor::marks;
     user_only(c)?;
-    let (svc, _, branch) = at(f, &p.worktree_root)?;
+    let (svc, _, branch) = at(f, &p.worktree_root).await?;
     let none = w::EolFits {
         tracked: false,
         items: Vec::new(),
@@ -883,7 +885,7 @@ pub async fn line_positions(
     p: w::LinePositionsParams,
 ) -> Result<w::LinePositions, Error> {
     user_only(c)?;
-    let (svc, _, branch) = at(f, &p.worktree_root)?;
+    let (svc, _, branch) = at(f, &p.worktree_root).await?;
     let none = w::LinePositions {
         tracked: false,
         positions: Vec::new(),
@@ -921,7 +923,7 @@ pub async fn git_blame_line(
         sha: None,
         time: None,
     };
-    let (svc, root, branch) = at(f, &p.worktree_root)?;
+    let (svc, root, branch) = at(f, &p.worktree_root).await?;
     let Some((text, agents)) = held(&svc, branch, PathBuf::from(&p.path)).await? else {
         return Ok(none);
     };
@@ -962,7 +964,7 @@ pub async fn git_blame_line(
 /// `git/stage-hunk`.
 pub async fn stage_hunk(f: &Front, c: &Caller, p: w::StageHunkParams) -> Result<w::Staged, Error> {
     user_only(c)?;
-    let (svc, root, branch) = at(f, &p.worktree_root)?;
+    let (svc, root, branch) = at(f, &p.worktree_root).await?;
     let Some((text, _)) = held(&svc, branch, PathBuf::from(&p.path)).await? else {
         return Ok(w::Staged { staged: false });
     };
@@ -980,7 +982,7 @@ pub async fn hunks_head(
     p: w::HeadHunksParams,
 ) -> Result<w::HeadHunks, Error> {
     user_only(c)?;
-    let (svc, root, branch) = at(f, &p.worktree_root)?;
+    let (svc, root, branch) = at(f, &p.worktree_root).await?;
     let Some((now, _)) = held(&svc, branch, PathBuf::from(&p.path)).await? else {
         return Ok(w::HeadHunks {
             tracked: false,

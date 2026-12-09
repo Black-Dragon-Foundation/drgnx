@@ -209,7 +209,7 @@ mod on {
             if let Some(r) = self.reg.get() {
                 return Ok(r.clone());
             }
-            let queue = crate::exec::queue(b, f)?;
+            let queue = crate::exec::queue(f)?;
             let runtime_dir =
                 link_dir(std::env::var_os(stig::SYSTEM_RUNTIME_VAR).map(PathBuf::from))?;
             let boot_id = hub_boot_id(b);

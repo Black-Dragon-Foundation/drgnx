@@ -201,9 +201,9 @@ mod tests {
             hangs.add(2_000);
             let path = dir.path().join("hang-restarts");
             let ok = raun::hold::wait_for(std::time::Duration::from_secs(10), || {
-                read(&path) == [1_000, 2_000]
+                read(b, &path) == [1_000, 2_000]
             });
-            assert!(ok, "the record thread wrote {:?}", read(&path));
+            assert!(ok, "the record thread wrote {:?}", read(b, &path));
             hangs.stall("a stall\n".into());
             let ok = raun::hold::wait_for(std::time::Duration::from_secs(10), || {
                 eitri::read_string(&dir.path().join("last-stall.txt"), CAP).ok()
@@ -219,19 +219,22 @@ mod tests {
     // newer lists win: a list that waited behind another is not written after it
     #[test]
     fn the_newest_list_wins_over_the_ones_that_waited() {
-        let (tx, rx) = sync_channel(WAITING);
-        tx.send(Out::Times(vec![1])).unwrap();
-        tx.send(Out::Times(vec![1, 2])).unwrap();
-        tx.send(Out::Stall("s".into())).unwrap();
-        tx.send(Out::Times(vec![3])).unwrap();
-        drop(tx);
-        let mut got = Vec::new();
-        serve(rx, &mut |o| {
-            got.push(match o {
-                Out::Times(t) => format!("{t:?}"),
-                Out::Stall(s) => s,
-            })
-        });
-        assert_eq!(got, ["[1, 2]", "s", "[3]"]);
+        saman::entry(|b| {
+            let (tx, rx) = sync_channel(WAITING);
+            tx.send(Out::Times(vec![1])).unwrap();
+            tx.send(Out::Times(vec![1, 2])).unwrap();
+            tx.send(Out::Stall("s".into())).unwrap();
+            tx.send(Out::Times(vec![3])).unwrap();
+            drop(tx);
+            let mut got = Vec::new();
+            serve(b, rx, &mut |o| {
+                got.push(match o {
+                    Out::Times(t) => format!("{t:?}"),
+                    Out::Stall(s) => s,
+                })
+            });
+            assert_eq!(got, ["[1, 2]", "s", "[3]"]);
+        })
+        .unwrap();
     }
 }

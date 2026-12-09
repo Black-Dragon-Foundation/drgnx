@@ -22,23 +22,23 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Open the runner on first use, from the front's folders, store and subscribers.
-/// Open the runner now (at the hub's start), so the jobs a hub before this one left running are watched again and
-/// their ends reach the sessions that started them.
+/// Open the runner now (at the hub's start, from the front's folders, store and subscribers), so the jobs a hub before
+/// this one left running are watched again and their ends reach the sessions that started them. The one place the
+/// runner opens: a call before it is answered "not open yet", never opened on first use.
 pub fn ensure_open(b: &saman::Blocking, f: &Front) {
-    if let Err(e) = runner(b, f) {
+    if let Err(e) = open(b, f) {
         tracing::warn!("jobs not re-attached: {}", e.message);
     }
 }
 
-/// The queue of every machine, opening the runner first when it is not open yet.
-pub fn queue(b: &saman::Blocking, f: &Front) -> Result<Arc<Queue>, Error> {
-    runner(b, f)?
+/// The queue of every machine (the runner opened at the hub's start, [`ensure_open`]).
+pub fn queue(f: &Front) -> Result<Arc<Queue>, Error> {
+    runner(f)?
         .queue()
         .ok_or_else(|| error(ErrorCode::Internal, "exec: the queue is not open yet"))
 }
 
-/// The project registry, opening the runner first when it is not open yet.
+/// The project registry (the runner opened at the hub's start, [`ensure_open`]).
 pub async fn projects(f: &Front) -> Result<&Projects, Error> {
     runner(f)?
         .projects()
@@ -113,7 +113,20 @@ async fn cards_loop(
     hostgrants::start(cards, &job, &sid, web, events).await.0
 }
 
-fn runner(b: &saman::Blocking, f: &Front) -> Result<&Runner, Error> {
+/// The runner, once [`ensure_open`] has opened it.
+fn runner(f: &Front) -> Result<&Runner, Error> {
+    let r = &f.core.exec;
+    if !r.is_open() {
+        return Err(error(
+            ErrorCode::Internal,
+            "exec: the jobs are not open yet",
+        ));
+    }
+    Ok(r)
+}
+
+/// Opens the runner from the front's folders, store and subscribers ([`ensure_open`]); an open runner is kept.
+fn open(b: &saman::Blocking, f: &Front) -> Result<&Runner, Error> {
     let r = &f.core.exec;
     if !r.is_open() {
         let dirs = f

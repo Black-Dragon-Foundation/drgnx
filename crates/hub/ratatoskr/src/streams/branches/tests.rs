@@ -63,7 +63,7 @@ impl Fx {
         step: &str,
     ) {
         let tree = crate::streams::Sessions::new(self.svc.clone(), Arc::new(|_| false))
-            .of_tree(root)
+            .of_tree(b, root)
             .expect("a checkout the editor opened");
         tree.on_agent_write(b, rel, text.as_bytes(), sid, cause(sid, step), 1.0)
             .unwrap();

@@ -93,7 +93,7 @@ fn backups_report_as_register_items_with_their_sizes() {
         fx.records_backup(b2, "2026-11-21-2", 4 * DAY);
         fx.nightly(b2, "20261120", 5 * DAY);
         put(b2, &fx.backup.join("notes.txt"), 100);
-        let mut items = fx.source().items(now()).unwrap();
+        let mut items = fx.source().items(b2, now()).unwrap();
         items.sort_by(|a, b| a.id.cmp(&b.id));
         let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(
@@ -117,7 +117,7 @@ fn backups_report_as_register_items_with_their_sizes() {
         assert!(items[0].last_used <= now() - 5 * DAY + 5);
         // a state folder with nothing in it reports nothing
         let empty = Fx::new();
-        assert!(empty.source().items(now()).unwrap().is_empty());
+        assert!(empty.source().items(b2, now()).unwrap().is_empty());
     })
     .unwrap();
 }
@@ -275,7 +275,7 @@ fn a_link_out_of_the_root_is_never_followed() {
         let linked = fx.hub.join("records-backup/2026-11-02");
         std::os::unix::fs::symlink(fx.outside.join("dir"), &linked).unwrap();
         assert!(
-            src.items(now())
+            src.items(b2, now())
                 .unwrap()
                 .iter()
                 .all(|i| i.id != "records-backup/2026-11-02"),
@@ -385,7 +385,7 @@ fn a_recording_is_reported_with_its_size() {
         let rx = Rx::new(b);
         rx.recording(b, "2026-11-01-a", "complete", 2 * DAY);
         put(b, &rx.root.join("notes/readme.txt"), 100);
-        let items = rx.source(None).items(now()).unwrap();
+        let items = rx.source(None).items(b, now()).unwrap();
         assert_eq!(
             items.len(),
             1,
@@ -398,7 +398,7 @@ fn a_recording_is_reported_with_its_size() {
         assert!(i.bytes >= 30_000, "{}", i.bytes);
         // no root set: no items, no error
         let none = RecordingsSource::new(Box::new(|| None), Box::new(|| None), rx.pins.clone());
-        assert!(none.items(now()).unwrap().is_empty());
+        assert!(none.items(b, now()).unwrap().is_empty());
     })
     .unwrap();
 }

@@ -97,11 +97,8 @@ impl Host for Front {
     fn plugins_refresh(&self) {
         self.mcp.plugins_refresh();
     }
-    fn exec_queue(
-        &self,
-        b: &saman::Blocking,
-    ) -> Result<Arc<leidangr::runners::queue::Queue>, Error> {
-        crate::exec::queue(b, self)
+    fn exec_queue(&self) -> Result<Arc<leidangr::runners::queue::Queue>, Error> {
+        crate::exec::queue(self)
     }
     fn start_sealed<'a>(
         &'a self,

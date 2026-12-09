@@ -233,11 +233,11 @@ impl TreeHistory for InTree {
         );
         let task = task_of(&cause);
         self.svc.call_sync(b2, move |b, st| -> villa::Result<()> {
-            let s = st.stream_for(task, &branch)?;
+            let s = st.stream_for(b, task, &branch)?;
             let w = agent_writer(st, &who)?;
             let mut rest = Vec::new();
             for (p, head, before) in bases {
-                if !st.paths(s)?.contains_key(&p) {
+                if !st.paths(b, s)?.contains_key(&p) {
                     let base = if before {
                         std::fs::File::open(&root).ok().and_then(|dir| {
                             eitri::read_regular(b, dir.as_fd(), &p, 64 << 20)
@@ -251,7 +251,7 @@ impl TreeHistory for InTree {
                         let disk = bru::outside_writer(st, DISK_BASE)?;
                         let evs = whole_text_events(b, st, s, disk, None, &p, Some(&base))?;
                         if !evs.is_empty() {
-                            st.take(s, &evs, &Cause::default(), TakeFrom::Tool)?;
+                            st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                         }
                     }
                     if before {
@@ -260,7 +260,7 @@ impl TreeHistory for InTree {
                 }
                 rest.push(p);
             }
-            let seen = st.stream_version(s)?;
+            let seen = st.stream_version(b, s)?;
             let by = bru::By {
                 writer: w,
                 seen: &seen,
@@ -283,7 +283,7 @@ impl TreeHistory for InTree {
             .call_sync(b2, move |b, st| -> villa::Result<Option<i64>> {
                 let mut newest: Option<(u64, usize)> = None;
                 for stream in st.streams()? {
-                    for t in st.takes(stream.id)? {
+                    for t in st.takes(b, stream.id)? {
                         let mine = t.cause.session.as_deref() == Some(sid.as_str())
                             && t.cause.step.as_deref() != Some("undo")
                             && step
@@ -306,7 +306,7 @@ impl TreeHistory for InTree {
             .svc
             .call_sync(b2, move |b, st| -> villa::Result<usize> {
                 let s = st.trunk(&branch)?;
-                st.list_len(s)
+                st.list_len(b, s)
             })??;
         i64::try_from(len).map_err(|_| villa::Error::internal("a stream list is longer than i64"))
     }
@@ -319,11 +319,11 @@ impl TreeHistory for InTree {
         let (branch, len) = (self.branch.clone(), usize::try_from(since).unwrap_or(0));
         self.svc.call_sync(b2, move |b, st| -> villa::Result<_> {
             let s = st.trunk(&branch)?;
-            let (then, now) = (st.version_at(s, len)?, st.stream_version(s)?);
+            let (then, now) = (st.version_at(b, s, len)?, st.stream_version(b, s)?);
             let (mut diff, mut tracked) = (String::new(), Vec::new());
-            for (path, doc) in st.paths(s)? {
-                let before: String = st.doc_at(s, doc, &then)?.text.into_iter().collect();
-                let after: String = st.doc_at(s, doc, &now)?.text.into_iter().collect();
+            for (path, doc) in st.paths(b, s)? {
+                let before: String = st.doc_at(b, s, doc, &then)?.text.into_iter().collect();
+                let after: String = st.doc_at(b, s, doc, &now)?.text.into_iter().collect();
                 if before == after {
                     continue;
                 }
@@ -367,10 +367,10 @@ impl TreeHistory for InTree {
         let task = task_of(&cause);
         let root = self.root.clone();
         let done = self.svc.call_sync(b2, move |b, st| -> villa::Result<()> {
-            let s = st.stream_for(task, &branch)?;
+            let s = st.stream_for(b, task, &branch)?;
             // a file the stream does not have yet but the disk has: its text is the base the agent's write changes, so
             // the unchanged lines are no one's and the change is a change
-            if !st.paths(s)?.contains_key(&rel) {
+            if !st.paths(b, s)?.contains_key(&rel) {
                 let base = std::fs::File::open(&root).ok().and_then(|dir| {
                     eitri::read_regular(b, dir.as_fd(), &rel, 64 << 20)
                         .ok()
@@ -379,13 +379,13 @@ impl TreeHistory for InTree {
                 if let Some(base) = base.filter(|b| !b.is_empty() && *b != text) {
                     let disk = bru::outside_writer(st, DISK_BASE)?;
                     let evs = whole_text_events(b, st, s, disk, None, &rel, Some(&base))?;
-                    st.take(s, &evs, &Cause::default(), TakeFrom::Tool)?;
+                    st.take(b, s, &evs, &Cause::default(), TakeFrom::Tool)?;
                 }
             }
             let w = agent_writer(st, &who)?;
             let evs = whole_text_events(b, st, s, w, task, &rel, Some(&text))?;
             if !evs.is_empty() {
-                st.take(s, &evs, &cause, TakeFrom::Tool)?;
+                st.take(b, s, &evs, &cause, TakeFrom::Tool)?;
             }
             Ok(())
         })?;

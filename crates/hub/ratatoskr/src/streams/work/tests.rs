@@ -64,7 +64,7 @@ impl Fx {
     /// The agent `s1` writes `rel` at step `step`: the file on disk and the take, as the handler serves it.
     fn write(&self, b: &saman::Blocking, rel: &str, text: &str, step: &str) {
         let tree = crate::streams::Sessions::new(self.svc.clone(), Arc::new(|_| false))
-            .of_tree(&self.root)
+            .of_tree(b, &self.root)
             .expect("a checkout the editor opened");
         tree.on_agent_write(b, rel, text.as_bytes(), "s1", cause(step), 1.0)
             .unwrap();

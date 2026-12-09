@@ -227,7 +227,9 @@ where
     let info = f
         .recorded(&run)
         .ok_or_else(|| villa::Error::invalid(format!("no recorded run {run}")))?;
-    let resolved = resolved_for(&front, &info)?;
+    let resolved = saman::blocking::FS
+        .run("resolved_for", move |b| resolved_for(b, &front, &info))
+        .await??;
     f.trace(&run, stop, resolved, env, files, probes).await
 }
 
@@ -246,7 +248,9 @@ pub async fn run_in(
     let info = f
         .recorded(&run)
         .ok_or_else(|| villa::Error::invalid(format!("no recorded run {run}")))?;
-    let resolved = resolved_for(&front, &info)?;
+    let resolved = saman::blocking::FS
+        .run("resolved_for", move |b| resolved_for(b, &front, &info))
+        .await??;
     f.run_in(&run, resolved, tree, watch, limit).await
 }
 

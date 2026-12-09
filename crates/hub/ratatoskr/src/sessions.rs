@@ -1513,8 +1513,8 @@ impl Sessions {
     /// The tools an outside bridge WHO is served: a bound one's (its role as read at `mcp/attach`) has the plan and
     /// record tools; the hub reads the binding again at each of their calls.
     #[cfg(test)]
-    pub(crate) fn outside_list_for(&self, who: &Identity) -> ToolList {
-        self.outside_list_at(who, ToolTier::Process)
+    pub(crate) fn outside_list_for(&self, b: &saman::Blocking, who: &Identity) -> ToolList {
+        self.outside_list_at(b, who, ToolTier::Process)
     }
 
     /// [`Sessions::outside_list_for`] at the tier the bridge asked for (`mcp-bridge --tier`). A `full` one has the
@@ -1542,10 +1542,11 @@ impl Sessions {
     /// begins to debug ([`Sessions::debug_seen`]); the seat holds its place among the live bridges until it is dropped.
     pub(crate) fn outside_watch(
         &self,
+        b: &saman::Blocking,
         who: &Identity,
         tier: ToolTier,
     ) -> (OutsideSeat, tokio::sync::watch::Receiver<ToolList>) {
-        let now = self.outside_list_at(who, tier);
+        let now = self.outside_list_at(b, who, tier);
         let awaits_debug = who.outside_role().is_some()
             && tier == ToolTier::Full
             && !Arc::ptr_eq(&now, &self.outside_lists[3]);

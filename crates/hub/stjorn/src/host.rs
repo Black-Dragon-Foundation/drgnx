@@ -59,11 +59,8 @@ pub trait Host: Send + Sync + 'static {
     fn mark_manager(&self, sid: &str);
     /// The plugins' MCP tools changed: the connections are told.
     fn plugins_refresh(&self);
-    /// The queue of every machine, opening the job runner first when it is not open yet (`exec::queue`).
-    fn exec_queue(
-        &self,
-        b: &saman::Blocking,
-    ) -> Result<Arc<leidangr::runners::queue::Queue>, Error>;
+    /// The queue of every machine, once the job runner is open (`exec::queue`; it opens at the hub's start).
+    fn exec_queue(&self) -> Result<Arc<leidangr::runners::queue::Queue>, Error>;
     /// `exec/start` of the sealed job S, made by the hub (`exec::start_sealed`).
     fn start_sealed<'a>(
         &'a self,
@@ -161,11 +158,8 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     fn plugins_refresh(&self) {
         (**self).plugins_refresh();
     }
-    fn exec_queue(
-        &self,
-        b: &saman::Blocking,
-    ) -> Result<Arc<leidangr::runners::queue::Queue>, Error> {
-        (**self).exec_queue(b)
+    fn exec_queue(&self) -> Result<Arc<leidangr::runners::queue::Queue>, Error> {
+        (**self).exec_queue()
     }
     fn start_sealed<'a>(
         &'a self,

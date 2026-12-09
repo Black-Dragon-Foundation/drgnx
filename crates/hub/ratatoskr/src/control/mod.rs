@@ -238,6 +238,7 @@ pub struct Control {
 /// Call it right after the lock, before anything slow, so a hub that stalls at its start is watched too. LAUNCHD: launchd
 /// supervises the hub, which has no watchdog ping: a stall that lasts is ended by the hub itself ([`watch::Watch::launchd`]).
 pub fn start(
+    b: &saman::Blocking,
     socket: &Path,
     state_dir: &Path,
     stop: Arc<Stop>,
@@ -245,6 +246,7 @@ pub fn start(
     launchd: bool,
 ) -> villa::Result<Control> {
     serve::start(
+        b,
         socket,
         state_dir,
         stop,

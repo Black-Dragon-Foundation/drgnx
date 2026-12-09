@@ -34,7 +34,7 @@ async fn start_in(fx: &Fx, profile: &str, role: Option<&str>) -> String {
 
 /// A repository with `a.txt` at its first commit, and the fixture's streams started (the sessions write into them).
 fn repo(b: &saman::Blocking, fx: &Fx) {
-    streams_on(fx);
+    streams_on(b, fx);
     let wt = fx.work();
     git(b, &wt, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, wt.join("a.txt"), FIVE).unwrap();

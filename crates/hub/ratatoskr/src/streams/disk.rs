@@ -151,7 +151,7 @@ impl DiskSource for StreamsSource {
                     let diff = unlogged(b, st, s, &dir)?;
                     match (&state, diff.is_empty()) {
                         (WorktreeState::Materialised { .. }, false) => {
-                            let since = st.stream_version(s)?;
+                            let since = st.stream_version(b, s)?;
                             st.worktree_event(s, &WtEvent::SawUnlogged { paths: diff, since })?;
                         }
                         (WorktreeState::Unlogged { .. }, true) => {

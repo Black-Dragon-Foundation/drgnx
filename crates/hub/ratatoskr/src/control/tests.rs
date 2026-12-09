@@ -321,7 +321,7 @@ fn a_notifier_sends_to_the_socket_it_is_given() {
     none.send("READY=1");
 }
 
-fn running() -> (tempfile::TempDir, std::path::PathBuf, Arc<Stop>) {
+fn running(b: &saman::Blocking) -> (tempfile::TempDir, std::path::PathBuf, Arc<Stop>) {
     let dir = tempfile::Builder::new().prefix("c").tempdir().unwrap();
     // the socket's folder must be private
     std::fs::set_permissions(
@@ -332,7 +332,7 @@ fn running() -> (tempfile::TempDir, std::path::PathBuf, Arc<Stop>) {
     let socket = dir.path().join("hub.sock");
     let stop = Arc::new(Stop::new());
     let published = Published::new("test-build");
-    super::start(&socket, dir.path(), stop.clone(), published, false).unwrap();
+    super::start(b, &socket, dir.path(), stop.clone(), published, false).unwrap();
     (dir, runstav::paths::ctl_path(&socket), stop)
 }
 
@@ -341,92 +341,107 @@ fn running() -> (tempfile::TempDir, std::path::PathBuf, Arc<Stop>) {
 // systemd killed the hub 60 s later), and a stall record needs no file read on the thread
 #[test]
 fn the_control_thread_keeps_pinging_through_a_slow_commit() {
-    let dir = tempfile::Builder::new().prefix("c").tempdir().unwrap();
-    std::fs::set_permissions(
-        dir.path(),
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
-    let notify = dir.path().join("n");
-    let rx = UnixDatagram::bind(&notify).unwrap();
-    rx.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    // a watchdog of 2 s: a ping each second
-    let notifier = Notifier::from_vars(notify.to_str(), Some("2000000"), Some("42"), 42);
-    // the critical beat of a thread in a commit, long past its budget
-    let slow = saman::beat::Beat::new("test-writer", &["commit"], Duration::from_millis(50), true);
-    slow.slow(0);
-    super::serve::start(
-        &dir.path().join("hub.sock"),
-        dir.path(),
-        Arc::new(Stop::new()),
-        Published::new("test-build"),
-        false,
-        notifier,
-    )
-    .unwrap();
-    // more than the budget passes, and the pings come on
-    let mut pings = 0;
-    let mut buf = [0u8; 64];
-    while pings < 3 {
-        let got = rx.recv(&mut buf).unwrap();
-        if &buf[..got] == b"WATCHDOG=1" {
-            pings += 1;
+    saman::entry(|b| {
+        let dir = tempfile::Builder::new().prefix("c").tempdir().unwrap();
+        std::fs::set_permissions(
+            dir.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        let notify = dir.path().join("n");
+        let rx = UnixDatagram::bind(&notify).unwrap();
+        rx.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        // a watchdog of 2 s: a ping each second
+        let notifier = Notifier::from_vars(notify.to_str(), Some("2000000"), Some("42"), 42);
+        // the critical beat of a thread in a commit, long past its budget
+        let slow =
+            saman::beat::Beat::new("test-writer", &["commit"], Duration::from_millis(50), true);
+        slow.slow(0);
+        super::serve::start(
+            b,
+            &dir.path().join("hub.sock"),
+            dir.path(),
+            Arc::new(Stop::new()),
+            Published::new("test-build"),
+            false,
+            notifier,
+        )
+        .unwrap();
+        // more than the budget passes, and the pings come on
+        let mut pings = 0;
+        let mut buf = [0u8; 64];
+        while pings < 3 {
+            let got = rx.recv(&mut buf).unwrap();
+            if &buf[..got] == b"WATCHDOG=1" {
+                pings += 1;
+            }
         }
-    }
-    drop(slow);
+        drop(slow);
+    })
+    .unwrap();
 }
 
 // a stall makes the stall record file, written by the record thread (the control thread reads and writes no file)
 #[test]
 fn a_stall_writes_the_stall_record_with_the_beats() {
-    let (dir, _ctl, _stop) = running();
-    // a critical beat that is busy and does not move past its budget
-    let stuck = saman::beat::Beat::new("test-stuck", &["work"], Duration::from_millis(50), true);
-    stuck.busy(0);
-    let path = dir.path().join("last-stall.txt");
-    let text = skuld::wait_until("the stall record", 10, || {
-        eitri::read_string(&path, 1 << 16)
-            .ok()
-            .filter(|t| t.contains("test-stuck"))
-    });
-    assert!(text.starts_with("stall at unix "), "{text}");
-    assert!(text.contains("\"stale\":true"), "{text}");
-    drop(stuck);
+    saman::entry(|b| {
+        let (dir, _ctl, _stop) = running(b);
+        // a critical beat that is busy and does not move past its budget
+        let stuck =
+            saman::beat::Beat::new("test-stuck", &["work"], Duration::from_millis(50), true);
+        stuck.busy(0);
+        let path = dir.path().join("last-stall.txt");
+        let text = skuld::wait_until("the stall record", 10, || {
+            eitri::read_string(&path, 1 << 16)
+                .ok()
+                .filter(|t| t.contains("test-stuck"))
+        });
+        assert!(text.starts_with("stall at unix "), "{text}");
+        assert!(text.contains("\"stale\":true"), "{text}");
+        drop(stuck);
+    })
+    .unwrap();
 }
 
 // a client that sends nothing holds nothing: another one is answered, and a line over the limit is closed
 #[test]
 fn a_silent_client_does_not_hold_the_control_thread() {
-    let (_dir, ctl, _stop) = running();
-    let silent = UnixStream::connect(&ctl).unwrap();
-    let pong = client::ask(&ctl, "ping", Duration::from_secs(10)).unwrap();
-    assert_eq!(pong["pong"], true, "{pong}");
-    assert_eq!(pong["pid"], std::process::id());
-    let status = client::ask(&ctl, "status", Duration::from_secs(10)).unwrap();
-    assert_eq!(status["build"], "test-build");
-    let names: Vec<&str> = status["beats"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|b| b["name"].as_str())
-        .collect();
-    assert!(names.contains(&"control"), "{names:?}");
-    // a method it does not have is refused, not ignored
-    let err = client::ask(&ctl, "shutdown", Duration::from_secs(10)).unwrap_err();
-    assert!(err.message().contains("unknown-method"), "{err}");
-    drop(silent);
+    saman::entry(|b2| {
+        let (_dir, ctl, _stop) = running(b2);
+        let silent = UnixStream::connect(&ctl).unwrap();
+        let pong = client::ask(&ctl, "ping", Duration::from_secs(10)).unwrap();
+        assert_eq!(pong["pong"], true, "{pong}");
+        assert_eq!(pong["pid"], std::process::id());
+        let status = client::ask(&ctl, "status", Duration::from_secs(10)).unwrap();
+        assert_eq!(status["build"], "test-build");
+        let names: Vec<&str> = status["beats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b["name"].as_str())
+            .collect();
+        assert!(names.contains(&"control"), "{names:?}");
+        // a method it does not have is refused, not ignored
+        let err = client::ask(&ctl, "shutdown", Duration::from_secs(10)).unwrap_err();
+        assert!(err.message().contains("unknown-method"), "{err}");
+        drop(silent);
+    })
+    .unwrap();
 }
 
 // `stop` and `restart` ask the hub's one stop request
 #[test]
 fn stop_and_restart_ask_the_hub_to_end() {
-    let (_dir, ctl, stop) = running();
-    assert_eq!(stop.asked(), None);
-    client::ask(&ctl, "stop", Duration::from_secs(10)).unwrap();
-    assert_eq!(stop.asked(), Some(false));
-    client::ask(&ctl, "restart", Duration::from_secs(10)).unwrap();
-    assert_eq!(stop.asked(), Some(true));
-    // a stop never takes a restart back
-    client::ask(&ctl, "stop", Duration::from_secs(10)).unwrap();
-    assert_eq!(stop.asked(), Some(true));
+    saman::entry(|b| {
+        let (_dir, ctl, stop) = running(b);
+        assert_eq!(stop.asked(), None);
+        client::ask(&ctl, "stop", Duration::from_secs(10)).unwrap();
+        assert_eq!(stop.asked(), Some(false));
+        client::ask(&ctl, "restart", Duration::from_secs(10)).unwrap();
+        assert_eq!(stop.asked(), Some(true));
+        // a stop never takes a restart back
+        client::ask(&ctl, "stop", Duration::from_secs(10)).unwrap();
+        assert_eq!(stop.asked(), Some(true));
+    })
+    .unwrap();
 }
