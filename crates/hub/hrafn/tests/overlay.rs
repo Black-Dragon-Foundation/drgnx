@@ -552,6 +552,7 @@ fn crash_mid_seed_reseeds() {
             allow,
         } = f;
         let path = _dir.path().join("code.db");
+        let store = Arc::into_inner(store).expect("the fixture holds the store's one handle");
         saman::spawn_thread("hrafn-test-shutdown", move |_b| store.shutdown())
             .unwrap()
             .join()
