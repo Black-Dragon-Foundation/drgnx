@@ -162,7 +162,7 @@ impl Service {
                 streams: Vec::new(),
             });
         };
-        self.call(move |b, st| -> villa::Result<Listed> {
+        self.call(move |_b, st| -> villa::Result<Listed> {
             let all = st.streams()?;
             let Some(trunk) = all
                 .iter()
@@ -427,7 +427,7 @@ impl Service {
 
     pub async fn setting_set(&self, actor: &str, p: SettingSetParams) -> villa::Result<SettingSet> {
         let actor = actor.to_owned();
-        self.call(move |b, st| {
+        self.call(move |_b, st| {
             keyed(
                 st,
                 &actor,
@@ -450,7 +450,7 @@ impl Service {
     }
 
     pub async fn settings(&self, p: StreamRef) -> villa::Result<Settings> {
-        self.call(move |b, st| -> villa::Result<Settings> {
+        self.call(move |_b, st| -> villa::Result<Settings> {
             let s = StreamId(p.stream);
             st.stream(s)?;
             let (version, rows) = st.settings(s)?;

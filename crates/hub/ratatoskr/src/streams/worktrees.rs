@@ -202,7 +202,7 @@ impl Service {
 
     /// Writer `w` leaves the worktree; it is idle from now.
     pub async fn release(&self, s: StreamId, w: WriterId) -> villa::Result<()> {
-        self.call(move |b, st| -> villa::Result<()> {
+        self.call(move |_b, st| -> villa::Result<()> {
             if matches!(st.worktree_state(s)?, WorktreeState::Materialised { .. }) {
                 st.worktree_event(s, &WtEvent::Release(w))?;
             }

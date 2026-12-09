@@ -1000,15 +1000,6 @@ impl Sessions {
             .unwrap_or(false)
     }
 
-    /// [`Sessions::debug_wanted`] on a thread that may block.
-    fn debug_wanted_in(&self, b: &saman::Blocking, cwd: Option<&str>) -> bool {
-        let Some(cwd) = cwd.map(Path::new) else {
-            return false;
-        };
-        let front = self.front.get().and_then(std::sync::Weak::upgrade);
-        debug_wanted_at(b, front.as_deref(), cwd)
-    }
-
     /// ROOTS debug now (a session started or ended there): the running sessions working on them that lack the
     /// debugger's tools get them, told to their agents at once (no restart). Tools are never taken back mid-session.
     pub async fn debug_seen(&self, roots: Vec<String>) {
@@ -1537,16 +1528,20 @@ impl Sessions {
 
     /// [`Sessions::outside_list_for`] at the tier the bridge asked for (`mcp-bridge --tier`). A `full` one has the
     /// debugger's tools only where its folder's project has something to debug ([`Sessions::debug_wanted`], the hub
-    /// sessions' rule; the user, 2026-12-05: option (c)).
+    /// sessions' rule; the user, 2026-12-05: option (c)). The hub serves the live form, [`Sessions::outside_watch`].
+    #[cfg(test)]
     pub(crate) fn outside_list_at(
         &self,
         b: &saman::Blocking,
         who: &Identity,
         tier: ToolTier,
     ) -> ToolList {
+        let front = self.front.get().and_then(std::sync::Weak::upgrade);
         let debug = tier == ToolTier::Full
             && who.outside_role().is_some()
-            && self.debug_wanted_in(b, who.home().and_then(Path::to_str));
+            && who
+                .home()
+                .is_some_and(|home| debug_wanted_at(b, front.as_deref(), home));
         self.outside_list_with(who, tier, debug)
     }
 

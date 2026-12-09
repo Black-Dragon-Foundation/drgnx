@@ -182,7 +182,7 @@ impl DiskSource for StreamsSource {
             return true;
         };
         self.service
-            .call_sync(b2, move |b, st| -> villa::Result<bool> {
+            .call_sync(b2, move |_b, st| -> villa::Result<bool> {
                 let open = st.stream_is_open(s)?;
                 let state = st.worktree_state(s)?;
                 Ok(match state {
@@ -203,7 +203,7 @@ impl DiskSource for StreamsSource {
         };
         let svc = self.service.clone();
         self.service
-            .call_sync(b2, move |b, st| -> villa::Result<u64> {
+            .call_sync(b2, move |_b, st| -> villa::Result<u64> {
                 let open = st.stream_is_open(s)?;
                 if !st.worktree_state(s)?.evictable(open) {
                     return Err(villa::Error::refused(format!(

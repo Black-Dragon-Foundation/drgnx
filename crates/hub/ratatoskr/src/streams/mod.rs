@@ -261,7 +261,7 @@ impl Service {
         let journals = self.journal_dir(root);
         let branch = branch.to_owned();
         let (trunk, version, instance) = self
-            .call(move |b, st| -> villa::Result<_> {
+            .call(move |_b, st| -> villa::Result<_> {
                 // on the store's own thread: the one place that may block
                 std::fs::create_dir_all(&journals)?;
                 Ok((st.trunk(&branch)?, st.version()?, st.instance().to_owned()))

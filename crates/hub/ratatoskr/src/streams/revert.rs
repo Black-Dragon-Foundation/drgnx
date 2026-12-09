@@ -107,7 +107,7 @@ pub(crate) async fn plan(
     card: &str,
 ) -> villa::Result<i64> {
     let (branch, sid, card) = (branch.to_owned(), sid.to_owned(), card.to_owned());
-    svc.call(move |b, st| -> villa::Result<i64> {
+    svc.call(move |_b, st| -> villa::Result<i64> {
         let s = st.trunk(&branch)?;
         Ok(st.revert_plan(&sid, s, seq, &card)?.id)
     })
@@ -117,7 +117,7 @@ pub(crate) async fn plan(
 /// The card of revert `id` while nothing has applied it (a card is applied once).
 pub(crate) async fn planned(svc: &Service, id: i64) -> Option<String> {
     let row = svc
-        .call(move |b, st| st.revert_row(id))
+        .call(move |_b, st| st.revert_row(id))
         .await
         .ok()?
         .ok()??;
@@ -126,13 +126,13 @@ pub(crate) async fn planned(svc: &Service, id: i64) -> Option<String> {
 
 /// One event of revert `id`: the row's one transition.
 pub(crate) async fn event(svc: &Service, id: i64, ev: RevertEvent) -> villa::Result<()> {
-    svc.call(move |b, st| st.revert_event(id, &ev).map(drop))
+    svc.call(move |_b, st| st.revert_event(id, &ev).map(drop))
         .await?
 }
 
 /// The runners' patches revert `id` kept so far.
 pub(crate) async fn held(svc: &Service, id: i64) -> Vec<String> {
-    let row = svc.call(move |b, st| st.revert_row(id)).await;
+    let row = svc.call(move |_b, st| st.revert_row(id)).await;
     match row {
         Ok(Ok(Some(r))) => r.held,
         _ => Vec::new(),
@@ -143,7 +143,7 @@ pub(crate) async fn held(svc: &Service, id: i64) -> Vec<String> {
 /// that notes it (so a restart loses none). Whether a revert of the session runs; then the patch is never applied.
 pub(crate) fn hold_patch(b2: &saman::Blocking, svc: &Service, sid: &str, job: &str) -> bool {
     let (sid, job) = (sid.to_owned(), job.to_owned());
-    let held = svc.call_sync(b2, move |b, st| -> villa::Result<bool> {
+    let held = svc.call_sync(b2, move |_b, st| -> villa::Result<bool> {
         let Some(row) = st.revert_running_of(&sid)? else {
             return Ok(false);
         };
@@ -155,7 +155,7 @@ pub(crate) fn hold_patch(b2: &saman::Blocking, svc: &Service, sid: &str, job: &s
 
 /// The reverts that run now: their id and what the user chose (what a restart finishes).
 pub(crate) async fn running(svc: &Service) -> Vec<(i64, String)> {
-    match svc.call(|b, st| st.reverts_running()).await {
+    match svc.call(|_b, st| st.reverts_running()).await {
         Ok(Ok(rows)) => rows.into_iter().map(|r| (r.id, r.plan)).collect(),
         _ => Vec::new(),
     }
@@ -188,7 +188,7 @@ pub(crate) async fn row_of_op(svc: &Service, sid: &str, op: i64) -> Option<(i64,
         .ok()?
         .ok()??;
     let row = svc
-        .call(move |b, st| st.revert_row(id))
+        .call(move |_b, st| st.revert_row(id))
         .await
         .ok()?
         .ok()??;
