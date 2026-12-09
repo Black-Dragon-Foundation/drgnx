@@ -28,7 +28,11 @@ fn main() -> ExitCode {
     match result {
         Ok(code) => code,
         Err(e) => {
-            annall::err_line(&format!("xtask: {e}"));
+            // the detail says where (the file and line that stopped a fix, the stderr of a tool that failed)
+            match e.detail() {
+                Some(detail) => annall::err_line(&format!("xtask: {e}\n{detail}")),
+                None => annall::err_line(&format!("xtask: {e}")),
+            }
             ExitCode::from(2)
         }
     }
