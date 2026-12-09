@@ -236,9 +236,9 @@ pub trait Platform: Send + Sync {
     /// What job ID's CPU weight is set on; none: no weights on this platform.
     fn weight_unit(&self, id: &str) -> Option<String>;
     /// Sets the CPU weight of UNIT.
-    fn set_weight(&self, unit: &str, w: u32) -> villa::Result<()>;
+    fn set_weight(&self, b: &saman::Blocking, unit: &str, w: u32) -> villa::Result<()>;
     /// Sets the IO weight of UNIT (`IOWeight`); a platform with none says so once and does nothing.
-    fn set_io_weight(&self, _unit: &str, _w: u32) -> villa::Result<()> {
+    fn set_io_weight(&self, _b: &saman::Blocking, _unit: &str, _w: u32) -> villa::Result<()> {
         Ok(())
     }
     /// Caps job ID's IO at MBPS MiB/s (`io.max`), or lifts the cap (none).
@@ -250,13 +250,13 @@ pub trait Platform: Send + Sync {
     fn hand_key(&self, dir: &Path, name: &str, value: &[u8]) -> io::Result<()>;
     /// The pass that removes what this hub's attempts left under ROOT and on the machine (only OWNER's prefixed,
     /// labelled items), to run on a thread of its own: its `podman ps`, `systemctl` lists and removals may take
-    /// minutes on a busy machine, and the protocol loop (its pings) must not wait for them.
+    /// minutes on a busy machine, and the protocol loop (its pings) must not wait for them. The pass gets the token of
+    /// the thread it runs on.
     fn cleanup_pass(
         &self,
-        b: &saman::Blocking,
         root: &Path,
         owner: &cleanup::Owner,
-    ) -> Box<dyn FnOnce() + Send>;
+    ) -> Box<dyn FnOnce(&saman::Blocking) + Send>;
     /// The ladder's level from the kernel's own memory-pressure event (a Mac's), when the platform has one: it sets
     /// the ladder in place of PSI, and a kill it calls for is an eviction (the user's own load, not the runner's fault).
     /// None: the ladder reads the machine (`forseti::ladder_level`).

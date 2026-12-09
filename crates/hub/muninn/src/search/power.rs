@@ -23,8 +23,8 @@ pub fn root() -> std::path::PathBuf {
 
 /// On battery, by this platform's rule. ROOT is the sysfs root. On macOS only [`SYS`] means the machine (`pmset`):
 /// any other ROOT is a test's stand-in sysfs (`--test-power-root`), read by the sysfs rule there too, so the battery
-/// rows hold on a Mac as on Linux.
-pub fn on_battery(root: &Path) -> bool {
+/// rows hold on a Mac as on Linux. Both rules read files or run `pmset`, so the caller shows the token.
+pub fn on_battery(b: &saman::Blocking, root: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
         if root != Path::new(SYS) {
@@ -32,11 +32,13 @@ pub fn on_battery(root: &Path) -> bool {
         }
         crate::proc::Command::new("pmset")
             .args(["-g", "ps"])
-            .output()
+            .output(b)
             .is_ok_and(|o| pmset_on_battery(&String::from_utf8_lossy(&o.stdout)))
     }
     #[cfg(not(target_os = "macos"))]
     {
+        // the sysfs rule reads files: the token is shown for it, though its reads take none yet
+        _ = b;
         sysfs_on_battery(root)
     }
 }

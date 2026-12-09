@@ -275,7 +275,7 @@ impl Ctx {
 impl<W: Write + 'static> Serve<W> {
     /// One pump pass over every attempt no call holds, on its class (one pass at a time); CHECK_UNIT: the units are
     /// looked at this pass. The owner sends what it read ([`Serve::pumped`]).
-    pub(super) fn pump(&mut self, b2: &saman::Blocking, check_unit: bool) -> Next {
+    pub(super) fn pump(&mut self, _b: &saman::Blocking, check_unit: bool) -> Next {
         if self.running("pump") {
             return Next::Go;
         }
@@ -311,8 +311,8 @@ impl<W: Write + 'static> Serve<W> {
                     .map(|p| ctx.pump_one(b, p, check_unit))
                     .collect::<Vec<PumpOut>>()
             },
-            |s, done| match done {
-                Ok(outs) => s.pumped(b2, outs),
+            |s, b, done| match done {
+                Ok(outs) => s.pumped(b, outs),
                 Err(e) => {
                     // the pass never ran: its feeds are made again at the next one, from the log's start
                     annall::eline!("sleipnir serve: the pump: {e}");
@@ -361,7 +361,7 @@ impl<W: Write + 'static> Serve<W> {
 
     /// Attempt KEY ended and its log is all sent: its end on its class, then its rows and `finished`, and what an end
     /// sets off here (a cleanup, a disk event, a `ready`).
-    fn finish(&mut self, b2: &saman::Blocking, key: AttemptKey) -> Next {
+    fn finish(&mut self, _b: &saman::Blocking, key: AttemptKey) -> Next {
         if self.busy(&key) {
             return Next::Go;
         }
@@ -376,8 +376,8 @@ impl<W: Write + 'static> Serve<W> {
             "finish",
             Some(key),
             move |b| ctx.finish(b, &dir, &meta, pool),
-            move |s, done| match done {
-                Ok(f) => s.finished(b2, &k, f),
+            move |s, b, done| match done {
+                Ok(f) => s.finished(b, &k, f),
                 Err(e) => {
                     // the next pump finds it at its end again and tries once more
                     annall::eline!("sleipnir serve: {}'s end: {e}", k.0);

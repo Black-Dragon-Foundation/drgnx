@@ -284,7 +284,7 @@ impl<W: Write + 'static> Serve<W> {
             let (ctx, ours) = (self.ctx(), ours.to_vec());
             let (dir, mut meta) = (l.dir.clone(), l.meta.clone());
             let k = key.clone();
-            let work = move || {
+            let work = move |b: &saman::Blocking| {
                 let p = &ctx.platform;
                 let grown = admit::grow(
                     b,
@@ -317,7 +317,9 @@ impl<W: Write + 'static> Serve<W> {
                     }
                 }
             };
-            let then = move |s: &mut Serve<W>, done: villa::Result<Option<(u64, u64)>>| {
+            let then = move |s: &mut Serve<W>,
+                             _b: &saman::Blocking,
+                             done: villa::Result<Option<(u64, u64)>>| {
                 match done {
                     Ok(Some((to, delta))) => {
                         if let Some(l) = s.live.get_mut(&k) {
@@ -351,7 +353,7 @@ impl<W: Write + 'static> Serve<W> {
             "offer",
             Some(key),
             move |b| ctx.offer(b, o),
-            move |s, done| match done {
+            move |s, _b, done| match done {
                 Ok(out) => s.offered(out),
                 // the class is full: the hub hears so and offers it again
                 Err(e) => s.refuse(r, e.to_string()),

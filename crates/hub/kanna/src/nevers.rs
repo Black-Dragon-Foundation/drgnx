@@ -199,9 +199,9 @@ impl NeverSetWatch {
 
     /// On a Mac, reads podman machine's control ports again ([`machine_ports`] over `podman machine inspect` and the
     /// machine's config file); a failed read keeps the last ports.  Elsewhere nothing.
-    pub fn read_machine(&self) {
+    pub async fn read_machine(&self) {
         #[cfg(target_os = "macos")]
-        if let Ok(ports) = read_machine_ports() {
+        if let Ok(ports) = read_machine_ports().await {
             self.set_machine_ports(ports);
         }
     }
@@ -225,7 +225,7 @@ impl NeverSetWatch {
             MACHINE_EVERY,
         );
         loop {
-            self.read_machine();
+            self.read_machine().await;
             due.next().await;
         }
     }
@@ -265,11 +265,12 @@ pub fn machine_ports(
 
 /// `podman machine inspect` of the default machine and its config file (`<ConfigDir.Path>/<Name>.json`), read now.
 #[cfg(target_os = "macos")]
-fn read_machine_ports() -> Result<Vec<u16>, String> {
+async fn read_machine_ports() -> Result<Vec<u16>, String> {
     let out = crate::proc::Command::new("podman")
         .args(["machine", "inspect"])
         .stdin(std::process::Stdio::null())
-        .output()
+        .output_async()
+        .await
         .map_err(|e| format!("podman machine inspect: {e}"))?;
     let all: serde_json::Value =
         serde_json::from_slice(&out.stdout).map_err(|e| format!("podman machine inspect: {e}"))?;
@@ -328,7 +329,7 @@ mod tests {
     #[ignore = "a Mac with podman machine"]
     fn the_machines_ports_are_held() {
         let w = NeverSetWatch::default();
-        w.read_machine();
+        saman::block_on_current(w.read_machine());
         let held = w.shared().read().unwrap().loopback_ports.clone();
         assert!(held.len() >= 2, "{held:?}");
     }

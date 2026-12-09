@@ -298,7 +298,7 @@ impl<W: Write + 'static> Serve<W> {
             "start",
             Some(key.clone()),
             move |b| ctx.start(b, job),
-            move |s, done| match done {
+            move |s, _b, done| match done {
                 Ok(Started::Parked(mut prep, frame)) => {
                     // what the attempt holds is in its record already, so a cancel or an end while it waits lets go
                     if let Some(l) = s.live.get_mut(&key) {
@@ -338,7 +338,7 @@ impl<W: Write + 'static> Serve<W> {
                     // what the parked attempt held goes with its end
                     drop(prep);
                 },
-                move |s, done| {
+                move |s, _b, done| {
                     if let Err(e) = done {
                         annall::eline!("sleipnir serve: {}'s skip: {e}", k.0);
                     }
@@ -388,7 +388,7 @@ impl<W: Write + 'static> Serve<W> {
             "launch",
             Some((r.job.clone(), r.attempt)),
             move |b| ctx.launch(b, p),
-            move |s, done| match done {
+            move |s, _b, done| match done {
                 Ok(l) => s.launched(&r, l),
                 Err(e) => s.refused_start(&r, &e),
             },

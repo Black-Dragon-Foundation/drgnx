@@ -286,11 +286,16 @@ mod tests {
             d.path().join("bin/v1/sleipnir"),
             d.path().join("bin/v2/sleipnir"),
         );
-        let dir = ensure_shim(d.path(), &a).unwrap();
+        let shim = |exe: &std::path::Path| {
+            saman::entry(|t| ensure_shim(t, d.path(), exe))
+                .unwrap()
+                .unwrap()
+        };
+        let dir = shim(&a);
         assert_eq!(dir, d.path().join("bin/brew-shim"));
         assert_eq!(std::fs::read_link(dir.join("brew")).unwrap(), a);
-        ensure_shim(d.path(), &a).unwrap();
-        ensure_shim(d.path(), &b).unwrap();
+        shim(&a);
+        shim(&b);
         assert_eq!(std::fs::read_link(dir.join("brew")).unwrap(), b);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     }

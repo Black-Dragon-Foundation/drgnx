@@ -158,7 +158,7 @@ pub fn carry_out(
                     // what the filesystem gives back is the `df` delta around the removal, not the item's measured
                     // size (on btrfs `st_blocks` counts shared extents twice)
                     let before = last.take().or_else(|| df().ok());
-                    match remove_one(b2, reg, &e.id, e, &remove_image) {
+                    match remove_one(b2, reg, &e.id, e, &|id| remove_image(b2, id)) {
                         Ok(()) => {
                             let after = df().ok();
                             freed = before

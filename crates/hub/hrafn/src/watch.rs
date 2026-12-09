@@ -395,8 +395,8 @@ mod host {
         gitdir: PathBuf,
         /// Directories git ignores (absolute), from one `ls-files --others --ignored --directory`.
         ignored: HashSet<PathBuf>,
-        /// Whether git ignores a directory that appeared since (checked by path).
-        check: Box<dyn Fn(&Path) -> bool + Send>,
+        /// Whether git ignores a directory that appeared since (checked by path, with the watcher thread's token).
+        check: Box<dyn Fn(&saman::Blocking, &Path) -> bool + Send>,
         watched: HashSet<PathBuf>,
         /// The repository's common git dir when it is not the gitdir (a linked worktree's): its own narrow part
         /// (`packed-refs`) and its `refs/` tree are watched too, so a branch that moves in another tree is seen.
@@ -410,7 +410,7 @@ mod host {
             root: &Path,
             gitdir: &Path,
             ignored: &[String],
-            check: Box<dyn Fn(&Path) -> bool + Send>,
+            check: Box<dyn Fn(&saman::Blocking, &Path) -> bool + Send>,
         ) -> Walker<A> {
             Walker {
                 adder,
@@ -476,7 +476,11 @@ mod host {
 
         /// A directory appeared at DIR (created or moved in): watch it and what is under it unless git ignores it.
         /// Returns the files already inside (they were written before the watch existed).
-        pub fn created(&mut self, dir: &Path) -> Result<Vec<PathBuf>, AddError> {
+        pub fn created(
+            &mut self,
+            b: &saman::Blocking,
+            dir: &Path,
+        ) -> Result<Vec<PathBuf>, AddError> {
             let mut files = Vec::new();
             if self.watched.contains(dir) {
                 return Ok(files);
@@ -485,7 +489,7 @@ mod host {
                 if self.in_refs(dir) {
                     self.tree(dir, &mut files)?;
                 }
-            } else if dir.starts_with(&self.root) && !self.skip(dir) && !(self.check)(dir) {
+            } else if dir.starts_with(&self.root) && !self.skip(dir) && !(self.check)(b, dir) {
                 self.tree(dir, &mut files)?;
             }
             Ok(files)
@@ -728,7 +732,7 @@ mod inotify_backend {
             });
             let stop = Arc::new(AtomicBool::new(false));
             let (s, st) = (shared.clone(), stop.clone());
-            saman::spawn_thread("hrafn:watch", move |_b| read_loop(ino, &s, &st))
+            saman::spawn_thread("hrafn:watch", move |b| read_loop(b, ino, &s, &st))
                 .map_err(std::io::Error::other)?;
             Ok(InotifyWatch {
                 rx: Mutex::new(Some(rx)),
@@ -780,9 +784,10 @@ mod inotify_backend {
 
         fn add_tree(&self, b: &saman::Blocking, spec: TreeSpec) -> Result<(), AddError> {
             self.remove_tree(&spec.key);
-            let ignored = ignored_dirs(&spec.root);
+            let ignored = ignored_dirs(b, &spec.root);
             let root = spec.root.clone();
-            let check = Box::new(move |d: &Path| {
+            // runs on the watcher's thread, with its token
+            let check = Box::new(move |b: &saman::Blocking, d: &Path| {
                 d.strip_prefix(&root)
                     .ok()
                     .is_some_and(|rel| crate::files::is_ignored_dir(b, &root, rel))
@@ -829,7 +834,7 @@ mod inotify_backend {
         }
     }
 
-    fn read_loop(mut ino: Inotify, s: &Arc<Shared>, stop: &AtomicBool) {
+    fn read_loop(b: &saman::Blocking, mut ino: Inotify, s: &Arc<Shared>, stop: &AtomicBool) {
         let fd = ino.as_raw_fd();
         let mut buf = vec![0u8; 64 * 1024];
         while !stop.load(Ordering::Relaxed) {
@@ -858,13 +863,13 @@ mod inotify_backend {
                     .cloned();
                 let raw = classify(ev.mask, dir.as_deref(), ev.name);
                 if let Some(raw) = raw {
-                    handle(s, raw);
+                    handle(b, s, raw);
                 }
             }
         }
     }
 
-    fn handle(s: &Shared, raw: Raw) {
+    fn handle(b: &saman::Blocking, s: &Shared, raw: Raw) {
         match raw {
             Raw::Overflow => {
                 saman::delivered(s.tx.send(WatchEvent::Overflow), "watch event");
@@ -880,17 +885,17 @@ mod inotify_backend {
                     saman::delivered(s.tx.send(e), "watch event");
                 }
             }
-            Raw::DirCreated(dir) => created(s, &dir),
+            Raw::DirCreated(dir) => created(b, s, &dir),
         }
     }
 
     /// A directory appeared: the tree that owns it (the one with the longest matching root) watches it, and the
     /// files already inside are reported as written.  A new directory under the common git dir's `refs/` is every
     /// linked tree's that watches the common refs.
-    fn created(s: &Shared, dir: &Path) {
+    fn created(b: &saman::Blocking, s: &Shared, dir: &Path) {
         let mut trees = lock(&s.trees);
         for t in trees.iter_mut().filter(|t| t.walker.wants(dir)) {
-            match t.walker.created(dir) {
+            match t.walker.created(b, dir) {
                 Ok(files) => {
                     let mut router = lock(&s.router);
                     for f in files {
@@ -923,7 +928,7 @@ mod inotify_backend {
             });
         let Some(t) = best else { return };
         let key = t.spec.key.clone();
-        match t.walker.created(dir) {
+        match t.walker.created(b, dir) {
             Ok(files) => {
                 let mut router = lock(&s.router);
                 for f in files {
@@ -1014,8 +1019,8 @@ mod macos {
             }
         }
 
-        fn add_tree(&self, _b: &saman::Blocking, spec: TreeSpec) -> Result<(), AddError> {
-            let skip = ignored_dirs(&spec.root);
+        fn add_tree(&self, b: &saman::Blocking, spec: TreeSpec) -> Result<(), AddError> {
+            let skip = ignored_dirs(b, &spec.root);
             let (mut w, mut ig, mut r) = (
                 saman::lock(&self.watcher),
                 saman::lock(&self.ignored),
@@ -1123,7 +1128,7 @@ mod tests {
             root,
             &root.join(".git"),
             &ig,
-            Box::new(move |d| {
+            Box::new(move |_b, d| {
                 let rel = d.strip_prefix(&r).unwrap().to_string_lossy().into_owned();
                 ig2.iter().any(|i| rel.starts_with(i.trim_end_matches('/')))
             }),
@@ -1199,7 +1204,7 @@ mod tests {
             &root,
             &common.join("worktrees/wt"),
             &[],
-            Box::new(|_| false),
+            Box::new(|_, _| false),
         )
         .with_common(&common);
         w.seed().unwrap();

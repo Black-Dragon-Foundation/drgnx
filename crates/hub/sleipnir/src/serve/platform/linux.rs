@@ -354,6 +354,7 @@ impl Platform for LinuxPlatform {
         };
         // the job's slice throttles past its reservation and is killed at its cap, whatever runs in it (§3 #3)
         slices::set(
+            b,
             &slice,
             &slices::job_props(meta.grant.reserve_mib, meta.grant.mem_cap_mib),
         )?;
@@ -737,12 +738,12 @@ impl Platform for LinuxPlatform {
         self.slice_of(id).ok()
     }
 
-    fn set_weight(&self, unit: &str, w: u32) -> villa::Result<()> {
-        resize::set_weight(unit, w)
+    fn set_weight(&self, b: &saman::Blocking, unit: &str, w: u32) -> villa::Result<()> {
+        resize::set_weight(b, unit, w)
     }
 
-    fn set_io_weight(&self, unit: &str, w: u32) -> villa::Result<()> {
-        crate::linux::slices::set(unit, &[("IOWeight", w.to_string())])
+    fn set_io_weight(&self, b: &saman::Blocking, unit: &str, w: u32) -> villa::Result<()> {
+        crate::linux::slices::set(b, unit, &[("IOWeight", w.to_string())])
     }
 
     fn io_cap(&self, b: &saman::Blocking, id: &str, mbps: Option<f64>) -> villa::Result<()> {
@@ -820,17 +821,16 @@ impl Platform for LinuxPlatform {
 
     fn cleanup_pass(
         &self,
-        b: &saman::Blocking,
         root: &Path,
         owner: &cleanup::Owner,
-    ) -> Box<dyn FnOnce() + Send> {
+    ) -> Box<dyn FnOnce(&saman::Blocking) + Send> {
         let (prefix, hub_id, root) = (self.prefix.clone(), self.hub_id.clone(), root.to_path_buf());
         let owner = cleanup::OwnerBuf::of(owner);
-        Box::new(move || {
+        Box::new(move |b| {
             let seen = cleanup::Seen {
                 containers: cleanup::containers(b, &prefix, &hub_id),
-                units: cleanup::units(&prefix),
-                folders: attempts::scan(&root, &unit::active),
+                units: cleanup::units(b, &prefix),
+                folders: attempts::scan(&root, &|u| unit::active(b, u)),
                 slices: cleanup::slices(b, crate::serve::SLICE_ROOT),
             };
             cleanup::apply(b, &cleanup::plan(&owner.owner(), &seen));

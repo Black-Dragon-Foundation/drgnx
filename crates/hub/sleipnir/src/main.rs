@@ -277,7 +277,16 @@ fn tools(root: &str, pins: &[&str]) -> ExitCode {
         return ExitCode::from(2);
     };
     let pins: Vec<String> = pins.iter().map(|p| p.to_string()).collect();
-    let outcomes = tools::install(&mise, root, sleipnir::darwin::sandbox::PATH, &pins);
+    // a step of its own process: no runtime owns this thread
+    let outcomes = match saman::entry(|b| {
+        tools::install(b, &mise, root, sleipnir::darwin::sandbox::PATH, &pins)
+    }) {
+        Ok(o) => o,
+        Err(e) => {
+            annall::eline!("sleipnir tools: {e}");
+            return ExitCode::from(2);
+        }
+    };
     let features = tools::features(&tools::installed(root));
     annall::oline!(
         "{}",
@@ -378,9 +387,16 @@ fn job_exec(dir: &std::path::Path) -> ExitCode {
                 .as_ref()
                 .err()
                 .map(|e| format!("the job's proxy: {e}"));
-            sleipnir::darwin::jobexec::run_with(dir, &spec, setup);
+            // job-exec's own process: no runtime owns this thread, so it shows the token
+            let ran = saman::entry(|b| sleipnir::darwin::jobexec::run_with(b, dir, &spec, setup));
             drop(proxy);
-            ExitCode::SUCCESS
+            match ran {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(e) => {
+                    annall::eline!("sleipnir job-exec: {}: {e}", dir.display());
+                    ExitCode::from(2)
+                }
+            }
         }
         Err(e) => {
             annall::eline!("sleipnir job-exec: {}: {e}", dir.display());

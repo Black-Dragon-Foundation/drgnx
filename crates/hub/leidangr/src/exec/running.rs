@@ -160,7 +160,7 @@ impl Inner {
                 &caps.pins,
                 &reference,
                 &dir.join("log"),
-                net::job_web(self.hooks.nevers.as_ref()),
+                net::job_web(self.hooks.nevers.as_ref()).await,
                 keyed.map(|k| {
                     Arc::new(keys::Source(k.keys.clone())) as Arc<dyn ferja::owner::KeySource>
                 }),

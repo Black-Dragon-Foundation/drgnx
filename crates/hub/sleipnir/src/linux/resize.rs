@@ -153,8 +153,8 @@ pub fn weights(running: &[(String, Priority)], waiting_p12: bool) -> Vec<(String
 }
 
 /// Sets UNIT's CPU weight for this boot.
-pub fn set_weight(unit: &str, weight: u32) -> villa::Result<()> {
-    slices::set(unit, &[("CPUWeight", weight.to_string())])
+pub fn set_weight(b: &saman::Blocking, unit: &str, weight: u32) -> villa::Result<()> {
+    slices::set(b, unit, &[("CPUWeight", weight.to_string())])
 }
 
 fn podman(b: &saman::Blocking, args: &[&str]) -> villa::Result<String> {
@@ -233,7 +233,7 @@ pub fn apply(b: &saman::Blocking, r: &Resize) -> villa::Result<()> {
         }
     }
     let m = format!("{}M", r.to_mib);
-    let scope_cap = || slices::set(&scope, &[("MemoryMax", m.clone())]);
+    let scope_cap = || slices::set(b, &scope, &[("MemoryMax", m.clone())]);
     let container_cap = || {
         podman(
             b,

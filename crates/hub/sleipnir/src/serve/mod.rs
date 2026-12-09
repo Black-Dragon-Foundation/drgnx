@@ -565,7 +565,10 @@ pub use frame_loop::{run, run_on, start_log};
 impl<W: Write + 'static> Drop for Serve<W> {
     fn drop(&mut self) {
         self.events = None;
-        self.resume_all(false);
+        // the owner's thread, which no runtime owns, drops it
+        if let Err(e) = saman::entry(|b| self.resume_all(b, false)) {
+            annall::eline!("sleipnir serve: the paused jobs cannot go on here: {e}");
+        }
         self.calls.shut();
     }
 }
@@ -746,7 +749,7 @@ impl<W: Write + 'static> Serve<W> {
             "island",
             None,
             move |b| platform.island(b, on.as_deref()),
-            |s, done| {
+            |s, _b, done| {
                 if let Err(e) = done.and_then(|set| set) {
                     annall::eline!("sleipnir serve: the timing island: {e}");
                     // not set: the next tick tries again
@@ -898,7 +901,7 @@ impl<W: Write + 'static> Serve<W> {
         }
     }
 
-    fn hello(&mut self, b2: &saman::Blocking, version: u32, hub_id: &str) -> Next {
+    fn hello(&mut self, _b: &saman::Blocking, version: u32, hub_id: &str) -> Next {
         if hub_id != self.cfg.hub_id {
             self.send(&Frame::Bye {
                 why: format!("this serve is hub {}'s, not {hub_id}'s", self.cfg.hub_id),
@@ -923,8 +926,8 @@ impl<W: Write + 'static> Serve<W> {
                 boot_id: ctx.platform.boot_id(),
                 linger: ctx.platform.survives_link(b),
             },
-            |s, done| match done {
-                Ok(h) => s.helloed(b2, h),
+            |s, b, done| match done {
+                Ok(h) => s.helloed(b, h),
                 Err(e) => {
                     s.send(&Frame::Bye {
                         why: format!("the hello: {e}"),
@@ -992,7 +995,7 @@ impl<W: Write + 'static> Serve<W> {
                     mem_available_mib,
                 }
             },
-            |s, done| match done {
+            |s, _b, done| match done {
                 Ok(f) => s.send(&f),
                 Err(e) => {
                     annall::eline!("sleipnir serve: the probe: {e}");
@@ -1013,7 +1016,7 @@ impl<W: Write + 'static> Serve<W> {
 
     /// `ready`: the machine read on its class ([`work::Ctx::sample`]), then the ladder, the grows, the jobserver, the
     /// weights and the IO steps of that read, and the frame. One read at a time.
-    fn ready(&mut self, b2: &saman::Blocking) -> Next {
+    fn ready(&mut self, _b: &saman::Blocking) -> Next {
         self.last_ready = Instant::now();
         if self.running("ready") {
             return Next::Go;
@@ -1041,8 +1044,8 @@ impl<W: Write + 'static> Serve<W> {
             "ready",
             None,
             move |b| ctx.sample(b, &started, near),
-            |s, done| match done {
-                Ok(sample) => s.readied(b2, sample),
+            |s, b, done| match done {
+                Ok(sample) => s.readied(b, sample),
                 Err(e) => {
                     annall::eline!("sleipnir serve: the machine read: {e}");
                     Next::Go
@@ -1142,7 +1145,7 @@ impl<W: Write + 'static> Serve<W> {
             move |b| platform.unpause(b, &job),
             {
                 let id = id.to_string();
-                move |s, done| {
+                move |s, _b, done| {
                     match done.and_then(|u| u) {
                         Ok(()) => s.mark(&id, "resumed", ""),
                         Err(e) => annall::eline!("sleipnir serve: {e}"),
@@ -1173,7 +1176,7 @@ impl<W: Write + 'static> Serve<W> {
                 note("paused mark", jobexec::disturbed(&dir, "paused"));
                 platform.pause(b, &job)
             },
-            move |s, done| {
+            move |s, _b, done| {
                 match done.and_then(|p| p) {
                     Ok(()) => {
                         annall::eline!("sleipnir serve: the ladder pauses {id}");
@@ -1217,8 +1220,8 @@ impl<W: Write + 'static> Serve<W> {
                 &calls::CONTROL,
                 "weight",
                 None,
-                move |_b| platform.set_weight(&u, w),
-                move |s, done| {
+                move |b| platform.set_weight(b, &u, w),
+                move |s, _b, done| {
                     if let Err(e) = done.and_then(|d| d) {
                         annall::eline!("sleipnir serve: {e}");
                         s.weights.remove(&unit);
@@ -1253,7 +1256,7 @@ impl<W: Write + 'static> Serve<W> {
                 }
                 ctx.kill(b, &dir, &job, &why)
             },
-            move |s, done| {
+            move |s, _b, done| {
                 match done {
                     Ok(()) => s.mark(&id, "killed", &reason),
                     Err(e) => annall::eline!("sleipnir serve: the kill of {id}: {e}"),
@@ -1267,7 +1270,7 @@ impl<W: Write + 'static> Serve<W> {
     /// in it (its pack says `jobserver`); the starts that come meanwhile wait for it too. Then sized by a `ready` read at
     /// once, then on every `ready` ([`Serve::jobserver_tick`]). A pool that can't be made is said, and its starts go
     /// without it.
-    fn jobserver_open(&mut self, b2: &saman::Blocking, r: JobRef, ask: launch::StartAsk) -> Next {
+    fn jobserver_open(&mut self, _b: &saman::Blocking, r: JobRef, ask: launch::StartAsk) -> Next {
         if let JobPool::Opening(waiting) = &mut self.jobserver {
             waiting.push((r, ask));
             return Next::Go;
@@ -1284,7 +1287,7 @@ impl<W: Write + 'static> Serve<W> {
             "jobserver-open",
             None,
             move |_b| crate::linux::jobserver::Pool::open(&dir, alive),
-            |s, done| {
+            |s, b, done| {
                 let waiting = match std::mem::replace(&mut s.jobserver, JobPool::Closed) {
                     JobPool::Opening(w) => w,
                     _ => vec![],
@@ -1298,7 +1301,7 @@ impl<W: Write + 'static> Serve<W> {
                         );
                         // sized by the machine as read now (a `ready`), never by a read on the loop
                         s.last_ready = Instant::now();
-                        if s.ready(b2) == Next::Stop {
+                        if s.ready(b) == Next::Stop {
                             return Next::Stop;
                         }
                         Some(fifo)
@@ -1371,7 +1374,7 @@ impl<W: Write + 'static> Serve<W> {
             "jobserver",
             None,
             move |_b| saman::lock(&pool).set_target(n),
-            |_, done| {
+            |_, _b, done| {
                 if let Err(e) = done.and_then(|set| set) {
                     annall::eline!("sleipnir serve: {e}");
                 }
@@ -1386,7 +1389,7 @@ impl<W: Write + 'static> Serve<W> {
     /// (UNITS: what each job's weights are set on).
     fn io_tick(
         &mut self,
-        b: &saman::Blocking,
+        _b: &saman::Blocking,
         m: &forseti::MachineState,
         units: &BTreeMap<String, String>,
     ) {
@@ -1405,8 +1408,8 @@ impl<W: Write + 'static> Serve<W> {
             // tried: a platform without weights is said once, not at every `ready`
             self.io_weights.insert(unit.clone(), w);
             let platform = self.platform.clone();
-            self.control("io-weight", move || {
-                if let Err(e) = platform.set_io_weight(&unit, w) {
+            self.control("io-weight", move |b| {
+                if let Err(e) = platform.set_io_weight(b, &unit, w) {
                     annall::eline!("sleipnir serve: {e}");
                 }
             });
@@ -1443,9 +1446,9 @@ impl<W: Write + 'static> Serve<W> {
                         None,
                         {
                             let id = job.0.clone();
-                            move || platform.io_cap(b, &id, Some(mbps))
+                            move |b: &saman::Blocking| platform.io_cap(b, &id, Some(mbps))
                         },
-                        move |s, done| {
+                        move |s, _b, done| {
                             match done.and_then(|c| c) {
                                 Ok(()) => annall::eline!(
                                     "sleipnir serve: IO pressure caps {job} at {mbps:.0} MiB/s"
@@ -1461,7 +1464,7 @@ impl<W: Write + 'static> Serve<W> {
                 }
                 forseti::io::IoStep::Lift(job) => {
                     self.io_capped.retain(|j| *j != job);
-                    self.control("io-lift", move || {
+                    self.control("io-lift", move |b| {
                         if let Err(e) = platform.io_cap(b, &job.0, None) {
                             annall::eline!("sleipnir serve: {e}");
                         }
@@ -1472,8 +1475,12 @@ impl<W: Write + 'static> Serve<W> {
     }
 
     /// WORK on the control class as the call LABEL, holding no attempt: a change whose end only says what failed.
-    fn control(&mut self, label: &'static str, work: impl FnOnce() + Send + 'static) {
-        self.call(&calls::CONTROL, label, None, work, move |_, done| {
+    fn control(
+        &mut self,
+        label: &'static str,
+        work: impl FnOnce(&saman::Blocking) + Send + 'static,
+    ) {
+        self.call(&calls::CONTROL, label, None, work, move |_, _b, done| {
             if let Err(e) = done {
                 annall::eline!("sleipnir serve: `{label}`: {e}");
             }
@@ -1512,14 +1519,14 @@ impl<W: Write + 'static> Serve<W> {
             Some(key.clone()),
             {
                 let r = r.clone();
-                move || {
+                move |_b: &saman::Blocking| {
                     attempts::read_meta(&dir)
                         .ok()
                         .filter(|m| m.hub_id == hub_id && m.r == r)
                         .map(|m| (dir, m))
                 }
             },
-            move |s, done| match done {
+            move |s, _b, done| match done {
                 Ok(Some((dir, meta))) => {
                     s.live.entry(key).or_insert(Live::new(dir, meta));
                     s.attached(&r, offset)
@@ -1576,7 +1583,7 @@ impl<W: Write + 'static> Serve<W> {
                 ctx.unreserve(&meta.r);
                 ctx.write_result(&dir, &meta, Verdict::Cancelled);
             },
-            move |s, done| {
+            move |s, _b, done| {
                 if let Err(e) = done {
                     annall::eline!("sleipnir serve: {}'s cancel: {e}", k.0);
                 }
@@ -1600,7 +1607,7 @@ impl<W: Write + 'static> Serve<W> {
             Some(key.clone()),
             {
                 let r = r.clone();
-                move || match attempts::read_meta(&dir) {
+                move |_b: &saman::Blocking| match attempts::read_meta(&dir) {
                     Ok(meta) if meta.hub_id == hub_id && meta.r == r => {
                         note_mark(&dir, COLLECTED);
                         true
@@ -1608,10 +1615,10 @@ impl<W: Write + 'static> Serve<W> {
                     _ => false,
                 }
             },
-            move |s, done| match done {
+            move |s, b, done| match done {
                 Ok(true) => {
                     s.live.remove(&key);
-                    s.cleanup();
+                    s.cleanup(b);
                     Next::Go
                 }
                 Ok(false) => {
@@ -1691,7 +1698,7 @@ impl<W: Write + 'static> Serve<W> {
                     })
                     .collect::<Vec<Key>>()
             },
-            move |s, done| {
+            move |s, _b, done| {
                 match done {
                     Ok(left) => {
                         if let Some(l) = s.live.get_mut(&k) {
@@ -1708,7 +1715,7 @@ impl<W: Write + 'static> Serve<W> {
 
     /// A cleanup pass ([`Platform::cleanup_pass`]), on a thread of its own when the loop has its events: one at a time,
     /// and one asked for while a pass runs runs when that one ends ([`Event::Cleaned`]).
-    fn cleanup(&mut self, b2: &saman::Blocking) {
+    fn cleanup(&mut self, b: &saman::Blocking) {
         if self.cleaning {
             self.clean_again = true;
             return;
@@ -1717,11 +1724,11 @@ impl<W: Write + 'static> Serve<W> {
             hub_id: &self.cfg.hub_id,
             prefix: &self.cfg.prefix,
         };
-        let pass = self.platform.cleanup_pass(b2, &self.cfg.root, &owner);
+        let pass = self.platform.cleanup_pass(&self.cfg.root, &owner);
         match self.events.clone() {
             Some(tx) => {
-                let started = saman::spawn_thread("serve-cleanup", move |_b| {
-                    pass();
+                let started = saman::spawn_thread("serve-cleanup", move |b| {
+                    pass(b);
                     saman::delivered(tx.send(Event::Cleaned), "cleanup end");
                 });
                 match started {
@@ -1729,7 +1736,7 @@ impl<W: Write + 'static> Serve<W> {
                     Err(e) => annall::eline!("sleipnir serve: serve-cleanup: {e}"),
                 }
             }
-            None => pass(),
+            None => pass(b),
         }
     }
 
@@ -1771,7 +1778,7 @@ impl<W: Write + 'static> Serve<W> {
                 eitri::replace_file(std::path::Path::new(&path), AsRef::<[u8]>::as_ref(&body))
                     .map_err(|e| format!("{}: {e}", path.display()))
             },
-            |s, done| {
+            |s, _b, done| {
                 if let Err(e) = done.map_err(|e| e.to_string()).and_then(|w| w) {
                     annall::eline!("sleipnir serve: the heartbeat {e}");
                     s.heartbeat_written = None;
@@ -1806,7 +1813,7 @@ impl<W: Write + 'static> Serve<W> {
                     read(crate::watchdog::IDLE),
                 )
             },
-            |s, done| match done {
+            |s, _b, done| match done {
                 Ok((preempting, idle)) => s.watchdog_said(preempting, idle),
                 Err(e) => {
                     annall::eline!("sleipnir serve: the watchdog's files: {e}");

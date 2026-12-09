@@ -217,8 +217,8 @@ pub fn slices(b: &saman::Blocking, root: &str) -> Option<HashSet<String>> {
 }
 
 /// Our prefix's units, loaded or not.
-pub fn units(prefix: &str) -> Vec<Unit> {
-    crate::linux::unit::list(&format!("{prefix}-"))
+pub fn units(b: &saman::Blocking, prefix: &str) -> Vec<Unit> {
+    crate::linux::unit::list(b, &format!("{prefix}-"))
         .into_iter()
         .map(|u| Unit {
             active: matches!(u.active.as_str(), "active" | "activating" | "reloading"),

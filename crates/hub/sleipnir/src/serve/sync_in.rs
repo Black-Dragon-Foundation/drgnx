@@ -188,7 +188,7 @@ impl<W: Write + 'static> Serve<W> {
             "sync-need",
             Some(key.clone()),
             move |b| need(b, &root, &s).map_err(|e| e.to_string()),
-            move |s, done| match done.map_err(|e| e.to_string()).and_then(|n| n) {
+            move |s, _b, done| match done.map_err(|e| e.to_string()).and_then(|n| n) {
                 Ok((blobs, commit, refs)) => s.send(&Frame::SyncNeed {
                     r,
                     blobs,
@@ -221,7 +221,7 @@ impl<W: Write + 'static> Serve<W> {
             "blob",
             Some(key),
             move |_b| put_blob(&root, &sha, offset, total, &bytes).map_err(|e| e.to_string()),
-            move |_, done| {
+            move |_, _b, done| {
                 if let Err(e) = done.map_err(|e| e.to_string()).and_then(|k| k) {
                     annall::eline!("sleipnir serve: {job}'s blob: {e}");
                 }
@@ -260,7 +260,7 @@ impl<W: Write + 'static> Serve<W> {
             "bundle",
             Some(key.clone()),
             move |b| bundle_chunk(b, &root, &repo, rx, (offset, total, sha), &bytes),
-            move |s, done| match done {
+            move |s, _b, done| match done {
                 Ok(c) => {
                     if let Some(l) = s.live.get_mut(&key) {
                         l.bundle = c.rx;
@@ -322,7 +322,7 @@ impl<W: Write + 'static> Serve<W> {
                     .and_then(|m| m.fetch_origin(b, &url, cred))
                     .map_err(|e| e.to_string())
             },
-            move |s, done| s.fetched(&r, done.map_err(|e| e.to_string()).and_then(|f| f)),
+            move |s, _b, done| s.fetched(&r, done.map_err(|e| e.to_string()).and_then(|f| f)),
         )
     }
 
@@ -362,7 +362,7 @@ impl<W: Write + 'static> Serve<W> {
             "setup-failed",
             Some(key.clone()),
             move |_b| ctx.setup_failed(&dir, &meta, &why, infra::SETUP),
-            move |s, done| {
+            move |s, _b, done| {
                 if let Err(e) = done {
                     annall::eline!("sleipnir serve: {}'s end: {e}", k.0);
                 }

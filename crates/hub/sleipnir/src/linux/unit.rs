@@ -150,19 +150,22 @@ pub struct UnitStatus {
 }
 
 /// Our units whose names start with PREFIX, loaded or not.
-pub fn list(prefix: &str) -> Vec<UnitStatus> {
+pub fn list(b: &saman::Blocking, prefix: &str) -> Vec<UnitStatus> {
     if !plain(prefix) {
         return vec![];
     }
     let pattern = format!("{prefix}*");
-    let Ok(out) = run::systemctl(&[
-        "list-units",
-        "--all",
-        "--plain",
-        "--no-legend",
-        "--full",
-        &pattern,
-    ]) else {
+    let Ok(out) = run::systemctl(
+        b,
+        &[
+            "list-units",
+            "--all",
+            "--plain",
+            "--no-legend",
+            "--full",
+            &pattern,
+        ],
+    ) else {
         return vec![];
     };
     parse_list(&String::from_utf8_lossy(&out.stdout))

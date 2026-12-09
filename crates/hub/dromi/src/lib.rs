@@ -274,8 +274,8 @@ pub fn to_draugr(inv: Invocation) -> draugr::Spec {
 /// The macOS facts for the Seatbelt profile: the active developer dir behind xcode-select's root-owned link, by true
 /// name (an Xcode under `/Applications` too, though draugr refuses its git), or none.
 #[cfg(target_os = "macos")]
-pub fn mac_context() -> gleipnir::sbpl::MacContext {
-    let developer_dir = draugr::git::developer_dir()
+pub fn mac_context(b: &saman::Blocking) -> gleipnir::sbpl::MacContext {
+    let developer_dir = draugr::git::developer_dir(b)
         .ok()
         .and_then(|d| std::fs::canonicalize(d).ok());
     gleipnir::sbpl::MacContext {
@@ -468,7 +468,15 @@ mod run {
 
     async fn run_in(a: &SandboxRunArgs) -> Outcome {
         // `_hub`: the hub's end of a `--browser-probe` run's socketpair, held until the run is over.
-        let (prepared, _hub) = match prepare(a) {
+        // the developer dir is read from files: on the FS class, never this task's thread
+        #[cfg(target_os = "macos")]
+        let mac = saman::blocking::FS
+            .run("dromi-mac-context", |b| mac_context(b))
+            .await
+            .unwrap_or_default();
+        #[cfg(not(target_os = "macos"))]
+        let mac = gleipnir::sbpl::MacContext::default();
+        let (prepared, _hub) = match prepare(a, mac) {
             Ok(p) => p,
             Err(r) => {
                 return Outcome {
@@ -566,11 +574,11 @@ mod run {
     /// to the sandbox, the hub's end is returned.
     fn prepare(
         a: &SandboxRunArgs,
+        mac: gleipnir::sbpl::MacContext,
     ) -> Result<(Prepared, Option<std::os::unix::net::UnixStream>), Refusal> {
         let helper = helper().map_err(|e| setup(format!("the helper's own path: {e}")))?;
-        let sandbox = Sandbox::detect(a.tier, helper, a.bwrap.clone())?;
-        #[cfg(target_os = "macos")]
-        let sandbox = sandbox.with_mac(mac_context());
+        // MAC: the macOS facts [`mac_context`] read (none elsewhere)
+        let sandbox = Sandbox::detect(a.tier, helper, a.bwrap.clone())?.with_mac(mac);
         let text = eitri::fs::read_to_string(&a.spec).map_err(|e| Refusal {
             rule: Rule::Malformed,
             path: Some(a.spec.clone()),

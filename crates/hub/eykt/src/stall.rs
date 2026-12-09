@@ -165,16 +165,15 @@ impl Drop for Watchdog {
 
 /// Start one canary for each of WORKERS workers on the current runtime (at most [`CANARY_NAMES`]'s length) and the
 /// checking thread, with THRESHOLD.  Each stall is logged once, when it is found, and its end with how long it lasted.
-pub fn start(b: &saman::Blocking, threshold: Duration, workers: usize) -> Watchdog {
+pub fn start(threshold: Duration, workers: usize) -> Watchdog {
     // the frames wake a thread once with a signal: only where a stall file was asked for (a test, a conformance row)
     let frames = std::env::var_os("DRGNX_RATATOSKR_STALL_FILE").is_some();
-    start_to(b, threshold, workers, None, frames)
+    start_to(threshold, workers, None, frames)
 }
 
 /// [`start`], each line also pushed to SEEN (tests); FRAMES: a stall's line names the top frames of each thread held
 /// past THRESHOLD.
 fn start_to(
-    b2: &saman::Blocking,
     threshold: Duration,
     workers: usize,
     seen: Option<Arc<Mutex<Vec<String>>>>,
@@ -182,8 +181,9 @@ fn start_to(
 ) -> Watchdog {
     let stopped = Arc::new(AtomicBool::new(false));
     let stop = stopped.clone();
-    let tell = move |line: String| {
-        also_to(b2, &line);
+    // on the checking thread, with its token
+    let tell = move |b: &saman::Blocking, line: String| {
+        also_to(b, &line);
         if let Some(s) = &seen {
             lock(s).push(line);
         }
@@ -245,12 +245,12 @@ fn start_to(
                     stalled = Some(crate::clock::real_now());
                     let late_ms = late.as_millis();
                     tracing::warn!(late_ms = late_ms as u64, held = line, "the runtime stalled");
-                    tell(format!("stalled: late {late_ms} ms; {line}"));
+                    tell(b, format!("stalled: late {late_ms} ms; {line}"));
                 }
                 (Some(since), None) => {
                     let lasted = since.elapsed().as_millis();
                     tracing::warn!(lasted_ms = lasted as u64, "the runtime stall ended");
-                    tell(format!("ended after {lasted} ms"));
+                    tell(b, format!("ended after {lasted} ms"));
                     stalled = None;
                 }
                 _ => {}

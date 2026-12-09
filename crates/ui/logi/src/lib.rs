@@ -85,7 +85,7 @@ impl Gpu {
         }
         let (sent, answer) = mpsc::channel();
         let task = self.pool.spawn("logi:wake", async move {
-            let made = saman::spawn_blocking("logi:device", Dev::make)
+            let made = saman::spawn_blocking("logi:device", |_b| Dev::make())
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
             saman::delivered(sent.send(made), "the GPU's owner");

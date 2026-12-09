@@ -20,7 +20,12 @@ pub async fn detect() -> Result<Sandbox, Refusal> {
     .await?;
     let sb = Sandbox::detect(tier, helper, None)?;
     #[cfg(target_os = "macos")]
-    let sb = sb.with_mac(crate::mac_context());
+    let sb = sb.with_mac(
+        saman::blocking::FS
+            .run("dromi-mac-context", |b| crate::mac_context(b))
+            .await
+            .unwrap_or_default(),
+    );
     Ok(sb)
 }
 

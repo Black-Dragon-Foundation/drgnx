@@ -191,15 +191,20 @@ impl Drop for Served {
             }
             End::Agent { sock, pid } => {
                 let at = sock.to_string_lossy().into_owned();
-                let killed = crate::tool::limited(
-                    Path::new("ssh-agent"),
-                    &["-k"],
-                    &[
-                        ("SSH_AGENT_PID", pid.as_str()),
-                        ("SSH_AUTH_SOCK", at.as_str()),
-                    ],
-                    AGENT_LIMIT,
-                );
+                // dropped where the fetch ran: a thread that no runtime owns
+                let killed = saman::entry(|b| {
+                    crate::tool::limited(
+                        b,
+                        Path::new("ssh-agent"),
+                        &["-k"],
+                        &[
+                            ("SSH_AGENT_PID", pid.as_str()),
+                            ("SSH_AUTH_SOCK", at.as_str()),
+                        ],
+                        AGENT_LIMIT,
+                    )
+                })
+                .and_then(|k| k);
                 if let Err(e) = killed {
                     tracing::warn!("sleipnir: the fetch's ssh-agent was not stopped: {e}");
                 }

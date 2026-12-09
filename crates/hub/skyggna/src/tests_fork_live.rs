@@ -1032,7 +1032,7 @@ fn a_js_fork_to_a_late_pass_is_quick() {
 
 /// Every TCP socket of the process groups GROUPS as lsof sees them: (local port, remote port, if connected).
 #[cfg(target_os = "macos")]
-fn sockets_of(groups: &[i32]) -> Vec<(u16, Option<u16>)> {
+fn sockets_of(b: &saman::Blocking, groups: &[i32]) -> Vec<(u16, Option<u16>)> {
     let list = groups
         .iter()
         .map(i32::to_string)
@@ -1040,7 +1040,7 @@ fn sockets_of(groups: &[i32]) -> Vec<(u16, Option<u16>)> {
         .join(",");
     let mut cmd = crate::proc::Command::new("/usr/sbin/lsof");
     cmd.args(["-b", "-w", "-nP", "-a", "-iTCP", "-g", &list, "-Fn"]);
-    let out = match super::ports::output_within(cmd, super::ports::LSOF_WITHIN) {
+    let out = match super::ports::output_within(b, cmd, super::ports::LSOF_WITHIN) {
         Ok(o) => o,
         Err(e) => {
             annall::out_line(&format!("lsof sweep: {e}"));
@@ -1066,12 +1066,12 @@ const FORK_WITHIN: Duration = Duration::from_secs(90);
 /// What the process groups GROUPS were doing when their fork was stuck: their processes (state, wait channel,
 /// command), their sockets (lsof, bounded) and a short stack sample of each.
 #[cfg(target_os = "macos")]
-fn stuck(groups: &[i32]) {
+fn stuck(b: &saman::Blocking, groups: &[i32]) {
     annall::out_line(&format!("stuck fork: process groups {groups:?}"));
     let run = |name: &str, args: &[&str]| {
         let mut cmd = crate::proc::Command::new(name);
         cmd.args(args);
-        match super::ports::output_within(cmd, Duration::from_secs(10)) {
+        match super::ports::output_within(b, cmd, Duration::from_secs(10)) {
             Ok(o) => {
                 annall::out_line(&format!("$ {name} {}", args.join(" ")));
                 for l in String::from_utf8_lossy(&o.stdout).lines().take(80) {
@@ -1093,7 +1093,7 @@ fn stuck(groups: &[i32]) {
     run("/usr/sbin/lsof", &["-b", "-w", "-nP", "-a", "-g", &list]);
     let out = crate::proc::Command::new("/bin/ps")
         .args(["-o", "pid=", "-g", &list])
-        .output();
+        .output(b);
     for pid in out
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default()
@@ -1105,7 +1105,7 @@ fn stuck(groups: &[i32]) {
 
 /// The system log's Seatbelt refusals of the last 3 minutes (their last 60 lines), for a failed fork's report.
 #[cfg(target_os = "macos")]
-fn sandbox_denials() {
+fn sandbox_denials(b: &saman::Blocking) {
     let out = crate::proc::Command::new("/usr/bin/log")
         .args([
             "show",
@@ -1116,7 +1116,7 @@ fn sandbox_denials() {
             "--predicate",
             r#"sender == "Sandbox" OR eventMessage CONTAINS "deny(""#,
         ])
-        .output();
+        .output(b);
     match out {
         Ok(o) => {
             let text = String::from_utf8_lossy(&o.stdout);
@@ -1161,7 +1161,7 @@ fn mac_forks_keep_to_their_port_block() {
                         let groups = held.lock().unwrap().clone();
                         if !groups.is_empty() {
                             seen.extend(
-                                crate::clock::blocking(move || sockets_of(&groups))
+                                crate::clock::blocking(move |b| sockets_of(b, &groups))
                                     .await
                                     .unwrap(),
                             );
@@ -1182,8 +1182,13 @@ fn mac_forks_keep_to_their_port_block() {
                 Err(_) => {
                     done.store(true, Ordering::Relaxed);
                     let groups = f.groups.lock().unwrap().clone();
-                    stuck(&groups);
-                    sandbox_denials();
+                    // the report runs ps, lsof and log: on a blocking thread
+                    crate::clock::blocking(move |b| {
+                        stuck(b, &groups);
+                        sandbox_denials(b);
+                    })
+                    .await
+                    .unwrap();
                     panic!(
                         "js {js}: the fork did not end within {} s",
                         FORK_WITHIN.as_secs()
@@ -1193,7 +1198,7 @@ fn mac_forks_keep_to_their_port_block() {
             done.store(true, Ordering::Relaxed);
             let seen = sweep.await.unwrap();
             if v["state"] != json!("done") {
-                sandbox_denials();
+                crate::clock::blocking(sandbox_denials).await.unwrap();
             }
             assert_eq!(v["state"], json!("done"), "js {js}: {v}");
             assert_eq!(

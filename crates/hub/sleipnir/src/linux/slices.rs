@@ -37,6 +37,7 @@ pub fn ensure_tree(b: &saman::Blocking, root: &str, profile: Profile) -> villa::
     run::systemctl_ok(b, &["start", &format!("{root}-work.slice")])?;
     if profile == Profile::Workstation {
         set(
+            b,
             &format!("{root}.slice"),
             &[("CPUWeight", "20".into()), ("IOWeight", "20".into())],
         )?;
@@ -45,14 +46,14 @@ pub fn ensure_tree(b: &saman::Blocking, root: &str, profile: Profile) -> villa::
 }
 
 /// Sets PROPS on UNIT for this boot only (`set-property --runtime`).
-pub fn set(unit: &str, props: &[(&str, String)]) -> villa::Result<()> {
+pub fn set(b: &saman::Blocking, unit: &str, props: &[(&str, String)]) -> villa::Result<()> {
     let mut args = vec![
         "set-property".to_string(),
         "--runtime".into(),
         unit.to_string(),
     ];
     args.extend(props.iter().map(|(k, v)| format!("{k}={v}")));
-    run::systemctl_ok(&args).map(|_| ())
+    run::systemctl_ok(b, &args).map(|_| ())
 }
 
 /// The slice of job ID under ROOT: `<root>-work-<id>.slice`.
@@ -97,8 +98,14 @@ pub fn revert(b: &saman::Blocking, slice: &str) -> villa::Result<()> {
 /// when it does not, the property is still set (it takes over after a re-exec) and the delegated files are written
 /// directly: `+cpuset` into each ancestor's `cgroup.subtree_control` from the manager down, then the slice's
 /// `cpuset.cpus`. systemd keeps a direct write when it realizes the tree again.
-pub fn set_cpus(manager: &Path, slice: &str, cpus: &str, by_systemd: bool) -> villa::Result<()> {
-    set(slice, &[("AllowedCPUs", cpus.to_string())])?;
+pub fn set_cpus(
+    b: &saman::Blocking,
+    manager: &Path,
+    slice: &str,
+    cpus: &str,
+    by_systemd: bool,
+) -> villa::Result<()> {
+    set(b, slice, &[("AllowedCPUs", cpus.to_string())])?;
     if by_systemd {
         return Ok(());
     }
@@ -256,13 +263,13 @@ pub fn island_on(
 ) -> villa::Result<Option<Partition>> {
     let work = format!("{root}-work.slice");
     let Some((island, rest)) = on else {
-        return set_cpus(manager, &work, "", by_systemd).map(|()| None);
+        return set_cpus(b, manager, &work, "", by_systemd).map(|()| None);
     };
     let timing = timing_slice(root, island)?;
     run::systemctl_ok(b, &["start", &timing])?;
     // work first, so the island is free before the timing job starts on it
-    set_cpus(manager, &work, rest, by_systemd)?;
-    set_cpus(manager, &timing, island, by_systemd)?;
+    set_cpus(b, manager, &work, rest, by_systemd)?;
+    set_cpus(b, manager, &timing, island, by_systemd)?;
     Ok(Some(set_partition(manager, &timing, said)))
 }
 

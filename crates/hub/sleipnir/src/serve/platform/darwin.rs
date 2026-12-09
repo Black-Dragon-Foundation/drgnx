@@ -197,7 +197,7 @@ impl Platform for DarwinPlatform {
         None
     }
 
-    fn launch(&self, _b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)> {
+    fn launch(&self, b: &saman::Blocking, req: &LaunchReq) -> villa::Result<(String, u32)> {
         let (dir, meta) = (req.dir.as_path(), &req.meta);
         let id = &meta.r.job;
         if req.image.is_some() {
@@ -241,7 +241,7 @@ impl Platform for DarwinPlatform {
         let records = tools::records_for(&self.root, &meta.spec.features)?;
         let tools_dir = self.root.join("tools");
         let bin = self.root.join("bin");
-        let shim = crate::darwin::brew::ensure_shim(&self.root, &self.exe)
+        let shim = crate::darwin::brew::ensure_shim(b, &self.root, &self.exe)
             .map_err(|e| villa::Error::unavailable(format!("the brew shim: {e}")))?;
         let spec = sandbox::spec(&sandbox::Job {
             dir,
@@ -414,7 +414,7 @@ impl Platform for DarwinPlatform {
         None
     }
 
-    fn set_weight(&self, _unit: &str, _w: u32) -> villa::Result<()> {
+    fn set_weight(&self, _b: &saman::Blocking, _unit: &str, _w: u32) -> villa::Result<()> {
         Err(villa::Error::unavailable("a Mac runner has no CPU weights"))
     }
 
@@ -429,13 +429,12 @@ impl Platform for DarwinPlatform {
     /// launchd's group cleanup); no units or containers on a Mac. Attempt folders and bundles are the disk engine's.
     fn cleanup_pass(
         &self,
-        _b: &saman::Blocking,
         root: &Path,
         owner: &cleanup::Owner,
-    ) -> Box<dyn FnOnce() + Send> {
+    ) -> Box<dyn FnOnce(&saman::Blocking) + Send> {
         let (hub_id, root) = (self.hub_id.clone(), root.to_path_buf());
         let owner = cleanup::OwnerBuf::of(owner);
-        Box::new(move || {
+        Box::new(move |b| {
             // SAFETY: getpid has no failure
             let me = unsafe { libc::getpid() };
             let runs = |job: &str, n: u32| attempt::active(&attempts::dir(&root, job, n));
@@ -446,7 +445,7 @@ impl Platform for DarwinPlatform {
                 folders: attempts::scan(&root, &|unit: &str| attempt::active(Path::new(unit))),
                 slices: None,
             };
-            cleanup::apply(&cleanup::plan(&owner.owner(), &seen));
+            cleanup::apply(b, &cleanup::plan(&owner.owner(), &seen));
         })
     }
 

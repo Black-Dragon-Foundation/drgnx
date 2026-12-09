@@ -133,7 +133,7 @@ impl<W: Write + 'static> Serve<W> {
                     });
                 (rates, targets, headroom)
             },
-            |s, done| {
+            |s, _b, done| {
                 match done {
                     Ok((rates, targets, headroom)) => {
                         if rates != s.telemetry_rates {

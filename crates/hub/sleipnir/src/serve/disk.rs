@@ -666,7 +666,7 @@ impl Ctx {
                     &plan,
                     (&live, &planned),
                     &mut evicting,
-                    &mut |_b| sg::df(&root),
+                    &mut || sg::df(&root),
                     &mut io_full10_now,
                     &policy,
                 )
@@ -677,7 +677,7 @@ impl Ctx {
                 &plan,
                 (&live, &planned),
                 &mut |items: &[sg::Going]| going.extend_from_slice(items),
-                &mut |_b| self.platform.df(&root),
+                &mut || self.platform.df(&root),
                 &mut || {
                     self.platform
                         .machine(b, epoch_s(), &self.limits)
@@ -835,7 +835,7 @@ impl<W: Write + 'static> Serve<W> {
                     eitri::replace_file(std::path::Path::new(&path), AsRef::<[u8]>::as_ref(&body)),
                 )
             },
-            |_, done| {
+            |_, _b, done| {
                 if let Err(e) = done {
                     annall::eline!("sleipnir serve: the pins: {e}");
                 }
@@ -879,7 +879,7 @@ impl<W: Write + 'static> Serve<W> {
             "disk-event",
             None,
             move |_b| ctx.pass_due(),
-            |s, due| match due {
+            |s, _b, due| match due {
                 Ok(true) if !s.disk.guarding => s.guard_pass(None),
                 Ok(_) => Next::Go,
                 Err(e) => {
@@ -908,7 +908,7 @@ impl<W: Write + 'static> Serve<W> {
                 let policy = read.df.map(|df| ctx.disk_policy_for(df.total));
                 (read, policy)
             },
-            |s, done| match done {
+            |s, _b, done| match done {
                 Ok((read, policy)) => s.guard_timed(read, policy),
                 Err(e) => {
                     annall::eline!("sleipnir serve: the free-space check: {e}");
@@ -959,7 +959,7 @@ impl<W: Write + 'static> Serve<W> {
             "guard",
             None,
             move |b| ctx.guard(b, g),
-            |s, done| match done {
+            |s, _b, done| match done {
                 Ok(Some(g)) => {
                     if !g.going.is_empty()
                         && s.send(&Frame::Evicting { items: g.going }) == Next::Stop
@@ -1022,7 +1022,7 @@ impl<W: Write + 'static> Serve<W> {
             "inventory",
             None,
             move |_b| ctx.inventory(),
-            |s, done| match done {
+            |s, _b, done| match done {
                 Ok(Some(f)) => s.send(&f),
                 Ok(None) => Next::Go,
                 Err(e) => {
@@ -1044,7 +1044,7 @@ impl<W: Write + 'static> Serve<W> {
             "disk-report",
             None,
             move |b| ctx.disk_read(b),
-            |s, done| match done {
+            |s, _b, done| match done {
                 Ok(Some(read)) => {
                     let report = s.disk_now(read);
                     s.send(&Frame::Disk(report))

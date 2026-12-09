@@ -318,7 +318,7 @@ impl Platform for Fake {
     fn weight_unit(&self, _id: &str) -> Option<String> {
         None
     }
-    fn set_weight(&self, _unit: &str, _w: u32) -> villa::Result<()> {
+    fn set_weight(&self, _b: &saman::Blocking, _unit: &str, _w: u32) -> villa::Result<()> {
         Ok(())
     }
     fn hand_key(&self, _dir: &Path, _name: &str, _value: &[u8]) -> io::Result<()> {
@@ -335,16 +335,15 @@ impl Platform for Fake {
     }
     fn cleanup_pass(
         &self,
-        _b: &saman::Blocking,
         _root: &Path,
         _owner: &cleanup::Owner,
-    ) -> Box<dyn FnOnce() + Send> {
+    ) -> Box<dyn FnOnce(&saman::Blocking) + Send> {
         // made on the loop itself: a test holds it here to hold the loop
         self.at("cleanup-pass");
         let mut c = saman::lock(&self.calls);
         c.cleanups += 1;
         let threads = c.cleanup_threads.clone();
-        Box::new(move || {
+        Box::new(move |_b| {
             let name = std::thread::current().name().unwrap_or("").to_string();
             saman::lock(&threads).push(name);
         })

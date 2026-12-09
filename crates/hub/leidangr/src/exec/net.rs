@@ -68,13 +68,13 @@ pub fn proxy_config(
 
 /// The job's web state: the hub's host addresses and never-set (NEVERS; fresh empty ones without), no grants yet
 /// (`browser.web` stays off).  On a Mac the machine's control ports are read into the never-set first (B4).
-pub fn job_web(
+pub async fn job_web(
     nevers: Option<&crate::browser::nevers::Nevers>,
 ) -> std::sync::Arc<gleipnir::net::proxy::WebState> {
     use std::sync::{Arc, RwLock};
     let (host_addrs, never) = match nevers {
         Some(n) => {
-            n.never.read_machine();
+            n.never.read_machine().await;
             (n.host_addrs.shared(), n.never.shared())
         }
         None => (
@@ -412,11 +412,11 @@ mod tests {
             let (ptx, prx) = tokio::sync::mpsc::channel(16);
             let net = JobNetwork {
                 _proxy: gleipnir::net::proxy::start(
-                    proxy_config(vec![], &[], job_web(None)),
+                    proxy_config(vec![], &[], job_web(None).await),
                     std::sync::Arc::new(gleipnir::net::proxy::SystemResolver),
                     ptx,
                 ),
-                web: job_web(None),
+                web: job_web(None).await,
                 sidecar: Some(sidecar),
                 names: container::net_names(&container::placement("ffffffff", None), "x1").unwrap(),
                 job: container::name_of("x1").unwrap(),
@@ -444,7 +444,7 @@ mod tests {
 
     #[test]
     fn the_jobs_proxy_cap_is_twice_the_streams() {
-        let c = proxy_config(vec![], &[], job_web(None));
+        let c = proxy_config(vec![], &[], saman::block_on_current(job_web(None)));
         assert_eq!(c.max_conns, 128);
         assert!(matches!(c.policy, gleipnir::net::proxy::Policy::Job(_)));
     }

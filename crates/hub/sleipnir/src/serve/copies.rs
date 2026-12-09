@@ -113,11 +113,15 @@ fn stage(
 }
 
 /// The import ending in ROOT: unpacked or loaded, checked, committed. The `imported` frame.
-fn finish(root: &Path, copy: String, imp: Import) -> Frame {
+fn finish(b: &saman::Blocking, root: &Path, copy: String, imp: Import) -> Frame {
     let done = Register::open(root).and_then(|mut reg| {
         if imp.kind() == "image" {
-            imp.finish_image(&mut reg, &crate::artifact::image::load, epoch_s())
-                .map(|id| crate::artifact::image::digest_of(&id))
+            imp.finish_image(
+                &mut reg,
+                &|at| crate::artifact::image::load(b, at),
+                epoch_s(),
+            )
+            .map(|id| crate::artifact::image::digest_of(&id))
         } else {
             imp.finish(&mut reg, epoch_s())
                 .and_then(|d| content_digest(&d))
@@ -140,6 +144,7 @@ fn finish(root: &Path, copy: String, imp: Import) -> Frame {
 /// Import IMP of copy COPY in ROOT takes the chunk at OFFSET of a stream of TOTAL bytes: added; at the stream's end
 /// the artifact is made.
 fn take_chunk(
+    b: &saman::Blocking,
     root: &Path,
     copy: String,
     mut imp: Import,
@@ -162,7 +167,7 @@ fn take_chunk(
     if !imp.complete() {
         return Chunked::Kept(imp);
     }
-    Chunked::Ended(finish(root, copy, imp))
+    Chunked::Ended(finish(b, root, copy, imp))
 }
 
 /// The next chunks of the staging file at PATH (TOTAL bytes) from OFFSET, up to [`CHUNKS_PER_TICK`]; a failed read
@@ -231,7 +236,7 @@ impl<W: Write + 'static> Serve<W> {
                             },
                         )
                     },
-                    move |s, done| match done.and_then(|r| r) {
+                    move |s, _b, done| match done.and_then(|r| r) {
                         Ok((i, have)) => {
                             s.disk.copies.imports.insert(copy.clone(), i);
                             s.send(&Frame::ImportPart { copy, have })
@@ -312,7 +317,7 @@ impl<W: Write + 'static> Serve<W> {
                     digest,
                 })
             },
-            move |s, done| match done.and_then(|r| r) {
+            move |s, _b, done| match done.and_then(|r| r) {
                 Ok(x) => {
                     s.disk.copies.exports.insert(copy, x);
                     Next::Go
@@ -347,7 +352,7 @@ impl<W: Write + 'static> Serve<W> {
                 }
                 Err(e) => annall::eline!("sleipnir serve: the export's end: {e}"),
             },
-            |_, done| {
+            |_, _b, done| {
                 if let Err(e) = done {
                     annall::eline!("sleipnir serve: the export's end: {e}");
                 }
@@ -384,7 +389,7 @@ impl<W: Write + 'static> Serve<W> {
                     })
                     .collect::<Vec<_>>()
             },
-            |s, done| match done {
+            |s, _b, done| match done {
                 Ok(read) => s.copies_read(read),
                 Err(e) => {
                     annall::eline!("sleipnir serve: the exports' chunks: {e}");
@@ -469,8 +474,8 @@ impl<W: Write + 'static> Serve<W> {
             &calls::COPY,
             "import-chunk",
             Some(copy_key(&copy)),
-            move |_b| take_chunk(&root, c, imp, (offset, total, bytes)),
-            move |s, done| match done {
+            move |b| take_chunk(b, &root, c, imp, (offset, total, bytes)),
+            move |s, _b, done| match done {
                 Ok(Chunked::Kept(imp)) => {
                     s.disk.copies.imports.insert(copy, imp);
                     Next::Go
