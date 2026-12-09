@@ -433,14 +433,16 @@ fn lock_files_are_written_bound_or_refused() {
         ];
         let scratch = crate::scratch_dir(&env, "S2").unwrap();
         let built = session_spec(
-            b2,
+            crate::On {
+                b: b2,
+                tier: Tier::Full,
+                target: Target::LinuxBwrap,
+            },
             &env,
             &ctx,
             &plan,
             &shape,
             &scratch,
-            Tier::Full,
-            Target::LinuxBwrap,
         )
         .unwrap_or_else(|r| panic!("refused: {r}"));
         assert_eq!(
@@ -460,14 +462,16 @@ fn lock_files_are_written_bound_or_refused() {
             "b = 2\n"
         );
         let refused = session_spec(
-            b2,
+            crate::On {
+                b: b2,
+                tier: Tier::Reduced,
+                target: Target::LinuxReduced,
+            },
             &env,
             &ctx,
             &plan,
             &shape,
             &scratch,
-            Tier::Reduced,
-            Target::LinuxReduced,
         )
         .unwrap_err();
         assert!(
@@ -505,14 +509,16 @@ fn the_keychain_bus_is_the_sessions_secrets_socket() {
             let mut plan = browser_plan(vec![]);
             plan.secrets_bus = secrets_bus;
             session_spec(
-                b,
+                crate::On {
+                    b,
+                    tier: Tier::Full,
+                    target: Target::LinuxBwrap,
+                },
                 &env,
                 &ctx,
                 &plan,
                 &shape,
                 &scratch,
-                Tier::Full,
-                Target::LinuxBwrap,
             )
             .unwrap_or_else(|r| panic!("refused: {r}"))
             .spec
@@ -568,8 +574,19 @@ fn a_keyed_jobs_key_socket_is_allowed_by_its_path_alone() {
         let plan = browser_plan(vec![]);
         let scratch = crate::scratch_dir(&env, "S4").unwrap();
         for target in [Target::LinuxBwrap, Target::Macos] {
-            let built = session_spec(b, &env, &ctx, &plan, &shape, &scratch, Tier::Full, target)
-                .unwrap_or_else(|r| panic!("{target:?} refused: {r}"));
+            let built = session_spec(
+                crate::On {
+                    b,
+                    tier: Tier::Full,
+                    target,
+                },
+                &env,
+                &ctx,
+                &plan,
+                &shape,
+                &scratch,
+            )
+            .unwrap_or_else(|r| panic!("{target:?} refused: {r}"));
             assert!(
                 built.spec.sockets.contains(&key),
                 "{:?}",
@@ -682,14 +699,16 @@ fn the_locks_config_toml_in_a_hub_home_stays_read_only_inside_the_session() {
         };
         let scratch = crate::scratch_dir(&env, "S5").unwrap();
         let built = session_spec(
-            b2,
+            crate::On {
+                b: b2,
+                tier: Tier::Full,
+                target: Target::LinuxBwrap,
+            },
             &env,
             &ctx,
             &plan,
             &shape,
             &scratch,
-            Tier::Full,
-            Target::LinuxBwrap,
         )
         .unwrap_or_else(|r| panic!("refused: {r}"));
         let bind = built
@@ -762,14 +781,16 @@ fn browser_spec_shape() {
         ]);
         let scratch = crate::scratch_dir(&env, "S1").unwrap();
         let built = session_spec(
-            b2,
+            crate::On {
+                b: b2,
+                tier: Tier::Full,
+                target: Target::LinuxBwrap,
+            },
             &env,
             &ctx,
             &plan,
             &shape,
             &scratch,
-            Tier::Full,
-            Target::LinuxBwrap,
         )
         .unwrap();
         let spec = validate(built.spec, &ctx, Target::LinuxBwrap)

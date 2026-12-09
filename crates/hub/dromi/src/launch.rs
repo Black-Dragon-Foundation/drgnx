@@ -288,7 +288,12 @@ fn launch_in(
 ) -> Result<Launch, Refusal> {
     let ctx = sandbox::context(env);
     let scratch = scratch_dir(env, &shape.sid)?;
-    let built = sandbox::session_spec(b, env, &ctx, plan, shape, &scratch, sb.tier(), target)?;
+    let on = sandbox::On {
+        b,
+        tier: sb.tier(),
+        target,
+    };
+    let built = sandbox::session_spec(on, env, &ctx, plan, shape, &scratch)?;
     let valid = gleipnir::validate(built.spec, &ctx, target)?;
     // the program by the path the spec showed it at; its arguments as the plan has them
     let command = std::iter::once(built.program.as_os_str())

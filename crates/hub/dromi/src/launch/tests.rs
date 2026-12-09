@@ -97,7 +97,8 @@ impl Fx {
         let env = self.env();
         let ctx = context_for(&env, None);
         let scratch = scratch_dir(&env, &shape.sid).unwrap();
-        let spec = session_spec(b, &env, &ctx, plan, shape, &scratch, tier, target)
+        let on = crate::On { b, tier, target };
+        let spec = session_spec(on, &env, &ctx, plan, shape, &scratch)
             .unwrap()
             .spec;
         let valid = gleipnir::validate(spec, &ctx, target).unwrap();
@@ -378,14 +379,16 @@ fn a_gateway_session_gets_a_second_relay_to_its_gateway_socket() {
         let ctx = context_for(&env, None);
         let scratch = scratch_dir(&env, "S1").unwrap();
         let open = session_spec(
-            b,
+            crate::On {
+                b,
+                tier: Tier::Reduced,
+                target: Target::LinuxReduced,
+            },
             &env,
             &ctx,
             &plan,
             &fx.shape(NetCell::Open),
             &scratch,
-            Tier::Reduced,
-            Target::LinuxReduced,
         );
         assert!(open.is_err(), "an open gateway session was built");
     })
@@ -697,18 +700,14 @@ fn a_worktree_under_the_hub_run_root_launches_with_only_the_run_root_opened() {
         let plan = fx.plan(".claude");
         let scratch = scratch_dir(&env, &shape.sid).unwrap();
         let build = |ctx: &gleipnir::Context| {
-            let spec = session_spec(
+            let on = crate::On {
                 b,
-                &env,
-                ctx,
-                &plan,
-                &shape,
-                &scratch,
-                Tier::Reduced,
-                Target::LinuxReduced,
-            )
-            .unwrap()
-            .spec;
+                tier: Tier::Reduced,
+                target: Target::LinuxReduced,
+            };
+            let spec = session_spec(on, &env, ctx, &plan, &shape, &scratch)
+                .unwrap()
+                .spec;
             gleipnir::validate(spec, ctx, Target::LinuxReduced)
         };
         let ctx = context_for(&env, None);
@@ -736,14 +735,16 @@ fn a_worktree_under_the_hub_run_root_launches_with_only_the_run_root_opened() {
         other.cwd = state.join("hub");
         assert!(
             session_spec(
-                b,
+                crate::On {
+                    b,
+                    tier: Tier::Reduced,
+                    target: Target::LinuxReduced
+                },
                 &env,
                 &ctx,
                 &plan,
                 &other,
-                &scratch,
-                Tier::Reduced,
-                Target::LinuxReduced
+                &scratch
             )
             .and_then(|s| gleipnir::validate(s.spec, &ctx, Target::LinuxReduced))
             .is_err()
@@ -921,7 +922,8 @@ impl Tools {
         plan.argv = argv.iter().map(Into::into).collect();
         let shape = self.fx.shape(NetCell::ProviderOnly);
         let scratch = scratch_dir(env, &shape.sid).unwrap();
-        let built = session_spec(b, env, &ctx, &plan, &shape, &scratch, tier, target)?;
+        let on = crate::On { b, tier, target };
+        let built = session_spec(on, env, &ctx, &plan, &shape, &scratch)?;
         let valid = gleipnir::validate(built.spec, &ctx, target)?;
         Ok(crate::SessionSpec {
             spec: valid.spec().clone(),
@@ -1163,14 +1165,16 @@ fn the_cdp_secret_is_never_in_argv_or_logs() {
         let ctx = context_for(&env, None);
         let scratch = scratch_dir(&env, "S1").unwrap();
         let built = session_spec(
-            b2,
+            crate::On {
+                b: b2,
+                tier: Tier::Full,
+                target: Target::LinuxBwrap,
+            },
             &env,
             &ctx,
             &fx.plan(".claude"),
             &shape,
             &scratch,
-            Tier::Full,
-            Target::LinuxBwrap,
         )
         .unwrap();
         let in_env = built

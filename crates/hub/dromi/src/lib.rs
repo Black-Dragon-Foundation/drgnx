@@ -1616,6 +1616,15 @@ pub struct SessionSpec {
     pub program: PathBuf,
 }
 
+/// The tier and target a [`session_spec`] is built for, with the caller's token (the concurrency standard: a function
+/// at the argument limit carries the token in its context).
+#[derive(Clone, Copy)]
+pub struct On<'a> {
+    pub b: &'a saman::Blocking,
+    pub tier: gleipnir::Tier,
+    pub target: gleipnir::Target,
+}
+
 /// The Gleipnir spec of one agent session: only `shape.write` (and in the CLI's login dir its token file and its
 /// session's state, [`login_grants`]) writable, `shape.read`, what the CLI loads from its login dir, the
 /// [`toolchain`] roots and the system readable (the toolchains' credential files hidden), the lock's `protected_ro`
@@ -1633,16 +1642,19 @@ pub struct SessionSpec {
 /// its secret, set by the hub alone (the lock's and an editor's are dropped); no `WAYLAND_DISPLAY`, `DISPLAY`,
 /// `XDG_RUNTIME_DIR` nor `/run/user` path; and `Spec.browser` (`--headless-shell` or `--full`, `--max-message N`).
 pub fn session_spec(
-    b2: &saman::Blocking,
+    on: On<'_>,
     env: &Env,
     ctx: &Context,
     plan: &las::LaunchPlan,
     shape: &SessionShape,
     scratch: &Path,
-    tier: gleipnir::Tier,
-    target: gleipnir::Target,
 ) -> Result<SessionSpec, Refusal> {
     use crate::NetCell;
+    let On {
+        b: b2,
+        tier,
+        target,
+    } = on;
     use gleipnir::{Bind, Layers, Mode, Net, RelayPort, Spec};
     let malformed = |message: String| Refusal {
         rule: Rule::Malformed,

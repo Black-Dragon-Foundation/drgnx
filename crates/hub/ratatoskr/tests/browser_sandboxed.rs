@@ -123,8 +123,16 @@ fn the_host_starts_under_its_layer() {
     let target = sb.target().unwrap();
     let ctx = sandbox::context(&env);
     let scratch = scratch_dir(&env, "S1").unwrap();
-    let built = sandbox::session_spec(&env, &ctx, &plan, &shape, &scratch, sb.tier(), target)
-        .unwrap_or_else(|r| panic!("refused: {r}"));
+    let built = saman::entry(|t| {
+        let on = sandbox::On {
+            b: t,
+            tier: sb.tier(),
+            target,
+        };
+        sandbox::session_spec(on, &env, &ctx, &plan, &shape, &scratch)
+    })
+    .unwrap()
+    .unwrap_or_else(|r| panic!("refused: {r}"));
     let mut spec = built.spec;
     if let Net::Isolated { relay, .. } = &mut spec.net {
         let socket = relay[0].socket.with_file_name("web.sock");
