@@ -28,6 +28,10 @@ pub enum State {
     Busy,
     /// The owner panicked.
     Dead,
+    /// At work inside one call that takes as long as the disk takes (a commit, a `VACUUM`): never a stall, however
+    /// old. The reader reports its age. A thread that takes no new work is a hang by other signs (the canary, the
+    /// control plane's own looks), never by this state.
+    Slow,
 }
 
 impl State {
@@ -35,6 +39,7 @@ impl State {
         match code {
             1 => State::Busy,
             2 => State::Dead,
+            3 => State::Slow,
             _ => State::Idle,
         }
     }
@@ -137,6 +142,14 @@ impl Beat {
     pub fn busy(&self, label: usize) {
         self.label.store(label, Ordering::Relaxed);
         self.state.store(State::Busy as u8, Ordering::Relaxed);
+        self.wrote();
+    }
+
+    /// The owner enters one call that takes as long as the disk takes (the operation LABEL): see [`State::Slow`]. The
+    /// owner calls [`Beat::busy`] again when the call ends and its work goes on, or [`Beat::idle`].
+    pub fn slow(&self, label: usize) {
+        self.label.store(label, Ordering::Relaxed);
+        self.state.store(State::Slow as u8, Ordering::Relaxed);
         self.wrote();
     }
 
@@ -247,6 +260,21 @@ mod tests {
         assert!(busy.progress > start.progress);
         beat.tick();
         assert!(beat.now().progress > busy.progress);
+        beat.idle();
+        assert_eq!(beat.now().state, State::Idle);
+    }
+
+    // a slow call is a state of its own: it names the operation and keeps its age, and the next busy or idle ends it
+    #[test]
+    fn a_slow_call_is_its_own_state_with_a_label_and_an_age() {
+        let beat = Beat::new("t-slow", &["a", "commit"], Duration::from_secs(1), false);
+        beat.busy(0);
+        beat.slow(1);
+        let slow = beat.now();
+        assert_eq!((slow.state, slow.label), (State::Slow, "commit"));
+        beat.busy(0);
+        assert_eq!(beat.now().state, State::Busy);
+        beat.slow(1);
         beat.idle();
         assert_eq!(beat.now().state, State::Idle);
     }

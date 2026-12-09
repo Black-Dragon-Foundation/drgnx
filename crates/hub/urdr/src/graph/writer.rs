@@ -869,14 +869,14 @@ impl State {
                             Err(_) => break,
                         }
                     }
-                    self.batch(batch);
+                    self.batch(batch, beat);
                 }
             }
         }
     }
 
     /// One `BEGIN IMMEDIATE … COMMIT` over the batch, a savepoint per request; every answer after `COMMIT`.
-    fn batch(&mut self, items: Vec<Item>) {
+    fn batch(&mut self, items: Vec<Item>, beat: &saman::beat::Beat) {
         if let Err(e) = self.writable() {
             for it in items {
                 it.job.finish(Err(e.clone()));
@@ -948,7 +948,8 @@ impl State {
             h(n);
         }
         let started = Instant::now();
-        if let Err(e) = conn.execute_batch("COMMIT") {
+        // the beat says `Slow` for the commit: no stall, however long the disk takes
+        if let Err(e) = crate::thread::commit(conn, beat) {
             // A failed COMMIT can leave the transaction open (a deferred constraint): end it.
             crate::thread::rollback(conn);
             fail(ran, &e.to_string());
@@ -1159,6 +1160,49 @@ pub(crate) mod tests {
         let path = dir.path().join("work.db");
         let (w, h) = Writer::spawn_with_hooks(&path, opts, rule(), hooks).unwrap();
         (w, h, path)
+    }
+
+    // the writer's own `COMMIT`, held by the disk (a SQLite commit hook that waits), reads `Slow` with the label
+    // `commit` in the writer's beat: no stall, whatever its age
+    #[test]
+    fn the_writers_commit_reads_slow_in_its_beat() {
+        saman::block_on_current(async {
+            let dir = tempfile::tempdir().unwrap();
+            let (held_tx, held) = mpsc::channel::<()>();
+            let (release, released) = mpsc::channel::<()>();
+            let seam = Arc::new(Mutex::new(Some((held_tx, released))));
+            let inner = rule();
+            // the hook is set after the opening rule: its DDL commits at once
+            let hooked: OpenRule = Arc::new(move |c: &mut Connection, p: &Path| {
+                let out = inner(c, p);
+                if let Some((held_tx, released)) = saman::lock(&seam).take() {
+                    c.commit_hook(Some(move || {
+                        saman::delivered(held_tx.send(()), "test: the commit started");
+                        // a bound on a failure only: the test releases the hook as soon as it has looked
+                        saman::delivered(
+                            released.recv_timeout(Duration::from_secs(30)),
+                            "test: the release",
+                        );
+                        false
+                    }))
+                    .unwrap();
+                }
+                out
+            });
+            let path = dir.path().join("work.db");
+            let (w, h) = Writer::spawn(&path, opts(256, 5), hooked).unwrap();
+            let write = saman::spawn("urdr-test", {
+                let h = h.clone();
+                async move { h.write(meta(), put(1)).await }
+            });
+            reached(held).await;
+            let now = w.beat().now();
+            release.send(()).unwrap();
+            let state = (now.state, now.label);
+            assert_eq!(state, (saman::beat::State::Slow, "commit"));
+            write.await.unwrap().unwrap();
+            stop(w).await;
+        })
     }
 
     #[test]

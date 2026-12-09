@@ -306,10 +306,10 @@ pub async fn run(args: ServeArgs) -> Exit {
         let (f, p) = (front.clone(), published.clone());
         crate::clock::spawn("control:publish", async move {
             let mut every = crate::clock::real_interval(Duration::from_secs(1));
+            let mut sessions = 0;
             loop {
                 every.tick().await;
-                let depth = f.core.exec.queue().map_or(0, |q| q.owner_report().depth);
-                p.publish(depth, f.mcp.status().sessions as usize);
+                publish_once(&f, &p, &mut sessions);
             }
         });
     }
@@ -795,6 +795,14 @@ pub fn harden() -> villa::Result<()> {
         tracing::warn!("{why}: provider keys are refused");
     }
     r
+}
+
+/// One round of `control:publish`: the queue's depth and the session count go to `status`. A locked session table keeps
+/// the last count in SESSIONS: this runtime worker never waits for the lock's holder.
+pub(crate) fn publish_once(f: &Front, p: &crate::control::Published, sessions: &mut usize) {
+    let depth = f.core.exec.queue().map_or(0, |q| q.owner_report().depth);
+    *sessions = f.mcp.sessions_now().unwrap_or(*sessions);
+    p.publish(depth, *sessions);
 }
 
 /// A child process the supervisor put down (its restarts in the window are used) reaches the clients as a `notice`

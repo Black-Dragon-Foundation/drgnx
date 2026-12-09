@@ -127,6 +127,62 @@ fn a_worker_inside_a_poll_is_named_with_its_task_and_time() {
     assert!(workers_lines(&[]).contains("no runtime thread"));
 }
 
+// a part whose thread from an earlier dump has not ended is not asked again: one thread at most, the part named as such
+#[test]
+fn a_stuck_part_is_not_asked_again_while_its_thread_runs() {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let started = Arc::new(AtomicUsize::new(0));
+    let s = started.clone();
+    let released = std::sync::Mutex::new(released);
+    static FLAG: AtomicBool = AtomicBool::new(false);
+    let stuck = Part::flagged("stuck-twice", &FLAG, move || {
+        s.fetch_add(1, Ordering::SeqCst);
+        saman::delivered(saman::lock(&released).recv(), "test: the release");
+        "late".into()
+    });
+    let parts = [stuck];
+    let first = render("h", &parts, Duration::from_millis(100));
+    assert!(first.contains("no answer within 100 ms"), "{first}");
+    let second = render("h", &parts, Duration::from_millis(100));
+    assert!(
+        second.contains("its thread from an earlier dump has not ended"),
+        "{second}"
+    );
+    assert_eq!(started.load(Ordering::SeqCst), 1, "no second thread");
+    // the thread ends: the part is asked again
+    release.send(()).unwrap();
+    skuld::wait_until("the stuck part's thread ended", 10, || {
+        let again = render("h", &parts, Duration::from_millis(100));
+        (!again.contains("has not ended")).then_some(())
+    });
+}
+
+// the handler's write leaves `errno` as it was, also when the write fails (a full pipe)
+#[test]
+fn the_signal_handlers_write_keeps_errno() {
+    let mut fds = [0 as libc::c_int; 2];
+    // SAFETY: pipe(2) fills the two descriptors of the array; fcntl(2) on the write end just made.
+    unsafe {
+        assert_eq!(libc::pipe(fds.as_mut_ptr()), 0);
+        let flags = libc::fcntl(fds[1], libc::F_GETFL);
+        libc::fcntl(fds[1], libc::F_SETFL, flags | libc::O_NONBLOCK);
+    }
+    // a full pipe: the next write fails with EAGAIN
+    let one = 1u8;
+    // SAFETY: write(2) of one live byte to a non-blocking pipe, until it is full.
+    while unsafe { libc::write(fds[1], (&raw const one).cast(), 1) } == 1 {}
+    // SAFETY: this thread's own errno.
+    unsafe { *errno_place() = libc::ENOENT };
+    write_byte_keeping_errno(fds[1]);
+    // SAFETY: as above.
+    assert_eq!(unsafe { *errno_place() }, libc::ENOENT);
+    // SAFETY: both descriptors are this test's own.
+    unsafe {
+        libc::close(fds[0]);
+        libc::close(fds[1]);
+    }
+}
+
 // [D] the trigger is a signal: SIGUSR2 to this process, through the real handler and its thread, makes the file (the
 // accept path and the runtime are not asked)
 #[test]

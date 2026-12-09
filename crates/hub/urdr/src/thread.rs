@@ -13,12 +13,12 @@ const QUEUE: usize = 256;
 /// What a [`Handle::write_then`] runs after the transaction: the committed value, or none.
 type Then<R> = Box<dyn FnOnce(Option<&R>) + Send>;
 
+/// A request's closure: it runs on the store thread with the connection and the thread's beat (for a `COMMIT`).
+type Run = Box<dyn FnOnce(&Connection, &saman::beat::Beat) + Send>;
+
 enum Job {
     /// A request: where it was asked from (the `read` or `write` call's place), and what to run.
-    Run(
-        &'static std::panic::Location<'static>,
-        Box<dyn FnOnce(&Connection) + Send>,
-    ),
+    Run(&'static std::panic::Location<'static>, Run),
     Stop,
 }
 
@@ -38,7 +38,22 @@ pub struct Store {
 /// A thread's beat named NAME: not critical (the thread does not know its place in the hub). The owner that opened the
 /// store and knows its stall stops the hub's work says so: `store.beat().set_critical(true)`.
 pub(crate) fn beat_of(name: &'static str) -> Arc<saman::beat::Beat> {
-    saman::beat::Beat::new(name, &["request"], BUDGET, false)
+    saman::beat::Beat::new(name, &["request", "commit"], BUDGET, false)
+}
+
+/// The label of a `COMMIT` in the beat (see [`beat_of`]).
+pub(crate) const COMMIT: usize = 1;
+
+/// `COMMIT` on CONN, the beat saying so: a commit takes as long as the disk takes (the fsync), so it is no stall
+/// (`State::Slow`: the control plane reports its age). The request goes on as `Busy` after it.
+pub(crate) fn commit(
+    conn: &Connection,
+    beat: &saman::beat::Beat,
+) -> std::result::Result<(), crate::SqliteError> {
+    beat.slow(COMMIT);
+    let ended = conn.execute_batch("COMMIT");
+    beat.busy(0);
+    ended
 }
 
 /// How long a store's request may run before the watchdog counts the thread as stalled.
@@ -70,7 +85,7 @@ impl Store {
             while let Some(Job::Run(at, job)) = rx.blocking_recv() {
                 *saman::lock(&seen) = Some((at, Instant::now()));
                 mine.busy(0);
-                job(&conn);
+                job(&conn, &mine);
                 mine.idle();
                 *saman::lock(&seen) = None;
             }
@@ -205,7 +220,7 @@ impl Handle {
         let (reply, answer) = oneshot::channel();
         let job = Job::Run(
             at,
-            Box::new(move |conn: &Connection| {
+            Box::new(move |conn: &Connection, beat: &saman::beat::Beat| {
                 let out = catch_unwind(AssertUnwindSafe(|| {
                     if !in_txn {
                         return f(conn);
@@ -214,7 +229,7 @@ impl Handle {
                     match f(conn) {
                         // A failed COMMIT (BUSY, FULL, IOERR, a deferred constraint) may leave the transaction open:
                         // roll it back, or every later BEGIN IMMEDIATE fails and the write lock stays held.
-                        Ok(v) => conn.execute_batch("COMMIT").map(|()| v).map_err(|e| {
+                        Ok(v) => commit(conn, beat).map(|()| v).map_err(|e| {
                             if !conn.is_autocommit() {
                                 rollback(conn);
                             }
@@ -413,5 +428,40 @@ mod tests {
                 .await
                 .unwrap();
         })
+    }
+
+    // a COMMIT the disk holds is `Slow` with the label `commit` (no stall, whatever its age), and the request is `Busy`
+    // again after it
+    #[test]
+    fn a_commit_that_waits_reads_slow_and_is_busy_after() {
+        use crate::Connection;
+        use crate::thread::{beat_of, commit};
+        let mut conn = Connection::open_in_memory().unwrap();
+        let (held, holding) = std::sync::mpsc::channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        // the table is made first: DDL in autocommit commits at once, and the hook would hold this thread
+        conn.execute_batch("create table t(x); begin immediate; insert into t values (1);")
+            .unwrap();
+        conn.commit_hook(Some(move || {
+            saman::delivered(held.send(()), "test: the commit started");
+            // a bound on a failure only: the test releases the hook as soon as it has looked
+            saman::delivered(
+                released.recv_timeout(std::time::Duration::from_secs(30)),
+                "test: the release",
+            );
+            false
+        }))
+        .unwrap();
+        let beat = beat_of("urdr-test-commit");
+        beat.busy(0);
+        let mine = beat.clone();
+        let committing =
+            saman::spawn_thread("urdr-test-commit", move || commit(&conn, &mine)).unwrap();
+        holding.recv().unwrap();
+        let now = beat.now();
+        assert_eq!((now.state, now.label), (saman::beat::State::Slow, "commit"));
+        release.send(()).unwrap();
+        committing.join().unwrap().unwrap();
+        assert_eq!(beat.now().state, saman::beat::State::Busy);
     }
 }

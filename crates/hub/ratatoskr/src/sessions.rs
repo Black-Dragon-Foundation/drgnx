@@ -850,6 +850,16 @@ impl Sessions {
         }
     }
 
+    /// How many sessions are live, or none when the table is locked now: for the once-a-second publisher on a
+    /// runtime worker, which never waits for a holder (a bind under the lock, a slow disk) and keeps its last count.
+    pub fn sessions_now(&self) -> Option<usize> {
+        match self.live.try_lock() {
+            Ok(live) => Some(live.len()),
+            Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner().len()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
     /// `mcp/session`.
     pub async fn open(&self, p: SessionParams) -> Result<SessionAnswer, Error> {
         self.open_with(p, bind_socket).await
@@ -1856,6 +1866,71 @@ mod tests {
             assert!(h.front.mcp.close(&a.sid).await.unwrap());
             assert!(!saman::lock(&h.front.mcp.project_chats).contains(&a.sid));
             assert!(!saman::lock(&h.front.mcp.before_tool).contains(&a.sid));
+        })
+    }
+
+    // the publisher's count never waits for the table's lock: a holder makes it answer "none", at once
+    #[test]
+    fn the_session_count_does_not_wait_for_a_holder_of_the_table() {
+        saman::block_on_current(async move {
+            let h = hub();
+            h.front
+                .mcp
+                .open(params(json!({"agent": "s-1", "owner": me()})))
+                .await
+                .unwrap();
+            assert_eq!(h.front.mcp.sessions_now(), Some(1));
+            let held = saman::lock(&h.front.mcp.live);
+            assert_eq!(h.front.mcp.sessions_now(), None);
+            drop(held);
+            assert_eq!(h.front.mcp.sessions_now(), Some(1));
+        })
+    }
+
+    // the hub's once-a-second publisher, with the session table held: its round ends at once and keeps the last count.
+    // The round runs on a thread so a round that waits for the lock fails the test instead of hanging it.
+    #[test]
+    fn the_publisher_round_ends_while_the_session_table_is_held() {
+        saman::block_on_current(async move {
+            let h = Arc::new(hub());
+            h.front
+                .mcp
+                .open(params(json!({"agent": "s-1", "owner": me()})))
+                .await
+                .unwrap();
+            let published = crate::control::Published::new("test");
+            let mut sessions = 0;
+            crate::server::publish_once(&h.front, &published, &mut sessions);
+            assert_eq!(
+                published
+                    .sessions
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                1
+            );
+            let held = saman::lock(&h.front.mcp.live);
+            let (done_tx, done) = std::sync::mpsc::channel::<usize>();
+            let (hub, p) = (h.clone(), published.clone());
+            let round = saman::spawn_thread("publisher-test-round", move || {
+                crate::server::publish_once(&hub.front, &p, &mut sessions);
+                saman::delivered(done_tx.send(sessions), "test: the round ended");
+            })
+            .unwrap();
+            // a bound on a failure only: the round ends at once when it does not wait
+            let ended = done.recv_timeout(std::time::Duration::from_secs(30));
+            // the table is let go before any assert, so a failure does not leave a thread waiting
+            drop(held);
+            assert_eq!(
+                ended.ok(),
+                Some(1),
+                "the round waited for the table's holder"
+            );
+            round.join().unwrap();
+            assert_eq!(
+                published
+                    .sessions
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                1
+            );
         })
     }
 

@@ -168,7 +168,7 @@ fn a_stall_that_clears_leaves_no_hang_count() {
 #[test]
 fn hang_restarts_stop_after_three_in_an_hour() {
     let dir = tempfile::tempdir().unwrap();
-    let hangs = Hangs::new(dir.path());
+    let mut hangs = Hangs::start(dir.path());
     let now = 1_000_000;
     assert_eq!(hangs.recent(now), 0);
     // one older than the window is not counted
@@ -280,6 +280,22 @@ fn a_store_thread_past_its_budget_makes_one_dump() {
 }
 
 // the datagrams of sd_notify: to a path, only with a socket named, and a watchdog meant for another pid is none
+// a commit the disk holds is `Slow`, whatever its age: no dump, no notice, no held ping, and the beat names it
+#[test]
+fn a_slow_beat_is_never_a_stall_and_the_pings_go_on() {
+    let mut w = Watch::new(Duration::from_secs(1), false);
+    let acts = looks(&mut w, stund::real::instant(), 300, |_| {
+        let mut b = beat("urdr-writer", State::Slow, 5, true);
+        b.label = "commit";
+        b.age = Duration::from_secs(3600);
+        vec![b]
+    });
+    assert_eq!(count(&acts, |a| *a == Act::Dump), 0, "{acts:?}");
+    assert_eq!(count(&acts, |a| *a == Act::HoldPing), 0, "{acts:?}");
+    assert_eq!(count(&acts, |a| *a == Act::CountHang), 0, "{acts:?}");
+    assert!(count(&acts, |a| *a == Act::Ping) >= 29, "{acts:?}");
+}
+
 #[test]
 fn a_notifier_sends_to_the_socket_it_is_given() {
     let dir = tempfile::tempdir().unwrap();
@@ -315,6 +331,64 @@ fn running() -> (tempfile::TempDir, std::path::PathBuf, Arc<Stop>) {
     let published = Published::new("test-build");
     super::start(&socket, dir.path(), stop.clone(), published, false).unwrap();
     (dir, runstav::paths::ctl_path(&socket), stop)
+}
+
+// the real control thread keeps the service manager's heartbeat while a critical store thread sits in a slow commit for
+// longer than its budget (what stopped the first hub after an install: a long commit read as a stall held the ping, and
+// systemd killed the hub 60 s later), and a stall record needs no file read on the thread
+#[test]
+fn the_control_thread_keeps_pinging_through_a_slow_commit() {
+    let dir = tempfile::Builder::new().prefix("c").tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    let notify = dir.path().join("n");
+    let rx = UnixDatagram::bind(&notify).unwrap();
+    rx.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    // a watchdog of 2 s: a ping each second
+    let notifier = Notifier::from_vars(notify.to_str(), Some("2000000"), Some("42"), 42);
+    // the critical beat of a thread in a commit, long past its budget
+    let slow = saman::beat::Beat::new("test-writer", &["commit"], Duration::from_millis(50), true);
+    slow.slow(0);
+    super::serve::start(
+        &dir.path().join("hub.sock"),
+        dir.path(),
+        Arc::new(Stop::new()),
+        Published::new("test-build"),
+        false,
+        notifier,
+    )
+    .unwrap();
+    // more than the budget passes, and the pings come on
+    let mut pings = 0;
+    let mut buf = [0u8; 64];
+    while pings < 3 {
+        let got = rx.recv(&mut buf).unwrap();
+        if &buf[..got] == b"WATCHDOG=1" {
+            pings += 1;
+        }
+    }
+    drop(slow);
+}
+
+// a stall makes the stall record file, written by the record thread (the control thread reads and writes no file)
+#[test]
+fn a_stall_writes_the_stall_record_with_the_beats() {
+    let (dir, _ctl, _stop) = running();
+    // a critical beat that is busy and does not move past its budget
+    let stuck = saman::beat::Beat::new("test-stuck", &["work"], Duration::from_millis(50), true);
+    stuck.busy(0);
+    let path = dir.path().join("last-stall.txt");
+    let text = skuld::wait_until("the stall record", 10, || {
+        eitri::read_string(&path, 1 << 16)
+            .ok()
+            .filter(|t| t.contains("test-stuck"))
+    });
+    assert!(text.starts_with("stall at unix "), "{text}");
+    assert!(text.contains("\"stale\":true"), "{text}");
+    drop(stuck);
 }
 
 // a client that sends nothing holds nothing: another one is answered, and a line over the limit is closed
