@@ -34,7 +34,10 @@ pub(super) enum Msg {
     Acked,
     /// File work WHAT is done on the queue's file thread ([`Queue::file_effect`]): THEN takes its result, the transition
     /// that needed it.
-    FileDone { what: &'static str, then: OwnerFn },
+    FileDone {
+        what: &'static str,
+        then: super::files::Done,
+    },
     /// The queue is gone: the owner thread ends.
     Stop,
 }

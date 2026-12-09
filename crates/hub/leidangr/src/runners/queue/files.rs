@@ -2,17 +2,22 @@
 //! end of a redacted log, a late result's file, the rows read back from a requeued attempt's log. The owner never touches
 //! a file: each piece of file work is an effect gated on the ack of the batch that holds the transition that caused it
 //! ([`super::gate`]), and runs on one thread of the queue's own, `queue-files`, in the order the owner decided it (the
-//! pieces of one log must be written in order, which a pool does not keep). Work whose result the owner decides from
-//! comes back as [`Msg::FileDone`]: a second transition. What the job layer gets goes through the same thread, after the
-//! file work decided before it, so the job layer never reads a file the hub has not written yet.
+//! pieces of one log must be written in order, which a pool does not keep). The thread is the owner's servant: it does
+//! the IO and decides nothing. Work whose result the owner decides from comes back as [`Msg::FileDone`]: a second
+//! transition, whose outcomes are the owner's own, in that turn's output. What the job layer gets goes through the same
+//! thread, after the file work decided before it, so the job layer never reads a file the hub has not written yet.
 
 use super::*;
 
 /// One piece of file work.
 pub(crate) type Work = Box<dyn FnOnce() + Send>;
 
-/// What takes a piece of file work's result R on the owner: the transition that needed it.
-pub(crate) type Then<R> = Box<dyn FnOnce(&Queue, &mut Core, R) + Send>;
+/// What takes a piece of file work's result R on the owner: the transition that needed it, and the outcomes it gives the
+/// job layer (in that turn's output, after the ack of the batch that holds the transition).
+pub(crate) type Then<R> = Box<dyn FnOnce(&Queue, &mut Core, R) -> Vec<Outcome> + Send>;
+
+/// [`Then`] with its result bound: what [`Msg::FileDone`] runs on the owner.
+pub(crate) type Done = Box<dyn FnOnce(&Queue, &mut Core) -> Vec<Outcome> + Send>;
 
 /// The thread that does the queue's file work, in order.
 pub(crate) struct Files {

@@ -1168,6 +1168,8 @@ pub struct Queue {
     launching: std::sync::atomic::AtomicUsize,
     /// Told when a launch ends, so [`Queue::launches_settled`] looks again.
     launch_ended: tokio::sync::Notify,
+    /// What ends the process when the job store's writer is stuck past its close's bound ([`Queue::set_forced_end`]).
+    forced_end: std::sync::OnceLock<ForcedEnd>,
     /// A test makes the next rebuild panic ([`Queue::rebuild`]).
     #[cfg(test)]
     fail_rebuild: std::sync::atomic::AtomicBool,
@@ -1181,6 +1183,10 @@ pub struct Queue {
 
 /// Keeps the machine (`local` or a runner's name) a session's next jobs go to, by session id.
 pub type MachineSink = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+/// The forced end of the process, asked for with the job store's writer's state (`Stuck`): the hub's ends the process
+/// through its control thread. It need not return; when it does (a test's), the owner goes on waiting for the writer.
+pub type ForcedEnd = Arc<dyn Fn(&jb::WriterState) + Send + Sync>;
 
 /// A listener of finished checks.
 type CheckEndedCb = Box<dyn Fn(&runstav::methods::runners::CheckEnded) + Send + Sync>;
@@ -1579,6 +1585,7 @@ impl Queue {
             ack_pending,
             launching: Default::default(),
             launch_ended: tokio::sync::Notify::new(),
+            forced_end: std::sync::OnceLock::new(),
             #[cfg(test)]
             fail_rebuild: Default::default(),
             #[cfg(test)]

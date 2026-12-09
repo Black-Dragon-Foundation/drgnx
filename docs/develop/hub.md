@@ -4968,13 +4968,39 @@ state.
     the reply with a deadline on the `stund` clock (`saman::owner::Mailbox::ask_within`), with no tokio timer.
   - No ack for more than 2 s while a batch waits is a stall of "jobs.db's writer": one warning in the log and one
     `notice` (key `jobs-writer-stall`) for the episode; the ack clears it.
-  - The stop and the rebuild wait for the writer to end (`Store::close_fully`): past 20 s on the hub's clock
-    (`CLOSE_BOUND`) the log names the slow writer, and the wait goes on. `jobs.db` has one writing connection at every
-    moment: the rebuild opens its new writer only after the old one ended, and the queue owner ends only after its
-    writer, so the hub's stop (which joins the owner before it lets the hub's lock go) never lets a next hub open
-    `jobs.db` beside the last writer.
   - The owner's report has a second wait figure, `head_wait_ms`: how long the message at the head of its mailbox
     waits now.
+- **The writer's states** (`job/writer.rs`, `WriterState`). The writer is an entity with one owner, the store, and one
+  state type:
+  - `Open`: it takes batches.
+  - `Closing {since}`: it was told to end after the batches sent before; `since` is when, on the hub's clock.
+  - `Ended {reason}`: its thread has ended and is joined, so its connection is closed. The reason is typed
+    (`WriterEnd`): `Closed` (it was told to), `Failed` (a group did not commit, with the error), `Crashed` (a test's
+    crash between the queue and the ack) or `Panicked`.
+  - `Stuck {since, call}`: the close bound (`CLOSE_BOUND`, 20 s on the hub's clock) passed and its thread is still alive
+    in a call (`WriterCall`: a commit of batch `seq`, a read after a commit, a test's hold), which began at `since`.
+
+  `Store::close(bound)` gives `Ended` or `Stuck`, never a bool. When the thread ended without answering the close (its
+  channel closed: a failure or a crash), that is `Ended` with the reason the thread recorded. The join then returns at
+  once.
+- **One writer per file, by type.** A writer thread holds its file's lease (`job/writer.rs`, `Lease`: the exclusive lock
+  of `jobs.db.writer`, which goes with its descriptor or with the process) from before the open of its connection until
+  that connection is closed. `Store::open_writer` refuses a file whose lease is held, in this process or another, and
+  `Store::reopen(&mut self)` refuses while its own writer is not `Ended`. So a second writer cannot exist, also not after
+  a failed close: a `Stuck` writer keeps its lease.
+- **The stop and the rebuild.** No wait without a bound, and no lie at the bound:
+  - The stop (the owner's last turn): close with `CLOSE_BOUND`. `Ended`: the owner ends, and the hub's stop goes on
+    (it joins the owner before it lets the hub's lock go). `Stuck`: the owner writes the stall record (the writer, its
+    call, since when) and asks for the forced end (`Queue::set_forced_end`; the hub's asks the control thread, which
+    ends the process at once, `control::forced`). The owner then waits for its writer to end and does not end before
+    it, so the hub's lock goes only with the process. The bound of that wait is the forced end.
+  - The rebuild after a panic in a message needs `Ended` before it opens the new writer (`Store::reopen`). `Stuck`: no
+    rebuild in this process. It takes the same forced end, every ask that waits gets `Cancelled`, and the next start
+    rebuilds from the store.
+  - Why this is correct: SQLite's WAL keeps every acknowledged commit, and a write that was not acknowledged never
+    started its effect (nothing outward leaves before its ack). The restart reads the file as the last ack left it.
+  - With no forced end set (a queue that no hub holds), the forced end logs the stall record and exits the process
+    with 70.
 - **The start and the restart story.** A placing is stored as `Starting {site, attempt, since, unit}` before its launch
   or its offer; `unit` is the start row's id (`<job>.<attempt>`). The launch here or the offer leaves after the ack of
   that batch. Here, the transition that keeps the job's process (`Launched`) makes it `Running`; there, `Started`
@@ -4992,8 +5018,11 @@ state.
   - the other phases are as before.
 - **File work** (`queue/files.rs`): the renames of a job's log, the end of a redacted log, a late result's file and the
   rows read back from a requeued attempt's log run on one thread of the queue, `queue-files`, in order, each after the
-  ack of its batch. Work whose answer the owner decides from comes back as `Msg::FileDone`: a requeue whose suite reads
-  rows is two transitions (the log is kept and read, then the rows and the requeue are decided). What the job layer
+  ack of its batch. The file thread is the owner's servant: it does the IO and decides nothing. Work whose answer the
+  owner decides from comes back as `Msg::FileDone`: a requeue whose suite reads rows is two transitions (the log is
+  kept and read, then the owner records the rows and decides the requeue or the end). The outcome of that second
+  transition is the owner's own: it goes in that turn's output, after the ack of the batch that holds the rows' write
+  and the transition, never into a later tick and never from a read of the rows back. What the job layer
   gets, the restore's answer and the rebuild's word go through the same thread, after the file work decided before
   them. `Queue::flush` waits in the gate for the ack of the last batch sent.
 

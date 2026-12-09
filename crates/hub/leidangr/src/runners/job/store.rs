@@ -17,10 +17,10 @@ use super::publish::{Cmd, Outcome, STORE};
 use super::transition::{self, Ctx, Effect, Event};
 #[cfg(any(test, feature = "test-support"))]
 use super::writer::Pause;
-use super::writer::{Batch, Post, RowOp, Shared, Sink, Writer};
+use super::writer::{Batch, Post, RowOp, Shared, Sink, Writer, WriterState};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// The writer's stall bound: no ack for this long while a batch waits is a stall of "jobs.db's writer" (M12).
@@ -278,6 +278,8 @@ pub struct Store {
     dirty: bool,
     /// The batches sent and not known as acknowledged, with when each was sent ([`clock_ms`]): how far the writer is behind.
     sent: VecDeque<(u64, u64)>,
+    /// The file its writer thread writes ([`Store::reopen`]); none for an inline store.
+    path: Option<PathBuf>,
 }
 
 /// What [`Store::open`] makes a store of.
@@ -303,17 +305,39 @@ fn open_connection(path: &Path) -> villa::Result<Opened> {
 impl Store {
     /// The store on the `jobs.db` at PATH (made and migrated when needed), committed by the writer thread. Every commit is
     /// WAL with `synchronous = FULL`: what the writer acknowledged is on the disk. The epoch is one more, written at once.
+    /// Refused while another writer of the file lives (its lease, [`super::writer::Lease`]): one writer per file.
     pub fn open_writer(path: &Path) -> villa::Result<Store> {
+        let lease = super::writer::Lease::take(path)?;
         let Opened { c, found } = open_connection(path)?;
         let (mem, epoch) = Self::start_from(&c)?;
-        let writer = Writer::start(c)?;
-        Ok(Store::from_parts(
-            Sink::Thread(writer),
-            mem,
-            epoch,
-            found,
-            false,
-        ))
+        let writer = Writer::start(c, lease)?;
+        let mut s = Store::from_parts(Sink::Thread(writer), mem, epoch, found, false);
+        s.path = Some(path.to_path_buf());
+        Ok(s)
+    }
+
+    /// The store opened again on its file, with a new writer: what a restart reads. Refused while this store's writer
+    /// has not ended ([`WriterState::Ended`]): the old and the new writer never live side by side.
+    pub fn reopen(&mut self) -> villa::Result<()> {
+        let path = self.path.clone().ok_or_else(|| {
+            villa::Error::invalid("a store with no writer thread does not open again")
+        })?;
+        if !matches!(self.sink.state(), WriterState::Ended { .. }) {
+            return Err(villa::Error::new(
+                villa::Kind::Conflict,
+                format!(
+                    "the store's writer has not ended ({:?}): it does not open again",
+                    self.sink.state()
+                ),
+            ));
+        }
+        *self = Store::open_writer(&path)?;
+        Ok(())
+    }
+
+    /// Its writer's state now.
+    pub fn writer_state(&self) -> WriterState {
+        self.sink.state()
     }
 
     /// The state of the file and the epoch of this start, written.
@@ -364,6 +388,7 @@ impl Store {
             snaps: VecDeque::new(),
             dirty: false,
             sent: VecDeque::new(),
+            path: None,
         }
     }
 
@@ -570,25 +595,21 @@ impl Store {
         self.publish_acked();
     }
 
-    /// The writer ends after every batch sent so far, within BOUND; false when it did not. The open batch is dropped.
-    pub fn close(&mut self, bound: std::time::Duration) -> bool {
+    /// The writer is told to end after every batch sent so far, and waited for within BOUND: `Ended` or `Stuck`
+    /// ([`super::writer::Writer::close`]). The open batch is dropped.
+    pub fn close(&mut self, bound: std::time::Duration) -> WriterState {
         self.batch = Batch::default();
-        let done = self.sink.close(bound);
+        let state = self.sink.close(bound);
         self.publish_acked();
-        done
+        state
     }
 
-    /// The writer ends after every batch sent so far and its connection is closed, however long it takes: a writer that
-    /// does not end within BOUND is named in the log, then waited for. Nothing opens `jobs.db` for writing again (the
-    /// rebuild, the next hub once the hub's lock goes) while it lives.
-    pub fn close_fully(&mut self, bound: std::time::Duration) {
-        if !self.close(bound) {
-            tracing::error!(
-                "runners: the job store's writer did not end within {bound:?}; waiting for it to end"
-            );
-            self.sink.join();
-            self.publish_acked();
-        }
+    /// A stuck writer waited for with no bound, after the forced end was asked for (the process ends first when the
+    /// writer does not): `Ended`.
+    pub fn join_writer(&mut self) -> WriterState {
+        let state = self.sink.join();
+        self.publish_acked();
+        state
     }
 
     /// The writer takes no batch until the guard is dropped.

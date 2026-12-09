@@ -70,6 +70,9 @@ fn coalesce(msgs: Vec<Msg>) -> Vec<Msg> {
 /// How many rebuilds the owner makes in a minute before it stops.
 pub(super) const REBUILDS_PER_MINUTE: usize = 3;
 
+/// The exit code of the forced end when no hub set one ([`Queue::set_forced_end`]): `EX_SOFTWARE`.
+pub const FORCED_EXIT: i32 = 70;
+
 /// The rebuilds of the last minute, as offsets on the hub's clock from the thread's start.
 #[derive(Default)]
 pub(super) struct RebuildLimit {
@@ -288,7 +291,8 @@ fn run(
             Msg::Ask(f) | Msg::Setup(f) => f(q, core),
             Msg::FileDone { what, then } => {
                 tracing::trace!("runners: file work done: {what}");
-                then(q, core);
+                // the second transition is the owner's: its outcomes go out with this batch, after its ack
+                fx.outcomes.append(&mut then(q, core));
             }
             Msg::Told(checks) => {
                 for c in checks {
@@ -429,12 +433,15 @@ fn run(
     }
     core.end_turn(q);
     if stop {
-        // the owner ends: what the writer has is acknowledged and carried out, and what it has not is dropped. The owner
-        // ends only after the writer ended, so the hub's stop (which joins the owner before it lets the hub's lock go)
-        // never lets a next hub open `jobs.db` beside this writer
-        core.store.close_fully(jb::CLOSE_BOUND);
+        // the owner ends: what the writer has is acknowledged and carried out, and what it has not is dropped. A writer
+        // stuck past the bound takes the forced end, and the owner does not end before it: the hub's stop (which joins
+        // the owner before it lets the hub's lock go) never lets a next hub open `jobs.db` beside this writer
+        let state = core.store.close(jb::CLOSE_BOUND);
         core.end_turn(q);
         core.gate.drop_all();
+        if matches!(state, jb::WriterState::Stuck { .. }) {
+            q.writer_stuck(core, &state);
+        }
     }
     q.writer_look(core);
     let took = began.elapsed();
@@ -634,9 +641,15 @@ impl Queue {
         // the old writer ends after it has committed every batch sent: `jobs.db` has one writing connection at every
         // moment, never the old and the fresh one side by side. What waited for those batches is carried out over the
         // old state, once, and what is left is dropped.
-        st.store.close_fully(jb::CLOSE_BOUND);
+        let state = st.store.close(jb::CLOSE_BOUND);
         st.end_turn(self);
         st.gate.drop_all();
+        // a writer stuck past the bound: no rebuild in this process. The forced end ends it, and the next start rebuilds
+        // from the store
+        if matches!(state, jb::WriterState::Stuck { .. }) {
+            self.writer_stuck(st, &state);
+            return false;
+        }
         let mut store = match jb::Store::open_writer(&self.store_file) {
             Ok(s) => s,
             Err(e) => {
@@ -690,6 +703,33 @@ impl Queue {
         // the old state goes after its lock: its store's open transaction, if the panic left one, ends here
         drop(old);
         true
+    }
+
+    /// What ends the process when the job store's writer is stuck past its close's bound: the hub's control thread ends
+    /// it (set once, at the hub's start). Unset, the forced end exits the process with [`FORCED_EXIT`].
+    pub fn set_forced_end(&self, f: ForcedEnd) {
+        if self.forced_end.set(f).is_err() {
+            tracing::warn!("runners: the queue's forced end was set before: the first stays");
+        }
+    }
+
+    /// The job store's writer is STATE (`Stuck`): the stall record (the writer, its call, since when), then the forced
+    /// end. When the forced end returns (a test's), the owner waits for the writer to end: it never ends before it, so
+    /// the hub's lock goes only with the process, and the bound of this wait is the forced end.
+    pub(super) fn writer_stuck(&self, st: &mut Core, state: &jb::WriterState) {
+        if let jb::WriterState::Stuck { since, call } = state {
+            tracing::error!(
+                writer = "jobs.db",
+                call = ?call,
+                since_ms = since,
+                "runners: the job store's writer is stuck past its close's bound: the forced end"
+            );
+        }
+        match self.forced_end.get() {
+            Some(f) => f(state),
+            None => std::process::exit(FORCED_EXIT),
+        }
+        st.store.join_writer();
     }
 
     /// How many rebuilds a minute the owner makes before it stops.

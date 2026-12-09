@@ -1883,7 +1883,7 @@ fn left_starting(root: &Path, id: &str, keys: &[&str]) -> Arc<Queue> {
 
 /// The last hub stopped between a launch here and its record: the store holds the job `Starting` with no process. The
 /// restart looks its unit up by the unit's fixed name, and the kind of job is the row's: a plain one with a live unit is
-/// adopted, its process kept; a keyed one with a live unit ends with the keyed restart's reason, as a keyed job that ran; one
+/// adopted, its process kept; a keyed one with a live unit ends with the keyed restart's reason, as a keyed job that ran, and its unit's process group is ended; one
 /// with no unit takes the store's restart (a server ends: it never started; a queued job goes back to the queue,
 /// `owner_end::a_job_not_yet_launched_when_the_panic_hits_runs_again_after_the_restart`).
 #[test]
@@ -1956,9 +1956,15 @@ fn a_restart_finds_a_starting_jobs_unit_by_its_name() {
     });
     annall::done(unit.kill(), "tests");
     annall::done(unit.wait(), "tests");
-    // the keyed one is not a group leader here, so the restart's group kill does not reach it: the test ends it
-    annall::done(keyed_unit.kill(), "tests");
-    annall::done(keyed_unit.wait(), "tests");
+    // the keyed unit leads its own process group (a child the test spawns through draugr has one): the restart ended
+    // that group by a signal before the job's end, and the wait collects it. A unit the restart missed would sleep its
+    // 30 s out and exit 0
+    use std::os::unix::process::ExitStatusExt;
+    let status = keyed_unit.wait().unwrap();
+    assert!(
+        status.signal().is_some(),
+        "the keyed unit's process was ended by the restart: {status:?}"
+    );
 }
 
 /// A hub restart meets the store's three kinds of `proc`: one whose process lives is adopted, one whose process is gone

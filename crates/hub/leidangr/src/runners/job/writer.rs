@@ -6,26 +6,121 @@
 //! ([`Shared::failure`]); the owner ends with it.
 //!
 //! A [`Sink::Inline`] commits each batch on the caller's thread at once, for the tests of the store itself.
+//!
+//! The writer is an entity with one owner, the store, and one state type ([`WriterState`]); a writer thread holds its
+//! file's lease ([`Lease`]) until its connection is closed, so a second writer of one file cannot open beside it.
 
 #[cfg(any(test, feature = "test-support"))]
 use super::publish::Changes;
 use super::publish::STORE;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 /// How often a bounded wait for the writer looks at the clock again (a wait on a channel has no clock of its own).
 const LOOK: std::time::Duration = std::time::Duration::from_millis(5);
 
+/// What a bounded wait on a channel came to.
+pub(super) enum Waited<T> {
+    /// The answer.
+    Got(T),
+    /// The sender ended with no answer.
+    Gone,
+    /// The bound passed first.
+    Late,
+}
+
 /// What RX gives within BOUND on the hub's clock (stund's: the hub's own, or a test's `stund::Manual`, which this thread
-/// may have inherited); none when it gave nothing by then or its sender ended.
-pub(super) fn recv_within<T>(rx: &mpsc::Receiver<T>, bound: std::time::Duration) -> Option<T> {
+/// may have inherited).
+pub(super) fn recv_until<T>(rx: &mpsc::Receiver<T>, bound: std::time::Duration) -> Waited<T> {
     let until = crate::clock::now() + bound;
     loop {
         match rx.recv_timeout(LOOK) {
-            Ok(v) => return Some(v),
-            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
-            Err(mpsc::RecvTimeoutError::Timeout) if crate::clock::now() >= until => return None,
+            Ok(v) => return Waited::Got(v),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Waited::Gone,
+            Err(mpsc::RecvTimeoutError::Timeout) if crate::clock::now() >= until => {
+                return Waited::Late;
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
+/// [`recv_until`]'s answer; none when the sender ended or the bound passed.
+pub(super) fn recv_within<T>(rx: &mpsc::Receiver<T>, bound: std::time::Duration) -> Option<T> {
+    match recv_until(rx, bound) {
+        Waited::Got(v) => Some(v),
+        Waited::Gone | Waited::Late => None,
+    }
+}
+
+/// Why the writer thread ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriterEnd {
+    /// It was told to end ([`Writer::close`]), after every batch sent before.
+    Closed,
+    /// A group did not commit: the error. Nothing of the group is acknowledged.
+    Failed(String),
+    /// A test's crash between the queue and the ack ([`Pause::crash`]): what it held is not committed.
+    Crashed,
+    /// Its thread panicked.
+    Panicked,
+}
+
+/// What the writer thread is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriterCall {
+    /// It waits for a message.
+    Idle,
+    /// It commits a group whose last batch is SEQ.
+    Commit { seq: u64 },
+    /// It runs a read over its connection.
+    Read,
+    /// A test holds it ([`Writer::pause`]).
+    Held,
+}
+
+/// The writer's state, as its owner (the store) sees it. Its one writer is [`Writer`] itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WriterState {
+    /// It takes batches.
+    Open,
+    /// It was told to end after the batches sent before, at SINCE ([`super::store::clock_ms`]).
+    Closing { since: u64 },
+    /// Its thread has ended and is joined: its connection is closed and its file's lease is free.
+    Ended { reason: WriterEnd },
+    /// The close's bound passed and its thread is alive in CALL, which began at SINCE: it keeps its connection and its
+    /// file's lease until it ends.
+    Stuck { since: u64, call: WriterCall },
+}
+
+/// A file's lease: the exclusive lock of `<file>.writer`, held by its writer thread from before the open of its
+/// connection until that connection is closed (the lock goes with the descriptor, or with the process). While it is held,
+/// no other writer of the file opens, in this process or another: the lock is the open file's, not the process's.
+pub(super) struct Lease {
+    /// Held, never read: the lock lives as long as this descriptor.
+    _lock: std::fs::File,
+}
+
+impl Lease {
+    /// The lease of the file at PATH; refused while another writer holds it.
+    pub(super) fn take(path: &Path) -> villa::Result<Lease> {
+        let abs = std::path::absolute(path).map_err(villa::Error::from)?;
+        let mut name = abs.into_os_string();
+        name.push(".writer");
+        let lock = PathBuf::from(name);
+        let f = eitri::open_lock(&lock, 0o600)
+            .map_err(|e| villa::Error::unavailable(format!("{}: {e}", lock.display())))?;
+        match f.try_lock() {
+            Ok(()) => Ok(Lease { _lock: f }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(villa::Error::new(
+                villa::Kind::Conflict,
+                format!(
+                    "{} has a writer that has not ended: a second one does not open",
+                    path.display()
+                ),
+            )),
+            Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
         }
     }
 }
@@ -62,7 +157,6 @@ impl Batch {
 }
 
 /// What the writer and the owner share.
-#[derive(Default)]
 pub struct Shared {
     /// The last batch the writer committed and published.
     pub acked: AtomicU64,
@@ -71,9 +165,41 @@ pub struct Shared {
     /// The checks that ended in a commit and are not told yet: the writer fills it in the transaction that ends them, the
     /// owner takes them after the ack ([`Shared::take_ended`]).
     ended: Mutex<Vec<runstav::methods::runners::CheckEnded>>,
+    /// What the thread does now, and since when ([`super::store::clock_ms`]): written by the thread only.
+    call: Mutex<(WriterCall, u64)>,
+    /// Why the thread ended: written by the thread only, as it ends.
+    end: Mutex<Option<WriterEnd>>,
+}
+
+impl Default for Shared {
+    fn default() -> Shared {
+        Shared {
+            acked: AtomicU64::new(0),
+            failure: Mutex::new(None),
+            wake: Mutex::new(None),
+            ended: Mutex::new(vec![]),
+            call: Mutex::new((WriterCall::Idle, 0)),
+            end: Mutex::new(None),
+        }
+    }
 }
 
 impl Shared {
+    /// What the writer thread does now, and since when.
+    pub fn call(&self) -> (WriterCall, u64) {
+        *saman::lock(&self.call)
+    }
+
+    /// The thread is in CALL from now on.
+    fn in_call(&self, call: WriterCall) {
+        *saman::lock(&self.call) = (call, super::store::clock_ms());
+    }
+
+    /// The thread ends, for WHY.
+    fn ends(&self, why: WriterEnd) {
+        *saman::lock(&self.end) = Some(why);
+    }
+
     /// A check ended in the transaction the writer runs now.
     pub fn push_ended(&self, e: runstav::methods::runners::CheckEnded) {
         saman::lock(&self.ended).push(e);
@@ -125,10 +251,12 @@ enum Wmsg {
     Post(Post),
 }
 
-/// The thread that owns the writing connection.
+/// The thread that owns the writing connection, and its state ([`WriterState`], written here only).
 pub struct Writer {
     tx: mpsc::Sender<Wmsg>,
+    /// Some until the thread is joined ([`WriterState::Ended`]).
     thread: Option<std::thread::JoinHandle<()>>,
+    state: WriterState,
     pub shared: Arc<Shared>,
 }
 
@@ -157,21 +285,29 @@ impl Pause {
 }
 
 impl Writer {
-    /// The writer thread over C.
-    pub fn start(c: urdr::Connection) -> villa::Result<Writer> {
+    /// The writer thread over C, the connection to the file whose LEASE it holds until C is closed.
+    pub(super) fn start(c: urdr::Connection, lease: Lease) -> villa::Result<Writer> {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Shared::default());
         let s = shared.clone();
         let clock = saman::owner::inherit_clock();
         let thread = saman::spawn_thread("jobs-writer", move || {
             clock();
-            run(c, rx, s)
+            // the connection is closed when `run` returns, and only then is the lease free
+            run(c, rx, s);
+            drop(lease);
         })?;
         Ok(Writer {
             tx,
             thread: Some(thread),
+            state: WriterState::Open,
             shared,
         })
+    }
+
+    /// Its state now.
+    pub fn state(&self) -> &WriterState {
+        &self.state
     }
 
     /// B is the writer's to commit. False when the writer has ended.
@@ -205,38 +341,77 @@ impl Writer {
         Pause(Some(hold))
     }
 
-    /// The writer ends after every batch sent before this call, and the thread is joined; false when it did not end within
-    /// BOUND (it was told to end, and [`Writer::join`] waits for it).
-    pub fn close(&mut self, bound: std::time::Duration) -> bool {
+    /// The writer is told to end after every batch sent before this call, and waited for at most BOUND on the hub's
+    /// clock: `Ended` (its thread joined, with the reason it recorded) or `Stuck` (alive past the bound, in the call it
+    /// is in). A thread that ended without the close's answer (a failure, a crash) is `Ended`: the join returns at once.
+    pub fn close(&mut self, bound: std::time::Duration) -> WriterState {
         let Some(thread) = self.thread.take() else {
-            return true;
+            return self.state.clone();
         };
+        if self.state == WriterState::Open {
+            self.state = WriterState::Closing {
+                since: super::store::clock_ms(),
+            };
+        }
         let (done, wait) = mpsc::channel();
-        let sent = self.tx.send(Wmsg::Close(done)).is_ok();
-        if sent && recv_within(&wait, bound).is_none() {
-            self.thread = Some(thread);
-            return false;
-        }
-        if thread.join().is_err() {
-            tracing::error!("runners: the job store's writer thread ended in a panic");
-        }
-        true
+        let waited = if self.tx.send(Wmsg::Close(done)).is_ok() {
+            recv_until(&wait, bound)
+        } else {
+            Waited::Gone
+        };
+        self.state = match waited {
+            Waited::Late => {
+                self.thread = Some(thread);
+                let (call, since) = self.shared.call();
+                WriterState::Stuck { since, call }
+            }
+            Waited::Got(()) | Waited::Gone => WriterState::Ended {
+                reason: self.joined(thread),
+            },
+        };
+        self.state.clone()
     }
 
-    /// The writer told to end ([`Writer::close`]) has ended and its connection is closed, however long that takes.
-    pub fn join(&mut self) {
-        if let Some(thread) = self.thread.take()
-            && thread.join().is_err()
-        {
-            tracing::error!("runners: the job store's writer thread ended in a panic");
+    /// A writer told to end ([`Writer::close`]) is waited for with no bound: `Ended`. Only the forced end's wait calls it
+    /// (the process ends first when the writer does not).
+    pub fn join(&mut self) -> WriterState {
+        if let Some(thread) = self.thread.take() {
+            self.state = WriterState::Ended {
+                reason: self.joined(thread),
+            };
+        }
+        self.state.clone()
+    }
+
+    /// THREAD, which has ended or ends now, joined: why it ended.
+    fn joined(&self, thread: std::thread::JoinHandle<()>) -> WriterEnd {
+        match thread.join() {
+            Ok(()) => saman::lock(&self.shared.end)
+                .clone()
+                .unwrap_or(WriterEnd::Closed),
+            Err(_) => {
+                tracing::error!("runners: the job store's writer thread ended in a panic");
+                WriterEnd::Panicked
+            }
         }
     }
 }
 
 impl Drop for Writer {
     fn drop(&mut self) {
-        // the channel closes with this sender: the thread commits what it holds and ends
-        drop(self.thread.take());
+        // a stuck thread keeps its connection and its file's lease until it ends: the drop does not wait for it again
+        if let WriterState::Stuck { since, call } = &self.state {
+            tracing::error!(
+                "runners: the job store's writer is dropped stuck in {call:?} since {since} ms: its file stays leased \
+                 until it ends"
+            );
+            return;
+        }
+        if let WriterState::Stuck { since, call } = self.close(super::store::CLOSE_BOUND) {
+            tracing::error!(
+                "runners: the job store's writer did not end at its drop: stuck in {call:?} since {since} ms"
+            );
+        }
     }
 }
 
@@ -247,17 +422,23 @@ fn run(c: urdr::Connection, rx: mpsc::Receiver<Wmsg>, shared: Arc<Shared>) {
     while let Some(m) = next.take() {
         match m {
             Wmsg::Bus(b) => bus = Some(b),
-            Wmsg::Post(p) => p(&c),
+            Wmsg::Post(p) => {
+                shared.in_call(WriterCall::Read);
+                p(&c);
+            }
             Wmsg::Pause(wait, reached) => {
+                shared.in_call(WriterCall::Held);
                 saman::delivered(reached.send(()), "the writer's pause reached");
                 // held until the guard is dropped (the sender ends: `recv` fails, which is the release); a message on it is
                 // a test's crash ([`Pause::crash`]): the writer ends with no commit of what waits
                 if wait.recv().is_ok() {
                     tracing::debug!("runners: the job store's writer ends at a test's crash");
+                    shared.ends(WriterEnd::Crashed);
                     return;
                 }
             }
             Wmsg::Close(done) => {
+                shared.ends(WriterEnd::Closed);
                 saman::delivered(done.send(()), "the writer's close");
                 return;
             }
@@ -283,8 +464,10 @@ fn run(c: urdr::Connection, rx: mpsc::Receiver<Wmsg>, shared: Arc<Shared>) {
                     .iter_mut()
                     .flat_map(|b| std::mem::take(&mut b.posts))
                     .collect();
+                shared.in_call(WriterCall::Commit { seq: last });
                 if let Err(e) = commit(&c, group) {
                     tracing::error!("runners: the job store's writer stops: {e}");
+                    shared.ends(WriterEnd::Failed(e.clone()));
                     shared.fail_with(e);
                     return;
                 }
@@ -297,10 +480,13 @@ fn run(c: urdr::Connection, rx: mpsc::Receiver<Wmsg>, shared: Arc<Shared>) {
                 shared.wake();
             }
         }
+        shared.in_call(WriterCall::Idle);
         if next.is_none() {
             next = rx.recv().ok();
         }
     }
+    // every sender is gone (the store was dropped): what was sent is committed
+    shared.ends(WriterEnd::Closed);
 }
 
 /// GROUP's batches in one transaction: all or none.
@@ -395,22 +581,34 @@ impl Sink {
         }
     }
 
-    /// The thread's connection ends after every batch sent before (bounded); false when it did not (the inline sink has
-    /// nothing to wait for).
-    pub(super) fn close(&mut self, bound: std::time::Duration) -> bool {
+    /// [`Writer::close`] (the inline sink has no thread: it is `Ended` at once).
+    pub(super) fn close(&mut self, bound: std::time::Duration) -> WriterState {
         match self {
             Sink::Thread(w) => w.close(bound),
             #[cfg(any(test, feature = "test-support"))]
-            Sink::Inline { .. } => true,
+            Sink::Inline { .. } => WriterState::Ended {
+                reason: WriterEnd::Closed,
+            },
         }
     }
 
-    /// The thread told to end has ended (the inline sink has none).
-    pub(super) fn join(&mut self) {
+    /// [`Writer::join`].
+    pub(super) fn join(&mut self) -> WriterState {
         match self {
             Sink::Thread(w) => w.join(),
             #[cfg(any(test, feature = "test-support"))]
-            Sink::Inline { .. } => {}
+            Sink::Inline { .. } => WriterState::Ended {
+                reason: WriterEnd::Closed,
+            },
+        }
+    }
+
+    /// [`Writer::state`] (the inline sink is always open).
+    pub(super) fn state(&self) -> WriterState {
+        match self {
+            Sink::Thread(w) => w.state().clone(),
+            #[cfg(any(test, feature = "test-support"))]
+            Sink::Inline { .. } => WriterState::Open,
         }
     }
 
@@ -630,12 +828,89 @@ mod tests {
         let closed = s.close(super::super::store::CLOSE_BOUND);
         drop(stop);
         mover.join().unwrap();
-        assert!(!closed, "the held writer did not end within the bound");
+        assert!(
+            matches!(
+                closed,
+                super::WriterState::Stuck {
+                    call: super::WriterCall::Held,
+                    ..
+                }
+            ),
+            "the held writer did not end within the bound: {closed:?}"
+        );
         assert!(
             began.elapsed() < std::time::Duration::from_secs(10),
             "the bound is on the hub's clock, not on real time"
         );
         hold.release();
+        assert_eq!(
+            s.join_writer(),
+            super::WriterState::Ended {
+                reason: super::WriterEnd::Closed
+            }
+        );
+    }
+
+    // [D] pure (red 2 of `hs2-r1`): a writer that ended at a crash before it read the close (its answer's sender went with
+    // it) is `Ended` with the crash as its reason, at once: never read as a writer past its bound.
+    #[test]
+    fn a_writer_that_ended_at_a_crash_closes_as_ended() {
+        let (_clock, _on) = manual();
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open_writer(&dir.path().join("jobs.db")).unwrap();
+        let hold = s.pause_writer();
+        s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
+        s.seal();
+        hold.crash();
+        // the clock stands still: only an answer or the thread's end ends this wait
+        assert_eq!(
+            s.close(super::super::store::CLOSE_BOUND),
+            super::WriterState::Ended {
+                reason: super::WriterEnd::Crashed
+            }
+        );
+        assert!(
+            Store::open_writer(&dir.path().join("jobs.db")).is_ok(),
+            "its file is free"
+        );
+    }
+
+    // [D] pure: one writer per file, by type. A stuck writer keeps its file's lease: neither a second store nor the
+    // store's own reopen opens a writer beside it; once it ended, both open.
+    #[test]
+    fn a_stuck_writer_keeps_its_file_and_no_second_writer_opens() {
+        let (_clock, _on) = manual();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("jobs.db");
+        let mut s = Store::open_writer(&file).unwrap();
+        let hold = s.pause_writer();
+        s.enter(job("xa", &[]), None, &ctx(100)).unwrap();
+        s.seal();
+        let state = s.close(std::time::Duration::ZERO);
+        assert!(
+            matches!(
+                state,
+                super::WriterState::Stuck {
+                    call: super::WriterCall::Held,
+                    ..
+                }
+            ),
+            "{state:?}"
+        );
+        let second = Store::open_writer(&file)
+            .err()
+            .expect("a second writer is refused");
+        assert_eq!(second.kind(), villa::Kind::Conflict, "{second:?}");
+        assert!(s.reopen().is_err(), "the store's own reopen is refused");
+        hold.release();
+        assert_eq!(
+            s.join_writer(),
+            super::WriterState::Ended {
+                reason: super::WriterEnd::Closed
+            }
+        );
+        s.reopen().expect("the reopen after the end");
+        assert!(s.get("xa").is_some(), "the held batch was committed");
     }
 
     // [D] pure: the prune drops the outcomes kept for duplicates that are old and on the file; one whose batch waits for
@@ -751,7 +1026,12 @@ mod tests {
             s.flush();
             let (live, epoch) = (s.derived(), s.epoch());
             // one writing connection: the old one ends before the file opens again
-            prop_assert!(s.close(super::super::CLOSE_BOUND), "the writer ends");
+            let closed = s.close(super::super::CLOSE_BOUND);
+            prop_assert!(
+                matches!(closed, super::super::WriterState::Ended { .. }),
+                "the writer ends: {:?}",
+                closed
+            );
             drop(s);
             let again = Store::open_writer(&file).unwrap();
             prop_assert_eq!(again.derived(), live);

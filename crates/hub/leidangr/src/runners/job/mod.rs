@@ -27,7 +27,7 @@ pub use store::{
     WRITER_AGE_MAX, WRITER_DEPTH_MAX, answered,
 };
 pub use transition::{Ctx, Effect, Event, OomRun, STOP_WAIT_S, WAIT_LIMIT_S, passed, transition};
-pub use writer::RowOp;
+pub use writer::{RowOp, WriterCall, WriterEnd, WriterState};
 
 #[cfg(test)]
 mod props;

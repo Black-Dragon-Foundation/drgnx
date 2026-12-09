@@ -549,6 +549,14 @@ impl Server {
             self.notifier
                 .send(&format!("EXTEND_TIMEOUT_USEC={EXTEND_USEC}"));
         }
+        // a part of the hub that cannot end in order asked for the forced end now: its record first
+        if let Some(record) = self.stop.forced() {
+            self.log
+                .error(format!("the forced end is asked for: {record}"));
+            self.hangs
+                .stall(format!("stall at unix {}\n{record}\n", wall_secs()));
+            forced::end(&self.drains, restart, &self.log);
+        }
         if now.saturating_duration_since(begun) >= forced::STOP_WITHIN {
             forced::end(&self.drains, restart, &self.log);
         }

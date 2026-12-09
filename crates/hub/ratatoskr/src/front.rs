@@ -361,6 +361,11 @@ impl Front {
         self.stop.ask(true);
     }
 
+    /// The hub's one stop request (what asks for the forced end holds it).
+    pub fn stop_request(&self) -> Arc<crate::control::Stop> {
+        self.stop.clone()
+    }
+
     /// The front's stop request is STOP, the one the control thread watches (the server's start, before any connection).
     pub fn with_stop(mut self, stop: Arc<crate::control::Stop>) -> Front {
         self.stop = stop;

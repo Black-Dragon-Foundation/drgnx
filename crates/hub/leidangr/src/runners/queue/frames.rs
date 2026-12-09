@@ -1187,7 +1187,8 @@ impl Queue {
     /// The second transition of a requeue whose job's suite reads rows (the first kept and read attempt N's LOG on the
     /// queue's file thread): the rows it shows are recorded, so the next attempt runs only the rest; with every listed row
     /// done the job ends from them, judged as a finish is; else it goes back to the queue for WHY. A job that moved on
-    /// meanwhile (stopped, ended, another attempt) changes nothing.
+    /// meanwhile (stopped, ended, another attempt) changes nothing. The outcomes are this transition's own: they go out
+    /// with its batch, after the ack of the rows' write and the transition, never at a later tick.
     fn requeued_with_rows(
         &self,
         st: &mut Core,
@@ -1196,13 +1197,13 @@ impl Queue {
         suite: &Suite,
         why: jb::Requeue,
         log: &[u8],
-    ) {
+    ) -> Vec<Outcome> {
         let now = crate::clock::wall_secs() as u64;
         let Some(j) = st
             .job(job)
             .filter(|j| j.attempt == n && j.phase.ended().is_none() && !j.phase.queued())
         else {
-            return;
+            return vec![];
         };
         let mut out = vec![];
         self.rows_from_log(st, job, n, &suite.parser, log);
@@ -1232,16 +1233,16 @@ impl Queue {
                     oom: None,
                 };
                 self.ended_there(st, job, ran, now, &mut out);
-                st.outbox.append(&mut out);
+                // the jobs that waited for it may start
                 self.tick_soon();
-                return;
+                return out;
             }
         }
         let fx = st.apply(job, jb::Event::Requeued(why), now);
         self.carry(st, fx, None, now, &mut out);
-        st.outbox.append(&mut out);
-        // the requeued job is placed again, and what ended goes to the job layer, at the next tick
+        // the requeued job is placed again at the next tick
         self.tick_soon();
+        out
     }
 
     /// Attempt R on RUNNER sent its result: its log's redactor gives back what it held, and the heuristic's notices

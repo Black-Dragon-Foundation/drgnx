@@ -342,6 +342,9 @@ pub struct Hooks {
     /// for a job the store says was starting here with no process kept. None: the scope under this process's user
     /// manager ([`unit::scope_leader`]; tests pass their own).
     pub scope_of: Option<ScopeOf>,
+    /// What ends the process when the job store's writer is stuck past its close's bound (the hub's control thread's
+    /// forced end, [`queue::ForcedEnd`]). None: the queue exits the process itself.
+    pub forced_end: Option<queue::ForcedEnd>,
     /// The projects' edit histories and the state folder they live in: a runner's applied changes are one version
     /// there. None: they are applied unrecorded (tests).
     pub history: Option<Arc<dyn ReturnedHistory>>,
@@ -440,6 +443,7 @@ impl Default for Hooks {
             guard_slice: None,
             guard_read: None,
             scope_of: None,
+            forced_end: None,
             history: None,
             wait_limit: None,
             quiet_minutes: None,
@@ -1025,6 +1029,9 @@ impl Runner {
             }
             if let Some(read) = hooks.sizing.clone() {
                 queue.read_sizing(read);
+            }
+            if let Some(end) = hooks.forced_end.clone() {
+                queue.set_forced_end(end);
             }
             // this machine as a runner, for every job that can be placed (its probe says podman, a confined login, kvm)
             if let Err(e) = crate::runners::here::start(

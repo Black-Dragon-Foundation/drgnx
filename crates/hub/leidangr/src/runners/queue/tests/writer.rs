@@ -145,10 +145,18 @@ fn a_crash_between_queue_and_ack_sends_no_frame_and_stores_the_old_state() {
         });
         q.job_on_owner("xa");
         assert!(q.writer_seq() > q.writer_acked(), "the decision is queued");
-        // the process ends here: the held batch is never committed
+        // the process ends here: the held batch is never committed, and the writer ends with it
         let sent = heard_now(&q, "r1", &mut heard, 1).await;
         assert!(sent.is_empty(), "no offer left: {sent:?}");
-        std::mem::forget(hold);
+        hold.crash();
+        // the process's end closed the file: the writer has ended (the next hub's writer opens only then)
+        let ended = q.hand(|_, st| st.store.close(jb::CLOSE_BOUND));
+        assert_eq!(
+            ended,
+            jb::WriterState::Ended {
+                reason: jb::WriterEnd::Crashed
+            }
+        );
         drop(q);
         let (again, _rx) = test_queue_unrestored(dir.path(), None, false);
         let job = again.job_on_owner("xa").expect("the job is stored");
@@ -341,6 +349,7 @@ fn a_file_effect_runs_only_after_its_ack() {
                 },
                 Some(Box::new(move |_: &Queue, st: &mut Core, n: u64| {
                     saman::delivered(back.send(n + st.store.seq()), "the file work's result");
+                    vec![]
                 })),
             );
         });
@@ -480,17 +489,11 @@ fn a_blocking_ask_past_its_bound_gets_store_too_slow() {
     })
 }
 
-// [D] pure: the queue's stop (the hub's stop joins it before it lets the hub's lock go) returns only once the job store's
-// writer has ended, even past the close bound: a held writer keeps the stop waiting, and when it ends the next writer
-// opens `jobs.db` with the job written. A writer left alive after the stop would hold the file beside the next hub's.
-#[test]
-fn the_queues_stop_waits_for_its_writer_past_the_close_bound() {
-    let (clock, _on) = clock();
-    let dir = tempfile::tempdir().unwrap();
-    let (q, _rx) = test_queue(dir.path(), None, false);
-    q.submit_on_owner(job("xs", Priority::P4, T0), T0);
-    let hold = q.pause_writer();
-    // the owner's clock moves a second each few real milliseconds while the stop waits: far past the close bound
+/// A thread that moves CLOCK a second each few real milliseconds, until the returned sender is dropped: a wait on the
+/// owner's clock reaches its bound in real milliseconds.
+fn moving_clock(
+    clock: &stund::Manual,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let mover = clock.clone();
     let moving = saman::spawn_thread("test-clock", move || {
@@ -501,6 +504,30 @@ fn the_queues_stop_waits_for_its_writer_past_the_close_bound() {
         }
     })
     .unwrap();
+    (stop, moving)
+}
+
+/// The queue's forced end, as a test's: each state it is asked for with comes on the returned receiver.
+fn forced_end_heard(q: &Queue) -> std::sync::mpsc::Receiver<jb::WriterState> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    q.set_forced_end(Arc::new(move |s: &jb::WriterState| {
+        saman::delivered(tx.send(s.clone()), "the test's forced end");
+    }));
+    rx
+}
+
+// [D] pure: the queue's stop with the job store's writer stuck past the close's bound takes the forced end, with the
+// writer's state (`Stuck`, its call). The owner does not end before its writer (the hub's stop joins it before it lets the
+// hub's lock go): no second writer opens while it lives, and the next one opens once it ended, with the job written.
+#[test]
+fn a_stop_with_a_stuck_writer_takes_the_forced_end() {
+    let (clock, _on) = clock();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _rx) = test_queue(dir.path(), None, false);
+    let forced = forced_end_heard(&q);
+    q.submit_on_owner(job("xs", Priority::P4, T0), T0);
+    let hold = q.pause_writer();
+    let (stop, moving) = moving_clock(&clock);
     let (tx, done) = std::sync::mpsc::channel::<()>();
     let q2 = q.clone();
     let stopper = saman::spawn_thread("test-stop", move || {
@@ -508,22 +535,73 @@ fn the_queues_stop_waits_for_its_writer_past_the_close_bound() {
         saman::delivered(tx.send(()), "test stop");
     })
     .unwrap();
-    // 400 ms of real time is some 80 s on the owner's clock, four times the close bound
+    let state = forced
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the forced end is asked for");
     assert!(
-        done.recv_timeout(std::time::Duration::from_millis(400))
-            .is_err(),
-        "the stop returned while the writer lives"
+        matches!(
+            state,
+            jb::WriterState::Stuck {
+                call: jb::WriterCall::Held,
+                ..
+            }
+        ),
+        "{state:?}"
+    );
+    assert!(done.try_recv().is_err(), "the owner waits for its writer");
+    assert!(
+        jb::Store::open_writer(&dir.path().join("jobs.db")).is_err(),
+        "no second writer while the stuck one lives"
     );
     hold.release();
     assert!(
         done.recv_timeout(std::time::Duration::from_secs(10))
             .is_ok(),
-        "the stop returns once the writer ended"
+        "the owner ends once its writer ended"
     );
     drop(stop);
     assert!(moving.join().is_ok() && stopper.join().is_ok());
     let next = jb::Store::open_writer(&dir.path().join("jobs.db")).expect("the next writer opens");
     assert!(next.get("xs").is_some(), "the job is on the file");
+}
+
+// [D] pure: a panic in a message with the job store's writer stuck past the close's bound: no rebuild in this process.
+// The rebuild takes the forced end, the owner rebuilds nothing (its generation stays), and once the writer ended every
+// ask is refused: the next start rebuilds from the store.
+#[test]
+fn a_rebuild_with_a_stuck_writer_takes_the_forced_end() {
+    let (clock, _on) = clock();
+    let dir = tempfile::tempdir().unwrap();
+    let (q, _rx) = test_queue(dir.path(), None, false);
+    let forced = forced_end_heard(&q);
+    let generation = q.generation();
+    let hold = q.pause_writer();
+    let (stop, moving) = moving_clock(&clock);
+    let asked = saman::block_on_current(q.ask_owner(|_, _| -> u64 {
+        panic!("a test's panic in a message");
+    }));
+    assert!(asked.is_err(), "the panic's asker gets an error");
+    let state = forced
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the forced end is asked for");
+    assert!(
+        matches!(
+            state,
+            jb::WriterState::Stuck {
+                call: jb::WriterCall::Held,
+                ..
+            }
+        ),
+        "{state:?}"
+    );
+    hold.release();
+    drop(stop);
+    assert!(moving.join().is_ok());
+    assert!(
+        saman::block_on_current(q.ask_owner(|_, st| st.store.seq())).is_err(),
+        "no rebuilt state answers"
+    );
+    assert_eq!(q.generation(), generation, "nothing was rebuilt");
 }
 
 // [D] pure (M12): a writer with no ack past the stall bound while a batch waits is reported once per episode, with a

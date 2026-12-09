@@ -539,14 +539,15 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 24, ..ProptestConfig::default() })]
 
     // [D] property (temp jobs.db per case, the writer thread; test 5 of the stage 2 design): the same sequences, with the
-    // process ending at random points of the writer's protocol: before the ack of a step's batch, after it, and after it
-    // and a restart. A batch never acknowledged is not on the file, one acknowledged is, a second restart changes nothing,
-    // and every invariant above holds after each step.
+    // process ending at random points of the writer's protocol: before the ack of a step's batch, after it, after it and a
+    // restart, and with the writer stuck in a call at the stop (the forced end). A batch never acknowledged is not on the
+    // file, one acknowledged is, a second restart changes nothing, every path ends in `Ended` or the forced end and never
+    // in two writers, and every invariant above holds after each step.
     #[test]
     fn a_crash_at_any_point_of_the_writer_keeps_the_invariants(
         ops in proptest::collection::vec(op(), 1..30),
         at in proptest::collection::vec(any::<bool>(), 30),
-        points in proptest::collection::vec(0u8..3, 30),
+        points in proptest::collection::vec(0u8..4, 30),
     ) {
         let t = tempfile::tempdir().unwrap();
         let mut run = Run {
@@ -561,6 +562,7 @@ proptest! {
             match op {
                 // a restart of this sequence is a crash after the ack, and the store's restart
                 Op::Restart(_) => run.crash(&Op::Clock(0), 2),
+                _ if at[n] && points[n] == 3 => run.stuck(op),
                 _ if at[n] => run.crash(op, points[n]),
                 _ => {
                     run.step(op);
@@ -579,8 +581,59 @@ impl Run {
     /// The case's file opened again by a writer-thread store: what a restarted hub reads. The old writer's connection ends
     /// first (one writing connection at a time; a crashed writer's thread is joined).
     fn reopen(&mut self) {
-        assert!(self.store.close(super::CLOSE_BOUND), "the old writer ends");
-        self.store = Store::open_writer(&self.dir.path().join("jobs.db")).unwrap();
+        let closed = self.store.close(super::CLOSE_BOUND);
+        assert!(
+            matches!(closed, super::WriterState::Ended { .. }),
+            "the old writer ends: {closed:?}"
+        );
+        self.store.reopen().unwrap();
+    }
+
+    /// OP, and the writer is stuck in a call when the stop comes (a test's hold): the close gives `Stuck` at its bound,
+    /// no second writer opens beside it (neither the store's reopen nor another store), and the forced end ends the
+    /// process, which ends the writer with no commit of what it held. The restart then reads the file as the last ack
+    /// left it.
+    fn stuck(&mut self, op: &Op) {
+        self.acked();
+        let before = snapshot(&self.store);
+        let tracked = (self.stopped.clone(), self.ran_here.clone());
+        let hold = self.store.pause_writer();
+        self.step(op);
+        self.store.seal();
+        let state = self.store.close(std::time::Duration::ZERO);
+        assert!(
+            matches!(
+                state,
+                super::WriterState::Stuck {
+                    call: super::WriterCall::Held,
+                    ..
+                }
+            ),
+            "a held writer past the bound is stuck: {state:?}"
+        );
+        assert!(
+            self.store.reopen().is_err(),
+            "never two writers: the reopen"
+        );
+        assert!(
+            Store::open_writer(&self.dir.path().join("jobs.db")).is_err(),
+            "never two writers: another store"
+        );
+        // the forced end: the process ends, and the writer with it, with no commit of what it held
+        hold.crash();
+        assert_eq!(
+            self.store.join_writer(),
+            super::WriterState::Ended {
+                reason: super::WriterEnd::Crashed
+            }
+        );
+        self.store.reopen().unwrap();
+        assert_eq!(
+            snapshot(&self.store),
+            before,
+            "a batch the stuck writer never acknowledged is not on the file"
+        );
+        (self.stopped, self.ran_here) = tracked;
     }
 
     /// The store sealed and every batch acknowledged.

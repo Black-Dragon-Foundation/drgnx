@@ -607,7 +607,13 @@ fn a_closed_store_holds_no_connection_to_its_file() {
     let file = dir.path().join("jobs.db");
     let mut store = jb::Store::open_writer(&file).unwrap();
     assert_eq!(writers_of(&file), 1, "open");
-    assert!(store.close(jb::CLOSE_BOUND), "the writer ended in time");
+    assert_eq!(
+        store.close(jb::CLOSE_BOUND),
+        jb::WriterState::Ended {
+            reason: jb::WriterEnd::Closed
+        },
+        "the writer ended in time"
+    );
     assert_eq!(writers_of(&file), 0, "closed");
 }
 
