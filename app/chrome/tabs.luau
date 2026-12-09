@@ -30,7 +30,8 @@ ui.present("Group", function(ui, g)
     end
     return k
   end
-  ui.row({ height = 34, gap = 2, pad = { x = 6 }, fill = "panel", role = "toolbar", label = "Tabs" }, function(ui)
+  -- the strip's surface takes the card's corner radius: a square fill would cover the card's rounded corner
+  ui.row({ height = 34, gap = 2, pad = { x = 6 }, fill = "panel", round = "r-card", role = "toolbar", label = "Tabs" }, function(ui)
     ui.switch(key, function(ui)
       local active = ui.field(g, "active")
       local tabs = ui.items(ui.field(g, "tabs"))

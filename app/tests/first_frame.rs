@@ -72,9 +72,10 @@ fn a_resize_redraws_the_cards_at_the_new_size() {
     );
     app.commit().expect("a frame for the new size");
     let cards = app.cards(W);
-    assert_eq!(cards.len(), 3, "the explorer, the editor and the agent");
+    // at 1000 px both docks fold (the fold table): the editor and the right dock's strip are left
+    assert_eq!(cards.len(), 2, "the editor and the agent's strip");
     // the right card's right edge is a gap from the window's new right edge
-    let right = cards[2];
+    let right = cards[1];
     assert_eq!(right.x.0 + right.w.0, 1000.0 - 6.0);
     assert_eq!(app.commits, 2, "one frame for the resize");
     assert!(app.commit().is_none());
