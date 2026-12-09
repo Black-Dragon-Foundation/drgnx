@@ -1056,6 +1056,9 @@ impl Project {
         if !self.inner.store.is_closed() {
             self.inner.caches.note_ended();
         }
+        if let Some(h) = self.inner.history_opened() {
+            h.close().await;
+        }
         let closer = self.inner.store.closer();
         annall::done(
             crate::clock::blocking(move || closer.close()).await,

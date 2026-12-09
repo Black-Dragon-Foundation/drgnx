@@ -125,6 +125,14 @@ impl Caches {
         self.open.lock().await.values().cloned().collect()
     }
 
+    /// Every cache opened ended: what is queued to each is written, its thread is joined and its writer lock goes (the hub's
+    /// stop, after the projects, which hold the caches). A cache asked for again stays ended.
+    pub async fn close(&self) {
+        for c in self.opened().await {
+            c.close().await;
+        }
+    }
+
     /// The state directory the caches belong to (`<state>/code/` holds the repo stores).
     pub fn state(&self) -> &Path {
         &self.state

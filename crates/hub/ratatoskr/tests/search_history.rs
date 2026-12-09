@@ -261,6 +261,25 @@ fn a_moved_ref_indexes_only_new_commits() {
     })
 }
 
+/// The hub's stop ends a project's history: its thread is joined, it answers no more, and a second end finds nothing to
+/// do.
+#[test]
+fn a_closed_history_answers_no_more() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let state = tempfile::tempdir().unwrap();
+        let r = Repo::new();
+        r.file("a.txt", "version 0\n", "edit 0");
+        let (h, f) = (open_history(&r, state.path()), filter(&r));
+        assert_eq!(h.sync(&f, T0, None).await.unwrap().read, 1);
+        h.close().await;
+        assert!(h.counts().await.is_err(), "the store's thread has ended");
+        h.close().await;
+        // the file is free: a history opened on it next has the only connection, and sees the row
+        let again = open_history(&r, state.path());
+        assert_eq!(again.counts().await.unwrap().commits, 1);
+    })
+}
+
 /// 27a. §11's rules hold for history: an `ignore`d or `no-embed` file gets keyword rows and no vectors; a lock file
 /// has its name listed and no hunk at all.
 #[test]

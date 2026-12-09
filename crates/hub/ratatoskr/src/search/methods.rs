@@ -414,6 +414,10 @@ impl Hub {
     /// dropped at the exit.
     pub async fn close_projects(&self) {
         close_all(&self.projects).await;
+        // the projects hold the vector caches: they end after them, with what is queued to them written
+        if let Some(dirs) = self.dirs.get() {
+            dirs.caches.close().await;
+        }
     }
 
     /// The front the hub was bound to, while it lives.

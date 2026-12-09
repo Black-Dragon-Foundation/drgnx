@@ -269,7 +269,8 @@ pub struct History {
     handle: Handle,
     /// The hub's parser set holder: each sync reads a commit's definitions with the set in use then.
     parsers: Arc<hrafn::chunk::Parsers>,
-    _store: Store,
+    /// The index's thread; taken by [`History::close`].
+    store: std::sync::Mutex<Option<Store>>,
 }
 
 impl History {
@@ -305,8 +306,20 @@ impl History {
             holder: holder_id(&stem),
             handle,
             parsers,
-            _store: store,
+            store: std::sync::Mutex::new(Some(store)),
         })
+    }
+
+    /// The index's thread ends (what is queued to it is written first) and is joined, on the blocking pool; the file is
+    /// free when this returns (the hub's stop, and a project's end). A second call finds nothing to do.
+    pub async fn close(&self) {
+        let taken = saman::lock(&self.store).take();
+        if let Some(store) = taken {
+            annall::done(
+                crate::clock::blocking(move || store.shutdown()).await,
+                "history",
+            );
+        }
     }
 
     /// The name it holds keys under in a vector cache.
