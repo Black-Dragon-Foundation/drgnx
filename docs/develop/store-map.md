@@ -34,7 +34,7 @@ Every piece of hub state has one store, and one module that writes it (the data-
 | `sessions` | `einherjar` | live | `runtime.db` | 12 | `asession`, `delegation`, `wake` | `crates/hub/einherjar/src/session/store.rs`, `crates/hub/einherjar/src/wake.rs` | the session row's epoch | a session whose process is gone ends as lost; wakes are kept and fire when due |
 | `hub-sessions` | `ratatoskr` | live | `runtime.db` | 12 | `msession` | `crates/hub/ratatoskr/src/sessions.rs` | the row id | read from the file; a session of a gone client is closed |
 | `registrations` | `ratatoskr` | live | `runtime.db` | 12 | `registration` | `crates/hub/ratatoskr/src/gateway.rs` | the row id | read from the file |
-| `hub-procs` | `ratatoskr` | live | `runtime.db` | 12 | `proc` | `crates/hub/ratatoskr/src/server.rs` | the row id | rows of processes that are gone are deleted at start |
+| `hub-procs` | `ratatoskr` | live | `runtime.db` | 12 | `proc` | `crates/hub/ratatoskr/src/proc_record.rs` | the row id | rows of processes that are gone are deleted at start |
 | `runtime-meta` | `vitni` | source | `runtime.db` | 12 | `meta` | `crates/hub/vitni/src/runtime_db.rs`, `crates/hub/ratatoskr/src/server.rs` | the schema number | read from the file |
 | `runtime-kv` | `vitni` | source | `runtime.db` | 12 | `kv` | `crates/hub/vitni/src/kv.rs` | the row's own stamp | read from the file |
 | `plugins` | `stjorn` | source | `runtime.db` | 12 | `plugin`, `plugin_kv` | `crates/hub/stjorn/src/plugins.rs`, `crates/hub/stjorn/src/plugins/io.rs` | the row id | read from the file |

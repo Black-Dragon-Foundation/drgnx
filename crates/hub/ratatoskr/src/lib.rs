@@ -155,6 +155,7 @@ pub mod store_cli;
 pub use dromi as sandbox;
 pub use dromi::sandbox_settings;
 pub use vitni::{jobs_db, runtime_db};
+pub mod proc_record;
 pub mod say;
 pub mod search;
 pub mod search_cli;

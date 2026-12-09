@@ -1,0 +1,373 @@
+//! The hub's record of its children's process groups (docs/develop/hub.md, "The orphan reaper") against real children and
+//! a real `runtime.db`: the rows follow the groups, a held writer never holds a spawn, and a hub killed with SIGKILL leaves
+//! a group that the next start reaps.  Each test is pattern C (handshake): the writer's own sync count is the wait, and
+//! every wait has a bound that fails it in seconds.
+
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use draugr::{Child, Record, Spec, boot_id, env, spawn, start_time};
+use ratatoskr::proc_record::{Delta, diff, reap_recorded, run, start};
+use saman::beat::State;
+use stund::real::{sleep, timeout};
+use tokio::sync::{Notify, oneshot, watch};
+use vitni::runtime_db;
+
+/// No wait of these tests is longer.
+const LIMIT: Duration = Duration::from_secs(20);
+
+fn sleeper() -> Spec {
+    Spec {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), "exec sleep 300".into()],
+        env: env::build(&["PATH"], &[], &[]),
+        cwd: None,
+        stdin_null: true,
+        pass_fds: vec![],
+        new_session: false,
+    }
+}
+
+fn group_exists(pgid: i32) -> bool {
+    // SAFETY: kill(2) with signal 0 only probes.
+    unsafe { libc::kill(-pgid, 0) == 0 }
+}
+
+/// The group is killed when the test ends, whatever happened.
+struct Group(i32);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if group_exists(self.0) {
+            // SAFETY: SIGKILL to a group this test started.
+            unsafe { libc::kill(-self.0, libc::SIGKILL) };
+        }
+    }
+}
+
+fn rec(pid: i32, start: u64) -> Record {
+    Record {
+        pid: Some(pid),
+        start_time: Some(start),
+        pgid: Some(pid),
+        boot_id: None,
+    }
+}
+
+async fn rows(db: &urdr::Handle) -> Vec<i32> {
+    let mut pids: Vec<i32> = db
+        .read(|c| {
+            let mut st = c.prepare("select pid from proc")?;
+            let rows = st
+                .query_map([], |r| r.get::<_, i32>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+        .unwrap();
+    pids.sort_unstable();
+    pids
+}
+
+/// Wait, a sync at a time, until the rows are PRED.
+async fn until_rows(
+    db: &urdr::Handle,
+    synced: &mut watch::Receiver<u64>,
+    pred: impl Fn(&[i32]) -> bool,
+) {
+    timeout(LIMIT, async {
+        loop {
+            if pred(&rows(db).await) {
+                return;
+            }
+            synced.changed().await.expect("the writer ended");
+        }
+    })
+    .await
+    .expect("the rows did not reach the expected set in time");
+}
+
+#[test]
+fn the_rows_are_the_live_groups_minus_the_rows_already_written() {
+    let written: BTreeSet<(i32, u64)> = [(10, 1), (11, 2)].into();
+    let live = [rec(11, 2), rec(12, 3)];
+    let d = diff(&written, &live);
+    assert_eq!(
+        d,
+        Delta {
+            add: vec![rec(12, 3)],
+            remove: vec![(10, 1)],
+        }
+    );
+    // a pid reused (another start time) is a new group: its old row goes, a new one comes
+    let d = diff(&written, &[rec(10, 9), rec(11, 2)]);
+    assert_eq!((d.add, d.remove), (vec![rec(10, 9)], vec![(10, 1)]));
+}
+
+#[test]
+fn a_childs_row_is_there_while_it_runs_and_goes_when_it_ends() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (_store, db) = runtime_db::open(dir.path()).unwrap();
+        let mut rec = start(db.clone());
+        let mut child = spawn(sleeper()).await.unwrap();
+        let pid = child.id();
+        let _g = Group(pid);
+        until_rows(&db, &mut rec.synced, |r| r == [pid]).await;
+        let written = db
+            .read(move |c| {
+                Ok(c.query_row(
+                    "select start_time, pgid, boot_id from proc where pid = ?1",
+                    [pid],
+                    |r| {
+                        Ok((
+                            r.get::<_, i64>(0)?,
+                            r.get::<_, i32>(1)?,
+                            r.get::<_, String>(2)?,
+                        ))
+                    },
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            written,
+            (
+                i64::try_from(start_time(pid).unwrap()).unwrap(),
+                pid,
+                boot_id().unwrap()
+            ),
+            "the row names the process by pid, start time, group and boot"
+        );
+        // SAFETY: SIGKILL to the group this test started.
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        child.wait().await.unwrap();
+        until_rows(&db, &mut rec.synced, <[i32]>::is_empty).await;
+    })
+}
+
+#[test]
+fn a_clean_stop_leaves_no_row_for_a_child_that_ended() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (_store, db) = runtime_db::open(dir.path()).unwrap();
+        let mut rec = start(db.clone());
+        let mut child = spawn(sleeper()).await.unwrap();
+        let pid = child.id();
+        let _g = Group(pid);
+        until_rows(&db, &mut rec.synced, |r| r == [pid]).await;
+        // SAFETY: SIGKILL to the group this test started.
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        child.wait().await.unwrap();
+        // no wait for the writer's own sync: the stop makes the last one, and returns once it is written
+        timeout(LIMIT, rec.stop())
+            .await
+            .expect("the writer did not stop");
+        assert!(
+            rows(&db).await.is_empty(),
+            "a clean stop leaves no row of an ended child"
+        );
+    })
+}
+
+#[test]
+fn a_child_spawned_before_the_writer_starts_has_its_row() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (_store, db) = runtime_db::open(dir.path()).unwrap();
+        // the start path: the old rows are reaped, the writer starts, and a child spawned between the two is not lost
+        reap_recorded(&db).await.unwrap();
+        let child = spawn(sleeper()).await.unwrap();
+        let pid = child.id();
+        let _g = Group(pid);
+        let mut rec = start(db.clone());
+        until_rows(&db, &mut rec.synced, |r| r == [pid]).await;
+    })
+}
+
+#[test]
+fn a_held_writer_never_holds_a_spawn_and_its_beat_says_so() {
+    saman::block_on_current(async {
+        // a group of the test's parent stands for a child
+        // SAFETY: getppid(2) has no memory effects.
+        let group = unsafe { libc::getppid() };
+        let changes = draugr::groups::subscribe();
+        let beat = saman::beat::Beat::new("proc-record-test", &["write"], LIMIT, false);
+        let (tx, mut synced) = watch::channel(0);
+        let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        let hold = Arc::new(AtomicBool::new(true));
+        let seen: Arc<std::sync::Mutex<Vec<Delta>>> = Arc::default();
+        let write = {
+            let (entered, release, hold, seen) =
+                (entered.clone(), release.clone(), hold.clone(), seen.clone());
+            move |d: Delta| {
+                let (entered, release, hold, seen) =
+                    (entered.clone(), release.clone(), hold.clone(), seen.clone());
+                async move {
+                    saman::lock(&seen).push(d);
+                    if hold.swap(false, Ordering::SeqCst) {
+                        entered.notify_one();
+                        release.notified().await;
+                    }
+                    Ok(())
+                }
+            }
+        };
+        let (_stop, stop_rx) = oneshot::channel();
+        let writer = run(changes, beat.clone(), tx, stop_rx, write);
+        let body = async {
+            draugr::groups::register(group);
+            timeout(LIMIT, entered.notified())
+                .await
+                .expect("the writer never took the first change");
+            let (b, state) = (beat.now(), beat.now().state);
+            assert_eq!(
+                (state, b.label),
+                (State::Busy, "write"),
+                "a held write is a beat the control thread reads"
+            );
+            // the spawn path: many registers and forgets while the writer is held; none may wait for it
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let t = saman::spawn_thread("proc-record-test-spawns", move || {
+                for _ in 0..5000 {
+                    draugr::groups::register(group);
+                    draugr::groups::forget(group);
+                }
+                done_tx.send(()).unwrap();
+            })
+            .unwrap();
+            done_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("a spawn waited for the held writer");
+            t.join().unwrap();
+            release.notify_one();
+            // the writer catches up: the last delta takes the group's row away again
+            timeout(LIMIT, async {
+                loop {
+                    let last = saman::lock(&seen).last().cloned();
+                    if last.is_some_and(|d| d.add.is_empty() && !d.remove.is_empty()) {
+                        return;
+                    }
+                    synced.changed().await.expect("the writer ended");
+                }
+            })
+            .await
+            .expect("the writer did not catch up");
+            assert_eq!(beat.now().state, State::Idle);
+        };
+        tokio::select! {
+            () = writer => panic!("the writer ended"),
+            () = body => {}
+        }
+    })
+}
+
+/// The drill's hub: only when the parent test says so (`DRILL_DIR`). It records one child, tells its pid and waits to be
+/// killed.
+#[test]
+fn drill_hub() {
+    let Some(dir) = std::env::var_os("DRILL_DIR") else {
+        return;
+    };
+    let dir = Path::new(&dir);
+    saman::block_on_current(async {
+        let (_store, db) = runtime_db::open(dir).unwrap();
+        reap_recorded(&db).await.unwrap();
+        let mut rec = start(db.clone());
+        let child = spawn(sleeper()).await.unwrap();
+        let pid = child.id();
+        until_rows(&db, &mut rec.synced, |r| r == [pid]).await;
+        hlaup::write(&dir.join("child.pid"), pid.to_string()).unwrap();
+        // killed by the parent test; the bound only ends a drill whose parent died
+        sleep(Duration::from_secs(120)).await;
+    })
+}
+
+async fn wait_for_file(p: &Path) -> String {
+    timeout(LIMIT, async {
+        loop {
+            if let Ok(s) = eitri::fs::read_to_string(p) {
+                return s;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the drill's hub did not write its child's pid")
+}
+
+#[test]
+fn a_hub_killed_with_sigkill_leaves_a_group_that_the_next_start_reaps_once() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let mut hub: Child = spawn(Spec {
+            program: exe,
+            args: vec![
+                "proc_record::drill_hub".into(),
+                "--exact".into(),
+                "--nocapture".into(),
+            ],
+            env: env::build(&["PATH"], &[], &[("DRILL_DIR", OsStr::new(dir.path()))]),
+            cwd: None,
+            stdin_null: true,
+            pass_fds: vec![],
+            new_session: false,
+        })
+        .await
+        .unwrap();
+        let hub_group = Group(hub.id());
+        let pid: i32 = wait_for_file(&dir.path().join("child.pid"))
+            .await
+            .parse()
+            .unwrap();
+        let _child = Group(pid);
+        assert!(group_exists(pid), "the hub's child runs");
+        // the hub dies hard: nothing of its end runs
+        // SAFETY: SIGKILL to the drill's hub, a process this test started.
+        unsafe { libc::kill(hub.id(), libc::SIGKILL) };
+        hub.wait().await.unwrap();
+        drop(hub_group);
+        assert!(group_exists(pid), "the child outlives its hub");
+
+        // the next start
+        let (_store, db) = runtime_db::open(dir.path()).unwrap();
+        assert_eq!(rows(&db).await, vec![pid], "the dead hub's row is there");
+        let killed = timeout(LIMIT, reap_recorded(&db)).await.unwrap().unwrap();
+        assert_eq!(killed, 1, "one group reaped, logged once");
+        assert!(!group_exists(pid), "the group is gone");
+        assert!(rows(&db).await.is_empty(), "the rows are cleared");
+    })
+}
+
+#[test]
+fn a_row_of_a_reused_pid_is_never_killed() {
+    saman::block_on_current(async {
+        let dir = tempfile::tempdir().unwrap();
+        let (_store, db) = runtime_db::open(dir.path()).unwrap();
+        let child = spawn(sleeper()).await.unwrap();
+        let pid = child.id();
+        let _g = Group(pid);
+        // the row says another start time: the pid now names another process than the one recorded
+        let (st, boot) = (
+            i64::try_from(start_time(pid).unwrap() + 1).unwrap(),
+            boot_id().unwrap(),
+        );
+        db.write(move |c| {
+            Ok(c.execute(
+                "insert into proc (purpose, pid, start_time, pgid, boot_id, at) values ('child', ?1, ?2, ?1, ?3, 1.5)",
+                rusqlite::params![pid, st, boot],
+            )?)
+        })
+        .await
+        .unwrap();
+        let killed = timeout(LIMIT, reap_recorded(&db)).await.unwrap().unwrap();
+        assert_eq!(killed, 0);
+        assert!(group_exists(pid), "a reused pid is left alone");
+        assert!(rows(&db).await.is_empty());
+    })
+}
