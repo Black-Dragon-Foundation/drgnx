@@ -2569,14 +2569,17 @@ mod tests {
     /// [D]
     #[test]
     fn podman_info_that_fails_refuses_the_job() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("podman");
-        hlaup::write(&p, "#!/bin/sh\necho 'no session' >&2; exit 125\n").unwrap();
-        let e = check_limits(&p, &[], Duration::from_secs(10)).unwrap_err();
-        assert!(
-            e.message().contains("no session") && e.message().contains("refused"),
-            "{e}"
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path().join("podman");
+            hlaup::write(&p, "#!/bin/sh\necho 'no session' >&2; exit 125\n").unwrap();
+            let e = check_limits(b, &p, &[], Duration::from_secs(10)).unwrap_err();
+            assert!(
+                e.message().contains("no session") && e.message().contains("refused"),
+                "{e}"
+            );
+        })
+        .unwrap();
     }
 
     const KEY: &str = "ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12";

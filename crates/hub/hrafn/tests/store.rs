@@ -77,7 +77,7 @@ fn reopen_is_idempotent() {
             .await
             .unwrap();
         s.meta_set("chunker_version", "1").await.unwrap();
-        saman::spawn_blocking("hrafn-test", move || s.shutdown())
+        saman::spawn_blocking("hrafn-test", move |_b| s.shutdown())
             .await
             .unwrap();
         let s = crate::open_store(&p).unwrap();
@@ -108,7 +108,7 @@ fn a_store_whose_schema_cannot_be_read_is_kept() {
             .await
             .unwrap();
         assert_eq!(busy, 0, "the checkpoint ran to its end");
-        saman::spawn_blocking("hrafn-test", move || s.shutdown())
+        saman::spawn_blocking("hrafn-test", move |_b| s.shutdown())
             .await
             .unwrap();
         // no connection is open: the empty WAL goes, and a folder in its place cannot be read

@@ -286,54 +286,58 @@ mod tests {
     #[cfg(feature = "test-hooks")]
     #[test]
     fn below_the_stop_floor_the_job_that_grew_most_is_stopped_as_infra_disk() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        let probe = Probe {
-            name: "runner".into(),
-            proc_root: root.join("proc"),
-            sys_root: root.join("sys"),
-            manager: root.join("manager"),
-            runtime_dir: root.join("run"),
-            folder: root.to_path_buf(),
-            slice_root: "t".into(),
-            scheduler: "drgnx-hubA".into(),
-            profile: forseti::Profile::Dedicated,
-        };
-        let mk = |n: &str, add: usize| {
-            let d = root.join("jobs").join(n);
-            fs::create_dir_all(&d).unwrap();
-            eitri::replace_file(std::path::Path::new(&d.join(DISK_START)), "0".as_bytes()).unwrap();
-            eitri::replace_file(
-                std::path::Path::new(&d.join("out")),
-                AsRef::<[u8]>::as_ref(&vec![1u8; add]),
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            let probe = Probe {
+                name: "runner".into(),
+                proc_root: root.join("proc"),
+                sys_root: root.join("sys"),
+                manager: root.join("manager"),
+                runtime_dir: root.join("run"),
+                folder: root.to_path_buf(),
+                slice_root: "t".into(),
+                scheduler: "drgnx-hubA".into(),
+                profile: forseti::Profile::Dedicated,
+            };
+            let mk = |n: &str, add: usize| {
+                let d = root.join("jobs").join(n);
+                fs::create_dir_all(&d).unwrap();
+                eitri::replace_file(std::path::Path::new(&d.join(DISK_START)), "0".as_bytes())
+                    .unwrap();
+                eitri::replace_file(
+                    std::path::Path::new(&d.join("out")),
+                    AsRef::<[u8]>::as_ref(&vec![1u8; add]),
+                )
+                .unwrap();
+                d
+            };
+            let small = mk("a1.1", 10);
+            let big = mk("b2.1", 9000);
+            let free = |gb: u64| {
+                eitri::replace_file(
+                    std::path::Path::new(&root.join(crate::linux::probe::TEST_MACHINE)),
+                    format!(r#"{{"disk_free_gb": {gb}, "disk_total_gb": 1000}}"#).as_bytes(),
+                )
+                .unwrap()
+            };
+            free(21);
+            assert!(!check(b, &probe, root, &big, None), "above the floor");
+            assert!(!big.join(KILL_REASON).exists());
+            free(19);
+            assert!(
+                !check(b, &probe, root, &small, None),
+                "not the one that grew most"
+            );
+            assert!(check(b, &probe, root, &big, None));
+            let reason = eitri::read_string(
+                std::path::Path::new(&big.join(KILL_REASON)),
+                eitri::SMALL_FILE,
             )
             .unwrap();
-            d
-        };
-        let small = mk("a1.1", 10);
-        let big = mk("b2.1", 9000);
-        let free = |gb: u64| {
-            eitri::replace_file(
-                std::path::Path::new(&root.join(crate::linux::probe::TEST_MACHINE)),
-                format!(r#"{{"disk_free_gb": {gb}, "disk_total_gb": 1000}}"#).as_bytes(),
-            )
-            .unwrap()
-        };
-        free(21);
-        assert!(!check(&probe, root, &big, None), "above the floor");
-        assert!(!big.join(KILL_REASON).exists());
-        free(19);
-        assert!(
-            !check(&probe, root, &small, None),
-            "not the one that grew most"
-        );
-        assert!(check(&probe, root, &big, None));
-        let reason = eitri::read_string(
-            std::path::Path::new(&big.join(KILL_REASON)),
-            eitri::SMALL_FILE,
-        )
+            assert_eq!(reason.trim(), format!("infra: {}", infra::DISK));
+            assert!(!small.join(KILL_REASON).exists());
+        })
         .unwrap();
-        assert_eq!(reason.trim(), format!("infra: {}", infra::DISK));
-        assert!(!small.join(KILL_REASON).exists());
     }
 }

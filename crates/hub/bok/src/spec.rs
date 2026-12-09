@@ -368,12 +368,12 @@ pub fn sweep(folder: &Path, live: &[PathBuf]) -> usize {
 
 /// Whether the group GID has no member but the user it is the primary group of (a "user private group": files `ipykernel install
 /// --user` writes under umask 0002 are group-writable by it, and nobody else can write them).
-fn private_group(gid: u32) -> bool {
+fn private_group(b: &saman::Blocking, gid: u32) -> bool {
     // SAFETY: geteuid has no preconditions.
     let me = unsafe { libc::geteuid() };
     // a shared primary group (`users`, 100) has no member listed either: it is the user's own only if no other account has it
     let alone = gid == me
-        || eitri::fs::read_to_string("/etc/passwd")
+        || eitri::fs::read_to_string(b, "/etc/passwd")
             .ok()
             .is_some_and(|p| only_primary_of(&p, gid, me));
     alone && group_has_no_members(gid)

@@ -72,11 +72,16 @@ struct Roots {
 }
 
 /// The browser for a session: see the module comment.  DATA_DIR is drgnx's data folder.
-pub fn resolve(values: &RuntimeValues, data_dir: &Path) -> Result<Found, NotFound> {
+pub fn resolve(
+    b: &saman::Blocking,
+    values: &RuntimeValues,
+    data_dir: &Path,
+) -> Result<Found, NotFound> {
     let path = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
     resolve_in(
+        b,
         values.agents_browser_program.as_deref(),
         &Roots {
             prefix: PathBuf::from("/"),
@@ -86,7 +91,12 @@ pub fn resolve(values: &RuntimeValues, data_dir: &Path) -> Result<Found, NotFoun
     )
 }
 
-fn resolve_in(setting: Option<&str>, roots: &Roots, data_dir: &Path) -> Result<Found, NotFound> {
+fn resolve_in(
+    b: &saman::Blocking,
+    setting: Option<&str>,
+    roots: &Roots,
+    data_dir: &Path,
+) -> Result<Found, NotFound> {
     if let Some(program) = setting {
         let path = PathBuf::from(program);
         // an explicit choice that cannot run is not silently replaced
@@ -134,7 +144,7 @@ fn resolve_in(setting: Option<&str>, roots: &Roots, data_dir: &Path) -> Result<F
             return Ok(f);
         }
     }
-    if let Some(f) = downloaded(data_dir) {
+    if let Some(f) = downloaded(b, data_dir) {
         return Ok(f);
     }
     Err(NotFound { fix: FIX.into() })
@@ -236,7 +246,7 @@ pub(crate) fn browsers_dir(data_dir: &Path) -> PathBuf {
 
 /// The finished installs, newest first: a folder named by a version that holds `installed.json`.  A `.partial` folder
 /// is never one of them.
-pub(crate) fn installed(data_dir: &Path) -> Vec<(PathBuf, InstalledFile)> {
+pub(crate) fn installed(b2: &saman::Blocking, data_dir: &Path) -> Vec<(PathBuf, InstalledFile)> {
     let Ok(read) = std::fs::read_dir(browsers_dir(data_dir)) else {
         return Vec::new();
     };
@@ -245,7 +255,7 @@ pub(crate) fn installed(data_dir: &Path) -> Vec<(PathBuf, InstalledFile)> {
         .filter_map(|e| {
             let key = version_key(e.file_name().to_str()?)?;
             let dir = e.path();
-            let text = eitri::fs::read_to_string(dir.join("installed.json")).ok()?;
+            let text = eitri::fs::read_to_string(b2, dir.join("installed.json")).ok()?;
             let file: InstalledFile = serde_json::from_str(&text).ok()?;
             Some((key, dir, file))
         })
@@ -254,8 +264,8 @@ pub(crate) fn installed(data_dir: &Path) -> Vec<(PathBuf, InstalledFile)> {
     found.into_iter().map(|(_, d, f)| (d, f)).collect()
 }
 
-fn downloaded(data_dir: &Path) -> Option<Found> {
-    installed(data_dir).into_iter().find_map(|(dir, file)| {
+fn downloaded(b: &saman::Blocking, data_dir: &Path) -> Option<Found> {
+    installed(b, data_dir).into_iter().find_map(|(dir, file)| {
         let path = dir.join(&file.binary);
         // `binary` comes from our own file, but a path that leaves the folder is not ours
         if file.binary.split('/').any(|c| c == ".." || c.is_empty()) || !runnable(&path) {
@@ -289,7 +299,7 @@ mod tests {
         }
     }
 
-    fn install(data: &Path, version: &str, released: &str) {
+    fn install(b: &saman::Blocking, data: &Path, version: &str, released: &str) {
         let dir = browsers_dir(data).join(version);
         script(&dir.join("shell/chrome-headless-shell"), "echo x");
         let file = InstalledFile {
@@ -300,6 +310,7 @@ mod tests {
             binary: "shell/chrome-headless-shell".into(),
         };
         eitri::fs::write(
+            b,
             dir.join("installed.json"),
             serde_json::to_string(&file).unwrap(),
         )
@@ -308,127 +319,137 @@ mod tests {
 
     #[test]
     fn order_table() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (root, data) = (tmp.path().join("root"), tmp.path().join("data"));
-        std::fs::create_dir_all(&root).unwrap();
-        let r = roots(&root);
-        // nothing anywhere
-        let nf = resolve_in(None, &r, &data).unwrap_err();
-        assert!(nf.fix.contains("drgnx browser install"), "{}", nf.fix);
-        assert!(nf.fix.contains("dnf install chromium-headless"));
-        // 4: a download (the newest, by number: 157.0.9 < 157.0.10 as text would say otherwise)
-        install(&data, "157.0.9.1", "2026-10-01");
-        install(&data, "157.0.10.1", "2026-11-03");
-        std::fs::create_dir_all(browsers_dir(&data).join("999.0.0.1.partial")).unwrap();
-        let f = resolve_in(None, &r, &data).unwrap();
-        assert_eq!(f.version.as_deref(), Some("157.0.10.1"));
-        assert_eq!(f.kind, Kind::HeadlessShell);
-        assert_eq!(
-            f.source,
-            Source::Downloaded {
-                released: "2026-11-03".into()
-            }
-        );
-        // 3: a system Chromium wins over the download
-        script(&root.join("usr/lib/chromium/chromium"), "echo c");
-        let f = resolve_in(None, &r, &data).unwrap();
-        assert_eq!((f.kind, f.source.clone()), (Kind::Full, Source::System));
-        assert!(f.path.ends_with("usr/lib/chromium/chromium"));
-        script(&root.join("opt/google/chrome/chrome"), "echo c");
-        assert!(
-            resolve_in(None, &r, &data)
-                .unwrap()
-                .path
-                .ends_with("usr/lib/chromium/chromium")
-        );
-        // 2: a headless shell on PATH, then the packaged one, win over a Chromium
-        script(&root.join("bin/chrome-headless-shell"), "echo s");
-        let f = resolve_in(None, &r, &data).unwrap();
-        assert_eq!(f.kind, Kind::HeadlessShell);
-        assert!(f.path.ends_with("bin/chrome-headless-shell"));
-        script(
-            &root.join("usr/lib64/chromium-browser/headless_shell"),
-            "echo s",
-        );
-        assert!(
-            resolve_in(None, &r, &data)
-                .unwrap()
-                .path
-                .ends_with("headless_shell")
-        );
-        // 1: the setting wins over all of them, and its kind and version come from `--version`
-        let mine = root.join("mine/browser");
-        script(&mine, "echo 'HeadlessChrome 12.0.1.2'");
-        let f = resolve_in(mine.to_str(), &r, &data).unwrap();
-        assert_eq!(f.source, Source::Setting);
-        assert_eq!(f.kind, Kind::HeadlessShell);
-        assert_eq!(f.version.as_deref(), Some("12.0.1.2"));
-        let full = root.join("mine/full");
-        script(&full, "echo 'Chromium 120.0.6099.1 fedora'");
-        let f = resolve_in(full.to_str(), &r, &data).unwrap();
-        assert_eq!(
-            (f.kind, f.version.as_deref()),
-            (Kind::Full, Some("120.0.6099.1"))
-        );
-        // a setting that cannot run is an error, not a silent fallback
-        let nf = resolve_in(Some("/no/such/browser"), &r, &data).unwrap_err();
-        assert!(nf.fix.contains("agents.browser-program"), "{}", nf.fix);
+        saman::entry(|b| {
+            let tmp = tempfile::tempdir().unwrap();
+            let (root, data) = (tmp.path().join("root"), tmp.path().join("data"));
+            std::fs::create_dir_all(&root).unwrap();
+            let r = roots(&root);
+            // nothing anywhere
+            let nf = resolve_in(b, None, &r, &data).unwrap_err();
+            assert!(nf.fix.contains("drgnx browser install"), "{}", nf.fix);
+            assert!(nf.fix.contains("dnf install chromium-headless"));
+            // 4: a download (the newest, by number: 157.0.9 < 157.0.10 as text would say otherwise)
+            install(b, &data, "157.0.9.1", "2026-10-01");
+            install(b, &data, "157.0.10.1", "2026-11-03");
+            std::fs::create_dir_all(browsers_dir(&data).join("999.0.0.1.partial")).unwrap();
+            let f = resolve_in(b, None, &r, &data).unwrap();
+            assert_eq!(f.version.as_deref(), Some("157.0.10.1"));
+            assert_eq!(f.kind, Kind::HeadlessShell);
+            assert_eq!(
+                f.source,
+                Source::Downloaded {
+                    released: "2026-11-03".into()
+                }
+            );
+            // 3: a system Chromium wins over the download
+            script(&root.join("usr/lib/chromium/chromium"), "echo c");
+            let f = resolve_in(b, None, &r, &data).unwrap();
+            assert_eq!((f.kind, f.source.clone()), (Kind::Full, Source::System));
+            assert!(f.path.ends_with("usr/lib/chromium/chromium"));
+            script(&root.join("opt/google/chrome/chrome"), "echo c");
+            assert!(
+                resolve_in(b, None, &r, &data)
+                    .unwrap()
+                    .path
+                    .ends_with("usr/lib/chromium/chromium")
+            );
+            // 2: a headless shell on PATH, then the packaged one, win over a Chromium
+            script(&root.join("bin/chrome-headless-shell"), "echo s");
+            let f = resolve_in(b, None, &r, &data).unwrap();
+            assert_eq!(f.kind, Kind::HeadlessShell);
+            assert!(f.path.ends_with("bin/chrome-headless-shell"));
+            script(
+                &root.join("usr/lib64/chromium-browser/headless_shell"),
+                "echo s",
+            );
+            assert!(
+                resolve_in(b, None, &r, &data)
+                    .unwrap()
+                    .path
+                    .ends_with("headless_shell")
+            );
+            // 1: the setting wins over all of them, and its kind and version come from `--version`
+            let mine = root.join("mine/browser");
+            script(&mine, "echo 'HeadlessChrome 12.0.1.2'");
+            let f = resolve_in(b, mine.to_str(), &r, &data).unwrap();
+            assert_eq!(f.source, Source::Setting);
+            assert_eq!(f.kind, Kind::HeadlessShell);
+            assert_eq!(f.version.as_deref(), Some("12.0.1.2"));
+            let full = root.join("mine/full");
+            script(&full, "echo 'Chromium 120.0.6099.1 fedora'");
+            let f = resolve_in(b, full.to_str(), &r, &data).unwrap();
+            assert_eq!(
+                (f.kind, f.version.as_deref()),
+                (Kind::Full, Some("120.0.6099.1"))
+            );
+            // a setting that cannot run is an error, not a silent fallback
+            let nf = resolve_in(b, Some("/no/such/browser"), &r, &data).unwrap_err();
+            assert!(nf.fix.contains("agents.browser-program"), "{}", nf.fix);
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_snap_is_skipped() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (root, data) = (tmp.path().join("root"), tmp.path().join("data"));
-        // a PATH entry that is a link into /snap, and a package path that is itself under /snap
-        script(
-            &root.join("snap/chromium/current/chrome-headless-shell"),
-            "echo s",
-        );
-        std::fs::create_dir_all(root.join("bin")).unwrap();
-        symlink(
-            root.join("snap/chromium/current/chrome-headless-shell"),
-            root.join("bin/chrome-headless-shell"),
-        )
+        saman::entry(|b| {
+            let tmp = tempfile::tempdir().unwrap();
+            let (root, data) = (tmp.path().join("root"), tmp.path().join("data"));
+            // a PATH entry that is a link into /snap, and a package path that is itself under /snap
+            script(
+                &root.join("snap/chromium/current/chrome-headless-shell"),
+                "echo s",
+            );
+            std::fs::create_dir_all(root.join("bin")).unwrap();
+            symlink(
+                root.join("snap/chromium/current/chrome-headless-shell"),
+                root.join("bin/chrome-headless-shell"),
+            )
+            .unwrap();
+            let r = Roots {
+                prefix: root.clone(),
+                path: vec![root.join("bin"), root.join("snap/chromium/current")],
+            };
+            assert!(resolve_in(b, None, &r, &data).is_err());
+            // a plain one after it is found
+            script(&root.join("usr/bin2/chrome-headless-shell"), "echo s");
+            let r = Roots {
+                path: vec![root.join("bin"), root.join("usr/bin2")],
+                ..r
+            };
+            assert!(
+                resolve_in(b, None, &r, &data)
+                    .unwrap()
+                    .path
+                    .ends_with("usr/bin2/chrome-headless-shell")
+            );
+        })
         .unwrap();
-        let r = Roots {
-            prefix: root.clone(),
-            path: vec![root.join("bin"), root.join("snap/chromium/current")],
-        };
-        assert!(resolve_in(None, &r, &data).is_err());
-        // a plain one after it is found
-        script(&root.join("usr/bin2/chrome-headless-shell"), "echo s");
-        let r = Roots {
-            path: vec![root.join("bin"), root.join("usr/bin2")],
-            ..r
-        };
-        assert!(
-            resolve_in(None, &r, &data)
-                .unwrap()
-                .path
-                .ends_with("usr/bin2/chrome-headless-shell")
-        );
     }
 
     #[test]
     fn a_download_without_its_file_or_with_a_bad_path_is_skipped() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (root, data) = (tmp.path().join("root"), tmp.path().join("data"));
-        std::fs::create_dir_all(&root).unwrap();
-        let dir = browsers_dir(&data).join("1.0.0.1");
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = InstalledFile {
-            version: "1.0.0.1".into(),
-            released: "x".into(),
-            sha256: String::new(),
-            at: 0,
-            binary: "../../escape".into(),
-        };
-        eitri::fs::write(
-            dir.join("installed.json"),
-            serde_json::to_string(&file).unwrap(),
-        )
+        saman::entry(|b| {
+            let tmp = tempfile::tempdir().unwrap();
+            let (root, data) = (tmp.path().join("root"), tmp.path().join("data"));
+            std::fs::create_dir_all(&root).unwrap();
+            let dir = browsers_dir(&data).join("1.0.0.1");
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = InstalledFile {
+                version: "1.0.0.1".into(),
+                released: "x".into(),
+                sha256: String::new(),
+                at: 0,
+                binary: "../../escape".into(),
+            };
+            eitri::fs::write(
+                b,
+                dir.join("installed.json"),
+                serde_json::to_string(&file).unwrap(),
+            )
+            .unwrap();
+            assert!(resolve_in(b, None, &roots(&root), &data).is_err());
+        })
         .unwrap();
-        assert!(resolve_in(None, &roots(&root), &data).is_err());
     }
 
     #[test]

@@ -138,14 +138,18 @@ fn a_theme_that_is_wrong_is_refused_with_the_reason() {
 
 #[test]
 fn a_theme_file_loads_from_disk() {
-    let sb = raun::Sandbox::new();
-    let path = sb.home().join("mine.eld");
-    eitri::replace_file(&path, include_str!("../themes/light.eld").as_bytes()).expect("written");
-    let t = Theme::load(&path).expect("loads");
-    assert_eq!(t.name(), "light");
-    assert_eq!(t.colour(Token::Editor), Rgba::new(255, 255, 255, 255));
-    let e = Theme::load(&sb.home().join("none.eld")).expect_err("missing");
-    assert_eq!(e.kind(), villa::Kind::Io);
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = sb.home().join("mine.eld");
+        eitri::replace_file(&path, include_str!("../themes/light.eld").as_bytes())
+            .expect("written");
+        let t = Theme::load(b, &path).expect("loads");
+        assert_eq!(t.name(), "light");
+        assert_eq!(t.colour(Token::Editor), Rgba::new(255, 255, 255, 255));
+        let e = Theme::load(b, &sb.home().join("none.eld")).expect_err("missing");
+        assert_eq!(e.kind(), villa::Kind::Io);
+    })
+    .unwrap();
 }
 
 #[test]

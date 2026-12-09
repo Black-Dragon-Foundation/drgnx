@@ -391,51 +391,62 @@ mod tests {
 
     #[test]
     fn daily_files_are_0600_and_seven_are_kept() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        for d in 1..=9 {
-            eitri::fs::write(dir.path().join(format!("hub-2020-01-0{d}.jsonl")), "old\n").unwrap();
-        }
-        eitri::fs::write(dir.path().join("other.txt"), "kept").unwrap();
-        let mut w = Daily::open(dir.path(), "hub").unwrap();
-        w.write_all(b"{\"a\":1}\n").unwrap();
-        w.flush().unwrap();
-        let today = dir.path().join(format!("hub-{}.jsonl", w.day));
-        assert_eq!(eitri::fs::read_to_string(&today).unwrap(), "{\"a\":1}\n");
-        assert_eq!(
-            std::fs::metadata(&today).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        let mut logs: Vec<String> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .filter(|n| n.starts_with("hub-"))
-            .collect();
-        logs.sort();
-        assert_eq!(logs.len(), KEEP, "{logs:?}");
-        assert_eq!(logs[0], "hub-2020-01-04.jsonl", "the oldest went first");
-        assert!(
-            dir.path().join("other.txt").exists(),
-            "only hub-*.jsonl are pruned"
-        );
+        saman::entry(|b| {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
+            for d in 1..=9 {
+                eitri::fs::write(
+                    b,
+                    dir.path().join(format!("hub-2020-01-0{d}.jsonl")),
+                    "old\n",
+                )
+                .unwrap();
+            }
+            eitri::fs::write(b, dir.path().join("other.txt"), "kept").unwrap();
+            let mut w = Daily::open(dir.path(), "hub").unwrap();
+            w.write_all(b"{\"a\":1}\n").unwrap();
+            w.flush().unwrap();
+            let today = dir.path().join(format!("hub-{}.jsonl", w.day));
+            assert_eq!(eitri::fs::read_to_string(b, &today).unwrap(), "{\"a\":1}\n");
+            assert_eq!(
+                std::fs::metadata(&today).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            let mut logs: Vec<String> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("hub-"))
+                .collect();
+            logs.sort();
+            assert_eq!(logs.len(), KEEP, "{logs:?}");
+            assert_eq!(logs[0], "hub-2020-01-04.jsonl", "the oldest went first");
+            assert!(
+                dir.path().join("other.txt").exists(),
+                "only hub-*.jsonl are pruned"
+            );
+        })
+        .unwrap();
     }
 
     /// A runner's `serve` (serve frame loop design, item 6): its log is `serve-<day>.jsonl`, and once its lines are
     /// routed an `eline!` lands in it, so a fault on a remote runner names its call.
     #[test]
     fn a_named_log_takes_the_routed_lines() {
-        let dir = tempfile::tempdir().unwrap();
-        let guard = init_named(dir.path(), "serve").unwrap();
-        route_lines();
-        crate::eline!("sleipnir serve: the routed line");
-        drop(guard);
-        let file = dir.path().join(format!("serve-{}.jsonl", today()));
-        let text = eitri::fs::read_to_string(&file).unwrap_or_default();
-        assert!(
-            text.contains("sleipnir serve: the routed line"),
-            "{}: {text:?}",
-            file.display()
-        );
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let guard = init_named(dir.path(), "serve").unwrap();
+            route_lines();
+            crate::eline!("sleipnir serve: the routed line");
+            drop(guard);
+            let file = dir.path().join(format!("serve-{}.jsonl", today()));
+            let text = eitri::fs::read_to_string(b, &file).unwrap_or_default();
+            assert!(
+                text.contains("sleipnir serve: the routed line"),
+                "{}: {text:?}",
+                file.display()
+            );
+        })
+        .unwrap();
     }
 
     fn subscriber(to: &ToStderr) -> impl tracing::Subscriber + Send + Sync {
@@ -461,7 +472,7 @@ mod tests {
         rt.block_on(rt.spawn("log-test-free", async {})).unwrap();
         assert!(to.dropped() > 0, "the queue took every line");
         // the reader comes: a later line that finds room tells the count first
-        let read = saman::spawn_thread("annall:log_tests", move || {
+        let read = saman::spawn_thread("annall:log_tests", move |_b| {
             let mut r = r;
             let mut text = String::new();
             r.read_to_string(&mut text).unwrap();

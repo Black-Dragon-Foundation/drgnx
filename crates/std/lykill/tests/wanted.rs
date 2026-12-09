@@ -217,61 +217,65 @@ fn rebinding_what_no_extension_asked_for_is_not_found() {
 
 #[test]
 fn a_decision_is_still_there_after_a_restart() {
-    let sb = raun::Sandbox::new();
-    let file = sb.home().join("config").join("keys.toml");
-    {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let file = sb.home().join("config").join("keys.toml");
+        {
+            let mut k = Keymap::new();
+            k.attach_user_file(b, &file).expect("no decisions yet");
+            k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
+            k.bind_by(&ext("b"), "C-y C-z", "ext/b/zap", "")
+                .expect_err("clash");
+            k.bind_by(&ext("c"), "C-t", "ext/c/tab", "language == rust")
+                .expect("C's");
+            k.rebind_by_user("ext/b/zap", &chord("C-y C-z"), "C-c z")
+                .expect("rebound");
+            k.unbind_by_user("ext/a/yank", &chord("C-y"))
+                .expect("unbound");
+            k.rebind_by_user("ext/c/tab", &chord("C-t"), "C-c \"")
+                .expect("in its context");
+        }
+        // a full restart: a fresh keymap from the disk, before any extension has loaded
         let mut k = Keymap::new();
-        k.attach_user_file(&file).expect("no decisions yet");
-        k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
+        k.attach_user_file(b, &file).expect("reads");
+        assert_eq!(run(&k, "C-c z"), Resolution::Command("ext/b/zap".into()));
+        assert_eq!(
+            k.resolve(&chord("C-c \""), &rust()),
+            Resolution::Command("ext/c/tab".into())
+        );
+        assert_eq!(
+            run(&k, "C-c \""),
+            Resolution::None,
+            "in the context it was asked for"
+        );
+        assert_eq!(k.overrides().len(), 3);
+        // the extensions load again: nothing is refused and none of their chords is in force
+        k.bind_by(&ext("a"), "C-y", "ext/a/yank", "")
+            .expect("unbound by the user, accepted");
         k.bind_by(&ext("b"), "C-y C-z", "ext/b/zap", "")
-            .expect_err("clash");
+            .expect("rebound, accepted");
         k.bind_by(&ext("c"), "C-t", "ext/c/tab", "language == rust")
-            .expect("C's");
-        k.rebind_by_user("ext/b/zap", &chord("C-y C-z"), "C-c z")
             .expect("rebound");
-        k.unbind_by_user("ext/a/yank", &chord("C-y"))
-            .expect("unbound");
-        k.rebind_by_user("ext/c/tab", &chord("C-t"), "C-c \"")
-            .expect("in its context");
-    }
-    // a full restart: a fresh keymap from the disk, before any extension has loaded
-    let mut k = Keymap::new();
-    k.attach_user_file(&file).expect("reads");
-    assert_eq!(run(&k, "C-c z"), Resolution::Command("ext/b/zap".into()));
-    assert_eq!(
-        k.resolve(&chord("C-c \""), &rust()),
-        Resolution::Command("ext/c/tab".into())
-    );
-    assert_eq!(
-        run(&k, "C-c \""),
-        Resolution::None,
-        "in the context it was asked for"
-    );
-    assert_eq!(k.overrides().len(), 3);
-    // the extensions load again: nothing is refused and none of their chords is in force
-    k.bind_by(&ext("a"), "C-y", "ext/a/yank", "")
-        .expect("unbound by the user, accepted");
-    k.bind_by(&ext("b"), "C-y C-z", "ext/b/zap", "")
-        .expect("rebound, accepted");
-    k.bind_by(&ext("c"), "C-t", "ext/c/tab", "language == rust")
-        .expect("rebound");
-    assert_eq!(run(&k, "C-y"), Resolution::None);
-    assert_eq!(run(&k, "C-y C-z"), Resolution::None);
-    assert_eq!(k.resolve(&chord("C-t"), &rust()), Resolution::None);
-    // a later decision is written too, over the same file
-    k.unbind_by_user("ext/b/zap", &chord("C-y C-z"))
-        .expect("changed");
-    let mut again = Keymap::new();
-    again.attach_user_file(&file).expect("reads");
-    assert_eq!(
-        run(&again, "C-c z"),
-        Resolution::None,
-        "the new decision replaced the old"
-    );
+        assert_eq!(run(&k, "C-y"), Resolution::None);
+        assert_eq!(run(&k, "C-y C-z"), Resolution::None);
+        assert_eq!(k.resolve(&chord("C-t"), &rust()), Resolution::None);
+        // a later decision is written too, over the same file
+        k.unbind_by_user("ext/b/zap", &chord("C-y C-z"))
+            .expect("changed");
+        let mut again = Keymap::new();
+        again.attach_user_file(b, &file).expect("reads");
+        assert_eq!(
+            run(&again, "C-c z"),
+            Resolution::None,
+            "the new decision replaced the old"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_keys_file_that_cannot_be_read_is_refused_not_ignored() {
+    saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let file = sb.home().join("keys.toml");
     eitri::replace_file(
@@ -280,51 +284,56 @@ fn a_keys_file_that_cannot_be_read_is_refused_not_ignored() {
     )
     .expect("written");
     let e = Keymap::new()
-        .attach_user_file(&file)
+        .attach_user_file(b, &file)
         .expect_err("a bad chord");
     assert_eq!(e.kind(), villa::Kind::Invalid);
     eitri::replace_file(&file, b"not = [keys").expect("written");
-    assert!(Keymap::new().attach_user_file(&file).is_err());
+    assert!(Keymap::new().attach_user_file(b, &file).is_err());
+}).unwrap();
 }
 
 #[test]
 fn the_user_keys_file_round_trips_in_toml() {
-    let sb = raun::Sandbox::new();
-    let file = sb.home().join("keys.toml");
-    {
-        let mut k = Keymap::new();
-        k.attach_user_file(&file).expect("no decisions yet");
-        k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
-        k.bind_by(&ext("c"), "C-t", "ext/c/tab", "language == rust")
-            .expect("C's");
-        k.rebind_by_user("ext/c/tab", &chord("C-t"), "C-c z")
-            .expect("rebound");
-        k.unbind_by_user("ext/a/yank", &chord("C-y"))
-            .expect("unbound");
-    }
-    let text = eitri::read_string(&file, 1 << 16).expect("written");
-    let doc: toml_edit::DocumentMut = text.parse().expect("the file is TOML");
-    assert_eq!(doc["schema"].as_integer(), Some(1));
-    assert_eq!(
-        doc["override"].as_array_of_tables().map(|t| t.len()),
-        Some(2)
-    );
-    let mut again = Keymap::new();
-    again.attach_user_file(&file).expect("reads");
-    assert_eq!(again.overrides().len(), 2);
-    assert_eq!(
-        run(&again, "C-c z"),
-        Resolution::None,
-        "in its context only"
-    );
-    assert_eq!(
-        again.resolve(&chord("C-c z"), &rust()),
-        Resolution::Command("ext/c/tab".into())
-    );
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let file = sb.home().join("keys.toml");
+        {
+            let mut k = Keymap::new();
+            k.attach_user_file(b, &file).expect("no decisions yet");
+            k.bind_by(&ext("a"), "C-y", "ext/a/yank", "").expect("A's");
+            k.bind_by(&ext("c"), "C-t", "ext/c/tab", "language == rust")
+                .expect("C's");
+            k.rebind_by_user("ext/c/tab", &chord("C-t"), "C-c z")
+                .expect("rebound");
+            k.unbind_by_user("ext/a/yank", &chord("C-y"))
+                .expect("unbound");
+        }
+        let text = eitri::read_string(&file, 1 << 16).expect("written");
+        let doc: toml_edit::DocumentMut = text.parse().expect("the file is TOML");
+        assert_eq!(doc["schema"].as_integer(), Some(1));
+        assert_eq!(
+            doc["override"].as_array_of_tables().map(|t| t.len()),
+            Some(2)
+        );
+        let mut again = Keymap::new();
+        again.attach_user_file(b, &file).expect("reads");
+        assert_eq!(again.overrides().len(), 2);
+        assert_eq!(
+            run(&again, "C-c z"),
+            Resolution::None,
+            "in its context only"
+        );
+        assert_eq!(
+            again.resolve(&chord("C-c z"), &rust()),
+            Resolution::Command("ext/c/tab".into())
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn an_override_named_twice_is_refused_with_both_lines() {
+    saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let file = sb.home().join("keys.toml");
     eitri::replace_file(
@@ -333,23 +342,29 @@ fn an_override_named_twice_is_refused_with_both_lines() {
     )
     .expect("written");
     let e = Keymap::new()
-        .attach_user_file(&file)
+        .attach_user_file(b, &file)
         .expect_err("a command twice");
     let detail = e.detail().unwrap_or_default().to_string();
     assert!(detail.contains("keys.toml:9:"), "{detail}");
     assert!(detail.contains("first at keys.toml:3"), "{detail}");
+}).unwrap();
 }
 
 #[test]
 fn another_schema_is_refused_with_its_line() {
-    let sb = raun::Sandbox::new();
-    let file = sb.home().join("keys.toml");
-    eitri::replace_file(&file, b"# mine\nschema = 2\n").expect("written");
-    let e = Keymap::new().attach_user_file(&file).expect_err("schema 2");
-    assert!(
-        e.detail().unwrap_or_default().contains("keys.toml:2:"),
-        "{e:?}"
-    );
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let file = sb.home().join("keys.toml");
+        eitri::replace_file(&file, b"# mine\nschema = 2\n").expect("written");
+        let e = Keymap::new()
+            .attach_user_file(b, &file)
+            .expect_err("schema 2");
+        assert!(
+            e.detail().unwrap_or_default().contains("keys.toml:2:"),
+            "{e:?}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]

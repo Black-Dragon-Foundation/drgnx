@@ -315,7 +315,7 @@ mod tests {
                 })
                 .await
             });
-            saman::spawn_blocking("urdr-test", move || holding.recv().unwrap())
+            saman::spawn_blocking("urdr-test", move |_b| holding.recv().unwrap())
                 .await
                 .unwrap();
             let (at, age) = h.running().expect("the job runs");
@@ -325,7 +325,7 @@ mod tests {
             release.send(()).unwrap();
             job.await.unwrap().unwrap();
             // idle again once it ended (the thread notes it just after the reply)
-            let h = saman::spawn_blocking("urdr-test", move || {
+            let h = saman::spawn_blocking("urdr-test", move |_b| {
                 skuld::wait_until("the thread is idle again", 30, || {
                     h.running().is_none().then_some(())
                 });
@@ -334,7 +334,7 @@ mod tests {
             .await
             .unwrap();
             drop(h);
-            saman::spawn_blocking("urdr-test", move || store.shutdown())
+            saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
                 .await
                 .unwrap();
         })
@@ -344,47 +344,53 @@ mod tests {
     /// opened on the file after the drop never meets the old thread. The wait for "not yet" is a short real bound.
     #[test]
     fn a_store_dropped_off_a_runtime_waits_for_its_thread() {
-        use std::time::Duration;
-        let dir = tempfile::tempdir().unwrap();
-        let (store, h) = Store::spawn(StoreSpec {
-            path: dir.path().join("t.db"),
-            mode: Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: false,
-            },
-            schema: Some(&TABLE_T),
-        })
-        .unwrap();
-        let (held, holding) = std::sync::mpsc::channel::<()>();
-        let (release, released) = std::sync::mpsc::channel::<()>();
-        let request = saman::spawn_thread("urdr-test-request", move || {
-            saman::block_on_current(async move {
-                h.read(move |_| {
-                    saman::delivered(held.send(()), "test: the job started");
-                    released.recv().expect("the test releases the job");
-                    Ok(())
+        saman::entry(|b| {
+            use std::time::Duration;
+            let dir = tempfile::tempdir().unwrap();
+            let (store, h) = Store::spawn(
+                b,
+                StoreSpec {
+                    path: dir.path().join("t.db"),
+                    mode: Mode::ReadWrite {
+                        file_mode: 0o600,
+                        synchronous_full: false,
+                    },
+                    schema: Some(&TABLE_T),
+                },
+            )
+            .unwrap();
+            let (held, holding) = std::sync::mpsc::channel::<()>();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let request = saman::spawn_thread("urdr-test-request", move |_b| {
+                saman::block_on_current(async move {
+                    h.read(move |_| {
+                        saman::delivered(held.send(()), "test: the job started");
+                        released.recv().expect("the test releases the job");
+                        Ok(())
+                    })
+                    .await
                 })
-                .await
             })
+            .unwrap();
+            holding.recv_timeout(Duration::from_secs(30)).unwrap();
+            let (dropped_tx, dropped) = std::sync::mpsc::channel::<()>();
+            let dropper = saman::spawn_thread("urdr-test-drop", move |_b| {
+                drop(store);
+                saman::delivered(dropped_tx.send(()), "test: dropped");
+            })
+            .unwrap();
+            let early = dropped.recv_timeout(Duration::from_millis(300));
+            release.send(()).unwrap();
+            let late = dropped.recv_timeout(Duration::from_secs(30));
+            request.join().unwrap().unwrap();
+            dropper.join().unwrap();
+            assert!(
+                early.is_err(),
+                "the drop returned while the thread ran its request"
+            );
+            assert!(late.is_ok(), "the drop ends once the thread has");
         })
         .unwrap();
-        holding.recv_timeout(Duration::from_secs(30)).unwrap();
-        let (dropped_tx, dropped) = std::sync::mpsc::channel::<()>();
-        let dropper = saman::spawn_thread("urdr-test-drop", move || {
-            drop(store);
-            saman::delivered(dropped_tx.send(()), "test: dropped");
-        })
-        .unwrap();
-        let early = dropped.recv_timeout(Duration::from_millis(300));
-        release.send(()).unwrap();
-        let late = dropped.recv_timeout(Duration::from_secs(30));
-        request.join().unwrap().unwrap();
-        dropper.join().unwrap();
-        assert!(
-            early.is_err(),
-            "the drop returned while the thread ran its request"
-        );
-        assert!(late.is_ok(), "the drop ends once the thread has");
     }
 
     use crate::{Mode, Schema, Store, StoreSpec};
@@ -441,7 +447,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(n, 1);
-            saman::spawn_blocking("urdr-test", move || store.shutdown())
+            saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
                 .await
                 .unwrap();
             assert!(handle.read(|_| Ok(())).await.is_err());
@@ -486,7 +492,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(n, 0, "the refused write is gone");
-            saman::spawn_blocking("urdr-test", move || store.shutdown())
+            saman::spawn_blocking("urdr-test", move |_b| store.shutdown())
                 .await
                 .unwrap();
         })
@@ -518,7 +524,7 @@ mod tests {
         beat.busy(0);
         let mine = beat.clone();
         let committing =
-            saman::spawn_thread("urdr-test-commit", move || commit(&conn, &mine)).unwrap();
+            saman::spawn_thread("urdr-test-commit", move |_b| commit(&conn, &mine)).unwrap();
         holding.recv().unwrap();
         let now = beat.now();
         assert_eq!((now.state, now.label), (saman::beat::State::Slow, "commit"));

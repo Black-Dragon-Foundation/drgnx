@@ -909,10 +909,17 @@ mod tests {
     }
 
     /// Captures `repo` and updates the slot `p` to it.
-    fn sync(t: &Path, repo: &Path, p: &SlotPaths) {
-        let i = capture::capture(repo, &[]).unwrap();
+    fn sync(b: &saman::Blocking, t: &Path, repo: &Path, p: &SlotPaths) {
+        let i = capture::capture(b, repo, &[]).unwrap();
         let blobs = DirBlobs::of(&t.join("blobs"), repo, &i);
-        update(p, &repo.join(".git"), &i.commit, &Overlay::of(&i, &blobs)).unwrap();
+        update(
+            b,
+            p,
+            &repo.join(".git"),
+            &i.commit,
+            &Overlay::of(&i, &blobs),
+        )
+        .unwrap();
     }
 
     fn mtime(p: &Path) -> SystemTime {
@@ -929,65 +936,71 @@ mod tests {
     // [D] pure (a temp repo, real git)
     #[test]
     fn only_changed_files_get_a_new_mtime() {
-        let t = tempfile::tempdir().unwrap();
-        let files: [(&[u8], &[u8]); 4] = [
-            (b"a", b"a\n"),
-            (b"b", b"b\n"),
-            (b"c", b"c\n"),
-            (b"d", b"d\n"),
-        ];
-        let (repo, _) = testutil::repo(t.path(), &files);
-        write(&repo, b"b", b"b in the overlay\n");
-        write(&repo, b"x", b"untracked\n");
-        let p = paths(&t.path().join("runner"), &key("w"), 0);
-        sync(t.path(), &repo, &p);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let files: [(&[u8], &[u8]); 4] = [
+                (b"a", b"a\n"),
+                (b"b", b"b\n"),
+                (b"c", b"c\n"),
+                (b"d", b"d\n"),
+            ];
+            let (repo, _) = testutil::repo(b, t.path(), &files);
+            write(&repo, b"b", b"b in the overlay\n");
+            write(&repo, b"x", b"untracked\n");
+            let p = paths(&t.path().join("runner"), &key("w"), 0);
+            sync(b, t.path(), &repo, &p);
 
-        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-        for f in ["a", "b", "c", "d", "x"] {
-            backdate(&p.slot.join(f), old);
-        }
-        // a new commit changes c; the overlay keeps b and x, adds y and deletes a
-        write(&repo, b"c", b"c committed again\n");
-        user_git(&repo, &["commit", "-qm", "two", "c"]);
-        write(&repo, b"y", b"new in the overlay\n");
-        fs::remove_file(repo.join("a")).unwrap();
-        sync(t.path(), &repo, &p);
+            let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+            for f in ["a", "b", "c", "d", "x"] {
+                backdate(&p.slot.join(f), old);
+            }
+            // a new commit changes c; the overlay keeps b and x, adds y and deletes a
+            write(&repo, b"c", b"c committed again\n");
+            user_git(b, &repo, &["commit", "-qm", "two", "c"]);
+            write(&repo, b"y", b"new in the overlay\n");
+            fs::remove_file(repo.join("a")).unwrap();
+            sync(b, t.path(), &repo, &p);
 
-        for f in ["b", "d", "x"] {
-            assert_eq!(
-                mtime(&p.slot.join(f)),
-                old,
-                "{f} is unchanged and keeps its mtime"
-            );
-        }
-        for f in ["c", "y"] {
-            assert!(
-                mtime(&p.slot.join(f)) > old + Duration::from_secs(3600),
-                "{f} changed and has a new mtime"
-            );
-        }
-        assert!(!p.slot.join("a").exists(), "a deletion is removed");
-        assert_eq!(fs::read(p.slot.join("b")).unwrap(), b"b in the overlay\n");
-        assert_eq!(fs::read(p.slot.join("c")).unwrap(), b"c committed again\n");
+            for f in ["b", "d", "x"] {
+                assert_eq!(
+                    mtime(&p.slot.join(f)),
+                    old,
+                    "{f} is unchanged and keeps its mtime"
+                );
+            }
+            for f in ["c", "y"] {
+                assert!(
+                    mtime(&p.slot.join(f)) > old + Duration::from_secs(3600),
+                    "{f} changed and has a new mtime"
+                );
+            }
+            assert!(!p.slot.join("a").exists(), "a deletion is removed");
+            assert_eq!(fs::read(p.slot.join("b")).unwrap(), b"b in the overlay\n");
+            assert_eq!(fs::read(p.slot.join("c")).unwrap(), b"c committed again\n");
+        })
+        .unwrap();
     }
 
     // [D] pure (a temp repo, real git): the output pool compares these with a folder's manifest
     #[test]
     fn a_slots_files_are_listed_with_their_blob_ids() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, _) = testutil::repo(t.path(), &[(b"a", b"a\n"), (b"d/b", b"b\n")]);
-        write(&repo, b"a", b"a in the overlay\n");
-        let p = paths(&t.path().join("runner"), &key("w"), 0);
-        sync(t.path(), &repo, &p);
-        let one = tree_blobs(&p).unwrap();
-        let names: Vec<&str> = one.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["a", "d/b"]);
-        write(&repo, b"a", b"changed again\n");
-        sync(t.path(), &repo, &p);
-        let two = tree_blobs(&p).unwrap();
-        assert_ne!(one[0].1, two[0].1, "a's content changed: its blob id did");
-        assert_eq!(one[1], two[1], "d/b's did not");
-        assert_eq!(one[1].1.len(), 40, "a git blob id");
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, _) = testutil::repo(b, t.path(), &[(b"a", b"a\n"), (b"d/b", b"b\n")]);
+            write(&repo, b"a", b"a in the overlay\n");
+            let p = paths(&t.path().join("runner"), &key("w"), 0);
+            sync(b, t.path(), &repo, &p);
+            let one = tree_blobs(b, &p).unwrap();
+            let names: Vec<&str> = one.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(names, ["a", "d/b"]);
+            write(&repo, b"a", b"changed again\n");
+            sync(b, t.path(), &repo, &p);
+            let two = tree_blobs(b, &p).unwrap();
+            assert_ne!(one[0].1, two[0].1, "a's content changed: its blob id did");
+            assert_eq!(one[1], two[1], "d/b's did not");
+            assert_eq!(one[1].1.len(), 40, "a git blob id");
+        })
+        .unwrap();
     }
 
     // [D] a Mac's private copy is an APFS clone (the CI host's volume): every file shares its blocks
@@ -1010,73 +1023,84 @@ mod tests {
     // [D] pure (a temp repo, real git)
     #[test]
     fn writes_tree_gets_a_private_copy() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, _) =
-            testutil::repo(t.path(), &[(b"a", b"a\n"), (b"sub/run.sh", b"#!/bin/sh\n")]);
-        fs::set_permissions(repo.join("sub/run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
-        symlink("a", repo.join("ln")).unwrap();
-        testutil::commit_all(&repo, "two");
-        write(&repo, b"overlay", b"o\n");
-        let p = paths(&t.path().join("runner"), &key("w"), 0);
-        sync(t.path(), &repo, &p);
-
-        let dest = t.path().join("job/tree");
-        fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        let kind = private_copy(&p, &dest).unwrap();
-        assert!(matches!(kind, CopyKind::Reflink | CopyKind::Plain));
-        assert_eq!(testutil::tree(&dest), testutil::tree(&p.slot));
-        for f in ["a", "sub/run.sh", "overlay"] {
-            assert_eq!(
-                mtime(&dest.join(f)),
-                mtime(&p.slot.join(f)),
-                "{f} keeps its mtime, so builds stay warm"
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, _) = testutil::repo(
+                b,
+                t.path(),
+                &[(b"a", b"a\n"), (b"sub/run.sh", b"#!/bin/sh\n")],
             );
-        }
-        assert_eq!(
-            fs::metadata(dest.join("sub/run.sh"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o755
-        );
-        assert!(
-            fs::symlink_metadata(dest.join("ln"))
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+            fs::set_permissions(repo.join("sub/run.sh"), fs::Permissions::from_mode(0o755))
+                .unwrap();
+            symlink("a", repo.join("ln")).unwrap();
+            testutil::commit_all(b, &repo, "two");
+            write(&repo, b"overlay", b"o\n");
+            let p = paths(&t.path().join("runner"), &key("w"), 0);
+            sync(b, t.path(), &repo, &p);
 
-        eitri::replace_file(
-            std::path::Path::new(&dest.join("a")),
-            b"the job wrote this\n",
-        )
+            let dest = t.path().join("job/tree");
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            let kind = private_copy(&p, &dest).unwrap();
+            assert!(matches!(kind, CopyKind::Reflink | CopyKind::Plain));
+            assert_eq!(testutil::tree(&dest), testutil::tree(&p.slot));
+            for f in ["a", "sub/run.sh", "overlay"] {
+                assert_eq!(
+                    mtime(&dest.join(f)),
+                    mtime(&p.slot.join(f)),
+                    "{f} keeps its mtime, so builds stay warm"
+                );
+            }
+            assert_eq!(
+                fs::metadata(dest.join("sub/run.sh"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o755
+            );
+            assert!(
+                fs::symlink_metadata(dest.join("ln"))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+
+            eitri::replace_file(
+                std::path::Path::new(&dest.join("a")),
+                b"the job wrote this\n",
+            )
+            .unwrap();
+            assert_eq!(
+                fs::read(p.slot.join("a")).unwrap(),
+                b"a\n",
+                "a write into the copy never reaches the slot"
+            );
+            assert!(
+                private_copy(&p, &dest).is_err(),
+                "never a copy into an existing tree"
+            );
+        })
         .unwrap();
-        assert_eq!(
-            fs::read(p.slot.join("a")).unwrap(),
-            b"a\n",
-            "a write into the copy never reaches the slot"
-        );
-        assert!(
-            private_copy(&p, &dest).is_err(),
-            "never a copy into an existing tree"
-        );
     }
 
     /// Syncs a repo once, lets `plant` write into the slot what a job could, then syncs a new commit and overlay.
     /// Returns the slot's paths and the marker every planted program would append to.
-    fn plant_then_sync(t: &Path, plant: impl FnOnce(&SlotPaths, &Path)) -> SlotPaths {
-        let (repo, _) = testutil::repo(t, &[(b"a", b"a\n"), (b"dir/file", b"f\n")]);
+    fn plant_then_sync(
+        b: &saman::Blocking,
+        t: &Path,
+        plant: impl FnOnce(&SlotPaths, &Path),
+    ) -> SlotPaths {
+        let (repo, _) = testutil::repo(b, t, &[(b"a", b"a\n"), (b"dir/file", b"f\n")]);
         let p = paths(&t.join("runner"), &key("w"), 0);
-        sync(t, &repo, &p);
+        sync(b, t, &repo, &p);
         let marker = t.join("marker");
         plant(&p, &marker);
         write(&repo, b"a", b"a two\n");
         write(&repo, b"c", b"c\n");
-        testutil::commit_all(&repo, "two");
+        testutil::commit_all(b, &repo, "two");
         write(&repo, b"dir/file", b"f in the overlay\n");
         write(&repo, b"dir/new", b"new\n");
-        sync(t, &repo, &p);
+        sync(b, t, &repo, &p);
         assert!(
             !marker.exists(),
             "a planted program ran: {:?}",
@@ -1097,181 +1121,202 @@ mod tests {
     }
 
     /// A real repository at `slot/.git`, as a job would make one, so a git that looked there would use it.
-    fn plant_repo(slot: &Path) -> PathBuf {
-        user_git(slot, &["init", "-q"]);
+    fn plant_repo(b: &saman::Blocking, slot: &Path) -> PathBuf {
+        user_git(b, slot, &["init", "-q"]);
         slot.join(".git")
     }
 
     // [D] pure: sync never runs a hook a job planted in its slot
     #[test]
     fn a_planted_post_checkout_hook_never_runs() {
-        let t = tempfile::tempdir().unwrap();
-        plant_then_sync(t.path(), |p, marker| {
-            let git = plant_repo(&p.slot);
-            for h in HOOKS {
-                marker_script(&git.join("hooks").join(h), marker, h);
-            }
-        });
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            plant_then_sync(b, t.path(), |p, marker| {
+                let git = plant_repo(b, &p.slot);
+                for h in HOOKS {
+                    marker_script(&git.join("hooks").join(h), marker, h);
+                }
+            });
+        })
+        .unwrap();
     }
 
     // [D] pure: sync never runs a core.fsmonitor from a config a job planted in its slot
     #[test]
     fn core_fsmonitor_in_a_planted_config_never_runs() {
-        let t = tempfile::tempdir().unwrap();
-        plant_then_sync(t.path(), |p, marker| {
-            plant_repo(&p.slot);
-            let monitor = p.slot.join("monitor.sh");
-            marker_script(&monitor, marker, "fsmonitor");
-            user_git(
-                &p.slot,
-                &["config", "core.fsmonitor", monitor.to_str().unwrap()],
-            );
-        });
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            plant_then_sync(b, t.path(), |p, marker| {
+                plant_repo(b, &p.slot);
+                let monitor = p.slot.join("monitor.sh");
+                marker_script(&monitor, marker, "fsmonitor");
+                user_git(
+                    b,
+                    &p.slot,
+                    &["config", "core.fsmonitor", monitor.to_str().unwrap()],
+                );
+            });
+        })
+        .unwrap();
     }
 
     // [D] pure: sync never runs the hooks a job wrote and pointed a planted config's core.hooksPath at
     #[test]
     fn a_planted_core_hookspath_never_runs() {
-        let t = tempfile::tempdir().unwrap();
-        plant_then_sync(t.path(), |p, marker| {
-            plant_repo(&p.slot);
-            let hooks = p.slot.join("evil-hooks");
-            for h in HOOKS {
-                marker_script(&hooks.join(h), marker, h);
-            }
-            user_git(
-                &p.slot,
-                &["config", "core.hooksPath", hooks.to_str().unwrap()],
-            );
-        });
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            plant_then_sync(b, t.path(), |p, marker| {
+                plant_repo(b, &p.slot);
+                let hooks = p.slot.join("evil-hooks");
+                for h in HOOKS {
+                    marker_script(&hooks.join(h), marker, h);
+                }
+                user_git(
+                    b,
+                    &p.slot,
+                    &["config", "core.hooksPath", hooks.to_str().unwrap()],
+                );
+            });
+        })
+        .unwrap();
     }
 
     // [D] pure: sync never follows a `.git` file (or a `.git` link) naming a git dir the job made outside the slot
     #[test]
     fn a_dot_git_file_in_the_slot_is_deleted_not_followed() {
-        let t = tempfile::tempdir().unwrap();
-        let evil = t.path().join("evil");
-        fs::create_dir(&evil).unwrap();
-        user_git(&evil, &["init", "-q"]);
-        let evil_git = evil.join(".git");
-        let mut before = None;
-        let p = plant_then_sync(t.path(), |p, marker| {
-            for h in HOOKS {
-                marker_script(&evil_git.join("hooks").join(h), marker, h);
-            }
-            let monitor = evil.join("monitor.sh");
-            marker_script(&monitor, marker, "fsmonitor");
-            user_git(
-                &evil,
-                &["config", "core.fsmonitor", monitor.to_str().unwrap()],
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let evil = t.path().join("evil");
+            fs::create_dir(&evil).unwrap();
+            user_git(b, &evil, &["init", "-q"]);
+            let evil_git = evil.join(".git");
+            let mut before = None;
+            let p = plant_then_sync(b, t.path(), |p, marker| {
+                for h in HOOKS {
+                    marker_script(&evil_git.join("hooks").join(h), marker, h);
+                }
+                let monitor = evil.join("monitor.sh");
+                marker_script(&monitor, marker, "fsmonitor");
+                user_git(
+                    b,
+                    &evil,
+                    &["config", "core.fsmonitor", monitor.to_str().unwrap()],
+                );
+                eitri::replace_file(
+                    std::path::Path::new(&p.slot.join(".git")),
+                    format!("gitdir: {}\n", evil_git.display()).as_bytes(),
+                )
+                .unwrap();
+                fs::create_dir(p.slot.join("sub")).unwrap();
+                symlink(&evil_git, p.slot.join("sub/.git")).unwrap();
+                before = Some(testutil::tree(&evil));
+            });
+            assert!(
+                fs::symlink_metadata(p.slot.join("sub/.git")).is_err(),
+                "a .git link is removed"
             );
-            eitri::replace_file(
-                std::path::Path::new(&p.slot.join(".git")),
-                format!("gitdir: {}\n", evil_git.display()).as_bytes(),
-            )
-            .unwrap();
-            fs::create_dir(p.slot.join("sub")).unwrap();
-            symlink(&evil_git, p.slot.join("sub/.git")).unwrap();
-            before = Some(testutil::tree(&evil));
-        });
-        assert!(
-            fs::symlink_metadata(p.slot.join("sub/.git")).is_err(),
-            "a .git link is removed"
-        );
-        assert_eq!(
-            Some(testutil::tree(&evil)),
-            before,
-            "the named git dir is never followed or written"
-        );
+            assert_eq!(
+                Some(testutil::tree(&evil)),
+                before,
+                "the named git dir is never followed or written"
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure: links a job planted never lead sync's writes out of the slot
     #[test]
     fn a_planted_link_never_leads_a_write_outside() {
-        let t = tempfile::tempdir().unwrap();
-        let outside = t.path().join("outside");
-        fs::create_dir(&outside).unwrap();
-        let sentinel = t.path().join("sentinel");
-        eitri::replace_file(std::path::Path::new(&sentinel), b"keep\n").unwrap();
-        let p = plant_then_sync(t.path(), |p, _| {
-            fs::remove_dir_all(p.slot.join("dir")).unwrap();
-            symlink(&outside, p.slot.join("dir")).unwrap();
-            fs::remove_file(p.slot.join("a")).unwrap();
-            symlink(&sentinel, p.slot.join("a")).unwrap();
-        });
-        assert_eq!(
-            fs::read_dir(&outside).unwrap().count(),
-            0,
-            "nothing was written through the planted dir link"
-        );
-        assert_eq!(
-            fs::read(&sentinel).unwrap(),
-            b"keep\n",
-            "nothing was written through the planted file link"
-        );
-        assert!(fs::symlink_metadata(p.slot.join("dir")).unwrap().is_dir());
-        assert!(fs::symlink_metadata(p.slot.join("a")).unwrap().is_file());
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let outside = t.path().join("outside");
+            fs::create_dir(&outside).unwrap();
+            let sentinel = t.path().join("sentinel");
+            eitri::replace_file(std::path::Path::new(&sentinel), b"keep\n").unwrap();
+            let p = plant_then_sync(b, t.path(), |p, _| {
+                fs::remove_dir_all(p.slot.join("dir")).unwrap();
+                symlink(&outside, p.slot.join("dir")).unwrap();
+                fs::remove_file(p.slot.join("a")).unwrap();
+                symlink(&sentinel, p.slot.join("a")).unwrap();
+            });
+            assert_eq!(
+                fs::read_dir(&outside).unwrap().count(),
+                0,
+                "nothing was written through the planted dir link"
+            );
+            assert_eq!(
+                fs::read(&sentinel).unwrap(),
+                b"keep\n",
+                "nothing was written through the planted file link"
+            );
+            assert!(fs::symlink_metadata(p.slot.join("dir")).unwrap().is_dir());
+            assert!(fs::symlink_metadata(p.slot.join("a")).unwrap().is_file());
+        })
+        .unwrap();
     }
 
     // [D] pure: paths and ids an update never takes, refused before anything changes
     #[test]
     fn update_refuses_what_it_never_writes() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, commit) = testutil::repo(t.path(), &[(b"a", b"a\n")]);
-        let p = paths(&t.path().join("runner"), &key("w"), 0);
-        sync(t.path(), &repo, &p);
-        let before = testutil::tree(&p.slot);
-        let blobs = DirBlobs {
-            dir: t.path().join("blobs"),
-        };
-        let file = |path: &[u8], mode| Entry::File {
-            path: path.to_vec(),
-            mode,
-            sha256: [0; 32],
-            size: 0,
-        };
-        for (entry, why) in [
-            (
-                file(b".git/hooks/post-checkout", MODE_FILE),
-                "a .git component",
-            ),
-            (file(b"sub/.Git/config", MODE_FILE), "a .git component"),
-            (file(b"../escape", MODE_FILE), "a . or .. component"),
-            (file(b"/etc/passwd", MODE_FILE), "an absolute path"),
-            (file(b"setuid", 0o104755), "a mode git doesn't store"),
-            (
-                Entry::Deleted {
-                    path: b"dir/".to_vec(),
-                },
-                "an empty component",
-            ),
-        ] {
-            let entries = [entry];
-            let o = Overlay {
-                entries: &entries,
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, commit) = testutil::repo(b, t.path(), &[(b"a", b"a\n")]);
+            let p = paths(&t.path().join("runner"), &key("w"), 0);
+            sync(b, t.path(), &repo, &p);
+            let before = testutil::tree(&p.slot);
+            let blobs = DirBlobs {
+                dir: t.path().join("blobs"),
+            };
+            let file = |path: &[u8], mode| Entry::File {
+                path: path.to_vec(),
+                mode,
+                sha256: [0; 32],
+                size: 0,
+            };
+            for (entry, why) in [
+                (
+                    file(b".git/hooks/post-checkout", MODE_FILE),
+                    "a .git component",
+                ),
+                (file(b"sub/.Git/config", MODE_FILE), "a .git component"),
+                (file(b"../escape", MODE_FILE), "a . or .. component"),
+                (file(b"/etc/passwd", MODE_FILE), "an absolute path"),
+                (file(b"setuid", 0o104755), "a mode git doesn't store"),
+                (
+                    Entry::Deleted {
+                        path: b"dir/".to_vec(),
+                    },
+                    "an empty component",
+                ),
+            ] {
+                let entries = [entry];
+                let o = Overlay {
+                    entries: &entries,
+                    extras: &[],
+                    blobs: &blobs,
+                };
+                match update(b, &p, &repo.join(".git"), &commit, &o) {
+                    Err(SyncError::Refused { why: w, .. }) => assert_eq!(w, why),
+                    other => panic!("{:?}: expected Refused, got {other:?}", entries[0]),
+                }
+            }
+            let none = Overlay {
+                entries: &[],
                 extras: &[],
                 blobs: &blobs,
             };
-            match update(&p, &repo.join(".git"), &commit, &o) {
-                Err(SyncError::Refused { why: w, .. }) => assert_eq!(w, why),
-                other => panic!("{:?}: expected Refused, got {other:?}", entries[0]),
+            for bad in ["--upload-pack=touch", "HEAD", "", &commit[..39]] {
+                assert!(
+                    matches!(
+                        update(b, &p, &repo.join(".git"), bad, &none),
+                        Err(SyncError::Refused { .. })
+                    ),
+                    "{bad}"
+                );
             }
-        }
-        let none = Overlay {
-            entries: &[],
-            extras: &[],
-            blobs: &blobs,
-        };
-        for bad in ["--upload-pack=touch", "HEAD", "", &commit[..39]] {
-            assert!(
-                matches!(
-                    update(&p, &repo.join(".git"), bad, &none),
-                    Err(SyncError::Refused { .. })
-                ),
-                "{bad}"
-            );
-        }
-        assert_eq!(testutil::tree(&p.slot), before);
+            assert_eq!(testutil::tree(&p.slot), before);
+        })
+        .unwrap();
     }
 
     // [D] pure (the guard's removal of slots: sync::guard's tests)
@@ -1541,13 +1586,14 @@ mod tests {
     }
 
     /// A bare mirror of a repository with one commit tagged `v1` and one more commit on top, and the slot at the tip.
-    fn mirror_and_slot(t: &Path) -> (PathBuf, SlotPaths, String) {
-        let (repo, _) = testutil::repo(t, &[(b"a", b"a\n")]);
-        user_git(&repo, &["tag", "-a", "-m", "one", "v1"]);
+    fn mirror_and_slot(b: &saman::Blocking, t: &Path) -> (PathBuf, SlotPaths, String) {
+        let (repo, _) = testutil::repo(b, t, &[(b"a", b"a\n")]);
+        user_git(b, &repo, &["tag", "-a", "-m", "one", "v1"]);
         write(&repo, b"b", b"b\n");
-        testutil::commit_all(&repo, "two");
+        testutil::commit_all(b, &repo, "two");
         let mirror = t.join("mirror.git");
         user_git(
+            b,
             t,
             &[
                 "clone",
@@ -1558,8 +1604,8 @@ mod tests {
             ],
         );
         let p = paths(&t.join("runner"), &key("w"), 0);
-        sync(t, &repo, &p);
-        let tip = String::from_utf8(user_git(&repo, &["rev-parse", "HEAD"]))
+        sync(b, t, &repo, &p);
+        let tip = String::from_utf8(user_git(b, &repo, &["rev-parse", "HEAD"]))
             .unwrap()
             .trim()
             .to_string();
@@ -1569,71 +1615,79 @@ mod tests {
     // [D] pure (real git): a `git = "ro"` job's git dir answers `git describe` from the slot's files, with the tag
     #[test]
     fn a_git_ro_job_runs_git_describe() {
-        let t = tempfile::tempdir().unwrap();
-        let (mirror, p, tip) = mirror_and_slot(t.path());
-        let dest = t.path().join("job/git");
-        fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        git_ro(&dest, &p, &mirror, &tip).unwrap();
-        let ro = super::super::git::Git {
-            git_dir: dest.clone(),
-            work_tree: Some(p.slot.clone()),
-        };
-        let out = super::super::git::run("describe", ro.cmd(["describe"]), None).unwrap();
-        assert!(
-            String::from_utf8_lossy(&out).starts_with("v1-1-g"),
-            "{}",
-            String::from_utf8_lossy(&out)
-        );
-        let head = super::super::git::run("head", ro.cmd(["rev-parse", "HEAD"]), None).unwrap();
-        assert_eq!(super::super::git::line(&head), tip);
-        let status =
-            super::super::git::run("status", ro.cmd(["status", "--porcelain"]), None).unwrap();
-        assert!(
-            status.is_empty(),
-            "the slot is clean: {}",
-            String::from_utf8_lossy(&status)
-        );
-        assert!(
-            fs::symlink_metadata(p.slot.join(".git")).is_err(),
-            "the slot keeps no .git"
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (mirror, p, tip) = mirror_and_slot(b, t.path());
+            let dest = t.path().join("job/git");
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            git_ro(&dest, &p, &mirror, &tip).unwrap();
+            let ro = super::super::git::Git {
+                git_dir: dest.clone(),
+                work_tree: Some(p.slot.clone()),
+            };
+            let out = super::super::git::run(b, "describe", ro.cmd(["describe"]), None).unwrap();
+            assert!(
+                String::from_utf8_lossy(&out).starts_with("v1-1-g"),
+                "{}",
+                String::from_utf8_lossy(&out)
+            );
+            let head =
+                super::super::git::run(b, "head", ro.cmd(["rev-parse", "HEAD"]), None).unwrap();
+            assert_eq!(super::super::git::line(&head), tip);
+            let status =
+                super::super::git::run(b, "status", ro.cmd(["status", "--porcelain"]), None)
+                    .unwrap();
+            assert!(
+                status.is_empty(),
+                "the slot is clean: {}",
+                String::from_utf8_lossy(&status)
+            );
+            assert!(
+                fs::symlink_metadata(p.slot.join(".git")).is_err(),
+                "the slot keeps no .git"
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure (a folder): no file in the git dir is writable (the mount is read-only too: the podman argv's row;
     // its folders stay removable, so the attempt's cleanup needs no chmod)
     #[test]
     fn a_git_ro_dir_is_read_only() {
-        let t = tempfile::tempdir().unwrap();
-        let (mirror, p, tip) = mirror_and_slot(t.path());
-        let dest = t.path().join("job/git");
-        fs::create_dir_all(dest.parent().unwrap()).unwrap();
-        git_ro(&dest, &p, &mirror, &tip).unwrap();
-        let mut seen = 0;
-        let mut stack = vec![dest.clone()];
-        while let Some(d) = stack.pop() {
-            let meta = fs::symlink_metadata(&d).unwrap();
-            if meta.is_dir() {
-                stack.extend(fs::read_dir(&d).unwrap().map(|e| e.unwrap().path()));
-            } else {
-                let mode = meta.permissions().mode();
-                assert_eq!(mode & 0o222, 0, "{} is writable ({mode:o})", d.display());
-                seen += 1;
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (mirror, p, tip) = mirror_and_slot(b, t.path());
+            let dest = t.path().join("job/git");
+            fs::create_dir_all(dest.parent().unwrap()).unwrap();
+            git_ro(&dest, &p, &mirror, &tip).unwrap();
+            let mut seen = 0;
+            let mut stack = vec![dest.clone()];
+            while let Some(d) = stack.pop() {
+                let meta = fs::symlink_metadata(&d).unwrap();
+                if meta.is_dir() {
+                    stack.extend(fs::read_dir(&d).unwrap().map(|e| e.unwrap().path()));
+                } else {
+                    let mode = meta.permissions().mode();
+                    assert_eq!(mode & 0o222, 0, "{} is writable ({mode:o})", d.display());
+                    seen += 1;
+                }
             }
-        }
-        assert!(
-            seen >= 3,
-            "HEAD, the index and the alternates at least: {seen}"
-        );
-        assert!(
-            git_ro(&dest, &p, &mirror, &tip).is_err(),
-            "never over an existing folder"
-        );
-        // the mirror's objects only by alternates: the job's dir holds none of its own
-        let alt = eitri::read_string(
-            std::path::Path::new(&dest.join("objects/info/alternates")),
-            eitri::SMALL_FILE,
-        )
+            assert!(
+                seen >= 3,
+                "HEAD, the index and the alternates at least: {seen}"
+            );
+            assert!(
+                git_ro(&dest, &p, &mirror, &tip).is_err(),
+                "never over an existing folder"
+            );
+            // the mirror's objects only by alternates: the job's dir holds none of its own
+            let alt = eitri::read_string(
+                std::path::Path::new(&dest.join("objects/info/alternates")),
+                eitri::SMALL_FILE,
+            )
+            .unwrap();
+            assert_eq!(alt.trim(), mirror.join("objects").display().to_string());
+        })
         .unwrap();
-        assert_eq!(alt.trim(), mirror.join("objects").display().to_string());
     }
 }

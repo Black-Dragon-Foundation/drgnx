@@ -369,110 +369,116 @@ mod tests {
     /// reserve, so another scheduler's next admission counts it and is refused for room.
     #[test]
     fn admit_runs_under_the_lock_and_reserves() {
-        let d = tempfile::tempdir().unwrap();
-        let p = probe(d.path());
-        let rs = Reservations::at(&p.runtime_dir);
-        let (tx, rx) = mpsc::channel();
-        let p2 = p.clone();
-        // a job with no history reserves its whole cap (the probe rule), 4 GiB here
-        let s = spec(2048);
-        rs.with_admit_lock(|| {
-            let s = s.clone();
-            saman::spawn_thread("admit-test", move || {
-                let offer = Offer {
-                    id: "a1",
-                    attempt: 1,
-                    spec: &s,
-                    priority: Priority::P3,
-                    expected: None,
-                    island: None,
-                    disk_unused_gib: 0,
-                    basis: None,
-                    probes_running: 0,
-                };
-                tx.send(admit(
-                    &lp(&p2),
-                    &limits(),
-                    "drgnx-hubA",
-                    &[],
-                    LastStart::default(),
-                    1000,
-                    &offer,
-                ))
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let p = probe(d.path());
+            let rs = Reservations::at(&p.runtime_dir);
+            let (tx, rx) = mpsc::channel();
+            let p2 = p.clone();
+            // a job with no history reserves its whole cap (the probe rule), 4 GiB here
+            let s = spec(2048);
+            rs.with_admit_lock(|| {
+                let s = s.clone();
+                saman::spawn_thread("admit-test", move |b| {
+                    let offer = Offer {
+                        id: "a1",
+                        attempt: 1,
+                        spec: &s,
+                        priority: Priority::P3,
+                        expected: None,
+                        island: None,
+                        disk_unused_gib: 0,
+                        basis: None,
+                        probes_running: 0,
+                    };
+                    tx.send(admit(
+                        b,
+                        &lp(&p2),
+                        &limits(),
+                        "drgnx-hubA",
+                        &[],
+                        LastStart::default(),
+                        1000,
+                        &offer,
+                    ))
+                    .unwrap();
+                })
                 .unwrap();
+                skuld::window(
+                    Duration::from_millis(300),
+                    "the admission returns while the lock is held",
+                );
+                assert!(rx.try_recv().is_err(), "admitted inside another's lock");
+                assert!(
+                    rs.read_others("nobody").is_empty(),
+                    "a reservation inside another's lock"
+                );
             })
             .unwrap();
-            skuld::window(
-                Duration::from_millis(300),
-                "the admission returns while the lock is held",
+            let grant = skuld::wait_until("the admission", 30, || rx.try_recv().ok())
+                .unwrap()
+                .grant;
+            assert!(grant.reserve_mib >= 4096, "{grant:?}");
+            let on_file = rs.read_others("nobody");
+            assert_eq!(on_file.len(), 1, "{on_file:?}");
+            let r = &on_file[0];
+            assert_eq!(
+                (r.scheduler.as_str(), r.job.as_str(), r.reserve_mib, r.pid),
+                ("drgnx-hubA", "a1-1", grant.reserve_mib, std::process::id())
             );
-            assert!(rx.try_recv().is_err(), "admitted inside another's lock");
-            assert!(
-                rs.read_others("nobody").is_empty(),
-                "a reservation inside another's lock"
-            );
-        })
-        .unwrap();
-        let grant = skuld::wait_until("the admission", 30, || rx.try_recv().ok())
-            .unwrap()
-            .grant;
-        assert!(grant.reserve_mib >= 4096, "{grant:?}");
-        let on_file = rs.read_others("nobody");
-        assert_eq!(on_file.len(), 1, "{on_file:?}");
-        let r = &on_file[0];
-        assert_eq!(
-            (r.scheduler.as_str(), r.job.as_str(), r.reserve_mib, r.pid),
-            ("drgnx-hubA", "a1-1", grant.reserve_mib, std::process::id())
-        );
-        // another hub on the same machine counts it: 8 GiB − 1 GiB floor − the 4 GiB held leaves no room for 4 GiB
-        let mut other = p.clone();
-        other.scheduler = "drgnx-hubB".into();
-        let offer = Offer {
-            id: "b1",
-            attempt: 1,
-            spec: &s,
-            priority: Priority::P3,
-            expected: None,
-            island: None,
-            disk_unused_gib: 0,
-            basis: None,
-            probes_running: 0,
-        };
-        let refused = admit(
-            &lp(&other),
-            &limits(),
-            "drgnx-hubB",
-            &[],
-            LastStart::default(),
-            1000,
-            &offer,
-        )
-        .unwrap_err();
-        assert!(
-            matches!(
-                refused.reason,
-                Some(WaitReason::NoRoom { need_mib: 4096, .. })
-            ),
-            "{refused:?}"
-        );
-        // and a smaller job still fits
-        let small = spec(1024);
-        let offer = Offer {
-            spec: &small,
-            ..offer
-        };
-        assert!(
-            admit(
+            // another hub on the same machine counts it: 8 GiB − 1 GiB floor − the 4 GiB held leaves no room for 4 GiB
+            let mut other = p.clone();
+            other.scheduler = "drgnx-hubB".into();
+            let offer = Offer {
+                id: "b1",
+                attempt: 1,
+                spec: &s,
+                priority: Priority::P3,
+                expected: None,
+                island: None,
+                disk_unused_gib: 0,
+                basis: None,
+                probes_running: 0,
+            };
+            let refused = admit(
+                b,
                 &lp(&other),
                 &limits(),
                 "drgnx-hubB",
                 &[],
                 LastStart::default(),
                 1000,
-                &offer
+                &offer,
             )
-            .is_ok()
-        );
+            .unwrap_err();
+            assert!(
+                matches!(
+                    refused.reason,
+                    Some(WaitReason::NoRoom { need_mib: 4096, .. })
+                ),
+                "{refused:?}"
+            );
+            // and a smaller job still fits
+            let small = spec(1024);
+            let offer = Offer {
+                spec: &small,
+                ..offer
+            };
+            assert!(
+                admit(
+                    b,
+                    &lp(&other),
+                    &limits(),
+                    "drgnx-hubB",
+                    &[],
+                    LastStart::default(),
+                    1000,
+                    &offer
+                )
+                .is_ok()
+            );
+        })
+        .unwrap();
     }
 
     /// [D] A grow is judged under the admission lock against the machine as it is, then held: once applied, the job's
@@ -480,135 +486,50 @@ mod tests {
     /// reservation as it was, and with another scheduler holding the room there is no grow.
     #[test]
     fn a_grow_holds_its_share_in_the_reservation() {
-        let d = tempfile::tempdir().unwrap();
-        let p = probe(d.path());
-        let rs = Reservations::at(&p.runtime_dir);
-        let s = spec(2048);
-        let offer = Offer {
-            id: "a1",
-            attempt: 1,
-            spec: &s,
-            priority: Priority::P3,
-            expected: None,
-            island: None,
-            disk_unused_gib: 0,
-            basis: None,
-            probes_running: 0,
-        };
-        let grant = admit(
-            &lp(&p),
-            &limits(),
-            "drgnx-hubA",
-            &[],
-            LastStart::default(),
-            1000,
-            &offer,
-        )
-        .unwrap()
-        .grant;
-        // no history: the probe rule reserves the whole cap
-        assert_eq!((grant.mem_cap_mib, grant.reserve_mib), (4096, 4096));
-        // long past its start, it uses 3,600 of its 4,096 cap
-        let now = 5000;
-        let ours = [RunningJob {
-            id: JobId("a1".into()),
-            priority: Priority::P3,
-            started: 1000,
-            reserve_mib: 4096,
-            current_mib: 3600,
-            cores: 1,
-            expected: unknown(&s),
-            restartable: true,
-            evicted_once: false,
-            long_build: false,
-        }];
-        let g = Grow {
-            job: Sized {
-                job: JobId("a1".into()),
-                container: "drgnx-run-a1".into(),
-                machine: "runner".into(),
-                cap_mib: 4096,
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let p = probe(d.path());
+            let rs = Reservations::at(&p.runtime_dir);
+            let s = spec(2048);
+            let offer = Offer {
+                id: "a1",
+                attempt: 1,
+                spec: &s,
+                priority: Priority::P3,
+                expected: None,
+                island: None,
+                disk_unused_gib: 0,
+                basis: None,
+                probes_running: 0,
+            };
+            let grant = admit(
+                b,
+                &lp(&p),
+                &limits(),
+                "drgnx-hubA",
+                &[],
+                LastStart::default(),
+                1000,
+                &offer,
+            )
+            .unwrap()
+            .grant;
+            // no history: the probe rule reserves the whole cap
+            assert_eq!((grant.mem_cap_mib, grant.reserve_mib), (4096, 4096));
+            // long past its start, it uses 3,600 of its 4,096 cap
+            let now = 5000;
+            let ours = [RunningJob {
+                id: JobId("a1".into()),
+                priority: Priority::P3,
+                started: 1000,
+                reserve_mib: 4096,
                 current_mib: 3600,
-                max_mib: 8192,
-            },
-            reservation: reservation_job("a1", 1),
-            head: None,
-        };
-        let held = || rs.read_others("nobody")[0].reserve_mib;
-        let grown = grow(&lp(&p), &limits(), "drgnx-hubA", &ours, now, &g, |_| Ok(())).unwrap();
-        assert_eq!(grown.as_ref().map(|r| r.to_mib), Some(5120));
-        assert_eq!(held(), 4096 + 1024);
-        // an apply that fails holds nothing more
-        let failed = grow(&lp(&p), &limits(), "drgnx-hubA", &ours, now, &g, |_| {
-            Err(villa::Error::unavailable("podman update: no"))
-        });
-        assert!(failed.unwrap_err().why.contains("podman update"));
-        assert_eq!(held(), 4096 + 1024);
-        // another scheduler holds the room: no grow
-        rs.put(&Reservation {
-            scheduler: "jobq".into(),
-            pid: std::process::id(),
-            boot_id: "b00t".into(),
-            start_time: reserve::start_time(std::process::id()).unwrap(),
-            job: "big".into(),
-            reserve_mib: 7200,
-            current_mib: 0,
-            expires: now + 600,
-        })
-        .unwrap();
-        assert_eq!(
-            grow(&lp(&p), &limits(), "drgnx-hubA", &ours, now, &g, |_| Ok(())),
-            Ok(None)
-        );
-    }
-
-    /// [D] The hub's head reserved here holds a grow to what the machine will have at the head's start less the head's
-    /// need: a head starting before the job's expected end, needing the room, leaves no grow; one starting after it
-    /// counts the job's memory back by then, and the job grows.
-    #[test]
-    fn a_grow_leaves_the_hubs_head_its_room() {
-        let d = tempfile::tempdir().unwrap();
-        let p = probe(d.path());
-        let s = spec(2048);
-        let offer = Offer {
-            id: "a1",
-            attempt: 1,
-            spec: &s,
-            priority: Priority::P3,
-            expected: None,
-            island: None,
-            disk_unused_gib: 0,
-            basis: None,
-            probes_running: 0,
-        };
-        admit(
-            &lp(&p),
-            &limits(),
-            "drgnx-hubA",
-            &[],
-            LastStart::default(),
-            1000,
-            &offer,
-        )
-        .unwrap();
-        // started at 1000, expected to take an hour: it ends at 4600
-        let now = 2000;
-        let ours = [RunningJob {
-            id: JobId("a1".into()),
-            priority: Priority::P3,
-            started: 1000,
-            reserve_mib: 2048,
-            current_mib: 3600,
-            cores: 1,
-            expected: Expected {
-                minutes: 60.0,
-                ..unknown(&s)
-            },
-            restartable: true,
-            evicted_once: false,
-            long_build: false,
-        }];
-        let grow_with = |head: Option<HeadHere>| {
+                cores: 1,
+                expected: unknown(&s),
+                restartable: true,
+                evicted_once: false,
+                long_build: false,
+            }];
             let g = Grow {
                 job: Sized {
                     job: JobId("a1".into()),
@@ -619,23 +540,123 @@ mod tests {
                     max_mib: 8192,
                 },
                 reservation: reservation_job("a1", 1),
-                head,
+                head: None,
             };
-            grow(&lp(&p), &limits(), "drgnx-hubA", &ours, now, &g, |_| Ok(()))
+            let held = || rs.read_others("nobody")[0].reserve_mib;
+            let grown = grow(b, &lp(&p), &limits(), "drgnx-hubA", &ours, now, &g, |_| {
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(grown.as_ref().map(|r| r.to_mib), Some(5120));
+            assert_eq!(held(), 4096 + 1024);
+            // an apply that fails holds nothing more
+            let failed = grow(b, &lp(&p), &limits(), "drgnx-hubA", &ours, now, &g, |_| {
+                Err(villa::Error::unavailable("podman update: no"))
+            });
+            assert!(failed.unwrap_err().why.contains("podman update"));
+            assert_eq!(held(), 4096 + 1024);
+            // another scheduler holds the room: no grow
+            rs.put(&Reservation {
+                scheduler: "jobq".into(),
+                pid: std::process::id(),
+                boot_id: "b00t".into(),
+                start_time: reserve::start_time(std::process::id()).unwrap(),
+                job: "big".into(),
+                reserve_mib: 7200,
+                current_mib: 0,
+                expires: now + 600,
+            })
+            .unwrap();
+            assert_eq!(
+                grow(b, &lp(&p), &limits(), "drgnx-hubA", &ours, now, &g, |_| Ok(
+                    ()
+                )),
+                Ok(None)
+            );
+        })
+        .unwrap();
+    }
+
+    /// [D] The hub's head reserved here holds a grow to what the machine will have at the head's start less the head's
+    /// need: a head starting before the job's expected end, needing the room, leaves no grow; one starting after it
+    /// counts the job's memory back by then, and the job grows.
+    #[test]
+    fn a_grow_leaves_the_hubs_head_its_room() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let p = probe(d.path());
+            let s = spec(2048);
+            let offer = Offer {
+                id: "a1",
+                attempt: 1,
+                spec: &s,
+                priority: Priority::P3,
+                expected: None,
+                island: None,
+                disk_unused_gib: 0,
+                basis: None,
+                probes_running: 0,
+            };
+            admit(
+                b,
+                &lp(&p),
+                &limits(),
+                "drgnx-hubA",
+                &[],
+                LastStart::default(),
+                1000,
+                &offer,
+            )
+            .unwrap();
+            // started at 1000, expected to take an hour: it ends at 4600
+            let now = 2000;
+            let ours = [RunningJob {
+                id: JobId("a1".into()),
+                priority: Priority::P3,
+                started: 1000,
+                reserve_mib: 2048,
+                current_mib: 3600,
+                cores: 1,
+                expected: Expected {
+                    minutes: 60.0,
+                    ..unknown(&s)
+                },
+                restartable: true,
+                evicted_once: false,
+                long_build: false,
+            }];
+            let grow_with = |head: Option<HeadHere>| {
+                let g = Grow {
+                    job: Sized {
+                        job: JobId("a1".into()),
+                        container: "drgnx-run-a1".into(),
+                        machine: "runner".into(),
+                        cap_mib: 4096,
+                        current_mib: 3600,
+                        max_mib: 8192,
+                    },
+                    reservation: reservation_job("a1", 1),
+                    head,
+                };
+                grow(b, &lp(&p), &limits(), "drgnx-hubA", &ours, now, &g, |_| {
+                    Ok(())
+                })
                 .unwrap()
                 .map(|r| r.to_mib)
-        };
-        let head = |at: u64| {
-            Some(HeadHere {
-                need: forseti::Need {
-                    mem_mib: 7500,
-                    cpu: 1.0,
-                },
-                at,
-            })
-        };
-        assert_eq!(grow_with(head(3000)), None);
-        assert_eq!(grow_with(head(5000)), Some(5120));
+            };
+            let head = |at: u64| {
+                Some(HeadHere {
+                    need: forseti::Need {
+                        mem_mib: 7500,
+                        cpu: 1.0,
+                    },
+                    at,
+                })
+            };
+            assert_eq!(grow_with(head(3000)), None);
+            assert_eq!(grow_with(head(5000)), Some(5120));
+        })
+        .unwrap();
     }
 
     /// [D] A fake runner shares its host's pressure files and disk, so a test build takes the machine's pressure,
@@ -644,6 +665,7 @@ mod tests {
     #[cfg(feature = "test-hooks")]
     #[test]
     fn a_test_build_takes_the_machine_from_the_facts_file() {
+        saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let p = probe(d.path());
         // the host as the desktop was: IO stalled, 44 GB free of 475
@@ -673,7 +695,7 @@ mod tests {
                         "disk_free_gb": 400, "disk_total_gb": 475, "mem_available_mib": 8192}"#;
         facts(quiet);
         assert_eq!(
-            admit(
+            admit(b,
                 &lp(&p),
                 &real,
                 "drgnx-hubA",
@@ -689,7 +711,7 @@ mod tests {
         // the facts are the machine: low disk in them is refused under §4.8's stop floor (20 GB), as on a real runner
         facts(&quiet.replace("\"disk_free_gb\": 400", "\"disk_free_gb\": 19"));
         assert_eq!(
-            admit(
+            admit(b,
                 &lp(&p),
                 &real,
                 "drgnx-hubA",
@@ -704,7 +726,7 @@ mod tests {
         );
         // a broken facts file is a loud refusal, never the host's figures
         facts("{");
-        let e = admit(
+        let e = admit(b,
             &lp(&p),
             &real,
             "drgnx-hubA",
@@ -729,7 +751,7 @@ mod tests {
             "\"mem_available_mib\": 8192",
             "\"mem_available_mib\": 8192, \"on_ac\": false",
         ));
-        let e = admit(
+        let e = admit(b,
             &lp(&wp),
             &ws,
             "drgnx-hubA",
@@ -740,5 +762,6 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.reason, Some(WaitReason::OnBattery), "{e:?}");
+    }).unwrap();
     }
 }

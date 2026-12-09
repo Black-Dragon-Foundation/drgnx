@@ -322,196 +322,218 @@ mod tests {
     // [D] pure (a temp repo, real git)
     #[test]
     fn missing_extra_input_refuses_naming_it() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, _) = testutil::repo(
-            t.path(),
-            &[(b".gitignore", b"cache/\n"), (b"src.el", b"(x)\n")],
-        );
-        write(&repo, b"cache/grammars/rust.so", b"\x7fELF");
-        let err = capture(
-            &repo,
-            &[
-                PathBuf::from("cache/grammars"),
-                PathBuf::from("cache/absent"),
-                "gone.txt".into(),
-            ],
-        )
-        .unwrap_err();
-        match err {
-            SyncError::Missing(m) => assert_eq!(
-                m,
-                vec![PathBuf::from("cache/absent"), PathBuf::from("gone.txt")]
-            ),
-            other => panic!("expected Missing, got {other}"),
-        }
-        let ok = capture(&repo, &[PathBuf::from("cache/grammars")]).unwrap();
-        assert_eq!(
-            paths(&ok.extras),
-            vec![(&b"cache/grammars/rust.so"[..], false)]
-        );
-        assert!(
-            ok.manifest.is_empty(),
-            "an ignored file is never in the overlay: {:?}",
-            ok.manifest
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, _) = testutil::repo(
+                b,
+                t.path(),
+                &[(b".gitignore", b"cache/\n"), (b"src.el", b"(x)\n")],
+            );
+            write(&repo, b"cache/grammars/rust.so", b"\x7fELF");
+            let err = capture(
+                b,
+                &repo,
+                &[
+                    PathBuf::from("cache/grammars"),
+                    PathBuf::from("cache/absent"),
+                    "gone.txt".into(),
+                ],
+            )
+            .unwrap_err();
+            match err {
+                SyncError::Missing(m) => assert_eq!(
+                    m,
+                    vec![PathBuf::from("cache/absent"), PathBuf::from("gone.txt")]
+                ),
+                other => panic!("expected Missing, got {other}"),
+            }
+            let ok = capture(b, &repo, &[PathBuf::from("cache/grammars")]).unwrap();
+            assert_eq!(
+                paths(&ok.extras),
+                vec![(&b"cache/grammars/rust.so"[..], false)]
+            );
+            assert!(
+                ok.manifest.is_empty(),
+                "an ignored file is never in the overlay: {:?}",
+                ok.manifest
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure (a temp repo, real git)
     #[test]
     fn overlay_includes_staged_and_untracked_and_deletions() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, commit) = testutil::repo(
-            t.path(),
-            &[
-                (b".gitignore", b"*.log\n"),
-                (b"a", b"a\n"),
-                (b"b", b"b\n"),
-                (b"c", b"c\n"),
-                (b"same", b"same\n"),
-            ],
-        );
-        write(&repo, b"a", b"a changed, not staged\n");
-        write(&repo, b"s", b"staged\n");
-        user_git(&repo, &["add", "s"]);
-        write(&repo, b"u/untracked", b"untracked\n");
-        write(&repo, b"debug.log", b"ignored\n");
-        fs::remove_file(repo.join("b")).unwrap();
-        user_git(&repo, &["rm", "-q", "c"]);
-        // touched, not changed: not in the overlay
-        eitri::replace_file(std::path::Path::new(&repo.join("same")), b"same\n").unwrap();
-        let i = capture(&repo, &[]).unwrap();
-        assert_eq!(i.commit, commit);
-        assert_eq!(
-            paths(&i.manifest),
-            vec![
-                (&b"a"[..], false),
-                (b"b", true),
-                (b"c", true),
-                (b"s", false),
-                (b"u/untracked", false)
-            ]
-        );
-        let Entry::File {
-            mode, size, sha256, ..
-        } = &i.manifest[0]
-        else {
-            panic!()
-        };
-        assert_eq!((*mode, *size), (MODE_FILE, 22));
-        assert_ne!(sha256, &[0; 32]);
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, commit) = testutil::repo(
+                b,
+                t.path(),
+                &[
+                    (b".gitignore", b"*.log\n"),
+                    (b"a", b"a\n"),
+                    (b"b", b"b\n"),
+                    (b"c", b"c\n"),
+                    (b"same", b"same\n"),
+                ],
+            );
+            write(&repo, b"a", b"a changed, not staged\n");
+            write(&repo, b"s", b"staged\n");
+            user_git(b, &repo, &["add", "s"]);
+            write(&repo, b"u/untracked", b"untracked\n");
+            write(&repo, b"debug.log", b"ignored\n");
+            fs::remove_file(repo.join("b")).unwrap();
+            user_git(b, &repo, &["rm", "-q", "c"]);
+            // touched, not changed: not in the overlay
+            eitri::replace_file(std::path::Path::new(&repo.join("same")), b"same\n").unwrap();
+            let i = capture(b, &repo, &[]).unwrap();
+            assert_eq!(i.commit, commit);
+            assert_eq!(
+                paths(&i.manifest),
+                vec![
+                    (&b"a"[..], false),
+                    (b"b", true),
+                    (b"c", true),
+                    (b"s", false),
+                    (b"u/untracked", false)
+                ]
+            );
+            let Entry::File {
+                mode, size, sha256, ..
+            } = &i.manifest[0]
+            else {
+                panic!()
+            };
+            assert_eq!((*mode, *size), (MODE_FILE, 22));
+            assert_ne!(sha256, &[0; 32]);
+        })
+        .unwrap();
     }
 
     // [D] pure (a temp repo, real git)
     #[test]
     fn same_inputs_same_key() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, _) = testutil::repo(t.path(), &[(b"a", b"a\n")]);
-        write(&repo, b"new", b"new\n");
-        let one = input_key(&capture(&repo, &[]).unwrap());
-        assert_eq!(one, input_key(&capture(&repo, &[]).unwrap()));
-        assert_eq!(one.len(), 64);
-        eitri::replace_file(std::path::Path::new(&repo.join("new")), b"new\n").unwrap();
-        assert_eq!(
-            one,
-            input_key(&capture(&repo, &[]).unwrap()),
-            "a rewrite with the same bytes keeps the key"
-        );
-        eitri::replace_file(std::path::Path::new(&repo.join("new")), b"other\n").unwrap();
-        assert_ne!(one, input_key(&capture(&repo, &[]).unwrap()));
-        use std::os::unix::fs::PermissionsExt;
-        eitri::replace_file(std::path::Path::new(&repo.join("new")), b"new\n").unwrap();
-        fs::set_permissions(repo.join("new"), fs::Permissions::from_mode(0o755)).unwrap();
-        assert_ne!(
-            one,
-            input_key(&capture(&repo, &[]).unwrap()),
-            "the mode is an input"
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, _) = testutil::repo(b, t.path(), &[(b"a", b"a\n")]);
+            write(&repo, b"new", b"new\n");
+            let one = input_key(&capture(b, &repo, &[]).unwrap());
+            assert_eq!(one, input_key(&capture(b, &repo, &[]).unwrap()));
+            assert_eq!(one.len(), 64);
+            eitri::replace_file(std::path::Path::new(&repo.join("new")), b"new\n").unwrap();
+            assert_eq!(
+                one,
+                input_key(&capture(b, &repo, &[]).unwrap()),
+                "a rewrite with the same bytes keeps the key"
+            );
+            eitri::replace_file(std::path::Path::new(&repo.join("new")), b"other\n").unwrap();
+            assert_ne!(one, input_key(&capture(b, &repo, &[]).unwrap()));
+            use std::os::unix::fs::PermissionsExt;
+            eitri::replace_file(std::path::Path::new(&repo.join("new")), b"new\n").unwrap();
+            fs::set_permissions(repo.join("new"), fs::Permissions::from_mode(0o755)).unwrap();
+            assert_ne!(
+                one,
+                input_key(&capture(b, &repo, &[]).unwrap()),
+                "the mode is an input"
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure (Review Focus 2: names are sent and written byte-exact)
     #[test]
     fn odd_names_round_trip_byte_exact() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, commit) = testutil::repo(
-            t.path(),
-            &[
-                (b"plain", b"p\n"),
-                (b"tab\there", b"t\n"),
-                (b"old \xc3\xa9\n", b"gone\n"),
-            ],
-        );
-        // APFS refuses a name that is not UTF-8 (EILSEQ), so macOS gets a multi-byte one in its place
-        let not_utf8: &[u8] = if cfg!(target_os = "macos") {
-            b"\xc3\xbf\xc3\xbe.bin"
-        } else {
-            b"\xff\xfe.bin"
-        };
-        let odd: [&[u8]; 4] = [b"a b", b"new\nline", not_utf8, b"dir with space/\x01ctl"];
-        for (n, name) in odd.iter().enumerate() {
-            write(&repo, name, format!("odd {n}\n").as_bytes());
-        }
-        write(&repo, b"tab\there", b"t changed\n");
-        fs::remove_file(testutil::path(&repo, b"old \xc3\xa9\n")).unwrap();
-        let i = capture(&repo, &[]).unwrap();
-        let mut want: Vec<(&[u8], bool)> = odd.iter().map(|n| (*n, false)).collect();
-        want.extend([(&b"old \xc3\xa9\n"[..], true), (b"tab\there", false)]);
-        want.sort();
-        assert_eq!(paths(&i.manifest), want);
-
-        let blobs = DirBlobs::of(&t.path().join("blobs"), &repo, &i);
-        let p = slot::paths(&t.path().join("runner"), &key(), 0);
-        slot::update(&p, &repo.join(".git"), &commit, &Overlay::of(&i, &blobs)).unwrap();
-        for (n, name) in odd.iter().enumerate() {
-            assert_eq!(
-                fs::read(testutil::path(&p.slot, name)).unwrap(),
-                format!("odd {n}\n").as_bytes()
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, commit) = testutil::repo(
+                b,
+                t.path(),
+                &[
+                    (b"plain", b"p\n"),
+                    (b"tab\there", b"t\n"),
+                    (b"old \xc3\xa9\n", b"gone\n"),
+                ],
             );
-        }
-        assert_eq!(
-            fs::read(testutil::path(&p.slot, b"tab\there")).unwrap(),
-            b"t changed\n"
-        );
-        assert!(!testutil::path(&p.slot, b"old \xc3\xa9\n").exists());
-        assert_eq!(
-            testutil::tree(&p.slot),
-            testutil::tree(&repo)
-                .into_iter()
-                .filter(|(k, _)| !k.starts_with(b".git"))
-                .collect()
-        );
+            // APFS refuses a name that is not UTF-8 (EILSEQ), so macOS gets a multi-byte one in its place
+            let not_utf8: &[u8] = if cfg!(target_os = "macos") {
+                b"\xc3\xbf\xc3\xbe.bin"
+            } else {
+                b"\xff\xfe.bin"
+            };
+            let odd: [&[u8]; 4] = [b"a b", b"new\nline", not_utf8, b"dir with space/\x01ctl"];
+            for (n, name) in odd.iter().enumerate() {
+                write(&repo, name, format!("odd {n}\n").as_bytes());
+            }
+            write(&repo, b"tab\there", b"t changed\n");
+            fs::remove_file(testutil::path(&repo, b"old \xc3\xa9\n")).unwrap();
+            let i = capture(b, &repo, &[]).unwrap();
+            let mut want: Vec<(&[u8], bool)> = odd.iter().map(|n| (*n, false)).collect();
+            want.extend([(&b"old \xc3\xa9\n"[..], true), (b"tab\there", false)]);
+            want.sort();
+            assert_eq!(paths(&i.manifest), want);
+
+            let blobs = DirBlobs::of(&t.path().join("blobs"), &repo, &i);
+            let p = slot::paths(&t.path().join("runner"), &key(), 0);
+            slot::update(b, &p, &repo.join(".git"), &commit, &Overlay::of(&i, &blobs)).unwrap();
+            for (n, name) in odd.iter().enumerate() {
+                assert_eq!(
+                    fs::read(testutil::path(&p.slot, name)).unwrap(),
+                    format!("odd {n}\n").as_bytes()
+                );
+            }
+            assert_eq!(
+                fs::read(testutil::path(&p.slot, b"tab\there")).unwrap(),
+                b"t changed\n"
+            );
+            assert!(!testutil::path(&p.slot, b"old \xc3\xa9\n").exists());
+            assert_eq!(
+                testutil::tree(&p.slot),
+                testutil::tree(&repo)
+                    .into_iter()
+                    .filter(|(k, _)| !k.starts_with(b".git"))
+                    .collect()
+            );
+        })
+        .unwrap();
     }
 
     // [D] pure: a nested repository's files can't be named, so the capture refuses it rather than skip it
     #[test]
     fn a_nested_repository_is_refused_naming_it() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, _) = testutil::repo(t.path(), &[(b"a", b"a\n")]);
-        fs::create_dir(repo.join("vendored")).unwrap();
-        user_git(&repo.join("vendored"), &["init", "-q"]);
-        write(&repo, b"vendored/x", b"x\n");
-        match capture(&repo, &[]).unwrap_err() {
-            SyncError::Refused { path, .. } => assert_eq!(path, b"vendored/"),
-            other => panic!("expected Refused, got {other}"),
-        }
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, _) = testutil::repo(b, t.path(), &[(b"a", b"a\n")]);
+            fs::create_dir(repo.join("vendored")).unwrap();
+            user_git(b, &repo.join("vendored"), &["init", "-q"]);
+            write(&repo, b"vendored/x", b"x\n");
+            match capture(b, &repo, &[]).unwrap_err() {
+                SyncError::Refused { path, .. } => assert_eq!(path, b"vendored/"),
+                other => panic!("expected Refused, got {other}"),
+            }
+        })
+        .unwrap();
     }
 
     // [D] pure: the user's global excludes still apply on the hub, although git runs with no global config
     #[test]
     fn the_users_global_excludes_still_apply() {
-        let t = tempfile::tempdir().unwrap();
-        let (repo, _) = testutil::repo(t.path(), &[(b"a", b"a\n")]);
-        let ignore = t.path().join("global-ignore");
-        eitri::replace_file(std::path::Path::new(&ignore), "*.secret\n".as_bytes()).unwrap();
-        let global = t.path().join("gitconfig");
-        eitri::replace_file(
-            std::path::Path::new(&global),
-            format!("[core]\n\texcludesFile = {}\n", ignore.display()).as_bytes(),
-        )
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (repo, _) = testutil::repo(b, t.path(), &[(b"a", b"a\n")]);
+            let ignore = t.path().join("global-ignore");
+            eitri::replace_file(std::path::Path::new(&ignore), "*.secret\n".as_bytes()).unwrap();
+            let global = t.path().join("gitconfig");
+            eitri::replace_file(
+                std::path::Path::new(&global),
+                format!("[core]\n\texcludesFile = {}\n", ignore.display()).as_bytes(),
+            )
+            .unwrap();
+            write(&repo, b"key.secret", b"hush\n");
+            write(&repo, b"kept", b"kept\n");
+            let i = capture_with(b, &repo, &[], &[global]).unwrap();
+            assert_eq!(paths(&i.manifest), vec![(&b"kept"[..], false)]);
+        })
         .unwrap();
-        write(&repo, b"key.secret", b"hush\n");
-        write(&repo, b"kept", b"kept\n");
-        let i = capture_with(&repo, &[], &[global]).unwrap();
-        assert_eq!(paths(&i.manifest), vec![(&b"kept"[..], false)]);
     }
 
     fn key() -> SlotFamily {

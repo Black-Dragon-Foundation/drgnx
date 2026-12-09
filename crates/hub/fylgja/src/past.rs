@@ -317,7 +317,7 @@ fn remove_index(db_path: &Path) {
 }
 
 /// The index at PATH, made with mode 0600 when missing (and set back to it when it is not).
-pub fn open_db(path: &Path) -> villa::Result<Connection> {
+pub fn open_db(b: &saman::Blocking, path: &Path) -> villa::Result<Connection> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
@@ -326,14 +326,17 @@ pub fn open_db(path: &Path) -> villa::Result<Connection> {
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     f.set_permissions(std::fs::Permissions::from_mode(0o600))
         .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
-    let c = urdr::open_store(&urdr::StoreSpec {
-        path: path.to_path_buf(),
-        mode: urdr::Mode::ReadWrite {
-            file_mode: 0o600,
-            synchronous_full: false,
+    let c = urdr::open_store(
+        b,
+        &urdr::StoreSpec {
+            path: path.to_path_buf(),
+            mode: urdr::Mode::ReadWrite {
+                file_mode: 0o600,
+                synchronous_full: false,
+            },
+            schema: Some(&SCHEMA_CHAIN),
         },
-        schema: Some(&SCHEMA_CHAIN),
-    })
+    )
     .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))?;
     Ok(c)
 }
@@ -680,7 +683,7 @@ impl History {
 
     /// A read-only connection on the index, none when it is not there (nothing was scanned yet, or past sessions are
     /// off). It never waits for a scan: SQLite readers do not block on the writer.
-    fn reader(&self) -> villa::Result<Option<Connection>> {
+    fn reader(&self, b: &saman::Blocking) -> villa::Result<Option<Connection>> {
         let Some(path) = lock(&self.cfg).db_path.clone() else {
             return Ok(None);
         };
@@ -692,7 +695,7 @@ impl History {
             mode: urdr::Mode::ReadOnly,
             schema: None,
         };
-        urdr::open_store(&spec)
+        urdr::open_store(b, &spec)
             .map(Some)
             .map_err(|e| villa::Error::io(format!("{}: {e}", path.display())))
     }

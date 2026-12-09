@@ -5,10 +5,10 @@
 use super::*;
 use serde_json::json;
 
-fn folder(files: &[(&str, &str)]) -> tempfile::TempDir {
+fn folder(b: &saman::Blocking, files: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     for (name, text) in files {
-        eitri::fs::write(dir.path().join(name), text).unwrap();
+        eitri::fs::write(b, dir.path().join(name), text).unwrap();
     }
     dir
 }
@@ -21,47 +21,62 @@ fn file(name: &str, text: &str) -> String {
 // commands, identifiers and quoted text stay) in its first lines (W2), and fits what every provider takes
 #[test]
 fn the_shipped_ste100_style_is_prose_only_and_small() {
-    let empty = folder(&[]);
-    let s = styles::resolve_in(empty.path(), "ste100").unwrap();
-    assert_eq!(s.name, "ste100");
-    assert!(s.description.contains("ASD-STE100"), "{}", s.description);
-    let head: String = s.text.lines().take(6).collect::<Vec<_>>().join("\n");
-    assert!(head.contains("only prose"), "{head}");
-    assert!(head.contains("Code, code comments, commands"), "{head}");
-    assert!(s.text.len() < 4096, "{}", s.text.len());
-    assert!(!s.text.contains("{{"));
+    saman::entry(|b| {
+        let empty = folder(b, &[]);
+        let s = styles::resolve_in(empty.path(), "ste100").unwrap();
+        assert_eq!(s.name, "ste100");
+        assert!(s.description.contains("ASD-STE100"), "{}", s.description);
+        let head: String = s.text.lines().take(6).collect::<Vec<_>>().join("\n");
+        assert!(head.contains("only prose"), "{head}");
+        assert!(head.contains("Code, code comments, commands"), "{head}");
+        assert!(s.text.len() < 4096, "{}", s.text.len());
+        assert!(!s.text.contains("{{"));
+    })
+    .unwrap();
 }
 
 // [D] pure: an unknown style is refused, and the refusal names the styles that exist, the user's too
 #[test]
 fn an_unknown_style_is_refused_with_the_names_that_exist() {
-    let dir = folder(&[("mine.md", &file("mine", "Write short."))]);
-    let why = styles::resolve_in(dir.path(), "nope").unwrap_err();
-    let why = why.message();
-    assert!(why.contains("\"nope\""), "{why}");
-    assert!(why.contains("mine, ste100"), "{why}");
-    assert_eq!(styles::names_in(dir.path()), ["mine", "ste100"]);
+    saman::entry(|b| {
+        let dir = folder(b, &[("mine.md", &file("mine", "Write short."))]);
+        let why = styles::resolve_in(dir.path(), "nope").unwrap_err();
+        let why = why.message();
+        assert!(why.contains("\"nope\""), "{why}");
+        assert!(why.contains("mine, ste100"), "{why}");
+        assert_eq!(styles::names_in(dir.path()), ["mine", "ste100"]);
+    })
+    .unwrap();
 }
 
 // [D] pure: the names of the styles are the shipped ones and the user's `.md` files with a valid name, sorted, each once
 #[test]
 fn the_names_are_the_shipped_and_the_users_each_once() {
-    let dir = folder(&[
-        ("zeta.md", &file("zeta", "z")),
-        ("ste100.md", &file("ste100", "own")),
-        ("Bad Name.md", "x"),
-        ("notes.txt", "x"),
-    ]);
-    assert_eq!(styles::names_in(dir.path()), ["ste100", "zeta"]);
-    assert_eq!(styles::names_in(&dir.path().join("none")), ["ste100"]);
+    saman::entry(|b| {
+        let dir = folder(
+            b,
+            &[
+                ("zeta.md", &file("zeta", "z")),
+                ("ste100.md", &file("ste100", "own")),
+                ("Bad Name.md", "x"),
+                ("notes.txt", "x"),
+            ],
+        );
+        assert_eq!(styles::names_in(dir.path()), ["ste100", "zeta"]);
+        assert_eq!(styles::names_in(&dir.path().join("none")), ["ste100"]);
+    })
+    .unwrap();
 }
 
 // [D] pure: a user's file with the name of a shipped style replaces it
 #[test]
 fn a_users_file_replaces_the_shipped_style_of_its_name() {
-    let dir = folder(&[("ste100.md", &file("ste100", "My own words."))]);
-    let s = styles::resolve_in(dir.path(), "ste100").unwrap();
-    assert_eq!(s.text, "My own words.");
+    saman::entry(|b| {
+        let dir = folder(b, &[("ste100.md", &file("ste100", "My own words."))]);
+        let s = styles::resolve_in(dir.path(), "ste100").unwrap();
+        assert_eq!(s.text, "My own words.");
+    })
+    .unwrap();
 }
 
 // [D] pure: a style's text is at most 16 KiB (Antigravity cuts a rule file at 24,000 bytes), and 16 KiB itself is allowed
@@ -137,19 +152,22 @@ fn the_setting_takes_a_name_that_exists() {
 // [D] pure: the setting accepts a style the user added as a file in the config folder's `styles` folder
 #[test]
 fn the_setting_takes_a_style_the_user_added() {
-    let root = tempfile::tempdir().unwrap();
-    stig::init_for_test(root.path());
-    let dir = styles::user_dir();
-    std::fs::create_dir_all(&dir).unwrap();
-    eitri::fs::write(dir.join("mine.md"), file("mine", "Be brief.")).unwrap();
-    let mut v = defaults().values.clone();
-    overrides::from_json("ai.writing-style", &json!("mine"), &mut v).unwrap();
-    assert_eq!(
-        styles::of_setting("mine").unwrap().map(|s| s.text),
-        Some("Be brief.".to_string())
-    );
-    assert_eq!(styles::of_setting("").unwrap(), None);
-    stig::reset_for_test();
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        stig::init_for_test(root.path());
+        let dir = styles::user_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        eitri::fs::write(b, dir.join("mine.md"), file("mine", "Be brief.")).unwrap();
+        let mut v = defaults().values.clone();
+        overrides::from_json("ai.writing-style", &json!("mine"), &mut v).unwrap();
+        assert_eq!(
+            styles::of_setting("mine").unwrap().map(|s| s.text),
+            Some("Be brief.".to_string())
+        );
+        assert_eq!(styles::of_setting("").unwrap(), None);
+        stig::reset_for_test();
+    })
+    .unwrap();
 }
 
 // [D] pure: a project may set the style (its own file and an override), and a repository may too: it chooses among

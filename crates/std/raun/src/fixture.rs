@@ -135,11 +135,11 @@ mod tests {
     use super::*;
 
     /// A folder of fixture files: FILES are `(path, text)`.
-    fn files(dir: &Path, files: &[(&str, &str)]) {
+    fn files(b: &saman::Blocking, dir: &Path, files: &[(&str, &str)]) {
         for (p, text) in files {
             let f = dir.join(p);
             std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-            eitri::fs::write(&f, text).unwrap();
+            eitri::fs::write(b, &f, text).unwrap();
         }
     }
 
@@ -154,67 +154,79 @@ mod tests {
     // [D] the same files give the same root and the same head, in a data folder made again, and at the same path twice
     #[test]
     fn the_same_files_give_the_same_repository_twice() {
-        let src = tempfile::tempdir().unwrap();
-        files(src.path(), &RUST);
-        let first = {
-            let _sb = crate::Sandbox::new();
-            let at = stable("rust", src.path()).unwrap();
-            let again = stable("rust", src.path()).unwrap();
-            assert_eq!(at, again, "one path");
-            assert_eq!(head_of(&at).unwrap(), head_of(&again).unwrap());
-            (root_of(&at).unwrap(), head_of(&at).unwrap())
-        };
-        let second = {
-            let _sb = crate::Sandbox::new();
-            let at = stable("rust", src.path()).unwrap();
-            (root_of(&at).unwrap(), head_of(&at).unwrap())
-        };
-        assert_eq!(first.0.len(), 40, "a root: {first:?}");
-        assert_eq!(first.1.len(), 40, "a head: {first:?}");
-        assert_eq!(first, second, "the same on a new machine");
-        assert_ne!(first.0, first.1, "the files are after the root");
+        saman::entry(|b| {
+            let src = tempfile::tempdir().unwrap();
+            files(b, src.path(), &RUST);
+            let first = {
+                let _sb = crate::Sandbox::new();
+                let at = stable(b, "rust", src.path()).unwrap();
+                let again = stable(b, "rust", src.path()).unwrap();
+                assert_eq!(at, again, "one path");
+                assert_eq!(head_of(b, &at).unwrap(), head_of(b, &again).unwrap());
+                (root_of(b, &at).unwrap(), head_of(b, &at).unwrap())
+            };
+            let second = {
+                let _sb = crate::Sandbox::new();
+                let at = stable(b, "rust", src.path()).unwrap();
+                (root_of(b, &at).unwrap(), head_of(b, &at).unwrap())
+            };
+            assert_eq!(first.0.len(), 40, "a root: {first:?}");
+            assert_eq!(first.1.len(), 40, "a head: {first:?}");
+            assert_eq!(first, second, "the same on a new machine");
+            assert_ne!(first.0, first.1, "the files are after the root");
+        })
+        .unwrap();
     }
 
     // [D] a changed file moves the head and keeps the root: the project is the same project
     #[test]
     fn a_changed_file_moves_the_head_and_keeps_the_root() {
-        let src = tempfile::tempdir().unwrap();
-        files(src.path(), &RUST);
-        let _sb = crate::Sandbox::new();
-        let at = stable("rust", src.path()).unwrap();
-        let (root, head) = (root_of(&at).unwrap(), head_of(&at).unwrap());
-        assert_eq!(root.len(), 40, "a root");
-        files(src.path(), &[("src/lib.rs", "pub fn b() {}\n")]);
-        let again = stable("rust", src.path()).unwrap();
-        assert_eq!(again, at);
-        assert_eq!(root_of(&at).unwrap(), root);
-        assert_ne!(head_of(&at).unwrap(), head, "one more commit");
+        saman::entry(|b| {
+            let src = tempfile::tempdir().unwrap();
+            files(b, src.path(), &RUST);
+            let _sb = crate::Sandbox::new();
+            let at = stable(b, "rust", src.path()).unwrap();
+            let (root, head) = (root_of(b, &at).unwrap(), head_of(b, &at).unwrap());
+            assert_eq!(root.len(), 40, "a root");
+            files(b, src.path(), &[("src/lib.rs", "pub fn b() {}\n")]);
+            let again = stable(b, "rust", src.path()).unwrap();
+            assert_eq!(again, at);
+            assert_eq!(root_of(b, &at).unwrap(), root);
+            assert_ne!(head_of(b, &at).unwrap(), head, "one more commit");
+        })
+        .unwrap();
     }
 
     // [D] the root of `fixture-rust` is the one the user approved (`348dc7b4…`), so no approval is asked again
     #[test]
     fn the_root_of_fixture_rust_is_the_one_registered() {
-        let src = tempfile::tempdir().unwrap();
-        files(src.path(), &RUST);
-        let _sb = crate::Sandbox::new();
-        let at = stable("rust", src.path()).unwrap();
-        assert_eq!(root_of(&at).unwrap(), ROOT_OF_FIXTURE_RUST);
+        saman::entry(|b| {
+            let src = tempfile::tempdir().unwrap();
+            files(b, src.path(), &RUST);
+            let _sb = crate::Sandbox::new();
+            let at = stable(b, "rust", src.path()).unwrap();
+            assert_eq!(root_of(b, &at).unwrap(), ROOT_OF_FIXTURE_RUST);
+        })
+        .unwrap();
     }
 
     // [D] a clone is the same project, has the files and no origin, and its edits leave the stable repository alone
     #[test]
     fn a_clone_has_the_root_the_files_and_no_origin() {
-        let src = tempfile::tempdir().unwrap();
-        files(src.path(), &RUST);
-        let _sb = crate::Sandbox::new();
-        let at = stable("rust", src.path()).unwrap();
-        let tmp = tempfile::tempdir().unwrap();
-        let copy = tmp.path().join("rust");
-        clone_to(&at, &copy).unwrap();
-        assert_eq!(root_of(&copy).unwrap(), root_of(&at).unwrap());
-        assert_eq!(head_of(&copy).unwrap(), head_of(&at).unwrap());
-        assert!(copy.join("src/lib.rs").is_file());
-        let cfg = eitri::fs::read_to_string(copy.join(".git/config")).unwrap();
-        assert!(!cfg.contains("[remote"), "no origin: {cfg}");
+        saman::entry(|b| {
+            let src = tempfile::tempdir().unwrap();
+            files(b, src.path(), &RUST);
+            let _sb = crate::Sandbox::new();
+            let at = stable(b, "rust", src.path()).unwrap();
+            let tmp = tempfile::tempdir().unwrap();
+            let copy = tmp.path().join("rust");
+            clone_to(b, &at, &copy).unwrap();
+            assert_eq!(root_of(b, &copy).unwrap(), root_of(b, &at).unwrap());
+            assert_eq!(head_of(b, &copy).unwrap(), head_of(b, &at).unwrap());
+            assert!(copy.join("src/lib.rs").is_file());
+            let cfg = eitri::fs::read_to_string(b, copy.join(".git/config")).unwrap();
+            assert!(!cfg.contains("[remote"), "no origin: {cfg}");
+        })
+        .unwrap();
     }
 }

@@ -70,8 +70,12 @@ pub(crate) fn set() -> &'static hrafn::chunk::ParserSet {
 }
 
 /// The store at PATH, chunking with a new set of the tests' grammars (the store's own holder).
-pub(crate) fn open_store(path: &std::path::Path) -> Result<hrafn::CodeStore, hrafn::StoreError> {
+pub(crate) fn open_store(
+    b: &saman::Blocking,
+    path: &std::path::Path,
+) -> Result<hrafn::CodeStore, hrafn::StoreError> {
     hrafn::CodeStore::open_with(
+        b,
         path,
         std::sync::Arc::new(hrafn::chunk::Parsers::new(new_set())),
     )

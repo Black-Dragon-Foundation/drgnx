@@ -91,8 +91,8 @@ async fn store() -> Fx {
 
 impl Fx {
     /// Another repo store over the same cache.
-    fn other(&self, id: &str) -> CodeStore {
-        crate::open_store(&self.dir.path().join(format!("code/{id}.db"))).unwrap()
+    fn other(&self, b: &saman::Blocking, id: &str) -> CodeStore {
+        crate::open_store(b, &self.dir.path().join(format!("code/{id}.db"))).unwrap()
     }
 }
 
@@ -801,8 +801,8 @@ mod fresh {
         dir
     }
 
-    fn listed(dir: &Path, config: &Config) -> Vec<Listed> {
-        list(dir, &GitCli, config, &|_: &str| true).unwrap()
+    fn listed(b: &saman::Blocking, dir: &Path, config: &Config) -> Vec<Listed> {
+        list(b, dir, &GitCli, config, &|_: &str| true).unwrap()
     }
 
     async fn index(s: &Fx, dir: &Path, l: &[Listed]) -> Refresh {

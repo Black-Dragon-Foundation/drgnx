@@ -70,15 +70,15 @@ mod git {
             // the user's repository, made with the real git before anything hostile is set
             let repo = t.join("repo");
             fs::create_dir(&repo).unwrap();
-            real_git(&repo, &git, &["init", "-q"]);
+            real_git(b2, &repo, &git, &["init", "-q"]);
             eitri::replace_file(std::path::Path::new(&repo.join("a")), "a\n".as_bytes()).unwrap();
             eitri::replace_file(
                 std::path::Path::new(&repo.join(".gitignore")),
                 "cache/\n".as_bytes(),
             )
             .unwrap();
-            real_git(&repo, &git, &["add", "-A"]);
-            real_git(&repo, &git, &["commit", "-qm", "one"]);
+            real_git(b2, &repo, &git, &["add", "-A"]);
+            real_git(b2, &repo, &git, &["commit", "-qm", "one"]);
             eitri::replace_file(
                 std::path::Path::new(&repo.join("a")),
                 "a in the overlay\n".as_bytes(),

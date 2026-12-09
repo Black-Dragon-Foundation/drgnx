@@ -193,7 +193,7 @@ mod tests {
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
         let (tx, rx) = mpsc::channel();
         let path = fifo.clone();
-        let writer = saman::spawn_thread("fifo-writer", move || {
+        let writer = saman::spawn_thread("fifo-writer", move |_b| {
             let f = fs::OpenOptions::new().write(true).open(&path); // blocks until a reader opens
             tx.send(f.is_ok()).unwrap();
         })

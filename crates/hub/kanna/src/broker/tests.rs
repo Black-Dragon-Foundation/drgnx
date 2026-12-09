@@ -44,7 +44,7 @@ impl Fx {
             headless_shell: false,
             stop_grace: STOP_GRACE,
         };
-        saman::spawn_thread("ratatoskr:tests", move || {
+        saman::spawn_thread("ratatoskr:tests", move |_b| {
             host::serve(&cfg, end.into(), ready_w.into())
         })
         .unwrap();
@@ -101,8 +101,8 @@ impl Fx {
         format!("{PATH_PREFIX}{}", hex(&self.secret))
     }
 
-    fn calls(&self) -> Vec<String> {
-        eitri::fs::read_to_string(self.dir.path().join("browser/calls"))
+    fn calls(&self, b: &saman::Blocking) -> Vec<String> {
+        eitri::fs::read_to_string(b, self.dir.path().join("browser/calls"))
             .unwrap_or_default()
             .lines()
             .map(str::to_owned)

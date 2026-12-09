@@ -30,8 +30,8 @@ fn v(x: [f32; 4]) -> Vec<f32> {
     x.to_vec()
 }
 
-fn writer(dir: &Path) -> VectorCache {
-    VectorCache::open_writer(dir, &fp('a'), REC).unwrap()
+fn writer(b: &saman::Blocking, dir: &Path) -> VectorCache {
+    VectorCache::open_writer(b, dir, &fp('a'), REC).unwrap()
 }
 
 /// What `put` stores for V.

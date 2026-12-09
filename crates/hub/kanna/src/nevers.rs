@@ -113,7 +113,7 @@ fn address_changes() -> Option<tokio::sync::mpsc::UnboundedReceiver<()>> {
     let groups = (libc::RTMGRP_IPV4_IFADDR | libc::RTMGRP_IPV6_IFADDR) as u32;
     bind(&fd, &netlink::SocketAddrNetlink::new(0, groups)).ok()?;
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    saman::spawn_thread("host-addrs", move || {
+    saman::spawn_thread("host-addrs", move |_b| {
         let mut buf = [0u8; 4096];
         while recv(&fd, &mut buf, RecvFlags::empty()).is_ok() {
             if tx.send(()).is_err() {
@@ -376,19 +376,22 @@ mod tests {
 
     #[test]
     fn host_addrs_include_every_interface() {
-        let a = interface_addrs().unwrap();
-        assert!(a.0.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)), "{:?}", a.0);
-        // every IPv6 address the kernel lists (/proc/net/if_inet6: 32 hex digits first on each line)
-        if let Ok(text) = eitri::fs::read_to_string("/proc/net/if_inet6") {
-            for line in text.lines() {
-                let hex = &line[..32];
-                let v6 = Ipv6Addr::from(u128::from_str_radix(hex, 16).unwrap());
-                assert!(a.0.contains(&IpAddr::V6(v6)), "{v6} not in {:?}", a.0);
+        saman::entry(|b| {
+            let a = interface_addrs().unwrap();
+            assert!(a.0.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)), "{:?}", a.0);
+            // every IPv6 address the kernel lists (/proc/net/if_inet6: 32 hex digits first on each line)
+            if let Ok(text) = eitri::fs::read_to_string(b, "/proc/net/if_inet6") {
+                for line in text.lines() {
+                    let hex = &line[..32];
+                    let v6 = Ipv6Addr::from(u128::from_str_radix(hex, 16).unwrap());
+                    assert!(a.0.contains(&IpAddr::V6(v6)), "{v6} not in {:?}", a.0);
+                }
             }
-        }
-        // and the watch publishes them
-        let w = HostAddrsWatch::default();
-        w.refresh();
-        assert_eq!(*read(&w.shared()), a);
+            // and the watch publishes them
+            let w = HostAddrsWatch::default();
+            w.refresh();
+            assert_eq!(*read(&w.shared()), a);
+        })
+        .unwrap();
     }
 }

@@ -837,20 +837,23 @@ mod tests {
     /// toolchain copied here runs
     #[test]
     fn a_copied_image_is_used_by_its_key() {
-        let t = tempfile::tempdir().unwrap();
-        let key = ArtifactKey("c".repeat(64));
-        let rec = Recorded {
-            id: "0123456789ab".into(),
-            source: "copied".into(),
-            reference: None,
-        };
-        eitri::replace_file(
-            &t.path().join(RECORD),
-            serde_json::to_string(&rec).unwrap().as_bytes(),
-        )
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let key = ArtifactKey("c".repeat(64));
+            let rec = Recorded {
+                id: "0123456789ab".into(),
+                source: "copied".into(),
+                reference: None,
+            };
+            eitri::replace_file(
+                &t.path().join(RECORD),
+                serde_json::to_string(&rec).unwrap().as_bytes(),
+            )
+            .unwrap();
+            let (id, label) = image_of(b, t.path(), &key).unwrap();
+            assert_eq!((id.as_str(), label), ("0123456789ab", Some(key.0.clone())));
+        })
         .unwrap();
-        let (id, label) = image_of(t.path(), &key).unwrap();
-        assert_eq!((id.as_str(), label), ("0123456789ab", Some(key.0.clone())));
     }
 
     /// [D] tmpfs root. A second build of a key the store holds is the same artifact (a key names its content): it
@@ -858,54 +861,57 @@ mod tests {
     /// hub's empty view rebuilt the desktop's six committed artifacts and every one ended `Infra: artifact`).
     #[test]
     fn a_second_build_of_a_committed_key_passes_and_leaves_the_store_unchanged() {
-        let t = tempfile::tempdir().unwrap();
-        let (root, dir) = (t.path().join("runner"), t.path().join("job"));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = Store::at(&root);
-        for (kind, c) in [("command", 'a'), ("image", 'b')] {
-            let key = ArtifactKey(c.to_string().repeat(64));
-            let mut spec = crate::serve::tests_spec();
-            spec.derived.build = Some(forseti::artifact::ArtifactBuild {
-                kind: kind.into(),
-                key: key.clone(),
-                name: "t".into(),
-                steps: vec![],
-                keep: None,
-                image: None,
-            });
-            let mut reg = Register::open(&root).unwrap();
-            let part = store
-                .begin(spec.project.as_str(), variant(&spec, kind), kind, &key)
-                .unwrap()
-                .part()
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, dir) = (t.path().join("runner"), t.path().join("job"));
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            let store = Store::at(&root);
+            for (kind, c) in [("command", 'a'), ("image", 'b')] {
+                let key = ArtifactKey(c.to_string().repeat(64));
+                let mut spec = crate::serve::tests_spec();
+                spec.derived.build = Some(forseti::artifact::ArtifactBuild {
+                    kind: kind.into(),
+                    key: key.clone(),
+                    name: "t".into(),
+                    steps: vec![],
+                    keep: None,
+                    image: None,
+                });
+                let mut reg = Register::open(&root).unwrap();
+                let part = store
+                    .begin(spec.project.as_str(), variant(&spec, kind), kind, &key)
+                    .unwrap()
+                    .part()
+                    .unwrap();
+                eitri::replace_file(
+                    std::path::Path::new(&part.path().join("made")),
+                    "first".as_bytes(),
+                )
                 .unwrap();
-            eitri::replace_file(
-                std::path::Path::new(&part.path().join("made")),
-                "first".as_bytes(),
-            )
-            .unwrap();
-            let at = part.commit(&mut reg, 1).unwrap();
-            let before = (
-                std::fs::read_dir(store.dir()).unwrap().count(),
-                Register::open(&root).unwrap().items(),
-            );
-            let end = done(&root, &dir, &spec, true);
-            assert!(
-                matches!(end, Ok(super::super::ArtifactEnd::AlreadyPresent)),
-                "{kind}: {end:?}"
-            );
-            assert_eq!(
-                eitri::read_string(std::path::Path::new(&at.join("made")), eitri::SMALL_FILE)
-                    .unwrap(),
-                "first"
-            );
-            let after = (
-                std::fs::read_dir(store.dir()).unwrap().count(),
-                Register::open(&root).unwrap().items(),
-            );
-            assert_eq!(before, after, "{kind}: the store is unchanged");
-        }
+                let at = part.commit(&mut reg, 1).unwrap();
+                let before = (
+                    std::fs::read_dir(store.dir()).unwrap().count(),
+                    Register::open(&root).unwrap().items(),
+                );
+                let end = done(b, &root, &dir, &spec, true);
+                assert!(
+                    matches!(end, Ok(super::super::ArtifactEnd::AlreadyPresent)),
+                    "{kind}: {end:?}"
+                );
+                assert_eq!(
+                    eitri::read_string(std::path::Path::new(&at.join("made")), eitri::SMALL_FILE)
+                        .unwrap(),
+                    "first"
+                );
+                let after = (
+                    std::fs::read_dir(store.dir()).unwrap().count(),
+                    Register::open(&root).unwrap().items(),
+                );
+                assert_eq!(before, after, "{kind}: the store is unchanged");
+            }
+        })
+        .unwrap();
     }
 
     /// [D] tmpfs root (artifact placement spec §7.1): an image artifact is one register item, its folder with its RECORD,
@@ -1034,105 +1040,114 @@ mod tests {
     /// `command` use of the same key does not find it, and a fetch that did not pass commits nothing.
     #[test]
     fn a_fetch_build_commits_under_kind_fetch_and_a_command_use_does_not_find_it() {
-        let t = tempfile::tempdir().unwrap();
-        let (root, dir, src) = folders(t.path());
-        let spec = fetch_spec('e');
-        let key = spec.derived.build.as_ref().unwrap().key.clone();
-        let at = Attempt {
-            id: "t.1",
-            pooled: &[],
-            jobs: 1,
-        };
-        let ra = RunnerArgs::local("0000aaaa");
-        let Plan::Run(r) = prepare(&root, &dir, &src, &spec, &at, &ra).unwrap() else {
-            panic!("a container job")
-        };
-        let out = r.out.expect("the part is the job's out");
-        eitri::fs::write(out.join("pkg"), "x").unwrap();
-        // the job's proxy reached one host (twice), though its entry allows two: the record names the one
-        eitri::fs::write(
-            dir.join(crate::net::REACHED_FILE),
-            "static.crates.io\nstatic.crates.io\n",
-        )
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, dir, src) = folders(t.path());
+            let spec = fetch_spec('e');
+            let key = spec.derived.build.as_ref().unwrap().key.clone();
+            let at = Attempt {
+                id: "t.1",
+                pooled: &[],
+                jobs: 1,
+            };
+            let ra = RunnerArgs::local("0000aaaa");
+            let Plan::Run(r) = prepare(b, &root, &dir, &src, &spec, &at, &ra).unwrap() else {
+                panic!("a container job")
+            };
+            let out = r.out.expect("the part is the job's out");
+            eitri::fs::write(b, out.join("pkg"), "x").unwrap();
+            // the job's proxy reached one host (twice), though its entry allows two: the record names the one
+            eitri::fs::write(
+                b,
+                dir.join(crate::net::REACHED_FILE),
+                "static.crates.io\nstatic.crates.io\n",
+            )
+            .unwrap();
+            let end = done(b, &root, &dir, &spec, true).unwrap();
+            assert!(
+                matches!(end, super::super::ArtifactEnd::Committed),
+                "{end:?}"
+            );
+            let store = Store::at(&root);
+            let p = spec.project.as_str();
+            let found = committed(&store, p, spec.role, "fetch", &key);
+            assert!(found.is_some(), "not committed under `fetch`");
+            let found = found.unwrap();
+            assert!(found.join("pkg").exists());
+            assert!(found.join(crate::artifact::fetch::RECORD).exists());
+            assert!(committed(&store, p, spec.role, "command", &key).is_none());
+            // the record names the hosts the job's proxy connected to, not the ones its entry allows
+            let rec =
+                eitri::fs::read_to_string(b, found.join(crate::artifact::fetch::RECORD)).unwrap();
+            let rec: crate::artifact::fetch::FetchRecord = serde_json::from_str(&rec).unwrap();
+            assert_eq!(rec.hosts_opened, ["static.crates.io"]);
+            // a failed fetch commits nothing
+            let bad = fetch_spec('f');
+            let bkey = bad.derived.build.as_ref().unwrap().key.clone();
+            let at2 = Attempt {
+                id: "t.2",
+                pooled: &[],
+                jobs: 1,
+            };
+            let dir2 = t.path().join("job2");
+            std::fs::create_dir_all(&dir2).unwrap();
+            prepare(b, &root, &dir2, &src, &bad, &at2, &ra).unwrap();
+            done(b, &root, &dir2, &bad, false).unwrap();
+            assert!(committed(&store, p, bad.role, "fetch", &bkey).is_none());
+        })
         .unwrap();
-        let end = done(&root, &dir, &spec, true).unwrap();
-        assert!(
-            matches!(end, super::super::ArtifactEnd::Committed),
-            "{end:?}"
-        );
-        let store = Store::at(&root);
-        let p = spec.project.as_str();
-        let found = committed(&store, p, spec.role, "fetch", &key);
-        assert!(found.is_some(), "not committed under `fetch`");
-        let found = found.unwrap();
-        assert!(found.join("pkg").exists());
-        assert!(found.join(crate::artifact::fetch::RECORD).exists());
-        assert!(committed(&store, p, spec.role, "command", &key).is_none());
-        // the record names the hosts the job's proxy connected to, not the ones its entry allows
-        let rec = eitri::fs::read_to_string(found.join(crate::artifact::fetch::RECORD)).unwrap();
-        let rec: crate::artifact::fetch::FetchRecord = serde_json::from_str(&rec).unwrap();
-        assert_eq!(rec.hosts_opened, ["static.crates.io"]);
-        // a failed fetch commits nothing
-        let bad = fetch_spec('f');
-        let bkey = bad.derived.build.as_ref().unwrap().key.clone();
-        let at2 = Attempt {
-            id: "t.2",
-            pooled: &[],
-            jobs: 1,
-        };
-        let dir2 = t.path().join("job2");
-        std::fs::create_dir_all(&dir2).unwrap();
-        prepare(&root, &dir2, &src, &bad, &at2, &ra).unwrap();
-        done(&root, &dir2, &bad, false).unwrap();
-        assert!(committed(&store, p, bad.role, "fetch", &bkey).is_none());
     }
 
     /// [D] tmpfs root. The caches of a stage with a network are private whatever its pack said: its `shared` cache
     /// is a folder of this attempt's own, and no pooled output folder is lent to it.
     #[test]
     fn a_networked_stage_with_a_shared_cache_gets_a_private_one() {
-        let t = tempfile::tempdir().unwrap();
-        let (root, dir, src) = folders(t.path());
-        let mut spec = crate::serve::tests_spec();
-        spec.derived.hosts = vec!["crates.io:443".into()];
-        spec.derived.caches = vec![forseti::CacheSpec {
-            name: "cargo-home".into(),
-            inside: "/cargo".into(),
-            kind: None,
-            sharing: forseti::Sharing::Shared,
-            budget_gib: None,
-            env: vec![],
-            readonly_env: vec![],
-            size_env: None,
-        }];
-        spec.derived.outputs = vec![decl("target")];
-        let pooled = [("target".to_string(), PathBuf::from("/r/pool/p/o1/data"))];
-        let at = Attempt {
-            id: "t.1",
-            pooled: &pooled,
-            jobs: 1,
-        };
-        let Plan::Run(r) = prepare(
-            &root,
-            &dir,
-            &src,
-            &spec,
-            &at,
-            &RunnerArgs::local("0000aaaa"),
-        )
-        .unwrap() else {
-            panic!("a container job")
-        };
-        assert!(
-            r.caches[0].host.ends_with("cargo-home@t.1"),
-            "{:?}",
-            r.caches[0]
-        );
-        assert!(
-            r.outputs.iter().all(|o| !o.host.starts_with("/r/pool")),
-            "a networked stage leased a pooled folder: {:?}",
-            r.outputs
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, dir, src) = folders(t.path());
+            let mut spec = crate::serve::tests_spec();
+            spec.derived.hosts = vec!["crates.io:443".into()];
+            spec.derived.caches = vec![forseti::CacheSpec {
+                name: "cargo-home".into(),
+                inside: "/cargo".into(),
+                kind: None,
+                sharing: forseti::Sharing::Shared,
+                budget_gib: None,
+                env: vec![],
+                readonly_env: vec![],
+                size_env: None,
+            }];
+            spec.derived.outputs = vec![decl("target")];
+            let pooled = [("target".to_string(), PathBuf::from("/r/pool/p/o1/data"))];
+            let at = Attempt {
+                id: "t.1",
+                pooled: &pooled,
+                jobs: 1,
+            };
+            let Plan::Run(r) = prepare(
+                b,
+                &root,
+                &dir,
+                &src,
+                &spec,
+                &at,
+                &RunnerArgs::local("0000aaaa"),
+            )
+            .unwrap() else {
+                panic!("a container job")
+            };
+            assert!(
+                r.caches[0].host.ends_with("cargo-home@t.1"),
+                "{:?}",
+                r.caches[0]
+            );
+            assert!(
+                r.outputs.iter().all(|o| !o.host.starts_with("/r/pool")),
+                "a networked stage leased a pooled folder: {:?}",
+                r.outputs
+            );
+        })
+        .unwrap();
     }
 
     /// A spec whose one cache names its tool's size variable, with a 2 GiB budget.
@@ -1154,32 +1169,36 @@ mod tests {
     /// [D] tmpfs root (runner disk spec §5.3): a container job's env sets each cache's `size-env` to its budget in MiB.
     #[test]
     fn a_container_job_gets_its_caches_size_vars() {
-        let t = tempfile::tempdir().unwrap();
-        let (root, dir, src) = folders(t.path());
-        let spec = sized_cache_spec();
-        let at = Attempt {
-            id: "t.1",
-            pooled: &[],
-            jobs: 1,
-        };
-        let Plan::Run(r) = prepare(
-            &root,
-            &dir,
-            &src,
-            &spec,
-            &at,
-            &RunnerArgs::local("0000aaaa"),
-        )
-        .unwrap() else {
-            panic!("a container job")
-        };
-        assert!(
-            r.env
-                .iter()
-                .any(|(k, v)| k == "SCCACHE_CACHE_SIZE" && v == "2048M"),
-            "{:?}",
-            r.env
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, dir, src) = folders(t.path());
+            let spec = sized_cache_spec();
+            let at = Attempt {
+                id: "t.1",
+                pooled: &[],
+                jobs: 1,
+            };
+            let Plan::Run(r) = prepare(
+                b,
+                &root,
+                &dir,
+                &src,
+                &spec,
+                &at,
+                &RunnerArgs::local("0000aaaa"),
+            )
+            .unwrap() else {
+                panic!("a container job")
+            };
+            assert!(
+                r.env
+                    .iter()
+                    .any(|(k, v)| k == "SCCACHE_CACHE_SIZE" && v == "2048M"),
+                "{:?}",
+                r.env
+            );
+        })
+        .unwrap();
     }
 
     /// [D] tmpfs root (runner disk spec §5.3): a host stage's env sets each cache's `size-env` too.
@@ -1241,101 +1260,108 @@ mod tests {
     /// gate's build never gets an author's, and the cache is not the build's own job folder.
     #[test]
     fn image_builds_share_one_package_cache_per_role_under_the_runners_cache_tree() {
-        let t = tempfile::tempdir().unwrap();
-        let (root, dir_a, src) = folders(t.path());
-        let dir_b = t.path().join("job2");
-        std::fs::create_dir_all(&dir_b).unwrap();
-        let plan = |dir: &Path, c: char, role: Role, id: &str| {
-            let at = Attempt {
-                id,
-                pooled: &[],
-                jobs: 1,
-            };
-            prepare(
-                &root,
-                dir,
-                &src,
-                &image_spec(c, role),
-                &at,
-                &RunnerArgs::local("0000aaaa"),
-            )
-            .unwrap()
-        };
-        let a = build_cache_of(plan(&dir_a, 'a', Role::Author, "a.1"));
-        let b = build_cache_of(plan(&dir_b, 'b', Role::Author, "b.1"));
-        let g = build_cache_of(plan(&dir_b, 'c', Role::Gate, "c.1"));
-        assert_eq!(a, b, "two builds of one role share the cache");
-        assert_ne!(a, g, "a gate never reads an author's cache");
-        assert!(a.starts_with(root.join("cache")) && a.is_dir(), "{a:?}");
-        assert!(!a.starts_with(&dir_a) && !a.starts_with(&dir_b), "{a:?}");
-        let rel = a.strip_prefix(&root).unwrap();
-        let id = format!("cache:{}", rel.display());
-        assert!(
-            Register::open(&root)
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, dir_a, src) = folders(t.path());
+            let dir_b = t.path().join("job2");
+            std::fs::create_dir_all(&dir_b).unwrap();
+            let plan = |dir: &Path, c: char, role: Role, id: &str| {
+                let at = Attempt {
+                    id,
+                    pooled: &[],
+                    jobs: 1,
+                };
+                prepare(
+                    b2,
+                    &root,
+                    dir,
+                    &src,
+                    &image_spec(c, role),
+                    &at,
+                    &RunnerArgs::local("0000aaaa"),
+                )
                 .unwrap()
-                .items()
-                .iter()
-                .any(|i| i.id == id),
-            "the disk register does not hold {id}"
-        );
+            };
+            let a = build_cache_of(plan(&dir_a, 'a', Role::Author, "a.1"));
+            let b = build_cache_of(plan(&dir_b, 'b', Role::Author, "b.1"));
+            let g = build_cache_of(plan(&dir_b, 'c', Role::Gate, "c.1"));
+            assert_eq!(a, b, "two builds of one role share the cache");
+            assert_ne!(a, g, "a gate never reads an author's cache");
+            assert!(a.starts_with(root.join("cache")) && a.is_dir(), "{a:?}");
+            assert!(!a.starts_with(&dir_a) && !a.starts_with(&dir_b), "{a:?}");
+            let rel = a.strip_prefix(&root).unwrap();
+            let id = format!("cache:{}", rel.display());
+            assert!(
+                Register::open(&root)
+                    .unwrap()
+                    .items()
+                    .iter()
+                    .any(|i| i.id == id),
+                "the disk register does not hold {id}"
+            );
+        })
+        .unwrap();
     }
 
     /// [D] tmpfs root. A `cow` use becomes an overlay mount whose folders are the attempt's own; an `at` use a mount
     /// under the tree; a plain `ro` use stays as it was.
     #[test]
     fn a_cow_and_an_at_use_become_their_mounts() {
-        let t = tempfile::tempdir().unwrap();
-        let (root, dir, _src) = folders(t.path());
-        let store = Store::at(&root);
-        let key = ArtifactKey("a".repeat(64));
-        let mut spec = crate::serve::tests_spec();
-        let mut reg = Register::open(&root).unwrap();
-        let part = store
-            .begin(
-                spec.project.as_str(),
-                variant(&spec, "command"),
-                "command",
-                &key,
-            )
-            .unwrap()
-            .part()
-            .unwrap();
-        part.commit(&mut reg, 1).unwrap();
-        spec.derived.build = None;
-        let use_ = |how: &str, at: Option<&str>| ArtifactUse {
-            name: "deps".into(),
-            kind: "command".into(),
-            use_: how.into(),
-            at: at.map(String::from),
-            key: key.clone(),
-            route: None,
-            build: None,
-        };
-        let mounts = |u: ArtifactUse| {
-            let (mut image, mut uses, mut arts) =
-                (ImageRef::Name("job".into()), vec![], BTreeMap::new());
-            use_of(&store, &spec, &u, &mut image, &mut uses, &mut arts, &dir).map(|()| uses)
-        };
-        let m = mounts(use_("cow", None)).unwrap();
-        assert!(
-            matches!(&m[..], [UseMount::Cow { at: None, upper, work, .. }]
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, dir, _src) = folders(t.path());
+            let store = Store::at(&root);
+            let key = ArtifactKey("a".repeat(64));
+            let mut spec = crate::serve::tests_spec();
+            let mut reg = Register::open(&root).unwrap();
+            let part = store
+                .begin(
+                    spec.project.as_str(),
+                    variant(&spec, "command"),
+                    "command",
+                    &key,
+                )
+                .unwrap()
+                .part()
+                .unwrap();
+            part.commit(&mut reg, 1).unwrap();
+            spec.derived.build = None;
+            let use_ = |how: &str, at: Option<&str>| ArtifactUse {
+                name: "deps".into(),
+                kind: "command".into(),
+                use_: how.into(),
+                at: at.map(String::from),
+                key: key.clone(),
+                route: None,
+                build: None,
+            };
+            let mounts = |u: ArtifactUse| {
+                let (mut image, mut uses, mut arts) =
+                    (ImageRef::Name("job".into()), vec![], BTreeMap::new());
+                use_of(b, &store, &spec, &u, &mut image, &mut uses, &mut arts, &dir).map(|()| uses)
+            };
+            let m = mounts(use_("cow", None)).unwrap();
+            assert!(
+                matches!(&m[..], [UseMount::Cow { at: None, upper, work, .. }]
                 if upper.starts_with(&dir) && work.starts_with(&dir)),
-            "{m:?}"
-        );
-        let m = mounts(use_("cow", Some("vendor"))).unwrap();
-        assert!(
-            matches!(&m[..], [UseMount::Cow { at: Some(a), .. }] if a == "vendor"),
-            "{m:?}"
-        );
-        let m = mounts(use_("ro", Some("vendor"))).unwrap();
-        assert!(
-            matches!(&m[..], [UseMount::At { at, .. }] if at == "vendor"),
-            "{m:?}"
-        );
-        let m = mounts(use_("ro", None)).unwrap();
-        assert!(matches!(&m[..], [UseMount::Dir { .. }]), "{m:?}");
-        // a toolchain use takes no `at`
-        assert!(mounts(use_("toolchain", Some("x"))).is_err());
+                "{m:?}"
+            );
+            let m = mounts(use_("cow", Some("vendor"))).unwrap();
+            assert!(
+                matches!(&m[..], [UseMount::Cow { at: Some(a), .. }] if a == "vendor"),
+                "{m:?}"
+            );
+            let m = mounts(use_("ro", Some("vendor"))).unwrap();
+            assert!(
+                matches!(&m[..], [UseMount::At { at, .. }] if at == "vendor"),
+                "{m:?}"
+            );
+            let m = mounts(use_("ro", None)).unwrap();
+            assert!(matches!(&m[..], [UseMount::Dir { .. }]), "{m:?}");
+            // a toolchain use takes no `at`
+            assert!(mounts(use_("toolchain", Some("x"))).is_err());
+        })
+        .unwrap();
     }
 
     /// [D] tmpfs root. A runner-placed stage whose image lacks a tool its project file names ends before its command,
@@ -1343,59 +1369,65 @@ mod tests {
     /// item 3: the plan's template had no toolcheck, so the runner ran `gotestsum` and failed with no reason).
     #[test]
     fn a_runner_stage_whose_image_lacks_a_tool_ends_with_the_toolcheck() {
-        let t = tempfile::tempdir().unwrap();
-        let (root, dir, src) = (
-            t.path().join("runner"),
-            t.path().join("job"),
-            t.path().join("src"),
-        );
-        for d in [&root, &dir, &src] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-        let mut spec = crate::serve::tests_spec();
-        spec.derived.tools = vec!["gotestsum".into()];
-        // the units plan's command, in place of the pack's
-        spec.command = vec!["gotestsum".into(), "--".into(), "./one".into()];
-        let plan = prepare(
-            &root,
-            &dir,
-            &src,
-            &spec,
-            &Attempt {
-                id: "t.1",
-                pooled: &[],
-                jobs: 1,
-            },
-            &RunnerArgs::local("0000aaaa"),
-        )
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, dir, src) = (
+                t.path().join("runner"),
+                t.path().join("job"),
+                t.path().join("src"),
+            );
+            for d in [&root, &dir, &src] {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            let mut spec = crate::serve::tests_spec();
+            spec.derived.tools = vec!["gotestsum".into()];
+            // the units plan's command, in place of the pack's
+            spec.command = vec!["gotestsum".into(), "--".into(), "./one".into()];
+            let plan = prepare(
+                b,
+                &root,
+                &dir,
+                &src,
+                &spec,
+                &Attempt {
+                    id: "t.1",
+                    pooled: &[],
+                    jobs: 1,
+                },
+                &RunnerArgs::local("0000aaaa"),
+            )
+            .unwrap();
+            let Plan::Run(r) = plan else {
+                panic!("a container job")
+            };
+            // what the image runs, run here (no gotestsum on this path either)
+            let ran = crate::tool::limited(
+                b,
+                Path::new("/bin/sh"),
+                &[
+                    vec!["-c".to_string(), "exec \"$@\"".into(), "image".into()],
+                    r.argv.clone(),
+                ]
+                .concat(),
+                &[],
+                std::time::Duration::from_secs(30),
+            );
+            let said = match ran {
+                Ok(o) => format!(
+                    "{:?} {}",
+                    o.status.code(),
+                    String::from_utf8_lossy(&o.stderr)
+                ),
+                Err(e) => e.to_string(),
+            };
+            assert!(
+                said.contains("Some(127)")
+                    && said.contains("toolcheck: the image has no gotestsum"),
+                "{:?}: {said}",
+                r.argv
+            );
+        })
         .unwrap();
-        let Plan::Run(r) = plan else {
-            panic!("a container job")
-        };
-        // what the image runs, run here (no gotestsum on this path either)
-        let ran = crate::tool::limited(
-            Path::new("/bin/sh"),
-            &[
-                vec!["-c".to_string(), "exec \"$@\"".into(), "image".into()],
-                r.argv.clone(),
-            ]
-            .concat(),
-            &[],
-            std::time::Duration::from_secs(30),
-        );
-        let said = match ran {
-            Ok(o) => format!(
-                "{:?} {}",
-                o.status.code(),
-                String::from_utf8_lossy(&o.stderr)
-            ),
-            Err(e) => e.to_string(),
-        };
-        assert!(
-            said.contains("Some(127)") && said.contains("toolcheck: the image has no gotestsum"),
-            "{:?}: {said}",
-            r.argv
-        );
     }
 
     fn decl(name: &str) -> OutputDecl {

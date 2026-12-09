@@ -116,8 +116,8 @@ impl Store {
     /// The entries written so far, in index order (a later line for an index replaces the earlier one: an entry that
     /// changed after it was written is appended again as its revision; a line that does not parse, a torn one or a
     /// blank one, is skipped).
-    pub fn load(&self, sid: &str) -> Vec<Entry> {
-        let Ok(text) = eitri::fs::read_to_string(self.file(sid, "jsonl")) else {
+    pub fn load(&self, b: &saman::Blocking, sid: &str) -> Vec<Entry> {
+        let Ok(text) = eitri::fs::read_to_string(b, self.file(sid, "jsonl")) else {
             return Vec::new();
         };
         let mut by: std::collections::BTreeMap<u64, Entry> = std::collections::BTreeMap::new();

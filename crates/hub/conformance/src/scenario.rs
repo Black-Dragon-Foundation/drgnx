@@ -232,7 +232,7 @@ pub(crate) fn load_dir(
                 continue;
             }
             if p.is_dir() {
-                walk(&p, skip, out)?;
+                walk(b, &p, skip, out)?;
             } else if p.extension().is_some_and(|x| x == "jsonl") {
                 out.push(p);
             }
@@ -240,7 +240,7 @@ pub(crate) fn load_dir(
         Ok(())
     }
     let mut files = Vec::new();
-    walk(dir, &mut Vec::new(), &mut files).map_err(|e| format!("{}: {e}", dir.display()))?;
+    walk(b, dir, &mut Vec::new(), &mut files).map_err(|e| format!("{}: {e}", dir.display()))?;
     files.sort();
     files
         .iter()
@@ -429,9 +429,9 @@ pub fn no_rootless(b: &saman::Blocking) -> Option<String> {
 }
 
 /// May another uid be used?  Root can; otherwise passwordless sudo (the command is $SUDO, default `sudo`).
-pub fn sudo_available() -> bool {
+pub fn sudo_available(b: &saman::Blocking) -> bool {
     (unsafe { libc::geteuid() } == 0)
-        || probe_sudo(&std::env::var("SUDO").unwrap_or_else(|_| "sudo".into()))
+        || probe_sudo(b, &std::env::var("SUDO").unwrap_or_else(|_| "sudo".into()))
 }
 
 #[cfg(test)]
@@ -483,27 +483,31 @@ mod tests {
     /// `files:` line names).
     #[test]
     fn load_dir_skips_replaced_folders() {
-        let dir = tempfile::tempdir().unwrap();
-        let ok = "{\"scenario\": \"t/ok\"}\n";
-        eitri::fs::write(dir.path().join("ok.jsonl"), ok).unwrap();
-        let gone = dir.path().join("gone");
-        std::fs::create_dir(&gone).unwrap();
-        eitri::fs::write(gone.join("a.jsonl"), "not json\n").unwrap();
-        eitri::fs::write(gone.join("b.jsonl"), "not json\n").unwrap();
-        assert!(
-            load_dir(dir.path()).is_err(),
-            "the bad cases are loaded without a REPLACED.md"
-        );
-        eitri::fs::write(gone.join("REPLACED.md"), "# Replaced: not compiled\n").unwrap();
-        let loaded = load_dir(dir.path()).unwrap();
-        assert_eq!(loaded.len(), 1);
-        eitri::fs::write(
-            gone.join("REPLACED.md"),
-            "# Replaced: not compiled\nfiles: a.jsonl   # b.jsonl stays\n",
-        )
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let ok = "{\"scenario\": \"t/ok\"}\n";
+            eitri::fs::write(b, dir.path().join("ok.jsonl"), ok).unwrap();
+            let gone = dir.path().join("gone");
+            std::fs::create_dir(&gone).unwrap();
+            eitri::fs::write(b, gone.join("a.jsonl"), "not json\n").unwrap();
+            eitri::fs::write(b, gone.join("b.jsonl"), "not json\n").unwrap();
+            assert!(
+                load_dir(b, dir.path()).is_err(),
+                "the bad cases are loaded without a REPLACED.md"
+            );
+            eitri::fs::write(b, gone.join("REPLACED.md"), "# Replaced: not compiled\n").unwrap();
+            let loaded = load_dir(b, dir.path()).unwrap();
+            assert_eq!(loaded.len(), 1);
+            eitri::fs::write(
+                b,
+                gone.join("REPLACED.md"),
+                "# Replaced: not compiled\nfiles: a.jsonl   # b.jsonl stays\n",
+            )
+            .unwrap();
+            let e = load_dir(b, dir.path()).unwrap_err();
+            assert!(e.contains("b.jsonl") && !e.contains("a.jsonl"), "{e}");
+        })
         .unwrap();
-        let e = load_dir(dir.path()).unwrap_err();
-        assert!(e.contains("b.jsonl") && !e.contains("a.jsonl"), "{e}");
     }
 
     #[test]
@@ -672,30 +676,33 @@ mod tests {
 
     #[test]
     fn a_sudo_row_is_skipped_without_sudo() {
-        let s = row("\"sudo\"");
-        let without = Host {
-            sudo: probe_sudo("false"),
-            linux: true,
-            ..Host::default()
-        };
-        assert!(
-            !without.sudo,
-            "`false -n true` is the SUDO=false stub: no sudo"
-        );
-        assert_eq!(
-            gate(&s, &without),
-            Gate::Skip {
-                reason: "needs root or passwordless sudo".into(),
-                excused: true
-            }
-        );
-        // where sudo works the row runs, so --require-all has nothing to excuse
-        let with = Host {
-            sudo: probe_sudo("true"),
-            linux: true,
-            ..Host::default()
-        };
-        assert_eq!(gate(&s, &with), Gate::Run);
+        saman::entry(|b| {
+            let s = row("\"sudo\"");
+            let without = Host {
+                sudo: probe_sudo(b, "false"),
+                linux: true,
+                ..Host::default()
+            };
+            assert!(
+                !without.sudo,
+                "`false -n true` is the SUDO=false stub: no sudo"
+            );
+            assert_eq!(
+                gate(&s, &without),
+                Gate::Skip {
+                    reason: "needs root or passwordless sudo".into(),
+                    excused: true
+                }
+            );
+            // where sudo works the row runs, so --require-all has nothing to excuse
+            let with = Host {
+                sudo: probe_sudo(b, "true"),
+                linux: true,
+                ..Host::default()
+            };
+            assert_eq!(gate(&s, &with), Gate::Run);
+        })
+        .unwrap();
     }
 
     #[test]

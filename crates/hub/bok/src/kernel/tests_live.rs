@@ -12,12 +12,12 @@ use super::*;
 use crate::spec::{Transport, private_folder};
 
 /// The python of the pinned kernel venv.
-fn kernel_python() -> String {
+fn kernel_python(b: &saman::Blocking) -> String {
     let python = std::env::var("DRGNX_NB_KERNEL_PYTHON")
         .unwrap_or_else(|_| "/opt/nb-kernel/bin/python3".into());
     let ok = stofn::proc::Command::new(&python)
         .args(["-c", "import ipykernel_launcher"])
-        .output()
+        .output(b)
         .is_ok_and(|o| o.status.success());
     assert!(
         ok,
@@ -141,7 +141,8 @@ async fn a_real_kernel_lives(transport: Transport) -> (tempfile::TempDir, PathBu
         .unwrap_or_else(|e| panic!("the kernel did not start: {e}"));
     let pid = k.pid();
     let file = folder.join("kernel-live.json");
-    let body: Value = serde_json::from_str(&eitri::fs::read_to_string(&file).unwrap()).unwrap();
+    let body: Value =
+        serde_json::from_str(&eitri::fs::read_to_string_async(&file).await.unwrap()).unwrap();
     assert_eq!(
         body["transport"],
         if transport == Transport::Tcp {

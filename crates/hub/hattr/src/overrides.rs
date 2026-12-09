@@ -700,13 +700,13 @@ mod tests {
         _decisions: urdr::Store,
     }
 
-    fn rig(text: &str) -> Rig {
+    fn rig(b: &saman::Blocking, text: &str) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.toml");
-        eitri::fs::write(&file, text).unwrap();
+        eitri::fs::write(b, &file, text).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let (_store, db) = vitni::runtime_db::open(dir.path()).unwrap();
-        let (_decisions, kept) = vitni::decisions_db::open(dir.path()).unwrap();
+        let (_store, db) = vitni::runtime_db::open(b, dir.path()).unwrap();
+        let (_decisions, kept) = vitni::decisions_db::open(b, dir.path()).unwrap();
         Rig {
             dir,
             db,
@@ -1041,7 +1041,9 @@ mod tests {
                 let file = file.clone();
                 tasks.push(eykt::clock::spawn_untracked(module_path!(), async move {
                     if i % 3 == 0 {
-                        eitri::fs::write(&file, format!("agents.mcp = [\"f{i}\"]\n")).unwrap();
+                        eitri::fs::write_async(&file, format!("agents.mcp = [\"f{i}\"]\n"))
+                            .await
+                            .unwrap();
                         s.refresh().await;
                     } else {
                         let v = json!(format!("v{i}"));

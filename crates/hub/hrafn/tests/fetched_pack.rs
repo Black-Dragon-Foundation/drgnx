@@ -23,7 +23,7 @@ impl Launch for InProcess {
         let (req_r, req_w) = io::pipe().map_err(|e| e.to_string())?;
         let (rep_r, rep_w) = io::pipe().map_err(|e| e.to_string())?;
         let (lib, grammar, sha) = (s.lib.clone(), s.grammar.clone(), s.sha256.clone());
-        saman::spawn_thread("hrafn-test-serve", move || {
+        saman::spawn_thread("hrafn-test-serve", move |_b| {
             let (mut r, mut w) = (req_r, rep_w);
             serve(&lib, &grammar, &sha, &mut r, &mut w);
         })

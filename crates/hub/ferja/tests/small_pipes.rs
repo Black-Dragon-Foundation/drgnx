@@ -67,7 +67,7 @@ impl Drop for Leader {
 /// The conmon stand-in: one thread, `poll` on every input, each read copied to its output with a blocking `write_all`.
 /// An input at its end (or an output that fails) closes that link.
 fn conmon(links: Vec<(OwnedFd, OwnedFd, usize)>) {
-    saman::spawn_thread("conmon", move || {
+    saman::spawn_thread("conmon", move |_b| {
         let mut live: Vec<Option<(File, File, usize)>> = links
             .into_iter()
             .map(|(from, to, size)| Some((File::from(from), File::from(to), size)))

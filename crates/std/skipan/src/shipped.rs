@@ -124,22 +124,25 @@ doc = "The code font."
 
     #[test]
     fn the_shipped_tables_define_their_keys_with_kinds_and_ranges() {
-        let s = Settings::new();
-        let keys = define_shipped(&s, TEXT).unwrap();
-        assert_eq!(keys, ["ui.zoom", "font.code.family"]);
-        assert_eq!(s.get::<f64>("ui.zoom").unwrap(), 1.0);
-        assert_eq!(
-            s.get::<String>("font.code.family").unwrap(),
-            "JetBrains Mono"
-        );
-        assert!(
-            s.set_override("ui.zoom", serde_json::json!(3.0), None, "t")
-                .is_err()
-        );
-        assert!(
-            s.set_override("ui.zoom", serde_json::json!(1.5), None, "t")
-                .is_ok()
-        );
+        saman::entry(|b| {
+            let s = Settings::new();
+            let keys = define_shipped(&s, TEXT).unwrap();
+            assert_eq!(keys, ["ui.zoom", "font.code.family"]);
+            assert_eq!(s.get::<f64>("ui.zoom").unwrap(), 1.0);
+            assert_eq!(
+                s.get::<String>("font.code.family").unwrap(),
+                "JetBrains Mono"
+            );
+            assert!(
+                s.set_override(b, "ui.zoom", serde_json::json!(3.0), None, "t")
+                    .is_err()
+            );
+            assert!(
+                s.set_override(b, "ui.zoom", serde_json::json!(1.5), None, "t")
+                    .is_ok()
+            );
+        })
+        .unwrap();
     }
 
     #[test]

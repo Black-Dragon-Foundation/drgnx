@@ -344,7 +344,7 @@ impl Notebooks {
             Some(t) => t,
             None => {
                 let p = path.to_path_buf();
-                crate::clock::blocking(move || read_notebook(&p))
+                crate::clock::blocking(move |_b| read_notebook(&p))
                     .await
                     .map_err(|e| villa::Error::invalid(e.to_string()))?
                     .map_err(|e| villa::Error::invalid(e.to_string()))?

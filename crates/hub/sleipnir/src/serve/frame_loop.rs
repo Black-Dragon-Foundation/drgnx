@@ -171,21 +171,24 @@ mod tests {
     /// lines reach its own log under its folder.
     #[test]
     fn serve_lines_reach_its_log() {
-        let d = tempfile::tempdir().unwrap();
-        let guard = start_log(d.path()).unwrap();
-        annall::eline!("sleipnir serve: a line for the log");
-        drop(guard);
-        let log = d.path().join("log");
-        let text: String = std::fs::read_dir(&log)
-            .unwrap()
-            .flatten()
-            .filter(|e| e.file_name().to_string_lossy().starts_with("serve-"))
-            .map(|e| eitri::fs::read_to_string(e.path()).unwrap())
-            .collect();
-        assert!(
-            text.contains("sleipnir serve: a line for the log"),
-            "{}: {text:?}",
-            log.display()
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let guard = start_log(d.path()).unwrap();
+            annall::eline!("sleipnir serve: a line for the log");
+            drop(guard);
+            let log = d.path().join("log");
+            let text: String = std::fs::read_dir(&log)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("serve-"))
+                .map(|e| eitri::fs::read_to_string(b, e.path()).unwrap())
+                .collect();
+            assert!(
+                text.contains("sleipnir serve: a line for the log"),
+                "{}: {text:?}",
+                log.display()
+            );
+        })
+        .unwrap();
     }
 }

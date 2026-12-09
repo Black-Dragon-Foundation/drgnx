@@ -53,7 +53,7 @@ impl Vt {
         ];
         let size = winsize(COLS, ROWS as u16, (8, 16));
         let pty = Pty::spawn(&vttest_bin(), &[], "/", &env, size).unwrap();
-        let t = saman::spawn_thread("vttest-loop", move || {
+        let t = saman::spawn_thread("vttest-loop", move |_b| {
             let w = Worker::new(&Opts {
                 cols: COLS,
                 rows: ROWS as u16,

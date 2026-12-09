@@ -157,6 +157,7 @@ fn a_killed_writer_reopens_with_whole_events_only() {
 
 #[test]
 fn retire_removes_only_segments_taken_and_saved() {
+    saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let root = dir(&sb, "journals");
     let j = Journal::open(&root, DocId(2)).expect("open");
@@ -165,7 +166,7 @@ fn retire_removes_only_segments_taken_and_saved() {
     j.append(&ev(0, "a")).expect("append");
     j.append(&ev(1, "b")).expect("append");
     assert_eq!(
-        j.retire(at(9)).expect("retire"),
+        j.retire(b, at(9)).expect("retire"),
         0,
         "no save point: nothing goes, whatever the hub has taken"
     );
@@ -178,12 +179,12 @@ fn retire_removes_only_segments_taken_and_saved() {
     assert_eq!(j.pos().segment, 2, "each save point starts a segment");
 
     assert_eq!(
-        j.retire(at(0)).expect("retire"),
+        j.retire(b, at(0)).expect("retire"),
         0,
         "the hub has taken none of it"
     );
     assert_eq!(
-        j.retire(at(9)).expect("retire"),
+        j.retire(b, at(9)).expect("retire"),
         1,
         "the hub has taken all: only segment 0 is before the segment of the newest save point's event"
     );
@@ -197,10 +198,11 @@ fn retire_removes_only_segments_taken_and_saved() {
         "the segment being written stays"
     );
     assert_eq!(
-        j.retire(at(9)).expect("retire"),
+        j.retire(b, at(9)).expect("retire"),
         0,
         "nothing more to remove"
     );
+}).unwrap();
 }
 
 #[test]

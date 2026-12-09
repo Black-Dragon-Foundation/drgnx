@@ -101,8 +101,12 @@ impl Root {
     /// `DRGNX_PACK_GRAMMARS` (the grammars a run was pointed at) and `DRGNX_RATATOSKR_LOG`, [`HUB_LOG`] when unset): every directory points into this root, so nothing reaches `~`.  The session bus is
     /// how a container job's podman reaches the user's systemd, which enforces the job's caps (the hub refuses the job
     /// without it; `XDG_RUNTIME_DIR` here is the root's, so podman cannot find the bus there).  `extra` wins.
-    pub fn base_env(&self, extra: Vec<(String, String)>) -> BTreeMap<String, String> {
-        self.base_env_from(extra, |k| std::env::var(k).ok())
+    pub fn base_env(
+        &self,
+        b: &saman::Blocking,
+        extra: Vec<(String, String)>,
+    ) -> BTreeMap<String, String> {
+        self.base_env_from(b, extra, |k| std::env::var(k).ok())
     }
 
     /// [`Root::base_env`] with the caller's environment read through GET.
@@ -168,7 +172,7 @@ impl Root {
                 "write a stand-in machine file",
             );
         }
-        self.quiet_machine();
+        self.quiet_machine(b);
         vars.extend(extra);
         vars
     }
@@ -206,11 +210,11 @@ pub fn stalls(b: &saman::Blocking, root: &Root) -> Option<String> {
 
 /// The variables of ROOT's paths (`$ROOT $SOCKET $CAP $LOCK …`): what a hub started there would use, whether or not
 /// one runs (a `root` step, or a detached hub that `ensure` started).
-pub fn root_vars(root: &Root) -> BTreeMap<&'static str, String> {
+pub fn root_vars(b: &saman::Blocking, root: &Root) -> BTreeMap<&'static str, String> {
     layout_vars(
         root,
         &Env {
-            vars: root.base_env(vec![]),
+            vars: root.base_env(b, vec![]),
             uid: unsafe { libc::geteuid() },
         },
     )
@@ -275,7 +279,7 @@ pub fn stop_detached(b: &saman::Blocking, root: &Root) {
         let Ok(pid) = pid.parse::<u32>() else {
             continue;
         };
-        if crate::exec::start_time(pid).as_deref() != Some(start) {
+        if crate::exec::start_time(b, pid).as_deref() != Some(start) {
             continue;
         }
         unsafe { libc::kill(pid as i32, libc::SIGTERM) };
@@ -301,7 +305,7 @@ pub fn remove_containers(b: &saman::Blocking, root: &Root) {
         Command::new("podman")
             .args(["rm", "--all", "--force", "--time", "0"])
             .env_clear()
-            .envs(root.base_env(vec![]))
+            .envs(root.base_env(b, vec![]))
             .status(b),
         "remove a scenario's containers",
     );
@@ -331,9 +335,9 @@ pub struct StartSpec<'a> {
 }
 
 impl Hub {
-    pub(crate) fn start(spec: StartSpec) -> Result<Hub, String> {
+    pub(crate) fn start(b: &saman::Blocking, spec: StartSpec) -> Result<Hub, String> {
         let r = spec.root.path();
-        let vars = spec.root.base_env(spec.env);
+        let vars = spec.root.base_env(b, spec.env);
         let env = Env {
             vars: vars.clone(),
             uid: unsafe { libc::geteuid() },
@@ -396,8 +400,8 @@ impl Hub {
     }
 
     /// The last lines of the hub's own log (`<state>/hub/log/hub-*.jsonl`), for a failure message.
-    pub fn jsonl_tail(&self) -> String {
-        self.jsonl_tail_n(12)
+    pub fn jsonl_tail(&self, b: &saman::Blocking) -> String {
+        self.jsonl_tail_n(b, 12)
     }
 
     /// The last N lines of the hub's own log.
@@ -422,8 +426,8 @@ impl Hub {
         lines[lines.len().saturating_sub(n)..].join("\n")
     }
 
-    pub fn log_tail(&self) -> String {
-        self.log_tail_n(15)
+    pub fn log_tail(&self, b: &saman::Blocking) -> String {
+        self.log_tail_n(b, 15)
     }
 
     /// The last N lines of what the hub wrote to its stderr and stdout.
@@ -435,14 +439,18 @@ impl Hub {
     }
 
     /// Wait until `ping` is answered on the socket.
-    pub(crate) fn wait_ready(&mut self, within: Duration) -> Result<(), String> {
+    pub(crate) fn wait_ready(
+        &mut self,
+        b: &saman::Blocking,
+        within: Duration,
+    ) -> Result<(), String> {
         let mut deadline = Deadline::new(within, Some(self.pid));
         loop {
             if let Some(status) = self.exited() {
                 return Err(format!(
                     "the hub ended with {} before it answered ping; its log:\n{}",
                     describe(status),
-                    self.log_tail()
+                    self.log_tail(b)
                 ));
             }
             if ping(&self.socket) {
@@ -453,7 +461,7 @@ impl Hub {
                     "no ping answer on {} within {} ms; the hub's log:\n{}",
                     self.socket.display(),
                     within.as_millis(),
-                    self.log_tail()
+                    self.log_tail(b)
                 ));
             }
             stund::sleep_blocking(Duration::from_millis(50));
@@ -1089,7 +1097,10 @@ mod tests {
 
     #[test]
     fn a_missing_process_is_not_blocked_on_the_disk() {
-        assert!(!blocked_on_disk(u32::MAX));
+        saman::entry(|b| {
+            assert!(!blocked_on_disk(b, u32::MAX));
+        })
+        .unwrap();
     }
 
     // HMAC-SHA256 computed with `openssl dgst -sha256 -hmac` (a separate implementation) over the same texts.
@@ -1099,81 +1110,94 @@ mod tests {
 
     #[test]
     fn the_pack_grammars_a_run_was_pointed_at_reach_its_hubs() {
-        // the hub parses code with them (`test/packs/hub-grammars.sh`); without them a Pattern or Symbol search says
-        // "no grammar for rust" (the macOS conformance run's search/run-pattern)
-        let root = Root::new().unwrap();
-        let caller = |k: &str| match k {
-            "DRGNX_PACK_LOCK" => Some("/packs/drgnx.lock.eld".to_owned()),
-            "DRGNX_PACK_GRAMMARS" => Some("/packs/grammars".to_owned()),
-            _ => None,
-        };
-        let env = root.base_env_from(vec![], caller);
-        assert_eq!(
-            (env.get("DRGNX_PACK_LOCK"), env.get("DRGNX_PACK_GRAMMARS")),
-            (
-                Some(&"/packs/drgnx.lock.eld".to_owned()),
-                Some(&"/packs/grammars".to_owned())
-            )
-        );
+        saman::entry(|b| {
+            // the hub parses code with them (`test/packs/hub-grammars.sh`); without them a Pattern or Symbol search says
+            // "no grammar for rust" (the macOS conformance run's search/run-pattern)
+            let root = Root::new().unwrap();
+            let caller = |k: &str| match k {
+                "DRGNX_PACK_LOCK" => Some("/packs/drgnx.lock.eld".to_owned()),
+                "DRGNX_PACK_GRAMMARS" => Some("/packs/grammars".to_owned()),
+                _ => None,
+            };
+            let env = root.base_env_from(b, vec![], caller);
+            assert_eq!(
+                (env.get("DRGNX_PACK_LOCK"), env.get("DRGNX_PACK_GRAMMARS")),
+                (
+                    Some(&"/packs/drgnx.lock.eld".to_owned()),
+                    Some(&"/packs/grammars".to_owned())
+                )
+            );
+        })
+        .unwrap();
     }
 
     // the hubs of a root write their stalls to a file of the root (not the caller's), and a `stalled:` line in it is read
     #[test]
     fn a_stall_in_a_roots_stall_file_is_read() {
-        let root = Root::new().unwrap();
-        let env = root.base_env_from(vec![], |_| Some("/elsewhere".to_owned()));
-        let file = root.path().join("stalls");
-        assert_eq!(
-            env.get("DRGNX_RATATOSKR_STALL_FILE").map(String::as_str),
-            file.to_str()
-        );
-        assert_eq!(stalls(&root), None, "no file, no stall");
-        eitri::fs::write(&file, "1.000 pid 7 late 12 ms; nothing\n").unwrap();
-        assert_eq!(stalls(&root), None, "a detail is no stall");
-        eitri::fs::write(
-            &file,
-            "1.000 pid 7 late 12 ms; nothing\n2.000 pid 7 stalled: late 300 ms; the-task\n",
-        )
+        saman::entry(|b| {
+            let root = Root::new().unwrap();
+            let env = root.base_env_from(b, vec![], |_| Some("/elsewhere".to_owned()));
+            let file = root.path().join("stalls");
+            assert_eq!(
+                env.get("DRGNX_RATATOSKR_STALL_FILE").map(String::as_str),
+                file.to_str()
+            );
+            assert_eq!(stalls(b, &root), None, "no file, no stall");
+            eitri::fs::write(b, &file, "1.000 pid 7 late 12 ms; nothing\n").unwrap();
+            assert_eq!(stalls(b, &root), None, "a detail is no stall");
+            eitri::fs::write(
+                b,
+                &file,
+                "1.000 pid 7 late 12 ms; nothing\n2.000 pid 7 stalled: late 300 ms; the-task\n",
+            )
+            .unwrap();
+            let said = stalls(b, &root);
+            assert!(
+                said.as_deref().is_some_and(|s| s.contains("the-task")),
+                "{said:?}"
+            );
+        })
         .unwrap();
-        let said = stalls(&root);
-        assert!(
-            said.as_deref().is_some_and(|s| s.contains("the-task")),
-            "{said:?}"
-        );
     }
 
     #[test]
     fn a_scenario_hub_logs_the_turn_stages_unless_told_otherwise() {
-        let root = Root::new().unwrap();
-        let env = root.base_env(vec![]);
-        let want = std::env::var("DRGNX_RATATOSKR_LOG")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| HUB_LOG.into());
-        assert_eq!(env.get("DRGNX_RATATOSKR_LOG"), Some(&want));
-        // a row's own level wins
-        let env = root.base_env(vec![("DRGNX_RATATOSKR_LOG".into(), "warn".into())]);
-        assert_eq!(
-            env.get("DRGNX_RATATOSKR_LOG").map(String::as_str),
-            Some("warn")
-        );
+        saman::entry(|b| {
+            let root = Root::new().unwrap();
+            let env = root.base_env(b, vec![]);
+            let want = std::env::var("DRGNX_RATATOSKR_LOG")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| HUB_LOG.into());
+            assert_eq!(env.get("DRGNX_RATATOSKR_LOG"), Some(&want));
+            // a row's own level wins
+            let env = root.base_env(b, vec![("DRGNX_RATATOSKR_LOG".into(), "warn".into())]);
+            assert_eq!(
+                env.get("DRGNX_RATATOSKR_LOG").map(String::as_str),
+                Some("warn")
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_scenario_hub_reads_a_quiet_machine_whatever_the_hosts_pressure() {
-        // the local runner's probe (`sleipnir::linux::probe::Probe::machine`) reads `/proc/pressure` for admission,
-        // unless the exec folder holds a `test-machine.json` (`a_test_build_takes_the_machine_from_the_facts_file`)
-        let root = Root::new().unwrap();
-        root.base_env(vec![]);
-        let file = root.path().join("state/drgnx/hub/exec/test-machine.json");
-        let text = eitri::read_string(&file, eitri::SMALL_FILE)
-            .unwrap_or_else(|e| panic!("no quiet machine at {}: {e}", file.display()));
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
-        for k in ["mem_some10", "cpu_some10", "io_full10"] {
-            assert_eq!(v["psi"][k].as_f64(), Some(0.0), "{k}");
-        }
-        assert!(v["mem_available_mib"].as_u64() >= Some(32768));
-        assert!(v["disk_free_gb"].as_u64() >= Some(100));
+        saman::entry(|b| {
+            // the local runner's probe (`sleipnir::linux::probe::Probe::machine`) reads `/proc/pressure` for admission,
+            // unless the exec folder holds a `test-machine.json` (`a_test_build_takes_the_machine_from_the_facts_file`)
+            let root = Root::new().unwrap();
+            root.base_env(b, vec![]);
+            let file = root.path().join("state/drgnx/hub/exec/test-machine.json");
+            let text = eitri::read_string(&file, eitri::SMALL_FILE)
+                .unwrap_or_else(|e| panic!("no quiet machine at {}: {e}", file.display()));
+            let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for k in ["mem_some10", "cpu_some10", "io_full10"] {
+                assert_eq!(v["psi"][k].as_f64(), Some(0.0), "{k}");
+            }
+            assert!(v["mem_available_mib"].as_u64() >= Some(32768));
+            assert!(v["disk_free_gb"].as_u64() >= Some(100));
+        })
+        .unwrap();
     }
 
     #[test]

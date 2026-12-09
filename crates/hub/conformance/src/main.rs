@@ -98,7 +98,7 @@ fn test_hooks(b: &saman::Blocking, bin: &std::path::Path) -> bool {
 /// Why a `real-sandbox` row cannot run against `bin`: a test-hooks hub starts its sessions unsandboxed, and a hub
 /// whose `sandbox check --json` does not say `ok` has no sandbox here.  `None`: it can.
 fn no_real_sandbox(b: &saman::Blocking, bin: &std::path::Path) -> Option<String> {
-    if test_hooks(bin) {
+    if test_hooks(b, bin) {
         return Some("the hub binary has test-hooks: its sessions start unsandboxed".into());
     }
     let out = Command::new(bin)
@@ -127,7 +127,7 @@ fn hub_json(
     let out = Command::new(bin)
         .args(args)
         .env_clear()
-        .envs(root.base_env(vec![]))
+        .envs(root.base_env(b, vec![]))
         .output(b)
         .ok()?;
     serde_json::from_slice(&out.stdout).ok()
@@ -135,8 +135,8 @@ fn hub_json(
 
 /// Why the hub `bin` gives sessions no browser here, for a `chromium` row: its kernel's Landlock ABI (from its
 /// `sandbox check`) is below the browser's 9, or it resolves no Chromium (`browser list`).  `None`: it does.
-fn no_browser(bin: &std::path::Path) -> Option<String> {
-    let abi = hub_json(bin, &["sandbox", "check", "--json"])
+fn no_browser(b: &saman::Blocking, bin: &std::path::Path) -> Option<String> {
+    let abi = hub_json(b, bin, &["sandbox", "check", "--json"])
         .and_then(|c| c["landlock_abi"].as_u64())
         .unwrap_or(0);
     if abi < 9 {
@@ -144,7 +144,7 @@ fn no_browser(bin: &std::path::Path) -> Option<String> {
             "Landlock ABI {abi} is below 9: the hub gives sessions no browser here"
         ));
     }
-    match hub_json(bin, &["browser", "list", "--json"]) {
+    match hub_json(b, bin, &["browser", "list", "--json"]) {
         Some(l) if !l["browser"].is_null() => None,
         Some(l) => Some(format!(
             "no Chromium for sessions here: {}",

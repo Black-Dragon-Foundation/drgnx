@@ -33,8 +33,8 @@ fn recording(b: &saman::Blocking, dir: &std::path::Path) {
 }
 
 /// Replay DIR, send the first two requests, wait for their answers, close stdin: the exit code, and the misses file.
-fn replay(strict: bool) -> (Option<i32>, String) {
-    replay_ended(strict, false)
+fn replay(b: &saman::Blocking, strict: bool) -> (Option<i32>, String) {
+    replay_ended(b, strict, false)
 }
 
 /// As [`replay`], but with TERM the end is a SIGTERM with stdin still open, as the hub ends a session's process group
@@ -42,7 +42,7 @@ fn replay(strict: bool) -> (Option<i32>, String) {
 fn replay_ended(b: &saman::Blocking, strict: bool, term: bool) -> (Option<i32>, String) {
     let root = tempfile::tempdir().unwrap();
     let run = root.path().join("run");
-    recording(&run);
+    recording(b, &run);
     let misses = root.path().join("scratch/misses.jsonl");
     let mut cmd = Command::new(MOCK);
     cmd.args(["acp", "--replay"])
@@ -139,26 +139,35 @@ fn a_replay_under_another_root_sends_its_own_paths() {
 
 #[test]
 fn strict_fails_a_replay_that_left_recorded_lines_unused() {
-    let (code, misses) = replay(true);
-    assert_eq!(code, Some(3), "{misses}");
-    assert!(misses.contains("never used"), "{misses}");
+    saman::entry(|b| {
+        let (code, misses) = replay(b, true);
+        assert_eq!(code, Some(3), "{misses}");
+        assert!(misses.contains("never used"), "{misses}");
+    })
+    .unwrap();
 }
 
 #[test]
 fn without_strict_the_same_replay_ends_clean() {
-    let (code, misses) = replay(false);
-    assert_eq!(code, Some(0), "{misses}");
-    assert_eq!(misses, "");
+    saman::entry(|b| {
+        let (code, misses) = replay(b, false);
+        assert_eq!(code, Some(0), "{misses}");
+        assert_eq!(misses, "");
+    })
+    .unwrap();
 }
 
 /// The hub ends a session with a SIGTERM to its process group, not by closing its stdin: the replay ends as it would
 /// at stdin's close, so `--strict` still finds the unused lines (exit 3), and without it the end is clean.
 #[test]
 fn a_sigterm_ends_the_replay_as_stdin_closing_does() {
-    let (code, misses) = replay_ended(true, true);
-    assert_eq!(code, Some(3), "{misses}");
-    assert!(misses.contains("never used"), "{misses}");
-    let (code, misses) = replay_ended(false, true);
-    assert_eq!(code, Some(0), "{misses}");
-    assert_eq!(misses, "");
+    saman::entry(|b| {
+        let (code, misses) = replay_ended(b, true, true);
+        assert_eq!(code, Some(3), "{misses}");
+        assert!(misses.contains("never used"), "{misses}");
+        let (code, misses) = replay_ended(b, false, true);
+        assert_eq!(code, Some(0), "{misses}");
+        assert_eq!(misses, "");
+    })
+    .unwrap();
 }

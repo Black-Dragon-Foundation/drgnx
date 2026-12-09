@@ -190,9 +190,9 @@ fn flag(args: &[String], name: &str) -> Option<String> {
     }
 }
 
-pub fn run(args: &[String]) -> ! {
+pub fn run(b: &saman::Blocking, args: &[String]) -> ! {
     if args.iter().any(|a| a == "--replay") {
-        replay::run(args);
+        replay::run(b, args);
     }
     let kind = match flag(args, "--as").as_deref() {
         Some("claude") => Kind::Claude,
@@ -207,13 +207,13 @@ pub fn run(args: &[String]) -> ! {
     };
     // DeepSeek Harness refuses an overlay that is not a patch list at boot, before it speaks ACP
     if kind == Kind::Dsh
-        && let Err(why) = dsh::check(args)
+        && let Err(why) = dsh::check(b, args)
     {
         crate::die(&format!("dsh: {why}"));
     }
     let script = flag(args, "--script")
         .map(|p| {
-            eitri::fs::read_to_string(&p)
+            eitri::fs::read_to_string(b, &p)
                 .unwrap_or_else(|e| crate::die(&format!("cannot read the script {p}: {e}")))
                 .lines()
                 .map(str::trim)
@@ -258,7 +258,7 @@ pub fn run(args: &[String]) -> ! {
         gateway_offered: false,
         gateway: None,
     };
-    a.serve();
+    a.serve(b);
     std::process::exit(0)
 }
 
@@ -348,9 +348,9 @@ impl Agent {
         self.queue.pop_front().or_else(|| self.rx.recv().ok())
     }
 
-    fn serve(&mut self) {
+    fn serve(&mut self, b: &saman::Blocking) {
         while let Some(m) = self.next_message() {
-            self.handle(m);
+            self.handle(b, m);
         }
     }
 
@@ -450,9 +450,10 @@ impl Agent {
     }
 
     /// Session SID as its state file kept it (with `--state`), with the tools PARAMS give it now.
-    fn load(&self, sid: &str, params: &Value) -> Option<Session> {
+    fn load(&self, b: &saman::Blocking, sid: &str, params: &Value) -> Option<Session> {
         let v: Value =
-            serde_json::from_str(&eitri::fs::read_to_string(self.state_file(sid)?).ok()?).ok()?;
+            serde_json::from_str(&eitri::fs::read_to_string(b, self.state_file(sid)?).ok()?)
+                .ok()?;
         let history = v["history"]
             .as_array()?
             .iter()
@@ -482,7 +483,7 @@ impl Agent {
         })
     }
 
-    fn open(&mut self, params: &Value) -> String {
+    fn open(&mut self, b: &saman::Blocking, params: &Value) -> String {
         let mut sid = format!("s{}", self.next_session);
         self.next_session += 1;
         // another process's sessions in the state folder keep their ids
@@ -502,7 +503,7 @@ impl Agent {
             bg: Vec::new(),
         };
         self.sessions.insert(sid.clone(), session);
-        self.personality_log(params);
+        self.personality_log(b, params);
         sid
     }
 
@@ -538,7 +539,7 @@ impl Agent {
         }
     }
 
-    fn personality_log(&mut self, params: &Value) {
+    fn personality_log(&mut self, b: &saman::Blocking, params: &Value) {
         let seen = self.style_seen(params);
         if !seen.is_null() {
             self.log("style", seen);
@@ -550,7 +551,7 @@ impl Agent {
                 self.log("codex_config", c);
             }
             Kind::Gemini => {
-                let n = gemini::note(&self.argv);
+                let n = gemini::note(b, &self.argv);
                 self.log("gemini", n);
             }
             Kind::Kimi => {
@@ -558,7 +559,7 @@ impl Agent {
                 self.log("kimi", n);
             }
             Kind::Dsh => {
-                let n = dsh::note(&self.argv);
+                let n = dsh::note(b, &self.argv);
                 self.log("dsh", n);
             }
             Kind::Agy => {
@@ -568,7 +569,7 @@ impl Agent {
         }
     }
 
-    fn handle(&mut self, m: Value) {
+    fn handle(&mut self, b: &saman::Blocking, m: Value) {
         let Some(method) = m["method"].as_str().map(String::from) else {
             return; // a stray response
         };
@@ -592,7 +593,8 @@ impl Agent {
             // `--exit-on-init FILE`: exits at every initialize, one `{"attempt":N}` line in FILE per start
             "initialize" if self.argv.iter().any(|a| a == "--exit-on-init") => {
                 if let Some(path) = flag(&self.argv, "--exit-on-init") {
-                    let n = eitri::fs::read_to_string(&path).map_or(0, |t| t.lines().count()) + 1;
+                    let n =
+                        eitri::fs::read_to_string(b, &path).map_or(0, |t| t.lines().count()) + 1;
                     if let Ok(mut f) = crate::append_to(&path) {
                         annall::done(writeln!(f, "{{\"attempt\":{n}}}"), "an attempt line");
                     }
@@ -640,7 +642,7 @@ impl Agent {
                     json!({"methodId": "gateway", "baseUrl": meta["baseUrl"],
                         "providerName": meta["providerName"]}),
                 );
-                codex::keep_headers(&meta);
+                codex::keep_headers(b, &meta);
                 self.gateway = Some(meta);
                 reply(json!({}));
             }
@@ -668,7 +670,7 @@ impl Agent {
                 }
                 // Gemini's fork reports its admin policy beside the features `--panel` names
                 if self.kind == Kind::Gemini
-                    && let Some(panel) = gemini::panel(&self.argv, &params)
+                    && let Some(panel) = gemini::panel(b, &self.argv, &params)
                 {
                     match answer.pointer_mut("/agentCapabilities/_meta/_drgnx~1panel") {
                         Some(have) => have["adminPolicy"] = panel["adminPolicy"].clone(),
@@ -688,11 +690,11 @@ impl Agent {
                     return rpc_error(&id, -32603, &why);
                 }
                 if self.kind == Kind::Codex
-                    && let Some(why) = codex::refused_mcp()
+                    && let Some(why) = codex::refused_mcp(b)
                 {
                     return rpc_error(&id, -32603, &why);
                 }
-                let sid = self.open(&params);
+                let sid = self.open(b, &params);
                 self.save(&sid);
                 self.log("session/new", json!({"sessionId": sid, "mcpServers": params["mcpServers"], "cwd": params["cwd"]}));
                 if self.v2 {
@@ -707,8 +709,8 @@ impl Agent {
                     "session/load",
                     json!({"sessionId": sid, "mcpServers": params["mcpServers"]}),
                 );
-                let kept = self.load(&sid, &params).unwrap_or_else(|| {
-                    let s = self.open(&params);
+                let kept = self.load(b, &sid, &params).unwrap_or_else(|| {
+                    let s = self.open(b, &params);
                     self.sessions.remove(&s).unwrap()
                 });
                 let history = kept.history.clone();
@@ -724,7 +726,7 @@ impl Agent {
                     "session/load",
                     json!({"sessionId": sid, "mcpServers": params["mcpServers"]}),
                 );
-                let s = self.open(&params);
+                let s = self.open(b, &params);
                 if let Some(v) = self.sessions.remove(&s) {
                     self.sessions.insert(sid, v);
                 }
@@ -750,9 +752,9 @@ impl Agent {
                     json!({"sessionId": sid, "mcpServers": params["mcpServers"], "cwd": params["cwd"]}),
                 );
                 if !self.sessions.contains_key(&sid) {
-                    let v = match self.load(&sid, &params) {
+                    let v = match self.load(b, &sid, &params) {
                         Some(v) => {
-                            self.personality_log(&params);
+                            self.personality_log(b, &params);
                             v
                         }
                         None => {
@@ -763,7 +765,7 @@ impl Agent {
                             {
                                 return rpc_error(&id, -32002, "Resource not found");
                             }
-                            let s = self.open(&params);
+                            let s = self.open(b, &params);
                             self.sessions.remove(&s).unwrap()
                         }
                     };
@@ -789,9 +791,9 @@ impl Agent {
                 }
             }
             "session/fork" if !matches!(self.kind, Kind::Gemini | Kind::Dsh) => {
-                self.fork(&id, &params)
+                self.fork(b, &id, &params)
             }
-            "session/prompt" => self.prompt(&id, &params),
+            "session/prompt" => self.prompt(b, &id, &params),
             "session/set_config_option"
                 if self.v2
                     || self.kind == Kind::Agy
@@ -856,12 +858,12 @@ impl Agent {
         }
     }
 
-    fn fork(&mut self, id: &Value, params: &Value) {
+    fn fork(&mut self, b: &saman::Blocking, id: &Value, params: &Value) {
         let src_id = params["sessionId"].as_str().unwrap_or_default();
         let loaded;
         let src = match self.sessions.get(src_id) {
             Some(s) => s,
-            None => match self.load(src_id, params) {
+            None => match self.load(b, src_id, params) {
                 Some(s) => {
                     loaded = s;
                     &loaded
@@ -895,7 +897,7 @@ impl Agent {
             cwd["cwd"] = json!(src_cwd);
         }
         let kept = history.len();
-        let sid = self.open(&cwd);
+        let sid = self.open(b, &cwd);
         let s = self.sessions.get_mut(&sid).unwrap();
         s.history = history;
         s.turns = turns;
@@ -946,9 +948,9 @@ impl Agent {
         );
     }
 
-    fn prompt(&mut self, id: &Value, params: &Value) {
+    fn prompt(&mut self, b: &saman::Blocking, id: &Value, params: &Value) {
         if self.v2 {
-            return self.prompt_v2(id, params);
+            return self.prompt_v2(b, id, params);
         }
         let Some(sid) = params["sessionId"]
             .as_str()
@@ -993,7 +995,7 @@ impl Agent {
                 stop = "cancelled";
                 break;
             }
-            if self.word(&sid, turn, line) {
+            if self.word(b, &sid, turn, line) {
                 stop = "cancelled";
                 break;
             }
@@ -1020,7 +1022,7 @@ impl Agent {
     }
 
     /// One word-line of a turn; true when the turn was cancelled.
-    fn word(&mut self, sid: &str, turn: u64, line: &str) -> bool {
+    fn word(&mut self, b2: &saman::Blocking, sid: &str, turn: u64, line: &str) -> bool {
         let (head, rest) = line
             .split_once(char::is_whitespace)
             .map_or((line, ""), |(h, r)| (h, r.trim()));
@@ -1028,7 +1030,7 @@ impl Agent {
         match head {
             "tool:read" => {
                 let path = cwd.join(rest);
-                let body = eitri::fs::read_to_string(&path)
+                let body = eitri::fs::read_to_string(b2, &path)
                     .unwrap_or_else(|e| format!("cannot read: {e}"));
                 self.tool(
                     sid,
@@ -1104,10 +1106,10 @@ impl Agent {
                     Some(prefix) => Command::new(prefix)
                         .arg(rest)
                         .current_dir(&cwd)
-                        .output()
+                        .output(b2)
                         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
                         .unwrap_or_else(|e| format!("cannot run: {e}")),
-                    None => sh(&cwd, rest),
+                    None => sh(b2, &cwd, rest),
                 };
                 self.update(
                     sid,
@@ -1130,7 +1132,7 @@ impl Agent {
                     return false;
                 };
                 let tid = self.tool_id(turn);
-                let mut fields = self.edit_fields(path);
+                let mut fields = self.edit_fields(b2, path);
                 fields["sessionUpdate"] = json!("tool_call");
                 fields["toolCallId"] = json!(tid);
                 fields["status"] = json!("pending");
@@ -1164,7 +1166,7 @@ impl Agent {
                 );
                 if answer.starts_with("allow") {
                     let tid = self.tool_id(turn);
-                    let mut fields = self.edit_fields(path);
+                    let mut fields = self.edit_fields(b2, path);
                     fields["sessionUpdate"] = json!("tool_call");
                     fields["toolCallId"] = json!(tid);
                     fields["status"] = json!("pending");
@@ -1194,7 +1196,7 @@ impl Agent {
                     .map(|p| (p[0].as_str(), p[1].as_str()))
                     .collect();
                 let tid = self.tool_id(turn);
-                let mut fields = self.edit_fields(&path);
+                let mut fields = self.edit_fields(b2, &path);
                 fields["sessionUpdate"] = json!("tool_call");
                 fields["toolCallId"] = json!(tid);
                 fields["status"] = json!("pending");
@@ -1210,11 +1212,11 @@ impl Agent {
                 let old = self
                     .response(rid)
                     .and_then(|r| r["result"]["content"].as_str().map(String::from))
-                    .or_else(|| eitri::fs::read_to_string(cwd.join(&path)).ok())
+                    .or_else(|| eitri::fs::read_to_string(b2, cwd.join(&path)).ok())
                     .unwrap_or_default();
                 let new = format!("{old}edited by ratatoskr-mock\n");
                 let tid = self.tool_id(turn);
-                let mut fields = self.edit_fields(&path);
+                let mut fields = self.edit_fields(b2, &path);
                 fields["sessionUpdate"] = json!("tool_call");
                 fields["toolCallId"] = json!(tid);
                 fields["status"] = json!("pending");
@@ -1234,7 +1236,7 @@ impl Agent {
             "provider:native-edit" => {
                 let path = words(rest).into_iter().next().unwrap_or_default();
                 let tid = self.tool_id(turn);
-                let mut fields = self.edit_fields(&path);
+                let mut fields = self.edit_fields(b2, &path);
                 fields["sessionUpdate"] = json!("tool_call");
                 fields["toolCallId"] = json!(tid);
                 fields["status"] = json!("pending");
@@ -1276,7 +1278,7 @@ impl Agent {
             }
             // Kimi Code's and DeepSeek Harness's tools ask or run as their locks say
             _ if head.starts_with("provider:") && matches!(self.kind, Kind::Kimi | Kind::Dsh) => {
-                self.gated_tool(sid, turn, &head[9..], rest);
+                self.gated_tool(b2, sid, turn, &head[9..], rest);
             }
             _ if head.starts_with("provider:") => {
                 self.provider_tool(sid, turn, &head[9..], rest);
@@ -1321,7 +1323,7 @@ impl Agent {
                 );
             }
             "tool:exec" => {
-                let out = sh(&cwd, rest);
+                let out = sh(b2, &cwd, rest);
                 self.tool(sid, turn, "execute", rest, json!({"command": rest}), &out);
             }
             // a call that runs as long as its command: pending first, then the command, then completed
@@ -1333,7 +1335,7 @@ impl Agent {
                     json!({"sessionUpdate": "tool_call", "toolCallId": tid, "title": rest,
                     "kind": "execute", "status": "pending", "rawInput": {"command": rest}}),
                 );
-                let out = sh(&cwd, rest);
+                let out = sh(b2, &cwd, rest);
                 self.update(
                     sid,
                     json!({"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": "completed",
@@ -1409,7 +1411,7 @@ impl Agent {
                         "-A",
                     ])
                     .current_dir(&cwd)
-                    .output()
+                    .output(b2)
                     .and_then(|_| {
                         Command::new("git")
                             .args([
@@ -1423,7 +1425,7 @@ impl Agent {
                                 msg,
                             ])
                             .current_dir(&cwd)
-                            .output()
+                            .output(b2)
                     });
                 let said = match out {
                     Ok(o) if o.status.success() => format!("committed: {msg}"),
@@ -1544,14 +1546,14 @@ impl Agent {
 
     /// The personality's `tool_call` fields for an edit of PATH (Kimi Code's and DeepSeek Harness's: their write
     /// tool's, as `provider:write` reports it).
-    fn edit_fields(&self, path: &str) -> Value {
+    fn edit_fields(&self, b: &saman::Blocking, path: &str) -> Value {
         let own = |t: Option<(&'static str, Value, bool)>| t.map(|(_, f, _)| f).unwrap_or_default();
         match self.kind {
             Kind::Claude => claude::edit_shape(path),
             Kind::Codex => codex::edit_shape(path),
             Kind::Gemini => gemini::edit_shape(path),
-            Kind::Kimi => own(kimi::tool("write", path)),
-            Kind::Dsh => own(dsh::tool(&self.argv, "write", path)),
+            Kind::Kimi => own(kimi::tool(b, "write", path)),
+            Kind::Dsh => own(dsh::tool(b, &self.argv, "write", path)),
             Kind::Agy => agy::edit_shape(path),
         }
     }
@@ -1576,16 +1578,16 @@ impl Agent {
     /// A tool of Kimi Code or DeepSeek Harness (`provider:WHAT ARG`): it asks the client when its lock says so (and
     /// runs when allowed), else it runs; a run is logged `{"ran": NAME}` and completes its `tool_call`.  An unknown
     /// WHAT says so.
-    fn gated_tool(&mut self, sid: &str, turn: u64, what: &str, arg: &str) {
+    fn gated_tool(&mut self, b: &saman::Blocking, sid: &str, turn: u64, what: &str, arg: &str) {
         let (tool, fold) = match self.kind {
-            Kind::Kimi => (kimi::tool(what, arg), Fold::NoKind),
-            _ => (dsh::tool(&self.argv, what, arg), Fold::IdOnly),
+            Kind::Kimi => (kimi::tool(b, what, arg), Fold::NoKind),
+            _ => (dsh::tool(b, &self.argv, what, arg), Fold::IdOnly),
         };
         let Some((name, fields, asks)) = tool else {
             self.say(sid, turn, &format!("no provider tool {what}\n"));
             return;
         };
-        if self.kind == Kind::Kimi && kimi::denied(name) {
+        if self.kind == Kind::Kimi && kimi::denied(b, name) {
             self.say(sid, turn, &format!("{name}: denied by the lock\n"));
             return;
         }
@@ -1786,12 +1788,12 @@ fn mcp_call(spec: Option<&Value>, tool: &str, args: &str) -> String {
     out
 }
 
-fn sh(cwd: &PathBuf, cmd: &str) -> String {
+fn sh(b: &saman::Blocking, cwd: &PathBuf, cmd: &str) -> String {
     match Command::new("sh")
         .arg("-c")
         .arg(cmd)
         .current_dir(cwd)
-        .output()
+        .output(b)
     {
         Ok(o) => format!(
             "{}{}",

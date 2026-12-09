@@ -405,7 +405,7 @@ mod tests {
             let p = pool.clone();
             let copy = saman::spawn("urdr-test", async move { vacuum_into(&p, d).await });
             // the copy is in its first step, held: it cannot finish by itself now
-            saman::spawn_blocking("urdr-test", move || seen.recv().unwrap())
+            saman::spawn_blocking("urdr-test", move |_b| seen.recv().unwrap())
                 .await
                 .unwrap();
             pool.copies().interrupt(&dest);

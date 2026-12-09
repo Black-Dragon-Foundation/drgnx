@@ -82,7 +82,7 @@ struct World {
     path: PathBuf,
 }
 
-fn world(interrupt: &str) -> World {
+fn world(b: &saman::Blocking, interrupt: &str) -> World {
     let d = tempfile::Builder::new()
         .prefix("nh")
         .tempdir_in("/tmp")
@@ -90,14 +90,14 @@ fn world(interrupt: &str) -> World {
     let kernels = d.path().join("kernels");
     std::fs::create_dir_all(kernels.join("fake")).unwrap();
     let argv = r#"["sh", "-c", "sleep 600", "kernel", "{connection_file}"]"#;
-    eitri::fs::write(
+    eitri::fs::write(b,
         kernels.join("fake/kernel.json"),
         format!(r#"{{"argv": {argv}, "display_name": "Fake", "language": "fake", "interrupt_mode": "{interrupt}"}}"#),
     )
     .unwrap();
     let folder = private_folder(&d.path().join("s")).unwrap();
     let path = d.path().join("n.ipynb");
-    eitri::fs::write(&path, NB).unwrap();
+    eitri::fs::write(b, &path, NB).unwrap();
     let events = Arc::new(Events::default());
     let t = Timeouts {
         ready: Duration::from_secs(30),
@@ -721,7 +721,7 @@ fn only_regular_notebook_files_ending_in_ipynb_are_opened() {
         let slot = Arc::new(Mutex::new(None));
         let s2 = slot.clone();
         let (a, b) = (fifo.clone(), zero.clone());
-        saman::spawn_thread("ratatoskr:tests", move || {
+        saman::spawn_thread("ratatoskr:tests", move |_b| {
             *saman::lock(&s2) = Some((read_notebook(&a), read_notebook(&b)))
         })
         .unwrap();
@@ -796,10 +796,10 @@ fn a_start_that_fails_leaves_the_slot_free() {
             .contains("no kernel")
     );
     std::fs::create_dir_all(w.d.path().join("kernels/fake")).unwrap();
-    eitri::fs::write(
+    eitri::fs::write_async(
         w.d.path().join("kernels/fake/kernel.json"),
         r#"{"argv": ["sh", "-c", "sleep 600", "kernel", "{connection_file}"], "display_name": "Fake", "language": "fake"}"#,
-    )
+    ).await
     .unwrap();
     let _seen = spawn_peer(&w, &id, 1);
     assert_eq!(

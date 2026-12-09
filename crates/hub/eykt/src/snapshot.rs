@@ -903,8 +903,8 @@ mod tests {
             .collect()
     }
 
-    fn listing(repo: &Path, tree: &str) -> Vec<String> {
-        git(repo, None, None, &["ls-tree", "-r", "--name-only", tree])
+    fn listing(b: &saman::Blocking, repo: &Path, tree: &str) -> Vec<String> {
+        git(b, repo, None, None, &["ls-tree", "-r", "--name-only", tree])
             .unwrap()
             .lines()
             .map(str::to_string)
@@ -913,134 +913,151 @@ mod tests {
 
     #[test]
     fn timeline_snapshot_after_an_edit() {
-        let d = tempfile::tempdir().unwrap();
-        let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
-        std::fs::create_dir_all(&wt).unwrap();
-        eitri::fs::write(wt.join("a.txt"), "one").unwrap();
-        let t1 = take(&root, &wt, "s1", 1, &[]).unwrap();
-        eitri::fs::write(wt.join("a.txt"), "two").unwrap();
-        let t2 = take(&root, &wt, "s1", 2, &[]).unwrap();
-        assert_ne!(t1, t2);
-        let repo = repo_of(&root, &wt);
-        assert_eq!(
-            git(&repo, None, None, &["rev-parse", "refs/drgnx/s/s1/1"]).unwrap(),
-            t1
-        );
-        assert_eq!(
-            git(&repo, None, None, &["rev-parse", "refs/drgnx/s/s1/2"]).unwrap(),
-            t2
-        );
-        assert_eq!(listing(&repo, &t2), ["a.txt"]);
-        // the same content again is the same tree
-        assert_eq!(take(&root, &wt, "s1", 3, &[]).unwrap(), t2);
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            std::fs::create_dir_all(&wt).unwrap();
+            eitri::fs::write(b, wt.join("a.txt"), "one").unwrap();
+            let t1 = take(b, &root, &wt, "s1", 1, &[]).unwrap();
+            eitri::fs::write(b, wt.join("a.txt"), "two").unwrap();
+            let t2 = take(b, &root, &wt, "s1", 2, &[]).unwrap();
+            assert_ne!(t1, t2);
+            let repo = repo_of(&root, &wt);
+            assert_eq!(
+                git(b, &repo, None, None, &["rev-parse", "refs/drgnx/s/s1/1"]).unwrap(),
+                t1
+            );
+            assert_eq!(
+                git(b, &repo, None, None, &["rev-parse", "refs/drgnx/s/s1/2"]).unwrap(),
+                t2
+            );
+            assert_eq!(listing(b, &repo, &t2), ["a.txt"]);
+            // the same content again is the same tree
+            assert_eq!(take(b, &root, &wt, "s1", 3, &[]).unwrap(), t2);
+        })
+        .unwrap();
     }
 
     /// Snapshots taken at once into a shadow repository that does not exist yet (a turn's and a base's, the session's
     /// first two) all make it: one `git init` each in the same folder failed on the other's template files.
     #[test]
     fn snapshots_taken_at_once_all_make_the_shadow_repository() {
-        for round in 0..6 {
-            let d = tempfile::tempdir().unwrap();
-            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
-            std::fs::create_dir_all(&wt).unwrap();
-            eitri::fs::write(wt.join("a.txt"), "one").unwrap();
-            let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
-            let takers: Vec<_> = (0..8)
-                .map(|i| {
-                    let (root, wt, barrier) = (root.clone(), wt.clone(), barrier.clone());
-                    saman::spawn_thread("ratatoskr:snapshot", move || {
-                        barrier.wait();
-                        write_tree(&root, &wt, &format!("k{i}"), &[]).map(|(_, t)| t)
-                    })
-                    .unwrap()
-                })
-                .collect();
-            let trees: Vec<String> = takers
-                .into_iter()
-                .map(|t| {
-                    t.join()
+        saman::entry(|b| {
+            for round in 0..6 {
+                let d = tempfile::tempdir().unwrap();
+                let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+                std::fs::create_dir_all(&wt).unwrap();
+                eitri::fs::write(b, wt.join("a.txt"), "one").unwrap();
+                let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+                let takers: Vec<_> = (0..8)
+                    .map(|i| {
+                        let (root, wt, barrier) = (root.clone(), wt.clone(), barrier.clone());
+                        saman::spawn_thread("ratatoskr:snapshot", move |b| {
+                            barrier.wait();
+                            write_tree(b, &root, &wt, &format!("k{i}"), &[]).map(|(_, t)| t)
+                        })
                         .unwrap()
-                        .unwrap_or_else(|e| panic!("round {round}: {e}"))
-                })
-                .collect();
-            assert!(trees.windows(2).all(|w| w[0] == w[1]), "{trees:?}");
-        }
+                    })
+                    .collect();
+                let trees: Vec<String> = takers
+                    .into_iter()
+                    .map(|t| {
+                        t.join()
+                            .unwrap()
+                            .unwrap_or_else(|e| panic!("round {round}: {e}"))
+                    })
+                    .collect();
+                assert!(trees.windows(2).all(|w| w[0] == w[1]), "{trees:?}");
+            }
+        })
+        .unwrap();
     }
 
     /// Pattern D: the base is kept as a ref of its own.
     #[test]
     fn the_base_is_a_ref_of_its_own() {
-        let d = tempfile::tempdir().unwrap();
-        let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
-        std::fs::create_dir_all(&wt).unwrap();
-        eitri::fs::write(wt.join("a.txt"), "one\n").unwrap();
-        let base = take_base(&root, &wt, "job/1-1").unwrap();
-        // the base is kept as a ref of its own, which a prune leaves alone
-        let repo = repo_of(&root, &wt);
-        let stem = repo.file_stem().unwrap().to_string_lossy().into_owned();
-        assert_eq!(
-            git(
-                &repo,
-                None,
-                None,
-                &["rev-parse", &format!("refs/drgnx/base/{stem}")]
-            )
-            .unwrap(),
-            base
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            std::fs::create_dir_all(&wt).unwrap();
+            eitri::fs::write(b, wt.join("a.txt"), "one\n").unwrap();
+            let base = take_base(b, &root, &wt, "job/1-1").unwrap();
+            // the base is kept as a ref of its own, which a prune leaves alone
+            let repo = repo_of(&root, &wt);
+            let stem = repo.file_stem().unwrap().to_string_lossy().into_owned();
+            assert_eq!(
+                git(
+                    b,
+                    &repo,
+                    None,
+                    None,
+                    &["rev-parse", &format!("refs/drgnx/base/{stem}")]
+                )
+                .unwrap(),
+                base
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn timeline_snapshot_skips_secret_files() {
-        let d = tempfile::tempdir().unwrap();
-        let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
-        std::fs::create_dir_all(wt.join("sub")).unwrap();
-        for f in [
-            "a.txt",
-            ".env",
-            "sub/.env",
-            "sub/.npmrc",
-            "secrets.env",
-            "x.pem",
-            "keep/own-secret.txt",
-        ] {
-            let p = wt.join(f);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            eitri::fs::write(p, "x").unwrap();
-        }
-        let t = take(&root, &wt, "s1", 1, &["keep/own-secret.txt".into()]).unwrap();
-        assert_eq!(listing(&repo_of(&root, &wt), &t), ["a.txt"]);
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            std::fs::create_dir_all(wt.join("sub")).unwrap();
+            for f in [
+                "a.txt",
+                ".env",
+                "sub/.env",
+                "sub/.npmrc",
+                "secrets.env",
+                "x.pem",
+                "keep/own-secret.txt",
+            ] {
+                let p = wt.join(f);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                eitri::fs::write(b, p, "x").unwrap();
+            }
+            let t = take(b, &root, &wt, "s1", 1, &["keep/own-secret.txt".into()]).unwrap();
+            assert_eq!(listing(b, &repo_of(&root, &wt), &t), ["a.txt"]);
+        })
+        .unwrap();
     }
 
     #[test]
     fn timeline_cap_prunes_finished_first() {
-        let d = tempfile::tempdir().unwrap();
-        let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
-        std::fs::create_dir_all(&wt).unwrap();
-        eitri::fs::write(wt.join("big"), noise(1, 60_000)).unwrap();
-        take(&root, &wt, "old", 1, &[]).unwrap();
-        eitri::fs::write(wt.join("big"), noise(2, 60_000)).unwrap();
-        take(&root, &wt, "live", 1, &[]).unwrap();
-        let repos = vec![repo_of(&root, &wt)];
-        let before = size(&repos);
-        assert_eq!(prune(&repos, before, &["old".into()]), Pruned::Fits);
-        assert_eq!(
-            prune(&repos, before - 30_000, &["old".into()]),
-            Pruned::Freed(vec!["old".into()])
-        );
-        assert!(size(&repos) < before - 30_000);
-        let refs = git(
-            &repos[0],
-            None,
-            None,
-            &["for-each-ref", "--format=%(refname)"],
-        )
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            std::fs::create_dir_all(&wt).unwrap();
+            eitri::fs::write(b, wt.join("big"), noise(1, 60_000)).unwrap();
+            take(b, &root, &wt, "old", 1, &[]).unwrap();
+            eitri::fs::write(b, wt.join("big"), noise(2, 60_000)).unwrap();
+            take(b, &root, &wt, "live", 1, &[]).unwrap();
+            let repos = vec![repo_of(&root, &wt)];
+            let before = size(&repos);
+            assert_eq!(prune(b, &repos, before, &["old".into()]), Pruned::Fits);
+            assert_eq!(
+                prune(b, &repos, before - 30_000, &["old".into()]),
+                Pruned::Freed(vec!["old".into()])
+            );
+            assert!(size(&repos) < before - 30_000);
+            let refs = git(
+                b,
+                &repos[0],
+                None,
+                None,
+                &["for-each-ref", "--format=%(refname)"],
+            )
+            .unwrap();
+            assert_eq!(refs, "refs/drgnx/s/live/1");
+        })
         .unwrap();
-        assert_eq!(refs, "refs/drgnx/s/live/1");
     }
 
     /// Plain git in DIR, for the fixtures only (never the code under test), with no outside config.
-    fn fixture_git(dir: &Path, args: &[&str]) -> String {
+    fn fixture_git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
         let out = crate::proc::Command::new("git")
             .current_dir(dir)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -1051,7 +1068,7 @@ mod tests {
             .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
             .args(["-c", "init.defaultBranch=main"])
             .args(args)
-            .output()
+            .output(b)
             .unwrap();
         assert!(
             out.status.success(),
@@ -1062,13 +1079,13 @@ mod tests {
     }
 
     /// A repository at DIR with one commit on `main`; the commit's id.
-    fn repo_with_a_commit(dir: &Path) -> String {
+    fn repo_with_a_commit(b: &saman::Blocking, dir: &Path) -> String {
         std::fs::create_dir_all(dir).unwrap();
-        fixture_git(dir, &["init", "-q", "."]);
-        eitri::fs::write(dir.join("a.txt"), "one\n").unwrap();
-        fixture_git(dir, &["add", "a.txt"]);
-        fixture_git(dir, &["commit", "-q", "-m", "one"]);
-        fixture_git(dir, &["rev-parse", "HEAD"])
+        fixture_git(b, dir, &["init", "-q", "."]);
+        eitri::fs::write(b, dir.join("a.txt"), "one\n").unwrap();
+        fixture_git(b, dir, &["add", "a.txt"]);
+        fixture_git(b, dir, &["commit", "-q", "-m", "one"]);
+        fixture_git(b, dir, &["rev-parse", "HEAD"])
     }
 
     fn mkfifo(p: &Path) {
@@ -1082,24 +1099,27 @@ mod tests {
     /// then a detached `HEAD`; no repository answers None.
     #[test]
     fn head_of_reads_loose_and_packed_refs() {
-        let d = tempfile::tempdir().unwrap();
-        let wt = d.path().join("wt");
-        let one = repo_with_a_commit(&wt);
-        assert!(wt.join(".git/refs/heads/main").is_file());
-        assert_eq!(head_of(&wt).as_deref(), Some(one.as_str()));
-        fixture_git(&wt, &["pack-refs", "--all"]);
-        assert!(
-            !wt.join(".git/refs/heads/main").exists(),
-            "the ref is packed"
-        );
-        assert_eq!(head_of(&wt).as_deref(), Some(one.as_str()));
-        eitri::fs::write(wt.join("a.txt"), "two\n").unwrap();
-        fixture_git(&wt, &["commit", "-q", "-am", "two"]);
-        let two = fixture_git(&wt, &["rev-parse", "HEAD"]);
-        assert_eq!(head_of(&wt).as_deref(), Some(two.as_str()));
-        fixture_git(&wt, &["checkout", "-q", "--detach", &one]);
-        assert_eq!(head_of(&wt).as_deref(), Some(one.as_str()));
-        assert_eq!(head_of(&d.path().join("none")), None);
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let wt = d.path().join("wt");
+            let one = repo_with_a_commit(b, &wt);
+            assert!(wt.join(".git/refs/heads/main").is_file());
+            assert_eq!(head_of(b, &wt).as_deref(), Some(one.as_str()));
+            fixture_git(b, &wt, &["pack-refs", "--all"]);
+            assert!(
+                !wt.join(".git/refs/heads/main").exists(),
+                "the ref is packed"
+            );
+            assert_eq!(head_of(b, &wt).as_deref(), Some(one.as_str()));
+            eitri::fs::write(b, wt.join("a.txt"), "two\n").unwrap();
+            fixture_git(b, &wt, &["commit", "-q", "-am", "two"]);
+            let two = fixture_git(b, &wt, &["rev-parse", "HEAD"]);
+            assert_eq!(head_of(b, &wt).as_deref(), Some(two.as_str()));
+            fixture_git(b, &wt, &["checkout", "-q", "--detach", &one]);
+            assert_eq!(head_of(b, &wt).as_deref(), Some(one.as_str()));
+            assert_eq!(head_of(b, &d.path().join("none")), None);
+        })
+        .unwrap();
     }
 
     /// The variable that makes [`head_of_in_a_child_without_path`] read a worktree.
@@ -1109,124 +1129,148 @@ mod tests {
     /// answers the commit.
     #[test]
     fn head_of_never_runs_git() {
-        let d = tempfile::tempdir().unwrap();
-        let wt = d.path().join("wt");
-        let one = repo_with_a_commit(&wt);
-        let out = crate::proc::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "snapshot::tests::head_of_in_a_child_without_path",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env("PATH", "")
-            .env(CHILD, &wt)
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success(),
-            "{stdout}{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(stdout.contains(&format!("head={one}\n")), "{stdout}");
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let wt = d.path().join("wt");
+            let one = repo_with_a_commit(b, &wt);
+            let out = crate::proc::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "snapshot::tests::head_of_in_a_child_without_path",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("PATH", "")
+                .env(CHILD, &wt)
+                .output(b)
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success(),
+                "{stdout}{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(stdout.contains(&format!("head={one}\n")), "{stdout}");
+        })
+        .unwrap();
     }
 
     /// Pattern D: [`head_of_never_runs_git`]'s child; on its own it has nothing to read.
     #[test]
     fn head_of_in_a_child_without_path() {
-        if let Some(wt) = std::env::var_os(CHILD) {
-            assert_eq!(std::env::var_os("PATH").unwrap_or_default(), "");
-            annall::out_line(&format!(
-                "head={}",
-                head_of(Path::new(&wt)).unwrap_or_default()
-            ));
-        }
+        saman::entry(|b| {
+            if let Some(wt) = std::env::var_os(CHILD) {
+                assert_eq!(std::env::var_os("PATH").unwrap_or_default(), "");
+                annall::out_line(&format!(
+                    "head={}",
+                    head_of(b, Path::new(&wt)).unwrap_or_default()
+                ));
+            }
+        })
+        .unwrap();
     }
 
     /// Pattern D with a hang guard (a pass never waits): `.git` as a link to a good repository's, `HEAD` as a link to a
     /// good `HEAD`, the branch's loose ref as a link, and `HEAD` as a FIFO all answer None, the FIFO at once.
     #[test]
     fn head_of_refuses_a_link_and_a_fifo() {
-        use std::os::unix::fs::symlink;
-        let d = tempfile::tempdir().unwrap();
-        let good = d.path().join("good");
-        let one = repo_with_a_commit(&good);
-        assert_eq!(head_of(&good).as_deref(), Some(one.as_str()), "the control");
-        let linked = d.path().join("linked");
-        std::fs::create_dir_all(&linked).unwrap();
-        symlink(good.join(".git"), linked.join(".git")).unwrap();
-        assert_eq!(head_of(&linked), None, ".git a link");
-        let wt = d.path().join("wt");
-        repo_with_a_commit(&wt);
-        std::fs::remove_file(wt.join(".git/HEAD")).unwrap();
-        symlink(good.join(".git/HEAD"), wt.join(".git/HEAD")).unwrap();
-        assert_eq!(head_of(&wt), None, "HEAD a link");
-        std::fs::remove_file(wt.join(".git/HEAD")).unwrap();
-        eitri::fs::write(wt.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        std::fs::remove_file(wt.join(".git/refs/heads/main")).unwrap();
-        symlink(
-            good.join(".git/refs/heads/main"),
-            wt.join(".git/refs/heads/main"),
-        )
+        saman::entry(|b| {
+            use std::os::unix::fs::symlink;
+            let d = tempfile::tempdir().unwrap();
+            let good = d.path().join("good");
+            let one = repo_with_a_commit(b, &good);
+            assert_eq!(
+                head_of(b, &good).as_deref(),
+                Some(one.as_str()),
+                "the control"
+            );
+            let linked = d.path().join("linked");
+            std::fs::create_dir_all(&linked).unwrap();
+            symlink(good.join(".git"), linked.join(".git")).unwrap();
+            assert_eq!(head_of(b, &linked), None, ".git a link");
+            let wt = d.path().join("wt");
+            repo_with_a_commit(b, &wt);
+            std::fs::remove_file(wt.join(".git/HEAD")).unwrap();
+            symlink(good.join(".git/HEAD"), wt.join(".git/HEAD")).unwrap();
+            assert_eq!(head_of(b, &wt), None, "HEAD a link");
+            std::fs::remove_file(wt.join(".git/HEAD")).unwrap();
+            eitri::fs::write(b, wt.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            std::fs::remove_file(wt.join(".git/refs/heads/main")).unwrap();
+            symlink(
+                good.join(".git/refs/heads/main"),
+                wt.join(".git/refs/heads/main"),
+            )
+            .unwrap();
+            assert_eq!(head_of(b, &wt), None, "the loose ref a link");
+            std::fs::remove_file(wt.join(".git/HEAD")).unwrap();
+            mkfifo(&wt.join(".git/HEAD"));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let p = wt.clone();
+            saman::spawn_thread("ratatoskr:snapshot", move |b| {
+                tx.send(head_of(b, &p)).unwrap()
+            })
+            .unwrap();
+            let got = rx
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("a FIFO at HEAD blocked the read");
+            assert_eq!(got, None);
+        })
         .unwrap();
-        assert_eq!(head_of(&wt), None, "the loose ref a link");
-        std::fs::remove_file(wt.join(".git/HEAD")).unwrap();
-        mkfifo(&wt.join(".git/HEAD"));
-        let (tx, rx) = std::sync::mpsc::channel();
-        let p = wt.clone();
-        saman::spawn_thread("ratatoskr:snapshot", move || tx.send(head_of(&p)).unwrap()).unwrap();
-        let got = rx
-            .recv_timeout(std::time::Duration::from_secs(60))
-            .expect("a FIFO at HEAD blocked the read");
-        assert_eq!(got, None);
     }
 
     /// Pattern D: a linked worktree's `.git` file is followed to its folder in the main repository: `HEAD` is read
     /// there and the branch's ref in the common folder, loose and then packed.
     #[test]
     fn head_of_reads_a_linked_worktree() {
-        let d = tempfile::tempdir().unwrap();
-        // git records the real path (`/private/var` on macOS), so the fixture lives there too
-        let root = std::fs::canonicalize(d.path()).unwrap();
-        let (main, wt) = (root.join("main"), root.join("wt"));
-        let one = repo_with_a_commit(&main);
-        fixture_git(
-            &main,
-            &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
-        );
-        assert!(wt.join(".git").is_file());
-        eitri::fs::write(wt.join("b.txt"), "b\n").unwrap();
-        fixture_git(&wt, &["add", "b.txt"]);
-        fixture_git(&wt, &["commit", "-q", "-m", "b"]);
-        let feat = fixture_git(&wt, &["rev-parse", "HEAD"]);
-        assert_ne!(feat, one);
-        assert_eq!(head_of(&wt).as_deref(), Some(feat.as_str()));
-        assert_eq!(head_of(&main).as_deref(), Some(one.as_str()));
-        fixture_git(&main, &["pack-refs", "--all"]);
-        assert_eq!(head_of(&wt).as_deref(), Some(feat.as_str()));
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            // git records the real path (`/private/var` on macOS), so the fixture lives there too
+            let root = std::fs::canonicalize(d.path()).unwrap();
+            let (main, wt) = (root.join("main"), root.join("wt"));
+            let one = repo_with_a_commit(b, &main);
+            fixture_git(
+                b,
+                &main,
+                &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
+            );
+            assert!(wt.join(".git").is_file());
+            eitri::fs::write(b, wt.join("b.txt"), "b\n").unwrap();
+            fixture_git(b, &wt, &["add", "b.txt"]);
+            fixture_git(b, &wt, &["commit", "-q", "-m", "b"]);
+            let feat = fixture_git(b, &wt, &["rev-parse", "HEAD"]);
+            assert_ne!(feat, one);
+            assert_eq!(head_of(b, &wt).as_deref(), Some(feat.as_str()));
+            assert_eq!(head_of(b, &main).as_deref(), Some(one.as_str()));
+            fixture_git(b, &main, &["pack-refs", "--all"]);
+            assert_eq!(head_of(b, &wt).as_deref(), Some(feat.as_str()));
+        })
+        .unwrap();
     }
 
     /// Pattern D: a worktree reached through a link (`/tmp` is `/private/tmp` on macOS) with a relative `gitdir` is
     /// still read: the link is in the path the hub was given, not in the `.git` file.
     #[test]
     fn head_of_reads_a_linked_worktree_given_through_a_link() {
-        let d = tempfile::tempdir().unwrap();
-        let (main, wt) = (d.path().join("main"), d.path().join("real/wt"));
-        std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
-        let one = repo_with_a_commit(&main);
-        fixture_git(
-            &main,
-            &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
-        );
-        let rel = std::fs::canonicalize(&main)
-            .unwrap()
-            .join(".git/worktrees/wt");
-        let up = pathdiff(&rel, &std::fs::canonicalize(&wt).unwrap());
-        eitri::fs::write(wt.join(".git"), format!("gitdir: {up}\n")).unwrap();
-        let link = d.path().join("link");
-        std::os::unix::fs::symlink(d.path().join("real"), &link).unwrap();
-        assert_eq!(head_of(&link.join("wt")).as_deref(), Some(one.as_str()));
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (main, wt) = (d.path().join("main"), d.path().join("real/wt"));
+            std::fs::create_dir_all(wt.parent().unwrap()).unwrap();
+            let one = repo_with_a_commit(b, &main);
+            fixture_git(
+                b,
+                &main,
+                &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
+            );
+            let rel = std::fs::canonicalize(&main)
+                .unwrap()
+                .join(".git/worktrees/wt");
+            let up = pathdiff(&rel, &std::fs::canonicalize(&wt).unwrap());
+            eitri::fs::write(b, wt.join(".git"), format!("gitdir: {up}\n")).unwrap();
+            let link = d.path().join("link");
+            std::os::unix::fs::symlink(d.path().join("real"), &link).unwrap();
+            assert_eq!(head_of(b, &link.join("wt")).as_deref(), Some(one.as_str()));
+        })
+        .unwrap();
     }
 
     /// `to` as a path relative to the folder `from`, both canonical.
@@ -1249,166 +1293,198 @@ mod tests {
     /// whose `HEAD` is text, `HEAD` naming a file outside `refs/` or through `..`, and a ref file holding text.
     #[test]
     fn head_of_keeps_only_an_object_id() {
-        let d = tempfile::tempdir().unwrap();
-        let notes = d.path().join("notes.txt");
-        eitri::fs::write(&notes, "a private note\n").unwrap();
-        let wt = d.path().join("wt");
-        std::fs::create_dir_all(&wt).unwrap();
-        eitri::fs::write(wt.join(".git"), format!("gitdir: {}\n", notes.display())).unwrap();
-        assert_eq!(head_of(&wt), None, "gitdir a text file");
-        let fake = d.path().join("fake");
-        std::fs::create_dir_all(&fake).unwrap();
-        std::fs::copy(&notes, fake.join("HEAD")).unwrap();
-        eitri::fs::write(wt.join(".git"), format!("gitdir: {}\n", fake.display())).unwrap();
-        assert_eq!(head_of(&wt), None, "HEAD text");
-        let r = d.path().join("r");
-        let one = repo_with_a_commit(&r);
-        // an object id where no ref may be, so only the name checks keep it out
-        eitri::fs::write(r.join(".git/sneaky"), format!("{one}\n")).unwrap();
-        eitri::fs::write(r.join(".git/refs/heads/text"), "a private note\n").unwrap();
-        for head in [
-            "ref: sneaky",
-            "ref: refs/../sneaky",
-            "ref: refs/heads/../../sneaky",
-            "ref: /etc/passwd",
-            "ref: refs/heads/text",
-            "0123abc",
-        ] {
-            eitri::fs::write(r.join(".git/HEAD"), format!("{head}\n")).unwrap();
-            assert_eq!(head_of(&r), None, "{head}");
-        }
-        eitri::fs::write(r.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        assert_eq!(head_of(&r).as_deref(), Some(one.as_str()), "the control");
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let notes = d.path().join("notes.txt");
+            eitri::fs::write(b, &notes, "a private note\n").unwrap();
+            let wt = d.path().join("wt");
+            std::fs::create_dir_all(&wt).unwrap();
+            eitri::fs::write(b, wt.join(".git"), format!("gitdir: {}\n", notes.display())).unwrap();
+            assert_eq!(head_of(b, &wt), None, "gitdir a text file");
+            let fake = d.path().join("fake");
+            std::fs::create_dir_all(&fake).unwrap();
+            std::fs::copy(&notes, fake.join("HEAD")).unwrap();
+            eitri::fs::write(b, wt.join(".git"), format!("gitdir: {}\n", fake.display())).unwrap();
+            assert_eq!(head_of(b, &wt), None, "HEAD text");
+            let r = d.path().join("r");
+            let one = repo_with_a_commit(b, &r);
+            // an object id where no ref may be, so only the name checks keep it out
+            eitri::fs::write(b, r.join(".git/sneaky"), format!("{one}\n")).unwrap();
+            eitri::fs::write(b, r.join(".git/refs/heads/text"), "a private note\n").unwrap();
+            for head in [
+                "ref: sneaky",
+                "ref: refs/../sneaky",
+                "ref: refs/heads/../../sneaky",
+                "ref: /etc/passwd",
+                "ref: refs/heads/text",
+                "0123abc",
+            ] {
+                eitri::fs::write(b, r.join(".git/HEAD"), format!("{head}\n")).unwrap();
+                assert_eq!(head_of(b, &r), None, "{head}");
+            }
+            eitri::fs::write(b, r.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            assert_eq!(head_of(b, &r).as_deref(), Some(one.as_str()), "the control");
+        })
+        .unwrap();
     }
 
     #[test]
     fn timeline_cap_with_nothing_finished_stops_with_a_notice() {
-        let d = tempfile::tempdir().unwrap();
-        let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
-        std::fs::create_dir_all(&wt).unwrap();
-        eitri::fs::write(wt.join("big"), noise(3, 60_000)).unwrap();
-        take(&root, &wt, "live", 1, &[]).unwrap();
-        let repos = vec![repo_of(&root, &wt)];
-        assert_eq!(prune(&repos, 1_000, &[]), Pruned::Stop);
-        let refs = git(
-            &repos[0],
-            None,
-            None,
-            &["for-each-ref", "--format=%(refname)"],
-        )
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            std::fs::create_dir_all(&wt).unwrap();
+            eitri::fs::write(b, wt.join("big"), noise(3, 60_000)).unwrap();
+            take(b, &root, &wt, "live", 1, &[]).unwrap();
+            let repos = vec![repo_of(&root, &wt)];
+            assert_eq!(prune(b, &repos, 1_000, &[]), Pruned::Stop);
+            let refs = git(
+                b,
+                &repos[0],
+                None,
+                None,
+                &["for-each-ref", "--format=%(refname)"],
+            )
+            .unwrap();
+            assert_eq!(refs, "refs/drgnx/s/live/1");
+        })
         .unwrap();
-        assert_eq!(refs, "refs/drgnx/s/live/1");
     }
 
     /// Pattern D: the tree taken before a write is held by a ref of its own until a step keeps it, then only the step's
     /// ref holds it; a finished session's held trees go with its refs at the cap.
     #[test]
     fn write_tree_before_is_held_until_its_step_keeps_it() {
-        let d = tempfile::tempdir().unwrap();
-        let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
-        std::fs::create_dir_all(&wt).unwrap();
-        eitri::fs::write(wt.join("a.txt"), "agent").unwrap();
-        let t = write_tree_before(&root, &wt, "s1").unwrap();
-        let repo = repo_of(&root, &wt);
-        let refs = || git(&repo, None, None, &["for-each-ref", "--format=%(refname)"]).unwrap();
-        assert_eq!(refs(), format!("refs/drgnx/write/s1/{t}"));
-        eitri::fs::write(wt.join("b.txt"), "next").unwrap();
-        put_write_tree(&root, &wt, "s1", 3, &t).unwrap();
-        assert_eq!(refs(), "refs/drgnx/s/s1/3");
-        assert_eq!(listing(&repo, &t), ["a.txt"], "taken before b.txt");
-        let held = write_tree_before(&root, &wt, "s1").unwrap();
-        assert_ne!(held, t);
-        // a cap of 0 bytes: every finished session's refs go (and the snapshots then stop)
-        prune(std::slice::from_ref(&repo), 0, &["s1".into()]);
-        assert_eq!(refs(), "");
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            std::fs::create_dir_all(&wt).unwrap();
+            eitri::fs::write(b, wt.join("a.txt"), "agent").unwrap();
+            let t = write_tree_before(b, &root, &wt, "s1").unwrap();
+            let repo = repo_of(&root, &wt);
+            let refs = || {
+                git(
+                    b,
+                    &repo,
+                    None,
+                    None,
+                    &["for-each-ref", "--format=%(refname)"],
+                )
+                .unwrap()
+            };
+            assert_eq!(refs(), format!("refs/drgnx/write/s1/{t}"));
+            eitri::fs::write(b, wt.join("b.txt"), "next").unwrap();
+            put_write_tree(b, &root, &wt, "s1", 3, &t).unwrap();
+            assert_eq!(refs(), "refs/drgnx/s/s1/3");
+            assert_eq!(listing(b, &repo, &t), ["a.txt"], "taken before b.txt");
+            let held = write_tree_before(b, &root, &wt, "s1").unwrap();
+            assert_ne!(held, t);
+            // a cap of 0 bytes: every finished session's refs go (and the snapshots then stop)
+            prune(b, std::slice::from_ref(&repo), 0, &["s1".into()]);
+            assert_eq!(refs(), "");
+        })
+        .unwrap();
     }
 
     /// The cost of the tree taken before a write, per write, with one file changed each time and the index warm.
     #[test]
     #[ignore = "timing: prints what the tree before a write costs"]
     fn write_tree_before_cost() {
-        for n in [100usize, 1_000, 10_000] {
-            let d = tempfile::tempdir().unwrap();
-            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
-            for i in 0..n {
-                let p = wt.join(format!("d{}/f{i}.txt", i / 100));
-                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-                eitri::fs::write(p, format!("line {i}\n")).unwrap();
+        saman::entry(|b| {
+            for n in [100usize, 1_000, 10_000] {
+                let d = tempfile::tempdir().unwrap();
+                let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+                for i in 0..n {
+                    let p = wt.join(format!("d{}/f{i}.txt", i / 100));
+                    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                    eitri::fs::write(b, p, format!("line {i}\n")).unwrap();
+                }
+                write_tree_before(b, &root, &wt, "s1").unwrap();
+                let runs = 20;
+                let t = crate::clock::real_now();
+                for i in 0..runs {
+                    eitri::fs::write(b, wt.join("d0/f0.txt"), format!("write {i}\n")).unwrap();
+                    write_tree_before(b, &root, &wt, "s1").unwrap();
+                }
+                let ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(runs);
+                annall::out_line(&format!(
+                    "COST tree before a write, {n} files: {ms:.2} ms per write"
+                ));
             }
-            write_tree_before(&root, &wt, "s1").unwrap();
-            let runs = 20;
-            let t = crate::clock::real_now();
-            for i in 0..runs {
-                eitri::fs::write(wt.join("d0/f0.txt"), format!("write {i}\n")).unwrap();
-                write_tree_before(&root, &wt, "s1").unwrap();
-            }
-            let ms = t.elapsed().as_secs_f64() * 1000.0 / f64::from(runs);
-            annall::out_line(&format!(
-                "COST tree before a write, {n} files: {ms:.2} ms per write"
-            ));
-        }
+        })
+        .unwrap();
     }
 
     /// Pattern D: an added, a modified, a deleted file and a mode change, each with both sides' git modes, read in
     /// the shadow repository only; and the nearest snapshot at or below a step.
     #[test]
     fn changed_reports_add_modify_delete_and_modes() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = tempfile::tempdir().unwrap();
-        let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
-        std::fs::create_dir_all(&wt).unwrap();
-        eitri::fs::write(wt.join("edit.txt"), "one").unwrap();
-        eitri::fs::write(wt.join("gone.txt"), "x").unwrap();
-        eitri::fs::write(wt.join("run.sh"), "echo").unwrap();
-        let t1 = take(&root, &wt, "s1", 1, &[]).unwrap();
-        eitri::fs::write(wt.join("edit.txt"), "two").unwrap();
-        std::fs::remove_file(wt.join("gone.txt")).unwrap();
-        eitri::fs::write(wt.join("new.txt"), "n").unwrap();
-        std::fs::set_permissions(wt.join("run.sh"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
-        std::os::unix::fs::symlink("edit.txt", wt.join("link")).unwrap();
-        let t3 = take(&root, &wt, "s1", 3, &[]).unwrap();
-        let mut got = changed(&root, &wt, &t1, &t3).unwrap();
-        got.sort_by(|a, b| a.path.cmp(&b.path));
-        let modes: Vec<(&str, u32, u32, bool)> = got
-            .iter()
-            .map(|c| {
-                (
-                    c.path.to_str().unwrap(),
-                    c.from_mode,
-                    c.to_mode,
-                    c.to_blob.is_some(),
+        saman::entry(|b2| {
+            use std::os::unix::fs::PermissionsExt;
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            std::fs::create_dir_all(&wt).unwrap();
+            eitri::fs::write(b2, wt.join("edit.txt"), "one").unwrap();
+            eitri::fs::write(b2, wt.join("gone.txt"), "x").unwrap();
+            eitri::fs::write(b2, wt.join("run.sh"), "echo").unwrap();
+            let t1 = take(b2, &root, &wt, "s1", 1, &[]).unwrap();
+            eitri::fs::write(b2, wt.join("edit.txt"), "two").unwrap();
+            std::fs::remove_file(wt.join("gone.txt")).unwrap();
+            eitri::fs::write(b2, wt.join("new.txt"), "n").unwrap();
+            std::fs::set_permissions(wt.join("run.sh"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            std::os::unix::fs::symlink("edit.txt", wt.join("link")).unwrap();
+            let t3 = take(b2, &root, &wt, "s1", 3, &[]).unwrap();
+            let mut got = changed(b2, &root, &wt, &t1, &t3).unwrap();
+            got.sort_by(|a, b| a.path.cmp(&b.path));
+            let modes: Vec<(&str, u32, u32, bool)> = got
+                .iter()
+                .map(|c| {
+                    (
+                        c.path.to_str().unwrap(),
+                        c.from_mode,
+                        c.to_mode,
+                        c.to_blob.is_some(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                modes,
+                [
+                    ("edit.txt", 0o100644, 0o100644, true),
+                    ("gone.txt", 0o100644, 0, false),
+                    ("link", 0, 0o120000, true),
+                    ("new.txt", 0, 0o100644, true),
+                    ("run.sh", 0o100644, 0o100755, true),
+                ]
+            );
+            let edit = got
+                .iter()
+                .find(|c| c.path == Path::new("edit.txt"))
+                .unwrap();
+            assert_eq!(
+                blob(b2, &root, &wt, &t3, "edit.txt").unwrap(),
+                git_bytes(
+                    b2,
+                    &repo_of(&root, &wt),
+                    None,
+                    None,
+                    &["cat-file", "blob", edit.to_blob.as_deref().unwrap()]
                 )
-            })
-            .collect();
-        assert_eq!(
-            modes,
-            [
-                ("edit.txt", 0o100644, 0o100644, true),
-                ("gone.txt", 0o100644, 0, false),
-                ("link", 0, 0o120000, true),
-                ("new.txt", 0, 0o100644, true),
-                ("run.sh", 0o100644, 0o100755, true),
-            ]
-        );
-        let edit = got
-            .iter()
-            .find(|c| c.path == Path::new("edit.txt"))
-            .unwrap();
-        assert_eq!(
-            blob(&root, &wt, &t3, "edit.txt").unwrap(),
-            git_bytes(
-                &repo_of(&root, &wt),
-                None,
-                None,
-                &["cat-file", "blob", edit.to_blob.as_deref().unwrap()]
-            )
-            .unwrap()
-        );
-        // the nearest snapshot at or below a step: 2 has none of its own
-        assert_eq!(tree_at(&root, &wt, "s1", 2).as_deref(), Some(t1.as_str()));
-        assert_eq!(tree_at(&root, &wt, "s1", 3).as_deref(), Some(t3.as_str()));
-        assert_eq!(tree_at(&root, &wt, "s1", 0), None);
-        assert_eq!(tree_at(&root, &wt, "s2", 3), None);
+                .unwrap()
+            );
+            // the nearest snapshot at or below a step: 2 has none of its own
+            assert_eq!(
+                tree_at(b2, &root, &wt, "s1", 2).as_deref(),
+                Some(t1.as_str())
+            );
+            assert_eq!(
+                tree_at(b2, &root, &wt, "s1", 3).as_deref(),
+                Some(t3.as_str())
+            );
+            assert_eq!(tree_at(b2, &root, &wt, "s1", 0), None);
+            assert_eq!(tree_at(b2, &root, &wt, "s2", 3), None);
+        })
+        .unwrap();
     }
 }

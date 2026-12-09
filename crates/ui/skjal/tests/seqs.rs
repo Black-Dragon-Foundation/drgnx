@@ -82,6 +82,7 @@ fn two_documents_of_one_writer_never_draw_the_same_number() {
 
 #[test]
 fn a_restart_numbers_above_the_journals_of_documents_it_did_not_open() {
+    saman::entry(|b| {
     let sb = raun::Sandbox::new();
     let root = sb.home().join("journals");
     let (a, c) = (file(&sb, "a.txt", "aa"), file(&sb, "c.txt", "cc"));
@@ -112,7 +113,7 @@ fn a_restart_numbers_above_the_journals_of_documents_it_did_not_open() {
         .max()
         .expect("events");
     let mut docs = Docs::new();
-    docs.insert(Document::restore(&root, ia, Some(&a)).expect("replays"));
+    docs.insert(Document::restore(b, &root, ia, Some(&a)).expect("replays"));
     docs.get_mut(ia)
         .expect("a")
         .edit(ME, ins(0, ">"))
@@ -123,6 +124,7 @@ fn a_restart_numbers_above_the_journals_of_documents_it_did_not_open() {
         newest > top,
         "the new number {newest} is above every number the journals hold ({top}), also document c's"
     );
+}).unwrap();
 }
 
 #[test]

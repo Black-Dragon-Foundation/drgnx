@@ -15,10 +15,10 @@ fn p(s: &str) -> PathBuf {
 fn ingest_dir_takes_the_given_cause() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let mut st = store(&dir.path().join("store"));
+        let mut st = store(b, &dir.path().join("store"));
         let ada = person(&mut st, "ada");
         let s = st.trunk("main").unwrap();
-        put(&mut st, s, ada, "a.rs", b"one\n", false);
+        put(b, &mut st, s, ada, "a.rs", b"one\n", false);
         let root = dir.path().join("work");
         let w = bru::materialise(b, &mut st, s, &root).expect("a materialise");
         eitri::fs::write(b, root.join("a.rs"), b"one\ntwo\n").unwrap();
@@ -47,11 +47,12 @@ fn ingest_dir_takes_the_given_cause() {
 fn ingest_formatter_then_snapshot_roundtrips() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let mut st = store(&dir.path().join("store"));
+        let mut st = store(b, &dir.path().join("store"));
         let ada = person(&mut st, "ada");
         let s = st.trunk("main").unwrap();
-        put(&mut st, s, ada, "a.rs", b"fn main(){\n  x()\n}\n", false);
+        put(b, &mut st, s, ada, "a.rs", b"fn main(){\n  x()\n}\n", false);
         put(
+            b,
             &mut st,
             s,
             ada,
@@ -98,7 +99,7 @@ fn ingest_formatter_then_snapshot_roundtrips() {
         .map(|(k, v)| (k.to_string(), v))
         .collect();
         assert_eq!(tree_files(&r, c), on_disk);
-        assert_eq!(files(&mut st, s), on_disk);
+        assert_eq!(files(b, &mut st, s), on_disk);
     })
     .unwrap();
 }
@@ -107,18 +108,26 @@ fn ingest_formatter_then_snapshot_roundtrips() {
 fn ingest_pull_adds_each_change_once() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let mut st1 = store(&dir.path().join("store1"));
+        let mut st1 = store(b, &dir.path().join("store1"));
         let ada = person(&mut st1, "ada");
         let s1 = st1.trunk("main").unwrap();
-        let f1 = put(&mut st1, s1, ada, "f1.txt", b"alpha\nbeta\ngamma\n", false);
-        put(&mut st1, s1, ada, "f2.txt", b"x", false);
+        let f1 = put(
+            b,
+            &mut st1,
+            s1,
+            ada,
+            "f1.txt",
+            b"alpha\nbeta\ngamma\n",
+            false,
+        );
+        put(b, &mut st1, s1, ada, "f2.txt", b"x", false);
         let r = repo(&dir.path().join("repo"));
         let c1 = bru::snapshot(b, &r, &mut st1, s1, None, "c1").unwrap();
-        let parents = tip(&mut st1, s1, f1);
-        insert(&mut st1, s1, ada, f1, 6, "BETA-", parents);
+        let parents = tip(b, &mut st1, s1, f1);
+        insert(b, &mut st1, s1, ada, f1, 6, "BETA-", parents);
         let c2 = bru::snapshot(b, &r, &mut st1, s1, Some(c1), "c2").unwrap();
 
-        let mut st2 = store(&dir.path().join("store2"));
+        let mut st2 = store(b, &dir.path().join("store2"));
         let s2 = st2.trunk("main").unwrap();
         let first = bru::ingest_commit(b, &mut st2, s2, &r, c1).unwrap();
         assert_eq!(first.files, 2);
@@ -133,7 +142,7 @@ fn ingest_pull_adds_each_change_once() {
         assert_eq!((pull.files, pull.events), (1, 1), "one file, one insert");
         let pull_again = bru::ingest_commit(b, &mut st2, s2, &r, c2).unwrap();
         assert_eq!((pull_again.files, pull_again.events), (0, 0));
-        assert_eq!(files(&mut st2, s2), tree_files(&r, c2));
+        assert_eq!(files(b, &mut st2, s2), tree_files(&r, c2));
         // the writer is the commit
         let last = st2.events(b, s2, None, &skra::Version::default()).unwrap();
         let w = last.last().expect("events").id.writer;
@@ -148,11 +157,11 @@ fn ingest_pull_adds_each_change_once() {
 fn a_utf8_file_rewritten_as_latin1_becomes_bytes_without_loss() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let mut st = store(&dir.path().join("store"));
+        let mut st = store(b, &dir.path().join("store"));
         let ada = person(&mut st, "ada");
         let s = st.trunk("main").unwrap();
-        let doc = put(&mut st, s, ada, "c.txt", "caf\u{e9}\n".as_bytes(), false);
-        put(&mut st, s, ada, "keep.txt", b"keep", false);
+        let doc = put(b, &mut st, s, ada, "c.txt", "caf\u{e9}\n".as_bytes(), false);
+        put(b, &mut st, s, ada, "keep.txt", b"keep", false);
         let root = dir.path().join("work");
         let w = bru::materialise(b, &mut st, s, &root).unwrap();
         assert_eq!(
@@ -176,11 +185,11 @@ fn a_utf8_file_rewritten_as_latin1_becomes_bytes_without_loss() {
         )
         .unwrap();
         assert_eq!(got.became_bytes, vec![p("c.txt")]);
-        assert_eq!(text(&mut st, s, "c.txt"), latin1);
+        assert_eq!(text(b, &mut st, s, "c.txt"), latin1);
         let now = st.paths(b, s).unwrap()[&p("c.txt")];
         assert_ne!(now, doc, "a new document holds the bytes");
         assert!(st.doc_is_bytes(b, s, now).unwrap());
-        assert_eq!(text(&mut st, s, "keep.txt"), b"keep");
+        assert_eq!(text(b, &mut st, s, "keep.txt"), b"keep");
         // the bytes come back to disk as they are
         bru::materialise(b, &mut st, s, &root).unwrap();
         assert_eq!(std::fs::read(root.join("c.txt")).unwrap(), latin1);
@@ -192,19 +201,19 @@ fn a_utf8_file_rewritten_as_latin1_becomes_bytes_without_loss() {
 fn materialise_writes_only_changed_files() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let mut st = store(&dir.path().join("store"));
+        let mut st = store(b, &dir.path().join("store"));
         let ada = person(&mut st, "ada");
         let s = st.trunk("main").unwrap();
-        let a = put(&mut st, s, ada, "a.txt", b"aaa", false);
-        put(&mut st, s, ada, "d/b.txt", b"bbb", false);
-        let c = put(&mut st, s, ada, "c.txt", b"ccc", false);
+        let a = put(b, &mut st, s, ada, "a.txt", b"aaa", false);
+        put(b, &mut st, s, ada, "d/b.txt", b"bbb", false);
+        let c = put(b, &mut st, s, ada, "c.txt", b"ccc", false);
         let root = dir.path().join("work");
         let first = bru::materialise(b, &mut st, s, &root).unwrap();
         assert_eq!((first.files, first.removed), (3, 0));
         let ino = |n: &str| std::fs::metadata(root.join(n)).unwrap().ino();
         let (ia, ib, ic) = (ino("a.txt"), ino("d/b.txt"), ino("c.txt"));
-        let parents = tip(&mut st, s, a);
-        insert(&mut st, s, ada, a, 3, "!", parents);
+        let parents = tip(b, &mut st, s, a);
+        insert(b, &mut st, s, ada, a, 3, "!", parents);
         let second = bru::materialise(b, &mut st, s, &root).unwrap();
         assert_eq!((second.files, second.removed), (1, 0));
         assert_eq!(std::fs::read(root.join("a.txt")).unwrap(), b"aaa!");
@@ -215,7 +224,7 @@ fn materialise_writes_only_changed_files() {
             "the others were not touched"
         );
         // a removed document goes from disk
-        remove(&mut st, s, ada, c);
+        remove(b, &mut st, s, ada, c);
         let third = bru::materialise(b, &mut st, s, &root).unwrap();
         assert_eq!((third.files, third.removed), (0, 1));
         assert!(!root.join("c.txt").exists());
@@ -228,11 +237,11 @@ fn materialise_writes_only_changed_files() {
 fn materialise_twice_is_materialise_once() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let mut st = store(&dir.path().join("store"));
+        let mut st = store(b, &dir.path().join("store"));
         let ada = person(&mut st, "ada");
         let s = st.trunk("main").unwrap();
-        put(&mut st, s, ada, "a.txt", b"aaa", false);
-        put(&mut st, s, ada, "bin.dat", b"\x00\xe9\xff", true);
+        put(b, &mut st, s, ada, "a.txt", b"aaa", false);
+        put(b, &mut st, s, ada, "bin.dat", b"\x00\xe9\xff", true);
         let root = dir.path().join("work");
         let once = bru::materialise(b, &mut st, s, &root).unwrap();
         assert_eq!(once.files, 2);
@@ -252,18 +261,27 @@ fn materialise_twice_is_materialise_once() {
 fn ingest_during_typing_loses_no_keystroke() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let mut st = store(&dir.path().join("store"));
+        let mut st = store(b, &dir.path().join("store"));
         let ada = person(&mut st, "ada");
         let s = st.trunk("main").unwrap();
         let base: String = (0..60).map(|k| format!("line {k:02}\n")).collect();
-        let doc = put(&mut st, s, ada, "code.rs", base.as_bytes(), false);
+        let doc = put(b, &mut st, s, ada, "code.rs", base.as_bytes(), false);
         let root = dir.path().join("work");
         // the stream is materialised at V
         let v = bru::materialise(b, &mut st, s, &root).unwrap().at;
         // the user types 50 events after V, each at the start of a line of V's text
         let mut parents = st.doc_at(b, s, doc, &v).unwrap().parents;
         for k in 0..50 {
-            let id = insert(&mut st, s, ada, doc, 13 * k, &format!("[u{k:02}]"), parents);
+            let id = insert(
+                b,
+                &mut st,
+                s,
+                ada,
+                doc,
+                13 * k,
+                &format!("[u{k:02}]"),
+                parents,
+            );
             parents = vec![id];
         }
         // a formatter rewrites the file from V's text
@@ -294,7 +312,7 @@ fn ingest_during_typing_loses_no_keystroke() {
             })
             .collect();
         assert_eq!(
-            String::from_utf8(text(&mut st, s, "code.rs")).unwrap(),
+            String::from_utf8(text(b, &mut st, s, "code.rs")).unwrap(),
             want,
             "every keystroke and every formatter change is there"
         );

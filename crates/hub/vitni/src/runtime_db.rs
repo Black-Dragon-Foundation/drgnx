@@ -304,9 +304,12 @@ mod tests {
     /// again at the newest, with the session row's columns.
     #[test]
     fn a_runtime_db_at_6_is_rebuilt_with_a_backup() {
-        for found in ["6", "99"] {
-            check_reset(found);
-        }
+        saman::entry(|b| {
+            for found in ["6", "99"] {
+                check_reset(b, found);
+            }
+        })
+        .unwrap();
     }
 
     fn check_reset(b: &saman::Blocking, found: &str) {
@@ -968,9 +971,9 @@ mod tests {
         let path = dir.path().to_path_buf();
         let opener = {
             let clock = clock.clone();
-            saman::spawn_thread("busy-open", move |_b| {
+            saman::spawn_thread("busy-open", move |b| {
                 stund::set_thread_clock(Some(std::sync::Arc::new(clock)));
-                open(&path).err()
+                open(b, &path).err()
             })
             .unwrap()
         };

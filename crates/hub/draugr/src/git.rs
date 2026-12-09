@@ -780,64 +780,68 @@ mod tests {
 
     #[test]
     fn macos_devdir_from_the_link() {
-        use std::os::unix::fs::{PermissionsExt, lchown, symlink};
-        if !is_root() {
-            tracing::warn!("macos_devdir_from_the_link: needs uid 0; skipped");
-            return;
-        }
-        let (top, link, git) = devdir_fixture();
-        // The control: the Command Line Tools layout passes, and the git is the one under the developer dir.
-        assert_eq!(git_from_xcode_link(&link).unwrap().path, git);
+        saman::entry(|b| {
+            use std::os::unix::fs::{PermissionsExt, lchown, symlink};
+            if !is_root() {
+                tracing::warn!("macos_devdir_from_the_link: needs uid 0; skipped");
+                return;
+            }
+            let (top, link, git) = devdir_fixture();
+            // The control: the Command Line Tools layout passes, and the git is the one under the developer dir.
+            assert_eq!(git_from_xcode_link(b, &link).unwrap().path, git);
 
-        // Xcode under an admin-writable /Applications: the developer dir's parent is group-writable.
-        let dev = top.path().join("dev");
-        std::fs::set_permissions(&dev, std::fs::Permissions::from_mode(0o775)).unwrap();
-        assert!(matches!(
-            git_from_xcode_link(&link),
-            Err(FsError::Untrusted { .. })
-        ));
-        std::fs::set_permissions(&dev, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // Xcode under an admin-writable /Applications: the developer dir's parent is group-writable.
+            let dev = top.path().join("dev");
+            std::fs::set_permissions(&dev, std::fs::Permissions::from_mode(0o775)).unwrap();
+            assert!(matches!(
+                git_from_xcode_link(b, &link),
+                Err(FsError::Untrusted { .. })
+            ));
+            std::fs::set_permissions(&dev, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        // A link someone else owns.
-        lchown(&link, Some(65534), None).unwrap();
-        assert!(matches!(
-            git_from_xcode_link(&link),
-            Err(FsError::Untrusted { .. })
-        ));
-        lchown(&link, Some(0), None).unwrap();
+            // A link someone else owns.
+            lchown(&link, Some(65534), None).unwrap();
+            assert!(matches!(
+                git_from_xcode_link(b, &link),
+                Err(FsError::Untrusted { .. })
+            ));
+            lchown(&link, Some(0), None).unwrap();
 
-        // A link in a directory someone else can write.
-        let db = link.parent().unwrap();
-        std::fs::set_permissions(db, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(matches!(
-            git_from_xcode_link(&link),
-            Err(FsError::Untrusted { .. })
-        ));
-        std::fs::set_permissions(db, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // A link in a directory someone else can write.
+            let db = link.parent().unwrap();
+            std::fs::set_permissions(db, std::fs::Permissions::from_mode(0o777)).unwrap();
+            assert!(matches!(
+                git_from_xcode_link(b, &link),
+                Err(FsError::Untrusted { .. })
+            ));
+            std::fs::set_permissions(db, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        // Not a link, or a relative or `..` target.
-        let plain = db.join("plain");
-        std::fs::create_dir(&plain).unwrap();
-        assert!(git_from_xcode_link(&plain).is_err());
-        for target in ["dev", "/var/lib/../lib/x"] {
-            let l = db.join("other");
-            std::fs::remove_file(&l)
-                .or_else(|e| match e.kind() {
-                    std::io::ErrorKind::NotFound => Ok(()),
-                    _ => Err(e),
-                })
-                .unwrap();
-            symlink(target, &l).unwrap();
-            assert!(
-                matches!(git_from_xcode_link(&l), Err(FsError::Untrusted { .. })),
-                "{target}"
-            );
-        }
-        assert_eq!(git_from_xcode_link(&link).unwrap().path, git);
+            // Not a link, or a relative or `..` target.
+            let plain = db.join("plain");
+            std::fs::create_dir(&plain).unwrap();
+            assert!(git_from_xcode_link(b, &plain).is_err());
+            for target in ["dev", "/var/lib/../lib/x"] {
+                let l = db.join("other");
+                std::fs::remove_file(&l)
+                    .or_else(|e| match e.kind() {
+                        std::io::ErrorKind::NotFound => Ok(()),
+                        _ => Err(e),
+                    })
+                    .unwrap();
+                symlink(target, &l).unwrap();
+                assert!(
+                    matches!(git_from_xcode_link(b, &l), Err(FsError::Untrusted { .. })),
+                    "{target}"
+                );
+            }
+            assert_eq!(git_from_xcode_link(b, &link).unwrap().path, git);
+        })
+        .unwrap();
     }
 
     #[test]
     fn the_active_developer_dir_is_the_links_even_where_its_git_is_refused() {
+        saman::entry(|b| {
         use std::os::unix::fs::{PermissionsExt, symlink};
         if !is_root() {
             tracing::warn!(
@@ -847,19 +851,20 @@ mod tests {
         }
         let (top, link, _) = devdir_fixture();
         let dev = top.path().join("dev");
-        assert_eq!(developer_dir_from_link(&link).unwrap(), dev);
+        assert_eq!(developer_dir_from_link(b, &link).unwrap(), dev);
         // Xcode under an admin-writable /Applications: its git is refused, but it is still the selected developer dir
         // (what a sandbox profile reads)
         std::fs::set_permissions(&dev, std::fs::Permissions::from_mode(0o775)).unwrap();
-        assert!(git_from_xcode_link(&link).is_err());
-        assert_eq!(developer_dir_from_link(&link).unwrap(), dev);
+        assert!(git_from_xcode_link(b, &link).is_err());
+        assert_eq!(developer_dir_from_link(b, &link).unwrap(), dev);
         // a relative target is no developer dir
         let l = link.parent().unwrap().join("rel");
         symlink("dev", &l).unwrap();
         assert!(matches!(
-            developer_dir_from_link(&l),
+            developer_dir_from_link(b, &l),
             Err(FsError::Untrusted { .. })
         ));
+    }).unwrap();
     }
 
     fn is_root() -> bool {

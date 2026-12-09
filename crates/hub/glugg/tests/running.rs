@@ -31,7 +31,7 @@ impl Hub {
             winsize(40, 4, (0, 0)),
         )
         .unwrap();
-        let t = saman::spawn_thread("hub-loop", move || {
+        let t = saman::spawn_thread("hub-loop", move |_b| {
             let w = Worker::new(&Opts::default()).expect("engine");
             run(w, pty, Some(ctl), None)
         })
@@ -176,7 +176,7 @@ fn the_socket_is_private_and_another_uid_is_dropped() {
         winsize(40, 4, (0, 0)),
     )
     .unwrap();
-    let t = saman::spawn_thread("path-loop", move || {
+    let t = saman::spawn_thread("path-loop", move |_b| {
         let w = Worker::new(&Opts::default()).expect("engine");
         run(w, pty, None, Some(l))
     })

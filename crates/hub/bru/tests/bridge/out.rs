@@ -39,17 +39,17 @@ fn ref_names(r: &gix::Repository) -> Vec<String> {
 fn snapshot_tree_equals_stream() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let mut st = store(&dir.path().join("store"));
+        let mut st = store(b, &dir.path().join("store"));
         let w = person(&mut st, "ada");
         let s = st.trunk("main").unwrap();
         for i in 0..200 {
             let path = format!("d{}/e{}/f{i}.txt", i % 7, i % 3);
             let content = format!("file {i}\nline two of {i}\n{}", "x".repeat(i));
-            put(&mut st, s, w, &path, content.as_bytes(), false);
+            put(b, &mut st, s, w, &path, content.as_bytes(), false);
         }
         let r = repo(&dir.path().join("repo"));
         let c = bru::snapshot(b, &r, &mut st, s, None, "snapshot").expect("a snapshot");
-        let want = files(&mut st, s);
+        let want = files(b, &mut st, s);
         assert_eq!(want.len(), 200);
         assert_eq!(tree_files(&r, c), want);
         assert!(
@@ -64,13 +64,21 @@ fn snapshot_tree_equals_stream() {
 fn roundtrip_keeps_crlf_and_latin1() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let mut st = store(&dir.path().join("store"));
+        let mut st = store(b, &dir.path().join("store"));
         let w = person(&mut st, "ada");
         let s = st.trunk("main").unwrap();
         let latin1: &[u8] = b"caf\xe9 \x00\xff end";
-        put(&mut st, s, w, "dos.txt", b"one\r\ntwo\r\n\r\nthree", false);
-        put(&mut st, s, w, "latin1.bin", latin1, true);
-        put(&mut st, s, w, "empty.txt", b"", false);
+        put(
+            b,
+            &mut st,
+            s,
+            w,
+            "dos.txt",
+            b"one\r\ntwo\r\n\r\nthree",
+            false,
+        );
+        put(b, &mut st, s, w, "latin1.bin", latin1, true);
+        put(b, &mut st, s, w, "empty.txt", b"", false);
         let r = repo(&dir.path().join("repo"));
         let c = bru::snapshot(b, &r, &mut st, s, None, "out").unwrap();
         let out = tree_files(&r, c);
@@ -78,12 +86,12 @@ fn roundtrip_keeps_crlf_and_latin1() {
         assert_eq!(out["latin1.bin"], latin1);
         assert_eq!(out["empty.txt"], b"");
         // and back in, into a stream of its own
-        let mut st2 = store(&dir.path().join("store2"));
+        let mut st2 = store(b, &dir.path().join("store2"));
         let s2 = st2.trunk("main").unwrap();
         bru::ingest_commit(b, &mut st2, s2, &r, c).expect("an ingest");
-        assert_eq!(text(&mut st2, s2, "dos.txt"), b"one\r\ntwo\r\n\r\nthree");
-        assert_eq!(text(&mut st2, s2, "latin1.bin"), latin1);
-        assert_eq!(text(&mut st2, s2, "empty.txt"), b"");
+        assert_eq!(text(b, &mut st2, s2, "dos.txt"), b"one\r\ntwo\r\n\r\nthree");
+        assert_eq!(text(b, &mut st2, s2, "latin1.bin"), latin1);
+        assert_eq!(text(b, &mut st2, s2, "empty.txt"), b"");
     })
     .unwrap();
 }
@@ -92,17 +100,17 @@ fn roundtrip_keeps_crlf_and_latin1() {
 fn mirror_writes_only_stream_refs() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let mut st = store(&dir.path().join("store"));
+        let mut st = store(b, &dir.path().join("store"));
         let w = person(&mut st, "ada");
         let s = st.trunk("main").unwrap();
-        put(&mut st, s, w, "a.txt", b"a", false);
+        put(b, &mut st, s, w, "a.txt", b"a", false);
         let r = repo(&dir.path().join("repo"));
         let c = bru::mirror(b, &r, &mut st, s, "task-1").expect("a mirror");
         let r1 = r.find_reference("refs/heads/stream/task-1").unwrap();
         assert_eq!(r1.id().detach(), c);
         assert_eq!(tree_files(&r, c)["a.txt"], b"a");
         // a second mirror after an edit chains onto the first
-        put(&mut st, s, w, "b.txt", b"b", false);
+        put(b, &mut st, s, w, "b.txt", b"b", false);
         let c2 = bru::mirror(b, &r, &mut st, s, "task-1").unwrap();
         assert_ne!(c, c2);
         let parents: Vec<_> = r
@@ -134,13 +142,13 @@ fn mirror_writes_only_stream_refs() {
 fn mirror_is_never_pushed_to_a_remote_not_named() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
-        let mut st = store(&dir.path().join("store"));
+        let mut st = store(b, &dir.path().join("store"));
         let w = person(&mut st, "ada");
         let s = st.trunk("main").unwrap();
-        put(&mut st, s, w, "a.txt", b"a", false);
+        put(b, &mut st, s, w, "a.txt", b"a", false);
         let r = repo(&dir.path().join("repo"));
-        let r = add_remote(&r, "a", &dir.path().join("a.git"));
-        let r = add_remote(&r, "b", &dir.path().join("b.git"));
+        let r = add_remote(b, &r, "a", &dir.path().join("a.git"));
+        let r = add_remote(b, &r, "b", &dir.path().join("b.git"));
         bru::mirror(b, &r, &mut st, s, "t1").unwrap();
         let remote_has = |n: &str| {
             let bare = gix::open(dir.path().join(format!("{n}.git"))).unwrap();
@@ -172,12 +180,12 @@ fn mirror_is_never_pushed_to_a_remote_not_named() {
 fn a_push_runs_the_repos_leak_check_first() {
     saman::entry(|b| {
     let dir = tempfile::tempdir().unwrap();
-    let mut st = store(&dir.path().join("store"));
+    let mut st = store(b, &dir.path().join("store"));
     let w = person(&mut st, "ada");
     let s = st.trunk("main").unwrap();
-    put(&mut st, s, w, "a.txt", b"a", false);
+    put(b, &mut st, s, w, "a.txt", b"a", false);
     let r = repo(&dir.path().join("repo"));
-    let r = add_remote(&r, "origin", &dir.path().join("o.git"));
+    let r = add_remote(b, &r, "origin", &dir.path().join("o.git"));
     let c = bru::mirror(b, &r, &mut st, s, "t1").unwrap();
     let marker = dir.path().join("hook-ran");
     let hook = r.git_dir().join("hooks").join("pre-commit");

@@ -235,27 +235,32 @@ mod tests {
     /// file that is still closing is bounded by that timeout and is not tested by a race).
     #[test]
     fn an_open_after_the_last_connection_closed_never_sees_a_lock() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("r.db");
-        let spec = || StoreSpec {
-            path: file.clone(),
-            mode: Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: true,
-            },
-            schema: Some(&R),
-        };
-        for round in 0..200 {
-            let (store, h) = crate::Store::spawn(spec()).unwrap();
-            saman::block_on_current(h.write(|c| Ok(c.execute("insert into t values (1)", [])?)))
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("r.db");
+            let spec = || StoreSpec {
+                path: file.clone(),
+                mode: Mode::ReadWrite {
+                    file_mode: 0o600,
+                    synchronous_full: true,
+                },
+                schema: Some(&R),
+            };
+            for round in 0..200 {
+                let (store, h) = crate::Store::spawn(b, spec()).unwrap();
+                saman::block_on_current(
+                    h.write(|c| Ok(c.execute("insert into t values (1)", [])?)),
+                )
                 .unwrap();
-            drop(h);
-            // stopped and joined: its thread closed the connection (checkpoint, WAL removed) before we open
-            store.shutdown();
-            if let Err(e) = open_store(&spec()) {
-                panic!("round {round}: the open failed: {e}");
+                drop(h);
+                // stopped and joined: its thread closed the connection (checkpoint, WAL removed) before we open
+                store.shutdown();
+                if let Err(e) = open_store(b, &spec()) {
+                    panic!("round {round}: the open failed: {e}");
+                }
             }
-        }
+        })
+        .unwrap();
     }
 
     /// A file another connection holds past the open's wait is the typed `Busy` error that names the store and the wait,
@@ -263,31 +268,34 @@ mod tests {
     /// connection with a write open, in this test's own thread, so no step waits on a clock but SQLite's own bound.
     #[test]
     fn a_held_file_past_the_wait_is_the_typed_busy_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("r.db");
-        let holder = Connection::open(&file).unwrap();
-        holder
-            .execute_batch("pragma journal_mode=wal; begin immediate; create table held(x);")
-            .unwrap();
-        let spec = StoreSpec {
-            path: file.clone(),
-            mode: Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: true,
-            },
-            schema: Some(&R),
-        };
-        let wait = Duration::from_millis(100);
-        let err = open_store_within(&spec, wait).unwrap_err();
-        assert!(
-            matches!(&err, Error::Busy { store, waited } if store == "r.db" && *waited == wait),
-            "{err:?}"
-        );
-        assert!(crate::is_busy(&err), "a busy open reads as busy");
-        // the holder lets go: the same open now works
-        holder.execute_batch("rollback").unwrap();
-        drop(holder);
-        assert!(open_store_within(&spec, wait).is_ok());
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("r.db");
+            let holder = Connection::open(&file).unwrap();
+            holder
+                .execute_batch("pragma journal_mode=wal; begin immediate; create table held(x);")
+                .unwrap();
+            let spec = StoreSpec {
+                path: file.clone(),
+                mode: Mode::ReadWrite {
+                    file_mode: 0o600,
+                    synchronous_full: true,
+                },
+                schema: Some(&R),
+            };
+            let wait = Duration::from_millis(100);
+            let err = open_store_within(b, &spec, wait).unwrap_err();
+            assert!(
+                matches!(&err, Error::Busy { store, waited } if store == "r.db" && *waited == wait),
+                "{err:?}"
+            );
+            assert!(crate::is_busy(&err), "a busy open reads as busy");
+            // the holder lets go: the same open now works
+            holder.execute_batch("rollback").unwrap();
+            drop(holder);
+            assert!(open_store_within(b, &spec, wait).is_ok());
+        })
+        .unwrap();
     }
 
     /// The open's 5 s wait is `stund`'s: on a `Manual` clock the open of a held file ends with the typed `Busy` when the
@@ -311,9 +319,9 @@ mod tests {
         let clock = stund::Manual::default();
         let opener = {
             let clock = clock.clone();
-            saman::spawn_thread("busy-open", move || {
+            saman::spawn_thread("busy-open", move |b| {
                 stund::set_thread_clock(Some(std::sync::Arc::new(clock)));
-                open_store(&spec).unwrap_err()
+                open_store(b, &spec).unwrap_err()
             })
             .unwrap()
         };
@@ -331,36 +339,39 @@ mod tests {
 
     #[test]
     fn read_write_existing_never_creates_or_migrates() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("work.db");
-        // Missing: refused, and nothing is created.
-        assert!(matches!(
-            open_store(&spec(file.clone(), 6)),
-            Err(Error::Missing)
-        ));
-        assert!(!file.exists());
-        // Schema 5: refused, bytes unchanged.
-        {
-            let c = Connection::open(&file).unwrap();
-            c.execute_batch(
-                "create table meta(key text primary key, value text);
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("work.db");
+            // Missing: refused, and nothing is created.
+            assert!(matches!(
+                open_store(b, &spec(file.clone(), 6)),
+                Err(Error::Missing)
+            ));
+            assert!(!file.exists());
+            // Schema 5: refused, bytes unchanged.
+            {
+                let c = Connection::open(&file).unwrap();
+                c.execute_batch(
+                    "create table meta(key text primary key, value text);
                  insert into meta values ('schema', '5');",
-            )
-            .unwrap();
-        }
-        let before = std::fs::read(&file).unwrap();
-        assert!(matches!(
-            open_store(&spec(file.clone(), 6)),
-            Err(Error::Schema { found: 5 })
-        ));
-        assert_eq!(std::fs::read(&file).unwrap(), before);
-        // Schema 6: opens read-write, and the data is writable.
-        Connection::open(&file)
-            .unwrap()
-            .execute("update meta set value = '6' where key = 'schema'", [])
-            .unwrap();
-        let conn = open_store(&spec(file, 6)).unwrap();
-        conn.execute("insert into meta values ('x', 'y')", [])
-            .unwrap();
+                )
+                .unwrap();
+            }
+            let before = std::fs::read(&file).unwrap();
+            assert!(matches!(
+                open_store(b, &spec(file.clone(), 6)),
+                Err(Error::Schema { found: 5 })
+            ));
+            assert_eq!(std::fs::read(&file).unwrap(), before);
+            // Schema 6: opens read-write, and the data is writable.
+            Connection::open(&file)
+                .unwrap()
+                .execute("update meta set value = '6' where key = 'schema'", [])
+                .unwrap();
+            let conn = open_store(b, &spec(file, 6)).unwrap();
+            conn.execute("insert into meta values ('x', 'y')", [])
+                .unwrap();
+        })
+        .unwrap();
     }
 }

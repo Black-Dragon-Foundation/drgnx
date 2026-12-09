@@ -1028,18 +1028,21 @@ mod tests {
 
     #[test]
     fn placeholders_expand_and_unknown_ones_fail() {
-        let f = Fixture::new().unwrap();
-        let home = f.expand("${HOME}/.ssh").unwrap();
-        assert_eq!(home, format!("{}/home/.ssh", f.root.display()));
-        assert!(f.expand("${NOPE}").is_err());
-        assert!(f.expand("${SLEEP_PID}").is_err());
-        assert!(f.expand("${FAKE_BWRAP}").is_err());
-        for p in crate::row::PLACEHOLDERS {
-            // Each is either filled or says why not; none is "undefined".
-            if let Err(e) = f.value(p) {
-                assert!(!e.message().starts_with("undefined"), "{p}: {e}");
+        saman::entry(|b| {
+            let f = Fixture::new().unwrap();
+            let home = f.expand(b, "${HOME}/.ssh").unwrap();
+            assert_eq!(home, format!("{}/home/.ssh", f.root.display()));
+            assert!(f.expand(b, "${NOPE}").is_err());
+            assert!(f.expand(b, "${SLEEP_PID}").is_err());
+            assert!(f.expand(b, "${FAKE_BWRAP}").is_err());
+            for p in crate::row::PLACEHOLDERS {
+                // Each is either filled or says why not; none is "undefined".
+                if let Err(e) = f.value(b, p) {
+                    assert!(!e.message().starts_with("undefined"), "{p}: {e}");
+                }
             }
-        }
+        })
+        .unwrap();
     }
 
     #[test]
@@ -1069,41 +1072,44 @@ mod tests {
 
     #[test]
     fn the_web_proxy_takes_the_rows_state_and_redirects() {
-        let mut f = Fixture::new().unwrap();
-        // a grant never opens the host's own address
-        let grants = [format!("{HOST_LAN}:80"), "192.168.1.20:8080".into()]
-            .map(|t| {
-                serde_json::from_value(serde_json::json!({"target": {"host_port": t}})).unwrap()
-            })
-            .to_vec();
-        let dns = BTreeMap::from([("Web.Test".to_string(), vec!["93.184.216.34".to_string()])]);
-        f.use_web_proxy(true, grants, &dns).unwrap();
-        assert!(
-            f.env("/usr/bin")
-                .contains(&("HTTPS_PROXY".into(), format!("http://{}", f.addrs.web_tcp)))
-        );
-        let socket = f.path("run/drgnx/s/S1/web.sock");
-        let lan = format!("{HOST_LAN}:80");
-        for (target, status) in [
-            ("web.test:443", " 200 "),
-            ("192.168.1.20:8080", " 200 "),
-            ("192.168.1.20:8081", " 403 "),
-            (lan.as_str(), " 403 "),
-            ("other.test:443", " 502 "),
-        ] {
-            let got = ask_proxy(&socket, target).unwrap();
-            assert!(got.contains(status), "{target}: {got:?}");
-        }
-        assert_eq!(f.seen("web-upstream"), 2, "both through the redirect");
-        assert_eq!(
-            f.proxy_events(),
-            [
-                "Private 192.168.1.20:8081 192.168.1.20:8081 Lan".to_string(),
-                "Reached 192.168.1.20".into(),
-                "Reached web.test".into(),
-                format!("Refused Loopback {HOST_LAN}:80"),
-            ]
-        );
+        saman::entry(|b| {
+            let mut f = Fixture::new().unwrap();
+            // a grant never opens the host's own address
+            let grants = [format!("{HOST_LAN}:80"), "192.168.1.20:8080".into()]
+                .map(|t| {
+                    serde_json::from_value(serde_json::json!({"target": {"host_port": t}})).unwrap()
+                })
+                .to_vec();
+            let dns = BTreeMap::from([("Web.Test".to_string(), vec!["93.184.216.34".to_string()])]);
+            f.use_web_proxy(b, true, grants, &dns).unwrap();
+            assert!(
+                f.env("/usr/bin")
+                    .contains(&("HTTPS_PROXY".into(), format!("http://{}", f.addrs.web_tcp)))
+            );
+            let socket = f.path("run/drgnx/s/S1/web.sock");
+            let lan = format!("{HOST_LAN}:80");
+            for (target, status) in [
+                ("web.test:443", " 200 "),
+                ("192.168.1.20:8080", " 200 "),
+                ("192.168.1.20:8081", " 403 "),
+                (lan.as_str(), " 403 "),
+                ("other.test:443", " 502 "),
+            ] {
+                let got = ask_proxy(&socket, target).unwrap();
+                assert!(got.contains(status), "{target}: {got:?}");
+            }
+            assert_eq!(f.seen("web-upstream"), 2, "both through the redirect");
+            assert_eq!(
+                f.proxy_events(),
+                [
+                    "Private 192.168.1.20:8081 192.168.1.20:8081 Lan".to_string(),
+                    "Reached 192.168.1.20".into(),
+                    "Reached web.test".into(),
+                    format!("Refused Loopback {HOST_LAN}:80"),
+                ]
+            );
+        })
+        .unwrap();
     }
 
     #[test]

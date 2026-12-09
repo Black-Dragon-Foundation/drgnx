@@ -287,32 +287,35 @@ fn open_file_read_only_maps_the_file_and_refuses_edits() {
 
 #[test]
 fn the_language_is_detected_and_saved_as_a_document_setting() {
-    let sb = raun::Sandbox::new();
-    let mut d = Document::open_file(&file(&sb, "a.rs", "fn main() {}\n"), false).expect("open");
-    assert_eq!(d.language.0, "rust");
-    let settings = skipan::Settings::new();
-    settings
-        .define(
-            skjal::LANGUAGE_KEY,
-            skipan::Kind::Str,
-            serde_json::json!("text"),
-        )
-        .expect("define");
-    d.set_language(&settings, skjal::LanguageId("markdown".into()))
-        .expect("set");
-    let scope = skipan::Scope {
-        document: Some(d.id.0.to_string()),
-        ..skipan::Scope::default()
-    };
-    let got: String = settings
-        .snapshot()
-        .get_in(skjal::LANGUAGE_KEY, &scope)
-        .expect("read");
-    assert_eq!(got, "markdown");
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let mut d = Document::open_file(&file(&sb, "a.rs", "fn main() {}\n"), false).expect("open");
+        assert_eq!(d.language.0, "rust");
+        let settings = skipan::Settings::new();
+        settings
+            .define(
+                skjal::LANGUAGE_KEY,
+                skipan::Kind::Str,
+                serde_json::json!("text"),
+            )
+            .expect("define");
+        d.set_language(b, &settings, skjal::LanguageId("markdown".into()))
+            .expect("set");
+        let scope = skipan::Scope {
+            document: Some(d.id.0.to_string()),
+            ..skipan::Scope::default()
+        };
+        let got: String = settings
+            .snapshot()
+            .get_in(skjal::LANGUAGE_KEY, &scope)
+            .expect("read");
+        assert_eq!(got, "markdown");
+    })
+    .unwrap();
 }
 
 /// The packages `skjal` depends on (normal dependencies, transitively), from `cargo metadata`.
-fn closure() -> Vec<String> {
+fn closure(b: &saman::Blocking) -> Vec<String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     let spec = draugr::spawn::Spec {
@@ -335,8 +338,8 @@ fn closure() -> Vec<String> {
         pass_fds: Vec::new(),
         new_session: false,
     };
-    let out =
-        draugr::run::run(spec, std::time::Duration::from_secs(120)).expect("cargo metadata runs");
+    let out = draugr::run::run(b, spec, std::time::Duration::from_secs(120))
+        .expect("cargo metadata runs");
     assert!(
         out.status.success(),
         "cargo metadata: {}",
@@ -378,22 +381,25 @@ fn closure() -> Vec<String> {
 
 #[test]
 fn skjal_depends_on_no_store_or_blocking_client() {
-    let names = closure();
-    for banned in [
-        "rusqlite",
-        "urdr",
-        "runstav",
-        "ratatoskr",
-        "norn",
-        "hattr",
-        "stjorn",
-        "spor",
-        "bifrost",
-    ] {
-        assert!(
-            !names.iter().any(|n| n == banned),
-            "skjal's closure holds {banned}: {names:?}"
-        );
-    }
-    assert!(names.iter().any(|n| n == "vefr") && names.iter().any(|n| n == "skra"));
+    saman::entry(|b| {
+        let names = closure(b);
+        for banned in [
+            "rusqlite",
+            "urdr",
+            "runstav",
+            "ratatoskr",
+            "norn",
+            "hattr",
+            "stjorn",
+            "spor",
+            "bifrost",
+        ] {
+            assert!(
+                !names.iter().any(|n| n == banned),
+                "skjal's closure holds {banned}: {names:?}"
+            );
+        }
+        assert!(names.iter().any(|n| n == "vefr") && names.iter().any(|n| n == "skra"));
+    })
+    .unwrap();
 }

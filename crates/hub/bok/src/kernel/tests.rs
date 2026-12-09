@@ -159,7 +159,8 @@ fn a_kernel_that_never_binds_is_killed_with_its_group_at_the_deadline() {
             .err()
             .unwrap();
         assert!(e.message().contains("not ready within"), "{e}");
-        let pid: i32 = eitri::fs::read_to_string(&pidfile)
+        let pid: i32 = eitri::fs::read_to_string_async(&pidfile)
+            .await
             .unwrap()
             .trim()
             .parse()
@@ -635,8 +636,8 @@ fn recording(log: &Path, transport: Transport, tail: &str) -> Kernelspec {
     s
 }
 
-fn transports(log: &Path) -> Vec<String> {
-    eitri::fs::read_to_string(log)
+fn transports(b: &saman::Blocking, log: &Path) -> Vec<String> {
+    eitri::fs::read_to_string(b, log)
         .unwrap_or_default()
         .lines()
         .map(|l| l.replace("\"transport\":", "").replace('"', ""))

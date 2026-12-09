@@ -91,8 +91,8 @@ impl Fixture {
         f
     }
 
-    fn listed(&self, root: &Path) -> Vec<Listed> {
-        list(root, &GitCli, &self.config, &self.allow).unwrap()
+    fn listed(&self, b: &saman::Blocking, root: &Path) -> Vec<Listed> {
+        list(b, root, &GitCli, &self.config, &self.allow).unwrap()
     }
 
     /// Tier 1 over main's working tree, and the commit it was built from.
@@ -141,9 +141,9 @@ impl Fixture {
     }
 
     /// The invariant, from the checkouts: T's admitted blob wherever it differs from the base's.
-    fn expected(&self) -> BTreeMap<String, Option<String>> {
+    fn expected(&self, b: &saman::Blocking) -> BTreeMap<String, Option<String>> {
         let blobs = |root: &Path| -> BTreeMap<String, String> {
-            self.listed(root)
+            self.listed(b, root)
                 .into_iter()
                 .map(|l| (l.path, l.blob))
                 .collect()
@@ -536,7 +536,7 @@ fn crash_mid_seed_reseeds() {
             allow,
         } = f;
         let path = _dir.path().join("code.db");
-        saman::spawn_thread("hrafn-test-shutdown", move || store.shutdown())
+        saman::spawn_thread("hrafn-test-shutdown", move |_b| store.shutdown())
             .unwrap()
             .join()
             .unwrap();

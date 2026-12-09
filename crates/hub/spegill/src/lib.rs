@@ -139,7 +139,7 @@ pub async fn start(env: &Env, commit: &str) -> villa::Result<()> {
             let dir = PathBuf::from(dir);
             rec::read_manifest(&dir)?;
             let (d, e) = (dir.clone(), env.clone());
-            let (port, mock, scratch) = crate::clock::blocking(move || replayer(&d, &e))
+            let (port, mock, scratch) = crate::clock::blocking(move |_b| replayer(&d, &e))
                 .await
                 .map_err(|e| villa::Error::invalid(format!("the replayer did not start: {e}")))?
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
@@ -332,7 +332,7 @@ fn replayer(dir: &Path, env: &Env) -> Result<(u16, PathBuf, PathBuf), String> {
         Some(p) => {
             // it ends with this hub (`--parent`); its status is read when it does, so it leaves no zombie
             annall::done(
-                saman::spawn_thread("ratatoskr:recording", move || {
+                saman::spawn_thread("ratatoskr:recording", move |_b| {
                     annall::done(child.wait(), "recording");
                 }),
                 "thread",
@@ -374,6 +374,7 @@ pub struct Recorder {
 impl Recorder {
     /// A new run in DIR (made; one that holds a recording already is refused): its manifest, then the writer.
     fn start(
+        b: &saman::Blocking,
         dir: &Path,
         roots: Roots,
         provenance: &str,
@@ -394,11 +395,11 @@ impl Recorder {
         let started = stund::rfc3339(crate::clock::wall_secs() as u64);
         let manifest = rec::manifest(provenance, &started, commit, build, &roots);
         let text = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
-        eitri::fs::write(dir.join("manifest.json"), text + "\n")
+        eitri::fs::write(b, dir.join("manifest.json"), text + "\n")
             .map_err(|e| format!("cannot write {}/manifest.json: {e}", dir.display()))?;
         let (tx, rx) = mpsc::channel::<(String, String)>();
         let into = dir.to_path_buf();
-        saman::spawn_thread("recording", move || write_lines(&into, &rx))
+        saman::spawn_thread("recording", move |b| write_lines(b, &into, &rx))
             .map_err(|e| format!("no writer thread: {}", e.message()))?;
         Ok(Recorder::open(dir, roots, manifest, tx))
     }
@@ -461,13 +462,13 @@ impl Recorder {
     }
 
     /// The manifest changed by F, written whole again (to a temporary file, then renamed: never half a manifest).
-    fn manifest(&self, f: impl FnOnce(&mut Value)) {
+    fn manifest(&self, b: &saman::Blocking, f: impl FnOnce(&mut Value)) {
         let mut m = lock(&self.manifest);
         f(&mut m);
         let text = serde_json::to_string_pretty(&*m).unwrap_or_default() + "\n";
         let tmp = self.dir.join("manifest.json.tmp");
-        if let Err(e) = eitri::fs::write(&tmp, text)
-            .and_then(|()| eitri::fs::rename(&tmp, self.dir.join("manifest.json")))
+        if let Err(e) = eitri::fs::write(b, &tmp, text)
+            .and_then(|()| eitri::fs::rename(b, &tmp, self.dir.join("manifest.json")))
         {
             tracing::error!("the recording's manifest cannot be written: {e}");
         }
@@ -475,7 +476,7 @@ impl Recorder {
 }
 
 /// The writer thread: each line appended to its stream and flushed, so a killed run leaves a usable prefix.
-fn write_lines(dir: &Path, rx: &mpsc::Receiver<(String, String)>) {
+fn write_lines(b: &saman::Blocking, dir: &Path, rx: &mpsc::Receiver<(String, String)>) {
     let mut files: HashMap<String, File> = HashMap::new();
     for (stream, line) in rx {
         if !files.contains_key(&stream) {
@@ -483,7 +484,7 @@ fn write_lines(dir: &Path, rx: &mpsc::Receiver<(String, String)>) {
             if let Some(parent) = path.parent() {
                 annall::done(std::fs::create_dir_all(parent), "std::fs::create_dir_all");
             }
-            match eitri::fs::append(&path, true) {
+            match eitri::fs::append(b, &path, true) {
                 Ok(f) => {
                     files.insert(stream.clone(), f);
                 }
@@ -775,7 +776,7 @@ impl AcpTap {
     /// The worktree's changes since the last look, as `effects/<n>-<seq>/` (`files/…` scrubbed, `deleted.txt`,
     /// `commits.bundle` of the new commits) and an `effect` line, written before the line that completes the tool call
     /// or the turn: the replayer lands them before it sends that line.  Nothing changed: nothing written.
-    fn effects(&self, tree: &mut Tree, at: Instant) {
+    fn effects(&self, b: &saman::Blocking, tree: &mut Tree, at: Instant) {
         let (files, head) = scan(&tree.cwd);
         let changed: Vec<&String> = files
             .iter()
@@ -810,7 +811,7 @@ impl AcpTap {
             if let Some(p) = to.parent() {
                 annall::done(std::fs::create_dir_all(p), "std::fs::create_dir_all");
             }
-            if let Err(e) = eitri::fs::write(&to, bytes) {
+            if let Err(e) = eitri::fs::write(b, &to, bytes) {
                 tracing::error!("the recording cannot write {}: {e}", to.display());
             }
         }
@@ -818,7 +819,7 @@ impl AcpTap {
             deleted.sort();
             let list: String = deleted.iter().map(|d| format!("{d}\n")).collect();
             annall::done(
-                eitri::fs::write(out.join("deleted.txt"), list),
+                eitri::fs::write(b, out.join("deleted.txt"), list),
                 "eitri::fs::write",
             );
         }
@@ -829,7 +830,7 @@ impl AcpTap {
             let mut args = vec!["bundle", "create", bundle.as_str(), "HEAD"];
             args.extend(not.as_deref());
             // a head that moved back has no new commits: the replayer moves it only
-            if git(&tree.cwd, &args).is_none() {
+            if git(b, &tree.cwd, &args).is_none() {
                 tracing::info!(effect = %rel, "no commits bundled: the head has no new commits");
             }
             msg["head"] = json!(head);
@@ -851,7 +852,7 @@ fn ends_a_tool_call(msg: &Value) -> bool {
 }
 
 impl hermod::LineTap for AcpTap {
-    fn line(&self, dir: hermod::Dir, line: &str, at: Instant) {
+    fn line(&self, b: &saman::Blocking, dir: hermod::Dir, line: &str, at: Instant) {
         let msg: Value = serde_json::from_str(line).unwrap_or_else(|_| json!(line));
         let mut st = lock(&self.state);
         let mut effects = false;
@@ -895,7 +896,7 @@ impl hermod::LineTap for AcpTap {
         }
         if effects {
             let began = crate::clock::real_now();
-            self.effects(&mut st.tree, at);
+            self.effects(b, &mut st.tree, at);
             self.rec
                 .stalled(crate::clock::real_now().saturating_duration_since(began));
         }
@@ -941,14 +942,14 @@ impl Tree {
 }
 
 /// `git -C CWD ARGS…`'s output, when it succeeds.
-fn git(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
+fn git(b: &saman::Blocking, cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
     crate::proc::Command::new("git")
         .arg("-C")
         .arg(cwd)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .output()
+        .output(b)
         .ok()
         .filter(|o| o.status.success())
         .map(|o| o.stdout)
@@ -957,12 +958,14 @@ fn git(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
 /// CWD's files (a repository's tracked and unignored ones, else every file but `.git`'s) and its head commit.
 #[allow(clippy::type_complexity)]
 fn scan(
+    b2: &saman::Blocking,
     cwd: &Path,
 ) -> (
     HashMap<String, (u64, Option<std::time::SystemTime>)>,
     Option<String>,
 ) {
     let names: Vec<String> = match git(
+        b2,
         cwd,
         &[
             "ls-files",
@@ -986,7 +989,7 @@ fn scan(
             m.is_file().then(|| (n, (m.len(), m.modified().ok())))
         })
         .collect();
-    let head = git(cwd, &["rev-parse", "-q", "--verify", "HEAD"])
+    let head = git(b2, cwd, &["rev-parse", "-q", "--verify", "HEAD"])
         .map(|o| String::from_utf8_lossy(&o).trim().to_owned())
         .filter(|h| !h.is_empty());
     (files, head)

@@ -320,17 +320,20 @@ mod tests {
     /// at mode 0
     #[test]
     fn a_layer_is_made_under_the_attempt_and_removed_whole() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = tempfile::tempdir().unwrap();
-        let o = make(d.path(), "tree").unwrap();
-        assert!(o.upper.starts_with(d.path()) && o.work.starts_with(d.path()));
-        assert!(o.upper.is_dir() && o.work.is_dir());
-        std::fs::create_dir_all(o.upper.join("packages/app/node_modules")).unwrap();
-        let locked = o.work.join("work");
-        std::fs::create_dir_all(locked.join("x")).unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        remove(&o);
-        assert!(!o.upper.exists() && !o.work.exists(), "the layer is gone");
+        saman::entry(|b| {
+            use std::os::unix::fs::PermissionsExt;
+            let d = tempfile::tempdir().unwrap();
+            let o = make(b, d.path(), "tree").unwrap();
+            assert!(o.upper.starts_with(d.path()) && o.work.starts_with(d.path()));
+            assert!(o.upper.is_dir() && o.work.is_dir());
+            std::fs::create_dir_all(o.upper.join("packages/app/node_modules")).unwrap();
+            let locked = o.work.join("work");
+            std::fs::create_dir_all(locked.join("x")).unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+            remove(b, &o);
+            assert!(!o.upper.exists() && !o.work.exists(), "the layer is gone");
+        })
+        .unwrap();
     }
 
     /// [D] the disk cap is written in bytes for a job with `disk_gib`, and not at all without

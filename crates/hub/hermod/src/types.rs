@@ -72,7 +72,7 @@ pub enum Dir {
 /// before its request; it must not wait long.  `exit` runs once, after the last line, with the child's status and
 /// the stderr tail that [`Event::Exit`] carries.
 pub trait LineTap: Send + Sync {
-    fn line(&self, dir: Dir, line: &str, at: Instant);
+    fn line(&self, b: &saman::Blocking, dir: Dir, line: &str, at: Instant);
     fn exit(&self, _code: Option<i32>, _signal: Option<i32>, _stderr: &str) {}
 }
 

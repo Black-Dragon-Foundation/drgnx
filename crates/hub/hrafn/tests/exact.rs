@@ -55,8 +55,8 @@ impl Repo {
         r
     }
 
-    fn listed(&self) -> Vec<Listed> {
-        list(&self.root, &GitCli, &Config::default(), &ALLOW_ALL).unwrap()
+    fn listed(&self, b: &saman::Blocking) -> Vec<Listed> {
+        list(b, &self.root, &GitCli, &Config::default(), &ALLOW_ALL).unwrap()
     }
 
     pub(crate) async fn index(&self) {

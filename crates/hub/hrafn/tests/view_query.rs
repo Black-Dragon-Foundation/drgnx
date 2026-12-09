@@ -15,8 +15,8 @@ const FP: &str = "7ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57ee57e
 const DIMS: usize = 4;
 
 /// The vector cache of [`FP`] under DIR.
-fn cache(dir: &tempfile::TempDir) -> VectorCache {
-    VectorCache::open_writer(&dir.path().join("vectors"), FP, "{}").unwrap()
+fn cache(b: &saman::Blocking, dir: &tempfile::TempDir) -> VectorCache {
+    VectorCache::open_writer(b, &dir.path().join("vectors"), FP, "{}").unwrap()
 }
 
 /// The base's files: path and text.

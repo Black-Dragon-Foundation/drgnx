@@ -544,45 +544,54 @@ mod tests {
     /// [D] A refused job writes an infra result (setup) and runs nothing.
     #[test]
     fn a_refused_job_is_infra_and_runs_nothing() {
-        let d = tempfile::tempdir().unwrap();
-        let marker = d.path().join("ran");
-        let s = spec(
-            d.path(),
-            &["/bin/sh", "-c", &format!("touch '{}'", marker.display())],
-        );
-        let (r, stop) = run_unchecked(d.path(), &s, refusal(&s));
-        assert!(matches!(r.verdict, Verdict::Infra(_)), "{:?}", r.verdict);
-        assert!(!stop && !marker.exists());
-        assert!(d.path().join(crate::linux::result::RESULT).exists());
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let marker = d.path().join("ran");
+            let s = spec(
+                d.path(),
+                &["/bin/sh", "-c", &format!("touch '{}'", marker.display())],
+            );
+            let (r, stop) = run_unchecked(b, d.path(), &s, refusal(&s));
+            assert!(matches!(r.verdict, Verdict::Infra(_)), "{:?}", r.verdict);
+            assert!(!stop && !marker.exists());
+            assert!(d.path().join(crate::linux::result::RESULT).exists());
+        })
+        .unwrap();
     }
 
     /// [D] The command's output lands in the log and its exit judges it: 0 passes, 3 is red; its environment is the
     /// spec's alone.
     #[test]
     fn the_command_runs_with_its_log_and_verdict() {
-        let d = tempfile::tempdir().unwrap();
-        let s = spec(
-            d.path(),
-            &[
-                "/bin/sh",
-                "-c",
-                "echo out; echo err >&2; echo \"home=${HOME-unset}\"",
-            ],
-        );
-        let (r, stop) = run_unchecked(d.path(), &s, None);
-        assert_eq!(r.verdict, Verdict::Pass);
-        assert!(!stop);
-        let log = eitri::read_string(
-            std::path::Path::new(&d.path().join("log")),
-            eitri::SMALL_FILE,
-        )
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let s = spec(
+                d.path(),
+                &[
+                    "/bin/sh",
+                    "-c",
+                    "echo out; echo err >&2; echo \"home=${HOME-unset}\"",
+                ],
+            );
+            let (r, stop) = run_unchecked(b, d.path(), &s, None);
+            assert_eq!(r.verdict, Verdict::Pass);
+            assert!(!stop);
+            let log = eitri::read_string(
+                std::path::Path::new(&d.path().join("log")),
+                eitri::SMALL_FILE,
+            )
+            .unwrap();
+            assert!(
+                log.contains("out") && log.contains("err") && log.contains("home=unset"),
+                "{log}"
+            );
+            let red = spec(d.path(), &["/bin/sh", "-c", "exit 3"]);
+            assert_eq!(
+                run_unchecked(b, d.path(), &red, None).0.verdict,
+                Verdict::Red
+            );
+        })
         .unwrap();
-        assert!(
-            log.contains("out") && log.contains("err") && log.contains("home=unset"),
-            "{log}"
-        );
-        let red = spec(d.path(), &["/bin/sh", "-c", "exit 3"]);
-        assert_eq!(run_unchecked(d.path(), &red, None).0.verdict, Verdict::Red);
     }
 
     /// [D] The job writes its output to a pipe that job-exec copies into the log, never to the log file itself: under
@@ -590,6 +599,7 @@ mod tests {
     /// permitted" on macOS CI), and a pipe has no path. What a job prints last is in the log when it is judged.
     #[test]
     fn the_job_writes_a_pipe_that_job_exec_copies_into_the_log() {
+        saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         eitri::replace_file(
             std::path::Path::new(&d.path().join("in.txt")),
@@ -604,7 +614,7 @@ mod tests {
                 "if [ -p /dev/stdout ]; then echo piped; else echo not-piped; fi; cat in.txt; echo last >&2",
             ],
         );
-        let (r, _) = run_unchecked(d.path(), &s, None);
+        let (r, _) = run_unchecked(b, d.path(), &s, None);
         let log = eitri::read_string(
             std::path::Path::new(&d.path().join("log")),
             eitri::SMALL_FILE,
@@ -612,58 +622,66 @@ mod tests {
         .unwrap();
         assert_eq!(r.verdict, Verdict::Pass, "{log}");
         assert_eq!(log, "piped\nfrom a file\nlast\n");
+    }).unwrap();
     }
 
     /// [D] A job that ends by itself leaves nothing running: what it left in the background is killed with it.
     #[test]
     fn a_job_that_exits_leaves_nothing_behind() {
-        let d = tempfile::tempdir().unwrap();
-        let s = spec(
-            d.path(),
-            &["/bin/sh", "-c", "sleep 300 & echo $! > left; exit 0"],
-        );
-        let (r, stop) = run_unchecked(d.path(), &s, None);
-        assert_eq!(r.verdict, Verdict::Pass, "{r:?}");
-        assert!(!stop);
-        let pid = eitri::read_string(
-            std::path::Path::new(&d.path().join("left")),
-            eitri::SMALL_FILE,
-        )
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let s = spec(
+                d.path(),
+                &["/bin/sh", "-c", "sleep 300 & echo $! > left; exit 0"],
+            );
+            let (r, stop) = run_unchecked(b, d.path(), &s, None);
+            assert_eq!(r.verdict, Verdict::Pass, "{r:?}");
+            assert!(!stop);
+            let pid = eitri::read_string(
+                std::path::Path::new(&d.path().join("left")),
+                eitri::SMALL_FILE,
+            )
+            .unwrap();
+            // gone, or a zombie its new parent hasn't reaped yet: either way not running
+            let ps = crate::linux::run::limited(
+                b,
+                Path::new("ps"),
+                &["-o", "stat=", "-p", pid.trim()],
+                &[],
+                Duration::from_secs(10),
+            )
+            .unwrap();
+            let stat = String::from_utf8_lossy(&ps.stdout);
+            assert!(
+                stat.trim().is_empty() || stat.trim().starts_with('Z'),
+                "the background sleep {} still runs: {stat}",
+                pid.trim()
+            );
+        })
         .unwrap();
-        // gone, or a zombie its new parent hasn't reaped yet: either way not running
-        let ps = crate::linux::run::limited(
-            Path::new("ps"),
-            &["-o", "stat=", "-p", pid.trim()],
-            &[],
-            Duration::from_secs(10),
-        )
-        .unwrap();
-        let stat = String::from_utf8_lossy(&ps.stdout);
-        assert!(
-            stat.trim().is_empty() || stat.trim().starts_with('Z'),
-            "the background sleep {} still runs: {stat}",
-            pid.trim()
-        );
     }
 
     /// [D] A job past its grant is killed by the watchdog: verdict `oom` (never `red`), its overshoot recorded, nothing
     /// of it left. 400 MiB held (a `dd` buffer blocked on a pipe nobody reads) against a 256 MiB grant.
     #[test]
     fn a_job_past_its_grant_is_killed_oom() {
-        let d = tempfile::tempdir().unwrap();
-        let mut s = spec(
-            d.path(),
-            &[
-                "/bin/sh",
-                "-c",
-                "dd if=/dev/zero bs=419430400 count=1 2>/dev/null | sleep 30",
-            ],
-        );
-        s.grant.mem_cap_mib = 256;
-        let (r, stop) = run_unchecked(d.path(), &s, None);
-        assert_eq!(r.verdict, Verdict::Oom, "{r:?}");
-        assert!(stop);
-        assert!(r.mem_overshoot_mib.is_some(), "{r:?}");
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let mut s = spec(
+                d.path(),
+                &[
+                    "/bin/sh",
+                    "-c",
+                    "dd if=/dev/zero bs=419430400 count=1 2>/dev/null | sleep 30",
+                ],
+            );
+            s.grant.mem_cap_mib = 256;
+            let (r, stop) = run_unchecked(b, d.path(), &s, None);
+            assert_eq!(r.verdict, Verdict::Oom, "{r:?}");
+            assert!(stop);
+            assert!(r.mem_overshoot_mib.is_some(), "{r:?}");
+        })
+        .unwrap();
     }
 
     /// [D] Below the runner folder's disk floor (a test build's facts), the running job that grew most is stopped
@@ -671,6 +689,7 @@ mod tests {
     #[cfg(feature = "test-hooks")]
     #[test]
     fn a_job_below_the_disk_floor_is_stopped() {
+        saman::entry(|b| {
         let root = tempfile::tempdir().unwrap();
         eitri::replace_file(std::path::Path::new(&root.path().join(crate::linux::probe::TEST_MACHINE)), AsRef::<[u8]>::as_ref(&r#"{"psi": {"mem_some10": 0.0, "cpu_some10": 0.0, "io_full10": 0.0, "app_mem_some10": null},
                 "disk_free_gb": 1, "disk_total_gb": 475, "mem_available_mib": 8192}"#))
@@ -685,40 +704,44 @@ mod tests {
                 "head -c 100000 /dev/zero > grown; sleep 60",
             ],
         );
-        let (r, stop) = run_unchecked(&dir, &s, None);
+        let (r, stop) = run_unchecked(b, &dir, &s, None);
         assert!(stop);
         assert!(
             matches!(&r.verdict, Verdict::Infra(w) if w == infra::DISK),
             "{:?}",
             r.verdict
         );
+    }).unwrap();
     }
 
     /// [D] A kill reason written while the command runs stops it: the verdict names the reason, and the group is to
     /// be stopped.
     #[test]
     fn a_kill_reason_stops_the_job() {
-        let d = tempfile::tempdir().unwrap();
-        let reason = d.path().join(KILL_REASON);
-        // written whole and then renamed, as `kill_reason` writes it: a plain `>` makes the file before the text, and
-        // job-exec stopping the shell in between left an empty reason (a SIGKILL with none: `oomd/killed`)
-        let s = spec(
-            d.path(),
-            &[
-                "/bin/sh",
-                "-c",
-                &format!(
-                    "echo 'infra: disk' > '{0}.tmp' && mv '{0}.tmp' '{0}'; sleep 300",
-                    reason.display()
-                ),
-            ],
-        );
-        let (r, stop) = run_unchecked(d.path(), &s, None);
-        assert!(stop);
-        assert!(
-            matches!(&r.verdict, Verdict::Infra(w) if w.contains("disk")),
-            "{:?}",
-            r.verdict
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let reason = d.path().join(KILL_REASON);
+            // written whole and then renamed, as `kill_reason` writes it: a plain `>` makes the file before the text, and
+            // job-exec stopping the shell in between left an empty reason (a SIGKILL with none: `oomd/killed`)
+            let s = spec(
+                d.path(),
+                &[
+                    "/bin/sh",
+                    "-c",
+                    &format!(
+                        "echo 'infra: disk' > '{0}.tmp' && mv '{0}.tmp' '{0}'; sleep 300",
+                        reason.display()
+                    ),
+                ],
+            );
+            let (r, stop) = run_unchecked(b, d.path(), &s, None);
+            assert!(stop);
+            assert!(
+                matches!(&r.verdict, Verdict::Infra(w) if w.contains("disk")),
+                "{:?}",
+                r.verdict
+            );
+        })
+        .unwrap();
     }
 }

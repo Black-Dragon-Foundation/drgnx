@@ -52,26 +52,31 @@ fn claude_options_equal_the_lisp_oracle() {
 
 #[test]
 fn claude_rules_are_read_like_the_lisp_does() {
-    let d = tempfile::tempdir().unwrap();
-    let (home, cwd) = (d.path().join("home"), d.path().join("wt"));
-    std::fs::create_dir_all(cwd.join(".claude")).unwrap();
-    std::fs::create_dir_all(&home).unwrap();
-    eitri::fs::write(
-        home.join("settings.json"),
-        r#"{"permissions":{"deny":["A","B"],"ask":["X"],"allow":["Z"]}}"#,
-    )
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (home, cwd) = (d.path().join("home"), d.path().join("wt"));
+        std::fs::create_dir_all(cwd.join(".claude")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        eitri::fs::write(
+            b,
+            home.join("settings.json"),
+            r#"{"permissions":{"deny":["A","B"],"ask":["X"],"allow":["Z"]}}"#,
+        )
+        .unwrap();
+        eitri::fs::write(
+            b,
+            cwd.join(".claude/settings.json"),
+            r#"{"permissions":{"deny":["B","C"]}}"#,
+        )
+        .unwrap();
+        eitri::fs::write(b, cwd.join(".claude/settings.local.json"), "not json").unwrap();
+        let (deny, ask) = claude_deny_ask(&home, &cwd);
+        assert_eq!(
+            (deny, ask),
+            (vec!["A".into(), "B".into(), "C".into()], vec!["X".into()])
+        );
+    })
     .unwrap();
-    eitri::fs::write(
-        cwd.join(".claude/settings.json"),
-        r#"{"permissions":{"deny":["B","C"]}}"#,
-    )
-    .unwrap();
-    eitri::fs::write(cwd.join(".claude/settings.local.json"), "not json").unwrap();
-    let (deny, ask) = claude_deny_ask(&home, &cwd);
-    assert_eq!(
-        (deny, ask),
-        (vec!["A".into(), "B".into(), "C".into()], vec!["X".into()])
-    );
 }
 
 fn kinds(k: &[&str]) -> Vec<String> {
@@ -125,10 +130,10 @@ fn mcp_tables(text: &str) -> Vec<(String, Vec<String>)> {
 }
 
 /// PROFILE's lock as [`locked`], in a recording hub whose hook payloads go to `run/hooks`.
-fn locked_recording(p: &AgentProfile, k: &[&str], d: &Path) -> LaunchPlan {
+fn locked_recording(b: &saman::Blocking, p: &AgentProfile, k: &[&str], d: &Path) -> LaunchPlan {
     plan(p, Role::Worker, &Effective::default())
         .with_hook_asks(&kinds(k))
-        .with_locks(p, &kinds(k), &at(d).recording(d.join("run/hooks")))
+        .with_locks(b, p, &kinds(k), &at(d).recording(d.join("run/hooks")))
 }
 
 const KIMI_EVENTS: [&str; 12] = [
@@ -156,10 +161,10 @@ const CODEX_EVENTS: [&str; 6] = [
 ];
 
 /// PROFILE's whole lock for KINDS: the plan, then its files (`agents::session::prepare`'s order).
-fn locked(p: &AgentProfile, k: &[&str], d: &Path) -> LaunchPlan {
+fn locked(b: &saman::Blocking, p: &AgentProfile, k: &[&str], d: &Path) -> LaunchPlan {
     plan(p, Role::Worker, &Effective::default())
         .with_hook_asks(&kinds(k))
-        .with_locks(p, &kinds(k), &at(d))
+        .with_locks(b, p, &kinds(k), &at(d))
 }
 
 fn env_of<'a>(plan: &'a LaunchPlan, name: &str) -> Option<&'a str> {
@@ -242,62 +247,67 @@ fn codex_config_is_in_the_environment_not_argv() {
 // of another name have no table, and a session with none has no `mcp_servers` at all.
 #[test]
 fn codex_mcp_servers_are_complete_tables_of_the_managed_file() {
-    let d = tempfile::tempdir().unwrap();
-    let p = profile(&["codex-acp"], None, &[], Some(Provider::Codex));
-    let mut servers = mcp_entries(&["drgnx", "drgnx-search", "other"]);
-    servers[0].args[2] = "/run/s/\"q\".sock".into();
-    for kinds in [&["execute"][..], &[][..]] {
-        let plan = plan(&p, Role::Worker, &Effective::default())
-            .with_hook_asks(&kinds.iter().map(|k| k.to_string()).collect::<Vec<_>>())
-            .with_locks(
-                &p,
-                &kinds.iter().map(|k| k.to_string()).collect::<Vec<_>>(),
-                &at(d.path()).mcp(servers.clone()),
-            );
-        let managed = file_of(&plan, Path::new("/etc/codex/config.toml")).unwrap();
-        let tables = mcp_tables(&managed);
-        let names: Vec<&str> = tables.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["drgnx", "drgnx-search"], "{kinds:?} in {managed}");
-        for (name, lines) in &tables {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let p = profile(&["codex-acp"], None, &[], Some(Provider::Codex));
+        let mut servers = mcp_entries(&["drgnx", "drgnx-search", "other"]);
+        servers[0].args[2] = "/run/s/\"q\".sock".into();
+        for kinds in [&["execute"][..], &[][..]] {
+            let plan = plan(&p, Role::Worker, &Effective::default())
+                .with_hook_asks(&kinds.iter().map(|k| k.to_string()).collect::<Vec<_>>())
+                .with_locks(
+                    b,
+                    &p,
+                    &kinds.iter().map(|k| k.to_string()).collect::<Vec<_>>(),
+                    &at(d.path()).mcp(servers.clone()),
+                );
+            let managed = file_of(&plan, Path::new("/etc/codex/config.toml")).unwrap();
+            let tables = mcp_tables(&managed);
+            let names: Vec<&str> = tables.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(names, ["drgnx", "drgnx-search"], "{kinds:?} in {managed}");
+            for (name, lines) in &tables {
+                assert!(
+                    lines
+                        .iter()
+                        .any(|l| l.starts_with("command = \"/opt/tools/ratatoskr\"")),
+                    "{name} has a transport: {lines:?}"
+                );
+                assert!(
+                    lines.contains(&"default_tools_approval_mode = \"prompt\"".to_string()),
+                    "{name}: {lines:?}"
+                );
+            }
+            // the arguments are the session's own socket, JSON-escaped (TOML's basic string)
             assert!(
-                lines
-                    .iter()
-                    .any(|l| l.starts_with("command = \"/opt/tools/ratatoskr\"")),
-                "{name} has a transport: {lines:?}"
+                tables[0].1.contains(
+                    &"args = [\"mcp-bridge\",\"--socket\",\"/run/s/\\\"q\\\".sock\"]".to_string()
+                ),
+                "{:?}",
+                tables[0].1
             );
             assert!(
-                lines.contains(&"default_tools_approval_mode = \"prompt\"".to_string()),
-                "{name}: {lines:?}"
+                tables[1].1.contains(
+                    &"args = [\"mcp-bridge\",\"--socket\",\"/run/s/drgnx-search.sock\"]"
+                        .to_string()
+                ),
+                "{:?}",
+                tables[1].1
             );
         }
-        // the arguments are the session's own socket, JSON-escaped (TOML's basic string)
-        assert!(
-            tables[0].1.contains(
-                &"args = [\"mcp-bridge\",\"--socket\",\"/run/s/\\\"q\\\".sock\"]".to_string()
-            ),
-            "{:?}",
-            tables[0].1
-        );
-        assert!(
-            tables[1].1.contains(
-                &"args = [\"mcp-bridge\",\"--socket\",\"/run/s/drgnx-search.sock\"]".to_string()
-            ),
-            "{:?}",
-            tables[1].1
-        );
-    }
-    // a session whose hub has no MCP server: no table, and so no table without a transport in any layer
-    let plan = locked(&p, &["execute"], d.path());
-    let managed = file_of(&plan, Path::new("/etc/codex/config.toml")).unwrap();
-    assert!(mcp_tables(&managed).is_empty(), "{managed}");
-    assert!(!plan.ro_files.iter().any(|(_, b)| {
-        mcp_tables(&String::from_utf8_lossy(b))
-            .iter()
-            .any(|(_, l)| {
-                !l.iter()
-                    .any(|x| x.starts_with("command = ") || x.starts_with("url = "))
-            })
-    }));
+        // a session whose hub has no MCP server: no table, and so no table without a transport in any layer
+        let plan = locked(&p, &["execute"], d.path());
+        let managed = file_of(&plan, Path::new("/etc/codex/config.toml")).unwrap();
+        assert!(mcp_tables(&managed).is_empty(), "{managed}");
+        assert!(!plan.ro_files.iter().any(|(_, b)| {
+            mcp_tables(&String::from_utf8_lossy(b))
+                .iter()
+                .any(|(_, l)| {
+                    !l.iter()
+                        .any(|x| x.starts_with("command = ") || x.starts_with("url = "))
+                })
+        }));
+    })
+    .unwrap();
 }
 
 // [D] pure: the requirements layer the agent cannot edit pins the policy of the lock's mode (a turn in any other
@@ -505,26 +515,29 @@ fn gemini_policy_is_named_by_its_content() {
 // unhooked, and a session they are subscribed for is refused.
 #[test]
 fn gemini_admin_policy_shadowed_is_not_enforced() {
-    let d = tempfile::tempdir().unwrap();
-    let policies = d.path().join("etc/gemini-cli/policies");
-    std::fs::create_dir_all(&policies).unwrap();
-    eitri::fs::write(policies.join("notes.txt"), "").unwrap();
-    let g = profile(&["gemini", "--acp"], None, &[], None);
-    assert_eq!(locked(&g, &["read"], d.path()).enforced, Enforced::Yes);
-    eitri::fs::write(policies.join("site.toml"), "").unwrap();
-    let plan = locked(&g, &["read"], d.path());
-    let Enforced::No(why) = plan.enforced else {
-        panic!("enforced")
-    };
-    assert!(why.contains("/etc/gemini-cli/policies"), "{why}");
-    assert!(!args(&plan).iter().any(|a| a == "--admin-policy"));
-    let h = hooked(&g, &kinds(&["read", "drgnx"]), &plan).unwrap();
-    assert_eq!(
-        (h.before_tool, h.unhooked.clone()),
-        (kinds(&["drgnx"]), kinds(&["read"]))
-    );
-    let refused = unhooked_refusal(&g, Some(&hooked(&g, &kinds(&["read"]), &plan).unwrap()));
-    assert!(refused.unwrap().contains("read"));
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let policies = d.path().join("etc/gemini-cli/policies");
+        std::fs::create_dir_all(&policies).unwrap();
+        eitri::fs::write(b, policies.join("notes.txt"), "").unwrap();
+        let g = profile(&["gemini", "--acp"], None, &[], None);
+        assert_eq!(locked(&g, &["read"], d.path()).enforced, Enforced::Yes);
+        eitri::fs::write(b, policies.join("site.toml"), "").unwrap();
+        let plan = locked(&g, &["read"], d.path());
+        let Enforced::No(why) = plan.enforced else {
+            panic!("enforced")
+        };
+        assert!(why.contains("/etc/gemini-cli/policies"), "{why}");
+        assert!(!args(&plan).iter().any(|a| a == "--admin-policy"));
+        let h = hooked(&g, &kinds(&["read", "drgnx"]), &plan).unwrap();
+        assert_eq!(
+            (h.before_tool, h.unhooked.clone()),
+            (kinds(&["drgnx"]), kinds(&["read"]))
+        );
+        let refused = unhooked_refusal(&g, Some(&hooked(&g, &kinds(&["read"]), &plan).unwrap()));
+        assert!(refused.unwrap().contains("read"));
+    })
+    .unwrap();
 }
 
 // [D] pure: Kimi Code's hub-owned home holds a manual-mode config asking for the subscribed kinds' tools; the yolo
@@ -1521,69 +1534,72 @@ fn toml_value<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
 // tarball, dsh at one fork commit with pnpm by its integrity.
 #[test]
 fn every_hub_tool_pin_names_a_version_and_a_digest() {
-    let dir = tools_dir();
-    let read = |rel: &str| {
-        eitri::fs::read_to_string(dir.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
-    };
-    let hex = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
-    const PLATFORMS: [&str; 4] = ["linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64"];
+    saman::entry(|b2| {
+        let dir = tools_dir();
+        let read = |rel: &str| {
+            eitri::fs::read_to_string(b2, dir.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+        };
+        let hex = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit());
+        const PLATFORMS: [&str; 4] = ["linux-x64", "linux-arm64", "darwin-arm64", "darwin-x64"];
 
-    let package: Value = serde_json::from_str(&read("codex-acp/package.json")).unwrap();
-    assert_eq!(
-        package["dependencies"],
-        json!({"@agentclientprotocol/codex-acp": "2.13.0"})
-    );
-    let lock: Value = serde_json::from_str(&read("codex-acp/package-lock.json")).unwrap();
-    assert_eq!(lock["lockfileVersion"], 3);
-    let packages = lock["packages"].as_object().expect("packages");
-    assert_eq!(
-        packages["node_modules/@agentclientprotocol/codex-acp"]["version"],
-        "2.13.0"
-    );
-    for (name, p) in packages.iter().filter(|(n, _)| !n.is_empty()) {
-        let integrity = p["integrity"].as_str().unwrap_or_default();
-        assert!(integrity.starts_with("sha512-"), "{name}: {integrity:?}");
-        assert!(p["version"].is_string(), "{name}");
-    }
-    for platform in PLATFORMS {
-        assert!(
-            packages
-                .keys()
-                .any(|n| n.starts_with("node_modules/@openai/codex") && n.contains(platform)),
-            "the Codex binary for {platform}"
+        let package: Value = serde_json::from_str(&read("codex-acp/package.json")).unwrap();
+        assert_eq!(
+            package["dependencies"],
+            json!({"@agentclientprotocol/codex-acp": "2.13.0"})
         );
-    }
-
-    let node = read("node.toml");
-    let version = toml_value(&node, "", "version").expect("node version");
-    assert!(version.split('.').count() == 3, "{version}");
-    for platform in PLATFORMS {
-        let sha = toml_value(&node, platform, "sha256").unwrap_or_default();
-        assert!(hex(sha, 64), "node {platform}: {sha:?}");
-        let file = toml_value(&node, platform, "file").unwrap_or_default();
-        assert!(
-            file.starts_with(&format!("node-v{version}-{platform}")),
-            "{file}"
+        let lock: Value = serde_json::from_str(&read("codex-acp/package-lock.json")).unwrap();
+        assert_eq!(lock["lockfileVersion"], 3);
+        let packages = lock["packages"].as_object().expect("packages");
+        assert_eq!(
+            packages["node_modules/@agentclientprotocol/codex-acp"]["version"],
+            "2.13.0"
         );
-    }
+        for (name, p) in packages.iter().filter(|(n, _)| !n.is_empty()) {
+            let integrity = p["integrity"].as_str().unwrap_or_default();
+            assert!(integrity.starts_with("sha512-"), "{name}: {integrity:?}");
+            assert!(p["version"].is_string(), "{name}");
+        }
+        for platform in PLATFORMS {
+            assert!(
+                packages
+                    .keys()
+                    .any(|n| n.starts_with("node_modules/@openai/codex") && n.contains(platform)),
+                "the Codex binary for {platform}"
+            );
+        }
 
-    let dsh = read("dsh/pin.toml");
-    assert_eq!(
-        toml_value(&dsh, "", "repo"),
-        Some("https://github.com/Black-Dragon-Foundation/deepseek-harness")
-    );
-    let commit = toml_value(&dsh, "", "commit").unwrap_or_default();
-    assert!(hex(commit, 40), "dsh commit {commit:?}");
-    assert!(
-        toml_value(&dsh, "", "branch").is_some_and(|b| b.starts_with("drgnx/dsh-")),
-        "dsh branch"
-    );
-    let pnpm = toml_value(&dsh, "pnpm", "integrity").unwrap_or_default();
-    assert!(pnpm.starts_with("sha512-"), "pnpm {pnpm:?}");
-    assert!(
-        toml_value(&dsh, "pnpm", "version").is_some(),
-        "pnpm version"
-    );
+        let node = read("node.toml");
+        let version = toml_value(&node, "", "version").expect("node version");
+        assert!(version.split('.').count() == 3, "{version}");
+        for platform in PLATFORMS {
+            let sha = toml_value(&node, platform, "sha256").unwrap_or_default();
+            assert!(hex(sha, 64), "node {platform}: {sha:?}");
+            let file = toml_value(&node, platform, "file").unwrap_or_default();
+            assert!(
+                file.starts_with(&format!("node-v{version}-{platform}")),
+                "{file}"
+            );
+        }
+
+        let dsh = read("dsh/pin.toml");
+        assert_eq!(
+            toml_value(&dsh, "", "repo"),
+            Some("https://github.com/Black-Dragon-Foundation/deepseek-harness")
+        );
+        let commit = toml_value(&dsh, "", "commit").unwrap_or_default();
+        assert!(hex(commit, 40), "dsh commit {commit:?}");
+        assert!(
+            toml_value(&dsh, "", "branch").is_some_and(|b| b.starts_with("drgnx/dsh-")),
+            "dsh branch"
+        );
+        let pnpm = toml_value(&dsh, "pnpm", "integrity").unwrap_or_default();
+        assert!(pnpm.starts_with("sha512-"), "pnpm {pnpm:?}");
+        assert!(
+            toml_value(&dsh, "pnpm", "version").is_some(),
+            "pnpm version"
+        );
+    })
+    .unwrap();
 }
 
 #[test]

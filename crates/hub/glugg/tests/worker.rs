@@ -870,7 +870,7 @@ fn a_clipboard_read_is_asked_of_the_hub_and_answered_with_its_text() {
         config: vec![(name.to_string(), v)],
     };
     let hub_says = |b: UnixStream, text: Option<&'static str>| {
-        saman::spawn_thread("clipboard-hub", move || {
+        saman::spawn_thread("clipboard-hub", move |_b| {
             let mut line = String::new();
             BufReader::new(b.try_clone().unwrap())
                 .read_line(&mut line)
@@ -940,7 +940,7 @@ fn a_clipboard_read_waits_for_the_hub_and_its_end_denies() {
     use std::io::Read;
     use std::os::unix::net::UnixStream;
     let (a, mut b) = UnixStream::pair().unwrap();
-    let hub = saman::spawn_thread("clipboard-ask-hub", move || {
+    let hub = saman::spawn_thread("clipboard-ask-hub", move |_b| {
         let mut line = [0u8; 64];
         let n = b.read(&mut line).unwrap();
         String::from_utf8_lossy(&line[..n]).into_owned()

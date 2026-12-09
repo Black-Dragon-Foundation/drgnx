@@ -1580,7 +1580,7 @@ mod tests {
             let (req_r, req_w) = io::pipe().map_err(|e| e.to_string())?;
             let (rep_r, rep_w) = io::pipe().map_err(|e| e.to_string())?;
             let script = self.script.clone();
-            saman::spawn_thread("hrafn-parse-script", move || {
+            saman::spawn_thread("hrafn-parse-script", move |_b| {
                 let (mut r, mut w) = (req_r, rep_w);
                 script(&mut r, &mut w);
             })
@@ -1946,7 +1946,7 @@ mod tests {
     /// Runs F on a thread and fails the test, instead of hanging it, when F has not returned within SECS.
     fn within<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) -> T {
         let (tx, rx) = mpsc::channel();
-        saman::spawn_thread("hrafn-within", move || {
+        saman::spawn_thread("hrafn-within", move |_b| {
             saman::delivered(tx.send(f()), "within");
         })
         .expect("a thread for the call");
@@ -2301,7 +2301,7 @@ mod tests {
             self.starts.fetch_add(1, Ordering::SeqCst);
             let (req_r, req_w) = io::pipe().map_err(|e| e.to_string())?;
             let (rep_r, rep_w) = io::pipe().map_err(|e| e.to_string())?;
-            saman::spawn_thread("hrafn-parse-script", move || {
+            saman::spawn_thread("hrafn-parse-script", move |_b| {
                 let (mut r, mut w) = (req_r, rep_w);
                 match mode {
                     Mode::NoReady | Mode::Refuse => drop(read_frame(&mut r, MAX_FRAME)),

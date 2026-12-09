@@ -102,7 +102,7 @@ fn idle_thread_has_zero_wakeups() {
     let pair = Arc::new((Mutex::new((false, false)), Condvar::new())); // (ready, stop)
     let worker = {
         let pair = Arc::clone(&pair);
-        saman::spawn_thread("idle-parked", move || {
+        saman::spawn_thread("idle-parked", move |_b| {
             let (lock, cv) = &*pair;
             let mut g = saman::lock(lock);
             g.0 = true;
@@ -146,7 +146,7 @@ fn busy_thread_counts() {
     let stop = Arc::new(AtomicBool::new(false));
     let worker = {
         let stop = Arc::clone(&stop);
-        saman::spawn_thread("busy-sleeper", move || {
+        saman::spawn_thread("busy-sleeper", move |_b| {
             while !stop.load(Ordering::Relaxed) {
                 stund::sleep_blocking(Duration::from_micros(200));
             }

@@ -484,7 +484,7 @@ mod tests {
     }
 
     /// `image-tag.sh`'s output for FILES written under a temporary folder (the script is the repository's own).
-    fn script_tag(files: &[(&str, &str)]) -> String {
+    fn script_tag(b: &saman::Blocking, files: &[(&str, &str)]) -> String {
         let t = tempfile::tempdir().unwrap();
         for (p, c) in files {
             let f = t.path().join(p);
@@ -495,6 +495,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/container/image-tag.sh");
         let file = t.path().join("test/container/Containerfile.rust");
         let out = crate::tool::limited(
+            b,
             Path::new("/bin/bash"),
             &[script.as_os_str(), file.as_os_str()],
             &[],
@@ -511,24 +512,27 @@ mod tests {
 
     #[test]
     fn the_hubs_tag_equals_image_tag_sh() {
-        let files = fixture();
-        let hub = image_tag(&tree(&files), "test/container/Containerfile.rust").unwrap();
-        assert_eq!(hub.len(), 16);
-        assert_eq!(hub, script_tag(&files));
-        // and after edits to each kind of input: a copied file, a file in a copied folder, the base
-        for (path, to) in [
-            ("test/container/nidhogg.sh", "echo changed\n"),
-            ("test/container/base/z/b.cfg", "B\n"),
-            ("test/container/base/dev.txt", "base image two\n"),
-        ] {
-            let edited: Vec<(&str, &str)> = files
-                .iter()
-                .map(|(p, c)| (*p, if *p == path { to } else { *c }))
-                .collect();
-            let hub2 = image_tag(&tree(&edited), "test/container/Containerfile.rust").unwrap();
-            assert_ne!(hub2, hub, "{path}");
-            assert_eq!(hub2, script_tag(&edited), "{path}");
-        }
+        saman::entry(|b| {
+            let files = fixture();
+            let hub = image_tag(&tree(&files), "test/container/Containerfile.rust").unwrap();
+            assert_eq!(hub.len(), 16);
+            assert_eq!(hub, script_tag(b, &files));
+            // and after edits to each kind of input: a copied file, a file in a copied folder, the base
+            for (path, to) in [
+                ("test/container/nidhogg.sh", "echo changed\n"),
+                ("test/container/base/z/b.cfg", "B\n"),
+                ("test/container/base/dev.txt", "base image two\n"),
+            ] {
+                let edited: Vec<(&str, &str)> = files
+                    .iter()
+                    .map(|(p, c)| (*p, if *p == path { to } else { *c }))
+                    .collect();
+                let hub2 = image_tag(&tree(&edited), "test/container/Containerfile.rust").unwrap();
+                assert_ne!(hub2, hub, "{path}");
+                assert_eq!(hub2, script_tag(b, &edited), "{path}");
+            }
+        })
+        .unwrap();
     }
 
     #[test]

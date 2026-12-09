@@ -491,24 +491,27 @@ mod tests {
 
     #[test]
     fn globs_and_grep_find_bytes() {
-        let d = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(d.path().join("a/b")).unwrap();
-        eitri::fs::write(d.path().join("a/x.log"), b"hello secret!").unwrap();
-        eitri::fs::write(d.path().join("a/b/y.db"), b"\0\0token\0").unwrap();
-        let root = d.path().display();
-        assert_eq!(expand(&format!("{root}/a/*.log")).len(), 1);
-        assert_eq!(expand(&format!("{root}/**")).len(), 2);
-        assert_eq!(expand(&format!("{root}/**/y.db")).len(), 1);
-        let all = [format!("{root}/**")];
-        assert!(file_grep_absent(&all, b"nothing").is_ok());
-        assert!(
-            file_grep_absent(&all, b"token")
-                .unwrap_err()
-                .contains("y.db")
-        );
-        assert!(
-            file_grep_absent(&[format!("{root}/none/*")], b"x").is_err(),
-            "a glob that names no file is a mistake"
-        );
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(d.path().join("a/b")).unwrap();
+            eitri::fs::write(b, d.path().join("a/x.log"), b"hello secret!").unwrap();
+            eitri::fs::write(b, d.path().join("a/b/y.db"), b"\0\0token\0").unwrap();
+            let root = d.path().display();
+            assert_eq!(expand(&format!("{root}/a/*.log")).len(), 1);
+            assert_eq!(expand(&format!("{root}/**")).len(), 2);
+            assert_eq!(expand(&format!("{root}/**/y.db")).len(), 1);
+            let all = [format!("{root}/**")];
+            assert!(file_grep_absent(&all, b"nothing").is_ok());
+            assert!(
+                file_grep_absent(&all, b"token")
+                    .unwrap_err()
+                    .contains("y.db")
+            );
+            assert!(
+                file_grep_absent(&[format!("{root}/none/*")], b"x").is_err(),
+                "a glob that names no file is a mistake"
+            );
+        })
+        .unwrap();
     }
 }

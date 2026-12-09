@@ -18,15 +18,15 @@ struct Pair {
     _dir: tempfile::TempDir,
 }
 
-fn pair() -> Pair {
+fn pair(b2: &saman::Blocking) -> Pair {
     let dir = tempfile::tempdir().expect("a folder");
-    let mut st = open(dir.path(), &bus());
+    let mut st = open(b2, dir.path(), &bus());
     let trunk = st.trunk("main").expect("a trunk");
     let (wa, wb) = (writer(&mut st, "a"), writer(&mut st, "b"));
     let mut a = Author::new(wa);
     let (doc, evs) = a.create("f.txt", TEN);
-    take(&mut st, trunk, &evs);
-    let fork = st.fork(trunk, TaskId(1)).expect("a fork");
+    take(b2, &mut st, trunk, &evs);
+    let fork = st.fork(b2, trunk, TaskId(1)).expect("a fork");
     let mut b = Author::new(wb);
     b.see(&evs);
     Pair {
@@ -42,159 +42,183 @@ fn pair() -> Pair {
 
 #[test]
 fn non_overlapping_edits_merge_silently() {
-    let mut p = pair();
-    let e = p.a.insert(p.doc, 3, "A");
-    take(&mut p.st, p.trunk, &[e]);
-    let e = p.b.insert(p.doc, 3 * 8, "B");
-    take(&mut p.st, p.fork, &[e]);
-    let r = p.st.merge(p.trunk, p.fork).expect("a merge");
-    assert!(r.conflicts.is_empty(), "lines 1 and 8 do not conflict");
-    let want = TEN.replacen("l1", "Al1", 1).replacen("l8", "Bl8", 1);
-    assert_eq!(text_of(&mut p.st, p.trunk, "f.txt"), want);
-    assert!(p.st.conflicts(p.trunk).expect("conflicts").is_empty());
-    assert!(
-        matches!(
-            p.st.stream(p.fork).expect("a stream").state,
-            spor::StreamState::Merged { into, .. } if into == p.trunk
-        ),
-        "the fork is merged"
-    );
+    saman::entry(|b| {
+        let mut p = pair(b);
+        let e = p.a.insert(p.doc, 3, "A");
+        take(b, &mut p.st, p.trunk, &[e]);
+        let e = p.b.insert(p.doc, 3 * 8, "B");
+        take(b, &mut p.st, p.fork, &[e]);
+        let r = p.st.merge(b, p.trunk, p.fork).expect("a merge");
+        assert!(r.conflicts.is_empty(), "lines 1 and 8 do not conflict");
+        let want = TEN.replacen("l1", "Al1", 1).replacen("l8", "Bl8", 1);
+        assert_eq!(text_of(b, &mut p.st, p.trunk, "f.txt"), want);
+        assert!(p.st.conflicts(b, p.trunk).expect("conflicts").is_empty());
+        assert!(
+            matches!(
+                p.st.stream(p.fork).expect("a stream").state,
+                spor::StreamState::Merged { into, .. } if into == p.trunk
+            ),
+            "the fork is merged"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn adjacent_lines_conflict() {
-    // lines 4 and 5 are adjacent: a conflict; lines 4 and 6 have one line between: none
-    for (other, conflicts) in [(5usize, 1usize), (6, 0)] {
-        let mut p = pair();
-        let e = p.a.insert(p.doc, 3 * 4, "A");
-        take(&mut p.st, p.trunk, &[e]);
-        let e = p.b.insert(p.doc, 3 * other, "B");
-        take(&mut p.st, p.fork, &[e]);
-        let r = p.st.merge(p.trunk, p.fork).expect("a merge");
-        assert_eq!(r.conflicts.len(), conflicts, "lines 4 and {other}");
-        assert_eq!(p.st.conflicts(p.trunk).expect("conflicts").len(), conflicts);
-    }
+    saman::entry(|b| {
+        // lines 4 and 5 are adjacent: a conflict; lines 4 and 6 have one line between: none
+        for (other, conflicts) in [(5usize, 1usize), (6, 0)] {
+            let mut p = pair(b);
+            let e = p.a.insert(p.doc, 3 * 4, "A");
+            take(b, &mut p.st, p.trunk, &[e]);
+            let e = p.b.insert(p.doc, 3 * other, "B");
+            take(b, &mut p.st, p.fork, &[e]);
+            let r = p.st.merge(b, p.trunk, p.fork).expect("a merge");
+            assert_eq!(r.conflicts.len(), conflicts, "lines 4 and {other}");
+            assert_eq!(
+                p.st.conflicts(b, p.trunk).expect("conflicts").len(),
+                conflicts
+            );
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn agent_fork_and_trunk_edit_conflict_is_stored() {
-    let mut p = pair();
-    let e = p.a.insert(p.doc, 3 * 4, "human ");
-    take(&mut p.st, p.trunk, &[e]);
-    let e = p.b.insert(p.doc, 3 * 4, "agent ");
-    take(&mut p.st, p.fork, &[e]);
-    let r = p.st.merge(p.trunk, p.fork).expect("a merge");
-    assert_eq!(r.conflicts.len(), 1);
-    assert!(matches!(
-        r.modes.as_slice(),
-        [(d, MergeMode::Chars)] if *d == p.doc
-    ));
-    // the conflict is an event in the log: after a restart it is still there, with both sides' text
-    let id = r.conflicts[0];
-    drop(p.st);
-    let mut st = open(p._dir.path(), &bus());
-    let cs = st.conflicts(p.trunk).expect("conflicts");
-    assert_eq!(cs.len(), 1);
-    assert_eq!(cs[0].id, id);
-    assert_eq!(cs[0].doc, p.doc);
-    assert_eq!(cs[0].lines, 4..5);
-    let writers = [p.a.w, p.b.w];
-    assert!(
-        writers.iter().all(|w| cs[0].writers.contains(w)),
-        "{:?}",
-        cs[0].writers
-    );
-    let all = cs[0].texts.concat();
-    assert!(
-        all.contains("human ") && all.contains("agent "),
-        "both sides are kept: {all:?}"
-    );
-    let evs = st
-        .events(p.trunk, None, &Version::default())
-        .expect("events");
-    assert!(
-        evs.iter()
-            .any(|e| matches!(e.op, Op::Conflict { .. }) && e.id == id),
-        "an Op::Conflict event"
-    );
+    saman::entry(|b| {
+        let mut p = pair(b);
+        let e = p.a.insert(p.doc, 3 * 4, "human ");
+        take(b, &mut p.st, p.trunk, &[e]);
+        let e = p.b.insert(p.doc, 3 * 4, "agent ");
+        take(b, &mut p.st, p.fork, &[e]);
+        let r = p.st.merge(b, p.trunk, p.fork).expect("a merge");
+        assert_eq!(r.conflicts.len(), 1);
+        assert!(matches!(
+            r.modes.as_slice(),
+            [(d, MergeMode::Chars)] if *d == p.doc
+        ));
+        // the conflict is an event in the log: after a restart it is still there, with both sides' text
+        let id = r.conflicts[0];
+        drop(p.st);
+        let mut st = open(b, p._dir.path(), &bus());
+        let cs = st.conflicts(b, p.trunk).expect("conflicts");
+        assert_eq!(cs.len(), 1);
+        assert_eq!(cs[0].id, id);
+        assert_eq!(cs[0].doc, p.doc);
+        assert_eq!(cs[0].lines, 4..5);
+        let writers = [p.a.w, p.b.w];
+        assert!(
+            writers.iter().all(|w| cs[0].writers.contains(w)),
+            "{:?}",
+            cs[0].writers
+        );
+        let all = cs[0].texts.concat();
+        assert!(
+            all.contains("human ") && all.contains("agent "),
+            "both sides are kept: {all:?}"
+        );
+        let evs = st
+            .events(b, p.trunk, None, &Version::default())
+            .expect("events");
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e.op, Op::Conflict { .. }) && e.id == id),
+            "an Op::Conflict event"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_resolution_is_an_event_and_clears_the_conflict() {
-    let mut p = pair();
-    let ea = p.a.insert(p.doc, 3 * 4, "human ");
-    take(&mut p.st, p.trunk, std::slice::from_ref(&ea));
-    let eb = p.b.insert(p.doc, 3 * 4, "agent ");
-    take(&mut p.st, p.fork, std::slice::from_ref(&eb));
-    let r = p.st.merge(p.trunk, p.fork).expect("a merge");
-    let c = r.conflicts[0];
-    let hub = writer(&mut p.st, "resolver");
-    // keep the human's side only
-    let ev =
-        p.st.resolve(p.trunk, c, vec![ea.id], hub)
-            .expect("resolved");
-    assert!(matches!(ev.op, Op::Resolve { conflict, .. } if conflict == c));
-    assert!(p.st.conflicts(p.trunk).expect("conflicts").is_empty());
-    let text = text_of(&mut p.st, p.trunk, "f.txt");
-    assert!(text.contains("human l4"), "{text:?}");
-    assert!(
-        !text.contains("agent"),
-        "the other side is taken back: {text:?}"
-    );
-    let evs =
-        p.st.events(p.trunk, None, &Version::default())
-            .expect("events");
-    assert!(
-        evs.iter().any(|e| e.id == ev.id),
-        "the resolution is in the log"
-    );
+    saman::entry(|b| {
+        let mut p = pair(b);
+        let ea = p.a.insert(p.doc, 3 * 4, "human ");
+        take(b, &mut p.st, p.trunk, std::slice::from_ref(&ea));
+        let eb = p.b.insert(p.doc, 3 * 4, "agent ");
+        take(b, &mut p.st, p.fork, std::slice::from_ref(&eb));
+        let r = p.st.merge(b, p.trunk, p.fork).expect("a merge");
+        let c = r.conflicts[0];
+        let hub = writer(&mut p.st, "resolver");
+        // keep the human's side only
+        let ev =
+            p.st.resolve(b, p.trunk, c, vec![ea.id], hub)
+                .expect("resolved");
+        assert!(matches!(ev.op, Op::Resolve { conflict, .. } if conflict == c));
+        assert!(p.st.conflicts(b, p.trunk).expect("conflicts").is_empty());
+        let text = text_of(b, &mut p.st, p.trunk, "f.txt");
+        assert!(text.contains("human l4"), "{text:?}");
+        assert!(
+            !text.contains("agent"),
+            "the other side is taken back: {text:?}"
+        );
+        let evs =
+            p.st.events(b, p.trunk, None, &Version::default())
+                .expect("events");
+        assert!(
+            evs.iter().any(|e| e.id == ev.id),
+            "the resolution is in the log"
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn thirty_file_refactor_is_one_version() {
-    let dir = tempfile::tempdir().expect("a folder");
-    let mut st = open(dir.path(), &bus());
-    let trunk = st.trunk("main").expect("a trunk");
-    let (wa, wb) = (writer(&mut st, "a"), writer(&mut st, "agent"));
-    let mut a = Author::new(wa);
-    let mut docs = Vec::new();
-    let mut base = Vec::new();
-    for i in 0..30 {
-        let (doc, evs) = a.create(&format!("src/m{i}.rs"), &format!("fn m{i}() {{}}\n"));
-        docs.push(doc);
-        base.extend(evs);
-    }
-    take(&mut st, trunk, &base);
-    let fork = st.fork(trunk, TaskId(1)).expect("a fork");
-    let mut b = Author::new(wb);
-    b.see(&base);
-    let refactor: Vec<Event> = docs.iter().map(|d| b.insert(*d, 0, "// moved\n")).collect();
-    take(&mut st, fork, &refactor);
-    let before = st.version().expect("a version");
-    let r = st.merge(trunk, fork).expect("a merge");
-    assert!(r.conflicts.is_empty());
-    assert_eq!(
-        st.version().expect("a version"),
-        before + 1,
-        "30 files, one commit, one change"
-    );
-    for i in 0..30 {
+    saman::entry(|b2| {
+        let dir = tempfile::tempdir().expect("a folder");
+        let mut st = open(b2, dir.path(), &bus());
+        let trunk = st.trunk("main").expect("a trunk");
+        let (wa, wb) = (writer(&mut st, "a"), writer(&mut st, "agent"));
+        let mut a = Author::new(wa);
+        let mut docs = Vec::new();
+        let mut base = Vec::new();
+        for i in 0..30 {
+            let (doc, evs) = a.create(&format!("src/m{i}.rs"), &format!("fn m{i}() {{}}\n"));
+            docs.push(doc);
+            base.extend(evs);
+        }
+        take(b2, &mut st, trunk, &base);
+        let fork = st.fork(b2, trunk, TaskId(1)).expect("a fork");
+        let mut b = Author::new(wb);
+        b.see(&base);
+        let refactor: Vec<Event> = docs.iter().map(|d| b.insert(*d, 0, "// moved\n")).collect();
+        take(b2, &mut st, fork, &refactor);
+        let before = st.version().expect("a version");
+        let r = st.merge(b2, trunk, fork).expect("a merge");
+        assert!(r.conflicts.is_empty());
         assert_eq!(
-            text_of(&mut st, trunk, &format!("src/m{i}.rs")),
-            format!("// moved\nfn m{i}() {{}}\n")
+            st.version().expect("a version"),
+            before + 1,
+            "30 files, one commit, one change"
         );
-    }
+        for i in 0..30 {
+            assert_eq!(
+                text_of(b2, &mut st, trunk, &format!("src/m{i}.rs")),
+                format!("// moved\nfn m{i}() {{}}\n")
+            );
+        }
+    })
+    .unwrap();
 }
 
 #[test]
 fn merging_a_stream_that_is_not_open_is_refused() {
-    let mut p = pair();
-    p.st.merge(p.trunk, p.fork).expect("an empty merge");
-    assert!(
-        p.st.merge(p.trunk, p.fork).is_err(),
-        "a merged stream is merged once"
-    );
-    assert!(p.st.merge(p.trunk, p.trunk).is_err(), "never into itself");
+    saman::entry(|b| {
+        let mut p = pair(b);
+        p.st.merge(b, p.trunk, p.fork).expect("an empty merge");
+        assert!(
+            p.st.merge(b, p.trunk, p.fork).is_err(),
+            "a merged stream is merged once"
+        );
+        assert!(
+            p.st.merge(b, p.trunk, p.trunk).is_err(),
+            "never into itself"
+        );
+    })
+    .unwrap();
 }
 
 fn shuffled_causal(evs: &[Event], seed: u64) -> Vec<Event> {

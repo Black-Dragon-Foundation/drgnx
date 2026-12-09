@@ -1454,37 +1454,40 @@ mod tests {
     // days) goes at any free space, a newer one stays
     #[test]
     fn telemetry_day_files_go_by_max_age() {
-        // 2026-11-01 and 2026-12-01, 00:00 UTC; the pass runs on 2026-12-06
-        const NOV1: u64 = 1_793_491_200;
-        const DEC1: u64 = 1_796_083_200;
-        let t = tempfile::tempdir().unwrap();
-        let dir = t.path().join("telemetry");
-        std::fs::create_dir_all(&dir).unwrap();
-        for f in ["2026-11-01.bin", "2026-12-01.bin"] {
-            eitri::fs::write(dir.join(f), "x").unwrap();
-        }
-        let mut reg = Register::open(t.path()).unwrap();
-        let n = super::super::telemetry_store::Store::at(&dir)
-            .register_days(&mut reg)
-            .unwrap();
-        assert_eq!(n, 2);
-        let (old, rel) = reg.get("telemetry:2026-11-01.bin").expect("registered");
-        // last used at its day's end
-        assert_eq!(
-            (old.kind, old.last_used),
-            (ItemKind::Telemetry, NOV1 + 86_400)
-        );
-        assert_eq!(rel, Path::new("telemetry/2026-11-01.bin"));
-        let pass = forseti::disk::plan::Pass {
-            df: df(400 * GB),
-            trash_pending: 0,
-            idle: true,
-            now: DEC1 + 5 * 86_400,
-        };
-        let plan = sg::plan_pass(&reg, &builtin(500 * GB), &pass, &Default::default());
-        let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["telemetry:2026-11-01.bin"]);
-        assert_eq!(plan[0].why, forseti::disk::plan::Why::Age);
+        saman::entry(|b| {
+            // 2026-11-01 and 2026-12-01, 00:00 UTC; the pass runs on 2026-12-06
+            const NOV1: u64 = 1_793_491_200;
+            const DEC1: u64 = 1_796_083_200;
+            let t = tempfile::tempdir().unwrap();
+            let dir = t.path().join("telemetry");
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in ["2026-11-01.bin", "2026-12-01.bin"] {
+                eitri::fs::write(b, dir.join(f), "x").unwrap();
+            }
+            let mut reg = Register::open(t.path()).unwrap();
+            let n = super::super::telemetry_store::Store::at(&dir)
+                .register_days(&mut reg)
+                .unwrap();
+            assert_eq!(n, 2);
+            let (old, rel) = reg.get("telemetry:2026-11-01.bin").expect("registered");
+            // last used at its day's end
+            assert_eq!(
+                (old.kind, old.last_used),
+                (ItemKind::Telemetry, NOV1 + 86_400)
+            );
+            assert_eq!(rel, Path::new("telemetry/2026-11-01.bin"));
+            let pass = forseti::disk::plan::Pass {
+                df: df(400 * GB),
+                trash_pending: 0,
+                idle: true,
+                now: DEC1 + 5 * 86_400,
+            };
+            let plan = sg::plan_pass(&reg, &builtin(500 * GB), &pass, &Default::default());
+            let ids: Vec<&str> = plan.iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(ids, ["telemetry:2026-11-01.bin"]);
+            assert_eq!(plan[0].why, forseti::disk::plan::Why::Age);
+        })
+        .unwrap();
     }
 
     // [D] pure (spec §12): of the sidecar's images the current one, every newer one and the newest older one stay;

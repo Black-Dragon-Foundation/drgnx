@@ -132,7 +132,7 @@ mod tests {
             let (seen, failed, o) = order();
             for i in 0..64 {
                 let s = seen.clone();
-                o.push(format!("write {i}"), move || {
+                o.push(format!("write {i}"), move |_b| {
                     lock(&s).push(i);
                     Ok(())
                 });
@@ -147,9 +147,9 @@ mod tests {
     fn a_failed_write_is_reported_and_the_next_still_lands() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let (seen, failed, o) = order();
-            o.push("the queue", || Err(std::io::Error::other("disk full")));
+            o.push("the queue", |_b| Err(std::io::Error::other("disk full")));
             let s = seen.clone();
-            o.push("the meta", move || {
+            o.push("the meta", move |_b| {
                 lock(&s).push(1);
                 Ok(())
             });
@@ -163,9 +163,9 @@ mod tests {
     fn a_write_that_panics_stops_neither_the_queue_nor_its_waiters() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let (seen, failed, o) = order();
-            o.push("the panic", || panic!("a write's bug"));
+            o.push("the panic", |_b| panic!("a write's bug"));
             let s = seen.clone();
-            o.push("after", move || {
+            o.push("after", move |_b| {
                 lock(&s).push(2);
                 Ok(())
             });

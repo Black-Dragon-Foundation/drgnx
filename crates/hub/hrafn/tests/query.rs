@@ -14,8 +14,8 @@ const FP: &str = "0fa70fa70fa70fa70fa70fa70fa70fa70fa70fa70fa70fa70fa70fa70fa70f
 const DIMS: usize = 4;
 
 /// The vector cache of [`FP`] under DIR (`DIR/vectors/`).
-fn cache(dir: &Path) -> VectorCache {
-    VectorCache::open_writer(&dir.join("vectors"), FP, "{}").unwrap()
+fn cache(b: &saman::Blocking, dir: &Path) -> VectorCache {
+    VectorCache::open_writer(b, &dir.join("vectors"), FP, "{}").unwrap()
 }
 
 struct File {

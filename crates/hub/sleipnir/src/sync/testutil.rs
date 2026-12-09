@@ -11,7 +11,7 @@ use super::hex;
 use super::slot::Blobs;
 
 /// The user's git in a test: plain git in `dir`, with no system or global config and a fixed identity.
-pub fn user_git(dir: &Path, args: &[&str]) -> Vec<u8> {
+pub fn user_git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> Vec<u8> {
     let mut spec = crate::tool::spec(
         Path::new("git"),
         &[
@@ -29,7 +29,7 @@ pub fn user_git(dir: &Path, args: &[&str]) -> Vec<u8> {
     );
     spec.args.extend(args.iter().map(std::ffi::OsString::from));
     spec.cwd = Some(dir.to_path_buf());
-    let out = draugr::run(spec, std::time::Duration::from_secs(120)).expect("git runs");
+    let out = draugr::run(b, spec, std::time::Duration::from_secs(120)).expect("git runs");
     assert!(out.status.success(), "git {args:?}: {}", out.stderr_text());
     out.stdout
 }
@@ -45,27 +45,27 @@ pub fn write(root: &Path, rel: &[u8], bytes: &[u8]) {
 }
 
 /// A repository at `dir/repo` with `files` committed; returns its path and the commit.
-pub fn repo(dir: &Path, files: &[(&[u8], &[u8])]) -> (PathBuf, String) {
+pub fn repo(b: &saman::Blocking, dir: &Path, files: &[(&[u8], &[u8])]) -> (PathBuf, String) {
     let repo = dir.join("repo");
     fs::create_dir_all(&repo).unwrap();
-    user_git(&repo, &["init", "-q"]);
+    user_git(b, &repo, &["init", "-q"]);
     for (rel, bytes) in files {
         write(&repo, rel, bytes);
     }
-    user_git(&repo, &["add", "-A"]);
-    user_git(&repo, &["commit", "-qm", "one"]);
-    let commit = head(&repo);
+    user_git(b, &repo, &["add", "-A"]);
+    user_git(b, &repo, &["commit", "-qm", "one"]);
+    let commit = head(b, &repo);
     (repo, commit)
 }
 
-pub fn commit_all(repo: &Path, msg: &str) -> String {
-    user_git(repo, &["add", "-A"]);
-    user_git(repo, &["commit", "-qm", msg]);
-    head(repo)
+pub fn commit_all(b: &saman::Blocking, repo: &Path, msg: &str) -> String {
+    user_git(b, repo, &["add", "-A"]);
+    user_git(b, repo, &["commit", "-qm", msg]);
+    head(b, repo)
 }
 
-pub fn head(repo: &Path) -> String {
-    String::from_utf8(user_git(repo, &["rev-parse", "HEAD"]))
+pub fn head(b: &saman::Blocking, repo: &Path) -> String {
+    String::from_utf8(user_git(b, repo, &["rev-parse", "HEAD"]))
         .unwrap()
         .trim()
         .to_string()

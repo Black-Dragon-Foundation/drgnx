@@ -136,7 +136,7 @@ mod tests {
     use super::*;
 
     /// A repository with a commit of `n` bytes no compressor shrinks, its bundle's bytes and the commit.
-    fn bundle(t: &Path, n: usize) -> (Vec<u8>, String) {
+    fn bundle(b: &saman::Blocking, t: &Path, n: usize) -> (Vec<u8>, String) {
         let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
         let bytes: Vec<u8> = (0..n)
             .map(|_| {
@@ -146,9 +146,13 @@ mod tests {
                 x as u8
             })
             .collect();
-        let (repo, commit) = testutil::repo(t, &[(b"noise", &bytes)]);
+        let (repo, commit) = testutil::repo(b, t, &[(b"noise", &bytes)]);
         let file = t.join("b.bundle");
-        user_git(&repo, &["bundle", "create", file.to_str().unwrap(), "main"]);
+        user_git(
+            b,
+            &repo,
+            &["bundle", "create", file.to_str().unwrap(), "main"],
+        );
         (fs::read(&file).unwrap(), commit)
     }
 
@@ -162,80 +166,86 @@ mod tests {
     // [D] pure (real git; the drop is a dropped receiver)
     #[test]
     fn bundle_resumes_from_its_size() {
-        let t = tempfile::tempdir().unwrap();
-        let (b, commit) = bundle(t.path(), 3 * CHUNK);
-        let root = t.path().join("runner");
-        let w = want(&b);
-        let cut = b.len() * 2 / 5;
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let (b, commit) = bundle(b2, t.path(), 3 * CHUNK);
+            let root = t.path().join("runner");
+            let w = want(&b);
+            let cut = b.len() * 2 / 5;
 
-        let mut r = Receiver::open(&root, "r", w).unwrap();
-        assert_eq!(r.offset(), 0);
-        r.append(&b[..CHUNK]).unwrap();
-        r.append(&b[CHUNK..cut]).unwrap();
-        drop(r);
+            let mut r = Receiver::open(&root, "r", w).unwrap();
+            assert_eq!(r.offset(), 0);
+            r.append(&b[..CHUNK]).unwrap();
+            r.append(&b[CHUNK..cut]).unwrap();
+            drop(r);
 
-        let mut r = Receiver::open(&root, "r", w).unwrap();
-        assert_eq!(r.offset(), cut as u64, "the partial file survives the drop");
-        r.append(&b[cut..]).unwrap();
-        assert!(
-            matches!(r.append(b"x"), Err(SyncError::Refused { .. })),
-            "never past the declared size"
-        );
-        r.finish().unwrap();
+            let mut r = Receiver::open(&root, "r", w).unwrap();
+            assert_eq!(r.offset(), cut as u64, "the partial file survives the drop");
+            r.append(&b[cut..]).unwrap();
+            assert!(
+                matches!(r.append(b"x"), Err(SyncError::Refused { .. })),
+                "never past the declared size"
+            );
+            r.finish(b2).unwrap();
 
-        let m = Mirror::ensure(&root, "r").unwrap();
-        assert!(m.has_commit(&commit).unwrap());
-        assert_eq!(
-            fs::read_dir(root.join("bundles")).unwrap().count(),
-            0,
-            "a fetched bundle's file is removed"
-        );
+            let m = Mirror::ensure(b2, &root, "r").unwrap();
+            assert!(m.has_commit(b2, &commit).unwrap());
+            assert_eq!(
+                fs::read_dir(root.join("bundles")).unwrap().count(),
+                0,
+                "a fetched bundle's file is removed"
+            );
 
-        // another bundle of the same repository starts again: the stale partial goes
-        let mut r = Receiver::open(&root, "r", w).unwrap();
-        r.append(&b[..10]).unwrap();
-        drop(r);
-        let other = BundleRef {
-            sha256: [7; 32],
-            size: 99,
-        };
-        assert_eq!(Receiver::open(&root, "r", other).unwrap().offset(), 0);
-        assert_eq!(fs::read_dir(root.join("bundles")).unwrap().count(), 1);
+            // another bundle of the same repository starts again: the stale partial goes
+            let mut r = Receiver::open(&root, "r", w).unwrap();
+            r.append(&b[..10]).unwrap();
+            drop(r);
+            let other = BundleRef {
+                sha256: [7; 32],
+                size: 99,
+            };
+            assert_eq!(Receiver::open(&root, "r", other).unwrap().offset(), 0);
+            assert_eq!(fs::read_dir(root.join("bundles")).unwrap().count(), 1);
+        })
+        .unwrap();
     }
 
     // [D] pure (real git)
     #[test]
     fn a_corrupt_bundle_never_reaches_the_mirror() {
-        let t = tempfile::tempdir().unwrap();
-        let (b, commit) = bundle(t.path(), CHUNK);
-        let root = t.path().join("runner");
+        saman::entry(|b2| {
+            let t = tempfile::tempdir().unwrap();
+            let (b, commit) = bundle(b2, t.path(), CHUNK);
+            let root = t.path().join("runner");
 
-        // the bytes differ from the declared hash: refused before git sees them
-        let mut flipped = b.clone();
-        let at = flipped.len() / 2;
-        flipped[at] ^= 0x40;
-        let mut r = Receiver::open(&root, "r", want(&b)).unwrap();
-        r.append(&flipped).unwrap();
-        assert!(matches!(r.finish(), Err(SyncError::Refused { .. })));
+            // the bytes differ from the declared hash: refused before git sees them
+            let mut flipped = b.clone();
+            let at = flipped.len() / 2;
+            flipped[at] ^= 0x40;
+            let mut r = Receiver::open(&root, "r", want(&b)).unwrap();
+            r.append(&flipped).unwrap();
+            assert!(matches!(r.finish(b2), Err(SyncError::Refused { .. })));
 
-        // the hash matches the corrupt bytes: git's checks refuse the pack
-        let mut r = Receiver::open(&root, "r", want(&flipped)).unwrap();
-        r.append(&flipped).unwrap();
-        assert!(r.finish().is_err());
+            // the hash matches the corrupt bytes: git's checks refuse the pack
+            let mut r = Receiver::open(&root, "r", want(&flipped)).unwrap();
+            r.append(&flipped).unwrap();
+            assert!(r.finish(b2).is_err());
 
-        // a bundle that is short is not finished, and stays to be resumed
-        let mut r = Receiver::open(&root, "r", want(&b)).unwrap();
-        r.append(&b[..100]).unwrap();
-        assert!(matches!(r.finish(), Err(SyncError::Refused { .. })));
-        assert_eq!(Receiver::open(&root, "r", want(&b)).unwrap().offset(), 100);
+            // a bundle that is short is not finished, and stays to be resumed
+            let mut r = Receiver::open(&root, "r", want(&b)).unwrap();
+            r.append(&b[..100]).unwrap();
+            assert!(matches!(r.finish(b2), Err(SyncError::Refused { .. })));
+            assert_eq!(Receiver::open(&root, "r", want(&b)).unwrap().offset(), 100);
 
-        let m = Mirror::ensure(&root, "r").unwrap();
-        assert!(
-            !m.has_commit(&commit).unwrap(),
-            "nothing reached the mirror"
-        );
-        let refs =
-            super::super::git::run("list refs", m.git().cmd(["for-each-ref"]), None).unwrap();
-        assert!(refs.is_empty(), "{}", String::from_utf8_lossy(&refs));
+            let m = Mirror::ensure(b2, &root, "r").unwrap();
+            assert!(
+                !m.has_commit(b2, &commit).unwrap(),
+                "nothing reached the mirror"
+            );
+            let refs = super::super::git::run(b2, "list refs", m.git().cmd(["for-each-ref"]), None)
+                .unwrap();
+            assert!(refs.is_empty(), "{}", String::from_utf8_lossy(&refs));
+        })
+        .unwrap();
     }
 }

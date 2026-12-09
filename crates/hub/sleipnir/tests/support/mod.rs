@@ -55,15 +55,15 @@ pub fn start(spec: &Spec, stdin: bool, out: Redirect, err: Redirect) -> Child {
 }
 
 /// SPEC run to its end: its status, its stdout and the tail of its stderr.
-pub fn run(spec: Spec) -> Output {
+pub fn run(b: &saman::Blocking, spec: Spec) -> Output {
     let name = spec.program.display().to_string();
-    draugr::run(spec, RUN_LIMIT).unwrap_or_else(|e| panic!("{name}: {e}"))
+    draugr::run(b, spec, RUN_LIMIT).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 /// SPEC run to its end with INPUT on its stdin.
-pub fn run_with_input(mut spec: Spec, input: &[u8]) -> Output {
+pub fn run_with_input(b: &saman::Blocking, mut spec: Spec, input: &[u8]) -> Output {
     spec.stdin_null = false;
     let name = spec.program.display().to_string();
-    draugr::run_with_input(spec, input.to_vec(), RUN_LIMIT)
+    draugr::run_with_input(b, spec, input.to_vec(), RUN_LIMIT)
         .unwrap_or_else(|e| panic!("{name}: {e}"))
 }

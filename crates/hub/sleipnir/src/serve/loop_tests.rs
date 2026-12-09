@@ -96,8 +96,9 @@ fn start_said(d: &Path, fake: Fake, say: calls::Say) -> Hub {
         buf: vec![],
         at: 0,
     };
-    saman::spawn_thread("serve-under-test", move || {
+    saman::spawn_thread("serve-under-test", move |b| {
         let rc = frame_loop::run_said(
+            b,
             cfg,
             input,
             ChanWrite(out_tx),
@@ -107,7 +108,7 @@ fn start_said(d: &Path, fake: Fake, say: calls::Say) -> Hub {
         saman::delivered(ended_tx.send(rc), "the test's end");
     })
     .unwrap();
-    saman::spawn_thread("hub-reads", move || {
+    saman::spawn_thread("hub-reads", move |_b| {
         let mut r = FrameReader::new(std::io::BufReader::new(ChanRead {
             rx: out_rx,
             buf: vec![],

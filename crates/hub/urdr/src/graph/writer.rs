@@ -1116,7 +1116,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn stop(w: Writer) {
-        saman::spawn_blocking("urdr-test", move || w.shutdown())
+        saman::spawn_blocking("urdr-test", move |_b| w.shutdown())
             .await
             .unwrap();
     }
@@ -1155,7 +1155,7 @@ pub(crate) mod tests {
 
     /// Wait on a std channel without blocking the test's runtime (spawned writes still get to run).
     async fn reached(rx: mpsc::Receiver<()>) {
-        saman::spawn_blocking("urdr-test", move || rx.recv().unwrap())
+        saman::spawn_blocking("urdr-test", move |_b| rx.recv().unwrap())
             .await
             .unwrap();
     }
@@ -2050,40 +2050,44 @@ mod crash {
 
     #[test]
     fn kill_between_commit_and_answer() {
-        if let Some(dir) = std::env::var_os(CHILD) {
-            child(PathBuf::from(dir));
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let status = draugr::run(
-            spec(
-                std::env::current_exe().unwrap(),
-                &[NAME, "--exact", "--test-threads=1"],
-                vec![(CHILD.into(), dir.path().into())],
-            ),
-            Duration::from_secs(120),
-        )
-        .unwrap()
-        .status;
-        assert_eq!(
-            status.signal(),
-            Some(9),
-            "the child is killed after COMMIT, before it answers ({status:?})"
-        );
-        let path = dir.path().join("work.db");
-        assert_eq!(count(&path), 1, "the write committed");
-        saman::block_on_current(async {
-            let (w, h) = Writer::spawn(&path, opts(256, 1), rule()).unwrap();
-            let again = h
-                .write(keyed("agent:s1", "r-1"), |tx: &mut Tx<'_>| {
-                    first(tx, "second")
-                })
-                .await
-                .unwrap();
-            assert!(again.replayed);
-            assert_eq!(again.value, "first");
-            stop(w).await;
-        });
-        assert_eq!(count(&path), 1, "the repeat wrote nothing");
+        saman::entry(|b| {
+            if let Some(dir) = std::env::var_os(CHILD) {
+                child(PathBuf::from(dir));
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let status = draugr::run(
+                b,
+                spec(
+                    std::env::current_exe().unwrap(),
+                    &[NAME, "--exact", "--test-threads=1"],
+                    vec![(CHILD.into(), dir.path().into())],
+                ),
+                Duration::from_secs(120),
+            )
+            .unwrap()
+            .status;
+            assert_eq!(
+                status.signal(),
+                Some(9),
+                "the child is killed after COMMIT, before it answers ({status:?})"
+            );
+            let path = dir.path().join("work.db");
+            assert_eq!(count(&path), 1, "the write committed");
+            saman::block_on_current(async {
+                let (w, h) = Writer::spawn(&path, opts(256, 1), rule()).unwrap();
+                let again = h
+                    .write(keyed("agent:s1", "r-1"), |tx: &mut Tx<'_>| {
+                        first(tx, "second")
+                    })
+                    .await
+                    .unwrap();
+                assert!(again.replayed);
+                assert_eq!(again.value, "first");
+                stop(w).await;
+            });
+            assert_eq!(count(&path), 1, "the repeat wrote nothing");
+        })
+        .unwrap();
     }
 
     /// The child: one keyed write; the after-COMMIT hook kills this process before any answer is sent.

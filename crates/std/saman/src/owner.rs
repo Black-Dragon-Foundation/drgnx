@@ -520,11 +520,11 @@ mod tests {
             let (mb, mut inbox) = Mailbox::<M>::new("t", 1);
             assert!(mb.send(M::Plain(1)).await.is_ok());
             mb.tell(M::Plain(2));
-            let owner = crate::spawn_thread("t-owner", move || {
+            let owner = crate::spawn_thread("t-owner", move |_b| {
                 inbox.batch(8).expect("a batch").msgs.len()
             })
             .expect("a thread");
-            let took = crate::spawn_blocking("t-join", move || owner.join().expect("ran"))
+            let took = crate::spawn_blocking("t-join", move |_b| owner.join().expect("ran"))
                 .await
                 .expect("joined");
             assert_eq!(took, 2, "the tell came with the held message");
@@ -572,7 +572,7 @@ mod tests {
         let _on = clock.on_this_thread();
         let (mb, mut inbox) = Mailbox::<M>::new("t", 4);
         let mover = clock.clone();
-        let owner = crate::spawn_thread("t-owner", move || {
+        let owner = crate::spawn_thread("t-owner", move |_b| {
             let mut held = vec![];
             for n in 0..2 {
                 for m in inbox.batch(8).expect("a batch").msgs {
@@ -606,7 +606,7 @@ mod tests {
         let clock = stund::Manual::default();
         let _on = clock.on_this_thread();
         let (mb, mut inbox) = Mailbox::<M>::new("t", 4);
-        let owner = crate::spawn_thread("t-owner", move || {
+        let owner = crate::spawn_thread("t-owner", move |_b| {
             for m in inbox.batch(8).expect("a batch").msgs {
                 if let M::Ask(reply) = m {
                     assert!(reply.send(41).is_ok());

@@ -24,108 +24,111 @@ fn read(path: &Path) -> Option<Vec<u8>> {
 
 #[test]
 fn plan_matches_what_open_does() {
-    struct Case {
-        name: &'static str,
-        schema: Schema,
-        found: Option<u32>,
-        action: Action,
-        backup: bool,
-    }
-    let cases = [
-        Case {
-            name: "no file",
-            schema: t(Class::Derived),
-            found: None,
-            action: Action::Make,
-            backup: false,
-        },
-        Case {
-            name: "at the target",
-            schema: t(Class::Source),
-            found: Some(3),
-            action: Action::Keep,
-            backup: false,
-        },
-        Case {
-            name: "between base and target",
-            schema: t(Class::Source),
-            found: Some(1),
-            action: Action::Migrate(1),
-            backup: true,
-        },
-        Case {
-            name: "a derived store of another number",
-            schema: t(Class::Derived),
-            found: Some(9),
-            action: Action::RebuildDerived,
-            backup: false,
-        },
-        Case {
-            name: "a newer live store",
-            schema: t(Class::Live),
-            found: Some(9),
-            action: Action::RebuildLosesData,
-            backup: true,
-        },
-        Case {
-            name: "a newer source store",
-            schema: t(Class::Source),
-            found: Some(9),
-            action: Action::RefusedNewer,
-            backup: false,
-        },
-        Case {
-            name: "a source store below base",
-            schema: with(Class::Source, &GOOD[1..], 2, create),
-            found: Some(1),
-            action: Action::RebuildLosesData,
-            backup: true,
-        },
-    ];
-    for c in cases {
-        let dir = tempfile::tempdir().unwrap();
-        let path = path_in(dir.path());
-        let inst = install(dir.path(), By::Update { accept_loss: true });
-        match c.found {
-            None => {}
-            Some(3) => drop(open(&c.schema, &path, &inst).unwrap()),
-            Some(n) => file_at(&path, n),
+    saman::entry(|b| {
+        struct Case {
+            name: &'static str,
+            schema: Schema,
+            found: Option<u32>,
+            action: Action,
+            backup: bool,
         }
-        let before = read(&path);
-        let row = plan(&c.schema, &path).unwrap();
-        assert_eq!(read(&path), before, "{}: the plan writes nothing", c.name);
-        assert_eq!(row.action, c.action, "{}", c.name);
-        assert_eq!(row.found, c.found, "{}", c.name);
-        assert_eq!(row.target, c.schema.target(), "{}", c.name);
-        assert_eq!(row.backup, c.backup, "{}", c.name);
-        assert_eq!(row.bytes > 0, c.found.is_some(), "{}: bytes", c.name);
-        let (conn, opened) = open(&c.schema, &path, &inst).unwrap();
-        match (c.action, &opened) {
-            (Action::Make, Opened::Fresh) | (Action::Keep, Opened::Current) => {}
-            (Action::Migrate(n), Opened::Migrated { from, .. }) => assert_eq!(n, *from),
-            (Action::RebuildDerived, Opened::Rebuilt { backup: None, .. }) => {}
-            (
-                Action::RebuildLosesData,
-                Opened::Rebuilt {
-                    backup: Some(_), ..
-                },
-            ) => {}
-            (
-                Action::RefusedNewer,
-                Opened::Refused {
-                    why: RefuseWhy::NewerSource,
-                    ..
-                },
-            ) => {}
-            (action, opened) => panic!("{}: plan {action:?}, open {opened:?}", c.name),
+        let cases = [
+            Case {
+                name: "no file",
+                schema: t(Class::Derived),
+                found: None,
+                action: Action::Make,
+                backup: false,
+            },
+            Case {
+                name: "at the target",
+                schema: t(Class::Source),
+                found: Some(3),
+                action: Action::Keep,
+                backup: false,
+            },
+            Case {
+                name: "between base and target",
+                schema: t(Class::Source),
+                found: Some(1),
+                action: Action::Migrate(1),
+                backup: true,
+            },
+            Case {
+                name: "a derived store of another number",
+                schema: t(Class::Derived),
+                found: Some(9),
+                action: Action::RebuildDerived,
+                backup: false,
+            },
+            Case {
+                name: "a newer live store",
+                schema: t(Class::Live),
+                found: Some(9),
+                action: Action::RebuildLosesData,
+                backup: true,
+            },
+            Case {
+                name: "a newer source store",
+                schema: t(Class::Source),
+                found: Some(9),
+                action: Action::RefusedNewer,
+                backup: false,
+            },
+            Case {
+                name: "a source store below base",
+                schema: with(Class::Source, &GOOD[1..], 2, create),
+                found: Some(1),
+                action: Action::RebuildLosesData,
+                backup: true,
+            },
+        ];
+        for c in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let path = path_in(dir.path());
+            let inst = install(dir.path(), By::Update { accept_loss: true });
+            match c.found {
+                None => {}
+                Some(3) => drop(open(b, &c.schema, &path, &inst).unwrap()),
+                Some(n) => file_at(&path, n),
+            }
+            let before = read(&path);
+            let row = plan(&c.schema, &path).unwrap();
+            assert_eq!(read(&path), before, "{}: the plan writes nothing", c.name);
+            assert_eq!(row.action, c.action, "{}", c.name);
+            assert_eq!(row.found, c.found, "{}", c.name);
+            assert_eq!(row.target, c.schema.target(), "{}", c.name);
+            assert_eq!(row.backup, c.backup, "{}", c.name);
+            assert_eq!(row.bytes > 0, c.found.is_some(), "{}: bytes", c.name);
+            let (conn, opened) = open(b, &c.schema, &path, &inst).unwrap();
+            match (c.action, &opened) {
+                (Action::Make, Opened::Fresh) | (Action::Keep, Opened::Current) => {}
+                (Action::Migrate(n), Opened::Migrated { from, .. }) => assert_eq!(n, *from),
+                (Action::RebuildDerived, Opened::Rebuilt { backup: None, .. }) => {}
+                (
+                    Action::RebuildLosesData,
+                    Opened::Rebuilt {
+                        backup: Some(_), ..
+                    },
+                ) => {}
+                (
+                    Action::RefusedNewer,
+                    Opened::Refused {
+                        why: RefuseWhy::NewerSource,
+                        ..
+                    },
+                ) => {}
+                (action, opened) => panic!("{}: plan {action:?}, open {opened:?}", c.name),
+            }
+            assert_eq!(
+                conn.is_none(),
+                c.action == Action::RefusedNewer,
+                "{}",
+                c.name
+            );
         }
-        assert_eq!(
-            conn.is_none(),
-            c.action == Action::RefusedNewer,
-            "{}",
-            c.name
-        );
-    }
+    })
+    .unwrap();
 }
 
 #[derive(Clone, Debug)]
@@ -195,7 +198,7 @@ fn no_temp_files(dir: &Path) {
     }
 }
 
-fn run(class_k: u8, events: &[Event]) {
+fn run(b2: &saman::Blocking, class_k: u8, events: &[Event]) {
     let class = class_of(class_k);
     let dir = tempfile::tempdir().unwrap();
     let path = path_in(dir.path());
@@ -223,7 +226,7 @@ fn run(class_k: u8, events: &[Event]) {
                 if path.exists() {
                     let s = binary(class, last);
                     let c = urdr::open_readonly(&path).unwrap();
-                    backup(&c, &s, &path, &install(dir.path(), By::HubStart)).unwrap();
+                    backup(b2, &c, &s, &path, &install(dir.path(), By::HubStart)).unwrap();
                 }
                 continue;
             }
@@ -261,7 +264,7 @@ fn run(class_k: u8, events: &[Event]) {
         } else {
             None
         };
-        let (conn, opened) = open(&s, &path, &inst).unwrap();
+        let (conn, opened) = open(b2, &s, &path, &inst).unwrap();
         match &opened {
             Opened::Refused { why, .. } => {
                 assert!(conn.is_none(), "{opened:?}");
@@ -285,6 +288,7 @@ fn run(class_k: u8, events: &[Event]) {
         if let Some(c) = &conn {
             let fresh_dir = tempfile::tempdir().unwrap();
             let (fresh, _) = open(
+                b2,
                 &s,
                 &path_in(fresh_dir.path()),
                 &install(fresh_dir.path(), By::HubStart),
@@ -311,7 +315,7 @@ fn run(class_k: u8, events: &[Event]) {
         // restart is idempotent: the same open again ends in the same place and writes nothing more
         let had = conn.is_some();
         drop(conn);
-        let (again, second) = open(&s, &path, &inst).unwrap();
+        let (again, second) = open(b2, &s, &path, &inst).unwrap();
         if had {
             assert_eq!(second, Opened::Current, "after {opened:?}");
             assert!(again.is_some());

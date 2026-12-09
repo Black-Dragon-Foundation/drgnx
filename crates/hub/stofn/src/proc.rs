@@ -319,14 +319,17 @@ mod tests {
 
     #[test]
     fn a_child_gives_its_output_and_status() {
-        let out = Command::new("sh")
-            .args(["-c", "printf out; printf err >&2; exit 3"])
-            .output()
-            .unwrap();
-        assert_eq!(out.stdout, b"out");
-        assert_eq!(out.stderr, b"err");
-        assert_eq!(out.status.code(), Some(3));
-        assert!(Command::new("true").status().unwrap().success());
+        saman::entry(|b| {
+            let out = Command::new("sh")
+                .args(["-c", "printf out; printf err >&2; exit 3"])
+                .output(b)
+                .unwrap();
+            assert_eq!(out.stdout, b"out");
+            assert_eq!(out.stderr, b"err");
+            assert_eq!(out.status.code(), Some(3));
+            assert!(Command::new("true").status(b).unwrap().success());
+        })
+        .unwrap();
     }
 
     const STATUS_HELPER: &str = "STOFN_STATUS_HELPER";
@@ -334,94 +337,109 @@ mod tests {
     /// [D] the child of this test: it runs only when the next test starts it, and `status()` is all it calls.
     #[test]
     fn status_helper_runs_a_child_with_status() {
-        if std::env::var_os(STATUS_HELPER).is_none() {
-            return;
-        }
-        let st = Command::new("sh")
-            .args(["-c", "echo to-out; echo to-err >&2; exit 3"])
-            .status()
-            .unwrap();
-        assert_eq!(st.code(), Some(3));
+        saman::entry(|b| {
+            if std::env::var_os(STATUS_HELPER).is_none() {
+                return;
+            }
+            let st = Command::new("sh")
+                .args(["-c", "echo to-out; echo to-err >&2; exit 3"])
+                .status(b)
+                .unwrap();
+            assert_eq!(st.code(), Some(3));
+        })
+        .unwrap();
     }
 
     /// [D] `status()` lets the child's stdout and stderr go to this process's own streams, as `std`'s does: a job's log is
     /// those streams, and the switch proof of 2026-12-07 lost every line domr's re-run wrote because `status()` dropped them.
     #[test]
     fn status_lets_the_childs_output_reach_our_streams() {
-        let me = std::env::current_exe().unwrap();
-        let out = Command::new(me)
-            .args([
-                "--exact",
-                "proc::tests::status_helper_runs_a_child_with_status",
-                "--nocapture",
-            ])
-            .env(STATUS_HELPER, "1")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{}", out.stderr_text());
-        assert!(
-            String::from_utf8_lossy(&out.stdout).contains("to-out"),
-            "stdout: {}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-        assert!(
-            out.stderr_text().contains("to-err"),
-            "{}",
-            out.stderr_text()
-        );
+        saman::entry(|b| {
+            let me = std::env::current_exe().unwrap();
+            let out = Command::new(me)
+                .args([
+                    "--exact",
+                    "proc::tests::status_helper_runs_a_child_with_status",
+                    "--nocapture",
+                ])
+                .env(STATUS_HELPER, "1")
+                .output(b)
+                .unwrap();
+            assert!(out.status.success(), "{}", out.stderr_text());
+            assert!(
+                String::from_utf8_lossy(&out.stdout).contains("to-out"),
+                "stdout: {}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+            assert!(
+                out.stderr_text().contains("to-err"),
+                "{}",
+                out.stderr_text()
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn the_environment_is_ours_less_what_is_removed_and_plus_what_is_added() {
-        let sh = |c: &mut Command| {
-            let out = c
-                .args(["-c", "printf '%s|%s' \"$PATH\" \"$PROC_TEST\""])
-                .output()
-                .unwrap();
-            String::from_utf8(out.stdout).unwrap()
-        };
-        let ours = std::env::var("PATH").unwrap();
-        assert_eq!(
-            sh(Command::new("sh").env("PROC_TEST", "yes")),
-            format!("{ours}|yes")
-        );
-        assert_eq!(
-            sh(Command::new("sh")
-                .env("PROC_TEST", "gone")
-                .env_remove("PROC_TEST")),
-            format!("{ours}|")
-        );
-        // with the environment cleared the child has none of ours (a shell makes its own PATH, so look at HOME)
-        let home = |c: &mut Command| {
-            let out = c
-                .args(["-c", "printf '%s' \"${HOME-unset}\""])
-                .output()
-                .unwrap();
-            String::from_utf8(out.stdout).unwrap()
-        };
-        if let Ok(ours) = std::env::var(stig::HOME_VAR) {
-            assert_eq!(home(&mut Command::new("/bin/sh")), ours);
-        }
-        assert_eq!(home(Command::new("/bin/sh").env_clear()), "unset");
+        saman::entry(|b| {
+            let sh = |c: &mut Command| {
+                let out = c
+                    .args(["-c", "printf '%s|%s' \"$PATH\" \"$PROC_TEST\""])
+                    .output(b)
+                    .unwrap();
+                String::from_utf8(out.stdout).unwrap()
+            };
+            let ours = std::env::var("PATH").unwrap();
+            assert_eq!(
+                sh(Command::new("sh").env("PROC_TEST", "yes")),
+                format!("{ours}|yes")
+            );
+            assert_eq!(
+                sh(Command::new("sh")
+                    .env("PROC_TEST", "gone")
+                    .env_remove("PROC_TEST")),
+                format!("{ours}|")
+            );
+            // with the environment cleared the child has none of ours (a shell makes its own PATH, so look at HOME)
+            let home = |c: &mut Command| {
+                let out = c
+                    .args(["-c", "printf '%s' \"${HOME-unset}\""])
+                    .output(b)
+                    .unwrap();
+                String::from_utf8(out.stdout).unwrap()
+            };
+            if let Ok(ours) = std::env::var(stig::HOME_VAR) {
+                assert_eq!(home(&mut Command::new("/bin/sh")), ours);
+            }
+            assert_eq!(home(Command::new("/bin/sh").env_clear()), "unset");
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_child_runs_in_the_directory_it_is_given() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = Command::new("pwd")
-            .current_dir(dir.path())
-            .output()
-            .unwrap();
-        let got = String::from_utf8(out.stdout).unwrap();
-        assert_eq!(
-            std::fs::canonicalize(got.trim()).unwrap(),
-            std::fs::canonicalize(dir.path()).unwrap()
-        );
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let out = Command::new("pwd")
+                .current_dir(dir.path())
+                .output(b)
+                .unwrap();
+            let got = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(
+                std::fs::canonicalize(got.trim()).unwrap(),
+                std::fs::canonicalize(dir.path()).unwrap()
+            );
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_missing_program_is_an_error_not_a_status() {
-        assert!(Command::new("/nonexistent/program").output().is_err());
+        saman::entry(|b| {
+            assert!(Command::new("/nonexistent/program").output(b).is_err());
+        })
+        .unwrap();
     }
 
     /// The async forms never hold their worker: on a runtime of one thread, another task runs to its end while the
@@ -459,7 +477,7 @@ mod tests {
     #[test]
     fn it_runs_from_inside_a_runtime_too() {
         saman::block_on_current(async {
-            assert!(Command::new("true").status().unwrap().success());
+            assert!(Command::new("true").status_async().await.unwrap().success());
         });
     }
 }

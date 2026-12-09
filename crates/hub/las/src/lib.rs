@@ -932,7 +932,13 @@ impl LaunchPlan {
     /// kind, its managed hook; Gemini's admin policy (none when no kind is subscribed, and none when a system policy
     /// would shadow it: the lock is then not enforced); Kimi Code's ask rules; DeepSeek Harness's overlay.  Claude's
     /// ask rules are [`LaunchPlan::with_hook_asks`]'s.
-    pub fn with_locks(mut self, p: &AgentProfile, kinds: &[String], at: &LockAt) -> Self {
+    pub fn with_locks(
+        mut self,
+        b: &saman::Blocking,
+        p: &AgentProfile,
+        kinds: &[String],
+        at: &LockAt,
+    ) -> Self {
         let mut kinds: Vec<&str> = kinds
             .iter()
             .map(String::as_str)
@@ -970,6 +976,7 @@ impl LaunchPlan {
                     if kimi_user_login(p)
                         && let Some(h) = std::env::var_os(stig::HOME_VAR).filter(|h| !h.is_empty())
                         && let Ok(user) = eitri::fs::read_to_string(
+                            b,
                             kimi_user_home(Path::new(&h)).join("config.toml"),
                         )
                     {
@@ -1042,7 +1049,7 @@ impl LaunchPlan {
     /// Makes the hub-owned home of the plan's CLI (Kimi Code's, DeepSeek Harness's, a gateway Codex's: 0700), and an
     /// empty file at each of its read-only files' paths in it, where the sandbox binds the session's copy.  A no-op
     /// for another CLI.
-    pub fn make_home(&self) -> std::io::Result<()> {
+    pub fn make_home(&self, b: &saman::Blocking) -> std::io::Result<()> {
         let Some(home) = self
             .login_dir
             .as_ref()
@@ -1054,7 +1061,7 @@ impl LaunchPlan {
         runstav::paths::private_dir(home)?;
         for (path, _) in self.ro_files.iter().filter(|(p, _)| p.starts_with(home)) {
             if path.symlink_metadata().is_err() {
-                eitri::fs::write(path, b"")?;
+                eitri::fs::write(b, path, b"")?;
             }
         }
         Ok(())

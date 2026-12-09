@@ -262,7 +262,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<BrowserC
 }
 
 /// Run the command; the exit code.
-pub fn run(env: &Env, cmd: BrowserCommand) -> i32 {
+pub fn run(b: &saman::Blocking, env: &Env, cmd: BrowserCommand) -> i32 {
     let data = data_dir(env);
     match cmd.sub {
         Sub::Install { version } => {
@@ -310,10 +310,10 @@ pub fn run(env: &Env, cmd: BrowserCommand) -> i32 {
             }
         }
         Sub::List => {
-            let values = Settings::load(&config_dir(env), &Kv::default()).values;
-            let found = resolve::resolve(&values, &data);
-            let downloads = resolve::installed(&data);
-            let pins = install::pins();
+            let values = Settings::load(b, &config_dir(env), &Kv::default()).values;
+            let found = resolve::resolve(b, &values, &data);
+            let downloads = resolve::installed(b, &data);
+            let pins = install::pins(b);
             let platform = install::platform_key();
             if cmd.json {
                 let pinned: Vec<_> = pins
@@ -485,7 +485,7 @@ mod tests {
             until(1).await;
             // nothing written, nothing stopped
             let after_first = stops.load(Ordering::SeqCst);
-            crate::clock::blocking(move || {
+            crate::clock::blocking(move |_b| {
                 skuld::window(Duration::from_millis(200), "no stop while the count stays")
             })
             .await

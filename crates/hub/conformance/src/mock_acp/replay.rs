@@ -88,14 +88,14 @@ fn flag(args: &[String], name: &str) -> Option<String> {
     super::flag(args, name)
 }
 
-pub fn run(args: &[String]) -> ! {
+pub fn run(b: &saman::Blocking, args: &[String]) -> ! {
     let Some(dir) = flag(args, "--replay").map(PathBuf::from) else {
         crate::die(
             "usage: ratatoskr-mock acp --replay DIR --as KIND [--speed N] [--misses FILE] [--roots JSON] [--strict]",
         )
     };
     let manifest = rec::read_manifest(&dir).unwrap_or_else(|e| crate::die(&e.to_string()));
-    let conns = load(&dir, &manifest).unwrap_or_else(|e| crate::die(&e));
+    let conns = load(b, &dir, &manifest).unwrap_or_else(|e| crate::die(&e));
     if conns.is_empty() {
         crate::die(&format!(
             "the recording {} has no agent connection",
@@ -162,7 +162,7 @@ pub fn run(args: &[String]) -> ! {
         annall::done(tx.send(None), "the end of stdin");
     });
     loop {
-        r.act();
+        r.act(b);
         match rx.recv() {
             Ok(Some(m)) => r.receive(&m),
             Ok(None) | Err(_) => r.finish(),
@@ -182,8 +182,8 @@ fn block_sigterm() -> libc::sigset_t {
     }
 }
 
-fn read_jsonl(path: &Path) -> Vec<Value> {
-    eitri::fs::read_to_string(path)
+fn read_jsonl(b: &saman::Blocking, path: &Path) -> Vec<Value> {
+    eitri::fs::read_to_string(b, path)
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str(l).ok())
@@ -191,8 +191,8 @@ fn read_jsonl(path: &Path) -> Vec<Value> {
 }
 
 /// The recorded connections of DIR, in their number's order, each with its session's model calls joined.
-fn load(dir: &Path, manifest: &Value) -> Result<Vec<Conn>, String> {
-    let llm = read_jsonl(&dir.join("llm.jsonl"));
+fn load(b: &saman::Blocking, dir: &Path, manifest: &Value) -> Result<Vec<Conn>, String> {
+    let llm = read_jsonl(b, &dir.join("llm.jsonl"));
     let mut conns = Vec::new();
     let entries = std::fs::read_dir(dir.join("acp"))
         .map_err(|e| format!("no agent connections in {}: {e}", dir.display()))?;
@@ -206,7 +206,7 @@ fn load(dir: &Path, manifest: &Value) -> Result<Vec<Conn>, String> {
         else {
             continue;
         };
-        let mut lines: Vec<Line> = read_jsonl(&path)
+        let mut lines: Vec<Line> = read_jsonl(b, &path)
             .into_iter()
             .filter_map(|v| {
                 Some(Line {
@@ -452,7 +452,7 @@ impl Replay {
 
     /// Every action whose expectations have all arrived, in order (before a claim, the first candidate's; the
     /// others keep step).
-    fn act(&mut self) {
+    fn act(&mut self, b: &saman::Blocking) {
         while let Some(j) = next_action(&self.conns[0]) {
             let line = self.conns[0].lines[j].clone();
             let gap = line.t_ms.saturating_sub(self.conns[0].last_t);
@@ -465,7 +465,7 @@ impl Replay {
                     c.last_t = c.lines[k].t_ms;
                 }
             }
-            self.perform(&line);
+            self.perform(b, &line);
         }
     }
 
@@ -504,7 +504,7 @@ impl Replay {
         walk(v, &pairs)
     }
 
-    fn perform(&mut self, line: &Line) {
+    fn perform(&mut self, b: &saman::Blocking, line: &Line) {
         match line.dir.as_str() {
             "out" => {
                 let mut m = self.to_live(&line.msg);
@@ -521,7 +521,7 @@ impl Replay {
                 // the recorded call's text is not compared: only that the server was called
                 drop(super::mcp_call(self.mcp.as_ref(), tool, &args));
             }
-            "effect" => self.effect(line),
+            "effect" => self.effect(b, line),
             "llm" => self.resend(line),
             "exit" => {
                 if let Some(s) = line.msg["stderr"].as_str() {
@@ -537,7 +537,7 @@ impl Replay {
     }
 
     /// The recorded worktree changes of LINE, into the session's cwd: files, deletions, then the commits and the head.
-    fn effect(&self, line: &Line) {
+    fn effect(&self, b2: &saman::Blocking, line: &Line) {
         let Some(wt) = self.live_wt.as_deref().map(PathBuf::from) else {
             return;
         };
@@ -563,7 +563,7 @@ impl Replay {
                 }
             }
         }
-        for gone in eitri::fs::read_to_string(from.join("deleted.txt"))
+        for gone in eitri::fs::read_to_string(b2, from.join("deleted.txt"))
             .unwrap_or_default()
             .lines()
             .filter(|l| !l.is_empty())
@@ -583,7 +583,7 @@ impl Replay {
                 .arg("-C")
                 .arg(&wt)
                 .args(args)
-                .status()
+                .status(b2)
                 .is_ok_and(|s| s.success())
         };
         let b = bundle.to_string_lossy().into_owned();

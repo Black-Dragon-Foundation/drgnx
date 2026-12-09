@@ -3,9 +3,9 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
 use super::*;
 
-fn put(dir: &Path, name: &str, json: &str) {
+fn put(b: &saman::Blocking, dir: &Path, name: &str, json: &str) {
     fs::create_dir_all(dir.join(name)).unwrap();
-    eitri::fs::write(dir.join(name).join("kernel.json"), json).unwrap();
+    eitri::fs::write(b, dir.join(name).join("kernel.json"), json).unwrap();
 }
 
 const PY: &str = r#"{"argv":["python3","-m","ipykernel_launcher","-f","{connection_file}"],"display_name":"Python 3","language":"python","env":{"A":"1"}}"#;
@@ -60,6 +60,7 @@ fn kernelspecs_are_read_and_the_first_directory_wins() {
 
 #[test]
 fn a_bad_kernelspec_is_skipped_not_fatal() {
+    saman::entry(|b| {
     let t = tempfile::tempdir().unwrap();
     let d = t.path();
     put(d, "ok", PY);
@@ -84,7 +85,7 @@ fn a_bad_kernelspec_is_skipped_not_fatal() {
     );
     put(d, ".hidden", PY);
     put(d, "has space", PY);
-    eitri::fs::write(d.join("a-file"), "x").unwrap();
+    eitri::fs::write(b, d.join("a-file"), "x").unwrap();
     fs::create_dir_all(d.join("no-json")).unwrap();
     put(
         d,
@@ -93,7 +94,7 @@ fn a_bad_kernelspec_is_skipped_not_fatal() {
     );
     // a kernel.json that is a link out of the folder is not followed
     fs::create_dir_all(d.join("linked")).unwrap();
-    eitri::fs::write(t.path().join("elsewhere.json"), PY).unwrap();
+    eitri::fs::write(b, t.path().join("elsewhere.json"), PY).unwrap();
     symlink(
         t.path().join("elsewhere.json"),
         d.join("linked/kernel.json"),
@@ -104,6 +105,7 @@ fn a_bad_kernelspec_is_skipped_not_fatal() {
         .map(|s| s.name)
         .collect();
     assert_eq!(names, ["ok"]);
+}).unwrap();
 }
 
 fn spec(name: &str, lang: &str) -> Kernelspec {
@@ -173,33 +175,36 @@ fn argv_gets_the_connection_file_path_and_nothing_else() {
 
 #[test]
 fn the_private_folder_is_made_0700_and_a_loose_or_foreign_one_is_refused() {
-    let t = tempfile::tempdir().unwrap();
-    let p = t.path().join("session");
-    let made = private_folder(&p).unwrap();
-    assert_eq!(fs::metadata(&made).unwrap().mode() & 0o777, 0o700);
-    assert!(
-        private_folder(&p).is_ok(),
-        "an existing good folder is fine"
-    );
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(private_folder(&p).unwrap_err().message().contains("0700"));
-    fs::set_permissions(&p, fs::Permissions::from_mode(0o770)).unwrap();
-    assert!(private_folder(&p).is_err());
-    // a link is refused even when it points at a good folder
-    let good = t.path().join("good");
-    private_folder(&good).unwrap();
-    let link = t.path().join("link");
-    symlink(&good, &link).unwrap();
-    assert!(
-        private_folder(&link)
-            .unwrap_err()
-            .message()
-            .contains("link")
-    );
-    // a file is refused
-    let f = t.path().join("file");
-    eitri::fs::write(&f, "").unwrap();
-    assert!(private_folder(&f).is_err());
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("session");
+        let made = private_folder(&p).unwrap();
+        assert_eq!(fs::metadata(&made).unwrap().mode() & 0o777, 0o700);
+        assert!(
+            private_folder(&p).is_ok(),
+            "an existing good folder is fine"
+        );
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(private_folder(&p).unwrap_err().message().contains("0700"));
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o770)).unwrap();
+        assert!(private_folder(&p).is_err());
+        // a link is refused even when it points at a good folder
+        let good = t.path().join("good");
+        private_folder(&good).unwrap();
+        let link = t.path().join("link");
+        symlink(&good, &link).unwrap();
+        assert!(
+            private_folder(&link)
+                .unwrap_err()
+                .message()
+                .contains("link")
+        );
+        // a file is refused
+        let f = t.path().join("file");
+        eitri::fs::write(b, &f, "").unwrap();
+        assert!(private_folder(&f).is_err());
+    })
+    .unwrap();
 }
 
 #[test]
@@ -289,15 +294,18 @@ fn a_connection_file_is_0600_ipc_holds_the_key_and_goes_with_the_connection() {
 
 #[test]
 fn the_ipc_socket_files_a_kernel_left_go_with_the_connection() {
-    let t = tempfile::tempdir().unwrap();
-    let folder = private_folder(&t.path().join("s")).unwrap();
-    let c = Connection::create(&folder, "k1", "python3").unwrap();
-    let socks: Vec<PathBuf> = CHANNELS.iter().filter_map(|ch| c.socket(ch)).collect();
-    for s in &socks {
-        eitri::fs::write(s, b"").unwrap();
-    }
-    drop(c);
-    assert!(socks.iter().all(|s| !s.exists()), "a socket file is left");
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let folder = private_folder(&t.path().join("s")).unwrap();
+        let c = Connection::create(&folder, "k1", "python3").unwrap();
+        let socks: Vec<PathBuf> = CHANNELS.iter().filter_map(|ch| c.socket(ch)).collect();
+        for s in &socks {
+            eitri::fs::write(b, s, b"").unwrap();
+        }
+        drop(c);
+        assert!(socks.iter().all(|s| !s.exists()), "a socket file is left");
+    })
+    .unwrap();
 }
 
 #[test]
@@ -330,17 +338,20 @@ fn an_id_that_would_escape_or_a_path_too_long_for_a_socket_is_refused() {
 
 #[test]
 fn the_sweep_removes_only_connection_files_of_kernels_that_are_gone() {
-    let t = tempfile::tempdir().unwrap();
-    let folder = private_folder(&t.path().join("s")).unwrap();
-    let live = Connection::create(&folder, "live", "p").unwrap();
-    let dead = folder.join("kernel-dead.json");
-    eitri::fs::write(&dead, "{}").unwrap();
-    let other = folder.join("notes.txt");
-    eitri::fs::write(&other, "keep").unwrap();
-    let dir = folder.join("kernel-dir.json");
-    fs::create_dir(&dir).unwrap();
-    assert_eq!(sweep(&folder, std::slice::from_ref(&live.path)), 1);
-    assert!(live.path.exists() && !dead.exists() && other.exists() && dir.exists());
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let folder = private_folder(&t.path().join("s")).unwrap();
+        let live = Connection::create(&folder, "live", "p").unwrap();
+        let dead = folder.join("kernel-dead.json");
+        eitri::fs::write(b, &dead, "{}").unwrap();
+        let other = folder.join("notes.txt");
+        eitri::fs::write(b, &other, "keep").unwrap();
+        let dir = folder.join("kernel-dir.json");
+        fs::create_dir(&dir).unwrap();
+        assert_eq!(sweep(&folder, std::slice::from_ref(&live.path)), 1);
+        assert!(live.path.exists() && !dead.exists() && other.exists() && dir.exists());
+    })
+    .unwrap();
 }
 
 #[test]
@@ -434,24 +445,27 @@ fn a_skipped_kernelspec_says_why() {
 
 #[test]
 fn kernel_json_is_opened_without_waiting_on_a_fifo_and_without_following_a_link() {
-    let t = tempfile::tempdir().unwrap();
-    let fifo = t.path().join("kernel.json");
-    mkfifo(&fifo);
-    // an open that waits for a writer never comes back: the test would hang, so it asks from a thread and waits with a deadline
-    let done = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let d2 = done.clone();
-    saman::spawn_thread("ratatoskr:tests", move || {
-        *saman::lock(&d2) = Some(open_spec_file(&fifo).err())
+    saman::entry(|b| {
+        let t = tempfile::tempdir().unwrap();
+        let fifo = t.path().join("kernel.json");
+        mkfifo(&fifo);
+        // an open that waits for a writer never comes back: the test would hang, so it asks from a thread and waits with a deadline
+        let done = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let d2 = done.clone();
+        saman::spawn_thread("ratatoskr:tests", move |_b| {
+            *saman::lock(&d2) = Some(open_spec_file(&fifo).err())
+        })
+        .unwrap();
+        let why = skuld::wait_until("the open to come back", 30, || saman::lock(&done).take());
+        assert_eq!(why.as_deref(), Some("kernel.json is not a regular file"));
+        let real = t.path().join("real.json");
+        eitri::fs::write(b, &real, PY).unwrap();
+        let link = t.path().join("link.json");
+        symlink(&real, &link).unwrap();
+        assert!(open_spec_file(&link).is_err());
+        assert!(open_spec_file(&real).is_ok());
     })
     .unwrap();
-    let why = skuld::wait_until("the open to come back", 30, || saman::lock(&done).take());
-    assert_eq!(why.as_deref(), Some("kernel.json is not a regular file"));
-    let real = t.path().join("real.json");
-    eitri::fs::write(&real, PY).unwrap();
-    let link = t.path().join("link.json");
-    symlink(&real, &link).unwrap();
-    assert!(open_spec_file(&link).is_err());
-    assert!(open_spec_file(&real).is_ok());
 }
 
 #[test]

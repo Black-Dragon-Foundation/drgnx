@@ -43,7 +43,7 @@ fn a_query_is_answered_while_the_writer_is_held() {
                 })
                 .await
         });
-        saman::spawn_blocking("pool-test", move || held_rx.recv().unwrap())
+        saman::spawn_blocking("pool-test", move |_b| held_rx.recv().unwrap())
             .await
             .unwrap();
         let done = Arc::new(AtomicBool::new(false));
@@ -58,7 +58,7 @@ fn a_query_is_answered_while_the_writer_is_held() {
             n
         });
         let waited = Arc::clone(&done);
-        let answered = saman::spawn_blocking("pool-test", move || {
+        let answered = saman::spawn_blocking("pool-test", move |_b| {
             skuld::wait_until("a query answered while the writer is held", 10, || {
                 waited.load(Ordering::SeqCst).then_some(())
             })
@@ -111,7 +111,7 @@ fn a_read_pairs_the_index_and_the_snapshot_of_one_epoch() {
                 .unwrap()
         });
         let ready = Mutex::new(ready_rx);
-        saman::spawn_blocking("pool-test", move || {
+        saman::spawn_blocking("pool-test", move |_b| {
             skuld::wait_until("the read began", 10, || saman::lock(&ready).try_recv().ok())
         })
         .await

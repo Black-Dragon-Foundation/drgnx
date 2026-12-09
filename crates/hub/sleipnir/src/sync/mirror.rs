@@ -330,22 +330,26 @@ mod tests {
     // [D] pure (a temp repo, real git)
     #[test]
     fn a_mirror_is_bare_with_hooks_off() {
-        let t = tempfile::tempdir().unwrap();
-        let m = Mirror::ensure(t.path(), "r").unwrap();
-        assert_eq!(m.git_dir, t.path().join("git/r"));
-        assert!(m.git_dir.join("HEAD").is_file());
-        assert!(
-            !m.git_dir.join("hooks").exists(),
-            "no template, so no sample hook"
-        );
-        let out = run(
-            "read the config",
-            m.git().cmd(["config", "--local", "core.hooksPath"]),
-            None,
-        )
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let m = Mirror::ensure(b, t.path(), "r").unwrap();
+            assert_eq!(m.git_dir, t.path().join("git/r"));
+            assert!(m.git_dir.join("HEAD").is_file());
+            assert!(
+                !m.git_dir.join("hooks").exists(),
+                "no template, so no sample hook"
+            );
+            let out = run(
+                b,
+                "read the config",
+                m.git().cmd(["config", "--local", "core.hooksPath"]),
+                None,
+            )
+            .unwrap();
+            assert_eq!(out, b"/dev/null\n");
+            let again = Mirror::ensure(b, t.path(), "r").unwrap();
+            assert_eq!(again.git_dir, m.git_dir);
+        })
         .unwrap();
-        assert_eq!(out, b"/dev/null\n");
-        let again = Mirror::ensure(t.path(), "r").unwrap();
-        assert_eq!(again.git_dir, m.git_dir);
     }
 }

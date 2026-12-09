@@ -706,48 +706,51 @@ mod tests {
     /// log's last 60 lines and the slice's `memory.events`.
     #[test]
     fn a_stuck_report_has_its_sections() {
-        let d = tempfile::tempdir().unwrap();
-        let slice = d.path().join("slice");
-        let svc = slice.join("job.service");
-        std::fs::create_dir_all(&svc).unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&svc.join("cgroup.procs")),
-            format!("{}\n", std::process::id()).as_bytes(),
-        )
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let slice = d.path().join("slice");
+            let svc = slice.join("job.service");
+            std::fs::create_dir_all(&svc).unwrap();
+            eitri::replace_file(
+                std::path::Path::new(&svc.join("cgroup.procs")),
+                format!("{}\n", std::process::id()).as_bytes(),
+            )
+            .unwrap();
+            eitri::replace_file(
+                std::path::Path::new(&slice.join("memory.events")),
+                "oom 0\noom_kill 0\n".as_bytes(),
+            )
+            .unwrap();
+            let log = d.path().join("job.log");
+            let lines: String = (1..=100).map(|i| format!("line {i}\n")).collect();
+            eitri::replace_file(std::path::Path::new(&log), AsRef::<[u8]>::as_ref(&lines)).unwrap();
+            let stop = Stop {
+                rule: Rule::Stall,
+                minutes: 20,
+            };
+            stuck_report(b, d.path(), &stop, Some(&slice), &log).unwrap();
+            let t = eitri::read_string(
+                std::path::Path::new(&d.path().join(STUCK)),
+                eitri::SMALL_FILE,
+            )
+            .unwrap();
+            assert!(
+                t.starts_with("stuck (stall): no progress for 20 min\n"),
+                "{t}"
+            );
+            let me = format!("\n{} ", std::process::id());
+            let procs = t.split("== processes").nth(1).unwrap();
+            assert!(procs.contains(&me), "{t}");
+            assert!(t.contains("== containers\nnone\n"), "{t}");
+            let tail = t.split("== log (last 60 lines)\n").nth(1).unwrap();
+            assert!(
+                tail.starts_with("line 41\n") && tail.contains("line 100\n"),
+                "{t}"
+            );
+            assert!(!tail.contains("line 40\n"));
+            assert!(t.contains("== memory.events\noom 0\noom_kill 0\n"), "{t}");
+        })
         .unwrap();
-        eitri::replace_file(
-            std::path::Path::new(&slice.join("memory.events")),
-            "oom 0\noom_kill 0\n".as_bytes(),
-        )
-        .unwrap();
-        let log = d.path().join("job.log");
-        let lines: String = (1..=100).map(|i| format!("line {i}\n")).collect();
-        eitri::replace_file(std::path::Path::new(&log), AsRef::<[u8]>::as_ref(&lines)).unwrap();
-        let stop = Stop {
-            rule: Rule::Stall,
-            minutes: 20,
-        };
-        stuck_report(d.path(), &stop, Some(&slice), &log).unwrap();
-        let t = eitri::read_string(
-            std::path::Path::new(&d.path().join(STUCK)),
-            eitri::SMALL_FILE,
-        )
-        .unwrap();
-        assert!(
-            t.starts_with("stuck (stall): no progress for 20 min\n"),
-            "{t}"
-        );
-        let me = format!("\n{} ", std::process::id());
-        let procs = t.split("== processes").nth(1).unwrap();
-        assert!(procs.contains(&me), "{t}");
-        assert!(t.contains("== containers\nnone\n"), "{t}");
-        let tail = t.split("== log (last 60 lines)\n").nth(1).unwrap();
-        assert!(
-            tail.starts_with("line 41\n") && tail.contains("line 100\n"),
-            "{t}"
-        );
-        assert!(!tail.contains("line 40\n"));
-        assert!(t.contains("== memory.events\noom 0\noom_kill 0\n"), "{t}");
     }
 
     /// A job at its cap: 99 % of a 1 GiB `memory.max`, the `max` count climbing, CPU at CPU_PCT of a core (percent).

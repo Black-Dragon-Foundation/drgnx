@@ -81,7 +81,7 @@ async fn round(secure_delete: bool) {
         status.writes as f64 / status.batches as f64,
     ))
     .unwrap();
-    saman::spawn_blocking("urdr-bench-shutdown", move || writer.shutdown())
+    saman::spawn_blocking("urdr-bench-shutdown", move |_b| writer.shutdown())
         .await
         .unwrap();
 }

@@ -114,24 +114,26 @@ mod tests {
 
     #[test]
     fn a_rolled_back_update_is_said_and_a_good_one_is_not() {
+        saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
-        assert!(rolled_back(d.path()).is_none());
-        eitri::fs::write(
+        assert!(rolled_back(b, d.path()).is_none());
+        eitri::fs::write(b,
             d.path().join("last-update.toml"),
             "schema = 1\nversion = \"abc\"\nresult = \"rolled-back\"\nstep = \"rollback\"\nwhy = \"it failed\"\n",
         )
         .unwrap();
-        let n = rolled_back(d.path()).unwrap();
+        let n = rolled_back(b, d.path()).unwrap();
         assert!(
             n.text.contains("abc") && n.text.contains("rollback"),
             "{}",
             n.text
         );
-        eitri::fs::write(
+        eitri::fs::write(b,
             d.path().join("last-update.toml"),
             "schema = 1\nresult = \"done\"\nwarnings = 0\n",
         )
         .unwrap();
-        assert!(rolled_back(d.path()).is_none());
+        assert!(rolled_back(b, d.path()).is_none());
+    }).unwrap();
     }
 }

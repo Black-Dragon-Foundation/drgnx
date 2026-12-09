@@ -226,7 +226,7 @@ fn a_blocking_call_is_a_real_wait() {
         let l = log();
         let mine = l.clone();
         spawn("work:edits", async move {
-            annall::done(blocking(move || held.recv()).await, "blocking");
+            annall::done(blocking(move |_b| held.recv()).await, "blocking");
             saman::lock(&mine).push("done");
         });
         advance(Duration::ZERO).await;
@@ -248,7 +248,7 @@ fn a_saman_blocking_task_is_a_real_wait() {
         let mine = l.clone();
         spawn("predict:edited", async move {
             annall::done(
-                saman::spawn_blocking("project-observe", move || held.recv()).await,
+                saman::spawn_blocking("project-observe", move |_b| held.recv()).await,
                 "spawn_blocking",
             );
             saman::lock(&mine).push("done");
@@ -269,7 +269,7 @@ fn a_real_wait_left_at_the_settle_names_its_line_and_its_time() {
         let (hold, held) = std::sync::mpsc::channel::<()>();
         let (go, rx) = tokio::sync::oneshot::channel::<()>();
         spawn("work:edits", async move {
-            annall::done(blocking(move || held.recv()).await, "blocking");
+            annall::done(blocking(move |_b| held.recv()).await, "blocking");
         });
         let at_blocking = line!() - 2;
         spawn("job:watch", async move {
@@ -427,7 +427,7 @@ fn a_settle_after_a_block_in_place_hand_off_ends_at_once() {
         let (hold, held) = std::sync::mpsc::channel::<()>();
         let (began, begun) = tokio::sync::oneshot::channel::<()>();
         let blocked = spawn("test:in-place", async move {
-            saman::block_in_place(|| {
+            saman::block_in_place(|_b| {
                 annall::done(began.send(()), "send");
                 annall::done(held.recv(), "recv");
             });

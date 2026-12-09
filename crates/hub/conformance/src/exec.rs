@@ -107,7 +107,12 @@ fn root_variable_in(obj: &Map<String, Value>) -> Option<&'static str> {
 /// Run `scenario`; the error says which step failed and why, and (a row not `pending`) when each step ran and how
 /// long it took, with the end of each hub's logs: what a red that will not come again needs, kept before every hub,
 /// helper and root is gone.
-pub(crate) fn run_scenario(cfg: &Config, s: &Scenario, perf: &mut Vec<(String, Vec<f64>)>) -> R {
+pub(crate) fn run_scenario(
+    b: &saman::Blocking,
+    cfg: &Config,
+    s: &Scenario,
+    perf: &mut Vec<(String, Vec<f64>)>,
+) -> R {
     let mut r = Runner {
         cfg,
         hubs: vec![],
@@ -126,7 +131,7 @@ pub(crate) fn run_scenario(cfg: &Config, s: &Scenario, perf: &mut Vec<(String, V
     let mut timing = Vec::new();
     for (i, step) in s.steps.iter().enumerate() {
         let at = start.elapsed();
-        let ran = r.within_bound("").and_then(|()| r.step(step));
+        let ran = r.within_bound("").and_then(|()| r.step(b, step));
         timing.push(format!(
             "  {:>3} {:<16} at {:>7} ms, took {:>6} ms",
             i + 1,
@@ -137,7 +142,7 @@ pub(crate) fn run_scenario(cfg: &Config, s: &Scenario, perf: &mut Vec<(String, V
         if let Err(e) = ran {
             let mut why = format!("step {} ({}): {e}", i + 1, step.verb);
             if s.pending.is_none() {
-                why.push_str(&r.failure_notes(&timing));
+                why.push_str(&r.failure_notes(b, &timing));
                 why.push_str(&r.failure_answers(&s.on_failure));
             }
             return Err(why);
@@ -146,7 +151,7 @@ pub(crate) fn run_scenario(cfg: &Config, s: &Scenario, perf: &mut Vec<(String, V
     // a hub that held a runtime thread with a task fails the scenario, even when every step passed
     let roots = r.hubs.iter().map(|h| &h.root).chain(r.active_root.as_ref());
     for root in roots {
-        if let Some(said) = hub::stalls(root) {
+        if let Some(said) = hub::stalls(b, root) {
             return Err(format!("a hub stalled: {said}"));
         }
     }
@@ -218,9 +223,9 @@ impl Runner<'_> {
                 "\nhub {} (pid {}), its stderr's last lines:\n{}\nits log's last lines:\n{}\nwhat it waits on:\n{}",
                 h.name,
                 h.pid,
-                h.log_tail_n(FAILURE_LOG_LINES),
-                h.jsonl_tail_n(FAILURE_LOG_LINES),
-                proc_waits(h.pid)
+                h.log_tail_n(b, FAILURE_LOG_LINES),
+                h.jsonl_tail_n(b, FAILURE_LOG_LINES),
+                proc_waits(b, h.pid)
             ));
         }
         // the processes the row spawned as connections (`spawn_conn`, a bridge): their stderr, which goes to the root,
@@ -240,7 +245,7 @@ impl Runner<'_> {
             notes.push_str(&format!(
                 "\nconnection {name} (pid {pid}), its stderr's last lines:\n{}\nwhat it waits on:\n{}",
                 lines[from..].join("\n"),
-                proc_waits(pid)
+                proc_waits(b, pid)
             ));
         }
         notes
@@ -546,7 +551,7 @@ fn proc_strings(_pid: u32, _environ: bool) -> R<Vec<String>> {
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn environ_refused(b: &saman::Blocking, pid: u32) -> R {
     let path = format!("/proc/{pid}/environ");
-    let read = if crate::scenario::ptrace_effective() {
+    let read = if crate::scenario::ptrace_effective(b) {
         let out = Command::new("setpriv")
             .args([
                 "--inh-caps=-sys_ptrace",
@@ -854,28 +859,28 @@ impl Runner<'_> {
         }
     }
 
-    fn process_alive(&mut self, name: Option<&str>, pid: u32) -> bool {
+    fn process_alive(&mut self, b: &saman::Blocking, name: Option<&str>, pid: u32) -> bool {
         if let Some(h) = self.hubs.iter_mut().find(|h| h.pid == pid) {
             return h.exited().is_none();
         }
         if let Some(c) = name.and_then(|n| self.spawned.get_mut(n)) {
             return c.try_wait().ok().flatten().is_none();
         }
-        if unsafe { libc::kill(pid as i32, 0) } != 0 || is_zombie(pid) {
+        if unsafe { libc::kill(pid as i32, 0) } != 0 || is_zombie(b, pid) {
             return false;
         }
         match name
             .and_then(|n| self.caps.0.get(&format!("{n}_start")))
             .and_then(Value::as_str)
         {
-            Some(want) => start_time(pid).is_some_and(|t| t == want),
+            Some(want) => start_time(b, pid).is_some_and(|t| t == want),
             None => true,
         }
     }
 
     // ------------------------------------------------------------ steps
 
-    fn step(&mut self, step: &Step) -> R {
+    fn step(&mut self, b: &saman::Blocking, step: &Step) -> R {
         if self.hubs.is_empty()
             && self.active_root.is_none()
             && !matches!(step.verb.as_str(), "root" | "start")
@@ -886,19 +891,19 @@ impl Runner<'_> {
             ));
         }
         match step.verb.as_str() {
-            "start" => self.start(step),
+            "start" => self.start(b, step),
             "root" => {
                 self.active_root = Some(Root::new()?);
                 Ok(())
             }
-            "rename" => self.rename(step),
+            "rename" => self.rename(b, step),
             "remove" => self.remove(step),
             "install_bin" => self.install_bin(step),
-            "run" => self.run(step),
-            "spawn" => self.spawn(step),
-            "connect" => self.connect(step),
-            "hello" => self.hello(step),
-            "chmod" => self.chmod(step),
+            "run" => self.run(b, step),
+            "spawn" => self.spawn(b, step),
+            "connect" => self.connect(b, step),
+            "hello" => self.hello(b, step),
+            "chmod" => self.chmod(b, step),
             "send" => self.send(step),
             "pause" => {
                 self.conn(step)?.pause();
@@ -918,19 +923,19 @@ impl Runner<'_> {
             "expect_silent" => self.conn(step)?.expect_silent(ms(&step.obj, "for_ms", 300)),
             "count_events" => self.count_events(step),
             "kill" => self.kill(step),
-            "expect_exit" => self.expect_exit(step),
-            "file" => self.file(step),
-            "proc" => self.proc(step),
-            "write_file" => self.write_file(step),
+            "expect_exit" => self.expect_exit(b, step),
+            "file" => self.file(b, step),
+            "proc" => self.proc(b, step),
+            "write_file" => self.write_file(b, step),
             "journal" => self.journal(step),
-            "sqlite" => self.sqlite(step),
-            "pid" => self.pid(step),
-            "class_matrix" => self.class_matrix(step),
-            "bad_params" => self.bad_params(step),
-            "measure" => self.measure(step),
+            "sqlite" => self.sqlite(b, step),
+            "pid" => self.pid(b, step),
+            "class_matrix" => self.class_matrix(b, step),
+            "bad_params" => self.bad_params(b, step),
+            "measure" => self.measure(b, step),
             "spawn_conn" => self.spawn_conn(step),
             "sql_expect" => self.sql_expect(step),
-            "capture_file" => self.capture_file(step),
+            "capture_file" => self.capture_file(b, step),
             "db_digest" => self.db_digest(step),
             "http" => self.http(step),
             "expect_http" => self.expect_http(step),
@@ -990,7 +995,7 @@ impl Runner<'_> {
             .ok_or_else(|| format!("no connection named {name:?}"))
     }
 
-    fn start(&mut self, step: &Step) -> R {
+    fn start(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let name = str_of(&step.obj, "hub").unwrap_or("hub").to_string();
         let same = str_of(&step.obj, "same_root_as")
             .map(|n| self.hub_index(Some(n)))
@@ -1033,22 +1038,25 @@ impl Runner<'_> {
             .map(|(k, v)| (k, pre_sub(v)))
             .collect();
         self.started += 1;
-        let mut hub = Hub::start(StartSpec {
-            name: &name,
-            root,
-            bin: &bin,
-            args,
-            env,
-            parent_pid: std::process::id(),
-            index: self.started,
-        })?;
+        let mut hub = Hub::start(
+            b,
+            StartSpec {
+                name: &name,
+                root,
+                bin: &bin,
+                args,
+                env,
+                parent_pid: std::process::id(),
+                index: self.started,
+            },
+        )?;
         let ready = if step
             .obj
             .get("wait")
             .and_then(Value::as_bool)
             .unwrap_or(true)
         {
-            hub.wait_ready(Duration::from_secs(10))
+            hub.wait_ready(b, Duration::from_secs(10))
         } else {
             Ok(())
         };
@@ -1120,7 +1128,7 @@ impl Runner<'_> {
     /// `concurrent` N starts N copies at once; `retry_ms` tries again until `expect_code` and `expect_stdout` hold.
     /// `drop_ptrace` runs it without `CAP_SYS_PTRACE` when the harness has it (root on a CI host): under `setpriv`
     /// (a row with it is skipped where `setpriv` is missing, `scenario::gate`).
-    fn run(&mut self, step: &Step) -> R {
+    fn run(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let hub_name = str_of(&step.obj, "hub");
         let idx = match hub_name {
             Some(n) => Some(self.hub_index(Some(n))?),
@@ -1134,7 +1142,7 @@ impl Runner<'_> {
         let mut bin = self.bin(step, &root)?;
         let mut args = self.strings(idx, step, "args")?;
         if step.obj.get("drop_ptrace").and_then(Value::as_bool) == Some(true)
-            && crate::scenario::ptrace_effective()
+            && crate::scenario::ptrace_effective(b)
         {
             let mut wrapped: Vec<String> =
                 ["--inh-caps=-sys_ptrace", "--bounding-set=-sys_ptrace", "--"]
@@ -1149,7 +1157,7 @@ impl Runner<'_> {
             std::process::id().to_string(),
         )];
         extra.extend(self.env_pairs(idx, step)?);
-        let env = root.base_env(extra);
+        let env = root.base_env(b, extra);
         let copies = step
             .obj
             .get("concurrent")
@@ -1157,7 +1165,7 @@ impl Runner<'_> {
             .unwrap_or(1);
         let retry_until = Instant::now() + ms(&step.obj, "retry_ms", 0);
         loop {
-            let outs = self.run_copies(&bin, &args, &env, &root, copies)?;
+            let outs = self.run_copies(b, &bin, &args, &env, &root, copies)?;
             match self.check_run(idx, step, &outs) {
                 Ok(()) => return Ok(()),
                 Err(_) if Instant::now() < retry_until => {
@@ -1215,7 +1223,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn spawn(&mut self, step: &Step) -> R {
+    fn spawn(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let argv = self.strings(None, step, "argv")?;
         let (prog, rest) = argv.split_first().ok_or("\"argv\" needs a program")?;
         // capture_stdout {regex, name}: the first stdout line that matches, within 5 s, becomes the capture `name`
@@ -1254,14 +1262,14 @@ impl Runner<'_> {
             }
         }
         self.caps.0.insert(name.clone(), json!(child.id()));
-        if let Some(t) = start_time(child.id()) {
+        if let Some(t) = start_time(b, child.id()) {
             self.caps.0.insert(format!("{name}_start"), json!(t));
         }
         self.spawned.insert(name, child);
         Ok(())
     }
 
-    fn connect(&mut self, step: &Step) -> R {
+    fn connect(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(str_of(&step.obj, "hub"))?;
         let name = str_of(&step.obj, "conn").unwrap_or("c").to_string();
         let hub = &self.hubs[idx];
@@ -1284,10 +1292,10 @@ impl Runner<'_> {
         let mut conn = match who {
             "user" | "service" | "raw" => Conn::open(&path, Duration::from_secs(2))?,
             "other-uid" => {
-                if !crate::scenario::sudo_available() {
+                if !crate::scenario::sudo_available(b) {
                     return Err("\"other-uid\" needs root or passwordless sudo".into());
                 }
-                Conn::open_as_other_uid(&path, hub.root.path())?
+                Conn::open_as_other_uid(b, &path, hub.root.path())?
             }
             other => {
                 return Err(format!(
@@ -1300,12 +1308,12 @@ impl Runner<'_> {
         if who == "user" {
             let cap = self.hubs[idx].cap();
             let conn = self.conns.get_mut(&name).expect("just inserted");
-            Self::do_hello(conn, &cap, &HelloSpec::user(), &mut self.caps, None)?;
+            Self::do_hello(b, conn, &cap, &HelloSpec::user(), &mut self.caps, None)?;
         }
         Ok(())
     }
 
-    fn hello(&mut self, step: &Step) -> R {
+    fn hello(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(str_of(&step.obj, "hub")).ok();
         let proof = match str_of(&step.obj, "proof").unwrap_or("valid") {
             "valid" => Proof::Valid,
@@ -1335,7 +1343,7 @@ impl Runner<'_> {
             .conns
             .get_mut(&name)
             .ok_or_else(|| format!("no connection named {name:?}"))?;
-        Self::do_hello(conn, &cap, &spec, &mut self.caps, capture.as_deref())
+        Self::do_hello(b, conn, &cap, &spec, &mut self.caps, capture.as_deref())
     }
 
     /// The v1 hello macro: read the challenge, send `hello` with the proof, check the class and (for a valid proof) the hub's proof.
@@ -1422,7 +1430,7 @@ impl Runner<'_> {
 
     /// `chmod`: `mode` (octal) and/or `owner`: `"other"` gives PATH to uid and gid 65534, `"self"` back to this
     /// process's (root does it itself; anyone else through passwordless `$SUDO chown`, so the row needs `sudo`).
-    fn chmod(&mut self, step: &Step) -> R {
+    fn chmod(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(str_of(&step.obj, "hub")).ok();
         let path = self.text(idx, step, "path")?;
         let owner = str_of(&step.obj, "owner");
@@ -1436,7 +1444,7 @@ impl Runner<'_> {
         if owner == Some("self")
             && let Some(ids) = ids
         {
-            chown(&path, ids)?;
+            chown(b, &path, ids)?;
         }
         if let Some(mode) = str_of(&step.obj, "mode") {
             let bits = u32::from_str_radix(mode, 8).map_err(|_| format!("bad mode {mode:?}"))?;
@@ -1448,7 +1456,7 @@ impl Runner<'_> {
         if owner == Some("other")
             && let Some(ids) = ids
         {
-            chown(&path, ids)?;
+            chown(b, &path, ids)?;
         }
         Ok(())
     }
@@ -1723,8 +1731,8 @@ impl Runner<'_> {
                     Ok(_) => {}
                 }
             };
-        let main = self.matrix_hub(&hub_step)?;
-        let mut conns = self.matrix_conns(main, &classes, agent.as_deref())?;
+        let main = self.matrix_hub(b, &hub_step)?;
+        let mut conns = self.matrix_conns(b, main, &classes, agent.as_deref())?;
         for method in table.keys().filter(|m| !last.contains(m)) {
             for &class in &classes {
                 call(self, &mut conns, method.as_str(), class);
@@ -1734,8 +1742,8 @@ impl Runner<'_> {
         self.hubs[main].terminate();
         for method in last.iter().filter(|m| table.contains_key(*m)) {
             for &class in &classes {
-                let fresh = self.matrix_hub(&hub_step)?;
-                let mut conns = self.matrix_conns(fresh, &[class], agent.as_deref())?;
+                let fresh = self.matrix_hub(b, &hub_step)?;
+                let mut conns = self.matrix_conns(b, fresh, &[class], agent.as_deref())?;
                 call(self, &mut conns, method.as_str(), class);
                 drop(conns);
                 self.hubs[fresh].terminate();
@@ -1752,20 +1760,24 @@ impl Runner<'_> {
     }
 
     /// A hub of the class matrix's own (its step's `args` and `env`): its index.
-    fn matrix_hub(&mut self, obj: &Map<String, Value>) -> R<usize> {
+    fn matrix_hub(&mut self, b: &saman::Blocking, obj: &Map<String, Value>) -> R<usize> {
         let mut obj = obj.clone();
         obj.insert("hub".into(), json!(format!("matrix-{}", self.started + 1)));
-        self.start(&Step {
-            line: 0,
-            verb: "start".into(),
-            obj,
-        })?;
+        self.start(
+            b,
+            &Step {
+                line: 0,
+                verb: "start".into(),
+                obj,
+            },
+        )?;
         self.hub_index(None)
     }
 
     /// One connection per class to hub HUB: `user` said a valid hello, `service` nothing, `agent` is AGENT's socket.
     fn matrix_conns<'c>(
         &mut self,
+        b: &saman::Blocking,
         hub: usize,
         classes: &[&'c str],
         agent: Option<&str>,
@@ -1776,7 +1788,14 @@ impl Runner<'_> {
             let conn = match class {
                 "user" => {
                     let mut c = Conn::open(&h.socket, Duration::from_secs(2))?;
-                    Self::do_hello(&mut c, &h.cap(), &HelloSpec::user(), &mut self.caps, None)?;
+                    Self::do_hello(
+                        b,
+                        &mut c,
+                        &h.cap(),
+                        &HelloSpec::user(),
+                        &mut self.caps,
+                        None,
+                    )?;
                     c
                 }
                 "agent" => Conn::open(
@@ -1820,7 +1839,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn expect_exit(&mut self, step: &Step) -> R {
+    fn expect_exit(&mut self, b: &saman::Blocking, step: &Step) -> R {
         use std::os::unix::process::ExitStatusExt;
         let within = ms(&step.obj, "within_ms", 10000);
         let deadline = Instant::now() + within;
@@ -1841,7 +1860,7 @@ impl Runner<'_> {
                     return Err(format!(
                         "the hub is still running after {} ms; its log:\n{}",
                         within.as_millis(),
-                        self.hubs[i].jsonl_tail()
+                        self.hubs[i].jsonl_tail(b)
                     ));
                 }
                 stund::sleep_blocking(Duration::from_millis(20));
@@ -1973,7 +1992,7 @@ impl Runner<'_> {
     /// `except_var` NAME exempts the entry `NAME=…` from `lacks`.  `launch_env` is the environment this harness gave
     /// the hub with that pid at exec (`Hub::start`: exactly those variables, nothing inherited).  `refused` (with
     /// `environ`): the read is refused to a process of the same user without `CAP_SYS_PTRACE` (`environ_refused`).
-    fn proc(&mut self, step: &Step) -> R {
+    fn proc(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let idx = self.hub_index(None).ok();
         let pid_text = self.text(idx, step, "pid")?;
         let pid: u32 = pid_text
@@ -1984,7 +2003,7 @@ impl Runner<'_> {
             if part != Some("environ") {
                 return Err("\"refused\" goes with \"part\": \"environ\"".into());
             }
-            return environ_refused(pid);
+            return environ_refused(b, pid);
         }
         let (part, strings) = match part {
             Some("argv") => ("argv", proc_strings(pid, false)?),
@@ -2543,7 +2562,7 @@ impl Runner<'_> {
         }
     }
 
-    fn pid(&mut self, step: &Step) -> R {
+    fn pid(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let name = str_of(&step.obj, "capture")
             .ok_or("\"capture\" names the pid")?
             .to_string();
@@ -2559,7 +2578,7 @@ impl Runner<'_> {
             .and_then(Value::as_bool)
             .unwrap_or(true);
         let deadline = Instant::now() + ms(&step.obj, "within_ms", 5000);
-        while self.process_alive(Some(&name), pid) != want {
+        while self.process_alive(b, Some(&name), pid) != want {
             if Instant::now() > deadline {
                 return Err(format!(
                     "pid {pid} ({name}) is {} after {} ms",
@@ -2573,7 +2592,7 @@ impl Runner<'_> {
         if want && let Some(stay) = step.obj.get("stays_for_ms").and_then(Value::as_u64) {
             let until = Instant::now() + Duration::from_millis(stay);
             while Instant::now() < until {
-                if !self.process_alive(Some(&name), pid) {
+                if !self.process_alive(b, Some(&name), pid) {
                     return Err(format!("pid {pid} ({name}) ended within {stay} ms"));
                 }
                 stund::sleep_blocking(Duration::from_millis(20));
@@ -2582,7 +2601,7 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn measure(&mut self, step: &Step) -> R {
+    fn measure(&mut self, b: &saman::Blocking, step: &Step) -> R {
         let name = str_of(&step.obj, "name")
             .ok_or("\"name\" names the measurement")?
             .to_string();
@@ -2613,7 +2632,7 @@ impl Runner<'_> {
             }
             let t = Instant::now();
             for s in &inner {
-                self.step(s)
+                self.step(b, s)
                     .map_err(|e| format!("in {} ({}): {e}", s.verb, name))?;
             }
             samples.push(t.elapsed().as_secs_f64() * 1000.0);
@@ -2665,6 +2684,7 @@ mod tests {
 
     #[test]
     fn a_row_past_its_bound_fails_alone_with_what_it_had_done() {
+        saman::entry(|b| {
         let s = crate::scenario::parse(
             "{\"scenario\": \"t/slow\", \"bound_s\": 1}\n\
              {\"do\": \"root\"}\n\
@@ -2677,7 +2697,7 @@ mod tests {
             scenarios: PathBuf::from("/nonexistent"),
         };
         let mut perf = Vec::new();
-        let e = run_scenario(&cfg, &s, &mut perf).unwrap_err();
+        let e = run_scenario(b, &cfg, &s, &mut perf).unwrap_err();
         assert!(
             e.contains("step 2 (measure)")
                 && e.contains("bound of 1 s ran out in m after ")
@@ -2686,10 +2706,12 @@ mod tests {
             "{e}"
         );
         assert!(perf.is_empty(), "a measure cut short records nothing");
+    }).unwrap();
     }
 
     #[test]
     fn a_root_variable_before_any_root_or_hub_fails_the_row() {
+        saman::entry(|b| {
         // `$ROOT` names a root, which exists once a `root` or a `start` step made it: before that it would stay
         // literal, and a step that writes there makes a directory called `$ROOT` in the working directory
         let cfg = Config {
@@ -2701,7 +2723,7 @@ mod tests {
              {\"do\": \"run\", \"bin\": \"/bin/sh\", \"args\": [\"-c\", \"exit 0\", \"x\", \"$ROOT/a\"], \"expect_code\": 0}\n",
         )
         .unwrap();
-        let e = run_scenario(&cfg, &early, &mut Vec::new()).unwrap_err();
+        let e = run_scenario(b, &cfg, &early, &mut Vec::new()).unwrap_err();
         assert!(
             e.contains("step 1 (run)") && e.contains("$ROOT") && e.contains("`root` or `start`"),
             "{e}"
@@ -2711,7 +2733,8 @@ mod tests {
              {\"do\": \"run\", \"bin\": \"/bin/sh\", \"args\": [\"-c\", \"exit 0\", \"x\", \"$ROOT/a\"], \"expect_code\": 0}\n",
         )
         .unwrap();
-        run_scenario(&cfg, &after, &mut Vec::new()).unwrap();
+        run_scenario(b, &cfg, &after, &mut Vec::new()).unwrap();
+    }).unwrap();
     }
 
     #[test]
@@ -2750,16 +2773,22 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn a_dumpable_process_is_not_refused() {
-        let e = environ_refused(std::process::id()).unwrap_err();
-        assert!(e.contains("is dumpable"), "{e}");
+        saman::entry(|b| {
+            let e = environ_refused(b, std::process::id()).unwrap_err();
+            assert!(e.contains("is dumpable"), "{e}");
+        })
+        .unwrap();
     }
 
     /// A failure that names a silent hub says what its threads wait on and how busy the machine is.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn the_wait_report_names_the_threads_and_the_load() {
-        let r = proc_waits(std::process::id());
-        assert!(r.contains("load average: "), "{r}");
-        assert!(r.contains("  thread ") && r.contains(" wchan "), "{r}");
+        saman::entry(|b| {
+            let r = proc_waits(b, std::process::id());
+            assert!(r.contains("load average: "), "{r}");
+            assert!(r.contains("  thread ") && r.contains(" wchan "), "{r}");
+        })
+        .unwrap();
     }
 }

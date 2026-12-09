@@ -81,7 +81,7 @@ pub fn put(
         };
         evs.push(event(w, seq + 1, vec![], Op::Insert { doc, pos: 0, text }));
     }
-    take(st, s, &evs);
+    take(b2, st, s, &evs);
     doc
 }
 
@@ -108,7 +108,7 @@ pub fn insert(
         },
     );
     let id = ev.id;
-    take(st, s, &[ev]);
+    take(b, st, s, &[ev]);
     id
 }
 
@@ -122,7 +122,7 @@ pub fn tip(b: &saman::Blocking, st: &mut Store, s: StreamId, doc: DocId) -> Vec<
 pub fn remove(b: &saman::Blocking, st: &mut Store, s: StreamId, w: WriterId, doc: DocId) {
     let seq = st.next_seq(b, s, w).expect("a seq");
     let parents = st.path_parents(b, s).expect("path parents");
-    take(st, s, &[event(w, seq, parents, Op::Remove { doc })]);
+    take(b, st, s, &[event(w, seq, parents, Op::Remove { doc })]);
 }
 
 /// The bytes of the file at `path` in the stream now.
