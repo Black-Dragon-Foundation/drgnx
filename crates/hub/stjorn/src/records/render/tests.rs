@@ -39,6 +39,63 @@ fn a_status_change_rerenders_the_mirror_once() {
     })
 }
 
+/// Pattern D. A render writes its swap file, swaps it in and reads what it displaced on a blocking class, never on the
+/// runtime's worker: the runtime goes on while a file step is held (the runtime of the test has one thread).
+#[test]
+fn a_mirrors_render_does_not_hold_the_runtime() {
+    saman::block_on_current(async move {
+        let f = fix();
+        let p = adopted(&f, "docs/plans/drgnx/w.md", SMALL).await;
+        set_status(&f, &p, "1", "blocked").await;
+        let probe = crate::records::fixture::Probe::start(f.mirrors.lane());
+        mirror::records_changed(f.mirrors.lane(), &f.db, &p)
+            .await
+            .unwrap();
+        assert!(
+            probe.ended().await,
+            "the runtime's tasks stood still while the render's files were written"
+        );
+        assert!(
+            eitri::fs::read_to_string(&p)
+                .unwrap()
+                .contains("**Status:** blocked")
+        );
+    })
+}
+
+/// Pattern D. A decision's render looks for its repository and reads the file it may replace on a blocking class too.
+#[test]
+fn a_decisions_render_does_not_hold_the_runtime() {
+    saman::block_on_current(async move {
+        let f = fix();
+        std::fs::create_dir_all(f.root.join("drgnx/.git")).unwrap();
+        let user = urdr::graph::TxMeta::new("user", urdr::graph::Class::User, "test");
+        f.db.write(user, |tx| {
+            let d = norn::write::decisions::Decide {
+                kind: "build".into(),
+                subject: "One worktree per plan".into(),
+                paths: Some("drgnx/crates".into()),
+                reason: Some("A warm target builds fast.".into()),
+                author: "ext:claude:42-abcdef".into(),
+                ..Default::default()
+            };
+            norn::write::decisions::decide(tx, d, 1000.0)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let probe = crate::records::fixture::Probe::start(f.mirrors.lane());
+        let v = render_decision(f.mirrors.lane(), &f.db, &f.root, 1)
+            .await
+            .unwrap();
+        assert!(
+            probe.ended().await,
+            "the runtime's tasks stood still while the decision's files were read"
+        );
+        assert!(v.written, "{v:?}");
+    })
+}
+
 /// Pattern D. A render of records that did not change leaves the file as it is: the same bytes and the same mtime.
 #[test]
 fn an_unchanged_record_does_not_rewrite_the_file() {

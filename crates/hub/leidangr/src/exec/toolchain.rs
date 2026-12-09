@@ -29,6 +29,15 @@ pub fn env_stamp() -> &'static str {
     })
 }
 
+/// [`env_stamp`] for a task of the hub: the first read runs the three tools and waits for them, so it runs on a blocking
+/// thread, never on a worker (a worker that waits for the tools holds the others at the same once-cell).  After the
+/// first read this is a plain read.
+pub async fn env_stamp_ready() -> &'static str {
+    crate::clock::blocking(env_stamp)
+        .await
+        .unwrap_or("none\nnone\nnone")
+}
+
 /// The variables a session's job keeps inside its sandbox: the tool paths, nothing else of the hub's.
 pub(super) const TOOL_VARS: [&str; 5] = ["PATH", "LANG", "TERM", "CARGO_HOME", "RUSTUP_HOME"];
 
@@ -43,4 +52,37 @@ pub(super) fn tool_env(shell: &crate::shell_env::ShellEnv) -> Vec<(String, Strin
                 .map(|v| (k.to_string(), v))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    // the tools of the first read run off the runtime: a task of the one-thread runtime goes on while they run. Each
+    // test is its own process (nextest), so this read is the first one.
+    #[test]
+    fn the_first_read_of_the_stamp_does_not_hold_the_runtime() {
+        saman::block_on_current(async {
+            let ticks = Arc::new(AtomicUsize::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+            let (t, s) = (ticks.clone(), stop.clone());
+            let ticker = saman::spawn("test-stamp-ticker", async move {
+                while !s.load(Ordering::Acquire) {
+                    t.fetch_add(1, Ordering::AcqRel);
+                    tokio::task::yield_now().await;
+                }
+            });
+            let stamp = env_stamp_ready().await;
+            let during = ticks.load(Ordering::Acquire);
+            stop.store(true, Ordering::Release);
+            ticker.await.unwrap();
+            assert_eq!(stamp.lines().count(), 3, "{stamp}");
+            assert!(
+                during > 0,
+                "the runtime's tasks stood still while the tools ran"
+            );
+        })
+    }
 }

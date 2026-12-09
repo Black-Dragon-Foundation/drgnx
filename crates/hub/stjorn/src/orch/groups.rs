@@ -327,7 +327,9 @@ pub async fn gate(
         tracing::info!("batch {key}: waived by the user: {why}");
         return Ok(Gate::Pass);
     }
-    // a group counts a run made with this machine's toolchain, here
+    // a group counts a run made with this machine's toolchain, here (the stamp's first read runs the tools, off the
+    // worker)
+    crate::exec::env_stamp_ready().await;
     let evidence = here(&evidence);
     // a row that failed, then passed on the same tree holds the batch: flakes are fixed at the cause
     let flakes = vordr::gates::flake_holds(pack, &evidence);
@@ -445,6 +447,7 @@ async fn reruns(
         })
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
+    crate::exec::env_stamp_ready().await;
     let evidence: Vec<_> = evidence.iter().map(|e| here(e)).collect();
     let mut rows: Vec<Option<Vec<String>>> = Vec::new();
     // a one-member batch's tip alone is the batch's tree: its red groups run there once more first (a pass then is a

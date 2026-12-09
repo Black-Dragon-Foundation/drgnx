@@ -265,6 +265,9 @@ struct Live {
     manager: bool,
     /// Its `gateway.sock`, once a registration asked for it.
     gateway: Option<PathBuf>,
+    /// Held while its `gateway.sock` is bound and served (never with the table's lock): one bind for a session, and no
+    /// other session's call, the publisher or a read of the table waits for it.
+    gateway_once: Arc<Mutex<()>>,
     /// Its `search.sock`, when the row has one.
     search: Option<PathBuf>,
     /// Its `plugins.sock`, when the row has one and its columns are known.
@@ -1130,6 +1133,7 @@ impl Sessions {
                 tools_tx,
                 debug,
                 gateway: None,
+                gateway_once: Arc::default(),
                 search,
                 plugins,
                 changed: Arc::new(AtomicBool::new(false)),
@@ -1268,22 +1272,48 @@ impl Sessions {
         sid: &str,
         serve: impl FnOnce(UnixListener, CancellationToken),
     ) -> Result<PathBuf, Error> {
-        let mut live = saman::lock(&self.live);
-        let Some(l) = live.get_mut(sid) else {
-            return Err(invalid(
+        let none = || {
+            invalid(
                 "sid",
                 format!("no session {sid} in this hub: mcp/session opens one"),
-            ));
+            )
         };
-        if let Some(path) = &l.gateway {
-            return Ok(path.clone());
+        // the table is held for a look only; the bind (a file removed, a socket made) and the serve step run outside it
+        let (once, dir, cancel) = {
+            let live = saman::lock(&self.live);
+            let l = live.get(sid).ok_or_else(none)?;
+            if let Some(path) = &l.gateway {
+                return Ok(path.clone());
+            }
+            (
+                l.gateway_once.clone(),
+                l.dir.clone(),
+                l.cancel.child_token(),
+            )
+        };
+        let _one = saman::lock(&once);
+        // a call that waited for the first one finds its socket
+        if let Some(path) = saman::lock(&self.live)
+            .get(sid)
+            .ok_or_else(none)?
+            .gateway
+            .clone()
+        {
+            return Ok(path);
         }
-        let path = l.dir.join(paths::SESSION_GATEWAY_SOCKET);
+        let path = dir.join(paths::SESSION_GATEWAY_SOCKET);
         let listener = bind_socket(&path)
             .map_err(|e| internal(format!("cannot bind {}: {e}", path.display())))?;
-        serve(listener, l.cancel.child_token());
+        serve(listener, cancel);
         tracing::info!(sid, "the gateway on {}", path.display());
-        l.gateway = Some(path.clone());
+        match saman::lock(&self.live).get_mut(sid) {
+            Some(l) => l.gateway = Some(path.clone()),
+            // the session ended meanwhile (its token is cancelled with it): its directory is gone
+            None => {
+                remove_socket(&path);
+                return Err(none());
+            }
+        }
         Ok(path)
     }
 
@@ -1931,6 +1961,68 @@ mod tests {
                     .load(std::sync::atomic::Ordering::Relaxed),
                 1
             );
+        })
+    }
+
+    // a session's gateway socket is bound and served outside the session table's lock: the table answers while the serve
+    // step is held, and a second ask for the same session waits for the first and gets its path, served once. The two
+    // asks run on threads, so a wait that never ends fails the test at its bound.
+    #[test]
+    fn the_gateway_socket_is_bound_outside_the_session_table() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+        saman::block_on_current(async move {
+            let h = Arc::new(hub());
+            let a = h
+                .front
+                .mcp
+                .open(params(json!({"agent": "s-1", "owner": me()})))
+                .await
+                .unwrap();
+            let rt = tokio::runtime::Handle::current();
+            let (in_serve_tx, in_serve) = std::sync::mpsc::channel::<()>();
+            let (release_tx, release) = std::sync::mpsc::channel::<()>();
+            let first = {
+                let (h, rt, sid) = (h.clone(), rt.clone(), a.sid.clone());
+                saman::spawn_thread("gateway-test-first", move || {
+                    let _in = rt.enter();
+                    h.front
+                        .mcp
+                        .gateway_socket(&sid, move |_, _| {
+                            saman::delivered(in_serve_tx.send(()), "test: in serve");
+                            release
+                                .recv_timeout(Duration::from_secs(30))
+                                .unwrap_or_default();
+                        })
+                        .ok()
+                })
+                .unwrap()
+            };
+            let in_step = in_serve.recv_timeout(Duration::from_secs(30)).is_ok();
+            // the table is asked while the serve step is held: a try, so a held table answers none and never waits
+            let during = h.front.mcp.sessions_now();
+            let served_again = Arc::new(AtomicUsize::new(0));
+            let second = {
+                let (h, rt, sid, n) = (h.clone(), rt.clone(), a.sid.clone(), served_again.clone());
+                saman::spawn_thread("gateway-test-second", move || {
+                    let _in = rt.enter();
+                    h.front
+                        .mcp
+                        .gateway_socket(&sid, move |_, _| {
+                            n.fetch_add(1, Ordering::AcqRel);
+                        })
+                        .ok()
+                })
+                .unwrap()
+            };
+            saman::delivered(release_tx.send(()), "test: release the serve step");
+            let (one, two) = (first.join().unwrap(), second.join().unwrap());
+            assert!(in_step, "the serve step was never reached");
+            assert_eq!(during, Some(1), "the table was held across the serve step");
+            assert!(one.is_some(), "the first ask got no socket");
+            assert_eq!(one, two, "the second ask got another socket");
+            assert_eq!(served_again.load(Ordering::Acquire), 0, "served twice");
+            assert!(h.front.mcp.is_live(&a.sid));
         })
     }
 

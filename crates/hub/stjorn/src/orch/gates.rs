@@ -532,10 +532,11 @@ pub async fn before_merge(
             )));
         }
     }
-    // an author check counts a run made with this machine's toolchain, here (an old green after a bump is no run)
+    // an author check counts a run made with this machine's toolchain, here (an old green after a bump is no run); the
+    // stamp's first read runs the tools, off the worker
     let here = vordr::gates::current(
         &evidence,
-        crate::exec::env_stamp(),
+        crate::exec::env_stamp_ready().await,
         &crate::exec::local_platform(),
     );
     for c in checks(&pack) {

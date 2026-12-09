@@ -2858,6 +2858,63 @@ pub mod fixture {
         pub _store: urdr::Store,
     }
 
+    /// Shows whether the runtime goes on while the file steps of a render are held.  Meant for a test on a runtime of
+    /// one thread: a task there ticks only while no other task keeps the thread, so ticks that go on during the hold show
+    /// that the file steps are not on it.  The hold waits at the first file step only, and its bound (10 s) is a bound on
+    /// a failure.
+    pub struct Probe {
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        advanced: Arc<std::sync::atomic::AtomicBool>,
+        ticker: saman::Task<()>,
+    }
+
+    impl Probe {
+        pub fn start(lane: &crate::records::mirror::MirrorLane) -> Probe {
+            use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+            let ticks = Arc::new(AtomicUsize::new(0));
+            let stop = Arc::new(AtomicBool::new(false));
+            let advanced = Arc::new(AtomicBool::new(false));
+            let waited = Arc::new(AtomicBool::new(false));
+            let ticker = saman::spawn("test-records-ticker", {
+                let (ticks, stop) = (ticks.clone(), stop.clone());
+                async move {
+                    while !stop.load(Ordering::Acquire) {
+                        ticks.fetch_add(1, Ordering::AcqRel);
+                        tokio::task::yield_now().await;
+                    }
+                }
+            });
+            let seen = advanced.clone();
+            crate::records::mirror::hold_files(lane, move || {
+                if waited.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+                let at = ticks.load(Ordering::Acquire);
+                let began = stund::real::instant();
+                while began.elapsed() < std::time::Duration::from_secs(10) {
+                    if ticks.load(Ordering::Acquire) >= at + 3 {
+                        seen.store(true, Ordering::Release);
+                        return;
+                    }
+                    std::thread::park_timeout(std::time::Duration::from_millis(2));
+                }
+            });
+            Probe {
+                stop,
+                advanced,
+                ticker,
+            }
+        }
+
+        /// Whether the runtime's tasks went on during the hold.
+        pub async fn ended(self) -> bool {
+            use std::sync::atomic::Ordering;
+            self.stop.store(true, Ordering::Release);
+            self.ticker.await.unwrap();
+            self.advanced.load(Ordering::Acquire)
+        }
+    }
+
     pub fn fix() -> Fix {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("org");

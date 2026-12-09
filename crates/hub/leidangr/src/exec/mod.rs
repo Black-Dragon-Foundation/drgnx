@@ -34,8 +34,8 @@ pub mod toolchain;
 pub mod unit;
 
 pub use ask::Ask;
-pub use toolchain::env_stamp;
 use toolchain::tool_env;
+pub use toolchain::{env_stamp, env_stamp_ready};
 
 use crate::agents::launch::{self, NetCell};
 use crate::agents::lock::{Enforced, LaunchPlan};

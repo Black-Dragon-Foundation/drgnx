@@ -245,7 +245,11 @@ pub(crate) async fn green(
         .iter()
         .map(|(s, _)| graph::parse_word(s.as_str()))
         .collect();
-    let env = format!("{}\n{}", env_stamp(), local_platform());
+    let env = format!(
+        "{}\n{}",
+        leidangr::exec::env_stamp_ready().await,
+        local_platform()
+    );
     let check = "green".to_string();
     let req = graph::Request {
         check: &check,
