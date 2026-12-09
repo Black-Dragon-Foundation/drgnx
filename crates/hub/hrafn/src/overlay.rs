@@ -157,6 +157,9 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
         &cx.config.user,
         &git.nested(cx.root)?,
     );
+    // the stamp is read before anything of the tree is: a change made while the diff runs moves it, and the next query
+    // checks the tree again
+    let stamp = crate::stamp::of_root(cx.root);
     let head = cx.door.head(cx.root)?;
 
     // the candidates, and the committed entries of those that are stat-clean
@@ -370,7 +373,7 @@ async fn diff(cx: &Cx<'_>, only: Option<&[String]>) -> Result<Seed, StoreError> 
         head: head.id.clone(),
         branch: head.symref.clone(),
         seeded_from: built_from,
-        index_stat: None,
+        index_stat: stamp.index,
     });
     // a stored pair swept since it was looked up refuses the batch: it is chunked from the bytes kept for it, and the
     // batch is applied again (each round chunks more, so this ends)

@@ -1057,26 +1057,50 @@ fn lagged_feed_rediffs() {
 /// a tree itself (the proof of a watcher is an accelerator, never the only way).
 struct Quiet {
     rx: Mutex<Option<Receiver<hrafn::WatchEvent>>>,
+    tx: std::sync::mpsc::Sender<hrafn::WatchEvent>,
+    /// Every later `add_tree` of a tree besides main fails with `ENOSPC`.
+    refuse: std::sync::atomic::AtomicBool,
+}
+
+impl Quiet {
+    /// An event, as if the kernel's queue had it.
+    fn send(&self, e: hrafn::WatchEvent) {
+        self.tx.send(e).unwrap();
+    }
+
+    fn refuse(&self) {
+        self.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl hrafn::Watch for Quiet {
     fn events(&self) -> Receiver<hrafn::WatchEvent> {
         saman::lock(&self.rx).take().unwrap_or_else(|| channel().1)
     }
+
+    fn add_tree(&self, spec: hrafn::TreeSpec) -> Result<(), hrafn::AddError> {
+        if spec.key != hrafn::MAIN_TREE && self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(hrafn::AddError::NoSpace("the double's budget".into()));
+        }
+        Ok(())
+    }
 }
 
-/// The project watched by a double that sends nothing but what the returned sender gives.
-fn quiet_watch(p: &Project) -> std::sync::mpsc::Sender<hrafn::WatchEvent> {
+/// The project watched by a double that sends nothing but what a test gives it.
+fn quiet_watch(p: &Project) -> Arc<Quiet> {
     let (tx, rx) = channel();
     let q = Arc::new(Quiet {
         rx: Mutex::new(Some(rx)),
+        tx,
+        refuse: false.into(),
     });
+    let q2 = q.clone();
     let w = Arc::new(hrafn::ProjectWatch::new(move || {
-        Ok(q.clone() as Arc<dyn hrafn::Watch>)
+        Ok(q2.clone() as Arc<dyn hrafn::Watch>)
     }));
     w.add_tree(hrafn::TreeSpec::main(p.root())).unwrap();
     p.watch(w);
-    tx
+    q
 }
 
 /// The paths of the tree KEY's rows.
@@ -1159,14 +1183,21 @@ fn a_stale_trees_first_answer_has_the_edit() {
 fn a_lost_tree_is_unwatched_and_checked_at_the_next_query() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let (_f, p, trees) = with_trees(1).await;
-        let tx = quiet_watch(&p);
+        let q = quiet_watch(&p);
         let key = seeded(&p, &trees[0]).await;
         assert!(tree_live(&p, &key).await.watched);
-        tx.send(hrafn::WatchEvent::Lost {
+        // the budget is spent for good: the watch tried again at the next use fails too
+        q.refuse();
+        let mut arrived = p.arrivals();
+        q.send(hrafn::WatchEvent::Lost {
             tree: key.clone(),
             why: "ENOSPC".into(),
-        })
-        .unwrap();
+        });
+        // the project's reader has the event (a bound of seconds: a hung reader fails the test)
+        clock::timeout(Duration::from_secs(10), arrived.changed())
+            .await
+            .expect("the event arrives")
+            .unwrap();
         edit(&trees[0], "core/f1.el", "after-loss-fn");
         let v = p.view_for(&trees[0], false).await.unwrap();
         let l = tree_live(&p, &key).await;

@@ -8,10 +8,26 @@ indexes on the CPU unless you say so.
 An agent's search tools (`search`, `files`, `symbols`, `outline`, `repo_map`, `find_usages`, `commits`, `commit`,
 `index_list`, `index_status`, `why`, `symbol_at`, `scope_bases`, `searches`) answer for the project folder the agent
 started in. An agent that works in a git worktree of that project passes `worktree` (the worktree's absolute path)
-to get answers from the worktree: its uncommitted and branch changes over the base, and the last line says "worktree: N
-files differ from the base". Only a worktree that `git worktree list` names for the project is accepted; any other path
+to get answers from the worktree: its uncommitted and branch changes over the base. Only a worktree that `git worktree list` names for the project is accepted; any other path
 is refused, so an agent cannot search another project. With `base: true` the answer comes from the base (the main
 checkout's files) even in a worktree; `search`, `symbols`, `outline`, `repo_map` and `find_usages` take it.
+
+### Every answer is exact, or says that it lags
+
+Before an answer, Hrafn reads the git state of the base and of your worktree as it is now (the commit HEAD names and
+the index file's status) and brings the index up to it. No event has to arrive first, and no quiet period applies to a
+query. The answer's view line then says what it was made from and whether it is exact:
+
+- `worktree standards at 9f863b6: 298 files differ from the base at a96363f; exact`: the rows are of that commit, and
+  nothing lags.
+- `lags: ...`: the answer is the last one Hrafn could make, and the line names why and, where it knows them, the files:
+  the worktree is being indexed for the first time (the base answers), its check did not end within 2 seconds (its
+  stored rows answer), git is writing the index (`index.lock`), the base's pass has not ended, or saved files are not
+  parsed yet (the text and regex modes still find them).
+
+A file that changed after the snapshot is searched in the bytes it has now. Past 64 changed files in one query the
+rest are named in `changed since the index read them, past the read budget, not searched`, and the answer is not
+complete.
 
 ## Narrowing a search: globs and git scopes
 
@@ -92,7 +108,7 @@ answer is the one a search of every file gives; it is built with the rest of the
 
 A file you just saved is found by the next text or regex search, with no wait. Its symbols, chunks and references come
 with the next indexing pass, a moment later; until then the other modes (`name`, `meaning`, `symbols`) do not have the
-new version, and the answer says `pending: N saved files not parsed yet`. How it works:
+new version, and the answer's view line says `lags: saved files not parsed yet: ...`. How it works:
 [Hrafn's exact index and snapshot](../develop/hrafn-index.md).
 
 `find_usages` pages: `k` is the page size, and an answer with more says `next`, a cursor for the next page. A cursor
