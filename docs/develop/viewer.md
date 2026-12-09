@@ -53,8 +53,9 @@ A scroll moves the backing's pixels (`Backing::scroll`) and leaves only the expo
 byte-equal to a full redraw (`the_composed_pixels_equal_a_full_redraw`, at scale 1 and 2). This shift-and-band path
 stays the fallback where the compositor cannot move a layer itself.
 
-The UI thread's step and commit stay under 2 ms at p99 with a raster that never finishes
-(`the_ui_thread_never_waits_on_the_raster`).
+The UI thread never waits on the raster: 600 steps, commits and submits return while the raster holds a frame it never
+finishes (`the_ui_thread_never_waits_on_the_raster`). The test reads a state, not a clock: a UI step that waited would
+need the test's watchdog to open the raster's gate, and the test fails on that mark.
 
 ## Displays, scale and zoom
 

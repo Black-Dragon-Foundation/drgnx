@@ -1118,10 +1118,12 @@ fn a_profile_layered_later_drops_an_extension_binding_that_would_shadow_it_and_s
     let ed = saman::lock(&api);
     let rows = ed.notices.window(0, tidindi::RING).entries;
     assert_eq!(rows.len(), 1, "the user was told");
+    let notice = &rows[0].notice;
     assert!(
-        rows[0].notice.text.contains("dropped") && rows[0].notice.text.contains("vimm"),
-        "{}",
-        rows[0].notice.text
+        notice.title.contains("dropped") && notice.text.contains("vimm"),
+        "{}: {}",
+        notice.title,
+        notice.text
     );
 }
 
