@@ -32639,6 +32639,14 @@
           "project": {
             "type": "string"
           },
+          "replaced": {
+            "default": [],
+            "description": "The `NAME@HASH` entries this change took out of the list: the older hashes of the NAME it added.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "values": {
             "default": [],
             "items": {

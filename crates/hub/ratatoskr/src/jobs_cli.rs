@@ -1471,6 +1471,11 @@ pub fn run(env: &Env, cmd: JobsCommand) -> i32 {
             if let Some(w) = allow_warning(class, value.as_deref(), *on) {
                 annall::err_line(&w);
             }
+            for old in answer["replaced"].as_array().into_iter().flatten() {
+                if let Some(old) = old.as_str() {
+                    annall::err_line(&format!("replaces {old}"));
+                }
+            }
             let values = answer["values"].as_array().cloned().unwrap_or_default();
             if values.is_empty() {
                 say(&format!("nothing is allowed in {class}"));

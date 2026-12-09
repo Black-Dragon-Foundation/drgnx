@@ -68,6 +68,9 @@ pub struct Allowed {
     pub class: String,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub values: Vec<String>,
+    /// The `NAME@HASH` entries this change took out of the list: the older hashes of the NAME it added.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub replaced: Vec<String>,
 }
 
 pub(crate) fn methods() -> Vec<Method> {

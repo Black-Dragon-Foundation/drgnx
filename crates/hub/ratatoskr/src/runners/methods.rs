@@ -77,11 +77,26 @@ pub async fn allow(f: &Front, _: &Caller, p: AllowParams) -> Result<Allowed, Err
         .await
         .map_err(|e| invalid_at(e, "project"))?;
     let class = p.class.into_inner();
+    let mut replaced = Vec::new();
     let values = match p.value {
-        Some(v) => queue
-            .set_allow(&project, &class, v.as_str(), p.on)
-            .await
-            .map_err(|e| invalid_at(e, "class"))?,
+        Some(v) => {
+            // an added `NAME@HASH` takes the older hashes of its NAME out of the list in the same write: what left it
+            // is what it replaced
+            let before = if p.on && class == "net" {
+                queue
+                    .allow_list(&project, &class)
+                    .await
+                    .map_err(super::jobs::owner_error)?
+            } else {
+                Vec::new()
+            };
+            let after = queue
+                .set_allow(&project, &class, v.as_str(), p.on)
+                .await
+                .map_err(|e| invalid_at(e, "class"))?;
+            replaced = before.into_iter().filter(|e| !after.contains(e)).collect();
+            after
+        }
         None => {
             if !crate::runners::allow::CLASSES.contains(&class.as_str()) {
                 return Err(invalid_at(
@@ -101,6 +116,7 @@ pub async fn allow(f: &Front, _: &Caller, p: AllowParams) -> Result<Allowed, Err
         project: project.0,
         class,
         values,
+        replaced,
     })
 }
 

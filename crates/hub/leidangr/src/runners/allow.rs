@@ -92,16 +92,17 @@ impl Allow {
             .entry((project.clone(), class.to_string()))
             .or_default();
         if on {
+            // the user's approval of a newer hash of a networked entry replaces the older ones of its NAME
+            if class == "net"
+                && let Some(name) = name_of(value)
+            {
+                set.retain(|e| name_of(e).as_deref() != Some(name.as_str()));
+            }
             set.insert(value.to_string());
         } else {
             set.remove(value);
         }
         Ok(set.iter().cloned().collect())
-    }
-
-    /// The `NAME@HASH` entries of PROJECT's `net` list that adding VALUE would replace.
-    pub fn replaced_by(&self, _project: &ProjectId, _value: &str) -> Vec<String> {
-        Vec::new()
     }
 
     /// Whether PROJECT's list of CLASS has VALUE. The project is the first key of the lookup: another project's list
@@ -141,6 +142,11 @@ impl Allow {
 /// The `net` entry that lets a changed networked entry NAME run: `NAME@HASH`, HASH the full SHA-256 in lower-case hex.
 pub fn entry_value(name: &str, hash: &str) -> String {
     format!("{name}@{hash}")
+}
+
+/// The NAME of a `NAME@HASH` `net` entry; none for a host entry.
+fn name_of(entry: &str) -> Option<String> {
+    entry.split_once('@').map(|(name, _)| name.to_string())
 }
 
 /// The formats of a `net` entry, in every refusal.
@@ -341,12 +347,10 @@ mod tests {
         let old = entry_value("deny-data", &"a".repeat(64));
         let new = entry_value("deny-data", &"b".repeat(64));
         a.set(&p("drgnx"), "net", &old, true).unwrap();
-        assert_eq!(a.replaced_by(&p("drgnx"), &new), vec![old.clone()]);
         let list = a.set(&p("drgnx"), "net", &new, true).unwrap();
         assert_eq!(list, vec![new.clone()]);
         assert!(!a.allowed(&p("drgnx"), "net", &old));
-        // the same hash again changes nothing and replaces nothing
-        assert!(a.replaced_by(&p("drgnx"), &new).is_empty());
+        // the same hash again changes nothing
         assert_eq!(a.set(&p("drgnx"), "net", &new, true).unwrap(), vec![new]);
     }
 
@@ -375,7 +379,8 @@ mod tests {
         assert_eq!(list, want);
         assert!(a.allowed(&p("other"), "net", &entry_value("deny-data", &h1)));
         // a host entry replaces nothing
-        assert!(a.replaced_by(&p("drgnx"), "x.hf.co:443").is_empty());
+        let list = a.set(&p("drgnx"), "net", "x.hf.co:443", true).unwrap();
+        assert_eq!(list.len(), 4, "{list:?}");
     }
 
     // [D] pure (the user's question, 2026-12-09): a suffix entry covers the names under it, never the bare name
