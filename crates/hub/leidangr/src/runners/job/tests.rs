@@ -24,29 +24,18 @@ fn running_on(s: &mut Store, id: &str, runner: &str, now: u64) {
     s.apply(id, Event::Accepted, &ctx(now)).unwrap();
 }
 
-// [D] tmpfs file (docs/develop/hub.md, "Runners: the job store", durability): the commits are NORMAL, and the one an
-// outward, at-most-once effect follows (a placing: the launch here, the offer sent to a runner) is FULL, durable before
-// the effect runs. So after a power loss the hub holds every job a runner can report (its placing reached the disk
-// before the runner heard of it); what a power loss may drop (an entry, why a job was placed, an acceptance) was
-// followed by nothing outward. One fsync a start, not three (w5f: 29 ms a start).
+// [D] tmpfs file: every commit is `synchronous = FULL` (the writer thread's one connection), and nothing outward follows
+// a placing before the writer acknowledged it. So what a runner reports is in the file a restarted hub reads.
 #[test]
-fn only_a_placing_commits_durably_and_before_its_effect() {
+fn a_placing_is_in_the_file_a_restarted_hub_reads() {
     let t = tempfile::tempdir().unwrap();
     let mut s = store(t.path());
     s.submit(job("xa", &[]), &ctx(100)).unwrap();
     s.submit(job("xb", &[]), &ctx(100)).unwrap();
-    let levels = |s: &mut Store| -> Vec<i64> { s.take_writes().iter().map(|w| w.sync).collect() };
-    assert_eq!(levels(&mut s), [1, 1], "an entry is NORMAL");
     placed(&mut s, "xa", Site::Local, 101);
     placed(&mut s, "xb", Site::Runner("r1".into()), 101);
-    assert_eq!(levels(&mut s), [2, 2], "a placing is FULL");
     s.apply("xb", Event::Accepted, &ctx(102)).unwrap();
     s.edit("xa", |j| j.placed_why = None).unwrap();
-    assert_eq!(
-        levels(&mut s),
-        [1, 1],
-        "the connection is NORMAL again after a placing"
-    );
     // what the runner reports is in the file a restarted hub reads
     let r = reload(t.path());
     assert_eq!(
@@ -92,8 +81,8 @@ fn a_need_that_fails_ends_its_consumer_in_the_same_write() {
     s.submit(job("xa", &[]), &ctx(100)).unwrap();
     s.submit(job("xc", &["xa"]), &ctx(100)).unwrap();
     assert_eq!(phase(&s, "xc"), Phase::Held(Held::Needs(vec!["xa".into()])));
-    s.take_writes();
     placed(&mut s, "xa", Site::Local, 101);
+    let before = s.version();
     s.apply("xa", Event::verdict(Verdict::Red), &ctx(102))
         .unwrap();
     match phase(&s, "xc") {
@@ -104,12 +93,7 @@ fn a_need_that_fails_ends_its_consumer_in_the_same_write() {
         }) => assert_eq!((job.as_str(), verdict), ("xa", Verdict::Red)),
         p => panic!("the consumer ends: {p:?}"),
     }
-    let last = s.take_writes().pop().expect("a write");
-    let ids: Vec<&str> = last.put.iter().map(|j| j.id.as_str()).collect();
-    assert!(
-        ids.contains(&"xa") && ids.contains(&"xc"),
-        "one write: {ids:?}"
-    );
+    assert_eq!(s.version(), before + 1, "one write: one version for both");
 }
 
 // [D] pure (review finding 2): a need the store doesn't hold is refused at submit, naming it (never read as met)
@@ -289,8 +273,10 @@ fn the_frozen_inputs_of_an_ended_job_go_with_its_end() {
         fetched: vec![],
     };
     let rows = |s: &Store| -> i64 {
-        s.c.query_row("select count(*) from job_input", [], |r| r.get(0))
-            .unwrap()
+        s.read_sync(|c| {
+            c.query_row("select count(*) from job_input", [], |r| r.get(0))
+                .unwrap()
+        })
     };
     for n in 0..20u64 {
         let id = format!("xi{n}");

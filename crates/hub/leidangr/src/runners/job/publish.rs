@@ -41,9 +41,9 @@ pub struct Replay {
     pub lost: Vec<(String, u32, String)>,
 }
 
-/// The door the store's commits are heard by: the hub's change bus, once the store is connected to it
-/// ([`Store::publish_to`]). A commit publishes to it and never waits for a subscriber, which reads the bus from its cursor
-/// (or, after a resync, the store). Nothing is kept here: no list of commits grows.
+/// The door the commits of an inline store (the tests of the store itself) are heard by: the hub's change bus, once the
+/// store is connected to it ([`Store::publish_to`]). The writer thread has its own ([`super::writer`]).
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct Changes {
     bus: Option<straumr::Bus>,
@@ -64,41 +64,6 @@ impl Changes {
 /// The store's version as C sees it.
 pub(super) fn version_of(c: &urdr::Connection) -> u64 {
     urdr::version::current(c, STORE).unwrap_or(0)
-}
-
-/// The one publish point, the store's `transition` of its commit: commits TX, which wrote the jobs IDS, and publishes
-/// the one [`straumr::Change`] after the commit on the bus CHANGES holds (a parameter, so the transaction that borrows
-/// the connection can be passed with it). With IDS, the store's version (`urdr::version`) goes up by one first and INSIDE
-/// (the commit's own rows that carry the version, such as a command's kept outcome) is run with it, in the same
-/// transaction. With none, nothing is bumped or published and INSIDE sees the current version. Returns the version.
-pub(super) fn transition(
-    changes: &Changes,
-    tx: urdr::Transaction<'_>,
-    ids: &[String],
-    inside: impl FnOnce(&urdr::Connection, u64) -> villa::Result<()>,
-) -> villa::Result<u64> {
-    let version = if ids.is_empty() {
-        version_of(&tx)
-    } else {
-        urdr::version::bump(&tx, STORE).map_err(db)?
-    };
-    inside(&tx, version)?;
-    let instance = urdr::version::instance(&tx).map_err(db)?;
-    tx.commit().map_err(db)?;
-    if !ids.is_empty()
-        && let Some(bus) = &changes.bus
-    {
-        bus.publish(straumr::Change::new(
-            straumr::StoreId::from(STORE),
-            instance,
-            version,
-            None,
-            straumr::Delta::Jobs {
-                ids: ids.iter().cloned().collect(),
-            },
-        ));
-    }
-    Ok(version)
 }
 
 /// What an effect is called in the outbox.
@@ -162,34 +127,31 @@ pub(super) fn keep_outcome(
     urdr::req::keep(tx, STORE, cmd.actor, cmd.req, &encode(out)?, at).map_err(db)
 }
 
+/// The row operation that acknowledges the effect of KIND with PAYLOAD that has no ack.
+pub(super) fn settle_op(kind: &str, payload: String) -> super::writer::RowOp {
+    let kind = kind.to_string();
+    super::store::row_op(move |tx| {
+        let ids: Vec<i64> = {
+            let mut st = tx
+                .prepare(
+                    "select effect_id from outbox where store = ?1 and kind = ?2 and payload = ?3 \
+                     and state = 'pending'",
+                )
+                .map_err(db)?;
+            st.query_map((STORE, &kind, &payload), |r| r.get(0))
+                .map_err(db)?
+                .collect::<Result<_, _>>()
+                .map_err(db)?
+        };
+        for id in ids {
+            urdr::outbox::ack(tx, id).map_err(db)?;
+        }
+        Ok(())
+    })
+}
+
 impl Store {
-    /// The first outcome of command CMD, when it was made before.
-    pub(super) fn outcome_of(&self, cmd: &Cmd) -> Option<Outcome> {
-        let body = urdr::req::seen(&self.c, STORE, cmd.actor, cmd.req).ok()??;
-        decode(&body).ok()
-    }
-
-    /// This store's instance: made with the file, new when the file is made again.
-    pub fn instance_id(&self) -> String {
-        urdr::version::instance(&self.c).unwrap_or_default()
-    }
-
-    /// The store's version: one more for every commit, durable.
-    pub fn version(&self) -> u64 {
-        version_of(&self.c)
-    }
-
-    /// Job ID's own version: one more for every change to it.
-    pub fn rev(&self, id: &str) -> Option<u64> {
-        self.c
-            .query_row("select rev from job where id = ?1", [id], |r| {
-                r.get::<_, i64>(0)
-            })
-            .ok()
-            .map(|v| v.max(0) as u64)
-    }
-
-    /// The store is the owner of `jobs` on BUS: registered at the instance and version its file holds (a subscriber of
+    /// The store is the owner of `jobs` on BUS: registered at the instance and version it holds (a subscriber of
     /// the same place resumes, any other resyncs once), and every commit from now on publishes its change there, once it
     /// is made (data-flow design §3, §8.5).
     pub fn publish_to(&mut self, bus: straumr::Bus) {
@@ -198,7 +160,7 @@ impl Store {
             &self.instance_id(),
             self.version(),
         );
-        self.changes.bus = Some(bus);
+        self.bus_to(bus);
     }
 
     /// EV happens to job ID, as the command CMD. A duplicate of `(actor, req)` returns the first outcome. With EXPECT (the
@@ -227,28 +189,14 @@ impl Store {
 
     /// The effect of KIND with PAYLOAD that has no ack, acknowledged.
     pub(super) fn settle_row(&mut self, kind: &str, payload: &str) -> villa::Result<()> {
-        let ids: Vec<i64> = {
-            let mut st = self
-                .c
-                .prepare(
-                    "select effect_id from outbox where store = ?1 and kind = ?2 and payload = ?3 \
-                     and state = 'pending'",
-                )
-                .map_err(db)?;
-            st.query_map((STORE, kind, payload), |r| r.get(0))
-                .map_err(db)?
-                .collect::<Result<_, _>>()
-                .map_err(db)?
-        };
-        for id in ids {
-            urdr::outbox::ack(&self.c, id).map_err(db)?;
-        }
+        self.stage_op(settle_op(kind, payload.to_string()));
         Ok(())
     }
 
     /// The effects written and not yet acknowledged, oldest first.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn pending_effects(&self) -> Vec<urdr::outbox::Effect> {
-        urdr::outbox::pending(&self.c, STORE).unwrap_or_default()
+        self.read_sync(|c| urdr::outbox::pending(c, STORE).unwrap_or_default())
     }
 
     /// What the last open found in the outbox: the at-least-once effects to hand out again and the at-most-once ones that

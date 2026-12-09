@@ -114,9 +114,11 @@ pub(super) fn serve(
             if msgs.iter().any(|m| matches!(m, Msg::Stop)) {
                 return;
             }
-            // a setup runs at once, in its order; the rest waits for the restore
-            let (mut setups, mut rest): (Vec<Msg>, Vec<Msg>) =
-                msgs.drain(..).partition(|m| matches!(m, Msg::Setup(_)));
+            // a setup, and the writer's ack that its answer waits for, run at once, in their order; the rest waits for the
+            // restore
+            let (mut setups, mut rest): (Vec<Msg>, Vec<Msg>) = msgs
+                .drain(..)
+                .partition(|m| matches!(m, Msg::Setup(_) | Msg::Acked));
             let Some(at) = rest.iter().position(|m| matches!(m, Msg::Restore { .. })) else {
                 held.append(&mut rest);
                 held_holds.append(&mut holds);
@@ -127,8 +129,12 @@ pub(super) fn serve(
                 let went = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     run(&q, &mut core, setups, vec![], &out, &mut sent)
                 }));
-                if went.is_err() {
-                    tracing::error!("runners: a setup of the queue's owner thread panicked");
+                match went {
+                    Err(_) => {
+                        tracing::error!("runners: a setup of the queue's owner thread panicked");
+                    }
+                    Ok(false) => return,
+                    Ok(true) => {}
                 }
                 continue;
             };
@@ -270,11 +276,26 @@ fn run(
                 restores.push(reply);
                 tick = true;
             }
+            Msg::Acked => {
+                // cleared before the reading: an ack that comes after it sends another message
+                q.ack_pending.store(false, Ordering::SeqCst);
+                if let Some(why) = core.store.failure() {
+                    // nothing after the last ack is on the disk: no promise made on it is kept, and every ask that waits
+                    // for it gets `Cancelled`; the next owner reads the file as it is
+                    tracing::error!(
+                        "runners: the job store's writer failed; the queue stops: {why}"
+                    );
+                    core.gate.drop_all();
+                    return false;
+                }
+            }
             Msg::Stop => {
                 stop = true;
                 break;
             }
         }
+        // the turn of this message ends: its batch is sent and what it made waits for the ack of it
+        core.end_turn(q);
     }
     let mut ends = vec![];
     // the owner ends: no tick. A submit that entered the store is answered "it waits", as the store holds it (a restart
@@ -282,7 +303,10 @@ fn run(
     if stop {
         tick = false;
         for (_, reply) in waiting.drain(..) {
-            saman::delivered(reply.send(Ok(None)), "submit answer at the stop");
+            // the store holds it as far as the owner decided: the answer waits for the ack like any other
+            core.gate.push(Box::new(move |_, _| {
+                saman::delivered(reply.send(Ok(None)), "submit answer at the stop");
+            }));
         }
     }
     if tick {
@@ -296,18 +320,40 @@ fn run(
     }
     // each submit is answered with its own start, when this batch's tick placed it here; a reply nobody awaits any more
     // leaves the start to the job layer (it launches it, once)
+    // (the answer goes after the ack of the batch that holds the job; a reply nobody awaits then gives the start to the job
+    // layer in an `Out` of its own)
     for (id, reply) in waiting {
         let own = fx.starts.iter().position(|s| *s == id);
         let slot = own.map(|_| q.slot(&id));
-        match reply.send(Ok(slot)) {
-            Ok(()) => {
-                if let Some(at) = own {
-                    fx.starts.remove(at);
-                }
+        let mut pending = HashMap::new();
+        if let Some(at) = own {
+            fx.starts.remove(at);
+            if let Some(p) = q.pending_in(core, &id) {
+                pending.insert(id.clone(), p);
             }
-            Err(Ok(Some(slot))) => slot.disarm(),
-            Err(_) => {}
         }
+        let out = out.clone();
+        core.gate
+            .push(Box::new(move |_, _| match reply.send(Ok(slot)) {
+                Ok(()) => {}
+                Err(Ok(Some(slot))) => {
+                    slot.disarm();
+                    saman::delivered(
+                        out.send(Out {
+                            fx: Ticked {
+                                starts: vec![id],
+                                ..Ticked::default()
+                            },
+                            ends: vec![],
+                            holds: vec![],
+                            pending,
+                            rebuilt: false,
+                        }),
+                        "the queue's output",
+                    );
+                }
+                Err(_) => {}
+            }));
     }
     if woken {
         q.wake_tick();
@@ -321,21 +367,33 @@ fn run(
             .chain(fx.evict.iter())
             .filter_map(|id| Some((id.clone(), q.pending_in(core, id)?)))
             .collect();
-        saman::delivered(
-            out.send(Out {
-                fx,
-                ends,
-                holds,
-                pending,
-                rebuilt: false,
-            }),
-            "the queue's output",
-        );
+        let made = Out {
+            fx,
+            ends,
+            holds,
+            pending,
+            rebuilt: false,
+        };
+        // what the job layer gets is carried out after the ack of what it follows
+        let out = out.clone();
+        core.gate.push(Box::new(move |_, _| {
+            saman::delivered(out.send(made), "the queue's output");
+        }));
     }
     // the disk register's decided rows go to the file on the store's one connection, as the batch ends
     Queue::write_disk_rows(core);
+    // the restore is answered when what it decided is on the disk: the job layer then runs its restart story over it
     for r in restores {
-        saman::delivered(r.send(()), "restore reply");
+        core.gate.push(Box::new(move |_, _| {
+            saman::delivered(r.send(()), "restore reply");
+        }));
+    }
+    core.end_turn(q);
+    if stop {
+        // the owner ends: what the writer has is acknowledged and carried out, and what it has not is dropped
+        core.store.close(jb::CLOSE_BOUND);
+        core.end_turn(q);
+        core.gate.drop_all();
     }
     let took = began.elapsed();
     report.batch_took(u64::try_from(took.as_millis()).unwrap_or(u64::MAX));
@@ -403,7 +461,9 @@ impl Queue {
         self.mail
             .ask(|reply| {
                 Msg::Ask(Box::new(move |q: &Queue, st: &mut Core| {
-                    saman::delivered(reply.send(f(q, st)), "owner ask reply");
+                    let touched = st.store.touched();
+                    let answer = f(q, st);
+                    st.answer(reply, answer, touched, "owner ask reply");
                 }))
             })
             .await
@@ -424,7 +484,9 @@ impl Queue {
         self.mail
             .ask(|reply| {
                 Msg::Setup(Box::new(move |q: &Queue, st: &mut Core| {
-                    saman::delivered(reply.send(f(q, st)), "owner setup reply");
+                    let touched = st.store.touched();
+                    let answer = f(q, st);
+                    st.answer(reply, answer, touched, "owner setup reply");
                 }))
             })
             .await
@@ -465,10 +527,19 @@ impl Queue {
         if self.fail_rebuild.swap(false, Ordering::SeqCst) {
             panic!("a test panic in the rebuild");
         }
-        // the old connection ends first, with any transaction the panic left open: `jobs.db` has one writing connection at
-        // every moment, never the old and the fresh one side by side
-        st.store.release();
-        let mut store = match jb::Store::open(&self.store_file) {
+        // what the panicking turn staged and made is dropped (its asks get `Cancelled`); the batches already sent stay
+        st.gate.drop_unbound();
+        // the old writer ends after it has committed every batch sent: `jobs.db` has one writing connection at every
+        // moment, never the old and the fresh one side by side. What waited for those batches is carried out over the
+        // old state, once, and what is left is dropped.
+        if !st.store.close(jb::CLOSE_BOUND) {
+            tracing::error!(
+                "runners: the job store's writer did not end in time; the queue builds its state again"
+            );
+        }
+        st.end_turn(self);
+        st.gate.drop_all();
+        let mut store = match jb::Store::open_writer(&self.store_file) {
             Ok(s) => s,
             Err(e) => {
                 tracing::error!(
@@ -479,10 +550,15 @@ impl Queue {
                 return false;
             }
         };
+        store.on_ack(Self::ack_wake(&self.mail, &self.ack_pending));
+        self.ack_pending.store(false, Ordering::SeqCst);
+        *saman::lock(&self.views) = store.views();
         if let Some(bus) = saman::lock(&self.bus).clone() {
             store.publish_to(bus);
         }
         let mut fresh = Self::core_over(store);
+        // the runners' sessions keep their gate: what they hold carries over
+        fresh.gate = st.gate.clone();
         // one route table: every link's read loop holds the queue's `routes`, so the fresh state writes into that one
         fresh.routes = self.routes.clone();
         self.generation

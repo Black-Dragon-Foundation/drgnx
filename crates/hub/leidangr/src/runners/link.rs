@@ -93,6 +93,8 @@ struct Shared {
     id: u64,
     out: mpsc::UnboundedSender<Frame>,
     tasks: std::sync::Mutex<Vec<crate::clock::Spawned<()>>>,
+    /// The queue's ack gate: a frame about a job waits in it for the ack of the batch that decided it.
+    gate: std::sync::Mutex<Option<Arc<super::queue::gate::Gate>>>,
 }
 
 impl Shared {
@@ -157,7 +159,13 @@ impl Session {
             id,
             out,
             tasks: std::sync::Mutex::new(tasks),
+            gate: std::sync::Mutex::new(None),
         }))
+    }
+
+    /// The frames about a job that [`Session::send`] gets go through GATE from now on.
+    pub(crate) fn set_gate(&self, gate: Arc<super::queue::gate::Gate>) {
+        *saman::lock(&self.0.gate) = Some(gate);
     }
 
     pub fn runner(&self) -> &str {
@@ -175,9 +183,21 @@ impl Session {
         self.0.tasks().get(1).is_none_or(|t| t.is_finished())
     }
 
-    /// Queues F for the runner; false once the link has ended.
+    /// Queues F for the runner; false once the link has ended. A frame about a job waits for the ack of the batch that
+    /// decided it (the queue's gate, [`Session::set_gate`]); a frame that says nothing of a job goes at once.
     pub fn send(&self, f: Frame) -> bool {
-        self.send_now(f)
+        let gate = saman::lock(&self.0.gate).clone();
+        match gate {
+            Some(gate) if f.job().is_some() => {
+                let ended = self.0.tasks().first().is_none_or(|t| t.is_finished());
+                let this = self.clone();
+                gate.push(Box::new(move |_, _| {
+                    this.send_now(f);
+                }));
+                !ended
+            }
+            _ => self.send_now(f),
+        }
     }
 
     /// Queues F for the runner at once, whatever the job store's writer has acknowledged: what answers nothing the store

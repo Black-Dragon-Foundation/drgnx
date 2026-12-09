@@ -13,9 +13,12 @@ impl Queue {
 
     /// `jobs/check-state`: where CHECK stands.
     pub async fn check_state(&self, check: &str) -> villa::Result<Option<wire::CheckState>> {
-        let check = check.to_string();
-        self.ask_owner(move |q, st| q.check_state_in(st, &check))
-            .await
+        let name = check.to_string();
+        let (later, jobs) = self
+            .ask_owner(move |q, st| q.check_state_in(st, &name))
+            .await?;
+        let found = jb::answered(later).await?;
+        Ok(self.check_state_from(&jobs, check, found))
     }
 
     /// The job in flight with IDENTITY under ROLE: a job with that identity joins it.
@@ -46,13 +49,17 @@ impl Queue {
         let Some(t) = at else {
             return self.ask_owner(|q, st| q.graph_now_in(st)).await;
         };
-        let replayed = self
+        // the writer replays it after every batch sent before: the owner reads no file
+        let later = self
             .ask_owner(move |_, st| {
                 st.store
-                    .read_with(|c| super::graph::at_db(c, t, Some(super::graph::REPLAY_MAX_ROWS)))
+                    .later(move |c| super::graph::at_db(c, t, Some(super::graph::REPLAY_MAX_ROWS)))
             })
             .await?;
-        replayed.map_err(|e| villa::Error::invalid(e.message().to_string()))
+        later
+            .await
+            .map_err(|_| villa::Error::cancelled("the job store's writer ended"))?
+            .map_err(|e| villa::Error::invalid(e.to_string()))
     }
 
     /// `jobs/why`: what job ID waits for, and what that waits for, to the end of the chain.
@@ -311,8 +318,10 @@ impl Queue {
         max_age: Option<u64>,
     ) -> villa::Result<Option<Vec<String>>> {
         let (id, tree_key, files) = (id.clone(), tree_key.to_string(), files.to_vec());
-        self.ask_owner(move |q, st| q.green_missing_in(st, &id, &tree_key, &files, now, max_age))
-            .await
+        let later = self
+            .ask_owner(move |q, st| q.green_missing_in(st, &id, &tree_key, &files, now, max_age))
+            .await?;
+        jb::answered(later).await
     }
 
     /// The pass that answers a check's job in place of a run (see `reusable_in`).
@@ -325,8 +334,10 @@ impl Queue {
         timing: bool,
     ) -> villa::Result<Option<(String, u64)>> {
         let (id, tree_key, files) = (id.clone(), tree_key.to_string(), files.to_vec());
-        self.ask_owner(move |q, st| q.reusable_in(st, &id, &tree_key, &files, fresh, timing))
-            .await
+        let later = self
+            .ask_owner(move |q, st| q.reusable_in(st, &id, &tree_key, &files, fresh, timing))
+            .await?;
+        jb::answered(later).await
     }
 
     /// The architecture of the fleet's first runner: what [`Queue::target_arch_with`] gives a stage that names none.
@@ -536,8 +547,10 @@ impl Queue {
         tree_key: &str,
     ) -> villa::Result<Option<Vec<forseti::passkey::UnitDef>>> {
         let (id, tree_key) = (id.clone(), tree_key.to_string());
-        self.ask_owner(move |q, st| q.unit_list_in(st, &id, &tree_key))
-            .await
+        let later = self
+            .ask_owner(move |q, st| q.unit_list_in(st, &id, &tree_key))
+            .await?;
+        jb::answered(later).await
     }
 
     /// Whether a job of SPEC may need what it names.

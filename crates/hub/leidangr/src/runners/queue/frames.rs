@@ -1263,7 +1263,62 @@ impl Queue {
         if st.attempts.frame_ok(runner, r) != Some(false) {
             return;
         }
-        let ans = Self::plan_units(st, &r.job, text, err, now);
+        let off = super::unitcache::Answer {
+            argv: None,
+            skip: false,
+            run: None,
+        };
+        let job = &r.job;
+        let Some(j) = st.job(job) else {
+            return self.units_planned(st, runner, r, off);
+        };
+        let Some(mut uc) = j.place.pack.as_ref().and_then(|p| p.units.clone()) else {
+            return self.units_planned(st, runner, r, off);
+        };
+        let id = j.place.pack.map(|p| p.stage_id).unwrap_or_default();
+        if let Some(e) = err {
+            tracing::warn!("runners: {job}: the units could not be listed ({e}): no passes for it");
+            return self.units_planned(st, runner, r, off);
+        }
+        // the files the keys are of are kept beside the job, not in its row
+        uc.files = st.store.unit_files(job);
+        // the passes are read by the writer, after every batch sent before: the owner reads no file. The plan comes back
+        // as a message of the owner's own.
+        let (fresh, text, mail) = (j.spec.fresh, text.to_string(), self.mail.clone());
+        let (runner, r) = (runner.to_string(), r.clone());
+        st.store.on_writer(move |c| {
+            let digest = id.digest();
+            let have = |u: &str, k: &str| jb::passes::pass_in(c, &digest, u, k).map(|(_, at)| at);
+            let ans = super::unitcache::answer(&uc, &id, &text, fresh, now, &have);
+            mail.tell(Msg::Setup(Box::new(move |q: &Queue, st: &mut Core| {
+                q.units_planned(st, &runner, &r, ans)
+            })));
+        });
+    }
+
+    /// The answer to a listing of job R's stage's units (`units-plan`): the command to run, from the passes the job store
+    /// holds at the units' keys. What the listing and the plan are is kept beside the job, for its end.
+    fn units_planned(
+        &self,
+        st: &mut Core,
+        runner: &str,
+        r: &JobRef,
+        ans: super::unitcache::Answer,
+    ) {
+        if let Some(run) = &ans.run {
+            let plan = jb::passes::Listed {
+                units: run.units.clone(),
+                record: run.record.clone(),
+                whole: run.whole.clone(),
+            };
+            if let Err(e) = st.store.put_plan(&r.job, &plan) {
+                tracing::warn!(
+                    "runners: {}: its units are not kept: {}",
+                    r.job,
+                    e.message()
+                );
+            }
+        }
         if let Some(rr) = st.runners.get(runner) {
             rr.session.send(Frame::UnitsPlan {
                 r: r.clone(),
@@ -1271,53 +1326,6 @@ impl Queue {
                 skip: ans.skip,
             });
         }
-    }
-
-    /// The answer to job JOB's listing TEXT of its stage's units (`units-plan`): the command to run, from the passes the
-    /// job store holds at the units' keys. A listing that failed (ERR), or that cannot be keyed, answers none: the job
-    /// runs whole and leaves no evidence. What the listing and the plan are is kept beside the job, for its end.
-    pub(super) fn plan_units(
-        st: &mut Core,
-        job: &str,
-        text: &str,
-        err: Option<&str>,
-        now: u64,
-    ) -> super::unitcache::Answer {
-        let off = super::unitcache::Answer {
-            argv: None,
-            skip: false,
-            run: None,
-        };
-        let Some(j) = st.job(job) else {
-            return off;
-        };
-        let Some(mut uc) = j.place.pack.as_ref().and_then(|p| p.units.clone()) else {
-            return off;
-        };
-        let id = j.place.pack.map(|p| p.stage_id).unwrap_or_default();
-        if let Some(e) = err {
-            tracing::warn!("runners: {job}: the units could not be listed ({e}): no passes for it");
-            return off;
-        }
-        // the files the keys are of are kept beside the job, not in its row
-        uc.files = st.store.unit_files(job);
-        let digest = id.digest();
-        let ans = {
-            let store = &st.store;
-            let have = |u: &str, k: &str| store.pass(&digest, u, k).map(|(_, at)| at);
-            super::unitcache::answer(&uc, &id, text, j.spec.fresh, now, &have)
-        };
-        if let Some(run) = &ans.run {
-            let plan = jb::passes::Listed {
-                units: run.units.clone(),
-                record: run.record.clone(),
-                whole: run.whole.clone(),
-            };
-            if let Err(e) = st.store.put_plan(job, &plan) {
-                tracing::warn!("runners: {job}: its units are not kept: {}", e.message());
-            }
-        }
-        ans
     }
 
     /// What a finished stage job gives the pass index with its end: each unit it ran that passed, from the plan kept

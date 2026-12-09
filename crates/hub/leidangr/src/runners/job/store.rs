@@ -1,63 +1,28 @@
-//! The job store: every job's one truth, the `job` table of `jobs.db`, with each job's phase history (`job_event`),
-//! and the one writer. [`Store::apply`] runs [`super::transition`] and keeps its
-//! result, with what it causes to the jobs that need it, in one transaction. Every read is a query on the store's own
-//! connection, but two: the look of one tick ([`Store::begin_view`], dropped at its end) and the set of busy jobs
-//! ([`Store::any_busy`]); both are written through by the writes themselves.
+//! The job store: every job's one truth. The queue's owner thread decides from this state in memory ([`Store`]: the jobs
+//! with their revs, the store's version and epoch, the outcomes kept for duplicate commands, the runners' health, the
+//! artifact tables), and what each owner turn writes is one [`Batch`] of row operations that the writer thread
+//! `jobs-writer` commits ([`super::writer`], hub supervisor design "S3b-2 stage 2"). The owner reads no file: what is not
+//! in memory is read by the writer after the commit of the batch before it ([`Store::later`]).
+//!
+//! [`Store::apply`] runs [`super::transition`] and keeps its result, with what it causes to the jobs that need it, in the
+//! open batch: one transaction on the disk, one version for the whole batch. A [`Store::open`] store (the tests of the store
+//! itself) commits each call at once, on the caller's thread.
 
 use super::super::attempts::Attempt;
 use super::super::health::Health;
 use super::super::sync::Frozen;
+use super::passes::Listed;
 use super::phase::{End, Held, How, Job, Kind, Phase};
+use super::publish::{Cmd, Outcome, STORE};
 use super::transition::{self, Ctx, Effect, Event};
+use super::writer::{Batch, Pause, Post, RowOp, Shared, Sink, Writer};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
-/// One transaction's rows: the jobs it wrote, and the `synchronous` level its commit ran at (1 NORMAL, 2 FULL; read
-/// in the tests only, else 0).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Write {
-    pub put: Vec<Job>,
-    pub sync: i64,
-}
-
-/// The commit an outward, at-most-once effect follows (a placing: the launch here, the offer sent to a runner) is
-/// durable before the effect runs (data-flow design §8.1): `synchronous = FULL` while this lives, NORMAL again after.
-/// Its fsync carries the NORMAL commits before it too. So a runner never reports a job a hub that lost power doesn't
-/// hold, and what a power loss may drop was followed by nothing outward (the restart story holds).
-struct Durable<'a>(&'a urdr::Connection);
-
-impl<'a> Durable<'a> {
-    fn on(c: &'a urdr::Connection) -> villa::Result<Durable<'a>> {
-        c.pragma_update(None, "synchronous", "FULL").map_err(db)?;
-        Ok(Durable(c))
-    }
-}
-
-impl Drop for Durable<'_> {
-    fn drop(&mut self) {
-        if let Err(e) = self.0.pragma_update(None, "synchronous", "NORMAL") {
-            tracing::warn!("runtime.db: synchronous back to NORMAL: {e}");
-        }
-    }
-}
-
-/// The `synchronous` level a commit on C runs at now (the tests read it; elsewhere 0).
-#[cfg(test)]
-fn sync_of(c: &urdr::Connection) -> i64 {
-    c.pragma_query_value(None, "synchronous", |r| r.get::<_, i64>(0))
-        .unwrap_or(-1)
-}
-
-#[cfg(not(test))]
-fn sync_of(_c: &urdr::Connection) -> i64 {
-    0
-}
-
-/// A write of the queue's own rows ([`Store::write_rows`]).
-pub type RowOp = Box<dyn FnOnce(&urdr::Connection) -> Result<(), urdr::Error> + Send>;
+/// How long the stop and the rebuild wait for the writer to commit what it holds, in all: ten times the stall bound.
+pub const CLOSE_BOUND: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// One row of a job's phase history (`job_event`): when its phase (or the reason in it) changed, and to what.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,124 +31,42 @@ pub struct JobEvent {
     pub phase: Phase,
 }
 
-/// A read-only look at the job table, on a connection of its own: what the job layer's sync readers (a session's
-/// `jobs`, which cannot wait for the queue's owner) read while the owner works. It writes nothing and holds no
-/// state of the queue: the file is the one truth, read as it was last committed.
-pub struct JobReader(urdr::Connection);
-
-impl JobReader {
-    /// The reader of the `jobs.db` at PATH, which the store opened before.
-    pub fn open(path: &Path) -> villa::Result<JobReader> {
-        urdr::open_store(&urdr::StoreSpec {
-            path: path.to_path_buf(),
-            mode: urdr::Mode::ReadOnly,
-            schema: Some(&vitni::jobs_db::SCHEMA),
-        })
-        .map(JobReader)
-        .map_err(db)
-    }
-
-    /// Every job, by id.
-    pub fn jobs(&self) -> Vec<Job> {
-        query_on(&self.0, "select body from job order by id", None).unwrap_or_default()
-    }
+/// A job in memory with its own count: one more for every change to it, assigned by the owner.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub job: Arc<Job>,
+    pub rev: u64,
+    /// When the clock next changes something in it ([`due_of`]), the same as its row's `due_at`.
+    pub due: Option<i64>,
 }
 
-/// The jobs SQL selects on C (ARG is its one parameter).
-fn query_on(c: &urdr::Connection, sql: &str, arg: Option<&str>) -> villa::Result<Vec<Job>> {
-    let mut st = c.prepare(sql).map_err(db)?;
-    let bodies: Vec<String> = match arg {
-        Some(a) => st
-            .query_map([a], |r| r.get::<_, String>(0))
-            .map_err(db)?
-            .collect::<Result<_, _>>(),
-        None => st
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(db)?
-            .collect::<Result<_, _>>(),
-    }
-    .map_err(db)?;
-    bodies.iter().map(|b| decode(b)).collect()
+/// The first outcome of a command, with the number of the batch that holds it (0: committed before this start) and its time.
+#[derive(Clone, Debug)]
+pub struct Kept {
+    pub outcome: Outcome,
+    pub batch: u64,
+    pub at: u64,
 }
 
-/// The store: a connection to `jobs.db` that only it writes the `job` and `job_event` tables through. The artifact
-/// store (`runners::artifact::store`) writes its own two tables on the same connection.
-pub struct Store {
-    pub(in crate::runners) c: urdr::Connection,
-    /// The file `c` is the connection to (none: a test's own connection), for [`Store::release`].
-    file: Option<std::path::PathBuf>,
-    /// The door each commit's version is sent on ([`Store::publish_to`]).
-    pub(super) changes: super::publish::Changes,
-    /// What the open found in the outbox, until [`Store::started`] takes it.
-    pub(super) found: Option<urdr::outbox::Start>,
-    /// The transactions since the last [`Store::take_writes`] (the tests read what one transaction held).
-    #[cfg(test)]
-    writes: Vec<Write>,
-    /// How often each read ran ([`Store::reads`]).
-    #[cfg(any(test, feature = "test-support"))]
-    reads: ReadCount,
-    /// The live jobs one tick looks at ([`Store::begin_view`]): open only while the tick runs.
-    view: Option<TickView>,
-    /// Whether the view that ended last equalled the store's live jobs.
-    #[cfg(test)]
-    view_ok: Option<bool>,
-    /// The ids of the live jobs (a canary left out) that are anywhere but running here ([`Store::any_busy`]).
-    busy: BTreeSet<String>,
+/// What the readers that cannot ask the owner see ([`Store::views`]): the jobs as the owner decided them, and as the last
+/// acknowledged batch left them.
+#[derive(Clone, Default)]
+pub struct Views {
+    pub mem: Arc<BTreeMap<String, Entry>>,
+    pub acked: Arc<BTreeMap<String, Entry>>,
 }
 
-/// One tick's look at the live jobs, read once at its start ([`Store::begin_view`]) and dropped at its end: not a cache.
-/// Each write of the tick puts the jobs it wrote back ([`TickView::put`]), so it never differs from the store.
-struct TickView {
-    /// Every live job, a canary too, by id.
-    jobs: BTreeMap<String, Job>,
-}
+/// The slot the owner publishes [`Views`] in.
+pub type ViewSlot = Arc<Mutex<Views>>;
 
-impl TickView {
-    fn of(jobs: Vec<Job>) -> TickView {
-        TickView {
-            jobs: jobs.into_iter().map(|j| (j.id.clone(), j)).collect(),
-        }
-    }
+/// A read of the file the writer makes after the commit of the open batch: its answer.
+pub type Later<R> = tokio::sync::oneshot::Receiver<R>;
 
-    /// JOB as written: in the view while it has not ended.
-    fn put(&mut self, job: &Job) {
-        if job.phase.ended().is_none() {
-            self.jobs.insert(job.id.clone(), job.clone());
-        } else {
-            self.jobs.remove(&job.id);
-        }
-    }
-
-    /// The jobs, in the store's order (by id).
-    fn all(&self) -> Vec<Job> {
-        self.jobs.values().cloned().collect()
-    }
-
-    /// The jobs as the store keeps them (a test compares two views by it).
-    #[cfg(test)]
-    fn encoded(&self) -> Vec<String> {
-        self.jobs.values().filter_map(|j| encode(j).ok()).collect()
-    }
-}
-
-/// How many times each read of the store ran: a test reads it before and after a tick.
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct StoreReads {
-    /// Calls of [`Store::live_all`] itself.
-    pub live_all: u64,
-    /// Calls of [`Store::live`].
-    pub live: u64,
-    /// Calls of [`Store::input`].
-    pub input: u64,
-}
-
-#[cfg(any(test, feature = "test-support"))]
-#[derive(Default)]
-struct ReadCount {
-    live_all: AtomicU64,
-    live: AtomicU64,
-    input: AtomicU64,
+/// The answer of a read the writer makes ([`Store::later`]): `Cancelled` when the writer ended before it answered.
+pub async fn answered<R>(later: Later<R>) -> villa::Result<R> {
+    later
+        .await
+        .map_err(|_| villa::Error::cancelled("the job store's writer ended"))
 }
 
 pub(in crate::runners) fn db(e: impl std::fmt::Display) -> villa::Error {
@@ -198,6 +81,19 @@ pub(in crate::runners) fn decode<T: for<'de> Deserialize<'de>>(s: &str) -> villa
     serde_json::from_str(s).map_err(db)
 }
 
+/// F as a row operation: its error is the writer's to name.
+pub(in crate::runners) fn row_op(
+    f: impl FnOnce(&urdr::Connection) -> villa::Result<()> + Send + 'static,
+) -> RowOp {
+    Box::new(move |c| f(c).map_err(|e| urdr::Error::Refused(e.message().to_string())))
+}
+
+/// The number a rev has outside the store: the owner's epoch above its own count, so a rev read before an owner start never
+/// matches the same count after it.
+fn shown(epoch: u64, rev: u64) -> u64 {
+    (epoch << 32) | (rev & 0xFFFF_FFFF)
+}
+
 /// The tables that hold rows of one job (by `job`), which go with it.
 const JOB_TABLES: [&str; 7] = [
     "job_event",
@@ -208,18 +104,6 @@ const JOB_TABLES: [&str; 7] = [
     "job_tests",
     "job_unit_pass",
 ];
-
-/// Writes the effects FX as outbox rows (data-flow design §8.1), in the transaction TX that causes them.
-pub(super) fn effect_rows(
-    tx: &urdr::Connection,
-    fx: &[(String, Effect)],
-    at: u64,
-) -> villa::Result<()> {
-    for (job, e) in fx {
-        super::publish::effect_row(tx, job, e, at)?;
-    }
-    Ok(())
-}
 
 /// When the clock next changes something in a job in phase P: a ready job's deadline passes (the clock acts when `now >
 /// deadline`), a detached job's grace ends, a stop on a runner has waited its time (`STOP_WAIT_S`). One stopping here
@@ -246,42 +130,46 @@ pub(super) enum Due {
     Set(Option<i64>),
 }
 
-/// Writes job J (its version one more), and a history row when its phase differs from WAS in kind: another phase, or
+/// The row operation that writes job J at REV, and a history row when its phase differs from WAS in kind: another phase, or
 /// another reason in it (a reason whose numbers move, a free MiB or a last-heard time, is the same step:
 /// [`super::render::kind`]).
-fn put(
-    tx: &urdr::Connection,
-    j: &Job,
-    was: Option<&Phase>,
-    at: u64,
-    due: Due,
-) -> villa::Result<()> {
+fn put_op(j: &Job, was: Option<&Phase>, at: u64, due: Due, rev: u64) -> villa::Result<RowOp> {
     use super::render::{kind, phase};
+    let body = encode(j)?;
+    let id = j.id.clone();
+    let word = j.phase.word().to_string();
     let ended = j.phase.ended().map(|e| e.at as i64);
-    match due {
-        Due::Set(d) => tx.execute(
-            "insert into job(id, phase, ended_at, due_at, rev, body) values (?1, ?2, ?3, ?4, 1, ?5) \
-             on conflict(id) do update set phase = excluded.phase, ended_at = excluded.ended_at, \
-             due_at = excluded.due_at, rev = job.rev + 1, body = excluded.body",
-            (&j.id, j.phase.word(), ended, d, encode(j)?),
-        ),
-        Due::Keep => tx.execute(
-            "insert into job(id, phase, ended_at, due_at, rev, body) values (?1, ?2, ?3, null, 1, ?4) \
-             on conflict(id) do update set phase = excluded.phase, ended_at = excluded.ended_at, \
-             rev = job.rev + 1, body = excluded.body",
-            (&j.id, j.phase.word(), ended, encode(j)?),
-        ),
-    }
-    .map_err(db)?;
     let step = |p: &Phase| (p.word(), kind(&phase(p)));
-    if was.map(step) != Some(step(&j.phase)) {
-        tx.execute(
-            "insert into job_event(job, at, phase) values (?1, ?2, ?3)",
-            (&j.id, at as i64, encode(&j.phase)?),
-        )
+    let event = if was.map(step) != Some(step(&j.phase)) {
+        Some(encode(&j.phase)?)
+    } else {
+        None
+    };
+    Ok(row_op(move |tx| {
+        match due {
+            Due::Set(d) => tx.execute(
+                "insert into job(id, phase, ended_at, due_at, rev, body) values (?1, ?2, ?3, ?4, ?5, ?6) \
+                 on conflict(id) do update set phase = excluded.phase, ended_at = excluded.ended_at, \
+                 due_at = excluded.due_at, rev = excluded.rev, body = excluded.body",
+                (&id, &word, ended, d, rev as i64, &body),
+            ),
+            Due::Keep => tx.execute(
+                "insert into job(id, phase, ended_at, due_at, rev, body) values (?1, ?2, ?3, null, ?4, ?5) \
+                 on conflict(id) do update set phase = excluded.phase, ended_at = excluded.ended_at, \
+                 rev = excluded.rev, body = excluded.body",
+                (&id, &word, ended, rev as i64, &body),
+            ),
+        }
         .map_err(db)?;
-    }
-    Ok(())
+        if let Some(p) = &event {
+            tx.execute(
+                "insert into job_event(job, at, phase) values (?1, ?2, ?3)",
+                (&id, at as i64, p),
+            )
+            .map_err(db)?;
+        }
+        Ok(())
+    }))
 }
 
 /// The `jobs.db` file beside the hub's `exec` folder EXEC_ROOT (`<state>/hub/exec`): the hub made or migrated it before the
@@ -290,233 +178,498 @@ pub fn file_beside(exec_root: &Path) -> std::path::PathBuf {
     exec_root.with_file_name("jobs.db")
 }
 
+/// What a start finds in the file and nothing else needs to read again: the allow-lists, the opt-in features and the
+/// attempts, as the file held them.
+#[derive(Default)]
+pub(super) struct Boot {
+    pub allow: Vec<super::tables::AllowRow>,
+    pub features: Vec<(String, Vec<String>)>,
+    pub attempts: Vec<(String, u32, Attempt)>,
+}
+
+/// The store: the owner's state in memory, the open batch of its turn, and the writer that commits the batches.
+pub struct Store {
+    sink: Sink,
+    shared: Arc<Shared>,
+    /// Each call commits at once (the tests of the store itself).
+    auto: bool,
+    pub(super) instance: String,
+    epoch: u64,
+    version: u64,
+    /// The last batch numbered (sent to the writer).
+    seq: u64,
+    pub(super) jobs: Arc<BTreeMap<String, Entry>>,
+    pub(super) cmds: HashMap<(String, String), Kept>,
+    /// The held jobs that wait for each job.
+    waiting_on: BTreeMap<String, BTreeSet<String>>,
+    health: BTreeMap<String, Health>,
+    /// The frozen file listings, plans and inputs of the live jobs.
+    pub(super) units: HashMap<String, Arc<Vec<(String, String)>>>,
+    pub(super) plans: HashMap<String, Listed>,
+    pub(super) frozen: HashMap<String, Arc<Frozen>>,
+    /// The checks the file holds, and the ends not told yet.
+    pub(super) checks: BTreeSet<String>,
+    pub(super) untold: Vec<runstav::methods::runners::CheckEnded>,
+    /// The artifact tables.
+    pub(in crate::runners) art: super::super::artifact::store::ArtState,
+    pub(super) boot: Boot,
+    /// What the open found in the outbox, until [`Store::started`] takes it.
+    pub(super) found: Option<urdr::outbox::Start>,
+    /// The open batch: this turn's rows.
+    batch: Batch,
+    /// How many times a call changed or asked for something that an answer must wait for ([`Store::touched`]).
+    touched: u64,
+    poison: bool,
+    views: ViewSlot,
+    snaps: VecDeque<(u64, Arc<BTreeMap<String, Entry>>)>,
+    dirty: bool,
+}
+
+/// What [`Store::open`] makes a store of.
+pub(super) struct Opened {
+    pub c: urdr::Connection,
+    pub found: urdr::outbox::Start,
+}
+
+fn open_connection(path: &Path) -> villa::Result<Opened> {
+    let c = urdr::open_store(&urdr::StoreSpec {
+        path: path.to_path_buf(),
+        mode: urdr::Mode::ReadWrite {
+            file_mode: 0o600,
+            synchronous_full: true,
+        },
+        schema: Some(&vitni::jobs_db::SCHEMA),
+    })
+    .map_err(db)?;
+    let found = urdr::outbox::on_start(&c, STORE).map_err(db)?;
+    Ok(Opened { c, found })
+}
+
 impl Store {
-    /// The store on the `jobs.db` at PATH (made and migrated when needed). Its commits are WAL with `synchronous =
-    /// NORMAL`: the file is whole after any crash, and a power loss may drop the last commits; the one an outward
-    /// effect follows is made durable first ([`Durable`]).
-    pub fn open(path: &Path) -> villa::Result<Store> {
-        let c = urdr::open_store(&urdr::StoreSpec {
-            path: path.to_path_buf(),
-            mode: urdr::Mode::ReadWrite {
-                file_mode: 0o600,
-                synchronous_full: false,
-            },
-            schema: Some(&vitni::jobs_db::SCHEMA),
-        })
-        .map_err(db)?;
-        let found = urdr::outbox::on_start(&c, super::publish::STORE).map_err(db)?;
-        let mut store = Store::on(c, Some(found));
-        store.file = Some(path.to_path_buf());
-        // the busy set starts from the file, and is written through from then on
-        for j in store.read_live() {
-            store.note(&j);
-        }
-        Ok(store)
-    }
-
-    /// A store on the connection C, with nothing read yet.
-    pub(super) fn on(c: urdr::Connection, found: Option<urdr::outbox::Start>) -> Store {
-        Store {
-            c,
-            file: None,
-            changes: Default::default(),
+    /// The store on the `jobs.db` at PATH (made and migrated when needed), committed by the writer thread. Every commit is
+    /// WAL with `synchronous = FULL`: what the writer acknowledged is on the disk. The epoch is one more, written at once.
+    pub fn open_writer(path: &Path) -> villa::Result<Store> {
+        let Opened { c, found } = open_connection(path)?;
+        let (mem, epoch) = Self::start_from(&c)?;
+        let writer = Writer::start(c)?;
+        Ok(Store::from_parts(
+            Sink::Thread(writer),
+            mem,
+            epoch,
             found,
-            #[cfg(test)]
-            writes: vec![],
-            #[cfg(any(test, feature = "test-support"))]
-            reads: ReadCount::default(),
-            view: None,
-            #[cfg(test)]
-            view_ok: None,
-            busy: BTreeSet::new(),
-        }
+            false,
+        ))
     }
 
-    /// How often the store's reads ran since it opened.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn reads(&self) -> StoreReads {
-        StoreReads {
-            live_all: self.reads.live_all.load(Ordering::Relaxed),
-            live: self.reads.live.load(Ordering::Relaxed),
-            input: self.reads.input.load(Ordering::Relaxed),
-        }
+    /// The state of the file and the epoch of this start, written.
+    fn start_from(c: &urdr::Connection) -> villa::Result<(super::load::Loaded, u64)> {
+        let mem = super::load::load(c)?;
+        let epoch = mem.epoch + 1;
+        urdr::set_meta(c, "epoch", &epoch.to_string()).map_err(db)?;
+        Ok((mem, epoch))
     }
 
-    /// A tick's look at the live jobs begins: one read of them ([`StoreReads::live_all`]), which [`Store::live`] and
-    /// [`Store::live_all`] answer from until [`Store::end_view`]. Every write puts the jobs it wrote back in it.
-    pub fn begin_view(&mut self) {
-        debug_assert!(self.view.is_none(), "a view is open already");
-        #[cfg(any(test, feature = "test-support"))]
-        self.reads.live_all.fetch_add(1, Ordering::Relaxed);
-        self.view = Some(TickView::of(self.read_live()));
-    }
-
-    /// The tick's look ends: the view is dropped, never kept for the next tick.
-    pub fn end_view(&mut self) {
-        let Some(view) = self.view.take() else {
-            return;
+    fn from_parts(
+        sink: Sink,
+        mem: super::load::Loaded,
+        epoch: u64,
+        found: urdr::outbox::Start,
+        auto: bool,
+    ) -> Store {
+        let shared = sink.shared().clone();
+        let jobs = Arc::new(mem.jobs);
+        let views = Views {
+            mem: jobs.clone(),
+            acked: jobs.clone(),
         };
-        #[cfg(test)]
-        {
-            self.view_ok = Some(view.encoded() == TickView::of(self.read_live()).encoded());
+        Store {
+            sink,
+            shared,
+            auto,
+            instance: mem.instance,
+            epoch,
+            version: mem.version,
+            seq: 0,
+            jobs,
+            cmds: mem.cmds,
+            waiting_on: mem.waiting_on,
+            health: mem.health,
+            units: mem.units,
+            plans: mem.plans,
+            frozen: mem.frozen,
+            checks: mem.checks,
+            untold: mem.untold,
+            art: mem.art,
+            boot: mem.boot,
+            found: Some(found),
+            batch: Batch::default(),
+            touched: 0,
+            poison: false,
+            views: Arc::new(Mutex::new(views)),
+            snaps: VecDeque::new(),
+            dirty: false,
         }
-        #[cfg(not(test))]
-        drop(view);
     }
 
-    /// Whether the view that ended last held what the store reads then (a test reads it after a tick).
+    /// The store's own version, as a number.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// This store's instance: made with the file, new when the file is made again.
+    pub fn instance_id(&self) -> String {
+        self.instance.clone()
+    }
+
+    /// The owner's start count: one more at each start.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// The last batch numbered.
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+
+    /// The last batch the writer acknowledged.
+    pub fn acked(&self) -> u64 {
+        self.shared.acked.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Why the writer ended, when a group failed to commit.
+    pub fn failure(&self) -> Option<String> {
+        self.shared.failure()
+    }
+
+    /// What runs when the writer acknowledges a batch or fails: it wakes the owner.
+    pub fn on_ack(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.shared.on_ack(wake);
+    }
+
+    /// How many calls changed the open batch or asked for an ack since the store opened: an answer that follows a call
+    /// that moved it waits for the ack of its batch.
+    pub fn touched(&self) -> u64 {
+        self.touched
+    }
+
+    /// Whether the open batch holds anything.
+    pub fn batch_open(&self) -> bool {
+        !self.batch.is_empty()
+    }
+
+    /// The slot the readers that cannot ask the owner read ([`Views`]).
+    pub fn views(&self) -> ViewSlot {
+        self.views.clone()
+    }
+
+    /// The checks that ended in commits, not told yet.
+    pub fn untold(&mut self) -> Vec<runstav::methods::runners::CheckEnded> {
+        for e in self.shared.take_ended() {
+            if !self.untold.iter().any(|u| u.check == e.check) {
+                self.untold.push(e);
+            }
+        }
+        self.untold.clone()
+    }
+
+    /// Whether a check ended and was not told (the writer's, after an ack).
+    pub fn has_ended_checks(&self) -> bool {
+        !self.untold.is_empty() || self.shared.has_ended()
+    }
+
+    fn stage(&mut self, op: RowOp) {
+        self.batch.ops.push(op);
+        self.touched += 1;
+    }
+
+    /// The version of the open batch: one more than the store's the first time a job is written in it, the same after.
+    fn batch_version(&mut self) -> u64 {
+        if let Some(v) = self.batch.version {
+            return v;
+        }
+        self.version += 1;
+        self.batch.version = Some(self.version);
+        self.stage(row_op(|tx| {
+            urdr::version::bump(tx, STORE).map(|_| ()).map_err(db)
+        }));
+        self.version
+    }
+
+    /// Row operation OP is part of the open batch (a write of the queue's own rows: `rq_rows`, `rq_history`, `graph_event`,
+    /// the disk register's).
+    pub fn write_rows(&mut self, op: RowOp) -> villa::Result<()> {
+        self.stage(op);
+        self.done();
+        Ok(())
+    }
+
+    /// F reads the file after the commit of the open batch (and every batch before it); the answer comes on the returned
+    /// receiver. The owner never reads the file itself.
+    pub fn later<R: Send + 'static>(
+        &mut self,
+        f: impl FnOnce(&urdr::Connection) -> R + Send + 'static,
+    ) -> Later<R> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let post: Post = Box::new(move |c| {
+            saman::delivered(tx.send(f(c)), "a read of the job store");
+        });
+        self.batch.posts.push(post);
+        self.touched += 1;
+        self.done();
+        rx
+    }
+
+    /// F runs on the writer thread after the commit of the open batch, with no answer to the owner: it sends what it
+    /// finds as a message of its own (a read whose answer is a step of the owner, not a value an asker waits for).
+    pub(in crate::runners) fn on_writer(
+        &mut self,
+        f: impl FnOnce(&urdr::Connection) + Send + 'static,
+    ) {
+        self.batch.posts.push(Box::new(f));
+        self.touched += 1;
+        self.done();
+    }
+
+    /// The turn ends: the open batch is numbered and sent to the writer. An empty batch is not sent.
+    pub fn seal(&mut self) {
+        if self.poison {
+            self.poison = false;
+            self.batch.ops.push(Box::new(|_| Err(urdr::Error::Aborted)));
+        }
+        if self.batch.is_empty() {
+            return;
+        }
+        let mut b = std::mem::take(&mut self.batch);
+        self.seq += 1;
+        b.seq = self.seq;
+        if self.dirty {
+            self.dirty = false;
+            let snap = self.jobs.clone();
+            saman::lock(&self.views).mem = snap.clone();
+            self.snaps.push_back((self.seq, snap));
+        }
+        match self.sink.send(b) {
+            Ok(true) => {}
+            Ok(false) => self
+                .shared
+                .fail_with("the job store's writer has ended".into()),
+            Err(e) => self.shared.fail_with(e),
+        }
+        self.publish_acked();
+    }
+
+    /// The acknowledged view moves to the last snapshot the writer has committed.
+    pub fn publish_acked(&mut self) {
+        let acked = self.acked();
+        let mut last = None;
+        while self.snaps.front().is_some_and(|(n, _)| *n <= acked) {
+            last = self.snaps.pop_front().map(|(_, s)| s);
+        }
+        if let Some(s) = last {
+            saman::lock(&self.views).acked = s;
+        }
+    }
+
+    /// An `auto` store commits what its call staged.
+    fn done(&mut self) {
+        if self.auto {
+            self.seal();
+        }
+    }
+
+    /// The turn ends and this waits until the writer has acknowledged every batch (or ended).
+    pub fn flush(&mut self) {
+        self.seal();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let post: Post = Box::new(move |_| {
+            saman::delivered(tx.send(()), "a flush of the job store");
+        });
+        self.sink.post(post);
+        // a writer that ended answers nothing: the owner learns it from the failure, not from this wait
+        if rx.recv_timeout(std::time::Duration::from_secs(30)).is_err() {
+            tracing::debug!("runners: the job store's writer did not answer a flush");
+        }
+        self.publish_acked();
+    }
+
+    /// The writer ends after every batch sent so far, within BOUND; false when it did not. The open batch is dropped.
+    pub fn close(&mut self, bound: std::time::Duration) -> bool {
+        self.batch = Batch::default();
+        let done = self.sink.close(bound);
+        self.publish_acked();
+        done
+    }
+
+    /// The writer takes no batch until the guard is dropped.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn pause_writer(&self) -> Pause {
+        self.sink.pause()
+    }
+
+    /// The next batch fails in the writer (a test of the commit's failure).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_next_batch(&mut self) {
+        self.poison = true;
+    }
+
+    /// The number of the batch that holds the outcome of command CMD (0: committed before this start).
     #[cfg(test)]
-    pub fn view_matched(&self) -> Option<bool> {
-        self.view_ok
+    pub(super) fn outcome_batch(&self, cmd: &Cmd) -> Option<u64> {
+        self.cmds
+            .get(&(cmd.actor.to_string(), cmd.req.to_string()))
+            .map(|k| k.batch)
     }
 
-    /// JOB was written: the view and the busy set take it as it is now (write-through, in the transaction's own
-    /// place).
-    fn note(&mut self, job: &Job) {
-        if let Some(v) = &mut self.view {
-            v.put(job);
-        }
-        let busy = job.kind != Kind::Canary
-            && job.phase.ended().is_none()
-            && !matches!(
-                job.phase,
-                Phase::Running {
-                    site: super::phase::Site::Local,
-                    ..
-                }
-            );
-        if busy {
-            self.busy.insert(job.id.clone());
-        } else {
-            self.busy.remove(&job.id);
-        }
-    }
-
-    /// Whether a live job (a canary left out) is anywhere but running here: kept as the jobs are written, so a look
-    /// decodes none.
-    pub fn any_busy(&self) -> bool {
-        !self.busy.is_empty()
-    }
-
-    fn query(&self, sql: &str, arg: Option<&str>) -> villa::Result<Vec<Job>> {
-        query_on(&self.c, sql, arg)
-    }
-
-    /// Job ID.
+    /// Job ID, ended or not.
     pub fn get(&self, id: &str) -> Option<Job> {
-        self.query("select body from job where id = ?1", Some(id))
-            .ok()?
-            .pop()
+        self.jobs.get(id).map(|e| (*e.job).clone())
+    }
+
+    /// Job ID's own count as outside readers see it: one more for every change to it, under the owner's epoch.
+    pub fn rev(&self, id: &str) -> Option<u64> {
+        self.jobs.get(id).map(|e| shown(self.epoch, e.rev))
+    }
+
+    /// The jobs as they are now, to read after the owner has gone on (nothing is copied: the owner changes its own copy
+    /// on the next write).
+    pub fn snapshot(&self) -> Arc<BTreeMap<String, Entry>> {
+        self.jobs.clone()
     }
 
     /// Every job, by id.
     pub fn jobs(&self) -> Vec<Job> {
-        self.query("select body from job order by id", None)
-            .unwrap_or_default()
+        self.jobs.values().map(|e| (*e.job).clone()).collect()
     }
 
     /// The jobs that have not ended, by id, but a runner's canary: that is its health check's, never placed, counted or
     /// shown with the user's jobs ([`Store::live_all`] has it).
     pub fn live(&self) -> Vec<Job> {
-        let all = match &self.view {
-            Some(v) => v.all(),
-            None => {
-                #[cfg(any(test, feature = "test-support"))]
-                self.reads.live.fetch_add(1, Ordering::Relaxed);
-                self.read_live()
-            }
-        };
-        all.into_iter().filter(|j| j.kind != Kind::Canary).collect()
+        self.jobs
+            .values()
+            .filter(|e| e.job.phase.ended().is_none() && e.job.kind != Kind::Canary)
+            .map(|e| (*e.job).clone())
+            .collect()
     }
 
     /// Every job that has not ended, by id: a canary too.
     pub fn live_all(&self) -> Vec<Job> {
-        if let Some(v) = &self.view {
-            return v.all();
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        self.reads.live_all.fetch_add(1, Ordering::Relaxed);
-        self.read_live()
+        self.jobs
+            .values()
+            .filter(|e| e.job.phase.ended().is_none())
+            .map(|e| (*e.job).clone())
+            .collect()
     }
 
-    /// The query behind [`Store::live`] and [`Store::live_all`].
-    fn read_live(&self) -> Vec<Job> {
-        self.query(
-            "select body from job where phase != 'ended' order by id",
-            None,
-        )
-        .unwrap_or_default()
+    /// Whether a live job (a canary left out) is anywhere but running here.
+    pub fn any_busy(&self) -> bool {
+        self.jobs.values().any(|e| {
+            let j = &e.job;
+            j.kind != Kind::Canary
+                && j.phase.ended().is_none()
+                && !matches!(
+                    j.phase,
+                    Phase::Running {
+                        site: super::phase::Site::Local,
+                        ..
+                    }
+                )
+        })
     }
 
-    /// Job ID's phase history, oldest first.
-    pub fn events(&self, id: &str) -> Vec<JobEvent> {
-        let read = || -> villa::Result<Vec<JobEvent>> {
-            let mut st = self
-                .c
-                .prepare("select at, phase from job_event where job = ?1 order by id")
-                .map_err(db)?;
-            let rows = st
-                .query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
-                .map_err(db)?;
-            rows.map(|r| {
-                let (at, phase) = r.map_err(db)?;
-                Ok(JobEvent {
-                    at: at.max(0) as u64,
-                    phase: decode(&phase)?,
-                })
+    /// Runner NAME's health: unproven when no row says otherwise.
+    pub fn health(&self, name: &str) -> Health {
+        self.health.get(name).cloned().unwrap_or(Health::Unproven)
+    }
+
+    /// Job ID's frozen inputs.
+    pub fn input(&self, id: &str) -> Option<Arc<Frozen>> {
+        self.frozen.get(id).cloned()
+    }
+
+    /// Job ID's frozen file listing (`(path, git blob id)`), when it is a unit-keyed stage's: what its units' keys are
+    /// computed from ([`super::super::unitcache::UnitCache::files`]).
+    pub fn unit_files(&self, id: &str) -> Option<Arc<Vec<(String, String)>>> {
+        self.units.get(id).cloned()
+    }
+
+    /// The allow-lists, features and attempts the file held at the open (read once, before the owner's first message).
+    pub(in crate::runners) fn boot_allow(&self) -> Vec<super::tables::AllowRow> {
+        self.boot.allow.clone()
+    }
+
+    pub(in crate::runners) fn boot_features(&self) -> Vec<(String, Vec<String>)> {
+        self.boot.features.clone()
+    }
+
+    /// Every attempt kept at the open, by job and number.
+    pub fn attempt_rows(&self) -> Vec<(String, u32, Attempt)> {
+        self.boot.attempts.clone()
+    }
+
+    /// The jobs `job` waits for as an index: the held jobs that wait for job ID.
+    fn waiting_for(&self, id: &str, staged: &BTreeMap<String, Job>) -> Vec<Job> {
+        self.waiting_on
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|w| {
+                staged
+                    .get(w)
+                    .cloned()
+                    .or_else(|| self.get(w))
+                    .filter(|j| {
+                        matches!(&j.phase, Phase::Held(Held::Needs(n)) if n.iter().any(|n| n == id))
+                    })
             })
             .collect()
+    }
+
+    /// J is now the job's state in memory (the next rev), and the held jobs index follows.
+    fn keep(&mut self, j: Job, due: Due) {
+        let jobs = Arc::make_mut(&mut self.jobs);
+        let rev = jobs.get(&j.id).map_or(0, |e| e.rev) + 1;
+        let due = match due {
+            Due::Set(d) => d,
+            Due::Keep => jobs.get(&j.id).and_then(|e| e.due),
         };
-        read().unwrap_or_default()
+        if let Some(old) = jobs.get(&j.id)
+            && let Phase::Held(Held::Needs(n)) = &old.job.phase
+        {
+            for need in n {
+                if let Some(set) = self.waiting_on.get_mut(need) {
+                    set.remove(&j.id);
+                }
+            }
+        }
+        if let Phase::Held(Held::Needs(n)) = &j.phase {
+            for need in n {
+                self.waiting_on
+                    .entry(need.clone())
+                    .or_default()
+                    .insert(j.id.clone());
+            }
+        }
+        if j.phase.ended().is_some() {
+            self.waiting_on.remove(&j.id);
+            self.frozen.remove(&j.id);
+            self.units.remove(&j.id);
+            self.plans.remove(&j.id);
+        }
+        jobs.insert(
+            j.id.clone(),
+            Entry {
+                job: Arc::new(j),
+                rev,
+                due,
+            },
+        );
+        self.dirty = true;
     }
 
-    /// The jobs held for job ID.
-    fn waiting_for(&self, id: &str) -> villa::Result<Vec<Job>> {
-        Ok(self
-            .query(
-                "select body from job where phase = 'held' order by id",
-                None,
-            )?
-            .into_iter()
-            .filter(
-                |j| matches!(&j.phase, Phase::Held(Held::Needs(n)) if n.iter().any(|n| n == id)),
-            )
-            .collect())
+    /// The rev job ID will have after its next write.
+    fn next_rev(&self, id: &str) -> u64 {
+        self.jobs.get(id).map_or(0, |e| e.rev) + 1
     }
-
-    /// How many `kv` tables the file holds (the tests read it: `jobs.db` has none, the runners' state is not in `kv`).
-    #[cfg(test)]
-    pub(super) fn kv_count(&self) -> i64 {
-        self.c
-            .query_row(
-                "select count(*) from sqlite_master where type = 'table' and name = 'kv'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or(-1)
-    }
-
-    /// How many unit passes the store holds (the tests read it).
-    #[cfg(test)]
-    pub fn pass_count(&self) -> i64 {
-        self.c
-            .query_row("select count(*) from job_unit_pass", [], |r| r.get(0))
-            .unwrap_or(-1)
-    }
-
-    /// The transactions made since the last call, in order.
-    #[cfg(test)]
-    pub fn take_writes(&mut self) -> Vec<Write> {
-        std::mem::take(&mut self.writes)
-    }
-
-    #[cfg(test)]
-    fn wrote(&mut self, w: Write) {
-        self.writes.push(w);
-    }
-
-    #[cfg(not(test))]
-    fn wrote(&mut self, _w: Write) {}
 
     /// JOB enters: held for the needs not ended, ended at once when one failed, else ready. A need the store doesn't
     /// hold is refused, naming it; so is an id it holds, unless that one has ended (a build's id is its key's: a new
@@ -532,7 +685,11 @@ impl Store {
         inputs: Option<&Frozen>,
         ctx: &Ctx,
     ) -> villa::Result<Vec<(String, Effect)>> {
-        if self.get(&job.id).is_some_and(|j| j.phase.ended().is_none()) {
+        if self
+            .jobs
+            .get(&job.id)
+            .is_some_and(|e| e.job.phase.ended().is_none())
+        {
             return Err(villa::Error::invalid(format!(
                 "job {} is in the queue already",
                 job.id
@@ -541,7 +698,7 @@ impl Store {
         let mut left = vec![];
         let mut failed = None;
         for n in &job.spec.needs {
-            let Some(need) = self.get(&n.0) else {
+            let Some(need) = self.jobs.get(&n.0).map(|e| e.job.clone()) else {
                 return Err(villa::Error::invalid(format!(
                     "job {} needs job {}, which the hub doesn't know",
                     job.id, n.0
@@ -557,7 +714,7 @@ impl Store {
         }
         // a job id is content-keyed: the same job submitted again is the same id, and a runner keeps the folder of each
         // attempt it ran, so the number only goes up (an offer of attempt 1 again was refused there)
-        job.attempt = self.get(&job.id).map_or(0, |j| j.attempt);
+        job.attempt = self.jobs.get(&job.id).map_or(0, |e| e.job.attempt);
         job.submitted = ctx.now;
         job.input = inputs.map(|f| f.input_key.clone());
         let mut fx = vec![];
@@ -578,19 +735,58 @@ impl Store {
         } else {
             Phase::Held(Held::Needs(left))
         };
-        let tx = self.c.unchecked_transaction().map_err(db)?;
-        for t in JOB_TABLES {
-            tx.execute(&format!("delete from {t} where job = ?1"), [&job.id])
-                .map_err(db)?;
+        // everything that can fail is made before the first write
+        let frozen_body = inputs.map(encode).transpose()?;
+        let units_body = job
+            .place
+            .pack
+            .as_ref()
+            .and_then(|p| p.units.as_ref())
+            .and_then(|u| u.files.as_ref())
+            .map(|files| encode(&**files))
+            .transpose()?;
+        let due = due_of(&job.phase, ctx.stop_wait_s);
+        let put = put_op(&job, None, ctx.now, Due::Set(due), self.next_rev(&job.id))?;
+        let rows = effect_ops(&fx, ctx.now)?;
+        let id = job.id.clone();
+        self.stage(row_op({
+            let id = id.clone();
+            move |tx| {
+                for t in JOB_TABLES {
+                    tx.execute(&format!("delete from {t} where job = ?1"), [&id])
+                        .map_err(db)?;
+                }
+                if let Some(body) = &frozen_body {
+                    tx.execute(
+                        "insert into job_input(job, body) values (?1, ?2)",
+                        (&id, body),
+                    )
+                    .map_err(db)?;
+                }
+                // a unit-keyed stage's file listing is kept beside the job, never in its row (which every look reads)
+                if let Some(body) = &units_body {
+                    tx.execute(
+                        "insert into job_units(job, body) values (?1, ?2)",
+                        (&id, body),
+                    )
+                    .map_err(db)?;
+                }
+                Ok(())
+            }
+        }));
+        self.stage(put);
+        for op in rows {
+            self.stage(op);
         }
+        self.batch_version();
+        self.batch.ids.push(id.clone());
+        // memory: the old rows of the id go, the new ones come
+        self.frozen.remove(&id);
+        self.units.remove(&id);
+        self.plans.remove(&id);
         if let Some(f) = inputs {
-            tx.execute(
-                "insert into job_input(job, body) values (?1, ?2)",
-                (&job.id, encode(f)?),
-            )
-            .map_err(db)?;
+            self.frozen.insert(id.clone(), Arc::new(f.clone()));
         }
-        // a unit-keyed stage's file listing is kept beside the job, never in its row (which every look reads)
         if let Some(files) = job
             .place
             .pack
@@ -598,24 +794,10 @@ impl Store {
             .and_then(|p| p.units.as_ref())
             .and_then(|u| u.files.as_ref())
         {
-            tx.execute(
-                "insert into job_units(job, body) values (?1, ?2)",
-                (&job.id, encode(&**files)?),
-            )
-            .map_err(db)?;
+            self.units.insert(id.clone(), files.clone());
         }
-        let due = due_of(&job.phase, ctx.stop_wait_s);
-        put(&tx, &job, None, ctx.now, Due::Set(due))?;
-        effect_rows(&tx, &fx, ctx.now)?;
-        super::publish::transition(&self.changes, tx, std::slice::from_ref(&job.id), |_, _| {
-            Ok(())
-        })?;
-        let sync = sync_of(&self.c);
-        self.note(&job);
-        self.wrote(Write {
-            put: vec![job],
-            sync,
-        });
+        self.keep(job, Due::Set(due));
+        self.done();
         Ok(fx)
     }
 
@@ -668,7 +850,11 @@ impl Store {
     /// JOB enters ended as END (the queue refused it at its entry: an artifact nothing says how to build): its end is
     /// kept as any other.
     pub fn submit_ended(&mut self, mut job: Job, end: End) -> villa::Result<Vec<(String, Effect)>> {
-        if self.get(&job.id).is_some_and(|j| j.phase.ended().is_none()) {
+        if self
+            .jobs
+            .get(&job.id)
+            .is_some_and(|e| e.job.phase.ended().is_none())
+        {
             return Err(villa::Error::invalid(format!(
                 "job {} is in the queue already",
                 job.id
@@ -676,49 +862,29 @@ impl Store {
         }
         let at = end.at;
         let fx = vec![(job.id.clone(), Effect::Ended(end.verdict.clone()))];
-        job.attempt = self.get(&job.id).map_or(0, |j| j.attempt);
+        job.attempt = self.jobs.get(&job.id).map_or(0, |e| e.job.attempt);
         job.submitted = at;
         job.phase = Phase::Ended(end);
-        let tx = self.c.unchecked_transaction().map_err(db)?;
-        tx.execute("delete from job_event where job = ?1", [&job.id])
-            .map_err(db)?;
-        put(&tx, &job, None, at, Due::Set(None))?;
-        effect_rows(&tx, &fx, at)?;
-        super::publish::transition(&self.changes, tx, std::slice::from_ref(&job.id), |_, _| {
-            Ok(())
-        })?;
-        let sync = sync_of(&self.c);
-        self.note(&job);
-        self.wrote(Write {
-            put: vec![job],
-            sync,
-        });
+        let put = put_op(&job, None, at, Due::Set(None), self.next_rev(&job.id))?;
+        let rows = effect_ops(&fx, at)?;
+        let id = job.id.clone();
+        self.stage(row_op({
+            let id = id.clone();
+            move |tx| {
+                tx.execute("delete from job_event where job = ?1", [&id])
+                    .map_err(db)?;
+                Ok(())
+            }
+        }));
+        self.stage(put);
+        for op in rows {
+            self.stage(op);
+        }
+        self.batch_version();
+        self.batch.ids.push(id);
+        self.keep(job, Due::Set(None));
+        self.done();
         Ok(fx)
-    }
-
-    /// Job ID's frozen inputs.
-    pub fn input(&self, id: &str) -> Option<Frozen> {
-        #[cfg(any(test, feature = "test-support"))]
-        self.reads.input.fetch_add(1, Ordering::Relaxed);
-        let body: String = self
-            .c
-            .query_row("select body from job_input where job = ?1", [id], |r| {
-                r.get(0)
-            })
-            .ok()?;
-        decode(&body).ok()
-    }
-
-    /// Job ID's frozen file listing (`(path, git blob id)`), when it is a unit-keyed stage's: what its units' keys are
-    /// computed from ([`super::super::unitcache::UnitCache::files`]).
-    pub fn unit_files(&self, id: &str) -> Option<std::sync::Arc<Vec<(String, String)>>> {
-        let body: String = self
-            .c
-            .query_row("select body from job_units where job = ?1", [id], |r| {
-                r.get(0)
-            })
-            .ok()?;
-        decode(&body).ok().map(std::sync::Arc::new)
     }
 
     /// Job ID's data besides its phase, changed by F (a bump, a move, why it was placed): refused when F changes its
@@ -734,70 +900,49 @@ impl Store {
                 "job {id}: an edit may not change its phase"
             )));
         }
-        let tx = self.c.unchecked_transaction().map_err(db)?;
-        put(&tx, &j, Some(&was_phase), 0, Due::Keep)?;
-        super::publish::transition(
-            &self.changes,
-            tx,
-            std::slice::from_ref(&j.id),
-            |_, _| Ok(()),
-        )?;
-        self.note(&j);
-        self.wrote(Write {
-            put: vec![j.clone()],
-            sync: sync_of(&self.c),
-        });
+        let put = put_op(&j, Some(&was_phase), 0, Due::Keep, self.next_rev(id))?;
+        self.stage(put);
+        self.batch_version();
+        self.batch.ids.push(j.id.clone());
+        self.keep(j.clone(), Due::Keep);
+        self.done();
         Ok(j)
     }
 
     /// Keeps job JOB's attempts as the attempt protocol has them now (written through, [`super::super::attempts`]).
     pub fn put_attempts(&mut self, job: &str, rows: &[(u32, Attempt)]) -> villa::Result<()> {
-        let tx = self.c.unchecked_transaction().map_err(db)?;
+        let mut bodies = Vec::with_capacity(rows.len());
         for (n, a) in rows {
-            tx.execute(
-                "insert or replace into attempt(job, n, body) values (?1, ?2, ?3)",
-                (job, *n, encode(a)?),
-            )
-            .map_err(db)?;
+            bodies.push((*n, encode(a)?));
         }
-        tx.commit().map_err(db)?;
+        let job = job.to_string();
+        self.stage(row_op(move |tx| {
+            for (n, body) in &bodies {
+                tx.execute(
+                    "insert or replace into attempt(job, n, body) values (?1, ?2, ?3)",
+                    (&job, *n, body),
+                )
+                .map_err(db)?;
+            }
+            Ok(())
+        }));
+        self.done();
         Ok(())
     }
 
     /// Drops job JOB's attempts (the protocol forgot them).
     pub fn drop_attempts(&mut self, job: &str) -> villa::Result<()> {
-        self.c
-            .execute("delete from attempt where job = ?1", [job])
-            .map_err(db)?;
+        let job = job.to_string();
+        self.stage(row_op(move |tx| {
+            tx.execute("delete from attempt where job = ?1", [&job])
+                .map_err(db)?;
+            Ok(())
+        }));
+        self.done();
         Ok(())
     }
 
-    /// Every attempt kept, by job and number.
-    pub fn attempt_rows(&self) -> Vec<(String, u32, Attempt)> {
-        let read = || -> villa::Result<Vec<(String, u32, Attempt)>> {
-            let mut st = self
-                .c
-                .prepare("select job, n, body from attempt order by job, n")
-                .map_err(db)?;
-            let rows = st
-                .query_map([], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, i64>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
-                })
-                .map_err(db)?;
-            rows.map(|r| {
-                let (job, n, body) = r.map_err(db)?;
-                Ok((job, n.max(0) as u32, decode(&body)?))
-            })
-            .collect()
-        };
-        read().unwrap_or_default()
-    }
-
-    /// EV happens to job ID: its transition, and what an end causes to the jobs held for it, in one transaction. An
+    /// EV happens to job ID: its transition, and what an end causes to the jobs held for it, in one batch. An
     /// event its phase can't take is refused and nothing is written.
     pub fn apply(
         &mut self,
@@ -808,7 +953,7 @@ impl Store {
         Ok(self.apply_cmd(id, ev, ctx, None, None, None)?.effects)
     }
 
-    /// [`Store::apply`] as a command (`cmd`: a duplicate returns its first outcome; `expect`: the job's version the asker
+    /// [`Store::apply`] as a command (`cmd`: a duplicate returns its first outcome; `expect`: the job's rev the asker
     /// read, a job that moved is a conflict). EVIDENCE: the units the job ran, whose passes are written in the
     /// transaction that ends it.
     pub(super) fn apply_cmd(
@@ -816,14 +961,16 @@ impl Store {
         id: &str,
         ev: Event,
         ctx: &Ctx,
-        cmd: Option<&super::publish::Cmd>,
+        cmd: Option<&Cmd>,
         expect: Option<u64>,
         evidence: Option<&super::passes::Evidence>,
-    ) -> villa::Result<super::publish::Outcome> {
+    ) -> villa::Result<Outcome> {
         if let Some(c) = cmd
-            && let Some(first) = self.outcome_of(c)
+            && let Some(first) = self.cmds.get(&(c.actor.to_string(), c.req.to_string()))
         {
-            return Ok(first);
+            // the answer of a duplicate waits for the batch of the original
+            self.touched += 1;
+            return Ok(first.outcome.clone());
         }
         let job = self
             .get(id)
@@ -835,14 +982,11 @@ impl Store {
                 "job {id} changed since you read it"
             )));
         }
-        // a placing is followed by its launch or its offer: durable first
-        let durable = match &ev {
-            Event::Placed { .. } => Some(Durable::on(&self.c)?),
-            _ => None,
-        };
-        let tx = self.c.unchecked_transaction().map_err(db)?;
         let mut out = vec![];
-        let mut written = vec![];
+        let mut written: Vec<(Job, Option<i64>)> = vec![];
+        let mut staged: BTreeMap<String, Job> = BTreeMap::new();
+        let mut ops: Vec<RowOp> = vec![];
+        let mut revs: BTreeMap<String, u64> = BTreeMap::new();
         let mut todo = VecDeque::from([(job, ev)]);
         while let Some((mut j, ev)) = todo.pop_front() {
             let (phase, fx) = transition::transition(&j, &ev, ctx)?;
@@ -873,70 +1017,117 @@ impl Store {
             }
             let was = std::mem::replace(&mut j.phase, phase);
             let due = due_of(&j.phase, ctx.stop_wait_s);
-            put(&tx, &j, Some(&was), ctx.now, Due::Set(due))?;
+            let rev = {
+                let r = revs
+                    .entry(j.id.clone())
+                    .or_insert_with(|| self.jobs.get(&j.id).map_or(0, |e| e.rev));
+                *r += 1;
+                *r
+            };
+            ops.push(put_op(&j, Some(&was), ctx.now, Due::Set(due), rev)?);
             // a job past its end needs its frozen inputs no more (megabytes of manifests): they go in the transaction
             // that ends it, and a job entering again writes them anew
             if j.phase.ended().is_some() && was.ended().is_none() {
-                tx.execute("delete from job_input where job = ?1", [&j.id])
-                    .map_err(db)?;
+                let jid = j.id.clone();
+                ops.push(row_op(move |tx| {
+                    tx.execute("delete from job_input where job = ?1", [&jid])
+                        .map_err(db)?;
+                    Ok(())
+                }));
             }
             // the units it ran, passed at their keys: the job's pass index, written with its end
             if let (Some(evidence), Some(stage), Some(end)) = (evidence, &j.stage, j.phase.ended())
                 && j.id == id
                 && matches!(end.verdict, forseti::Verdict::Pass | forseti::Verdict::Red)
             {
-                super::passes::record(&tx, &stage.digest, &j.id, end.at, evidence)?;
+                let (digest, jid, at, ev) =
+                    (stage.digest.clone(), j.id.clone(), end.at, evidence.clone());
+                ops.push(row_op(move |tx| {
+                    super::passes::record(tx, &digest, &jid, at, &ev)
+                }));
             }
             // a placing is followed by its launch or its offer: at most once
             if let Event::Placed { site, attempt, .. } = &ev {
-                super::publish::start_row(&tx, &j.id, *attempt, site, ctx.now)?;
+                let (jid, attempt, site, at) = (j.id.clone(), *attempt, site.clone(), ctx.now);
+                ops.push(row_op(move |tx| {
+                    super::publish::start_row(tx, &jid, attempt, &site, at)
+                }));
             }
             let fx: Vec<(String, Effect)> = fx.into_iter().map(|e| (j.id.clone(), e)).collect();
-            effect_rows(&tx, &fx, ctx.now)?;
+            ops.extend(effect_ops(&fx, ctx.now)?);
             out.extend(fx);
+            let ended_job = j.id.clone();
+            staged.insert(j.id.clone(), j.clone());
             if let Some(End { verdict, .. }) = ended {
-                for c in self.waiting_for(&j.id)? {
+                for c in self.waiting_for(&ended_job, &staged) {
                     let ev = Event::NeedEnded {
-                        job: j.id.clone(),
+                        job: ended_job.clone(),
                         verdict: verdict.clone(),
                     };
                     todo.push_back((c, ev));
                 }
             }
-            written.push(j);
+            written.push((j, due));
         }
         // the checks whose last stage ended here end in the same transaction
         let ended: Vec<String> = written
             .iter()
-            .filter(|j| j.phase.ended().is_some())
-            .map(|j| j.id.clone())
+            .filter(|(j, _)| j.phase.ended().is_some())
+            .map(|(j, _)| j.id.clone())
             .collect();
-        super::check::end_checks(&tx, &ended)?;
-        let ids: Vec<String> = written.iter().map(|j| j.id.clone()).collect();
-        let mut outcome = super::publish::Outcome {
-            effects: out,
-            version: 0,
+        let ids: Vec<String> = written.iter().map(|(j, _)| j.id.clone()).collect();
+        // nothing was refused: from here the state changes
+        let version = if ids.is_empty() {
+            self.batch.version.unwrap_or(self.version)
+        } else {
+            self.batch_version()
         };
-        super::publish::transition(&self.changes, tx, &ids, |tx, version| {
-            outcome.version = version;
-            match cmd {
-                Some(c) => super::publish::keep_outcome(tx, c, &outcome, ctx.now),
-                None => Ok(()),
-            }
-        })?;
-        let sync = sync_of(&self.c);
-        drop(durable);
-        // every job the transaction wrote, a cascade's too
-        for j in &written {
-            self.note(j);
+        let outcome = Outcome {
+            effects: out,
+            version,
+        };
+        for op in ops {
+            self.stage(op);
         }
-        if !written.is_empty() {
-            self.wrote(Write { put: written, sync });
+        if !ended.is_empty() {
+            let shared = self.shared.clone();
+            self.stage(row_op(move |tx| {
+                super::check::end_checks(tx, &ended, &shared)
+            }));
         }
+        for (j, due) in written {
+            self.batch.ids.push(j.id.clone());
+            self.keep(j, Due::Set(due));
+        }
+        if let Some(c) = cmd {
+            let (kept, c2) = (outcome.clone(), (c.actor.to_string(), c.req.to_string()));
+            let (cmd_actor, cmd_req) = (c2.0.clone(), c2.1.clone());
+            let at = ctx.now;
+            self.stage(row_op(move |tx| {
+                super::publish::keep_outcome(
+                    tx,
+                    &Cmd {
+                        actor: &cmd_actor,
+                        req: &cmd_req,
+                    },
+                    &kept,
+                    at,
+                )
+            }));
+            self.cmds.insert(
+                c2,
+                Kept {
+                    outcome: outcome.clone(),
+                    batch: self.seq + 1,
+                    at,
+                },
+            );
+        }
+        self.done();
         Ok(outcome)
     }
 
-    /// The hub started again: every live job's [`Event::HubRestarted`] (each in its own transaction), ALIVE saying
+    /// The hub started again: every live job's [`Event::HubRestarted`] (each in its own step), ALIVE saying
     /// which jobs here still run. A second call changes nothing.
     pub fn restart(
         &mut self,
@@ -953,134 +1144,182 @@ impl Store {
         Ok(out)
     }
 
-    /// Drops the jobs that ended before CUTOFF, with their history (`jobs.ended-days`).
+    /// Drops the jobs that ended before CUTOFF, with their history (`jobs.ended-days`), and the commands kept for
+    /// duplicates from before it.
     pub fn prune(&mut self, cutoff: u64) -> villa::Result<usize> {
-        let tx = self.c.unchecked_transaction().map_err(db)?;
-        for t in JOB_TABLES {
+        let gone: Vec<String> = self
+            .jobs
+            .iter()
+            .filter(|(_, e)| e.job.phase.ended().is_some_and(|end| end.at < cutoff))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let acked = self.acked();
+        self.cmds.retain(|_, k| k.at >= cutoff || k.batch > acked);
+        self.stage(row_op(move |tx| {
+            for t in JOB_TABLES {
+                tx.execute(
+                    &format!(
+                        "delete from {t} where job in (select id from job where phase = 'ended' and ended_at < ?1)"
+                    ),
+                    [cutoff as i64],
+                )
+                .map_err(db)?;
+            }
             tx.execute(
-                &format!(
-                    "delete from {t} where job in (select id from job where phase = 'ended' and ended_at < ?1)"
-                ),
-                [cutoff as i64],
-            )
-            .map_err(db)?;
-        }
-        let n = tx
-            .execute(
                 "delete from job where phase = 'ended' and ended_at < ?1",
                 [cutoff as i64],
             )
             .map_err(db)?;
-        tx.commit().map_err(db)?;
-        Ok(n)
-    }
-
-    /// Runner NAME's health (its `runner_health` row): unproven when no row says otherwise.
-    pub fn health(&self, name: &str) -> Health {
-        self.c
-            .query_row(
-                "select body from runner_health where name = ?1",
-                [name],
-                |r| r.get::<_, String>(0),
-            )
-            .ok()
-            .and_then(|v| decode(&v).ok())
-            .unwrap_or(Health::Unproven)
-    }
-
-    /// The queue's own rows (`rq_rows`, `rq_history`, `graph_event`, the disk register's) are written here, on the one
-    /// connection, in a transaction of their own: OP's writes all happen or none (data-flow design: one writer per file).
-    pub fn write_rows(&mut self, op: RowOp) -> villa::Result<()> {
-        let tx = self.c.unchecked_transaction().map_err(db)?;
-        op(&tx).map_err(db)?;
-        tx.commit().map_err(db)?;
-        Ok(())
-    }
-
-    /// F run over the connection, for a read of the queue's own rows (the restart story, the graph replay).
-    pub fn read_with<R>(
-        &self,
-        f: impl FnOnce(&urdr::Connection) -> Result<R, urdr::Error>,
-    ) -> villa::Result<R> {
-        f(&self.c).map_err(db)
-    }
-
-    /// The writing connection to the file ends now: a read-only one takes its place (nothing writes through it). The
-    /// queue's rebuild calls it first, so the fresh store's connection is never a second writer beside this one (and a
-    /// transaction a panic left open ends with it).
-    pub fn release(&mut self) {
-        let Some(file) = &self.file else {
-            return;
-        };
-        match urdr::open_readonly(file) {
-            Ok(c) => self.c = c,
-            Err(e) => tracing::error!("runners: no read connection for a released store: {e}"),
+            urdr::req::prune(tx, STORE, cutoff).map_err(db)?;
+            Ok(())
+        }));
+        if !gone.is_empty() {
+            let jobs = Arc::make_mut(&mut self.jobs);
+            for id in &gone {
+                jobs.remove(id);
+            }
+            self.dirty = true;
         }
+        self.done();
+        Ok(gone.len())
     }
 
     /// Runner NAME's health is H now (none: the runner is gone, and its row with it).
     pub fn set_health(&mut self, name: &str, h: Option<&Health>) -> villa::Result<()> {
+        let name = name.to_string();
         match h {
-            Some(h) => self.c.execute(
-                "insert into runner_health(name, body) values (?1, ?2) \
-                 on conflict(name) do update set body = excluded.body",
-                (name, encode(h)?),
-            ),
-            None => self
-                .c
-                .execute("delete from runner_health where name = ?1", [name]),
+            Some(h) => {
+                let body = encode(h)?;
+                let n = name.clone();
+                self.stage(row_op(move |tx| {
+                    tx.execute(
+                        "insert into runner_health(name, body) values (?1, ?2) \
+                         on conflict(name) do update set body = excluded.body",
+                        (&n, &body),
+                    )
+                    .map_err(db)?;
+                    Ok(())
+                }));
+                self.health.insert(name, h.clone());
+            }
+            None => {
+                let n = name.clone();
+                self.stage(row_op(move |tx| {
+                    tx.execute("delete from runner_health where name = ?1", [&n])
+                        .map_err(db)?;
+                    Ok(())
+                }));
+                self.health.remove(&name);
+            }
         }
-        .map_err(db)?;
+        self.done();
         Ok(())
+    }
+
+    /// Keeps what job JOB listed and planned to record, in memory and beside its row.
+    pub(super) fn keep_plan(&mut self, job: &str, plan: &Listed, op: RowOp) {
+        self.plans.insert(job.to_string(), plan.clone());
+        self.stage(op);
+        self.done();
+    }
+
+    /// A row operation of a table whose state the caller keeps (the artifact tables, the checks, the settled effects).
+    pub(in crate::runners) fn stage_op(&mut self, op: RowOp) {
+        self.stage(op);
+        self.done();
+    }
+
+    /// What the writer shares with the owner (the ack, the failure, the checks that ended).
+    pub(super) fn writer_shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
+    /// Every commit from now on is published on BUS by the writer.
+    pub(super) fn bus_to(&mut self, bus: straumr::Bus) {
+        self.sink.bus(bus);
+    }
+
+    /// A check is under way: its id is known.
+    pub(super) fn note_check(&mut self, id: &str) {
+        self.checks.insert(id.to_string());
+    }
+
+    /// Check ID's end was told: it is not given again.
+    pub(super) fn forget_untold(&mut self, id: &str) {
+        self.untold.retain(|e| e.check != id);
     }
 }
 
-/// The hooks the tests of the writer read (stage 2 of the queue owner's design). Stubs until the writer is in.
+/// The hooks and readers the tests of the store itself use.
 #[cfg(any(test, feature = "test-support"))]
 impl Store {
-    /// The store on the writer thread, as the queue opens it.
-    pub fn open_writer(path: &Path) -> villa::Result<Store> {
-        Store::open(path)
+    /// The store on a new or existing `jobs.db` at PATH that commits each call at once, on this thread (the tests of the
+    /// store itself).
+    pub fn open(path: &Path) -> villa::Result<Store> {
+        let Opened { c, found } = open_connection(path)?;
+        let (mem, epoch) = Self::start_from(&c)?;
+        let shared = Arc::new(Shared::default());
+        let sink = Sink::Inline {
+            c,
+            changes: Default::default(),
+            shared,
+        };
+        Ok(Store::from_parts(sink, mem, epoch, found, true))
     }
 
-    /// The writer takes no batch until the guard is dropped.
-    pub fn pause_writer(&self) -> super::writer::Pause {
-        super::writer::Pause::none()
+    /// F run by the writer over its connection after every batch sent so far, and its answer.
+    pub fn read_sync<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&urdr::Connection) -> R + Send + 'static,
+    ) -> R {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.sink.post(Box::new(move |c| {
+            saman::delivered(tx.send(f(c)), "a read of the job store");
+        }));
+        match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+            Ok(r) => r,
+            Err(e) => panic!("the job store's writer did not answer: {e}"),
+        }
     }
 
-    /// The owner's start count.
-    pub fn epoch(&self) -> u64 {
-        0
+    /// How many `kv` tables the file holds (the tests read it: `jobs.db` has none, the runners' state is not in `kv`).
+    #[cfg(test)]
+    pub(super) fn kv_count(&self) -> i64 {
+        self.read_sync(|c| {
+            c.query_row(
+                "select count(*) from sqlite_master where type = 'table' and name = 'kv'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(-1)
+        })
     }
 
-    /// The last batch sent.
-    pub fn seq(&self) -> u64 {
-        0
+    /// How many unit passes the store holds (the tests read it).
+    pub fn pass_count(&self) -> i64 {
+        self.read_sync(|c| {
+            c.query_row("select count(*) from job_unit_pass", [], |r| r.get(0))
+                .unwrap_or(-1)
+        })
     }
 
-    /// The last batch the writer acknowledged.
-    pub fn acked(&self) -> u64 {
-        0
+    /// Job ID's phase history, oldest first.
+    pub fn events(&self, id: &str) -> Vec<JobEvent> {
+        let id = id.to_string();
+        self.read_sync(move |c| super::load::events_in(c, &id).unwrap_or_default())
     }
+}
 
-    /// Why the writer ended, when it did.
-    pub fn failure(&self) -> Option<String> {
-        None
+/// The outbox rows of the effects FX at AT.
+pub(super) fn effect_ops(fx: &[(String, Effect)], at: u64) -> villa::Result<Vec<RowOp>> {
+    let mut ops = Vec::with_capacity(fx.len());
+    for (job, e) in fx {
+        let (job, e) = (job.clone(), e.clone());
+        ops.push(row_op(move |tx| {
+            super::publish::effect_row(tx, &job, &e, at)
+        }));
     }
-
-    /// The turn ends: its rows are numbered and sent to the writer.
-    pub fn seal(&mut self) {}
-
-    /// The turn ends and this waits until the writer has acknowledged every batch (or ended).
-    pub fn flush(&mut self) {}
-
-    /// The number of the batch that holds the outcome of command CMD.
-    pub(super) fn outcome_batch(&self, _cmd: &super::publish::Cmd) -> Option<u64> {
-        None
-    }
-
-    /// The next batch fails in the writer (a test of the commit's failure).
-    pub fn fail_next_batch(&mut self) {}
+    Ok(ops)
 }
 
 /// The attempt PHASE is about, if any.

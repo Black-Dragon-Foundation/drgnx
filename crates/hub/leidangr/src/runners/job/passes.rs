@@ -90,18 +90,6 @@ impl Store {
             .effects)
     }
 
-    /// The job and the time of the pass of UNIT at KEY in STAGE, when there is one.
-    pub fn pass(&self, stage: &str, unit: &str, key: &str) -> Option<(String, u64)> {
-        self.c
-            .query_row(
-                "select job, at from job_unit_pass where stage = ?1 and unit = ?2 and key = ?3",
-                [stage, unit, key],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
-            )
-            .ok()
-            .map(|(j, at)| (j, at.max(0) as u64))
-    }
-
     /// Keeps the unit list job JOB's stage listed (`NAME DIR DEP…`), beside its row.
     pub fn put_listing(&mut self, job: &str, units: &[UnitDef]) -> villa::Result<()> {
         self.put_plan(
@@ -116,74 +104,101 @@ impl Store {
 
     /// Keeps what job JOB listed and what its run will record: the units it runs (a pass of each that passes is its end's
     /// evidence) and the whole-tree key of a stage with `key-paths`.
-    pub fn put_plan(&mut self, job: &str, plan: &Listed) -> villa::Result<()> {
+    pub fn put_plan(&mut self, job_id: &str, plan: &Listed) -> villa::Result<()> {
+        let job = job_id;
         let stage = self.get(job).and_then(|j| j.stage).unwrap_or(StageRef {
             digest: String::new(),
             tree: String::new(),
         });
-        self.c
-            .execute(
+        let (job, digest, tree, body) = (
+            job.to_string(),
+            stage.digest.clone(),
+            stage.tree.clone(),
+            encode(plan)?,
+        );
+        let op = super::store::row_op(move |tx| {
+            tx.execute(
                 "insert or replace into job_listing(job, stage, tree, body) values (?1, ?2, ?3, ?4)",
-                (job, &stage.digest, &stage.tree, encode(plan)?),
+                (&job, &digest, &tree, &body),
             )
             .map_err(db)?;
+            Ok(())
+        });
+        self.keep_plan(job_id, plan, op);
         Ok(())
     }
 
-    /// What job JOB listed and planned to record.
+    /// What job JOB listed and planned to record, while it is live (memory: the owner decides from it).
     pub fn plan_of(&self, job: &str) -> Option<Listed> {
-        let body: String = self
-            .c
-            .query_row("select body from job_listing where job = ?1", [job], |r| {
-                r.get(0)
-            })
-            .ok()?;
-        decode(&body).ok()
+        self.plans.get(job).cloned()
     }
 
-    /// The unit list job JOB listed.
+    /// The unit list job JOB listed, while it is live.
     pub fn listing(&self, job: &str) -> Option<Vec<UnitDef>> {
         self.plan_of(job).map(|p| p.units)
     }
 
-    /// The unit list of the latest job of STAGE at TREE that listed one.
-    pub fn unit_list(&self, stage: &str, tree: &str) -> Option<Vec<UnitDef>> {
-        let body: String = self
-            .c
-            .query_row(
-                "select body from job_listing where stage = ?1 and tree = ?2 order by rowid desc limit 1",
-                [stage, tree],
-                |r| r.get(0),
-            )
-            .ok()?;
-        decode::<Listed>(&body).ok().map(|p| p.units)
-    }
-
-    /// The keys of stage ID's units at TREE (its files FILES): what a job of it is judged by (`gate`: the keys `jobs
-    /// green` asks, any other the keys of every unit). None: the stage lists units and no job of it at this tree has
-    /// listed them.
-    fn keys_at(
-        &self,
+    /// The units of stage ID at TREE (its files FILES) that have no pass at their key within MAX_AGE seconds of NOW: what
+    /// `jobs green` asks. None: the stage lists units and no job of it at this tree has listed them, so no key can be
+    /// made (run the check). The writer reads it after the commit of the batch before.
+    pub fn green_later(
+        &mut self,
         id: &StageId,
         tree: &str,
         files: &[(String, String)],
-        gate: bool,
-    ) -> Option<std::collections::BTreeMap<String, String>> {
-        let units = if id.needs_listing() {
-            self.unit_list(&id.digest(), tree)?
-        } else {
-            vec![]
-        };
-        Some(if gate {
-            id.gate_keys(&units, files)
-        } else {
-            id.unit_keys(&units, files)
-        })
+        now: u64,
+        max_age: Option<u64>,
+    ) -> super::store::Later<Option<Vec<String>>> {
+        let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
+        self.later(move |c| green_in(c, &id, &tree, &files, now, max_age))
     }
 
-    /// The units of stage ID at TREE (its files FILES) that have no pass at their key within MAX_AGE seconds of NOW: what
-    /// `jobs green` asks. None: the stage lists units and no job of it at this tree has listed them, so no key can be
-    /// made (run the check).
+    /// The job and time of the pass that answers stage ID at TREE whole, when every unit of it has a pass at its key.
+    pub fn reuse_later(
+        &mut self,
+        id: &StageId,
+        tree: &str,
+        files: &[(String, String)],
+    ) -> super::store::Later<Option<(String, u64)>> {
+        let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
+        self.later(move |c| reuse_in(c, &id, &tree, &files))
+    }
+
+    /// The unit list of the latest job of STAGE at TREE that listed one.
+    pub fn unit_list_later(
+        &mut self,
+        stage: &str,
+        tree: &str,
+    ) -> super::store::Later<Option<Vec<UnitDef>>> {
+        let (stage, tree) = (stage.to_string(), tree.to_string());
+        self.later(move |c| unit_list_in(c, &stage, &tree))
+    }
+
+    /// The answer of the unit cache's question (`unitcache::answer`-shaped reads) on the writer's connection: F gets it.
+    pub fn read_later<R: Send + 'static>(
+        &mut self,
+        f: impl FnOnce(&urdr::Connection) -> R + Send + 'static,
+    ) -> super::store::Later<R> {
+        self.later(f)
+    }
+}
+
+/// The readers the tests of the store itself use: the writer answers after the batches before.
+#[cfg(any(test, feature = "test-support"))]
+impl Store {
+    /// The job and the time of the pass of UNIT at KEY in STAGE, when there is one.
+    pub fn pass(&self, stage: &str, unit: &str, key: &str) -> Option<(String, u64)> {
+        let (s, u, k) = (stage.to_string(), unit.to_string(), key.to_string());
+        self.read_sync(move |c| pass_in(c, &s, &u, &k))
+    }
+
+    /// The unit list of the latest job of STAGE at TREE that listed one.
+    pub fn unit_list(&self, stage: &str, tree: &str) -> Option<Vec<UnitDef>> {
+        let (s, t) = (stage.to_string(), tree.to_string());
+        self.read_sync(move |c| unit_list_in(c, &s, &t))
+    }
+
+    /// See [`Store::green_later`].
     pub fn green(
         &self,
         id: &StageId,
@@ -192,37 +207,110 @@ impl Store {
         now: u64,
         max_age: Option<u64>,
     ) -> Option<Vec<String>> {
-        let keys = self.keys_at(id, tree, files, true)?;
-        let stage = id.digest();
-        Some(
-            keys.into_iter()
-                .filter(|(unit, key)| {
-                    self.pass(&stage, unit, key)
-                        .is_none_or(|(_, at)| !passkey::fresh_enough(at, now, max_age))
-                })
-                .map(|(unit, _)| unit)
-                .collect(),
-        )
+        let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
+        self.read_sync(move |c| green_in(c, &id, &tree, &files, now, max_age))
     }
 
-    /// The job and time of the pass that answers stage ID at TREE whole, when every unit of it has a pass at its key.
+    /// See [`Store::reuse_later`].
     pub fn reuse(
         &self,
         id: &StageId,
         tree: &str,
         files: &[(String, String)],
     ) -> Option<(String, u64)> {
-        let keys = self.keys_at(id, tree, files, false)?;
-        let stage = id.digest();
-        let mut latest: Option<(String, u64)> = None;
-        for (unit, key) in &keys {
-            let p = self.pass(&stage, unit, key)?;
-            if latest.as_ref().is_none_or(|l| p.1 > l.1) {
-                latest = Some(p);
-            }
-        }
-        latest
+        let (id, tree, files) = (id.clone(), tree.to_string(), files.to_vec());
+        self.read_sync(move |c| reuse_in(c, &id, &tree, &files))
     }
+}
+
+/// The job and the time of the pass of UNIT at KEY in STAGE on C, when there is one.
+pub(in crate::runners) fn pass_in(
+    c: &urdr::Connection,
+    stage: &str,
+    unit: &str,
+    key: &str,
+) -> Option<(String, u64)> {
+    c.query_row(
+        "select job, at from job_unit_pass where stage = ?1 and unit = ?2 and key = ?3",
+        [stage, unit, key],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+    )
+    .ok()
+    .map(|(j, at)| (j, at.max(0) as u64))
+}
+
+/// The unit list of the latest job of STAGE at TREE that listed one, on C.
+pub(super) fn unit_list_in(c: &urdr::Connection, stage: &str, tree: &str) -> Option<Vec<UnitDef>> {
+    let body: String = c
+        .query_row(
+            "select body from job_listing where stage = ?1 and tree = ?2 order by rowid desc limit 1",
+            [stage, tree],
+            |r| r.get(0),
+        )
+        .ok()?;
+    decode::<Listed>(&body).ok().map(|p| p.units)
+}
+
+/// The keys of stage ID's units at TREE (its files FILES): what a job of it is judged by (`gate`: the keys `jobs green`
+/// asks, any other the keys of every unit). None: the stage lists units and no job of it at this tree has listed them.
+fn keys_at(
+    c: &urdr::Connection,
+    id: &StageId,
+    tree: &str,
+    files: &[(String, String)],
+    gate: bool,
+) -> Option<std::collections::BTreeMap<String, String>> {
+    let units = if id.needs_listing() {
+        unit_list_in(c, &id.digest(), tree)?
+    } else {
+        vec![]
+    };
+    Some(if gate {
+        id.gate_keys(&units, files)
+    } else {
+        id.unit_keys(&units, files)
+    })
+}
+
+/// The units of stage ID at TREE that have no pass at their key within MAX_AGE seconds of NOW, on C.
+pub(super) fn green_in(
+    c: &urdr::Connection,
+    id: &StageId,
+    tree: &str,
+    files: &[(String, String)],
+    now: u64,
+    max_age: Option<u64>,
+) -> Option<Vec<String>> {
+    let keys = keys_at(c, id, tree, files, true)?;
+    let stage = id.digest();
+    Some(
+        keys.into_iter()
+            .filter(|(unit, key)| {
+                pass_in(c, &stage, unit, key)
+                    .is_none_or(|(_, at)| !passkey::fresh_enough(at, now, max_age))
+            })
+            .map(|(unit, _)| unit)
+            .collect(),
+    )
+}
+
+/// The job and time of the pass that answers stage ID at TREE whole, on C.
+pub(super) fn reuse_in(
+    c: &urdr::Connection,
+    id: &StageId,
+    tree: &str,
+    files: &[(String, String)],
+) -> Option<(String, u64)> {
+    let keys = keys_at(c, id, tree, files, false)?;
+    let stage = id.digest();
+    let mut latest: Option<(String, u64)> = None;
+    for (unit, key) in &keys {
+        let p = pass_in(c, &stage, unit, key)?;
+        if latest.as_ref().is_none_or(|l| p.1 > l.1) {
+            latest = Some(p);
+        }
+    }
+    latest
 }
 
 #[cfg(test)]

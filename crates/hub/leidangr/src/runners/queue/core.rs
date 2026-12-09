@@ -30,6 +30,8 @@ pub(super) enum Msg {
         alive: std::collections::HashSet<String>,
         reply: tokio::sync::oneshot::Sender<()>,
     },
+    /// The job store's writer acknowledged a batch, or failed: what waited for the ack runs, or the owner ends.
+    Acked,
     /// The queue is gone: the owner thread ends.
     Stop,
 }
@@ -44,6 +46,9 @@ pub(super) type OwnerFn = Box<dyn FnOnce(&Queue, &mut Core) + Send>;
 pub(crate) struct Core {
     /// Every job's one truth ([`super::job::Store`]): the queue keeps no job of its own, and reads it at every look.
     pub(super) store: jb::Store,
+    /// What waits for the job store's writer to acknowledge the batch that holds its transition ([`super::gate`]): the
+    /// frames to runners, the answers, what the job layer gets. The runners' sessions hold the same gate.
+    pub(super) gate: Arc<super::gate::Gate>,
     /// The ends the store gave outside a tick (a release, a stop), for the job layer at the next tick.
     pub(super) outbox: Vec<Outcome>,
     /// The reader of `jobs.sizing` ([`Queue::read_sizing`]), asked at every sizing; none: the defaults.
@@ -141,10 +146,8 @@ impl Core {
         match msg {
             // one look at the live jobs for the whole tick, and for the graph's look after it; dropped at its end
             Msg::Tick => {
-                self.store.begin_view();
                 let t = q.tick_in(self, now);
                 q.graph_in(self, now);
-                self.store.end_view();
                 t
             }
             Msg::Link(ev) => Effects {
@@ -157,6 +160,7 @@ impl Core {
             | Msg::Setup(_)
             | Msg::Told(_)
             | Msg::Restore { .. }
+            | Msg::Acked
             | Msg::Stop => Effects::default(),
         }
     }
@@ -164,9 +168,9 @@ impl Core {
     /// The queue's state over STORE, nothing else known yet; LOGS: the jobs' folders (`<state>/hub/exec`).
     pub(super) fn new(store: jb::Store) -> Core {
         // the allow-lists and this machine's opt-in features are the store's own rows
-        let allow = crate::runners::allow::Allow::from_rows(store.allow_rows());
+        let allow = crate::runners::allow::Allow::from_rows(store.boot_allow());
         let local_enabled = store
-            .local_feature_rows()
+            .boot_features()
             .into_iter()
             .flat_map(|(project, names)| {
                 names
@@ -178,6 +182,7 @@ impl Core {
             .collect();
         Core {
             store,
+            gate: Default::default(),
             outbox: vec![],
             sizing: None,
             store_pruned: 0,
@@ -297,7 +302,7 @@ impl Core {
         let key = q.input.as_ref()?;
         match self.inputs.get(key) {
             Some(f) => Some(f.clone()),
-            None => self.store.input(&q.id).map(Arc::new),
+            None => self.store.input(&q.id),
         }
     }
 
@@ -322,7 +327,7 @@ impl Core {
                 && !self.inputs.contains_key(k)
                 && let Some(f) = self.store.input(&j.id)
             {
-                self.inputs.insert(k.clone(), Arc::new(f));
+                self.inputs.insert(k.clone(), f);
             }
         }
     }

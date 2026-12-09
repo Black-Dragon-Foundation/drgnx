@@ -43,6 +43,7 @@ mod asks;
 mod core;
 mod failure;
 mod frames;
+pub(crate) mod gate;
 #[cfg(any(test, feature = "test-support"))]
 mod hand;
 mod inputs;
@@ -1077,12 +1078,17 @@ pub async fn kept(queue: &Queue, sessions: Option<&urdr::Handle>) -> Kept {
     }
 }
 
-/// F over the job store's connection, on the queue's owner, before its restore has run ([`kept`]).
+/// F over the job store's connection, read by the writer after every batch sent before it, asked on the queue's owner
+/// before its restore has run ([`kept`]). The owner never reads the file itself.
 async fn ask_rows<R: Send + 'static>(
     queue: &Queue,
     f: impl FnOnce(&urdr::Connection) -> Result<R, urdr::Error> + Send + 'static,
 ) -> villa::Result<R> {
-    queue.setup_ask(move |_, st| st.store.read_with(f)).await?
+    let answer = queue.setup_ask(move |_, st| st.store.later(f)).await?;
+    answer
+        .await
+        .map_err(|_| villa::Error::cancelled("the job store's writer ended"))?
+        .map_err(|e| villa::Error::io(format!("jobs.db: {e}")))
 }
 
 /// A keyed attempt's log as the hub writes it: every key sent masked, and how far into the runner's log it has read.
@@ -1150,9 +1156,11 @@ pub struct Queue {
     bus: Mutex<Option<straumr::Bus>>,
     /// The owner thread, until it is joined ([`Queue::shutdown`]).
     owner: Mutex<Option<std::thread::JoinHandle<()>>>,
-    /// A read-only connection on the job store's file, for the readers that cannot wait for the owner
-    /// ([`Queue::read_jobs`]).
-    reader: Mutex<jb::JobReader>,
+    /// The slot where the owner publishes the jobs for the readers that cannot wait for it ([`Queue::read_jobs`]): the
+    /// jobs as it decided them and as the writer last acknowledged them. A rebuild puts the fresh store's slot here.
+    views: Mutex<jb::ViewSlot>,
+    /// An `Acked` is in the mailbox: another is not sent ([`Queue::ack_wake`]).
+    ack_pending: Arc<std::sync::atomic::AtomicBool>,
     /// How many launches are in flight: the slots made and not yet passed to a process or dropped ([`Queue::launching`]).
     launching: std::sync::atomic::AtomicUsize,
     /// Told when a launch ends, so [`Queue::launches_settled`] looks again.
@@ -1518,21 +1526,17 @@ impl Queue {
     pub fn open(cfg: QueueCfg) -> villa::Result<(Arc<Queue>, mpsc::UnboundedReceiver<LinkEvent>)> {
         let (links, rx) = mpsc::unbounded_channel();
         // the hub opened (and migrated) this file before the queue: a store that can't open is no queue at all
-        let store = jb::Store::open(&cfg.store).map_err(|e| {
+        let (mail, inbox) = saman::owner::Mailbox::new("runners-queue", MAILBOX);
+        let ack_pending = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let store = jb::Store::open_writer(&cfg.store).map_err(|e| {
             villa::Error::unavailable(format!(
                 "the job store at {}: {}",
                 cfg.store.display(),
                 e.message()
             ))
         })?;
-        let reader = jb::JobReader::open(&cfg.store).map_err(|e| {
-            villa::Error::unavailable(format!(
-                "the job store at {} (to read): {}",
-                cfg.store.display(),
-                e.message()
-            ))
-        })?;
-        let (mail, inbox) = saman::owner::Mailbox::new("runners-queue", MAILBOX);
+        store.on_ack(Self::ack_wake(&mail, &ack_pending));
+        let views = store.views();
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         // the state is the owner thread's alone: it goes into the thread, and no other thread holds it
         let core = Self::core_over(store);
@@ -1561,7 +1565,8 @@ impl Queue {
             store_file: cfg.store,
             bus: Mutex::default(),
             owner: Mutex::default(),
-            reader: Mutex::new(reader),
+            views: Mutex::new(views),
+            ack_pending,
             launching: Default::default(),
             launch_ended: tokio::sync::Notify::new(),
             #[cfg(test)]
@@ -1601,6 +1606,7 @@ impl Queue {
 
     /// The disk register's decided rows go to `jobs.db` through the job store's one connection.
     pub(super) fn write_disk_rows(st: &mut Core) {
+        // staged in the open batch: the turn's end sends it
         for op in st.disk.take_rows() {
             if let Err(e) = st.store.write_rows(op) {
                 tracing::warn!("runners: the disk rows are not kept: {}", e.message());
@@ -1611,7 +1617,30 @@ impl Queue {
     /// Every job the job store holds, read from the file as it was last committed, with no ask: for the readers that hold
     /// a lock and cannot wait for the owner (a session's running jobs). The owner is not asked and holds no lock here.
     pub fn read_jobs(&self) -> Vec<QJob> {
-        saman::lock(&self.reader).jobs()
+        let slot = saman::lock(&self.views).clone();
+        let views = saman::lock(&slot);
+        views.mem.values().map(|e| (*e.job).clone()).collect()
+    }
+
+    /// The jobs as the last acknowledged batch left them: what a restart reads and decides from (the file's state).
+    pub fn read_jobs_acked(&self) -> Vec<QJob> {
+        let slot = saman::lock(&self.views).clone();
+        let views = saman::lock(&slot);
+        views.acked.values().map(|e| (*e.job).clone()).collect()
+    }
+
+    /// What the writer calls at each ack and at its failure: one `Acked` in the owner's mailbox, however many acks come
+    /// before the owner takes it. A tell has no permit, so a full mailbox never drops it.
+    fn ack_wake(
+        mail: &saman::owner::Mailbox<Msg>,
+        pending: &Arc<std::sync::atomic::AtomicBool>,
+    ) -> Arc<dyn Fn() + Send + Sync> {
+        let (mail, pending) = (mail.clone(), pending.clone());
+        Arc::new(move || {
+            if !pending.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                mail.tell(Msg::Acked);
+            }
+        })
     }
 
     /// The last [`RECENT_FRAMES`] frames the queue was given, oldest first, as lines (a `key` frame is named, never shown).
@@ -2010,6 +2039,7 @@ impl Queue {
 
     /// A runner the queue may place on, over SESSION: it says `hello` now and is ready at its `hello-ok`.
     pub(super) fn add_runner_in(&self, st: &mut Core, r: RemoteRunner, session: Session) {
+        session.set_gate(st.gate.clone());
         session.send(Frame::Hello {
             version: PROTO_VERSION,
             hub_id: self.hub_id.clone(),
@@ -2222,9 +2252,11 @@ impl Queue {
     /// The old session ends without a `Lost` (closing it stops its reader), so a health check that ran on it is dropped
     /// here, as `link_lost` drops one, never judged: a fresh check is due at once on the new link.
     pub(super) fn set_session_in(&self, st: &mut Core, name: &str, session: Session) -> bool {
+        let gate = st.gate.clone();
         let Some(r) = st.runners.get_mut(name) else {
             return false;
         };
+        session.set_gate(gate);
         session.send(Frame::Hello {
             version: PROTO_VERSION,
             hub_id: self.hub_id.clone(),
@@ -2458,18 +2490,19 @@ impl Queue {
     }
 
     /// The unit list the latest job of stage ID listed at the tree TREE_KEY: the units with their dependencies. None: none
-    /// listed at this tree, so no key can be made (the passes are the job store's, [`jb::Store::unit_list`]).
+    /// listed at this tree, so no key can be made (the passes are the job store's, [`jb::Store::unit_list_later`]; the
+    /// writer reads them, the owner reads no file).
     pub(super) fn unit_list_in(
         &self,
         st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
-    ) -> Option<Vec<forseti::passkey::UnitDef>> {
-        st.store.unit_list(&id.digest(), tree_key)
+    ) -> jb::Later<Option<Vec<forseti::passkey::UnitDef>>> {
+        st.store.unit_list_later(&id.digest(), tree_key)
     }
 
     /// The units of stage ID at TREE_KEY (its files FILES) that `jobs green` finds no pass for within MAX_AGE of NOW
-    /// ([`jb::Store::green`]); none: the stage's units were never listed at this tree.
+    /// ([`jb::Store::green_later`]); none: the stage's units were never listed at this tree.
     pub(super) fn green_missing_in(
         &self,
         st: &mut Core,
@@ -2478,19 +2511,19 @@ impl Queue {
         files: &[(String, String)],
         now: u64,
         max_age: Option<u64>,
-    ) -> Option<Vec<String>> {
-        st.store.green(id, tree_key, files, now, max_age)
+    ) -> jb::Later<Option<Vec<String>>> {
+        st.store.green_later(id, tree_key, files, now, max_age)
     }
 
-    /// The job and time of the pass that answers stage ID at TREE_KEY whole ([`jb::Store::reuse`]).
+    /// The job and time of the pass that answers stage ID at TREE_KEY whole ([`jb::Store::reuse_later`]).
     pub(super) fn reuse_in(
         &self,
         st: &mut Core,
         id: &forseti::stage::StageId,
         tree_key: &str,
         files: &[(String, String)],
-    ) -> Option<(String, u64)> {
-        st.store.reuse(id, tree_key, files)
+    ) -> jb::Later<Option<(String, u64)>> {
+        st.store.reuse_later(id, tree_key, files)
     }
 
     /// The pass that answers a check's job in place of a run: [`Queue::reuse`], unless the check asks for a fresh run
@@ -2504,9 +2537,11 @@ impl Queue {
         files: &[(String, String)],
         fresh: bool,
         timing: bool,
-    ) -> Option<(String, u64)> {
+    ) -> jb::Later<Option<(String, u64)>> {
         if fresh || timing {
-            return None;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            saman::delivered(tx.send(None), "a pass that is not asked");
+            return rx;
         }
         self.reuse_in(st, id, tree_key, files)
     }

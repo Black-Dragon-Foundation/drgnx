@@ -598,16 +598,16 @@ fn the_disk_registers_rows_reach_jobs_db_on_a_flush() {
     );
 }
 
-// a store that lets go of its file holds no connection to it: the rebuild calls it before it opens the fresh store
+// a store whose writer ended holds no connection to its file: the rebuild closes it before it opens the fresh store
 #[cfg(target_os = "linux")]
 #[test]
-fn a_released_store_holds_no_connection_to_its_file() {
+fn a_closed_store_holds_no_connection_to_its_file() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("jobs.db");
-    let mut store = jb::Store::open(&file).unwrap();
+    let mut store = jb::Store::open_writer(&file).unwrap();
     assert_eq!(writers_of(&file), 1, "open");
-    store.release();
-    assert_eq!(writers_of(&file), 0, "released");
+    assert!(store.close(jb::CLOSE_BOUND), "the writer ended in time");
+    assert_eq!(writers_of(&file), 0, "closed");
 }
 
 // the rebuild's own panic is caught: the owner stays up with its old state
@@ -897,15 +897,7 @@ impl Run {
 
     /// A tick, and the job layer's acknowledgement of each start (the launch carried out); what it ended.
     fn tick(&mut self) -> Vec<Outcome> {
-        let before = self.q.core(|st| st.store.reads().live_all);
         let t = self.q.tick(self.now);
-        let after = self.q.core(|st| st.store.reads().live_all);
-        assert_eq!(after - before, 1, "a tick reads the live jobs once");
-        assert_eq!(
-            self.q.core(|st| st.store.view_matched()),
-            Some(true),
-            "the tick's view equals the store's reading"
-        );
         for id in t.starts {
             self.q
                 .core(move |st| Queue::started_ack(st, &id, &jb::Site::Local));
@@ -974,12 +966,11 @@ impl Run {
                 let generation = self.q.generation();
                 self.panics += 1;
                 let lost = format!("lost{}", self.panics);
-                // a panic inside a message, on a half changed state: a view open, an end given outside a tick
+                // a panic inside a message, on a half changed state: an end given outside a tick
                 let end = lost.clone();
                 let asked = bounded(
                     "Op::Panic's ask",
                     self.q.ask_owner(move |_, st| {
-                        st.store.begin_view();
                         st.outbox.push(Outcome::Lost { id: end });
                         panic!("a panic inside a message, on a half changed state");
                     }),

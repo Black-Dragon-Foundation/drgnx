@@ -19,6 +19,10 @@ pub type RowOp = Box<dyn FnOnce(&urdr::Connection) -> Result<(), urdr::Error> + 
 /// How many batches the writer commits in one transaction.
 pub(super) const GROUP: usize = 64;
 
+/// A read the writer makes after the commit of the batch that holds it (so it sees that batch and every one before it): its
+/// answer goes where the closure sends it.
+pub type Post = Box<dyn FnOnce(&urdr::Connection) + Send>;
+
 /// One owner turn's rows.
 #[derive(Default)]
 pub struct Batch {
@@ -30,11 +34,13 @@ pub struct Batch {
     pub ids: Vec<String>,
     /// The rows, in order.
     pub ops: Vec<RowOp>,
+    /// The reads that wait for this batch's commit ([`Post`]).
+    pub posts: Vec<Post>,
 }
 
 impl Batch {
     pub(super) fn is_empty(&self) -> bool {
-        self.ops.is_empty() && self.version.is_none()
+        self.ops.is_empty() && self.version.is_none() && self.posts.is_empty()
     }
 }
 
@@ -45,17 +51,36 @@ pub struct Shared {
     pub acked: AtomicU64,
     failure: Mutex<Option<String>>,
     wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// The checks that ended in a commit and are not told yet: the writer fills it in the transaction that ends them, the
+    /// owner takes them after the ack ([`Shared::take_ended`]).
+    ended: Mutex<Vec<runstav::methods::runners::CheckEnded>>,
 }
 
 impl Shared {
+    /// A check ended in the transaction the writer runs now.
+    pub fn push_ended(&self, e: runstav::methods::runners::CheckEnded) {
+        saman::lock(&self.ended).push(e);
+    }
+
+    /// The checks that ended in the commits so far, once.
+    pub fn take_ended(&self) -> Vec<runstav::methods::runners::CheckEnded> {
+        std::mem::take(&mut *saman::lock(&self.ended))
+    }
+
     /// Why the writer ended, when a group failed.
     pub fn failure(&self) -> Option<String> {
         saman::lock(&self.failure).clone()
     }
 
-    fn fail(&self, why: String) {
+    /// The writer (or the owner, when it cannot send) says why no batch will be acknowledged any more, and wakes the owner.
+    pub fn fail_with(&self, why: String) {
         *saman::lock(&self.failure) = Some(why);
         self.wake();
+    }
+
+    /// Whether a commit ended a check that the owner has not taken.
+    pub fn has_ended(&self) -> bool {
+        !saman::lock(&self.ended).is_empty()
     }
 
     fn wake(&self) {
@@ -74,10 +99,13 @@ impl Shared {
 enum Wmsg {
     Batch(Batch),
     Bus(straumr::Bus),
-    /// The writer blocks until the sender of this receiver is dropped (the tests hold it).
-    Pause(mpsc::Receiver<()>),
+    /// The writer says it is here (every batch before is committed and acknowledged), then blocks until the sender of the
+    /// receiver is dropped (the tests hold it).
+    Pause(mpsc::Receiver<()>, mpsc::Sender<()>),
     /// The writer ends after the messages before it; it answers when it is done.
     Close(mpsc::Sender<()>),
+    /// A read over the connection, after every batch sent before it.
+    Post(Post),
 }
 
 /// The thread that owns the writing connection.
@@ -125,15 +153,32 @@ impl Writer {
         self.tx.send(Wmsg::Batch(b)).is_ok()
     }
 
+    /// P runs over the connection after every batch sent before it.
+    pub fn post(&self, p: Post) {
+        // a writer that has ended drops it: the reader gets no answer
+        drop(self.tx.send(Wmsg::Post(p)));
+    }
+
     /// Every commit from now on is published on BUS.
     pub fn bus(&self, bus: straumr::Bus) {
         saman::delivered(self.tx.send(Wmsg::Bus(bus)), "the writer's bus");
     }
 
-    /// The writer takes no batch until the returned guard is dropped.
+    /// The writer takes no batch until the returned guard is dropped. This returns when the writer is held: every batch sent
+    /// before is committed and acknowledged by then (a test's look at a slow disk; the wait is bounded).
     pub fn pause(&self) -> Pause {
         let (hold, wait) = mpsc::channel();
-        saman::delivered(self.tx.send(Wmsg::Pause(wait)), "the writer's pause");
+        let (reached, here) = mpsc::channel();
+        saman::delivered(
+            self.tx.send(Wmsg::Pause(wait, reached)),
+            "the writer's pause",
+        );
+        if here
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .is_err()
+        {
+            tracing::debug!("runners: the job store's writer did not reach its pause");
+        }
         Pause(Some(hold))
     }
 
@@ -169,7 +214,14 @@ fn run(c: urdr::Connection, rx: mpsc::Receiver<Wmsg>, shared: Arc<Shared>) {
     while let Some(m) = next.take() {
         match m {
             Wmsg::Bus(b) => bus = Some(b),
-            Wmsg::Pause(wait) => drop(wait.recv()),
+            Wmsg::Post(p) => p(&c),
+            Wmsg::Pause(wait, reached) => {
+                saman::delivered(reached.send(()), "the writer's pause reached");
+                // held until the guard is dropped (the sender ends: `recv` fails, which is the release)
+                if wait.recv().is_ok() {
+                    tracing::debug!("runners: the job store's writer was told to go on");
+                }
+            }
             Wmsg::Close(done) => {
                 saman::delivered(done.send(()), "the writer's close");
                 return;
@@ -192,12 +244,20 @@ fn run(c: urdr::Connection, rx: mpsc::Receiver<Wmsg>, shared: Arc<Shared>) {
                     .iter()
                     .filter_map(|b| b.version.map(|v| (v, b.ids.clone())))
                     .collect();
+                let posts: Vec<Post> = group
+                    .iter_mut()
+                    .flat_map(|b| std::mem::take(&mut b.posts))
+                    .collect();
                 if let Err(e) = commit(&c, group) {
                     tracing::error!("runners: the job store's writer stops: {e}");
-                    shared.fail(e);
+                    shared.fail_with(e);
                     return;
                 }
                 transition(&c, bus.as_ref(), versions);
+                // the reads that waited for this commit see it
+                for p in posts {
+                    p(&c);
+                }
                 shared.acked.store(last, Ordering::Release);
                 shared.wake();
             }
@@ -269,7 +329,7 @@ impl Sink {
     }
 
     /// B sent; false when the writer has ended. Inline, the batch is committed before this returns.
-    pub(super) fn send(&mut self, b: Batch) -> Result<bool, String> {
+    pub(super) fn send(&mut self, mut b: Batch) -> Result<bool, String> {
         match self {
             Sink::Thread(w) => Ok(w.send(b)),
             #[cfg(any(test, feature = "test-support"))]
@@ -278,11 +338,43 @@ impl Sink {
                     b.seq,
                     b.version.map(|v| (v, b.ids.clone())).into_iter().collect(),
                 );
+                let posts = std::mem::take(&mut b.posts);
                 commit(c, vec![b])?;
                 transition(c, changes.bus(), versions);
+                for p in posts {
+                    p(c);
+                }
                 shared.acked.store(seq, Ordering::Release);
                 Ok(true)
             }
+        }
+    }
+
+    /// P runs over the connection after every batch sent before it (at once, inline).
+    pub(super) fn post(&self, p: Post) {
+        match self {
+            Sink::Thread(w) => w.post(p),
+            #[cfg(any(test, feature = "test-support"))]
+            Sink::Inline { c, .. } => p(c),
+        }
+    }
+
+    /// The thread's connection ends after every batch sent before (bounded); false when it did not (the inline sink has
+    /// nothing to wait for).
+    pub(super) fn close(&mut self, bound: std::time::Duration) -> bool {
+        match self {
+            Sink::Thread(w) => w.close(bound),
+            #[cfg(any(test, feature = "test-support"))]
+            Sink::Inline { .. } => true,
+        }
+    }
+
+    /// A pause of the thread, or of nothing (inline).
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn pause(&self) -> Pause {
+        match self {
+            Sink::Thread(w) => w.pause(),
+            Sink::Inline { .. } => Pause::none(),
         }
     }
 

@@ -271,8 +271,13 @@ impl Queue {
         &self,
         check: &str,
     ) -> Option<runstav::methods::runners::CheckState> {
-        let check = check.to_string();
-        self.hand(move |q, st| q.check_state_in(st, &check))
+        let name = check.to_string();
+        let (later, jobs) = self.hand(move |q, st| q.check_state_in(st, &name));
+        let found = match block(jb::answered(later)) {
+            Ok(f) => f,
+            Err(e) => panic!("the job store's writer did not answer: {}", e.message()),
+        };
+        self.check_state_from(&jobs, check, found)
     }
 
     pub fn open_check_on_owner(
@@ -292,7 +297,12 @@ impl Queue {
         timing: bool,
     ) -> Option<(String, u64)> {
         let (id, tree_key, files) = (id.clone(), tree_key.to_string(), files.to_vec());
-        self.hand(move |q, st| q.reusable_in(st, &id, &tree_key, &files, fresh, timing))
+        let later =
+            self.hand(move |q, st| q.reusable_in(st, &id, &tree_key, &files, fresh, timing));
+        match block(jb::answered(later)) {
+            Ok(r) => r,
+            Err(e) => panic!("the job store's writer did not answer: {}", e.message()),
+        }
     }
 
     pub fn switches_on_owner(
@@ -409,7 +419,7 @@ impl Queue {
     }
 
     /// The job store's writer takes no batch until the guard is dropped (a test holds it to look at an owner whose disk is
-    /// slow). Stub until the writer is in.
+    /// slow).
     #[cfg(test)]
     pub(super) fn pause_writer(&self) -> jb::writer::Pause {
         self.hand(|_, st| st.store.pause_writer())
@@ -439,10 +449,10 @@ impl Queue {
         self.hand(|_, st| st.store.fail_next_batch())
     }
 
-    /// How many effects wait for an ack. Stub until the gate is in.
+    /// How many effects wait for an ack.
     #[cfg(test)]
     pub(super) fn held_effects(&self) -> usize {
-        0
+        self.hand(|_, st| st.gate.len())
     }
 
     /// Runner NAME's bundle passed a check at AT, before the test (a runner recorded and proven).

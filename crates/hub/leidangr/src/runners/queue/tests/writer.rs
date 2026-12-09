@@ -247,10 +247,9 @@ fn what_the_job_layer_gets_waits_for_the_ack() {
         let (q, _rx) = test_queue(dir.path(), None, false);
         let mut out = q.take_out().expect("the job layer's door");
         let hold = q.pause_writer();
-        q.tell_owner(|q, st| {
-            q.submit_in(st, job("xl", Priority::P4, 100), 100);
-            st.handle(q, Msg::Tick, 100);
-        });
+        // the tick is the owner's own message: a tick an ask runs by hand gives its starts to nobody
+        q.tell_owner(|q, st| q.submit_in(st, job("xl", Priority::P4, 100), 100));
+        q.tick_soon();
         q.job_on_owner("xl");
         assert!(q.writer_seq() > q.writer_acked(), "the batch waits");
         assert!(out.try_recv().is_err(), "no start before the ack");

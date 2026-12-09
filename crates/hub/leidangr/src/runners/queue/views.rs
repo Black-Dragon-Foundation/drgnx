@@ -109,13 +109,30 @@ impl Queue {
         }
     }
 
-    /// `jobs/check-state`: where CHECK stands.
+    /// `jobs/check-state`, first step on the owner: the writer reads the check after the commit of what the owner decided
+    /// so far, and the jobs as they are now go with it (nothing is copied). The second step is [`Queue::check_state_from`].
     pub(super) fn check_state_in(
         &self,
         st: &mut Core,
         check: &str,
+    ) -> (
+        jb::Later<Option<jb::check::CheckView>>,
+        Arc<BTreeMap<String, jb::store::Entry>>,
+    ) {
+        (st.store.check_later(check), st.store.snapshot())
+    }
+
+    /// `jobs/check-state`, second step (any thread): where CHECK stands, from what the writer read (FOUND) and the jobs as
+    /// the owner had them (JOBS).
+    pub(super) fn check_state_from(
+        &self,
+        jobs: &BTreeMap<String, jb::store::Entry>,
+        check: &str,
+        found: Option<jb::check::CheckView>,
     ) -> Option<runstav::methods::runners::CheckState> {
         use runstav::methods::runners::{CheckState, StageState, Verdict};
+        let job = |id: &str| jobs.get(id).map(|e| (*e.job).clone());
+        let live = |id: &str| job(id).filter(|j| j.phase.ended().is_none());
         // the stage's word: a red that was its time box running out says so
         let state_of = |v: Verdict, why: Option<&forseti::Verdict>| match (v, why) {
             (Verdict::Pass, _) => "pass".to_string(),
@@ -137,8 +154,7 @@ impl Queue {
                     // how its job ended, while the store keeps it
                     state: state_of(
                         s.verdict,
-                        st.store
-                            .get(&s.job)
+                        job(&s.job)
                             .and_then(|j| j.phase.ended().map(|e| e.verdict.clone()))
                             .as_ref(),
                     ),
@@ -149,7 +165,7 @@ impl Queue {
             ended: Some(e.clone()),
         };
         // the check is the store's: its end once every stage ended, else how each stage stands
-        let (rec, state) = st.store.check(check)?;
+        let (rec, state, ends) = found?;
         if let jb::check::CheckState::Ended(e) = &state {
             return Some(from_ended(e));
         }
@@ -157,7 +173,7 @@ impl Queue {
             .stages
             .iter()
             .map(|s| {
-                if let Some(end) = st.store.job_end(&s.job) {
+                if let Some(end) = ends.get(&s.job).cloned().flatten() {
                     let row = super::checks::stage_row(s, &end);
                     return StageState {
                         stage: s.stage.clone(),
@@ -168,7 +184,7 @@ impl Queue {
                         log: row.log,
                     };
                 }
-                let state = match st.job(&s.job) {
+                let state = match live(&s.job) {
                     Some(j) if j.phase.queued() => format!("queued: {}", waits(&j.phase)),
                     Some(j) => format!(
                         "running on {}",
@@ -330,12 +346,10 @@ impl Queue {
     /// Looks at the graph now: every edge that appeared or went since the last look is one event, written to
     /// `graph_event` (migration 19), not kept in memory; the events older than 14 days are dropped daily.
     pub(super) fn graph_tick_in(&self, st: &mut Core, now: u64) {
-        st.store.begin_view();
         self.graph_in(st, now);
-        st.store.end_view();
     }
 
-    /// [`Queue::graph_tick_in`] over ST, which holds the look at the jobs it reads: the tick's own, or one made for it.
+    /// [`Queue::graph_tick_in`] over ST, whose jobs are the store's memory.
     pub(super) fn graph_in(&self, st: &mut Core, now: u64) {
         // the disk items are read every minute, the rest on every look
         let due = now.saturating_sub(st.graph_disk_at) >= 60;

@@ -4,6 +4,7 @@
 
 pub mod check;
 pub mod due;
+pub mod load;
 pub mod passes;
 pub mod phase;
 pub mod publish;
@@ -21,8 +22,9 @@ pub use phase::{
 };
 pub use publish::{Cmd, Outcome, STORE};
 pub use reason::end_reason;
-pub use store::{JobReader, RowOp, Store, Write};
+pub use store::{CLOSE_BOUND, Later, Store, ViewSlot, Views, answered};
 pub use transition::{Ctx, Effect, Event, OomRun, STOP_WAIT_S, WAIT_LIMIT_S, passed, transition};
+pub use writer::RowOp;
 
 #[cfg(test)]
 mod props;

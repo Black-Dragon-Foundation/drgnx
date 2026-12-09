@@ -41,7 +41,7 @@ impl Store {
         if !has_allow_table(&c)? {
             return Ok(vec![]);
         }
-        Store::on(c, None).allow_rows_read()
+        allow_rows_in(&c)
     }
 
     /// ROWS written into the `runtime.db` file at PATH by [`Store::put_allow`], the file kept at the schema number it
@@ -74,36 +74,13 @@ impl Store {
                 "runtime.db at schema {found} has no runner_allow table"
             )));
         }
-        let mut store = Store::on(c, None);
         let mut failed = Vec::new();
         for (project, class, values) in rows {
-            if let Err(e) = store.put_allow(project, class, values) {
+            if let Err(e) = put_allow_in(&c, project, class, values) {
                 failed.push((project.clone(), class.clone(), e));
             }
         }
         Ok(failed)
-    }
-
-    /// [`Store::allow_rows`], with the failure of the read.
-    fn allow_rows_read(&self) -> villa::Result<Vec<AllowRow>> {
-        let mut st = self
-            .c
-            .prepare("select project, class, body from runner_allow order by project, class")
-            .map_err(db)?;
-        let rows = st
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            })
-            .map_err(db)?;
-        rows.map(|r| {
-            let (p, c, b) = r.map_err(db)?;
-            Ok((p, c, decode(&b)?))
-        })
-        .collect()
     }
 
     /// PROJECT's CLASS allow-list is VALUES now (empty: the list is gone with its row).
@@ -113,66 +90,106 @@ impl Store {
         class: &str,
         values: &[String],
     ) -> villa::Result<()> {
-        if values.is_empty() {
-            self.c
-                .execute(
-                    "delete from runner_allow where project = ?1 and class = ?2",
-                    [project, class],
-                )
-                .map_err(db)?;
-        } else {
-            self.c
-                .execute(
-                    "insert into runner_allow(project, class, body) values (?1, ?2, ?3) \
-                     on conflict(project, class) do update set body = excluded.body",
-                    (project, class, encode(&values)?),
-                )
-                .map_err(db)?;
-        }
+        let (project, class, values) = (project.to_string(), class.to_string(), values.to_vec());
+        self.stage_op(super::store::row_op(move |tx| {
+            put_allow_in(tx, &project, &class, &values)
+        }));
         Ok(())
-    }
-
-    /// Every allow-list kept: `(project, class, values)`, by project and class.
-    pub fn allow_rows(&self) -> Vec<AllowRow> {
-        self.allow_rows_read().unwrap_or_default()
     }
 
     /// This machine's opt-in features for PROJECT are FEATURES now (empty: none, and no row).
     pub fn put_local_features(&mut self, project: &str, features: &[String]) -> villa::Result<()> {
-        if features.is_empty() {
-            self.c
-                .execute("delete from local_feature where project = ?1", [project])
-                .map_err(db)?;
-        } else {
-            self.c
-                .execute(
+        let (project, features) = (project.to_string(), features.to_vec());
+        self.stage_op(super::store::row_op(move |tx| {
+            if features.is_empty() {
+                tx.execute("delete from local_feature where project = ?1", [&project])
+                    .map_err(db)?;
+            } else {
+                tx.execute(
                     "insert into local_feature(project, body) values (?1, ?2) \
                      on conflict(project) do update set body = excluded.body",
-                    (project, encode(&features)?),
+                    (&project, encode(&features)?),
                 )
                 .map_err(db)?;
-        }
+            }
+            Ok(())
+        }));
         Ok(())
+    }
+}
+
+/// The readers the tests of the store itself use.
+#[cfg(any(test, feature = "test-support"))]
+impl Store {
+    /// Every allow-list kept: `(project, class, values)`, by project and class.
+    pub fn allow_rows(&self) -> Vec<AllowRow> {
+        self.read_sync(|c| allow_rows_in(c).unwrap_or_default())
     }
 
     /// This machine's opt-in features by project, as kept.
     pub fn local_feature_rows(&self) -> Vec<(String, Vec<String>)> {
-        let read = || -> villa::Result<Vec<(String, Vec<String>)>> {
-            let mut st = self
-                .c
-                .prepare("select project, body from local_feature order by project")
-                .map_err(db)?;
-            let rows = st
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-                .map_err(db)?;
-            rows.map(|r| {
-                let (p, b) = r.map_err(db)?;
-                Ok((p, decode(&b)?))
-            })
-            .collect()
-        };
-        read().unwrap_or_default()
+        self.read_sync(|c| feature_rows_in(c).unwrap_or_default())
     }
+}
+
+/// PROJECT's CLASS allow-list is VALUES now on C (empty: the list is gone with its row).
+pub(super) fn put_allow_in(
+    c: &urdr::Connection,
+    project: &str,
+    class: &str,
+    values: &[String],
+) -> villa::Result<()> {
+    if values.is_empty() {
+        c.execute(
+            "delete from runner_allow where project = ?1 and class = ?2",
+            [project, class],
+        )
+        .map_err(db)?;
+    } else {
+        c.execute(
+            "insert into runner_allow(project, class, body) values (?1, ?2, ?3) \
+             on conflict(project, class) do update set body = excluded.body",
+            (project, class, encode(&values)?),
+        )
+        .map_err(db)?;
+    }
+    Ok(())
+}
+
+/// Every allow-list on C: `(project, class, values)`, by project and class.
+pub(super) fn allow_rows_in(c: &urdr::Connection) -> villa::Result<Vec<AllowRow>> {
+    let mut st = c
+        .prepare("select project, class, body from runner_allow order by project, class")
+        .map_err(db)?;
+    let rows = st
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })
+        .map_err(db)?;
+    rows.map(|r| {
+        let (p, c, b) = r.map_err(db)?;
+        Ok((p, c, decode(&b)?))
+    })
+    .collect()
+}
+
+/// This machine's opt-in features by project on C.
+pub(super) fn feature_rows_in(c: &urdr::Connection) -> villa::Result<Vec<(String, Vec<String>)>> {
+    let mut st = c
+        .prepare("select project, body from local_feature order by project")
+        .map_err(db)?;
+    let rows = st
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(db)?;
+    rows.map(|r| {
+        let (p, b) = r.map_err(db)?;
+        Ok((p, decode(&b)?))
+    })
+    .collect()
 }
 
 #[cfg(test)]
