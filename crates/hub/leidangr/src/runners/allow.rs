@@ -99,6 +99,11 @@ impl Allow {
         Ok(set.iter().cloned().collect())
     }
 
+    /// The `NAME@HASH` entries of PROJECT's `net` list that adding VALUE would replace.
+    pub fn replaced_by(&self, _project: &ProjectId, _value: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Whether PROJECT's list of CLASS has VALUE. The project is the first key of the lookup: another project's list
     /// is never read.
     pub fn allowed(&self, project: &ProjectId, class: &str, value: &str) -> bool {
@@ -326,6 +331,64 @@ mod tests {
         assert!(list.is_empty(), "{list:?}");
         assert!(Allow::net_warning("*.HF.co.:443").is_some());
         assert_eq!(Allow::net_warning("*.cdn.hf.co:443"), None);
+    }
+
+    // [D] pure (W3 row try 3: the user's list kept old `NAME@HASH` entries): the user's approval of a newer hash of
+    // a networked entry replaces the older ones of that NAME, in the same write
+    #[test]
+    fn a_newer_hash_of_a_name_replaces_the_older_ones() {
+        let mut a = Allow::default();
+        let old = entry_value("deny-data", &"a".repeat(64));
+        let new = entry_value("deny-data", &"b".repeat(64));
+        a.set(&p("drgnx"), "net", &old, true).unwrap();
+        assert_eq!(a.replaced_by(&p("drgnx"), &new), vec![old.clone()]);
+        let list = a.set(&p("drgnx"), "net", &new, true).unwrap();
+        assert_eq!(list, vec![new.clone()]);
+        assert!(!a.allowed(&p("drgnx"), "net", &old));
+        // the same hash again changes nothing and replaces nothing
+        assert!(a.replaced_by(&p("drgnx"), &new).is_empty());
+        assert_eq!(a.set(&p("drgnx"), "net", &new, true).unwrap(), vec![new]);
+    }
+
+    // [D] pure: another NAME, a host entry and another project's list are kept
+    #[test]
+    fn a_new_hash_keeps_every_other_entry() {
+        let mut a = Allow::default();
+        let (h1, h2, h3) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+        for v in [
+            entry_value("deny-data", &h1),
+            entry_value("ghostty-vt-tarballs", &h2),
+            "*.hf.co:443".to_string(),
+        ] {
+            a.set(&p("drgnx"), "net", &v, true).unwrap();
+        }
+        a.set(&p("other"), "net", &entry_value("deny-data", &h1), true)
+            .unwrap();
+        let new = entry_value("deny-data", &h3);
+        let list = a.set(&p("drgnx"), "net", &new, true).unwrap();
+        let mut want = vec![
+            "*.hf.co:443".to_string(),
+            new,
+            entry_value("ghostty-vt-tarballs", &h2),
+        ];
+        want.sort();
+        assert_eq!(list, want);
+        assert!(a.allowed(&p("other"), "net", &entry_value("deny-data", &h1)));
+        // a host entry replaces nothing
+        assert!(a.replaced_by(&p("drgnx"), "x.hf.co:443").is_empty());
+    }
+
+    // [D] pure (the user's question, 2026-12-09): a suffix entry covers the names under it, never the bare name
+    #[test]
+    fn a_suffix_entry_does_not_match_the_bare_name() {
+        let mut a = Allow::default();
+        a.set(&p("drgnx"), "net", "*.huggingface.co:443", true)
+            .unwrap();
+        assert!(a.net_allowed(&p("drgnx"), &at("cdn-lfs.huggingface.co:443")));
+        assert!(!a.net_allowed(&p("drgnx"), &at("huggingface.co:443")));
+        a.set(&p("drgnx"), "net", "huggingface.co:443", true)
+            .unwrap();
+        assert!(a.net_allowed(&p("drgnx"), &at("huggingface.co:443")));
     }
 
     // [D] pure: the full 64-digit SHA-256 only
