@@ -523,7 +523,7 @@ mod tests {
     fn the_hubs_tag_equals_image_tag_sh() {
         saman::entry(|b| {
             let files = fixture();
-            let hub = image_tag(&tree(&files), "test/container/Containerfile.rust").unwrap();
+            let hub = image_tag(b, &tree(&files), "test/container/Containerfile.rust").unwrap();
             assert_eq!(hub.len(), 16);
             assert_eq!(hub, script_tag(b, &files));
             // and after edits to each kind of input: a copied file, a file in a copied folder, the base
@@ -536,7 +536,8 @@ mod tests {
                     .iter()
                     .map(|(p, c)| (*p, if *p == path { to } else { *c }))
                     .collect();
-                let hub2 = image_tag(&tree(&edited), "test/container/Containerfile.rust").unwrap();
+                let hub2 =
+                    image_tag(b, &tree(&edited), "test/container/Containerfile.rust").unwrap();
                 assert_ne!(hub2, hub, "{path}");
                 assert_eq!(hub2, script_tag(b, &edited), "{path}");
             }
@@ -546,45 +547,51 @@ mod tests {
 
     #[test]
     fn a_source_the_tree_lacks_is_an_error_never_a_partial_tag() {
-        let mut files = fixture();
-        files.retain(|(p, _)| *p != "test/container/nidhogg.sh");
-        let e = image_tag(&tree(&files), "test/container/Containerfile.rust")
-            .unwrap_err()
-            .message()
-            .to_string();
-        assert!(e.contains("nidhogg.sh"), "{e}");
+        saman::entry(|b| {
+            let mut files = fixture();
+            files.retain(|(p, _)| *p != "test/container/nidhogg.sh");
+            let e = image_tag(b, &tree(&files), "test/container/Containerfile.rust")
+                .unwrap_err()
+                .message()
+                .to_string();
+            assert!(e.contains("nidhogg.sh"), "{e}");
+        })
+        .unwrap();
     }
 
     #[test]
     fn a_mise_toml_change_changes_the_image_key() {
-        let e = ImageEntry {
-            name: "dev".into(),
-            registry_repo: "registry.example/drgnx-ci".into(),
-            tag_inputs: vec![".github/ci/mise.toml".into()],
-            containerfile: "test/container/Containerfile.rust".into(),
-            context: "test/container".into(),
-        };
-        let tag = image_tag(&tree(&fixture()), &e.containerfile).unwrap();
-        let sha = |c: &str| sha_hex(c.as_bytes());
-        let inputs = |c: &str| vec![(".github/ci/mise.toml".to_string(), sha(c))];
-        let a = image_key(&e, &tag, &inputs("[tools]\nzig = \"0.15\"\n"));
-        let b = image_key(&e, &tag, &inputs("[tools]\nzig = \"0.16\"\n"));
-        assert_ne!(a, b);
-        assert_eq!(a, image_key(&e, &tag, &inputs("[tools]\nzig = \"0.15\"\n")));
-        assert_eq!(a.0.len(), 64);
-        // the tag and the repository are in it too
-        assert_ne!(
-            a,
-            image_key(&e, "0123456789abcdef", &inputs("[tools]\nzig = \"0.15\"\n"))
-        );
-        let other = ImageEntry {
-            registry_repo: "registry.example/other".into(),
-            ..e
-        };
-        assert_ne!(
-            a,
-            image_key(&other, &tag, &inputs("[tools]\nzig = \"0.15\"\n"))
-        );
+        saman::entry(|b2| {
+            let e = ImageEntry {
+                name: "dev".into(),
+                registry_repo: "registry.example/drgnx-ci".into(),
+                tag_inputs: vec![".github/ci/mise.toml".into()],
+                containerfile: "test/container/Containerfile.rust".into(),
+                context: "test/container".into(),
+            };
+            let tag = image_tag(b2, &tree(&fixture()), &e.containerfile).unwrap();
+            let sha = |c: &str| sha_hex(c.as_bytes());
+            let inputs = |c: &str| vec![(".github/ci/mise.toml".to_string(), sha(c))];
+            let a = image_key(&e, &tag, &inputs("[tools]\nzig = \"0.15\"\n"));
+            let b = image_key(&e, &tag, &inputs("[tools]\nzig = \"0.16\"\n"));
+            assert_ne!(a, b);
+            assert_eq!(a, image_key(&e, &tag, &inputs("[tools]\nzig = \"0.15\"\n")));
+            assert_eq!(a.0.len(), 64);
+            // the tag and the repository are in it too
+            assert_ne!(
+                a,
+                image_key(&e, "0123456789abcdef", &inputs("[tools]\nzig = \"0.15\"\n"))
+            );
+            let other = ImageEntry {
+                registry_repo: "registry.example/other".into(),
+                ..e
+            };
+            assert_ne!(
+                a,
+                image_key(&other, &tag, &inputs("[tools]\nzig = \"0.15\"\n"))
+            );
+        })
+        .unwrap();
     }
 
     #[test]

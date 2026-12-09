@@ -450,24 +450,27 @@ mod tests {
 
     #[test]
     fn a_passed_descriptor_reaches_the_child_at_its_number_and_no_other_does() {
-        use std::io::Read;
-        let (mut reader, writer) = std::io::pipe().unwrap();
-        let (_unpassed_reader, unpassed) = std::io::pipe().unwrap();
-        let mut cmd = Command::new("sh");
-        cmd.args([
-            "-c",
-            "echo given >&3; if [ -e /proc/self/fd/4 ]; then echo leaked; fi",
-        ])
-        .pass_fd(std::sync::Arc::new(writer.into()), 3);
-        let out = cmd.output().unwrap();
-        assert!(out.status.success(), "{:?}", out.status);
-        assert!(out.stdout.is_empty(), "{:?}", out.stdout);
-        // the pipe's last writer is in the command: dropped, the read ends
-        drop(cmd);
-        let mut got = String::new();
-        reader.read_to_string(&mut got).unwrap();
-        assert_eq!(got, "given\n");
-        drop(unpassed);
+        saman::entry(|b| {
+            use std::io::Read;
+            let (mut reader, writer) = std::io::pipe().unwrap();
+            let (_unpassed_reader, unpassed) = std::io::pipe().unwrap();
+            let mut cmd = Command::new("sh");
+            cmd.args([
+                "-c",
+                "echo given >&3; if [ -e /proc/self/fd/4 ]; then echo leaked; fi",
+            ])
+            .pass_fd(std::sync::Arc::new(writer.into()), 3);
+            let out = cmd.output(b).unwrap();
+            assert!(out.status.success(), "{:?}", out.status);
+            assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+            // the pipe's last writer is in the command: dropped, the read ends
+            drop(cmd);
+            let mut got = String::new();
+            reader.read_to_string(&mut got).unwrap();
+            assert_eq!(got, "given\n");
+            drop(unpassed);
+        })
+        .unwrap();
     }
 
     #[test]

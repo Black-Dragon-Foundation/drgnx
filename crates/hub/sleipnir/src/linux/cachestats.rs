@@ -63,8 +63,8 @@ fn total(v: &serde_json::Value) -> Option<u64> {
 }
 
 /// The stats of FILE: none when the stats command wrote nothing readable, or the job used no cache (no hit and no miss).
-pub fn of_file(f: &StatsFile) -> Option<CacheStats> {
-    let text = eitri::fs::read_to_string(&f.file).ok()?;
+pub fn of_file(b: &saman::Blocking, f: &StatsFile) -> Option<CacheStats> {
+    let text = eitri::fs::read_to_string(b, &f.file).ok()?;
     read(&f.reader, &text).filter(|s| s.hits + s.misses > 0)
 }
 
@@ -98,10 +98,10 @@ mod tests {
     const SCCACHE: &str = include_str!("cachestats/sccache-0.19.0.json");
 
     /// ARGV run to its end: how it ended.
-    fn run(argv: &[String]) -> std::process::ExitStatus {
+    fn run(b: &saman::Blocking, argv: &[String]) -> std::process::ExitStatus {
         let rest: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
         let spec = crate::tool::spec(Path::new(&argv[0]), &rest, &[]);
-        draugr::run(spec, Duration::from_secs(30))
+        draugr::run(b, spec, Duration::from_secs(30))
             .expect("the command runs")
             .status
     }
@@ -130,41 +130,44 @@ mod tests {
     /// prints leaves its file; one that exits 1 leaves none
     #[test]
     fn a_stats_failure_never_changes_the_verdict() {
-        let d = tempfile::tempdir().unwrap();
-        let dest = d.path().join(FILE).display().to_string();
-        let job = words(&["sh", "-c", "exit 3"]);
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let dest = d.path().join(FILE).display().to_string();
+            let job = words(&["sh", "-c", "exit 3"]);
 
-        // the stats command prints: the job's exit stands, and the file reads as the fixture's counts
-        let printed = d.path().join("printed.json");
-        eitri::fs::write(&printed, SCCACHE).unwrap();
-        let ok = wrap_argv(
-            &words(&["cat", &printed.display().to_string()]),
-            &dest,
-            job.clone(),
-        );
-        assert_ne!(ok, job, "the command is wrapped");
-        assert_eq!(run(&ok).code(), Some(3), "the job's own exit");
-        let f = StatsFile {
-            file: d.path().join(FILE),
-            reader: "cache-json".into(),
-        };
-        assert_eq!(
-            of_file(&f),
-            Some(CacheStats {
-                hits: 812,
-                misses: 40
-            })
-        );
+            // the stats command prints: the job's exit stands, and the file reads as the fixture's counts
+            let printed = d.path().join("printed.json");
+            eitri::fs::write(b, &printed, SCCACHE).unwrap();
+            let ok = wrap_argv(
+                &words(&["cat", &printed.display().to_string()]),
+                &dest,
+                job.clone(),
+            );
+            assert_ne!(ok, job, "the command is wrapped");
+            assert_eq!(run(b, &ok).code(), Some(3), "the job's own exit");
+            let f = StatsFile {
+                file: d.path().join(FILE),
+                reader: "cache-json".into(),
+            };
+            assert_eq!(
+                of_file(b, &f),
+                Some(CacheStats {
+                    hits: 812,
+                    misses: 40
+                })
+            );
 
-        // the stats command fails: the job's exit stands, and there is no stats file
-        std::fs::remove_file(&f.file).unwrap();
-        let bad = wrap_argv(&words(&["sh", "-c", "echo half; exit 1"]), &dest, job);
-        assert_eq!(
-            run(&bad).code(),
-            Some(3),
-            "the job's own exit, whatever the stats"
-        );
-        assert_eq!(of_file(&f), None);
-        assert!(!f.file.exists(), "a failed stats command leaves no file");
+            // the stats command fails: the job's exit stands, and there is no stats file
+            std::fs::remove_file(&f.file).unwrap();
+            let bad = wrap_argv(&words(&["sh", "-c", "echo half; exit 1"]), &dest, job);
+            assert_eq!(
+                run(b, &bad).code(),
+                Some(3),
+                "the job's own exit, whatever the stats"
+            );
+            assert_eq!(of_file(b, &f), None);
+            assert!(!f.file.exists(), "a failed stats command leaves no file");
+        })
+        .unwrap();
     }
 }

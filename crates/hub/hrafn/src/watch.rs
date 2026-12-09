@@ -108,7 +108,7 @@ pub trait Watch: Send + Sync {
     /// gitdir, whose own event comes back after every earlier one). The id comes back as [`WatchEvent::Cookie`]. None:
     /// the watcher cannot give the proof now (the tree is not served, or the backend has no such file), and the reader
     /// must check the tree itself.
-    fn cookie(&self, _key: &str) -> Option<u64> {
+    fn cookie(&self, _b: &saman::Blocking, _key: &str) -> Option<u64> {
         None
     }
 }
@@ -164,13 +164,13 @@ impl ProjectWatch {
     }
 
     /// The cookie of tree KEY ([`Watch::cookie`]); none while the watcher is not up.
-    pub fn cookie(&self, key: &str) -> Option<u64> {
-        saman::lock(&self.inst).clone()?.cookie(key)
+    pub fn cookie(&self, b: &saman::Blocking, key: &str) -> Option<u64> {
+        saman::lock(&self.inst).clone()?.cookie(b, key)
     }
 }
 
 impl Watch for ProjectWatch {
-    fn cookie(&self, key: &str) -> Option<u64> {
+    fn cookie(&self, _b: &saman::Blocking, key: &str) -> Option<u64> {
         ProjectWatch::cookie(self, key)
     }
     fn events(&self) -> Receiver<WatchEvent> {
@@ -784,7 +784,7 @@ mod inotify_backend {
             });
             let stop = Arc::new(AtomicBool::new(false));
             let (s, st) = (shared.clone(), stop.clone());
-            let thread = saman::spawn_thread("hrafn:watch", move || read_loop(ino, &s, &st))
+            let thread = saman::spawn_thread("hrafn:watch", move |b| read_loop(b, ino, &s, &st))
                 .map_err(std::io::Error::other)?;
             Ok(InotifyWatch {
                 rx: Mutex::new(Some(rx)),
@@ -801,9 +801,9 @@ mod inotify_backend {
         /// A test's door: the kernel's event RAW handled as if the read loop had got it, and every later `inotify_add_watch`
         /// failing with the error number REFUSE (none: they work).
         #[cfg(test)]
-        pub(super) fn inject(&self, raw: Raw, refuse: Option<i32>) {
+        pub(super) fn inject(&self, b: &saman::Blocking, raw: Raw, refuse: Option<i32>) {
             *lock(&self.shared.refuse) = refuse;
-            handle(&self.shared, raw);
+            handle(b, &self.shared, raw);
         }
     }
 
@@ -922,7 +922,7 @@ mod inotify_backend {
             lock(&self.shared.router).watch_ref(branch);
         }
 
-        fn cookie(&self, key: &str) -> Option<u64> {
+        fn cookie(&self, b: &saman::Blocking, key: &str) -> Option<u64> {
             let gitdir = lock(&self.shared.router)
                 .trees
                 .iter()
@@ -936,7 +936,7 @@ mod inotify_backend {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             // outstanding before the file exists: its event can come back at once
             lock(&self.shared.cookies).insert((key.to_string(), id));
-            if eitri::fs::write(gitdir.join(format!("{COOKIE}{id}")), "").is_err() {
+            if eitri::fs::write(b, gitdir.join(format!("{COOKIE}{id}")), "").is_err() {
                 lock(&self.shared.cookies).remove(&(key.to_string(), id));
                 return None;
             }
@@ -1461,23 +1461,26 @@ mod tests {
     /// end the tree's watches).
     #[test]
     fn a_directory_gone_before_its_watch_keeps_the_others() {
-        let t = tempfile::tempdir().unwrap();
-        let root = t.path();
-        mk(root, &["a/b", "c", ".git"]);
-        let f = Fake::new(1000);
-        saman::lock(&f.gone).insert(root.join("a/b"));
-        let mut w = walker(&f, root, &[]);
-        w.seed().expect("a vanished directory is skipped");
-        let names = f.names(root);
-        assert!(
-            names.contains(&"a".to_string()) && names.contains(&"c".to_string()),
-            "{names:?}"
-        );
-        assert!(!names.contains(&"a/b".to_string()), "{names:?}");
-        mk(root, &["d/e"]);
-        saman::lock(&f.gone).insert(root.join("d/e"));
-        w.created(&root.join("d")).expect("so is a created one");
-        assert!(f.names(root).contains(&"d".to_string()));
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let root = t.path();
+            mk(root, &["a/b", "c", ".git"]);
+            let f = Fake::new(1000);
+            saman::lock(&f.gone).insert(root.join("a/b"));
+            let mut w = walker(&f, root, &[]);
+            w.seed().expect("a vanished directory is skipped");
+            let names = f.names(root);
+            assert!(
+                names.contains(&"a".to_string()) && names.contains(&"c".to_string()),
+                "{names:?}"
+            );
+            assert!(!names.contains(&"a/b".to_string()), "{names:?}");
+            mk(root, &["d/e"]);
+            saman::lock(&f.gone).insert(root.join("d/e"));
+            w.created(b, &root.join("d")).expect("so is a created one");
+            assert!(f.names(root).contains(&"d".to_string()));
+        })
+        .unwrap();
     }
 
     #[test]
@@ -1775,7 +1778,9 @@ mod inotify_tests {
 
     /// A tree at a new temporary folder with its `.git`, watched by a new instance: the folder, the instance and the
     /// events.
-    fn watched_main() -> (
+    fn watched_main(
+        b: &saman::Blocking,
+    ) -> (
         tempfile::TempDir,
         PathBuf,
         InotifyWatch,
@@ -1786,7 +1791,7 @@ mod inotify_tests {
         std::fs::create_dir_all(root.join(".git")).unwrap();
         let wt = InotifyWatch::new(&root.join(".git")).unwrap();
         let rx = wt.events();
-        wt.add_tree(TreeSpec::main(&root)).unwrap();
+        wt.add_tree(b, TreeSpec::main(&root)).unwrap();
         (t, root, wt, rx)
     }
 
@@ -1795,17 +1800,20 @@ mod inotify_tests {
     /// the project is told nothing, and a file saved afterwards is seen.
     #[test]
     fn a_vanished_directory_does_not_drop_the_tree() {
-        let (_t, root, wt, rx) = watched_main();
-        wt.inject(Raw::DirCreated(root.join("ghost")), None);
-        assert!(wt.state().unwatched.is_empty(), "no loss: {:?}", wt.state());
-        eitri::replace_file(&root.join("a.rs"), b"x").unwrap();
-        let want = WatchEvent::File {
-            tree: MAIN_TREE.into(),
-            rel: "a.rs".into(),
-        };
-        skuld::wait_until("the file is still seen", 10, || {
-            (rx.try_recv().ok().as_ref() == Some(&want)).then_some(())
-        });
+        saman::entry(|b| {
+            let (_t, root, wt, rx) = watched_main(b);
+            wt.inject(b, Raw::DirCreated(root.join("ghost")), None);
+            assert!(wt.state().unwatched.is_empty(), "no loss: {:?}", wt.state());
+            eitri::replace_file(&root.join("a.rs"), b"x").unwrap();
+            let want = WatchEvent::File {
+                tree: MAIN_TREE.into(),
+                rel: "a.rs".into(),
+            };
+            skuld::wait_until("the file is still seen", 10, || {
+                (rx.try_recv().ok().as_ref() == Some(&want)).then_some(())
+            });
+        })
+        .unwrap();
     }
 
     // pattern: D
@@ -1813,23 +1821,26 @@ mod inotify_tests {
     /// the router and the doctor's list, so the project marks it unwatched in the same step.
     #[test]
     fn a_real_loss_is_sent_as_lost() {
-        let (_t, root, wt, rx) = watched_main();
-        std::fs::create_dir_all(root.join("new")).unwrap();
-        wt.inject(Raw::DirCreated(root.join("new")), Some(libc::ENOSPC));
-        let lost = skuld::wait_until("the loss is told", 10, || {
-            rx.try_recv()
-                .ok()
-                .filter(|e| matches!(e, WatchEvent::Lost { .. }))
-        });
-        match lost {
-            WatchEvent::Lost { tree, why } => {
-                assert_eq!(tree, MAIN_TREE);
-                assert!(why.contains("ENOSPC"), "{why}");
+        saman::entry(|b| {
+            let (_t, root, wt, rx) = watched_main(b);
+            std::fs::create_dir_all(root.join("new")).unwrap();
+            wt.inject(b, Raw::DirCreated(root.join("new")), Some(libc::ENOSPC));
+            let lost = skuld::wait_until("the loss is told", 10, || {
+                rx.try_recv()
+                    .ok()
+                    .filter(|e| matches!(e, WatchEvent::Lost { .. }))
+            });
+            match lost {
+                WatchEvent::Lost { tree, why } => {
+                    assert_eq!(tree, MAIN_TREE);
+                    assert!(why.contains("ENOSPC"), "{why}");
+                }
+                other => panic!("{other:?}"),
             }
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(wt.state().unwatched.len(), 1, "{:?}", wt.state());
-        assert_eq!(wt.cookie(MAIN_TREE), None, "a lost tree gives no proof");
+            assert_eq!(wt.state().unwatched.len(), 1, "{:?}", wt.state());
+            assert_eq!(wt.cookie(b, MAIN_TREE), None, "a lost tree gives no proof");
+        })
+        .unwrap();
     }
 
     // pattern: D
@@ -1837,36 +1848,39 @@ mod inotify_tests {
     /// cookie, made in the tree's gitdir. A reader that has the cookie has every earlier event.
     #[test]
     fn a_cookie_comes_back_after_the_earlier_events() {
-        let (_t, root, wt, rx) = watched_main();
-        eitri::replace_file(&root.join("a.rs"), b"x").unwrap();
-        let id = wt.cookie(MAIN_TREE);
-        assert!(id.is_some(), "a watched tree gives a cookie");
-        let id = id.unwrap_or_default();
-        let mut seen = Vec::new();
-        skuld::wait_until("the cookie", 10, || {
-            while let Ok(e) = rx.try_recv() {
-                seen.push(e);
-            }
-            seen.iter()
-                .any(|e| matches!(e, WatchEvent::Cookie { id: i, .. } if *i == id))
-                .then_some(())
-        });
-        let file = seen
-            .iter()
-            .position(|e| matches!(e, WatchEvent::File { rel, .. } if rel == "a.rs"))
-            .expect("the file's event");
-        let cookie = seen
-            .iter()
-            .position(|e| matches!(e, WatchEvent::Cookie { .. }))
-            .expect("the cookie's event");
-        assert!(file < cookie, "{seen:?}");
-        assert!(
-            std::fs::read_dir(root.join(".git"))
-                .unwrap()
-                .flatten()
-                .all(|e| !e.file_name().to_string_lossy().starts_with("hrafn.cookie")),
-            "the cookie file is removed"
-        );
+        saman::entry(|b| {
+            let (_t, root, wt, rx) = watched_main(b);
+            eitri::replace_file(&root.join("a.rs"), b"x").unwrap();
+            let id = wt.cookie(b, MAIN_TREE);
+            assert!(id.is_some(), "a watched tree gives a cookie");
+            let id = id.unwrap_or_default();
+            let mut seen = Vec::new();
+            skuld::wait_until("the cookie", 10, || {
+                while let Ok(e) = rx.try_recv() {
+                    seen.push(e);
+                }
+                seen.iter()
+                    .any(|e| matches!(e, WatchEvent::Cookie { id: i, .. } if *i == id))
+                    .then_some(())
+            });
+            let file = seen
+                .iter()
+                .position(|e| matches!(e, WatchEvent::File { rel, .. } if rel == "a.rs"))
+                .expect("the file's event");
+            let cookie = seen
+                .iter()
+                .position(|e| matches!(e, WatchEvent::Cookie { .. }))
+                .expect("the cookie's event");
+            assert!(file < cookie, "{seen:?}");
+            assert!(
+                std::fs::read_dir(root.join(".git"))
+                    .unwrap()
+                    .flatten()
+                    .all(|e| !e.file_name().to_string_lossy().starts_with("hrafn.cookie")),
+                "the cookie file is removed"
+            );
+        })
+        .unwrap();
     }
 
     // pattern: D

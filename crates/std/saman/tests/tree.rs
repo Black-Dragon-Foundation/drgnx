@@ -271,7 +271,7 @@ fn a_store_owners_end_comes_only_after_its_thread_is_joined() {
         let held = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let (ask, asked) = std::sync::mpsc::channel::<()>();
         let h = held.clone();
-        let thread = saman::spawn_thread("tree-test-store", move || {
+        let thread = saman::spawn_thread("tree-test-store", move |_b| {
             // the thread holds its "lease" until it is asked, then lets it go as it ends
             saman::delivered(asked.recv(), "the test store");
             h.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -440,7 +440,7 @@ fn run_sequence(ops: Vec<Op>) {
 #[test]
 fn the_live_threads_name_a_thread_until_it_is_joined() {
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
-    let thread = saman::spawn_thread("live-test-thread", move || {
+    let thread = saman::spawn_thread("live-test-thread", move |_b| {
         saman::delivered(stopped.recv(), "the live thread");
     })
     .unwrap();

@@ -1113,49 +1113,53 @@ mod tests {
     /// is a folder of this attempt's own, and no pooled output folder is lent to it.
     #[test]
     fn a_networked_stage_with_a_shared_cache_gets_a_private_one() {
-        let t = tempfile::tempdir().unwrap();
-        let (root, dir, src) = folders(t.path());
-        let mut spec = crate::serve::tests_spec();
-        spec.derived.hosts = vec!["crates.io:443".into()];
-        spec.derived.caches = vec![forseti::CacheSpec {
-            name: "cargo-home".into(),
-            inside: "/cargo".into(),
-            kind: None,
-            sharing: forseti::Sharing::Shared,
-            budget_gib: None,
-            env: vec![],
-            readonly_env: vec![],
-            size_env: None,
-            stats: None,
-        }];
-        spec.derived.outputs = vec![decl("target")];
-        let pooled = [("target".to_string(), PathBuf::from("/r/pool/p/o1/data"))];
-        let at = Attempt {
-            id: "t.1",
-            pooled: &pooled,
-            jobs: 1,
-        };
-        let Plan::Run(r) = prepare(
-            &root,
-            &dir,
-            &src,
-            &spec,
-            &at,
-            &RunnerArgs::local("0000aaaa"),
-        )
-        .unwrap() else {
-            panic!("a container job")
-        };
-        assert!(
-            r.caches[0].host.ends_with("cargo-home@t.1"),
-            "{:?}",
-            r.caches[0]
-        );
-        assert!(
-            r.outputs.iter().all(|o| !o.host.starts_with("/r/pool")),
-            "a networked stage leased a pooled folder: {:?}",
-            r.outputs
-        );
+        saman::entry(|b| {
+            let t = tempfile::tempdir().unwrap();
+            let (root, dir, src) = folders(t.path());
+            let mut spec = crate::serve::tests_spec();
+            spec.derived.hosts = vec!["crates.io:443".into()];
+            spec.derived.caches = vec![forseti::CacheSpec {
+                name: "cargo-home".into(),
+                inside: "/cargo".into(),
+                kind: None,
+                sharing: forseti::Sharing::Shared,
+                budget_gib: None,
+                env: vec![],
+                readonly_env: vec![],
+                size_env: None,
+                stats: None,
+            }];
+            spec.derived.outputs = vec![decl("target")];
+            let pooled = [("target".to_string(), PathBuf::from("/r/pool/p/o1/data"))];
+            let at = Attempt {
+                id: "t.1",
+                pooled: &pooled,
+                jobs: 1,
+            };
+            let Plan::Run(r) = prepare(
+                b,
+                &root,
+                &dir,
+                &src,
+                &spec,
+                &at,
+                &RunnerArgs::local("0000aaaa"),
+            )
+            .unwrap() else {
+                panic!("a container job")
+            };
+            assert!(
+                r.caches[0].host.ends_with("cargo-home@t.1"),
+                "{:?}",
+                r.caches[0]
+            );
+            assert!(
+                r.outputs.iter().all(|o| !o.host.starts_with("/r/pool")),
+                "a networked stage leased a pooled folder: {:?}",
+                r.outputs
+            );
+        })
+        .unwrap();
     }
 
     /// A spec whose one cache names its tool's size variable, with a 2 GiB budget.

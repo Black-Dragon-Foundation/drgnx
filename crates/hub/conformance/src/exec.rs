@@ -179,7 +179,7 @@ const FAILURE_FILE_LINES: usize = 40;
 
 /// The last lines of the files a row's helpers write in its root: every `*.log` and `*.jsonl` of the root's top folder
 /// (a mock agent's `--log`, the mock LLM's request log) and the replayer's `tmp/replay/misses.jsonl`.
-fn kept_files(root: &Path) -> String {
+fn kept_files(b: &saman::Blocking, root: &Path) -> String {
     let mut files: Vec<PathBuf> = std::fs::read_dir(root)
         .into_iter()
         .flatten()
@@ -191,7 +191,7 @@ fn kept_files(root: &Path) -> String {
     files.push(root.join("tmp").join("replay").join("misses.jsonl"));
     let mut out = String::new();
     for f in files {
-        let Ok(text) = eitri::fs::read_to_string(&f) else {
+        let Ok(text) = eitri::fs::read_to_string(b, &f) else {
             continue;
         };
         let lines: Vec<&str> = text.lines().collect();
@@ -275,13 +275,13 @@ impl Runner<'_> {
             notes.push_str(&format!(
                 "\nhub {}: its last warnings and errors:\n{}",
                 h.name,
-                h.jsonl_problems_n(FAILURE_LOG_LINES)
+                h.jsonl_problems_n(b, FAILURE_LOG_LINES)
             ));
         }
         // the files the row's helpers kept (a mock agent's `--log`, the recording's replay misses): gone with the root
         // once the row fails, so they are read here
         if let Some(root) = self.current_root(None).ok().flatten() {
-            notes.push_str(&kept_files(root.path()));
+            notes.push_str(&kept_files(b, root.path()));
         }
         // the processes the row spawned as connections (`spawn_conn`, a bridge): their stderr, which goes to the root,
         // and what each waits on, so a child that never answered says where it stood

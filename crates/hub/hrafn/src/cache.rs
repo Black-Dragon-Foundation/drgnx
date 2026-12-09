@@ -718,7 +718,7 @@ impl VectorCache {
         let taken = saman::lock(&self.store).take();
         if let Some(store) = taken
             && let Err(e) =
-                saman::spawn_blocking("a vector cache ends", move || store.shutdown()).await
+                saman::spawn_blocking("a vector cache ends", move |_b| store.shutdown()).await
         {
             tracing::warn!("a vector cache's end: {e}");
         }

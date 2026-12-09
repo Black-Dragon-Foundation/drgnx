@@ -401,7 +401,7 @@ impl App {
         pool: Arc<saman::Executor>,
     ) -> villa::Result<std::thread::JoinHandle<()>> {
         let post = self.post.clone();
-        saman::spawn_thread("app:render-model", move || {
+        saman::spawn_thread("app:render-model", move |_b| {
             post.send(Msg::Model(Box::new(crate::render::cost_model(
                 &state, &pool,
             ))));
