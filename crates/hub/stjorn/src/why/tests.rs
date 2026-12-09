@@ -3,15 +3,15 @@
 
 use super::*;
 use crate::records::adopt::tests::put;
-use crate::records::fixture::fix;
+use crate::records::fixture::fixed;
 use urdr::graph::{Class, TxMeta};
 
 #[test]
 fn a_decision_rests_on_a_finding_with_its_grade_and_source() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let text = "# A study\n\n1. Keyword search wins on exact names [S1].\n\n## Sources\n\n- S1 https://example.org/one\n";
-        let p = put(&f, "docs/research/drgnx/2026-11-28-a.md", text);
+        let p = put(&f, "docs/research/drgnx/2026-11-28-a.md", text).await;
         crate::records::adopt::adopt(
             f.mirrors.lane(),
             &f.db,

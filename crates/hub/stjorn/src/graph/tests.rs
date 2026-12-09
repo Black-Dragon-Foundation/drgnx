@@ -20,12 +20,19 @@ fn system() -> TxMeta {
     TxMeta::new("hub", TxClass::System, "test")
 }
 
+/// The work store at PATH, opened on a blocking thread.
+async fn spawn_db(path: PathBuf) -> CoordDb {
+    crate::clock::blocking(move |b| CoordDb::spawn(b, path))
+        .await
+        .unwrap()
+}
+
 /// A store made whole by the schema, with two projects (their `n`).
 async fn fixture() -> (tempfile::TempDir, Writer, i64, i64) {
     let dir = tempfile::tempdir().unwrap();
     norn::schema::make_file(&dir.path().join("work.db")).unwrap();
     let w = Writer {
-        db: CoordDb::spawn(dir.path().join("work.db")),
+        db: spawn_db(dir.path().join("work.db")).await,
         signals: Arc::default(),
     };
     let (a, b) =
@@ -127,7 +134,7 @@ impl Race {
             .await
             .unwrap();
         let file = dir.path().join("work.db");
-        let db = CoordDb::spawn(&file);
+        let db = spawn_db(file.clone()).await;
         db.write(system(), |_| Ok(())).await.unwrap();
         let writer = db.graph_writer().unwrap().clone();
         let deny: norn::deny::SharedDeny = Arc::new(std::sync::RwLock::new(Arc::new(
@@ -149,7 +156,7 @@ impl Race {
             config,
             deny,
         };
-        r.allow(&[&r.reading()]);
+        r.allow(&[&r.reading()]).await;
         r.reload().await;
         r
     }
@@ -162,12 +169,12 @@ impl Race {
         self.w.db.graph_writer().unwrap().clone()
     }
 
-    fn allow(&self, b: &saman::Blocking, paths: &[&Path]) {
-        eitri::fs::write(
-            b,
+    async fn allow(&self, paths: &[&Path]) {
+        eitri::fs::write_async(
             self.config.join(norn::deny::ALLOW_FILE),
             json!({"version": 1, "paths": paths}).to_string(),
         )
+        .await
         .unwrap();
     }
 
@@ -230,7 +237,7 @@ fn backups_held_after_a_no_are_offered_again() {
                     .unwrap()
             }
         };
-        race.allow(&[]);
+        race.allow(&[]).await;
         let held = json!([backup.to_string_lossy()]);
         assert_eq!(ask(Value::Null).await["backups_holding"], held);
         // The user said no: the next answer, with nothing new revoked, lists the copy again.
@@ -265,11 +272,11 @@ fn held_copies_survive_a_restart() {
             config: race.config.clone(),
             hub: race.dir.path().join("hub"),
         };
-        race.allow(&[]);
+        race.allow(&[]).await;
         let p = serde_json::from_value(json!({"reload": true})).unwrap();
         privacy(&race.w, &race.coord, Some(&dirs), p).await.unwrap();
         // a new process: only the store remembers
-        let again = CoordDb::spawn(race.dir.path().join("work.db"));
+        let again = spawn_db(race.dir.path().join("work.db")).await;
         assert_eq!(copies::held(&again).await.unwrap(), vec![backup]);
     })
 }
@@ -294,7 +301,7 @@ fn a_put_resolved_before_a_revoke_stores_nothing() {
             put_parsed(&w, &coord, p).await
         });
         reached.await.unwrap();
-        race.allow(&[]);
+        race.allow(&[]).await;
         let revoked = race.reload().await;
         assert_eq!(revoked.removed, [race.reading()]);
         go.send(()).unwrap();
@@ -804,7 +811,11 @@ fn settings_are_user_only() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
         std::fs::create_dir_all(&config).unwrap();
-        let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
+        let at = dir.path().to_path_buf();
+        let (_store, runtime) = crate::clock::blocking(move |b| vitni::runtime_db::open(b, &at))
+            .await
+            .unwrap()
+            .unwrap();
         let hub = Arc::new(hattr::Settings::new());
         hub.open(config, runtime);
         let set = |on, project: Option<&str>| api::SettingsParams {
@@ -841,9 +852,17 @@ fn a_projects_own_value_beats_the_users_for_its_tasks_only() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
         std::fs::create_dir_all(&config).unwrap();
-        let (_store, runtime) = vitni::runtime_db::open(dir.path()).unwrap();
+        let at = dir.path().to_path_buf();
+        let ((_store, runtime), door) = crate::clock::blocking(move |b| {
+            (
+                vitni::runtime_db::open(b, &at).unwrap(),
+                project::Door::in_dir(b, &at),
+            )
+        })
+        .await
+        .unwrap();
         let hub = Arc::new(hattr::Settings::new());
-        hub.bind_projects(project::Door::in_dir(dir.path()));
+        hub.bind_projects(door);
         hub.open(config, runtime);
         let (mine, theirs) = (dir.path().join("mine"), dir.path().join("theirs"));
         std::fs::create_dir_all(&mine).unwrap();

@@ -124,6 +124,11 @@ pub fn fix(b: &saman::Blocking) -> Fix {
     }
 }
 
+/// [`fix`] for an async test: the files and the stores are made on a blocking thread.
+pub async fn fixed() -> Fix {
+    crate::clock::blocking(fix).await.unwrap()
+}
+
 impl Fix {
     pub async fn import(&self, only: Option<RecordKind>, dry: bool) -> ImportReport {
         self.import_heard(only, dry).await.0

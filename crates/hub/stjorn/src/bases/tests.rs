@@ -12,7 +12,19 @@ struct Env {
     snaps: PathBuf,
 }
 
-fn sh(b: &saman::Blocking, env: &Path, dir: &Path, args: &[&str]) -> String {
+/// git ARGS in DIR with HOME at ENV, on a blocking thread: its output, trimmed.
+async fn sh(env: &Path, dir: &Path, args: &[&str]) -> String {
+    let (env, dir) = (env.to_owned(), dir.to_owned());
+    let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+    crate::clock::blocking(move |b| {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        sh_in(b, &env, &dir, &args)
+    })
+    .await
+    .unwrap()
+}
+
+fn sh_in(b: &saman::Blocking, env: &Path, dir: &Path, args: &[&str]) -> String {
     let out = crate::proc::Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -33,16 +45,16 @@ fn sh(b: &saman::Blocking, env: &Path, dir: &Path, args: &[&str]) -> String {
 }
 
 /// A repository on `main` with one commit.
-fn env(b: &saman::Blocking) -> Env {
+fn env_in(b: &saman::Blocking) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(dir.path()).unwrap();
     let (home, repo) = (base.join("home"), base.join("repo"));
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&repo).unwrap();
-    sh(b, &home, &repo, &["init", "-q", "-b", "main"]);
+    sh_in(b, &home, &repo, &["init", "-q", "-b", "main"]);
     eitri::fs::write(b, repo.join("a.txt"), "one\n").unwrap();
-    sh(b, &home, &repo, &["add", "-A"]);
-    sh(b, &home, &repo, &["commit", "-q", "-m", "base"]);
+    sh_in(b, &home, &repo, &["add", "-A"]);
+    sh_in(b, &home, &repo, &["commit", "-q", "-m", "base"]);
     Env {
         _dir: dir,
         home,
@@ -50,6 +62,11 @@ fn env(b: &saman::Blocking) -> Env {
         snaps: base.join("cp"),
         repo,
     }
+}
+
+/// [`env_in`] for an async test, on a blocking thread.
+async fn env() -> Env {
+    crate::clock::blocking(env_in).await.unwrap()
 }
 
 struct NoPolicy;
@@ -88,13 +105,19 @@ fn hub(e: &Env, mode: TreeMode) -> (HubGit, Rows) {
     (h, rows)
 }
 
-fn listing(b: &saman::Blocking, snaps: &Path, wt: &Path, tree: &str) -> Vec<String> {
+/// The files of TREE in the shadow repository of WT, on a blocking thread.
+async fn listing(snaps: &Path, wt: &Path, tree: &str) -> Vec<String> {
     let shadow = snapshot::repo_of(snaps, wt);
-    let out = crate::proc::Command::new("git")
-        .env("GIT_DIR", shadow)
-        .args(["ls-tree", "-r", "--name-only", tree])
-        .output(b)
-        .unwrap();
+    let tree = tree.to_owned();
+    let out = crate::clock::blocking(move |b| {
+        crate::proc::Command::new("git")
+            .env("GIT_DIR", shadow)
+            .args(["ls-tree", "-r", "--name-only", &tree])
+            .output(b)
+            .unwrap()
+    })
+    .await
+    .unwrap();
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .map(str::to_string)
@@ -106,18 +129,19 @@ fn listing(b: &saman::Blocking, snaps: &Path, wt: &Path, tree: &str) -> Vec<Stri
 fn recorded_at_creation_with_its_tree() {
     saman::block_on_current(async move {
         for mode in [TreeMode::Worktree, TreeMode::Snapshot] {
-            let e = env();
-            let head = sh(&e.home, &e.repo, &["rev-parse", "HEAD"]);
+            let e = env().await;
+            let head = sh(&e.home, &e.repo, &["rev-parse", "HEAD"]).await;
             let (h, rows) = hub(&e, mode);
             let tree = h.task_worktree(&e.repo, "run1", "1", "main").await.unwrap();
-            let rows = saman::lock(&rows);
+            // the rows are copied out: no lock is held across the listing's await
+            let rows = saman::lock(&rows).clone();
             assert_eq!(rows.len(), 1, "{mode:?}");
             let r = &rows[0];
             assert_eq!(r.worktree, tree.path.to_string_lossy());
             assert_eq!(r.repo, e.repo.to_string_lossy());
             assert_eq!(r.base_commit.as_deref(), Some(head.as_str()));
             let t = r.base_tree.as_deref().expect("a base tree");
-            assert_eq!(listing(&e.snaps, &tree.path, t), ["a.txt"]);
+            assert_eq!(listing(&e.snaps, &tree.path, t).await, ["a.txt"]);
         }
     })
 }
@@ -126,15 +150,15 @@ fn recorded_at_creation_with_its_tree() {
 #[test]
 fn never_main_by_default() {
     saman::block_on_current(async move {
-        let e = env();
-        sh(&e.home, &e.repo, &["checkout", "-q", "-b", "rp-i6"]);
+        let e = env().await;
+        sh(&e.home, &e.repo, &["checkout", "-q", "-b", "rp-i6"]).await;
         eitri::fs::write_async(e.repo.join("b.txt"), "two\n")
             .await
             .unwrap();
-        sh(&e.home, &e.repo, &["add", "-A"]);
-        sh(&e.home, &e.repo, &["commit", "-q", "-m", "second"]);
-        let tip = sh(&e.home, &e.repo, &["rev-parse", "HEAD"]);
-        sh(&e.home, &e.repo, &["checkout", "-q", "main"]);
+        sh(&e.home, &e.repo, &["add", "-A"]).await;
+        sh(&e.home, &e.repo, &["commit", "-q", "-m", "second"]).await;
+        let tip = sh(&e.home, &e.repo, &["rev-parse", "HEAD"]).await;
+        sh(&e.home, &e.repo, &["checkout", "-q", "main"]).await;
         let (h, rows) = hub(&e, TreeMode::Worktree);
         // named by its commit: the one branch that points there
         h.task_worktree(&e.repo, "run1", "1", &tip).await.unwrap();
@@ -142,14 +166,14 @@ fn never_main_by_default() {
         h.task_worktree(&e.repo, "run1", "2", "rp-i6")
             .await
             .unwrap();
-        let main_tip = sh(&e.home, &e.repo, &["rev-parse", "main"]);
+        let main_tip = sh(&e.home, &e.repo, &["rev-parse", "main"]).await;
         // a commit two branches point at: not guessed
-        sh(&e.home, &e.repo, &["branch", "twin", "main"]);
+        sh(&e.home, &e.repo, &["branch", "twin", "main"]).await;
         h.task_worktree(&e.repo, "run1", "3", &main_tip)
             .await
             .unwrap();
         // a plan run's own branch, at the same commit as main: the tree `job/run2-1` was cut from `job/run2`
-        sh(&e.home, &e.repo, &["branch", "job/run2", "main"]);
+        sh(&e.home, &e.repo, &["branch", "job/run2", "main"]).await;
         h.task_worktree(&e.repo, "run2", "1", &main_tip)
             .await
             .unwrap();
@@ -173,8 +197,8 @@ fn never_main_by_default() {
 #[test]
 fn docs_agent_measures_from_the_org_head() {
     saman::entry(|b| {
-        let e = env(b);
-        let head = sh(b, &e.home, &e.repo, &["rev-parse", "HEAD"]);
+        let e = env_in(b);
+        let head = sh_in(b, &e.home, &e.repo, &["rev-parse", "HEAD"]);
         // a docs agent works in the folder itself, here a subfolder of the repository
         std::fs::create_dir_all(e.repo.join("docs")).unwrap();
         let cwd = e.repo.join("docs");

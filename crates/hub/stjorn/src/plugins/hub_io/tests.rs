@@ -28,7 +28,17 @@ struct Rig {
 /// A `runtime.db`, the settings with the `plugin` tier TIER of `agents.net-hosts`, and a work.db for events.
 async fn rig(tier: &[&str]) -> Rig {
     let dir = tempfile::tempdir().unwrap();
-    let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
+    let at = dir.path().to_path_buf();
+    let (store, db, work) = crate::clock::blocking(move |b| {
+        let (store, db) = crate::runtime_db::open(b, &at).unwrap();
+        (
+            store,
+            db,
+            norn::store::CoordDb::spawn(b, at.join("work.db")),
+        )
+    })
+    .await
+    .unwrap();
     let settings = Arc::new(Settings::new());
     settings.open(dir.path().to_path_buf(), db.clone());
     settings.refresh().await;
@@ -44,7 +54,7 @@ async fn rig(tier: &[&str]) -> Rig {
         .await
         .unwrap();
     let writer = Writer {
-        db: norn::store::CoordDb::spawn(dir.path().join("work.db")),
+        db: work,
         signals: Arc::new(crate::coord::Signals::default()),
     };
     Rig {
@@ -118,12 +128,29 @@ fn session(sid: &str, cell: NetCell) -> Option<(IoCtx, NetCell)> {
 }
 
 /// The fixture `http-ability`, or a copy of it under the rig's folder whose manifest adds EXTRA (`"kv_bytes": 16`).
-fn plugin(b: &saman::Blocking, host: &Host, r: &Rig, extra: Option<&str>) -> Plugin {
+async fn plugin(host: &Arc<Host>, r: &Rig, extra: Option<&str>) -> Plugin {
+    let (host, dir, extra) = (
+        host.clone(),
+        r.dir.path().to_owned(),
+        extra.map(str::to_owned),
+    );
+    crate::clock::blocking(move |b| plugin_in(b, &host, &dir, extra.as_deref()))
+        .await
+        .unwrap()
+}
+
+/// [`plugin`] on a blocking thread: the copy's file steps, the scan and the load.
+fn plugin_in(
+    b: &saman::Blocking,
+    host: &Host,
+    dir: &std::path::Path,
+    extra: Option<&str>,
+) -> Plugin {
     let from = fixture("http-ability");
     let root = match extra {
         None => from.parent().unwrap().to_path_buf(),
         Some(extra) => {
-            let root = r.dir.path().join("plugins");
+            let root = dir.join("plugins");
             let dir = root.join("http-ability");
             std::fs::create_dir_all(&dir).unwrap();
             let manifest = eitri::fs::read_to_string(b, from.join("plugin.json"))
@@ -227,8 +254,8 @@ fn a_plugins_store_call_never_blocks_in_place() {
 fn an_undeclared_host_is_denied_with_the_event_and_nothing_leaves() {
     saman::Executor::new(2).unwrap().block_on(async move {
     let r = rig(&["other.example.com:443"]).await;
-    let host = Host::new(Limits::default()).unwrap();
-    let p = plugin(&host, &r, None);
+    let host = Arc::new(Host::new(Limits::default()).unwrap());
+    let p = plugin(&host, &r, None).await;
     let (net, asked) = net("127.0.0.1", None, Vec::new());
     let io = Arc::new(HubIo::new(
         session("s1", NetCell::ProviderOnly),
@@ -382,8 +409,8 @@ async fn server(
 fn a_declared_host_is_fetched_at_the_address_the_hub_judged() {
     saman::Executor::new(2).unwrap().block_on(async move {
     let r = rig(&["api.example.com:443"]).await;
-    let host = Host::new(Limits::default()).unwrap();
-    let p = plugin(&host, &r, None);
+    let host = Arc::new(Host::new(Limits::default()).unwrap());
+    let p = plugin(&host, &r, None).await;
     let (root, chain, key) = certificates();
     let (port, head) = server(chain, key).await;
     let (net, asked) = net("93.184.216.34", Some(port), vec![root]);
@@ -420,8 +447,8 @@ fn a_declared_host_is_fetched_at_the_address_the_hub_judged() {
 fn the_kv_quota_holds_across_calls() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let r = rig(&[]).await;
-        let host = Host::new(Limits::default()).unwrap();
-        let p = plugin(&host, &r, Some(r#""kv_bytes": 16"#));
+        let host = Arc::new(Host::new(Limits::default()).unwrap());
+        let p = plugin(&host, &r, Some(r#""kv_bytes": 16"#)).await;
         let (net, _) = net("127.0.0.1", None, Vec::new());
         let io_for = |sid: &str| {
             Arc::new(HubIo::new(

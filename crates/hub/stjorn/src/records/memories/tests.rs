@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::records::adopt::tests::{one, put};
-use crate::records::fixture::{Fix, fix};
+use crate::records::fixture::{Fix, fixed};
 use crate::records::{adopt::adopt, adopt::mirror_refusal};
 
 const RULE: &str = "---\nname: merge-after-green\ndescription: \"Fast-forward main after every green check, without asking\"\nmetadata:\n  node_type: memory\n  type: feedback\n  originSessionId: 00000000-0000-4000-8000-000000000001\n  modified: 2026-11-23T14:02:48.826Z\n---\n\nThe user said: \"merge things into main\".\n\nRelated: [[no-ci-yet]].\n";
@@ -12,7 +12,7 @@ const RESEARCH_A: &str = "# Memory systems: a short survey\n\n## Lessons\n\n1. *
 const RESEARCH_B: &str = "# A second study\n\n1. The shared paper shows keyword search wins on names [S1].\n\n## Sources\n\n- S1 https://example.org/shared-paper\n";
 
 async fn adopt_one(f: &Fix, rel: &str, text: &str) -> (PathBuf, AdoptReport) {
-    let p = put(f, rel, text);
+    let p = put(f, rel, text).await;
     let r = adopt(
         f.mirrors.lane(),
         &f.db,
@@ -40,7 +40,7 @@ async fn count(f: &Fix, kind: &str) -> String {
 #[test]
 fn adopting_the_memory_fixture_gives_one_record_per_file_and_rerenders_each() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         for (rel, text) in [
             ("kb/memory/merge-after-green.md", RULE),
             ("kb/memory/desktop-builder.md", FACT),
@@ -71,7 +71,7 @@ fn adopting_the_memory_fixture_gives_one_record_per_file_and_rerenders_each() {
 #[test]
 fn adopting_a_memory_file_without_frontmatter_fails_naming_it() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let (p, r) = adopt_one(&f, "kb/memory/plain.md", "just some text\n").await;
         assert!(r.adopted.is_empty());
         assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
@@ -83,7 +83,7 @@ fn adopting_a_memory_file_without_frontmatter_fails_naming_it() {
 #[test]
 fn adopting_a_dangling_wikilink_becomes_a_wanted_name() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         adopt_one(&f, "kb/memory/merge-after-green.md", RULE).await;
         let id = norn::write::memory::memory_id(&Scope::Org, "merge-after-green");
         let wanted =
@@ -97,7 +97,7 @@ fn adopting_a_dangling_wikilink_becomes_a_wanted_name() {
 #[test]
 fn adopting_the_research_fixture_rerenders_each_and_the_survey_gives_41_sources() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let (p, r) = adopt_one(&f, "docs/research/drgnx/2026-11-28-a.md", RESEARCH_A).await;
         assert!(r.problems.is_empty(), "{:?}", r.problems);
         assert_eq!(
@@ -124,7 +124,7 @@ fn adopting_the_research_fixture_rerenders_each_and_the_survey_gives_41_sources(
 #[test]
 fn two_research_records_citing_one_url_share_one_source() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         adopt_one(&f, "docs/research/drgnx/2026-11-28-a.md", RESEARCH_A).await;
         adopt_one(&f, "docs/research/drgnx/2026-11-29-b.md", RESEARCH_B).await;
         assert_eq!(count(&f, "research").await, "2");
@@ -150,7 +150,7 @@ fn two_research_records_citing_one_url_share_one_source() {
 #[test]
 fn an_adopted_memory_file_is_not_imported_again_by_the_walker() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let (p, _) = adopt_one(&f, "kb/memory/desktop-builder.md", FACT).await;
         eitri::fs::write_async(&p, FACT.replace("slow link", "fast link"))
             .await
@@ -176,7 +176,7 @@ fn an_adopted_memory_file_is_not_imported_again_by_the_walker() {
 #[test]
 fn an_adopted_memory_renders_the_index_with_rules_first() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         adopt_one(&f, "kb/memory/desktop-builder.md", FACT).await;
         adopt_one(&f, "kb/memory/merge-after-green.md", RULE).await;
         let n = render_all(f.mirrors.lane(), &f.db).await.unwrap();
@@ -201,7 +201,7 @@ fn an_adopted_memory_renders_the_index_with_rules_first() {
 #[test]
 fn adopting_a_memory_makes_its_file_read_only_for_an_agent_and_names_the_tool() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let (p, _) = adopt_one(&f, "kb/memory/desktop-builder.md", FACT).await;
         let why = mirror_refusal(&f.db, &p).await.unwrap().expect("a mirror");
         assert!(why.contains("memory_write"), "{why}");

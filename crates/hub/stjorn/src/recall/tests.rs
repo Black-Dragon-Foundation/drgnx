@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::records::adopt::tests::put;
-use crate::records::fixture::{Fix, fix};
+use crate::records::fixture::{Fix, fixed};
 use norn::lifecycle::validity::State;
 use norn::write::memory::{MemoryFields, Source, entity_write};
 use urdr::graph::entity::{self, EntityNew, Origin};
@@ -82,7 +82,7 @@ fn q(query: &str, root: &Path) -> RecallQuery {
 #[test]
 fn a_rule_is_in_the_brief_for_any_task_and_a_fact_about_another_crate_is_not() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         write_mem(
             &f,
             "never-force",
@@ -146,7 +146,7 @@ fn a_rule_is_in_the_brief_for_any_task_and_a_fact_about_another_crate_is_not() {
 #[test]
 fn a_tasks_dead_end_is_its_first_recall_hit() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         write_mem(
             &f,
             "memory-store",
@@ -194,7 +194,7 @@ fn a_tasks_dead_end_is_its_first_recall_hit() {
 #[test]
 fn an_episodic_hit_has_no_authority_and_is_not_in_the_brief() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let search = Fake {
             files: Vec::new(),
             episodic: vec![(
@@ -233,7 +233,7 @@ fn an_episodic_hit_has_no_authority_and_is_not_in_the_brief() {
 #[test]
 fn a_description_query_finds_the_entity_by_its_alias() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         f.db.write(user(), |tx| {
             let caller = norn::lifecycle::caller_of(tx);
             entity_write(
@@ -277,7 +277,7 @@ fn a_description_query_finds_the_entity_by_its_alias() {
 #[test]
 fn a_forgotten_memory_is_not_recalled() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let id = write_mem(
             &f,
             "old-fact",
@@ -317,7 +317,7 @@ fn a_forgotten_memory_is_not_recalled() {
 #[test]
 fn a_captured_candidate_is_not_recalled_before_it_is_confirmed() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let id =
             f.db.write(user(), |tx| {
                 let caller = norn::lifecycle::caller_of(tx);
@@ -363,9 +363,9 @@ fn a_captured_candidate_is_not_recalled_before_it_is_confirmed() {
 #[test]
 fn a_hit_by_hrafn_alone_is_mapped_back_to_its_record_through_the_mirror() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let text = "---\nname: slow-link\ndescription: The desktop link is slow\nmetadata:\n  node_type: memory\n  type: reference\n---\nBuilds travel over a slow link to the desktop.\n";
-        let p = put(&f, "kb/memory/slow-link.md", text);
+        let p = put(&f, "kb/memory/slow-link.md", text).await;
         crate::records::adopt::adopt(
             f.mirrors.lane(),
             &f.db,
@@ -390,9 +390,9 @@ fn a_hit_by_hrafn_alone_is_mapped_back_to_its_record_through_the_mirror() {
 #[test]
 fn research_recall_ranks_findings_with_grade_and_source() {
     saman::block_on_current(async move {
-        let f = fix();
+        let f = fixed().await;
         let text = "# A study\n\n1. Keyword search wins on exact names [S1].\n2. Vectors win on descriptions [S2].\n\n## Sources\n\n- S1 https://example.org/one\n- S2 https://example.org/two (snippets)\n";
-        let p = put(&f, "docs/research/drgnx/2026-11-28-a.md", text);
+        let p = put(&f, "docs/research/drgnx/2026-11-28-a.md", text).await;
         crate::records::adopt::adopt(
             f.mirrors.lane(),
             &f.db,

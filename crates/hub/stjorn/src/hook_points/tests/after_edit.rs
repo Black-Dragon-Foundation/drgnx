@@ -49,8 +49,7 @@ pub(super) struct Rig {
 
 pub(super) async fn rig(approved: &[&str]) -> Rig {
     let dir = tempfile::tempdir().unwrap();
-    let (store, db) = crate::runtime_db::open(dir.path()).unwrap();
-    let (decisions, kept) = vitni::decisions_db::open(dir.path()).unwrap();
+    let (store, db, decisions, kept) = super::open_dbs(dir.path()).await;
     let settings = Arc::new(Settings::new());
     settings.open(dir.path().to_path_buf(), db.clone());
     settings.keep_overrides(kept.clone());
