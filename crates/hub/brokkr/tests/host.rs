@@ -123,6 +123,51 @@ fn load(b: &saman::Blocking, host: &Host, name: &str) -> Plugin {
     host.load(b, &i, i.hash).unwrap()
 }
 
+/// F with the token on a blocking thread of the CPU class, off the runtime's workers: a load compiles wasm.
+async fn off<T: Send + 'static>(f: impl FnOnce(&saman::Blocking) -> T + Send + 'static) -> T {
+    saman::blocking::CPU
+        .run("brokkr-test-load", f)
+        .await
+        .unwrap()
+}
+
+/// [`load`] from the runtime: on a blocking thread.
+async fn loaded(host: &Arc<Host>, name: &'static str) -> Plugin {
+    let host = host.clone();
+    off(move |b| load(b, &host, name)).await
+}
+
+/// The fixture NAME installed again under ROOT as NEW ([`renamed`]) and loaded, from the runtime.
+async fn renamed_loaded(
+    host: &Arc<Host>,
+    name: &'static str,
+    new: &'static str,
+    root: &Path,
+) -> Plugin {
+    let (host, root) = (host.clone(), root.to_path_buf());
+    off(move |b| {
+        let i = renamed(b, name, new, &root);
+        host.load(b, &i, i.hash).unwrap()
+    })
+    .await
+}
+
+/// [`text_plugin`] loaded, from the runtime: the load's result.
+async fn text_loaded(
+    host: &Arc<Host>,
+    root: &Path,
+    name: &'static str,
+    handles: u32,
+    extra: &'static str,
+) -> Result<Plugin, HostError> {
+    let (host, root) = (host.clone(), root.to_path_buf());
+    off(move |b| {
+        let i = text_plugin(b, &root, name, handles, extra);
+        host.load(b, &i, i.hash)
+    })
+    .await
+}
+
 /// The fixture `name` installed again under `root` as `new`: a second plugin with the same code.
 fn renamed(b: &saman::Blocking, name: &str, new: &str, root: &Path) -> Installed {
     let from = fixture(name);
@@ -221,7 +266,7 @@ async fn running(host: &Arc<Host>, n: usize) {
 fn echo_ability_round_trips() {
     saman::Executor::new(2).unwrap().block_on(async {
         let host = host();
-        let p = load(&host, "echo-ability");
+        let p = loaded(&host, "echo-ability").await;
         let args = json!({"a": [1, "two", {"three": null}], "b": "é"});
         let got = host.call_ability(&p, "echo", args.clone(), io()).await;
         assert_eq!(got, Ok(args));
@@ -247,9 +292,13 @@ fn every_fixture_that_needs_only_the_provided_interfaces_loads() {
             "fs-importer",
             "http-ability",
         ] {
-            let i = installed(name);
-            host.load(&i, i.hash)
-                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let h = host.clone();
+            off(move |b| {
+                let i = installed(b, name);
+                h.load(b, &i, i.hash)
+            })
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
         }
     });
 }
@@ -259,7 +308,7 @@ fn every_fixture_that_needs_only_the_provided_interfaces_loads() {
 fn a_spinning_hook_is_stopped_at_its_deadline() {
     saman::Executor::new(2).unwrap().block_on(async {
         let host = host();
-        let p = load(&host, "slow-hook");
+        let p = loaded(&host, "slow-hook").await;
         let got = host
             .run_hook(
                 &p,
@@ -271,7 +320,7 @@ fn a_spinning_hook_is_stopped_at_its_deadline() {
             .await;
         assert_eq!(got, Err(CallError::Timeout));
         // the host goes on
-        let deny = load(&host, "deny-rm-hook");
+        let deny = loaded(&host, "deny-rm-hook").await;
         let v = host
             .run_hook(
                 &deny,
@@ -290,7 +339,7 @@ fn a_spinning_hook_is_stopped_at_its_deadline() {
 fn a_trap_is_trap_not_panic() {
     saman::Executor::new(2).unwrap().block_on(async {
         let host = host();
-        let p = load(&host, "trap-hook");
+        let p = loaded(&host, "trap-hook").await;
         let got = host
             .run_hook(
                 &p,
@@ -322,7 +371,7 @@ fn a_trap_is_trap_not_panic() {
 fn memory_over_the_limit_traps() {
     saman::Executor::new(2).unwrap().block_on(async {
         let host = host();
-        let p = load(&host, "big-alloc");
+        let p = loaded(&host, "big-alloc").await;
         let small = host
             .call_ability(&p, "alloc", json!({"mib": 8}), io())
             .await;
@@ -339,7 +388,7 @@ fn memory_over_the_limit_traps() {
 fn http_to_an_undeclared_host_is_refused_before_io() {
     saman::Executor::new(2).unwrap().block_on(async {
         let host = host();
-        let p = load(&host, "http-ability");
+        let p = loaded(&host, "http-ability").await;
         let t = TestIo::new(&[], 2);
         for (url, why) in [
             (
@@ -411,7 +460,7 @@ fn http_to_an_undeclared_host_is_refused_before_io() {
 fn refused_headers_never_leave() {
     saman::Executor::new(2).unwrap().block_on(async {
         let host = host();
-        let p = load(&host, "http-ability");
+        let p = loaded(&host, "http-ability").await;
         let t = TestIo::new(&[], 2);
         let mut bad: Vec<(String, String)> = REFUSED_HEADERS
             .iter()
@@ -442,7 +491,7 @@ fn refused_headers_never_leave() {
 fn http_bodies_are_capped_at_1_mib() {
     saman::Executor::new(2).unwrap().block_on(async {
     let host = host();
-    let p = load(&host, "http-ability");
+    let p = loaded(&host, "http-ability").await;
     let t = TestIo::new(&[], 2);
     let big =
         json!({"url": "https://api.example.com/", "method": "post", "body_bytes": (1 << 20) + 1});
@@ -469,7 +518,7 @@ fn http_bodies_are_capped_at_1_mib() {
 fn json_over_256_kib_is_refused_both_ways() {
     saman::Executor::new(2).unwrap().block_on(async {
         let host = host();
-        let echo = load(&host, "echo-ability");
+        let echo = loaded(&host, "echo-ability").await;
         let big = json!({"s": "a".repeat(MAX_JSON_BYTES)});
         let got = host.call_ability(&echo, "echo", big, io()).await;
         assert!(
@@ -477,7 +526,7 @@ fn json_over_256_kib_is_refused_both_ways() {
             "{got:?}"
         );
         let input = json!({"s": "a".repeat(MAX_JSON_BYTES)});
-        let deny = load(&host, "deny-rm-hook");
+        let deny = loaded(&host, "deny-rm-hook").await;
         let got = host
             .run_hook(
                 &deny,
@@ -492,7 +541,7 @@ fn json_over_256_kib_is_refused_both_ways() {
             "{got:?}"
         );
         // a reply of 300 KiB makes a result past the cap
-        let p = load(&host, "http-ability");
+        let p = loaded(&host, "http-ability").await;
         let got = fetch(
             &host,
             &p,
@@ -513,9 +562,8 @@ fn kv_is_per_plugin() {
     saman::Executor::new(2).unwrap().block_on(async {
         let tmp = tempfile::tempdir().unwrap();
         let host = host();
-        let a = load(&host, "http-ability");
-        let i = renamed("http-ability", "http-ability-b", tmp.path());
-        let b = host.load(&i, i.hash).unwrap();
+        let a = loaded(&host, "http-ability").await;
+        let b = renamed_loaded(&host, "http-ability", "http-ability-b", tmp.path()).await;
         let t = TestIo::new(&["http-ability", "http-ability-b"], 2);
         let put = json!({"op": "put", "key": "k", "value": "from a"});
         assert_eq!(
@@ -539,7 +587,7 @@ fn kv_is_per_plugin() {
 fn kv_writes_per_call_are_capped() {
     saman::Executor::new(2).unwrap().block_on(async {
         let host = host();
-        let p = load(&host, "http-ability");
+        let p = loaded(&host, "http-ability").await;
         let t = TestIo::new(&["http-ability"], 2);
         let many = json!({"op": "put", "key": "k", "value": "v", "repeat": 70});
         let got = host.call_ability(&p, "kv", many, t.clone()).await.unwrap();
@@ -565,7 +613,7 @@ fn kv_writes_per_call_are_capped() {
 fn log_and_stdout_share_64_kib() {
     saman::Executor::new(2).unwrap().block_on(async {
         let host = host();
-        let p = load(&host, "http-ability");
+        let p = loaded(&host, "http-ability").await;
         let t = TestIo::new(&[], 2);
         let small = json!({"log_bytes": 10});
         assert!(
@@ -601,12 +649,12 @@ fn log_and_stdout_share_64_kib() {
 // Pattern C (handshake).
 #[test]
 fn a_hash_mismatch_never_instantiates() {
-    saman::Executor::new(2).unwrap().block_on(async {
+    saman::entry(|b| {
         let tmp = tempfile::tempdir().unwrap();
         let host = host();
-        let i = renamed("echo-ability", "echo-copy", tmp.path());
+        let i = renamed(b, "echo-ability", "echo-copy", tmp.path());
         assert!(matches!(
-            host.load(&i, [0; 32]),
+            host.load(b, &i, [0; 32]),
             Err(HostError::NotApproved(_))
         ));
         // the code swapped on disk after the scan, approved hash in hand
@@ -615,13 +663,13 @@ fn a_hash_mismatch_never_instantiates() {
             i.dir.join("plugin.wasm"),
         )
         .unwrap();
-        let got = host.load(&i, i.hash);
+        let got = host.load(b, &i, i.hash);
         assert!(
             matches!(&got, Err(HostError::NotApproved(m)) if m.contains("changed on disk")),
             "{got:?}"
         );
         // the manifest swapped: one more host
-        let j = renamed("http-ability", "http-copy", tmp.path());
+        let j = renamed(b, "http-ability", "http-copy", tmp.path());
         let wider = eitri::read_string(&j.dir.join("plugin.json"), MANIFEST_CAP)
             .unwrap()
             .replace(
@@ -630,10 +678,11 @@ fn a_hash_mismatch_never_instantiates() {
             );
         eitri::replace_file(&j.dir.join("plugin.json"), wider.as_bytes()).unwrap();
         assert!(matches!(
-            host.load(&j, j.hash),
+            host.load(b, &j, j.hash),
             Err(HostError::NotApproved(_))
         ));
-    });
+    })
+    .unwrap();
 }
 
 // Pattern C (handshake): two calls are admitted, then the third waits for a permit until its deadline.
@@ -641,7 +690,7 @@ fn a_hash_mismatch_never_instantiates() {
 fn two_calls_of_one_plugin_a_third_is_busy_after_its_queue_deadline() {
     saman::Executor::new(2).unwrap().block_on(async {
         let host = host();
-        let p = load(&host, "slow-hook");
+        let p = loaded(&host, "slow-hook").await;
         let (a, b) = (spin(&host, &p, 3), spin(&host, &p, 3));
         running(&host, 2).await;
         let third = host
@@ -678,11 +727,9 @@ fn the_global_cap_holds_across_plugins() {
     saman::Executor::new(2).unwrap().block_on(async {
         let tmp = tempfile::tempdir().unwrap();
         let host = host();
-        let a = load(&host, "slow-hook");
-        let ib = renamed("slow-hook", "slow-b", tmp.path());
-        let b = host.load(&ib, ib.hash).unwrap();
-        let ic = renamed("slow-hook", "slow-c", tmp.path());
-        let c = host.load(&ic, ic.hash).unwrap();
+        let a = loaded(&host, "slow-hook").await;
+        let b = renamed_loaded(&host, "slow-hook", "slow-b", tmp.path()).await;
+        let c = renamed_loaded(&host, "slow-hook", "slow-c", tmp.path()).await;
         let calls = [
             spin(&host, &a, 3),
             spin(&host, &a, 3),
@@ -712,7 +759,7 @@ fn the_global_cap_holds_across_plugins() {
 fn two_spinning_hooks_leave_the_hub_responsive() {
     saman::Executor::new(2).unwrap().block_on(async {
         let host = host();
-        let p = load(&host, "slow-hook");
+        let p = loaded(&host, "slow-hook").await;
         let (a, b) = (spin(&host, &p, 3), spin(&host, &p, 3));
         running(&host, 2).await;
         saman::spawn("yielder", async {
@@ -736,7 +783,7 @@ fn two_spinning_hooks_leave_the_hub_responsive() {
 fn a_filesystem_import_finds_no_directory() {
     saman::Executor::new(2).unwrap().block_on(async {
         let host = host();
-        let p = load(&host, "fs-importer");
+        let p = loaded(&host, "fs-importer").await;
         let got = host.call_ability(&p, "probe", json!({}), io()).await;
         assert_eq!(
             got,
@@ -779,8 +826,9 @@ fn a_disabled_proposal_fails_to_load() {
     saman::Executor::new(2).unwrap().block_on(async {
         let tmp = tempfile::tempdir().unwrap();
         let host = host();
-        let plain = text_plugin(tmp.path(), "plain", 0, "");
-        let p = host.load(&plain, plain.hash).unwrap();
+        let p = text_loaded(&host, tmp.path(), "plain", 0, "")
+            .await
+            .unwrap();
         assert_eq!(
             host.call_ability(&p, "echo", json!({}), io()).await,
             Ok(json!({}))
@@ -790,9 +838,8 @@ fn a_disabled_proposal_fails_to_load() {
             ("memory64", "(core module (memory i64 1))"),
             ("multi-memory", "(core module (memory 1) (memory 1))"),
         ] {
-            let i = text_plugin(tmp.path(), name, 0, module);
             // the same component as `plain` but for one module the engine refuses
-            let got = host.load(&i, i.hash);
+            let got = text_loaded(&host, tmp.path(), name, 0, module).await;
             assert!(
                 matches!(&got, Err(HostError::Invalid(_))),
                 "{name}: {got:?}"
@@ -807,14 +854,16 @@ fn too_many_handles_trap() {
     saman::Executor::new(2).unwrap().block_on(async {
         let tmp = tempfile::tempdir().unwrap();
         let host = host();
-        let under = text_plugin(tmp.path(), "handles-990", 990, "");
-        let p = host.load(&under, under.hash).unwrap();
+        let p = text_loaded(&host, tmp.path(), "handles-990", 990, "")
+            .await
+            .unwrap();
         assert_eq!(
             host.call_ability(&p, "echo", json!({}), io()).await,
             Ok(json!({}))
         );
-        let over = text_plugin(tmp.path(), "handles-1001", 1001, "");
-        let p = host.load(&over, over.hash).unwrap();
+        let p = text_loaded(&host, tmp.path(), "handles-1001", 1001, "")
+            .await
+            .unwrap();
         let got = host.call_ability(&p, "echo", json!({}), io()).await;
         assert!(matches!(got, Err(CallError::Trap(_))), "{got:?}");
     });
@@ -877,7 +926,7 @@ fn fault_child() -> ! {
     let rt = saman::Executor::new(2).unwrap();
     rt.block_on(async {
         let host = host();
-        let p = load(&host, "echo-ability");
+        let p = loaded(&host, "echo-ability").await;
         host.call_ability(&p, "echo", json!({}), io())
             .await
             .unwrap();
@@ -889,7 +938,7 @@ fn fault_child() -> ! {
 
 /// A plugin whose `call` reads past its one page of memory: a hardware fault wasmtime turns into a trap.
 #[cfg(target_os = "macos")]
-fn fault_plugin(root: &Path) -> Installed {
+fn fault_plugin(b: &saman::Blocking, root: &Path) -> Installed {
     let text = r#"(component
   (core module $m
     (memory (export "mem") 1)
@@ -906,7 +955,7 @@ fn fault_plugin(root: &Path) -> Installed {
         {"name": "echo", "description": "Faults.", "input_schema": {"type": "object"}}]});
     eitri::replace_file(&dir.join("plugin.json"), manifest.to_string().as_bytes()).unwrap();
     eitri::replace_file(&dir.join("plugin.wasm"), &wat::parse_str(text).unwrap()).unwrap();
-    find(root, "fault")
+    find(b, root, "fault")
 }
 
 // Pattern C (handshake), macOS: a signal the hub handles (SIGCHLD under tokio, in the lib's tests that run children)
@@ -918,20 +967,24 @@ fn fault_plugin(root: &Path) -> Installed {
 #[cfg(target_os = "macos")]
 #[test]
 fn a_handled_signal_on_any_thread_leaves_the_host_running() {
-    if std::env::var_os("BROKKR_SIGNAL_CHILD").is_some() {
-        signal_child();
-    }
-    let out = run_self(
-        "a_handled_signal_on_any_thread_leaves_the_host_running",
-        "BROKKR_SIGNAL_CHILD",
-    );
-    assert_eq!(
-        out.status.code(),
-        Some(42),
-        "{:?}\n{}",
-        out.status,
-        out.stderr_text()
-    );
+    saman::entry(|b| {
+        if std::env::var_os("BROKKR_SIGNAL_CHILD").is_some() {
+            signal_child();
+        }
+        let out = run_self(
+            b,
+            "a_handled_signal_on_any_thread_leaves_the_host_running",
+            "BROKKR_SIGNAL_CHILD",
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(42),
+            "{:?}\n{}",
+            out.status,
+            out.stderr_text()
+        );
+    })
+    .unwrap();
 }
 
 #[cfg(target_os = "macos")]
@@ -949,8 +1002,13 @@ fn signal_child() -> ! {
     let rt = saman::Executor::new(2).unwrap();
     rt.block_on(async {
         let host = host();
-        let f = fault_plugin(tmp.path());
-        let p = host.load(&f, f.hash).unwrap();
+        let (h, root) = (host.clone(), tmp.path().to_path_buf());
+        let p = off(move |b| {
+            let f = fault_plugin(b, &root);
+            h.load(b, &f, f.hash)
+        })
+        .await
+        .unwrap();
         let got = host.call_ability(&p, "echo", json!({}), io()).await;
         assert!(matches!(got, Err(CallError::Trap(_))), "{got:?}");
         // SAFETY: a handler that only counts, then one SIGUSR1 to each thread of this process but this one
