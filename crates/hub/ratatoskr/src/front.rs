@@ -152,9 +152,8 @@ impl Front {
         coord_db: norn::store::CoordDb,
     ) -> Front {
         let bus = straumr::Bus::new(straumr::Limits::default());
-        // lenient, for this reason: a test's front serves no hub, so no owner of its tree outlives the test or needs the
-        // stop's order; a live owner at its end is logged as an error
-        let tree = saman::tree::Tree::new("test-front", saman::tree::Mode::InOrder);
+        // strict: a live owner of this tree at its end fails the test (a test that needs one past its end ends it)
+        let tree = saman::tree::Tree::strict("test-front", saman::tree::Mode::InOrder);
         Front::with_graph(cap, socket, work_db, coord_db, None, bus, tree)
     }
 
