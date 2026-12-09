@@ -5,11 +5,14 @@
 //! 1. a rule that has a clippy fix of its own (`Rule::clippy_fix`) first gets `cargo clippy --fix`;
 //! 2. a round runs `cargo clippy --message-format=json` with the rules' lints at `warn`, hands each diagnostic to its
 //!    rule, applies the edits that do not overlap, and checks the tree again;
-//! 3. an edit that a later check shows to break the build is reverted and reported; a span from a macro expansion is
-//!    reported, never edited; code that this target does not compile is listed in the report (it never has a diagnostic);
+//! 3. a group that a later check shows to break the build is reverted and reported, never the whole round: a group
+//!    with an edit at the error, or, when no edit is at it, the one group that a search by halves finds ([`search`]);
+//!    a span from a macro expansion is reported, never edited; code that this target does not compile is listed in the
+//!    report (it never has a diagnostic);
 //! 4. an error that no rule handles, in a file with an error that a rule handles, is a follow-on (rustc reads the
 //!    arguments of a call that lacks one as shifted): it neither stops the run nor counts as broken while its file has
-//!    a rule error; once that file has none, an error still there is the round's, and the round is reverted;
+//!    a rule error; once that file has none, an error still there is judged as any other (3): the group that makes it
+//!    is reverted; when no group makes it (it is there with every group left out), the edits stay and it is reported;
 //! 5. rounds go on until one applies nothing, at most [`MAX_ROUNDS`]; then `cargo fmt` runs on the changed packages.
 //!
 //! The report is `target/fix-report.json` under the root, and text on stdout: each follow-on with its verdict, and every
@@ -318,14 +321,17 @@ pub struct Source {
 pub struct Tree<'a> {
     b: &'a saman::Blocking,
     files: Vec<PathBuf>,
+    /// The folder of each package.
+    dirs: Vec<PathBuf>,
     read: std::cell::RefCell<BTreeMap<PathBuf, std::rc::Rc<Source>>>,
 }
 
 impl<'a> Tree<'a> {
-    fn new(b: &'a saman::Blocking, files: Vec<PathBuf>) -> Tree<'a> {
+    fn new(b: &'a saman::Blocking, files: Vec<PathBuf>, dirs: Vec<PathBuf>) -> Tree<'a> {
         Tree {
             b,
             files,
+            dirs,
             read: std::cell::RefCell::default(),
         }
     }
@@ -333,6 +339,15 @@ impl<'a> Tree<'a> {
     /// Every file of the tree (absolute paths).
     pub fn files(&self) -> &[PathBuf] {
         &self.files
+    }
+
+    /// The folder of the deepest package that holds FILE.
+    pub fn package_dir(&self, file: &Path) -> Option<&Path> {
+        self.dirs
+            .iter()
+            .filter(|d| file.starts_with(d))
+            .max_by_key(|d| d.components().count())
+            .map(PathBuf::as_path)
     }
 
     /// The file at PATH, read on the first ask.
@@ -456,7 +471,7 @@ fn fit(groups: Vec<Group>) -> Vec<Group> {
 fn write_groups(
     b: &saman::Blocking,
     before: &BTreeMap<PathBuf, String>,
-    groups: &[Group],
+    groups: &[&Group],
 ) -> villa::Result<Vec<Vec<std::ops::Range<usize>>>> {
     let mut by_file: BTreeMap<&Path, Vec<(usize, usize)>> = BTreeMap::new();
     for file in before.keys() {
@@ -493,6 +508,67 @@ fn write_groups(
             .map_err(|e| villa::Error::from(e).with_detail(file.display().to_string()))?;
     }
     Ok(placed)
+}
+
+/// What a search by halves needs to write the tree and check it.
+struct Search<'a> {
+    b: &'a saman::Blocking,
+    root: &'a Path,
+    packages: &'a [String],
+    flags: &'a [String],
+    pkgs: &'a [Package],
+    before: &'a BTreeMap<PathBuf, String>,
+}
+
+/// The name of the deepest package of PKGS that holds FILE.
+fn package_of<'p>(pkgs: &'p [Package], file: &Path) -> Option<&'p str> {
+    pkgs.iter()
+        .filter(|p| file.starts_with(&p.dir))
+        .max_by_key(|p| p.dir.components().count())
+        .map(|p| p.name.as_str())
+}
+
+/// The group of GROUPS that makes the error TARGET (its file and message), where no edit is at the error: the suspects
+/// are the groups that edit the error's package first, then the others; a check runs with the first half of the
+/// suspects left out, and the half the error goes with is split again, until one is left. None when the error is still
+/// there with every group left out (it is not the edits'). The files are left as the last check wrote them.
+fn search(
+    s: &Search<'_>,
+    groups: &[Group],
+    target: &(PathBuf, String),
+) -> villa::Result<Option<usize>> {
+    let home = package_of(s.pkgs, &target.0);
+    let in_home = |g: &Group| {
+        g.edits
+            .iter()
+            .any(|e| home.is_some() && package_of(s.pkgs, &e.file) == home)
+    };
+    let mut suspects: Vec<usize> = (0..groups.len()).filter(|&i| in_home(&groups[i])).collect();
+    suspects.extend((0..groups.len()).filter(|&i| !in_home(&groups[i])));
+    // whether the error is there with the groups of OUT left out
+    let still = |out: &[usize]| -> villa::Result<bool> {
+        let trial: Vec<&Group> = (0..groups.len())
+            .filter(|i| !out.contains(i))
+            .map(|i| &groups[i])
+            .collect();
+        write_groups(s.b, s.before, &trial)?;
+        let diags = check(s.b, s.root, s.packages, s.flags)?;
+        Ok(diags
+            .iter()
+            .any(|d| d.is_error() && d.file == target.0 && d.message == target.1))
+    };
+    if suspects.is_empty() || still(&suspects)? {
+        return Ok(None);
+    }
+    while suspects.len() > 1 {
+        let (first, rest) = suspects.split_at(suspects.len() / 2);
+        suspects = if still(first)? {
+            rest.to_vec()
+        } else {
+            first.to_vec()
+        };
+    }
+    Ok(suspects.first().copied())
 }
 
 /// Run the RULES over the workspace at ROOT, in PACKAGES (all of them when empty). See the module's text.
@@ -541,7 +617,11 @@ pub fn run_with(
     for round in 1..=MAX_ROUNDS + 1 {
         report.rounds = round.min(MAX_ROUNDS);
         let mut left = Vec::new();
-        let tree = Tree::new(b, files.clone());
+        let tree = Tree::new(
+            b,
+            files.clone(),
+            pkgs.iter().map(|p| p.dir.clone()).collect(),
+        );
         let groups: Vec<Group> = groups_of(&tree, rules, root, &diags, &mut left)?
             .into_iter()
             .filter(|g| !rejected.contains(&g.key()))
@@ -575,7 +655,7 @@ pub fn run_with(
         }
         let mut kept = groups;
         loop {
-            let placed = write_groups(b, &before, &kept)?;
+            let placed = write_groups(b, &before, &kept.iter().collect::<Vec<_>>())?;
             diags = check(b, root, packages, &flags)?;
             // a follow-on waits for its file's rule errors; once they are fixed, an error still there is the round's
             let (follow, broken) = unwanted(&diags, &wanted);
@@ -588,27 +668,63 @@ pub fn run_with(
                 }
                 break;
             };
-            // the groups with an edit at an error's span broke it; when no edit is at one, the whole round did
-            let at_error: Vec<bool> = kept
+            // a group with an edit at an error's span broke it: that group goes
+            let at_error: Vec<Option<&Diag>> = kept
                 .iter()
                 .zip(&placed)
                 .map(|(g, ranges)| {
-                    g.edits.iter().zip(ranges).any(|(e, r)| {
+                    g.edits.iter().zip(ranges).find_map(|(e, r)| {
                         broken
                             .iter()
-                            .any(|d| d.file == e.file && meets(r, &(d.byte_start..d.byte_end)))
+                            .copied()
+                            .find(|d| d.file == e.file && meets(r, &(d.byte_start..d.byte_end)))
                     })
                 })
                 .collect();
-            let any_at_error = at_error.iter().any(|bad| *bad);
-            let why = format!("the edit breaks the build: {}", first.message);
-            let mut next = Vec::new();
-            for (g, bad) in kept.into_iter().zip(at_error) {
-                if bad || !any_at_error {
-                    rejected.insert(g.key());
+            let bad: Vec<(usize, String)> = if at_error.iter().any(Option::is_some) {
+                at_error
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, d)| d.map(|d| (i, d.message.clone())))
+                    .collect()
+            } else {
+                // no edit is at the error: search the groups by halves, never revert the round
+                let target = (first.file.clone(), first.message.clone());
+                let culprit = search(
+                    &Search {
+                        b,
+                        root,
+                        packages,
+                        flags: &flags,
+                        pkgs: &pkgs,
+                        before: &before,
+                    },
+                    &kept,
+                    &target,
+                )?;
+                culprit.map_or_else(Vec::new, |i| vec![(i, target.1.clone())])
+            };
+            if bad.is_empty() {
+                // no group carries it: the error is not the edits' (a search that cannot place it keeps them all)
+                for g in &kept {
                     report
-                        .left
-                        .push((g.rule.into(), relative(root, &g.file), g.line, why.clone()));
+                        .applied
+                        .push((g.rule.into(), relative(root, &g.file), g.line));
+                }
+                write_groups(b, &before, &kept.iter().collect::<Vec<_>>())?;
+                diags = check(b, root, packages, &flags)?;
+                break;
+            }
+            let mut next = Vec::new();
+            for (i, g) in kept.into_iter().enumerate() {
+                if let Some((_, message)) = bad.iter().find(|(at, _)| *at == i) {
+                    rejected.insert(g.key());
+                    report.left.push((
+                        g.rule.into(),
+                        relative(root, &g.file),
+                        g.line,
+                        format!("the edit breaks the build: {message}"),
+                    ));
                 } else {
                     next.push(g);
                 }

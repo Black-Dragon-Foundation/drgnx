@@ -57,6 +57,53 @@ impl Rule for Rename {
     }
 }
 
+/// [`Rename`], and a site under the comment "also renames `helper`" renames the function `helper` of its file too:
+/// an edit that breaks another crate where no edit is.
+struct RenameHelper;
+
+impl Rule for RenameHelper {
+    fn name(&self) -> &'static str {
+        "rename"
+    }
+
+    fn lints(&self) -> &[&'static str] {
+        &["clippy::disallowed_names"]
+    }
+
+    fn clippy_fix(&self) -> bool {
+        false
+    }
+
+    fn edits(
+        &self,
+        d: &Diag,
+        all: &[Diag],
+        file: &syn::File,
+        text: &str,
+        tree: &super::Tree<'_>,
+    ) -> Outcome {
+        let Outcome::Edit(mut edits) = Rename.edits(d, all, file, text, tree) else {
+            return Outcome::Skip;
+        };
+        let above = text[..d.byte_start]
+            .lines()
+            .rev()
+            .nth(1)
+            .unwrap_or_default();
+        if above.contains("also renames `helper`")
+            && let Some(at) = text.find("fn helper(")
+        {
+            let start = at + "fn ".len();
+            edits.push(Edit {
+                file: d.file.clone(),
+                range: start..start + "helper".len(),
+                text: "helper_gone".into(),
+            });
+        }
+        Outcome::Edit(edits)
+    }
+}
+
 /// The folder of a case: `engine/NAME` for a bare name, else the given path under `tests/fix` (`blocking/NAME`).
 fn case_dir(case: &str) -> PathBuf {
     let rel = if case.contains('/') {
@@ -110,6 +157,31 @@ fn the_engine_rewrites_each_reported_span() {
 }
 
 #[test]
+fn an_error_that_no_edit_meets_reverts_one_group_not_the_round() {
+    let dir = copy_case("unplaced");
+    let report = run(&[&RenameHelper], dir.path(), &[]).unwrap();
+    let case = case_dir("unplaced");
+    assert_eq!(
+        read(&dir.path().join("fixa/src/lib.rs")),
+        read(&case.join("fixa.rs.expected"))
+    );
+    assert_eq!(
+        read(&dir.path().join("fixb/src/lib.rs")),
+        read(&case.join("fixb.rs.expected"))
+    );
+    assert_eq!(report.applied.len(), 2, "{report:?}");
+    assert_eq!(report.left.len(), 1, "{report:?}");
+    let (_, file, line, why) = &report.left[0];
+    assert_eq!(
+        (file.as_path(), *line),
+        (Path::new("fixa/src/lib.rs"), 9),
+        "{report:?}"
+    );
+    assert!(why.contains("helper"), "{why}");
+    assert!(report.errors.is_empty(), "{report:?}");
+}
+
+#[test]
 fn a_second_run_changes_nothing() {
     let dir = copy_case("basic");
     run(&[&Rename], dir.path(), &[]).unwrap();
@@ -144,7 +216,7 @@ fn a_span_from_a_macro_is_reported_not_rewritten() {
     assert!(diags[0].from_macro, "{diags:?}");
     let mut left = Vec::new();
     let groups = saman::entry(|b| {
-        let tree = super::Tree::new(b, Vec::new());
+        let tree = super::Tree::new(b, Vec::new(), Vec::new());
         super::groups_of(&tree, &[&Rename], root, &diags, &mut left)
     })
     .unwrap()
@@ -239,10 +311,16 @@ fn an_error_that_comes_from_the_missing_token_goes_with_it() {
 #[test]
 fn an_error_of_its_own_in_a_fixed_file_is_reported_at_the_end() {
     let (text, report) = run_blocking("blocking/follow_on_real");
-    let input = read(&case_dir("blocking/follow_on_real").join("in/src/lib.rs"));
-    assert_eq!(text, input, "the round that left the error is reverted");
+    // the search by halves shows that no group makes the error: the token's edits stay, and the error is reported
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/follow_on_real")),
+        "{text}"
+    );
     let own = |file: &Path, line: usize, message: &str| {
-        file == Path::new("src/lib.rs") && line == 27 && message.contains("mismatched types")
+        file == Path::new("src/lib.rs")
+            && (27..=32).contains(&line)
+            && message.contains("mismatched types")
     };
     assert!(
         report.errors.iter().any(|(f, l, m)| own(f, *l, m)),
@@ -283,6 +361,48 @@ fn a_trait_method_takes_the_token_in_its_declaration_and_every_impl_at_once() {
     let fixed = read(&dir.path().join("src/fixed.rs"));
     let want = read(&case_dir("blocking/trait_unit").join("fixed.rs.expected"));
     assert_eq!(squash(&fixed), squash(&want), "{fixed}");
+    assert!(report.left.is_empty(), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+}
+
+#[test]
+fn an_async_caller_of_our_own_function_runs_it_on_the_class_it_reaches_or_is_reported() {
+    let (text, report) = run_blocking("blocking/async_own");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/async_own")),
+        "{text}"
+    );
+    // never an invented async name
+    assert!(!text.contains("_async"), "{text}");
+    assert_eq!(report.left.len(), 1, "{report:?}");
+    assert!(
+        report.left[0].3.contains("`quiet`") && report.left[0].3.contains("no helper"),
+        "{report:?}"
+    );
+    assert_eq!(report.errors.len(), 1, "{report:?}");
+}
+
+#[test]
+fn a_path_form_method_call_takes_the_token_after_its_receiver() {
+    let (text, report) = run_blocking("blocking/path_call");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/path_call")),
+        "{text}"
+    );
+    assert!(report.left.is_empty(), "{report:?}");
+    assert!(report.errors.is_empty(), "{report:?}");
+}
+
+#[test]
+fn the_token_takes_a_free_name_when_b_is_taken() {
+    let (text, report) = run_blocking("blocking/name_clash");
+    assert_eq!(
+        squash(&text),
+        squash(&expected("blocking/name_clash")),
+        "{text}"
+    );
     assert!(report.left.is_empty(), "{report:?}");
     assert!(report.errors.is_empty(), "{report:?}");
 }

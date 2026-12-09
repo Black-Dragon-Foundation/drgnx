@@ -60,13 +60,20 @@ the edits that do not overlap and checks the tree again.
 - **Rounds.** One round: check, edit, check. The run ends when a round applies nothing, or after 8 rounds (run it again
   when a rule's fix goes up a call graph deeper than that). A rule that has a clippy fix of its own gets
   `cargo clippy --fix` before the first round. `cargo fmt` runs on the changed packages at the end.
-- **The tree always compiles.** An edit that makes a new compile error is reverted, with the others that share its span,
-  and goes into the report. A run on a tree that does not compile (apart from the errors a rule is made for) stops.
+- **The tree always compiles.** An edit that makes a new compile error is reverted, and goes into the report. A run on a
+  tree that does not compile (apart from the errors a rule is made for) stops. The revert is per group, never the
+  whole round:
+  - an error at a group's edit reverts that group;
+  - an error that no edit meets (a changed signature breaks a caller in another crate) is searched by halves: the
+    suspects are the groups of the error's crate first, then the others; the check runs with one half left out, and
+    the half that the error goes with is split again, until one group is left. That group is reverted and reported;
+    every other group stays. A search of N groups costs about log2(N) checks.
 - **Follow-ons.** An error that no rule handles, in a file that also has an error a rule handles, is a follow-on: rustc
   reads the arguments of `write(path, text)` as shifted when the token is missing, and gives an E0277 beside the E0061.
   A follow-on does not stop the run, and it is not counted against a round while its file has a rule error. When the
-  file has none left, the follow-on is judged again: if it is still there, the round broke the build and is reverted.
-  A follow-on is never accepted: the report gives each one with its verdict (`resolved` or `left`).
+  file has none left, the follow-on is judged again, as any error the edits may have made: the group that makes it is
+  reverted; when no group makes it (it is still there with every group left out), the edits stay. A follow-on is never
+  accepted: the report gives each one with its verdict (`resolved` or `left`), and an error left fails the command.
 - **One unit, one verdict.** The edits of one site apply together or not at all, in every file they touch. A trait
   method is one unit: when a rule changes the signature of an impl's method, the trait's declaration and every other
   impl of the method in the run's packages change in the same group. The fixer never edits an impl alone. The callers
@@ -81,6 +88,22 @@ the edits that do not overlap and checks the tree again.
 - **On the desktop.** `tooling/drgnx-check.sh WT tag=T fix=RULE` runs it in a check container on a clean, committed
   worktree, and the rewritten files come back like those of any run; the report is `.claude/tmp/check/T/fix-report.json`.
   `fix='RULE --dry-run'` changes nothing and gives the counts.
+- **The `blocking` rule's edits.** In sync code the call takes the token in scope; without one, the enclosing function
+  takes a parameter (a trait method as one unit, above), and its callers follow in the next round. Three cases are
+  decided as follows:
+  - **An async caller.** A helper that has an async form (`NAME_async`, or the form the concurrency page names, found
+    as a function of the workspace) becomes that form, awaited. The fixer never writes a name that does not exist.
+    A function of our own with no async form runs on a blocking class:
+    `saman::blocking::CLASS.run("NAME", move |b| NAME(b, …)).await?`, where the call was followed by `?` (the class
+    call adds one more `Result`). The class is taken from the helpers that the callee reaches (its body, and the
+    bodies of the functions it gives its token to, three calls deep): `eitri` is `FS`; git (`draugr::git`,
+    `git_program`, a `git` or `git_at` call, `gix`) is `GIT`; a store open (`urdr::open_store`, `Store::spawn`,
+    `rusqlite`) is `SQLITE`. No class, more than one class, or a call not followed by `?`: the site is reported.
+  - **A path-form call of a method** (`Trait::m(self, …)`, `Type::m(x, …)`). The token goes after the receiver, as in
+    the method's signature: `Git::blobs(self, b, root, paths)`.
+  - **A name that is taken.** The token's name is `b`, or the first of `b2`, `b3`, … that no parameter or binding of
+    the function already uses; the same for the closure of a root's `saman::entry` and of a class call. An unused
+    token is `_` and that name, and it loses the `_` when a call starts to use it.
 - **Rules.** `blocking` (the `&Blocking` token, [concurrency](concurrency.md)). A new rule is one file in
   `xtask/src/fix/rules/` and a fixture in `xtask/tests/fix/`; a rule never edits what it cannot prove, it reports.
 
