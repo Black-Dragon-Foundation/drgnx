@@ -590,7 +590,7 @@ struct Line {
     begun: stund::Instant,
     last: stund::Instant,
     scrub: Scrub,
-    lines: mpsc::Sender<(String, String)>,
+    lines: mpsc::Sender<Out>,
     written: bool,
 }
 
@@ -616,7 +616,10 @@ impl Line {
         self.line.insert("response".into(), Value::Object(response));
         let text = Value::Object(std::mem::take(&mut self.line)).to_string();
         // the receiver gone means the hub is stopping: nothing more is written
-        annall::done(self.lines.send(("llm.jsonl".into(), text)), "lines send");
+        annall::done(
+            self.lines.send(Out::Line("llm.jsonl".into(), text)),
+            "lines send",
+        );
     }
 }
 
@@ -1060,6 +1063,16 @@ mod tests {
         }
     }
 
+    /// The next line the recording's writer gets on RX: its stream and text (a manifest is passed over).
+    fn next_line(rx: &mpsc::Receiver<Out>) -> (String, String) {
+        loop {
+            match rx.recv().expect("the line is written") {
+                Out::Line(stream, text) => return (stream, text),
+                Out::Manifest(_) => {}
+            }
+        }
+    }
+
     // Pattern D (pure): the caps the commands set, and nothing wrong taken for a cap.
     #[test]
     fn caps_come_from_the_json_object_and_a_bad_one_is_none() {
@@ -1113,7 +1126,7 @@ mod tests {
         });
         x.chunk(sent + std::time::Duration::from_millis(250), b"data");
         x.end(sent + std::time::Duration::from_millis(300), End::Complete);
-        let (_, text) = rx.recv().expect("the line is written");
+        let (_, text) = next_line(&rx);
         let line: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(line["response"]["chunks"][0][0], 250, "{line}");
     }
@@ -1144,7 +1157,7 @@ mod tests {
         );
         x.chunk(sent + std::time::Duration::from_millis(1300), b"data");
         x.end(sent + std::time::Duration::from_millis(1400), End::Complete);
-        let (stream, text) = rx.recv().expect("the line is written");
+        let (stream, text) = next_line(&rx);
         assert_eq!(stream, "llm.jsonl");
         let line: Value = serde_json::from_str(&text).unwrap();
         assert!(line["t_ms"].as_u64().unwrap() >= 700, "{line}");
@@ -1187,7 +1200,7 @@ mod tests {
                 &line.to_string(),
                 crate::clock::real_now(),
             );
-            let (stream, text) = rx.recv().expect("the line is written");
+            let (stream, text) = next_line(&rx);
             assert_eq!(stream, "acp/1.jsonl");
             assert!(!text.contains(token), "{text}");
             let got: Value = serde_json::from_str(&text).unwrap();
