@@ -893,7 +893,7 @@ fn store_apply_runs_before_the_swap() {
     let applies: Vec<String> = fake
         .called()
         .into_iter()
-        .filter(|c| c.starts_with("apply"))
+        .filter(|c| c.starts_with("apply current"))
         .collect();
     assert_eq!(
         applies.last().map(String::as_str),
