@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+pub mod fixture;
 pub mod hold;
 pub mod proc;
 pub mod stall;
