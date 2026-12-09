@@ -161,6 +161,30 @@ mod tests {
         drop(hangs);
     }
 
+    // more changes than the channel holds, with the record thread held: no call waits for room (a full channel drops the
+    // request). The calls run on a thread so a call that waits fails the test instead of hanging it.
+    #[test]
+    fn a_full_record_channel_never_holds_the_control_thread() {
+        let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
+        let mut hangs = Hangs::with_sink(Vec::new(), move |_out| {
+            saman::delivered(hold_rx.recv(), "test: the hold");
+        });
+        let (done_tx, done) = std::sync::mpsc::channel::<usize>();
+        let calls = saman::spawn_thread("hangs-test-calls", move || {
+            for at in 0..(WAITING as u64 * 4) {
+                hangs.add(at);
+            }
+            saman::delivered(done_tx.send(hangs.recent(0)), "test: the calls ended");
+        })
+        .unwrap();
+        // a bound on a failure only: the calls end at once when no call waits
+        let ended = done.recv_timeout(std::time::Duration::from_secs(30));
+        // the record thread is let go before any assert, so a failure does not leave a thread waiting
+        drop(hold_tx);
+        assert!(ended.is_ok(), "a change waited for room in a full channel");
+        calls.join().unwrap();
+    }
+
     // the file follows the list, and a start reads it back once
     #[test]
     fn the_file_follows_the_list_and_a_start_reads_it() {

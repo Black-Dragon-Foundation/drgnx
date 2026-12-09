@@ -1887,6 +1887,53 @@ mod tests {
         })
     }
 
+    // the hub's once-a-second publisher, with the session table held: its round ends at once and keeps the last count.
+    // The round runs on a thread so a round that waits for the lock fails the test instead of hanging it.
+    #[test]
+    fn the_publisher_round_ends_while_the_session_table_is_held() {
+        saman::block_on_current(async move {
+            let h = Arc::new(hub());
+            h.front
+                .mcp
+                .open(params(json!({"agent": "s-1", "owner": me()})))
+                .await
+                .unwrap();
+            let published = crate::control::Published::new("test");
+            let mut sessions = 0;
+            crate::server::publish_once(&h.front, &published, &mut sessions);
+            assert_eq!(
+                published
+                    .sessions
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                1
+            );
+            let held = saman::lock(&h.front.mcp.live);
+            let (done_tx, done) = std::sync::mpsc::channel::<usize>();
+            let (hub, p) = (h.clone(), published.clone());
+            let round = saman::spawn_thread("publisher-test-round", move || {
+                crate::server::publish_once(&hub.front, &p, &mut sessions);
+                saman::delivered(done_tx.send(sessions), "test: the round ended");
+            })
+            .unwrap();
+            // a bound on a failure only: the round ends at once when it does not wait
+            let ended = done.recv_timeout(std::time::Duration::from_secs(30));
+            // the table is let go before any assert, so a failure does not leave a thread waiting
+            drop(held);
+            assert_eq!(
+                ended.ok(),
+                Some(1),
+                "the round waited for the table's holder"
+            );
+            round.join().unwrap();
+            assert_eq!(
+                published
+                    .sessions
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                1
+            );
+        })
+    }
+
     #[test]
     fn a_restart_binds_live_owners_again_and_drops_the_rest() {
         saman::block_on_current(async move {
