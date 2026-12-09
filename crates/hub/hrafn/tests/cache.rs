@@ -3,7 +3,7 @@
 //!
 //! test-pattern: pure (D): the cache's thread answers in order, and the time is a number the test gives (no clock).
 
-use crate::{open_on, open_writer_on};
+use crate::open_writer_on;
 use hrafn::cache::{MIN_CAP, QuantRow, VectorCache, default_cap};
 use hrafn::{KeyKind, StoreError};
 use std::os::unix::fs::PermissionsExt;

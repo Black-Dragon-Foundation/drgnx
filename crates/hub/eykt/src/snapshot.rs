@@ -721,23 +721,35 @@ pub fn drop_kept(
     .map(drop)
 }
 
-/// TARGET made equal to tree TO of SOURCE's shadow repository under ROOT (ONLY: just those paths), by mode: a regular
-/// file through `eitri::write_regular` with its mode, a link (`120000`) through `eitri::symlink_beneath` with its
-/// target as bytes, a path TO lacks through `eitri::remove_beneath`; a gitlink (`160000`) is skipped and listed, and so
-/// is every path RESTORABLE refuses (the hub passes `history::tree::restorable`; EXTRA: the secret paths the snapshots left out).  What
-/// TARGET holds now is first written as a tree into the same shadow repository (git runs there only, with TARGET as
-/// its work tree, as a snapshot does).  Nothing is chmodded through a path; a write that fails is listed, not fatal.
+/// What [`restore_into`] restores: the tree TO, ONLY those paths (none: all), EXTRA (the secret paths the snapshots
+/// left out) and RESTORABLE, the rule for the paths a restore may touch (the hub passes `history::tree::restorable`).
+pub struct Restore<'a> {
+    pub to: &'a str,
+    pub only: Option<&'a [PathBuf]>,
+    pub extra: &'a [String],
+    pub restorable: &'a dyn Fn(&Path) -> bool,
+}
+
+/// TARGET made equal to WHAT's tree of SOURCE's shadow repository under ROOT (only WHAT's paths, when it names
+/// some), by mode: a regular file through `eitri::write_regular` with its mode, a link (`120000`) through
+/// `eitri::symlink_beneath` with its target as bytes, a path the tree lacks through `eitri::remove_beneath`; a gitlink
+/// (`160000`) is skipped and listed, and so is every path WHAT's `restorable` refuses.  What TARGET holds now is first
+/// written as a tree into the same shadow repository (git runs there only, with TARGET as its work tree, as a snapshot
+/// does).  Nothing is chmodded through a path; a write that fails is listed, not fatal.
 pub fn restore_into(
     b2: &saman::Blocking,
     root: &Path,
     source: &Path,
     target: &Path,
-    to: &str,
-    only: Option<&[PathBuf]>,
-    extra: &[String],
-    restorable: &dyn Fn(&Path) -> bool,
+    what: &Restore<'_>,
 ) -> villa::Result<Restored> {
     use std::os::fd::AsFd;
+    let Restore {
+        to,
+        only,
+        extra,
+        restorable,
+    } = *what;
     let repo = repo_of(root, source);
     let now = tree_now(b2, root, source, target, extra)?;
     let changes = changed(b2, root, source, &now, to)?;

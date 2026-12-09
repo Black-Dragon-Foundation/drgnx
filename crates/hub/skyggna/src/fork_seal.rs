@@ -144,14 +144,17 @@ impl Trees for DirTrees {
             }
             let target = w.clone();
             let r = crate::clock::blocking(move || {
+                let what = crate::timeline::snapshot::Restore {
+                    to: &snap.tree,
+                    only: None,
+                    extra: &[],
+                    restorable: &|p| las::restorable(p, &[]),
+                };
                 crate::timeline::snapshot::restore_into(
                     &snap.checkpoints,
                     &snap.source,
                     &target,
-                    &snap.tree,
-                    None,
-                    &[],
-                    &|p| las::restorable(p, &[]),
+                    &what,
                 )
             })
             .await
