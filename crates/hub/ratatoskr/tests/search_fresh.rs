@@ -863,7 +863,7 @@ fn f1a_a_save_survives_a_kill_before_its_pass() {
                 ["core/alpha.el"],
                 "in the store at once"
             );
-            let fx = reopen(fx, vec![m.clone()], Path::new("/nonexistent"), 0, |_| {}).await;
+            let fx = reopen(b, fx, vec![m.clone()], Path::new("/nonexistent"), 0, |_| {}).await;
             assert_eq!(dirty(&fx.p).await, ["core/alpha.el"], "and after the kill");
             clock::advance(ratatoskr::search::project::SAVE_DEBOUNCE).await;
             let r = fx.p.tick().await.unwrap().expect("the save's pass");
@@ -882,16 +882,23 @@ fn f1b_an_edit_while_the_hub_was_down_is_caught_up_at_open() {
         on_hub_runtime(async {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
             let fx = fixture(b, vec![m.clone()], Path::new("/nonexistent"), 0).await;
-            let fx = reopen(fx, vec![m.clone()], Path::new("/nonexistent"), 0, |root| {
-                append(b, root, "core/beta.el", SUITCASE);
-            })
+            let fx = reopen(
+                b,
+                fx,
+                vec![m.clone()],
+                Path::new("/nonexistent"),
+                0,
+                |root| {
+                    append(b, root, "core/beta.el", SUITCASE);
+                },
+            )
             .await;
             assert_eq!(dirty(&fx.p).await, ["core/beta.el"]);
             clock::advance(ratatoskr::search::project::SAVE_DEBOUNCE).await;
             let r = fx.p.tick().await.unwrap().expect("the catch-up's pass");
             assert_eq!(r.files_changed, 1);
             assert!(dirty(&fx.p).await.is_empty());
-            let fx = reopen(fx, vec![m.clone()], Path::new("/nonexistent"), 0, |_| {}).await;
+            let fx = reopen(b, fx, vec![m.clone()], Path::new("/nonexistent"), 0, |_| {}).await;
             assert!(dirty(&fx.p).await.is_empty(), "a second open finds nothing");
         })
     })
@@ -1002,7 +1009,7 @@ fn f5_index_now_survives_a_restart() {
             let m = Meaning::new(SourceKind::LocalEngine, Duration::ZERO);
             let fx = fixture(b, vec![m.clone()], bat.path(), 1000).await;
             fx.p.index_now().await.unwrap();
-            let fx = reopen(fx, vec![m.clone()], bat.path(), 1000, |_| {}).await;
+            let fx = reopen(b, fx, vec![m.clone()], bat.path(), 1000, |_| {}).await;
             fx.p.start_tier2();
             until("the backlog filled on battery", || {
                 m.texts().iter().any(|t| t.contains("gamma-run"))
@@ -1012,7 +1019,7 @@ fn f5_index_now_survives_a_restart() {
                 s.tier2 == Tier2::Idle
             })
             .await;
-            let fx = reopen(fx, vec![m.clone()], bat.path(), 1000, |root| {
+            let fx = reopen(b, fx, vec![m.clone()], bat.path(), 1000, |root| {
                 append(
                     b,
                     root,

@@ -262,17 +262,23 @@ async fn query_row(b: &saman::Blocking, chunks: usize, budget: Duration) {
 #[test]
 #[ignore = "timing: search/query p95 at 50,000 chunks"]
 fn query_p95_at_50k_chunks() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        query_row(50_000, QUERY_P95).await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            query_row(b, 50_000, QUERY_P95).await;
+        })
     })
+    .unwrap()
 }
 
 #[test]
 #[ignore = "timing: search/query p95 at 100,000 chunks"]
 fn query_p95_at_100k_chunks() {
-    saman::Executor::new(2).unwrap().block_on(async move {
-        query_row(100_000, QUERY_P95_100K).await;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            query_row(b, 100_000, QUERY_P95_100K).await;
+        })
     })
+    .unwrap()
 }
 
 /// The agent tools at 50,000 chunks with references (the plan's estimates; the ledger has the measurements):
