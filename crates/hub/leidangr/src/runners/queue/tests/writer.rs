@@ -21,6 +21,14 @@ fn polled<F: Future + Unpin>(f: &mut F) -> Option<F::Output> {
     }
 }
 
+/// F awaited with a bound that only a failure reaches: a lost ack fails the test in seconds, it never hangs it.
+async fn bounded<F: Future>(what: &str, f: F) -> F::Output {
+    match stund::real::timeout(std::time::Duration::from_secs(10), f).await {
+        Ok(v) => v,
+        Err(_) => panic!("{what} never came"),
+    }
+}
+
 /// Every frame RUNNER was sent up to now but pings, as JSON: read up to a marker `ping` sent past the gate, so it does
 /// not wait for the writer (one session sends in order).
 async fn heard_now(q: &Queue, runner: &str, lines: &mut Heard, mark: u64) -> Vec<Value> {
@@ -77,7 +85,8 @@ fn an_effect_made_in_a_turn_waits_for_that_turns_batch() {
         let before = heard_now(&q, "r1", &mut heard, 1).await;
         assert!(before.is_empty(), "no frame before the ack: {before:?}");
         hold.release();
-        let after = frames_heard(&q, "r1", &mut heard, 2, "offer").await;
+        q.settle();
+        let after = bounded("the offer", frames_heard(&q, "r1", &mut heard, 2, "offer")).await;
         assert_eq!(after.len(), 1, "the offer goes once, after the ack");
         assert_eq!(q.held_effects(), 0);
     })
@@ -100,7 +109,7 @@ fn a_held_writer_does_not_hold_the_owner() {
         assert!(q.writer_seq() > q.writer_acked(), "a batch waits");
         assert!(polled(&mut sub).is_none(), "still waiting");
         hold.release();
-        let answer = sub.await.unwrap();
+        let answer = bounded("the submit's answer", sub).await.unwrap();
         assert!(answer.is_ok(), "the submit is answered");
         assert_eq!(q.writer_acked(), q.writer_seq(), "nothing waits now");
     })
@@ -166,8 +175,12 @@ fn no_effect_runs_before_its_ack() {
             "nothing for the job layer before the ack"
         );
         hold.release();
-        assert!(stop.await.unwrap().is_ok());
-        let after = frames_heard(&q, "r1", &mut heard, 3, "cancel").await;
+        assert!(bounded("the stop's answer", stop).await.unwrap().is_ok());
+        let after = bounded(
+            "the cancel",
+            frames_heard(&q, "r1", &mut heard, 3, "cancel"),
+        )
+        .await;
         assert_eq!(after.len(), 1, "the cancel goes after the ack");
     })
 }
@@ -190,8 +203,13 @@ fn a_panic_with_a_pending_ask_keeps_the_sent_batches_effects_and_cancels_the_ope
         let mut boom = Box::pin(q.owner_panics());
         drop(polled(&mut boom));
         hold.release();
-        assert!(boom.await.is_err(), "the panicking ask is cancelled");
-        let answer = sub.await.expect("the sent batch's answer still comes");
+        assert!(
+            bounded("the panicking ask's end", boom).await.is_err(),
+            "the panicking ask is cancelled"
+        );
+        let answer = bounded("the sent batch's answer", sub)
+            .await
+            .expect("the sent batch's answer still comes");
         assert!(answer.is_ok(), "the submit's answer comes");
         // the answer comes while the old state's last thunks run, before the fresh state: a read of the owner is the
         // point after the rebuild
@@ -229,7 +247,11 @@ fn a_failed_commit_ends_the_owner_and_the_restart_reads_the_old_state() {
         let (q, _heard, _answer) = one_runner(dir.path());
         q.submit_on_owner(job("xa", Priority::P4, 100), 100);
         q.fail_next_batch();
-        let answer = q.submit_owned(job("xb", Priority::P4, 100)).await;
+        let answer = bounded(
+            "the cancelled answer",
+            q.submit_owned(job("xb", Priority::P4, 100)),
+        )
+        .await;
         assert!(answer.is_err(), "the ask that wrote the batch is cancelled");
         drop(q);
         let (again, _rx) = test_queue_unrestored(dir.path(), None, false);
@@ -252,19 +274,23 @@ fn what_the_job_layer_gets_waits_for_the_ack() {
         let hold = q.pause_writer();
         // the tick is the owner's own message: a tick an ask runs by hand gives its starts to nobody
         // the tick is asked for after the job entered: a tick that came first would find nothing to start
-        q.tell_owner(|q, st| {
-            q.submit_in(st, job("xl", Priority::P4, 100), 100);
+        // the owner's own tick reads the real clock: the job and the machine are at that time
+        let t0 = crate::clock::wall_secs() as u64;
+        q.tell_owner(move |q, st| {
+            q.submit_in(st, job("xl", Priority::P4, t0), t0);
             q.tick_soon();
         });
         q.job_on_owner("xl");
         assert!(q.writer_seq() > q.writer_acked(), "the batch waits");
         assert!(out.try_recv().is_err(), "no start before the ack");
         hold.release();
-        let got = out.recv().await.expect("the batch's output");
-        assert!(
-            got.fx.starts.iter().any(|s| s == "xl"),
-            "{:?}",
-            got.fx.starts
-        );
+        // an output with no start may come first (an outcome of the submit): the start is in one of them
+        let mut starts: Vec<String> = vec![];
+        while !starts.iter().any(|s| s == "xl") {
+            let got = bounded("the batch's output", out.recv())
+                .await
+                .expect("the job layer's door stays open");
+            starts.extend(got.fx.starts);
+        }
     })
 }
