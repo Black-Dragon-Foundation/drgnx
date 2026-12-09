@@ -530,8 +530,8 @@ pub async fn claim_steps(
                 ..Default::default()
             };
             let (hub, sid, end) = (hub.clone(), ctx.session.clone(), c.end);
-            let r = crate::clock::blocking(move |_b| {
-                hub.claim(&named, plain_git, &sid, cause, end).err()
+            let r = crate::clock::blocking(move |b| {
+                hub.claim(b, &named, plain_git, &sid, cause, end).err()
             })
             .await;
             if let Ok(Some(e)) = r {

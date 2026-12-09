@@ -39,8 +39,8 @@ pub const CHANGED: &str = "changed since you read it; read it with read_file";
 /// What a write of an existing file answers when the session never read it.
 pub const UNREAD: &str = "you have not read it yet; read it with read_file, then retry";
 
-/// The caller's record of the new bytes, run before the rename.
-pub type Record = Box<dyn FnOnce(&Path, &[u8]) + Send>;
+/// The caller's record of the new bytes, run before the rename, with the writing thread's token.
+pub type Record = Box<dyn FnOnce(&saman::Blocking, &Path, &[u8]) + Send>;
 
 /// A file's form: a byte-order mark and CRLF line ends.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -394,7 +394,7 @@ pub fn replace(
                 return Err(Refusal(raced.to_string()));
             }
             if let Some(r) = record {
-                r(real, &bytes);
+                r(b2, real, &bytes);
             }
             rustix::fs::renameat(parent.as_fd(), tmp.as_str(), parent.as_fd(), name)
                 .map_err(|e| io(&real.display().to_string(), e))

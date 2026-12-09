@@ -307,22 +307,26 @@ impl Session {
         let (cwd, sid) = (self.cwd.clone(), self.id.clone());
         // the cause as it stands at the write's step: a conclusion recorded after it is not its reason
         let cause = self.write_cause(Some(step));
-        Some(Box::new(move |real: &Path, bytes: &[u8]| {
-            let Some(rel) = real
-                .strip_prefix(resolve(&cwd))
-                .ok()
-                .and_then(|r| r.to_str())
-                .filter(|r| !r.is_empty())
-            else {
-                return;
-            };
-            let Some(hub) = hubs.of_tree(&cwd) else {
-                return;
-            };
-            if let Err(e) = hub.on_agent_write(rel, bytes, &sid, cause, crate::clock::wall_secs()) {
-                tracing::info!(sid, "the agent's write is not in the history: {e}");
-            }
-        }))
+        Some(Box::new(
+            move |b: &saman::Blocking, real: &Path, bytes: &[u8]| {
+                let Some(rel) = real
+                    .strip_prefix(resolve(&cwd))
+                    .ok()
+                    .and_then(|r| r.to_str())
+                    .filter(|r| !r.is_empty())
+                else {
+                    return;
+                };
+                let Some(hub) = hubs.of_tree(&cwd) else {
+                    return;
+                };
+                if let Err(e) =
+                    hub.on_agent_write(b, rel, bytes, &sid, cause, crate::clock::wall_secs())
+                {
+                    tracing::info!(sid, "the agent's write is not in the history: {e}");
+                }
+            },
+        ))
     }
 
     /// The user's pair toggle ON for this chat: on needs `chat.project-edit` not never; off closes the door at once
@@ -578,7 +582,7 @@ impl Session {
             crate::clock::wall_secs(),
         );
         let r =
-            crate::clock::blocking(move |_b| hub.on_agent_write(&rel, &bytes, &sid, cause, now))
+            crate::clock::blocking(move |b| hub.on_agent_write(b, &rel, &bytes, &sid, cause, now))
                 .await;
         if let Ok(Err(e)) = r {
             tracing::info!(
