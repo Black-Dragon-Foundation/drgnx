@@ -1,14 +1,13 @@
-//! The first visible frame: the live window draws its cards and the title text through the app's own frame path
-//! (`App::commit`), the same function `drgnx scene` draws with.
+//! The first visible frame: the live window draws its cards and the chrome through the app's own frame path
+//! (`App::commit`, the window's documents), the same function `drgnx scene` draws with.
 //! test-pattern: the `App` rows drive the app with records and read the frame it commits; the `live_frame_path` rows run
 //! the editor's binary against `ritari` (nh-recorder) and read the output's pixels with its `snapshot` command.
 
 use drgnx::frame::{App, Changed};
-use drgnx::frames::{CARD_AGENT, CARD_EDITOR, CARD_EXPLORER, cards};
 use glitnir::geom::Rect;
-use glitnir::layer::Frame;
+use glitnir::layer::{Frame, LayerKind};
 use glitnir::prim::Prim;
-use kvardi::{Lp, Scale};
+use kvardi::Scale;
 use mot::{Theme, Token};
 use skel::event::{ConfigureEv, FrameDoneEv, Record, ShellEvent};
 
@@ -48,23 +47,20 @@ fn shown(size: (i32, i32)) -> App {
     app
 }
 
-/// Every primitive of the root layer's committed scene in FRAME.
+/// Every primitive of the content layer's committed scene in FRAME (none when the layer kept its last scene).
 fn prims(f: &Frame) -> Vec<Prim> {
-    let scene = f.layers[0].scene.as_ref();
-    assert!(scene.is_some(), "the live frame carries no scene");
-    scene
-        .into_iter()
+    f.layers
+        .iter()
+        .filter(|l| l.kind == LayerKind::Content)
+        .filter_map(|l| l.scene.as_ref())
         .flat_map(|s| s.layers.iter())
         .flat_map(|p| p.prims.iter().cloned())
         .collect()
 }
 
-/// The card part a primitive id names: `card << 8 | part` (part 1 is the surface).
-fn surface(prims: &[Prim], card: u64) -> Option<Rect> {
-    prims
-        .iter()
-        .find(|p| p.id() == (card << 8 | 1))
-        .map(|p| p.bounds())
+/// The damage of every layer of FRAME.
+fn damage(f: &Frame) -> Vec<Rect> {
+    f.layers.iter().flat_map(|l| l.damage.clone()).collect()
 }
 
 #[test]
@@ -74,12 +70,12 @@ fn a_resize_redraws_the_cards_at_the_new_size() {
         app.step(configure(2, (1000, 700))).unwrap(),
         Changed::Redraw
     );
-    let f = app.commit().expect("a frame for the new size");
-    let agent = surface(&prims(&f), CARD_AGENT);
-    assert!(agent.is_some(), "no agent card in the frame");
-    let agent = agent.unwrap_or_default();
-    // the agent card's right edge is a gap from the window's new right edge
-    assert_eq!(agent.x + agent.w, 1000 - 6);
+    app.commit().expect("a frame for the new size");
+    let cards = app.cards(W);
+    assert_eq!(cards.len(), 3, "the explorer, the editor and the agent");
+    // the right card's right edge is a gap from the window's new right edge
+    let right = cards[2];
+    assert_eq!(right.x.0 + right.w.0, 1000.0 - 6.0);
     assert_eq!(app.commits, 2, "one frame for the resize");
     assert!(app.commit().is_none());
 }
@@ -94,45 +90,29 @@ fn a_theme_change_redraws_the_live_window_at_once() {
         assert_eq!(app.poll_settings().unwrap(), Changed::Redraw);
         let f = app.commit().expect("a frame for the new theme");
         assert!(
-            f.layers[0].damage.iter().map(Rect::area).sum::<u64>() > 0,
+            damage(&f).iter().map(Rect::area).sum::<u64>() > 0,
             "no damage"
         );
-        // the editor card is drawn again, in the light theme's panel colour (the dark one's differs)
-        assert_ne!(
-            theme("light").colour(Token::Panel).to_argb(),
-            theme("dark").colour(Token::Panel).to_argb()
-        );
-        let editor = prims(&f)
+        // the window is drawn again on the light theme's gap (the dark one's differs)
+        let gap = |name: &str| theme(name).colour(Token::Gap).to_argb();
+        assert_ne!(gap("light"), gap("dark"));
+        let fills: Vec<u32> = prims(&f)
             .into_iter()
-            .find(|p| p.id() == (CARD_EDITOR << 8 | 1));
-        assert!(editor.is_some(), "no editor card in the frame");
-        assert_ne!(
-            editor,
-            shown_in(b, "dark"),
-            "the editor card is still the dark theme's"
+            .filter_map(|p| match p {
+                Prim::Quad { fill, .. } => Some(fill),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            fills.contains(&gap("light")),
+            "the gap is not the light theme's"
         );
-        assert_eq!(
-            editor,
-            shown_in(b, "light"),
-            "the editor card is not the light theme's"
+        assert!(
+            !fills.contains(&gap("dark")),
+            "the gap is still the dark theme's"
         );
     })
     .unwrap();
-}
-
-/// The editor card's surface in the first frame of a window drawn in THEME from the start.
-fn shown_in(b: &saman::Blocking, theme: &str) -> Option<Prim> {
-    let mut app = App::new().unwrap();
-    app.settings()
-        .set_override(b, "ui.theme", serde_json::json!(theme), None, "test")
-        .unwrap();
-    app.poll_settings().unwrap();
-    app.add_window(W, (1440, 900), 120);
-    app.step(configure(1, (1440, 900))).unwrap();
-    let f = app.commit().expect("the first frame");
-    prims(&f)
-        .into_iter()
-        .find(|p| p.id() == (CARD_EDITOR << 8 | 1))
 }
 
 #[test]
@@ -147,7 +127,7 @@ fn an_unchanged_window_commits_no_frame() {
         std::fs::create_dir(&project).unwrap();
         assert_eq!(app.open_path(b, &project).unwrap(), Changed::Redraw);
         let f = app.commit().expect("a frame for the new title");
-        let damage = &f.layers[0].damage;
+        let damage = &damage(&f);
         assert!(!damage.is_empty(), "the title changed: no damage");
         let title_h = theme("dark")
             .metric(Token::TitleH)
@@ -320,26 +300,42 @@ mod live_frame_path {
             let (w, h) = (1440 * m as i32, 900 * m as i32);
             let (_, px) = live(m, None);
             assert_eq!(px.len(), (w * h) as usize, "s{m}: the output's size");
-            let at = |x: i32, y: i32| px[(y * w + x) as usize];
-            let all = cards((w, h), &dark, &s);
-            for (id, r) in &all {
+            let at = |x: i64, y: i64| px[(y * i64::from(w) + x) as usize];
+            // the cards of the scene (the same documents draw the live window)
+            let facts = drgnx::scene::render("window-dark", m, None).unwrap().facts;
+            let all = facts["cards"].as_array().unwrap();
+            assert_eq!(all.len(), 3, "s{m}: three cards");
+            let n = |c: &serde_json::Value, k: &str| c[k].as_i64().unwrap();
+            for c in all {
+                let (x, y, cw, ch) = (n(c, "x"), n(c, "y"), n(c, "w"), n(c, "h"));
+                // a card's lower part holds nothing but its surface
                 assert_eq!(
-                    at(r.x + r.w / 2, r.y + r.h / 2),
+                    at(x + cw / 2, y + ch - 24),
                     panel,
-                    "s{m}: card {id}'s centre is not the panel colour"
+                    "s{m}: card {}'s surface is not the panel colour",
+                    c["name"]
                 );
                 // the corner is rounded (radius 10 lp): its outermost pixel is not the card's
-                assert_ne!(at(r.x, r.y), panel, "s{m}: card {id}'s corner is square");
+                assert_ne!(
+                    at(x, y),
+                    panel,
+                    "s{m}: card {}'s corner is square",
+                    c["name"]
+                );
             }
             // between the cards: not a card (the gap, under the cards' soft shadow)
-            let (ex, ed) = (all[0].1, all[1].1);
-            assert_eq!(all[0].0, CARD_EXPLORER);
-            let mid = (ex.x + ex.w + (ed.x - ex.x - ex.w) / 2, ex.y + ex.h / 2);
+            let (ex, ed) = (&all[0], &all[1]);
+            assert_eq!(ex["name"], "explorer");
+            let right = n(ex, "x") + n(ex, "w");
+            let mid = (
+                right + (n(ed, "x") - right) / 2,
+                n(ex, "y") + n(ex, "h") / 2,
+            );
             assert_ne!(at(mid.0, mid.1), panel, "s{m}: no gap between the cards");
-            // the title row's middle, far from the cards' shadows and the title text: the gap colour
+            // the title row between the project's name and the search box, far from the cards' shadows: the gap colour
             let title_h = dark.metric(Token::TitleH).to_px(&s).0;
             assert_eq!(
-                at(w / 2, title_h / 2),
+                at(i64::from(330 * m), i64::from(title_h / 2)),
                 gap,
                 "s{m}: the title row is not on the gap"
             );
@@ -352,7 +348,19 @@ mod live_frame_path {
             let (_, px) = live(m, None);
             let scene = scene_px(m);
             assert_eq!(px.len(), scene.len(), "s{m}: sizes differ");
-            let diff = px.iter().zip(&scene).filter(|(a, b)| a != b).count();
+            // all but the status bar: its hub segment tells the live link's state (the editor dials a hub that is not
+            // there); the scene's editor has no link
+            let s = Scale {
+                output: m as f32,
+                ..Scale::default()
+            };
+            let status_h = kvardi::Lp(24.0).to_px(&s).0 as usize;
+            let above = px.len() - 1440 * m as usize * status_h;
+            let diff = px[..above]
+                .iter()
+                .zip(&scene[..above])
+                .filter(|(a, b)| a != b)
+                .count();
             assert_eq!(
                 diff, 0,
                 "s{m}: {diff} pixels of the live window differ from the scene"
@@ -371,21 +379,20 @@ mod live_frame_path {
         let gap = dark.colour(Token::Gap).to_argb();
         let s = Scale::default();
         let title_h = dark.metric(Token::TitleH).to_px(&s).0;
-        let text_x = Lp(40.0).to_px(&s).0;
-        // text pixels: in the title row (above the reach of the cards' shadows), from the text's start, and nowhere
-        // left of it
+        // the project's mark and name: in the title row's left run (above the reach of the cards' shadows), from the
+        // row's 14 px of room, and nowhere left of it
         let lit: Vec<(i32, i32)> = (0..title_h - 12)
-            .flat_map(|y| (0..1440).map(move |x| (x, y)))
+            .flat_map(|y| (0..320).map(move |x| (x, y)))
             .filter(|&(x, y)| px[(y * 1440 + x) as usize] != gap)
             .collect();
         assert!(
             lit.len() > 20,
-            "no text in the title row: {} pixels",
+            "no mark or text in the title row: {} pixels",
             lit.len()
         );
         assert!(
-            lit.iter().all(|&(x, _)| x >= text_x - 1 && x < 400),
-            "title pixels outside the name's place: {:?}",
+            lit.iter().all(|&(x, _)| x >= 13),
+            "title pixels left of the row's room: {:?}",
             lit.iter().map(|p| p.0).min()
         );
     }

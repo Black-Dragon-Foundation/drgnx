@@ -3,6 +3,7 @@
 //! test-pattern: real socket (the stub hub of `erindi::stub`), real files in a temp folder.
 
 use drgnx::frame::{App, Changed};
+use drgnx::link::Msg;
 use drgnx::settings::Files;
 use erindi::stub::Stub;
 use serde_json::json;
@@ -57,6 +58,23 @@ async fn woken(app: &App) {
         .readable()
         .await
         .unwrap();
+}
+
+/// Waits for the hub link to tell the UI thread that the settings changed (the hub's state may come first). Every message
+/// on the way is handled as the run loop handles it. One bound for the whole wait: a link that never says it fails the
+/// test in seconds.
+async fn settings_told(app: &mut App) {
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            woken(app).await;
+            let (_, msgs) = app.poll_hub_told().unwrap();
+            if msgs.contains(&Msg::Settings) {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the hub link never told the UI thread that the settings changed");
 }
 
 fn change(version: u64) -> serde_json::Value {
@@ -118,8 +136,7 @@ fn a_settings_bus_change_reloads_at_once(b) {
     // the hub wrote the user's file, and says so on the bus: one change, one layout
     eitri::fs::write(b, dir.path().join("settings.toml"), "font.code.size = 15.0\n").unwrap();
     stub.push(&change(1));
-    rt.block_on(woken(&app));
-    assert_eq!(app.poll_hub().unwrap(), Changed::Redraw);
+    rt.block_on(settings_told(&mut app));
     assert_eq!(app.fonts().generation(), 1, "one announcement, one new generation");
     assert_eq!(app.fonts().settings().get(Role::Code).size.0, 15.0);
     // nothing more is waiting
@@ -147,8 +164,7 @@ fn a_zoom_change_goes_through_settings_set(b) {
     // the hub wrote it and announced it: the zoom shows
     eitri::fs::write(b, dir.path().join("settings.toml"), format!("ui.zoom = {asked}\n")).unwrap();
     stub.push(&change(1));
-    rt.block_on(woken(&app));
-    assert_eq!(app.poll_hub().unwrap(), Changed::Redraw);
+    rt.block_on(settings_told(&mut app));
     assert_eq!(f64::from(app.displays().scale(W).unwrap().app), asked);
     (stub, app, rt)
 }

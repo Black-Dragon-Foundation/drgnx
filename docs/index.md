@@ -36,6 +36,8 @@ One Cargo workspace:
 | `app/` | the editor binary |
 | `xtask/` | repository tasks |
 
+The kit's components: [the dock](kit/dock.md) (`smidja`). The workbench's one store: [develop/workbench.md](develop/workbench.md).
+
 How a writing style reaches each agent: [`develop/writing-style.md`](develop/writing-style.md). Developer notes for the hub's crates are in [`develop/`](develop/runtime.md), carried over from the earlier drgnx;
 some of them still describe that version's Emacs side, and they are revised as the new editor replaces it.
 
@@ -52,6 +54,7 @@ grep to drgnx's search); [search](guide/search.md) (the engine per GPU, the down
 (`.drgnx/jobs.toml`: a project's builds and tests as data); [zoom](guide/zoom.md) (the four levels, the commands, several displays, `ui.zoom`);
 [folding and colour](guide/folding.md) (`fold.toggle`, `fold.all`, `fold.none`, `view.highlight-above`; how it works: [develop/display.md](develop/display.md));
 [projects](guide/projects.md) (`drgnx PATH`, `project.open`, `file.open`, the recent list);
+[customising the window](guide/customising.md) (the title row, tabs, status bar and notices as Luau parts you may override; `chrome.reset`, `--default-chrome`; how it works: [develop/workbench.md](develop/workbench.md));
 [drgnx's folders](guide/folders.md) (config, state, cache, data and runtime, the profile, and the GPU driver's cache).
 
 ## Licences

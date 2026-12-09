@@ -6,8 +6,8 @@
 
 use crate::intent::Intent;
 use crate::model::{
-    Axis, Focus, GroupId, Node, Origin, Rect, Ref, Refusal, Region, RightTab, SideFold, TabId,
-    Version, WinId, Workbench, refuse,
+    Axis, Draft, Focus, GroupId, Node, Origin, Rect, Ref, Refusal, Region, SideFold, TabId,
+    Version, WinId, refuse,
 };
 
 /// Where a split puts the new group.
@@ -69,7 +69,7 @@ pub struct LayoutSnapshot {
     pub left_place: Option<String>,
     pub left_visible: bool,
     pub left_width: u32,
-    pub right_tab: RightTab,
+    pub right_tab: String,
     pub right_visible: bool,
     pub right_width: u32,
     pub bottom_visible: bool,
@@ -213,7 +213,7 @@ fn rects(n: &Node, r: (f64, f64, f64, f64), out: &mut Vec<(GroupId, Rect)>) {
     }
 }
 
-impl Workbench {
+impl Draft {
     /// The center's rectangle in the window's units (px or cells), and each region's.
     pub(crate) fn region_rects(&self, wi: usize) -> Vec<(Region, Rect)> {
         let win = &self.windows[wi];
@@ -226,7 +226,7 @@ impl Workbench {
         };
         let width = win.size.width();
         let height = win.size.height();
-        let rail = crate::fold::rail_width(t, width, win.chrome_hidden);
+        let rail = crate::fold::rail_width(t, width, self.no_rail(wi));
         let left = if win.left.visible && win.fold.left == SideFold::Open {
             win.left.width
         } else {
@@ -405,7 +405,7 @@ impl Workbench {
             left_place: win.left.place.clone(),
             left_visible: win.left.visible,
             left_width: win.left.width,
-            right_tab: win.right.tab,
+            right_tab: win.right.tab.clone(),
             right_visible: win.right.visible,
             right_width: win.right.width,
             bottom_visible: win.bottom.visible,
@@ -454,7 +454,7 @@ impl Workbench {
         win.left.place = s.left_place.clone();
         win.left.visible = s.left_visible;
         win.left.width = s.left_width;
-        win.right.tab = s.right_tab;
+        win.right.tab = s.right_tab.clone();
         win.right.visible = s.right_visible;
         win.right.width = s.right_width;
         win.bottom.visible = s.bottom_visible;
@@ -655,7 +655,7 @@ impl Workbench {
         };
         let lone = grp.tabs.len() == 1;
         if lone && !self.tabs[&a].r.is_text() {
-            return refuse("a page or a conversation is shown in one place");
+            return refuse("a tab that is not text is shown in one place");
         }
         self.check_split(wi, g, side)?;
         self.push_undo(wi);

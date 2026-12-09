@@ -180,9 +180,9 @@ fn a_device_failure_disables_the_gpu_with_one_notice() {
     assert!(draw(&mut g).is_err());
     assert!(matches!(g.state(), State::Off { .. }));
     assert_eq!(notices.len(), 1);
-    let rows = notices.rows();
+    let rows = notices.window(0, tidindi::RING).entries;
     assert!(
-        !format!("{rows:?}").contains('\u{d7}'),
+        rows.iter().all(|r| r.count == 1),
         "the notice was posted again"
     );
 }

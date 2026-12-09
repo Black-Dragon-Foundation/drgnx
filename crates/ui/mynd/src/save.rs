@@ -7,7 +7,7 @@
 
 use std::future::Future;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use serde_json::Value;
@@ -28,10 +28,12 @@ bod::command! {
     handler: |_cx, _args| Ok(Value::String(SAVE.into())),
 }
 
-/// A save on the pool: its task writes the file and lands the receipt in the store.
+/// A save on the pool: its task writes the file, lands the receipt in the store, puts its result in `done` (the one place
+/// the result is kept) and then calls the wake.
 pub(crate) struct Pending {
     pool: Arc<saman::Executor>,
-    task: saman::Task<villa::Result<()>>,
+    task: saman::Task<()>,
+    done: Arc<Mutex<Option<villa::Result<()>>>>,
 }
 
 /// The notice of a save that did not happen: ERR's message.
@@ -71,19 +73,29 @@ pub fn run(
         }
     };
     let pool = e.pool();
+    let done: Arc<Mutex<Option<villa::Result<()>>>> = Arc::default();
+    let (slot, wake) = (done.clone(), docs.text.save_wake.clone());
     let task = pool.spawn("mynd-file-save", async move {
-        let receipt = saman::blocking::FS
-            .run("mynd-file-save", move |_b| job.run())
-            .await??;
-        store.saved(doc, receipt)
+        let res: villa::Result<()> = async {
+            let receipt = saman::blocking::FS
+                .run("mynd-file-save", move |_b| job.run())
+                .await??;
+            store.saved(doc, receipt)
+        }
+        .await;
+        // the result is in place before the wake, so a loop that wakes finds it
+        *saman::lock(&slot) = Some(res);
+        if let Some(wake) = wake {
+            wake();
+        }
     });
-    docs.text.saves.push(Pending { pool, task });
+    docs.text.saves.push(Pending { pool, task, done });
     Ok(())
 }
 
-/// The result of finished save P, its failure posted on NOTICES.
-fn post(res: villa::Result<villa::Result<()>>, notices: &tidindi::Notices) {
-    if let Err(err) = res.and_then(|r| r) {
+/// The result of finished save, its failure posted on NOTICES.
+fn post(res: villa::Result<()>, notices: &tidindi::Notices) {
+    if let Err(err) = res {
         notices.post(notice(&err));
     }
 }
@@ -94,28 +106,37 @@ impl Documents {
         self.text.saves.len()
     }
 
+    /// What a finished save calls from the pool, so that the app's loop wakes and lands it at its next frame.
+    pub fn on_save_done(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.text.save_wake = Some(Arc::new(wake));
+    }
+
     /// Take the saves that finished, posting each failure on NOTICES. Never waits (the app's loop calls it).
     pub fn land_saves(&mut self, notices: &tidindi::Notices) {
-        let (done, running): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut self.text.saves)
-            .into_iter()
-            .partition(|p| p.task.is_finished());
-        self.text.saves = running;
-        let mut cx = Context::from_waker(Waker::noop());
-        for p in done {
-            let mut task = pin!(p.task);
-            match task.as_mut().poll(&mut cx) {
-                Poll::Ready(res) => post(res, notices),
-                Poll::Pending => {
-                    tracing::warn!("a finished save gave no result; it is dropped");
+        let mut running = Vec::new();
+        for p in std::mem::take(&mut self.text.saves) {
+            if let Some(res) = saman::lock(&p.done).take() {
+                post(res, notices);
+            } else if p.task.is_finished() {
+                // the task ended without a result (it panicked or was cancelled): the join says why
+                let mut task = pin!(p.task);
+                if let Poll::Ready(Err(err)) =
+                    task.as_mut().poll(&mut Context::from_waker(Waker::noop()))
+                {
+                    post(Err(err), notices);
                 }
+            } else {
+                running.push(p);
             }
         }
+        self.text.saves = running;
     }
 
     /// Wait for every save on the pool, posting each failure on NOTICES (tests and tools; never on the UI thread).
     pub fn settle_saves(&mut self, notices: &tidindi::Notices) {
         for p in std::mem::take(&mut self.text.saves) {
-            post(p.pool.block_on(p.task), notices);
+            let joined = p.pool.block_on(p.task);
+            post(saman::lock(&p.done).take().unwrap_or(joined), notices);
         }
     }
 }

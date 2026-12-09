@@ -1614,6 +1614,7 @@ dependencies = [
  "kvardi",
  "logi",
  "mot",
+ "mynd",
  "png 0.18.1",
  "raun",
  "runstav",
@@ -1624,6 +1625,7 @@ dependencies = [
  "skjal",
  "skra",
  "skuld",
+ "smidja",
  "spurn",
  "stafr",
  "stig",
@@ -7363,9 +7365,8 @@ dependencies = [
 name = "smidja"
 version = "0.1.0"
 dependencies = [
+ "eitri",
  "kvardi",
- "saman",
- "stund",
 ]
 
 [[package]]
@@ -7940,7 +7941,6 @@ dependencies = [
 name = "tidindi"
 version = "0.1.0"
 dependencies = [
- "rodd",
  "saman",
  "schemars 1.2.3",
  "serde",

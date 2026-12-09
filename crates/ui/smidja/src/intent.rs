@@ -1,5 +1,5 @@
 //! The intents of §4.3 that open, close and select: `open`, `pin`, `close`, `reopen_closed`, `select`,
-//! `show_context`, `navigate`, `pin_detail`, and the feeding ones (`update_tab`, `set_attention`, `buffer_gone`).
+//! `show_context`, `navigate`, `pin_inspector`, and the feeding ones (`update_tab`, `set_attention`, `buffer_gone`).
 //!
 //! Every intent asks `allowed` first (the origin rule, W6): a program may change an existing tab's content and
 //! marks, close a killed buffer's tabs, or preview in the active group for a debugger stop; anything else it only
@@ -7,8 +7,8 @@
 
 use crate::model::Origin;
 use crate::model::{
-    Focus, GroupId, OverlayKind, PlaceState, Ref, Refusal, Region, RightTab, Selection, SideFold,
-    Source, TabId, Version, WinId, Workbench, refuse,
+    Draft, Focus, GroupId, OverlayKind, PlaceState, Ref, Refusal, Region, Selection, SideFold,
+    Source, TabId, Version, WinId, refuse,
 };
 
 /// What an origin may do with an intent.
@@ -29,7 +29,7 @@ pub enum Intent {
     Select,
     ShowContext,
     Navigate,
-    PinDetail,
+    PinInspector,
     PlaceState,
     Focus,
     Side,
@@ -74,14 +74,12 @@ pub struct OpenOpts {
     pub kind: Option<String>,
 }
 
-/// `show_context`'s target: the right's own navigation.
+/// `show_context`'s target: the side panel's own navigation. PANEL is a declared panel's name; KEY is what that panel
+/// shows (a conversation, an item: the caller's key), or none for the panel's own start.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Target {
-    Detail,
-    Agents,
-    AgentsSession(String),
-    Inbox(Option<String>),
-    PullRequests(Option<String>),
+pub struct Target {
+    pub panel: String,
+    pub key: Option<String>,
 }
 
 /// `update_tab`'s fields; None leaves a field as it is.
@@ -96,7 +94,7 @@ pub struct TabFields {
 
 const PROGRAM_ONLY_MARKS: &str = "a program may only mark; the user did not ask for this";
 
-impl Workbench {
+impl Draft {
     /// The origin rule's gate; a user intent during a restore drops the restore's pending part (§4.9).
     pub(crate) fn gate(&mut self, origin: Origin, intent: Intent) -> Result<Allowed, Refusal> {
         let a = allowed(origin, intent);
@@ -414,6 +412,7 @@ impl Workbench {
             },
             _ => None,
         };
+        let inspector = self.kinds.inspector().map(|p| p.name.clone());
         let win = &mut self.windows[wi];
         win.selection_gen += 1;
         win.selection = Some(Selection {
@@ -422,8 +421,11 @@ impl Workbench {
             source,
             generation: win.selection_gen,
         });
-        if win.right.tab != RightTab::Detail && !win.right.changed.contains(&RightTab::Detail) {
-            win.right.changed.push(RightTab::Detail);
+        if let Some(i) = inspector
+            && win.right.tab != i
+            && !win.right.changed.contains(&i)
+        {
+            win.right.changed.push(i);
         }
         if let Some(p) = place {
             win.left.place = Some(p);
@@ -431,23 +433,23 @@ impl Workbench {
         Ok(self.bump())
     }
 
-    /// Pin Detail on a selection (None: unpin and follow the selection again). Per OS window, never saved.
-    pub fn pin_detail(
+    /// Pin the inspector panel on a selection (None: unpin and follow the selection again). Per OS window, never saved.
+    pub fn pin_inspector(
         &mut self,
         w: WinId,
         sel: Option<Selection>,
         origin: Origin,
     ) -> Result<Version, Refusal> {
         let wi = self.wi(w)?;
-        self.gate(origin, Intent::PinDetail)?;
-        self.windows[wi].right.detail_pin = sel;
+        self.gate(origin, Intent::PinInspector)?;
+        self.windows[wi].right.pin = sel;
         Ok(self.bump())
     }
 
-    /// What Detail shows: its pin, else the selection.
-    pub fn detail(&self, w: WinId) -> Option<&Selection> {
+    /// What the inspector panel shows: its pin, else the selection.
+    pub fn inspected(&self, w: WinId) -> Option<&Selection> {
         let win = self.windows.iter().find(|x| x.id == w)?;
-        win.right.detail_pin.as_ref().or(win.selection.as_ref())
+        win.right.pin.as_ref().or(win.selection.as_ref())
     }
 
     /// The right's own navigation: sets its tab, shows it if hidden, opens it as an overlay if folded. User only.
@@ -460,28 +462,21 @@ impl Workbench {
     ) -> Result<Version, Refusal> {
         let wi = self.wi(w)?;
         self.gate(origin, Intent::ShowContext)?;
+        if self.kinds.panel(&target.panel).is_none() {
+            return refuse(format!("there is no panel `{}`", target.panel));
+        }
         let win = &mut self.windows[wi];
-        let tab = match target {
-            Target::Detail => RightTab::Detail,
-            Target::Agents => {
-                win.right.agents_conversation = None;
-                RightTab::Agents
+        let tab = target.panel;
+        match target.key {
+            Some(k) => {
+                win.right.keys.insert(tab.clone(), k);
             }
-            Target::AgentsSession(s) => {
-                win.right.agents_conversation = Some(s);
-                RightTab::Agents
+            None => {
+                win.right.keys.remove(&tab);
             }
-            Target::Inbox(i) => {
-                win.right.inbox_item = i;
-                RightTab::Inbox
-            }
-            Target::PullRequests(p) => {
-                win.right.pull_request = p;
-                RightTab::PullRequests
-            }
-        };
-        win.right.tab = tab;
+        }
         win.right.changed.retain(|x| *x != tab);
+        win.right.tab = tab;
         win.right.visible = true;
         self.refold(wi);
         if self.windows[wi].fold.right == SideFold::Folded {

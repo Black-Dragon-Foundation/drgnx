@@ -12,9 +12,10 @@
 use crate::link::{Link, Msg};
 use runstav::methods::search::{IndexState, StatusAnswer};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use straumr::{Cursor, Delivery};
+use tafl::{Engine, InstanceKey, Origin, State};
 use tidindi::{DedupTag, Life, Notice, Notices};
 
 /// How long the hub has to answer a read or a control.
@@ -33,20 +34,47 @@ pub struct View {
     pub version: Option<Cursor>,
 }
 
-/// The read model: the one place the editor keeps the index's state.
-#[derive(Clone, Default)]
-pub struct Held(Arc<Mutex<Option<View>>>);
+/// The read model: the one place the editor keeps the index's state, a cell of the UI thread's engine. The pool's tasks
+/// never touch it: they post their reads ([`crate::link::Msg::Index`]), and the UI thread's [`Held::accept`] is the one
+/// writer.
+#[derive(Clone, Copy)]
+pub struct Held {
+    cell: State<Option<View>>,
+}
 
 impl Held {
+    /// The cell, holding no read yet.
+    pub fn new(e: &mut Engine) -> Held {
+        let slab = e.slab(InstanceKey {
+            doc: "index".into(),
+            path: Arc::from(&[][..]),
+        });
+        Held {
+            cell: e.durable(slab, None),
+        }
+    }
+
+    /// The cell, to read inside a formula.
+    pub fn cell(&self) -> State<Option<View>> {
+        self.cell
+    }
+
     /// The state as last read.
-    pub fn get(&self) -> Option<View> {
-        saman::lock(&self.0).clone()
+    pub fn get(&self, e: &Engine) -> Option<View> {
+        e.peek(self.cell)
+    }
+
+    /// The project changed: the old project's read is gone.
+    pub fn clear(&self, e: &mut Engine) {
+        if e.peek(self.cell).is_some() {
+            e.write(Origin::Model, |w| self.cell.set(w, None));
+        }
     }
 
     /// The one writer. A read of another root, of another instance of the store, or of the same or a newer version
     /// replaces the value; an older read is dropped. True when it replaced.
-    pub fn accept(&self, read: View) -> bool {
-        let mut held = saman::lock(&self.0);
+    pub fn accept(&self, e: &mut Engine, read: View) -> bool {
+        let held = e.peek(self.cell);
         let newer = match (held.as_ref(), &read.version) {
             (None, _) => true,
             (Some(h), _) if h.root != read.root => true,
@@ -57,7 +85,7 @@ impl Held {
             },
         };
         if newer {
-            *held = Some(read);
+            e.write(Origin::Model, |w| self.cell.set(w, Some(read)));
         }
         newer
     }
@@ -154,56 +182,39 @@ bod::command! {
     handler: |_cx, _args| action("delete"),
 }
 
-/// The open project's index: its read model, and the task that keeps it current. Dropping it ends the task.
+/// The task that keeps the open project's index current: it only reads and posts. Dropping it ends it.
 pub struct Index {
-    held: Held,
     _watch: Option<saman::Task<()>>,
 }
 
 impl Index {
     /// No project: nothing is read.
     pub fn none() -> Index {
-        Index {
-            held: Held::default(),
-            _watch: None,
-        }
+        Index { _watch: None }
     }
 
-    /// The index of ROOT: one read at once, then one read at each change of the root's bus store.
+    /// The index of ROOT: one read at once, then one read at each change of the root's bus store. Each read is posted
+    /// to the UI thread, whose [`Held`] decides if it is newer.
     pub fn open(link: &Link, root: String) -> Index {
-        let held = Held::default();
-        let task = watch(link, &held, root);
         Index {
-            held,
-            _watch: Some(task),
+            _watch: Some(watch(link, root)),
         }
-    }
-
-    /// The state as last read.
-    pub fn view(&self) -> Option<View> {
-        self.held.get()
-    }
-
-    /// The model, for a read that is not the editor's own.
-    pub fn held(&self) -> &Held {
-        &self.held
     }
 }
 
 /// The task: the first read, which names the index (its id is the hub's own, so a worktree's root finds its index too),
 /// then a read at each delivery of `hrafn-state/<id>`.
-fn watch(link: &Link, held: &Held, root: String) -> saman::Task<()> {
+fn watch(link: &Link, root: String) -> saman::Task<()> {
     let first =
         link.hub()
             .call::<_, StatusAnswer>("search/status", &json!({ "root": root }), DEADLINE);
-    let (link, held) = (link.clone(), held.clone());
+    let link = link.clone();
     let pool = link.pool().clone();
     pool.spawn("app:index-watch", async move {
         let id = match first.await {
             Ok(a) => {
                 let id = a.id.clone();
-                held.accept(view(&root, a, None));
-                link.tell(Msg::Index);
+                link.tell(Msg::Index(Box::new(view(&root, a, None))));
                 id
             }
             Err(e) => {
@@ -221,11 +232,7 @@ fn watch(link: &Link, held: &Held, root: String) -> saman::Task<()> {
                 .call::<_, StatusAnswer>("search/status", &json!({ "root": root }), DEADLINE)
                 .await
             {
-                Ok(a) => {
-                    if held.accept(view(&root, a, Some(at))) {
-                        link.tell(Msg::Index);
-                    }
-                }
+                Ok(a) => link.tell(Msg::Index(Box::new(view(&root, a, Some(at))))),
                 Err(e) => tracing::warn!("the index's state was not read: {e}"),
             }
         }

@@ -3,7 +3,7 @@ mod fixture;
 use fixture::*;
 use smidja::*;
 
-fn ediff(wb: &mut Workbench, g: GroupId) -> TabId {
+fn ediff(wb: &mut Draft, g: GroupId) -> TabId {
     wb.begin_temp_layout(g, "ediff", "Ediff: a.el ↔ b.el", U)
         .unwrap()
         .1

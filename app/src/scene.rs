@@ -1,16 +1,13 @@
 //! `drgnx scene NAME --out DIR [--scale 1|2] [--theme dark|light|hc]`: a named look scene drawn off screen at 1440 by
 //! 900 logical px, written as `NAME.png` and `NAME-facts.json` (the geometry the rows assert).
 //!
-//! A scene is the live window's picture: the same function draws it ([`crate::draw::window_scene`]) and the same compose
-//! puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a statement about the live window. Only the
-//! window's frames and the project's name are drawn: the title row, tabs, breadcrumb and status bar are documents, which
-//! the UI plan's Task 15 adds with their scenes. So the scenes are the three window scenes, one per theme.
+//! A scene is the live window's picture: the same function draws it ([`App::scene_frame`], the documents' own frame, with
+//! the shipped chrome parts) and the same compose puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a
+//! statement about the live window. The scenes are the three window scenes, one per theme.
 
-use crate::draw::window_scene;
-use crate::frame::UNTITLED;
-use crate::frames::{CARD_AGENT, CARD_EDITOR, CARD_EXPLORER, cards};
-use glitnir::atlas::with_shared;
+use crate::frame::App;
 use glitnir::backing::Backing;
+use glitnir::committed::Committed;
 use glitnir::frames::gap_px;
 use kvardi::{Lp, Scale};
 use mot::{Theme, Token};
@@ -28,6 +25,9 @@ pub const SCENES: [(&str, &str); 3] = [
 
 /// A scene's size in logical px.
 pub const SIZE: (i32, i32) = (1440, 900);
+
+/// The scene's one window.
+const WINDOW: u64 = 1;
 
 /// What `drgnx scene` was asked for.
 #[derive(Debug, PartialEq, Eq)]
@@ -120,19 +120,20 @@ pub fn render(name: &str, scale: u32, theme: Option<&str>) -> villa::Result<Rend
         ..Scale::default()
     };
     let size = (Lp(SIZE.0 as f32).to_px(&s).0, Lp(SIZE.1 as f32).to_px(&s).0);
-    let cards = cards(size, &theme, &s);
-    // the live window's scene and compose: the editor with no project and the shipped fonts
-    let fonts = stafr::Fonts::open(&stafr::FontSettings::default())?;
-    let mut lines = stafr::LineCache::new(16);
-    let scene = with_shared(|a| window_scene(size, UNTITLED, &theme, &s, &fonts, &mut lines, a))?;
+    // the live window's frame function and compose: the editor with no project, its shipped chrome and the shipped fonts
+    let mut app = App::new()?;
+    app.add_window(WINDOW, SIZE, kvardi::snap::scale_120ths(f64::from(scale)));
+    let commits = app.scene_frame(WINDOW, &theme)?;
+    let layers: Vec<&Committed> = commits.iter().filter_map(|c| c.scene.as_deref()).collect();
     let mut backing = Backing::new(size.0, size.1);
-    backing.compose(Some(&scene), theme.colour(Token::Gap).to_argb());
+    backing.compose_layers(&layers, theme.colour(Token::Gap).to_argb(), None);
     let px = backing.pixels().to_vec();
-    let card_name = |id: u64| match id {
-        CARD_EXPLORER => "explorer",
-        CARD_EDITOR => "editor",
-        CARD_AGENT => "agent",
-        _ => "card",
+    let rects = app.cards(WINDOW);
+    let card_name = |i: usize| match (rects.len(), i) {
+        (3, 0) => "explorer".to_owned(),
+        (3, 1) => "editor".to_owned(),
+        (3, 2) => "agent".to_owned(),
+        (_, i) => format!("card-{i}"),
     };
     let facts = json!({
         "scene": name,
@@ -141,9 +142,11 @@ pub fn render(name: &str, scale: u32, theme: Option<&str>) -> villa::Result<Rend
         "size": [size.0, size.1],
         "gap": gap_px(&s),
         "radius": theme.metric(Token::RCard).to_px(&s).0,
-        "cards": cards.iter().map(|(id, r)| json!({
-            "id": id, "name": card_name(*id), "x": r.x, "y": r.y, "w": r.w, "h": r.h,
-        })).collect::<Vec<_>>(),
+        "cards": rects.iter().enumerate().map(|(i, r)| {
+            let r = r.to_px(&s);
+            json!({ "id": i, "name": card_name(i), "x": r.x, "y": r.y, "w": r.w, "h": r.h })
+        }).collect::<Vec<_>>(),
+        "text": app.window_text(WINDOW),
     });
     Ok(Rendered { size, px, facts })
 }

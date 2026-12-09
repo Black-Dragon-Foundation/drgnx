@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::cell::{CellId, Formula, Origin, Stage, State, Value};
 use crate::clock::Timer;
-use crate::list::{List, ListData};
+use crate::list::List;
 use crate::model::{Model, ModelRef};
 use crate::propagate::{Core, DIRTY, DURABLE, FORMULA};
 use crate::rd::{Rd, Wr};
@@ -65,6 +65,7 @@ impl Engine {
         let cells = self.core.slab_cells(idx);
         self.states.keep(&self.core, &cells);
         let nodes = self.core.free_cells(&cells);
+        self.core.free_list_rows(&nodes);
         {
             let mut slabs = self.core.slabs.borrow_mut();
             let info = &mut slabs.v[idx as usize];
@@ -199,16 +200,20 @@ impl Engine {
 
     /// A new, empty model collection of T.
     pub fn list<T: Model>(&mut self) -> List<T> {
+        let slab = self.core.model_slab.get();
+        self.make_list(slab)
+    }
+
+    /// A new, empty model collection of T in slab S: [`Engine::drop_slab`] frees it with the slab.
+    pub fn list_in<T: Model>(&mut self, s: SlabId) -> List<T> {
+        let slab = self.core.slab_idx(s);
+        self.make_list(slab)
+    }
+
+    fn make_list<T: Model>(&mut self, slab: u32) -> List<T> {
         let core = &self.core;
-        let aux = u32::try_from(core.lists.borrow().len())
-            .unwrap_or_else(|_| panic!("tafl: too many lists"));
-        let cell = core.alloc(
-            core.model_slab.get(),
-            Box::new(ListCellNode),
-            0,
-            Stage::State as u8,
-        );
-        core.lists.borrow_mut().push(ListData::new());
+        let aux = core.new_list_row();
+        let cell = core.alloc(slab, Box::new(ListCellNode(aux)), 0, Stage::State as u8);
         List::new(ModelRef { cell, aux })
     }
 

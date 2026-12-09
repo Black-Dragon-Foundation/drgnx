@@ -237,6 +237,8 @@ pub(crate) struct Core {
     spare: RefCell<Vec<Vec<u32>>>,
     spare_masks: RefCell<Vec<Vec<(u32, u64)>>>,
     pub(crate) lists: RefCell<Vec<ListData>>,
+    /// Rows of `lists` whose collection was freed with its slab: the next collection takes one.
+    lists_free: RefCell<Vec<u32>>,
     pub(crate) errors: RefCell<HashMap<u32, FormulaError>>,
     pending: RefCell<Vec<(u32, u64)>>,
     tx_bumped: Cell<bool>,
@@ -278,6 +280,7 @@ impl Core {
             spare: RefCell::new(Vec::new()),
             spare_masks: RefCell::new(Vec::new()),
             lists: RefCell::new(Vec::new()),
+            lists_free: RefCell::new(Vec::new()),
             errors: RefCell::new(HashMap::new()),
             pending: RefCell::new(Vec::new()),
             tx_bumped: Cell::new(false),
@@ -361,6 +364,28 @@ impl Core {
         CellId {
             idx: i,
             round: g.round[u],
+        }
+    }
+
+    /// A row of the list table for a new, empty collection: a freed one, else a new one.
+    pub(crate) fn new_list_row(&self) -> u32 {
+        let mut lists = self.lists.borrow_mut();
+        if let Some(row) = self.lists_free.borrow_mut().pop() {
+            lists[row as usize] = ListData::new();
+            return row;
+        }
+        let row = u32::try_from(lists.len()).unwrap_or_else(|_| panic!("tafl: too many lists"));
+        lists.push(ListData::new());
+        row
+    }
+
+    /// The collections of the freed NODES give their rows back (their data goes now).
+    pub(crate) fn free_list_rows(&self, nodes: &[Box<dyn Node>]) {
+        let mut lists = self.lists.borrow_mut();
+        let mut free = self.lists_free.borrow_mut();
+        for row in nodes.iter().filter_map(|n| n.list_row()) {
+            lists[row as usize] = ListData::new();
+            free.push(row);
         }
     }
 

@@ -334,12 +334,33 @@ mod window {
             .backend()
             .ack_configure(id, serial, NHSHELL_ACK_CONTENT)
             .unwrap();
-        let win = shell.window_mut(id).unwrap();
-        let root = win.layer(LayerKind::Root, None).unwrap();
+        let root = shell
+            .window_mut(id)
+            .unwrap()
+            .layer(LayerKind::Root, None)
+            .unwrap();
         // The xdg role's first commit (before the first configure) carries no buffer.
         let before = rec.toplevel_commits().len();
         for n in 1..=3 {
-            let (b, _) = win.buffer(root, 200, 100).unwrap();
+            // The compositor releases a replaced buffer after the commit that replaced it, and the log shows that
+            // commit before the release reaches the window. With every buffer held the window is starved: it
+            // posts FRAME_READY when the release comes, so that event, not a clock, says a buffer is free.
+            let b = loop {
+                match shell.window_mut(id).unwrap().buffer(root, 200, 100) {
+                    Ok((b, _)) => break b,
+                    Err(_) => loop {
+                        match shell.next_event().map(|r| r.event) {
+                            Some(ShellEvent::FrameReady) => break,
+                            Some(_) => {}
+                            None => {
+                                assert!(Instant::now() < deadline, "no buffer was released");
+                                stund::sleep_blocking(Duration::from_millis(5));
+                            }
+                        }
+                    },
+                }
+            };
+            let win = shell.window_mut(id).unwrap();
             win.set_buffer(root, b, &[Rect::new(Px(0), Px(0), Px(200), Px(100))])
                 .unwrap();
             win.commit().unwrap();

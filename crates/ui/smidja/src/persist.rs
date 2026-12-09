@@ -30,7 +30,7 @@ macro_rules! putln {
 
 use crate::layout::{SnapGroup, SnapNode, SnapTab};
 use crate::model::{
-    Axis, GroupId, Node, Ref, Refusal, RightTab, TabId, Version, WinId, WinSize, Workbench, refuse,
+    Axis, Draft, GroupId, Node, Ref, Refusal, TabId, Version, WinId, WinSize, refuse,
 };
 
 pub const HEADER: &str = "smidja-layout 1";
@@ -46,7 +46,7 @@ pub struct PendingWindow {
     pub left_place: Option<String>,
     pub right_visible: bool,
     pub right_width: u32,
-    pub right_tab: RightTab,
+    pub right_tab: String,
     pub bottom_visible: bool,
     pub bottom_height: u32,
     pub bottom_active: Option<usize>,
@@ -188,7 +188,7 @@ fn opt_idx(v: Option<usize>) -> String {
     v.map_or("-".to_string(), |x| x.to_string())
 }
 
-impl Workbench {
+impl Draft {
     /// The layout as text: one OS window, or every one (parked windows are left out).
     pub fn save(&self, w: Option<WinId>) -> String {
         let mut out = String::from(HEADER);
@@ -213,7 +213,7 @@ impl Workbench {
                 " right {} {} {}",
                 u8::from(l.right_visible),
                 l.right_width,
-                l.right_tab.name()
+                l.right_tab
             );
             let bact = win
                 .bottom
@@ -454,8 +454,7 @@ pub fn load(text: &str) -> Result<Pending, Refusal> {
             left_place: o(&lw, 3)?,
             right_visible: flag(&rw, 1)?,
             right_width: n(&rw, 2)?,
-            right_tab: RightTab::from_name(&s(&rw, 3)?)
-                .ok_or_else(|| Refusal::new("unknown right tab"))?,
+            right_tab: s(&rw, 3)?,
             bottom_visible: flag(&bw, 1)?,
             bottom_height: n(&bw, 2)?,
             bottom_active: on(&bw, 3)?,
@@ -469,7 +468,7 @@ pub fn load(text: &str) -> Result<Pending, Refusal> {
     Ok(Pending { windows })
 }
 
-impl Workbench {
+impl Draft {
     /// Start restoring: windows (the existing ones first, in order, then new ones) get their sizes, sides and empty
     /// groups at once; every tab waits for `resolve`. Tabs already open join the first group.
     pub fn restore_begin(&mut self, p: Pending) -> Result<Vec<WinId>, Refusal> {
@@ -522,7 +521,7 @@ impl Workbench {
             win.left.place = pw.left_place;
             win.right.visible = pw.right_visible;
             win.right.width = pw.right_width;
-            win.right.tab = pw.right_tab;
+            win.right.tab = pw.right_tab.clone();
             win.bottom.visible = pw.bottom_visible;
             win.bottom.height = pw.bottom_height;
             win.chrome_hidden = pw.chrome_hidden;

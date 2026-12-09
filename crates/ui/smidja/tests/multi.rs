@@ -3,14 +3,14 @@ mod fixture;
 use fixture::*;
 use smidja::*;
 
-fn two_monitors() -> (Workbench, WinId, WinId) {
+fn two_monitors() -> (Draft, WinId, WinId) {
     let (mut wb, w1) = wb_1920();
     wb.set_monitors(vec!["m0".into(), "m1".into()]);
     let w2 = wb.window_new("m1", WinSize::Px { w: 2560, h: 1440 }, 1.0, false);
     (wb, w1, w2)
 }
 
-fn layout_of(wb: &Workbench) -> Vec<(WinId, Vec<Vec<Ref>>)> {
+fn layout_of(wb: &Draft) -> Vec<(WinId, Vec<Vec<Ref>>)> {
     wb.windows()
         .into_iter()
         .map(|w| {
@@ -62,12 +62,12 @@ fn tear_out_makes_a_full_workbench_left_on_the_tabs_place_or_files_right_on_deta
     let ext = open(&mut wb, w1, page("extensions"), How::Pin);
     let a = open(&mut wb, w1, file("a"), How::Pin);
     open(&mut wb, w1, file("b"), How::Pin);
-    wb.show_context(w1, Target::Agents, false, U).unwrap();
+    wb.show_context(w1, tgt("agents", None), false, U).unwrap();
     let (_, w2) = wb.tear_out(TearOut::Tab(ext), U).unwrap();
     assert_eq!(center_refs(&wb, w2), [page("extensions")]);
     assert_eq!(win(&wb, w2).left.place.as_deref(), Some("extensions"));
     assert!(win(&wb, w2).left.visible && win(&wb, w2).right.visible);
-    assert_eq!(win(&wb, w2).right.tab, RightTab::Detail);
+    assert_eq!(win(&wb, w2).right.tab, "detail");
     assert_eq!(win(&wb, w2).size, win(&wb, w1).size);
     let (_, w3) = wb.tear_out(TearOut::Tab(a), U).unwrap();
     assert_eq!(win(&wb, w3).left.place.as_deref(), Some("files"));

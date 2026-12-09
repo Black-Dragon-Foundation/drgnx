@@ -68,6 +68,39 @@ pub enum Style {
     Subtle,
     Code,
     Heading,
+    /// The UI font in italic (a preview tab's title).
+    Italic,
+}
+
+/// A track's padding, logical px.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Pad {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl Pad {
+    /// The same padding on every side.
+    pub fn all(v: f32) -> Pad {
+        Pad {
+            left: v,
+            top: v,
+            right: v,
+            bottom: v,
+        }
+    }
+
+    /// X on the left and right, Y above and below.
+    pub fn xy(x: f32, y: f32) -> Pad {
+        Pad {
+            left: x,
+            top: y,
+            right: x,
+            bottom: y,
+        }
+    }
 }
 
 /// What a block is to an assistive technology, when its kind does not say it.
@@ -204,6 +237,20 @@ pub(crate) struct Mods {
     pub focused: bool,
     pub max_rows: Option<usize>,
     pub group: Option<String>,
+    /// A track's padding (a row's or a column's own room around its blocks).
+    pub pad: Option<Pad>,
+    /// A row's blocks are centred on its cross axis.
+    pub centre: bool,
+    /// The block's own surface (a colour token), its ring (a colour token) and its corner radius (a metric token).
+    pub fill: Option<mot::Token>,
+    pub ring: Option<mot::Token>,
+    pub round: Option<mot::Token>,
+    /// The colour of a text or an icon, instead of its style's.
+    pub colour: Option<mot::Token>,
+    /// A button with no surface of its own (the chrome's icon buttons: only the glyph, and a hover surface).
+    pub flat: bool,
+    /// A click on the block (or on what it holds) runs this command on this object, as a button does.
+    pub press: Option<(bod::CommandId, Option<AnyObj>)>,
 }
 
 /// One block.

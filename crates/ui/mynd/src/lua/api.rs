@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use kvardi::Lp;
 use mlua::{Function, MultiValue, Table, Value};
-use tafl::{AnyList, AnyObj};
+use tafl::{AnyList, AnyObj, Stage};
 
 use super::proxy::{Ctx, Handle, StateH, message};
 use super::types::{Pred, Query};
@@ -28,7 +28,7 @@ local d = ...
 local t = {}
 for _, n in ipairs({ "text", "label", "heading", "input", "row", "column", "card", "spacer", "list", "each",
     "show", "state", "shared", "match", "filter", "canvas", "when", "button", "icon_button", "stack", "split", "view",
-    "excerpts", "minimap" }) do
+    "excerpts", "minimap", "icon", "switch", "field", "items" }) do
   t[n] = function(...) return d(n, ...) end
 end
 return t
@@ -66,7 +66,9 @@ pub(crate) fn build(
 /// A build whose error has nowhere to go but the log (a list's item, a branch, a presentation, built later).
 pub(crate) fn build_later(ctx: &Rc<Ctx>, ui: &mut Ui, f: &Function, args: Vec<Value>) {
     if let Err(e) = build(ctx, ui, f, args) {
-        tracing::warn!("a Luau build failed: {}", message(&e));
+        let m = message(&e);
+        tracing::warn!("a Luau build failed: {m}");
+        ctx.note(format!("A build failed: {m}"));
     }
 }
 
@@ -165,18 +167,39 @@ fn size(v: &Value) -> mlua::Result<Size> {
     match v {
         Value::String(s) if &*s.to_str()? == "fill" => Ok(Size::Fill(1.0)),
         Value::String(s) if &*s.to_str()? == "fit" => Ok(Size::Fit),
-        _ => Err(err("a size is a number of logical px, \"fill\" or \"fit\"")),
+        // `{ fill = 2 }`: a share of what the track has left (a plain "fill" is a share of 1)
+        Value::Table(t) => match t.raw_get::<Option<f64>>("fill")? {
+            Some(w) if w > 0.0 => Ok(Size::Fill(w as f32)),
+            _ => Err(err(
+                "a size table is `{ fill = weight }`, with a weight over 0",
+            )),
+        },
+        _ => Err(err(
+            "a size is a number of logical px, \"fill\", \"fit\" or `{ fill = weight }`",
+        )),
     }
 }
 
 /// The options O on block B (`level` is the card's own).
-fn apply(b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
+fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
     let Some(o) = o else { return Ok(()) };
+    // `press = "cmd"` and `arg = obj`: a click on the block runs the command on the object
+    let press: Option<String> = o.raw_get("press")?;
+    if let Some(cmd) = press {
+        let arg = match o.raw_get::<Value>("arg")? {
+            Value::Table(t) => match ctx.handle(&t, None) {
+                Some(Handle::Obj(x)) => Some(x),
+                _ => return Err(err("`arg` is not an object")),
+            },
+            _ => None,
+        };
+        b.press(&cmd, arg);
+    }
     for pair in o.pairs::<String, Value>() {
         let (k, v) = pair?;
         let s = || -> mlua::Result<String> { text_of(v.clone()) };
         match k.as_str() {
-            "level" => {}
+            "level" | "press" | "arg" => {}
             "width" => {
                 b.width(size(&v)?);
             }
@@ -224,13 +247,109 @@ fn apply(b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     "subtle" => Style::Subtle,
                     "code" => Style::Code,
                     "heading" => Style::Heading,
+                    "italic" => Style::Italic,
                     st => return Err(err(format!("there is no style `{st}`"))),
                 });
+            }
+            "pad" => {
+                b.pad(pad(&v)?);
+            }
+            "center" => {
+                if truthy(&v) {
+                    b.centre();
+                }
+            }
+            "flat" => {
+                if truthy(&v) {
+                    b.flat();
+                }
+            }
+            "fill" => {
+                b.fill(token(&v)?);
+            }
+            "ring" => {
+                b.ring(token(&v)?);
+            }
+            "round" => {
+                b.round(token(&v)?);
+            }
+            "colour" => {
+                b.colour(token(&v)?);
             }
             other => return Err(err(format!("there is no option `{other}`"))),
         }
     }
     Ok(())
+}
+
+/// The token a Luau option names (`fill = "panel"`, `round = "r-btn"`): the look's colours and radii a chrome uses.
+fn token(v: &Value) -> mlua::Result<mot::Token> {
+    use mot::Token as T;
+    let Value::String(s) = v else {
+        return Err(err("a token is a name, such as \"panel\" or \"r-btn\""));
+    };
+    let s = s.to_str()?;
+    Ok(match &*s {
+        "gap" => T::Gap,
+        "editor" => T::Editor,
+        "panel" => T::Panel,
+        "raised" => T::Raised,
+        "hover" => T::Hover,
+        "sel" => T::Sel,
+        "sel-quiet" => T::SelQuiet,
+        "fg" => T::Fg,
+        "muted" => T::Muted,
+        "subtle" => T::Subtle,
+        "disabled" => T::Disabled,
+        "border" => T::Border,
+        "border-subtle" => T::BorderSubtle,
+        "border-strong" => T::BorderStrong,
+        "accent" => T::Accent,
+        "accent-fill" => T::AccentFill,
+        "on-accent" => T::OnAccent,
+        "ok" => T::Ok,
+        "warn" => T::Warn,
+        "error" => T::Error,
+        "info" => T::Info,
+        "attention" => T::Attention,
+        "ok-tint" => T::OkTint,
+        "warn-tint" => T::WarnTint,
+        "error-tint" => T::ErrorTint,
+        "info-tint" => T::InfoTint,
+        "attention-tint" => T::AttentionTint,
+        "accent-tint" => T::AccentTint,
+        "a1" => T::A1,
+        "a2" => T::A2,
+        "a3" => T::A3,
+        "a4" => T::A4,
+        "a5" => T::A5,
+        "a6" => T::A6,
+        "r-chip" => T::RChip,
+        "r-btn" => T::RBtn,
+        "r-pop" => T::RPop,
+        "r-card" => T::RCard,
+        other => return Err(err(format!("there is no token `{other}`"))),
+    })
+}
+
+/// A padding: a number (every side), or `{ x = , y = }`, or `{ left = , top = , right = , bottom = }`.
+fn pad(v: &Value) -> mlua::Result<crate::block::Pad> {
+    if let Some(n) = num(v) {
+        return Ok(crate::block::Pad::all(n as f32));
+    }
+    let Value::Table(t) = v else {
+        return Err(err("`pad` is a number or a table of sides"));
+    };
+    let side = |k: &str| -> mlua::Result<Option<f32>> {
+        Ok(t.raw_get::<Option<f64>>(k)?.map(|n| n as f32))
+    };
+    let (x, y) = (side("x")?, side("y")?);
+    Ok(crate::block::Pad {
+        left: side("left")?.or(x).unwrap_or(0.0),
+        top: side("top")?.or(y).unwrap_or(0.0),
+        right: side("right")?.or(x).unwrap_or(0.0),
+        bottom: side("bottom")?.or(y).unwrap_or(0.0),
+    })
 }
 
 fn level(o: &Option<Table>) -> mlua::Result<Level> {
@@ -288,7 +407,7 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
                 }
                 None => return Err(err(format!("`ui.{name}` needs a function or a string"))),
             };
-            apply(&mut b, o)?;
+            apply(ctx, &mut b, o)?;
             none()
         }
         "input" => {
@@ -306,7 +425,7 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
                 )));
             };
             let mut b = ui.input(s);
-            apply(&mut b, opts(&args, 2))?;
+            apply(ctx, &mut b, opts(&args, 2))?;
             none()
         }
         "row" | "column" | "card" | "stack" => {
@@ -324,7 +443,7 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
                 id = Some(b.id());
             })?;
             if let Some(id) = id {
-                apply(&mut ui.block(id), o)?;
+                apply(ctx, &mut ui.block(id), o)?;
             }
             none()
         }
@@ -342,7 +461,7 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
                 id = Some(ui.split_any(l, pair, |u| inner(u)).id());
             })?;
             if let Some(id) = id {
-                apply(&mut ui.block(id), opts(&args, 1))?;
+                apply(ctx, &mut ui.block(id), opts(&args, 1))?;
             }
             none()
         }
@@ -359,7 +478,19 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
                 _ => None,
             };
             let mut b = ui.button_any(&cmd, arg);
-            apply(&mut b, opts(&args, 1))?;
+            apply(ctx, &mut b, opts(&args, 1))?;
+            none()
+        }
+        "icon" => {
+            let Some(Value::String(name)) = args.first() else {
+                return Err(err("`ui.icon` needs an icon's name"));
+            };
+            let name = name.to_str()?.to_string();
+            let name = glitnir::icon::names()
+                .find(|n| *n == name)
+                .ok_or_else(|| err(format!("there is no icon `{name}`")))?;
+            let mut b = ui.icon(move |_| Icon(name));
+            apply(ctx, &mut b, opts(&args, 1))?;
             none()
         }
         "icon_button" => {
@@ -375,8 +506,26 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
             let icon = glitnir::icon::names()
                 .find(|n| *n == icon)
                 .ok_or_else(|| err(format!("there is no icon `{icon}`")))?;
-            let mut b = ui.icon_button(Icon(icon), &label, &cmd);
-            apply(&mut b, opts(&args, 3))?;
+            // an object after the command is what it runs on (`ui.icon_button("x", "Close", "window.close", title)`)
+            let arg = match args.get(3) {
+                Some(Value::Table(t)) if t.metatable().is_some() => match ctx.handle(t, None) {
+                    Some(Handle::Obj(o)) => Some(o),
+                    _ => return Err(err("`ui.icon_button`'s argument is not an object")),
+                },
+                _ => None,
+            };
+            // a control with no name is never built nameless: its command's title names it, and the problem is kept for
+            // the caller (a load of the part refuses it; a later build says it in a notice)
+            let label = if label.trim().is_empty() {
+                ctx.note(format!(
+                    "The icon button for `{cmd}` has no name: give `ui.icon_button` a label."
+                ));
+                ctx.title_of(&cmd)
+            } else {
+                label
+            };
+            let mut b = ui.icon_button_any(Icon(icon), &label, &cmd, arg);
+            apply(ctx, &mut b, opts(&args, 3))?;
             none()
         }
         "view" | "excerpts" => {
@@ -412,7 +561,7 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
                 b = b.decorate_any(set, range, kind);
             }
             let id = b.id();
-            apply(&mut ui.block(id), Some(rest))?;
+            apply(ctx, &mut ui.block(id), Some(rest))?;
             none()
         }
         "minimap" => {
@@ -448,14 +597,14 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
                 Ok(p) => build_later(&c, u, &f, vec![Value::Table(p)]),
                 Err(e) => tracing::warn!("a list item's proxy: {}", message(&e)),
             });
-            apply(&mut b, opts(&args, 2))?;
+            apply(ctx, &mut b, opts(&args, 2))?;
             none()
         }
         "show" => {
             let o = obj_arg(ctx, &args, name)?;
             let fm = form(args.get(1))?;
             let mut b = ui.show_any(o, fm);
-            apply(&mut b, opts(&args, 2))?;
+            apply(ctx, &mut b, opts(&args, 2))?;
             none()
         }
         "state" | "shared" => {
@@ -576,7 +725,7 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
             let mut b = ui.canvas(&label, move |r, pen| {
                 c.formula(r, || draw(&c, &f, pen));
             });
-            apply(&mut b, opts(&args, 2))?;
+            apply(ctx, &mut b, opts(&args, 2))?;
             none()
         }
         "when" => {
@@ -593,6 +742,61 @@ fn call(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::Resul
                 move |u| build_later(&c2, u, &f, Vec::new()),
             );
             none()
+        }
+        "switch" => {
+            let (Some(Value::Function(key)), Some(Value::Function(arm))) =
+                (args.first(), args.get(1))
+            else {
+                return Err(err(
+                    "`ui.switch` needs a key function and a build function: `ui.switch(function() return k end, function(ui, k) … end)`",
+                ));
+            };
+            let (c, key, c2, arm) = (ctx.clone(), key.clone(), ctx.clone(), arm.clone());
+            ui.switch(
+                move |r| c.formula(r, || key.call::<Value>(()).and_then(text_of)),
+                move |u, k: &String| match c2.vm.create_string(k) {
+                    Ok(s) => build_later(&c2, u, &arm, vec![Value::String(s)]),
+                    Err(e) => tracing::warn!("a switch's key: {}", message(&e)),
+                },
+            );
+            none()
+        }
+        "items" => {
+            // the objects of a collection now, as a Luau array: for a row or a column that a build writes out (a tab strip,
+            // the centre's groups). It is not reactive: a build that uses it sits in a `ui.switch` whose key changes with
+            // the collection.
+            let l = list_arg(ctx, &args, "items")?;
+            let slab = ui.slab;
+            let read =
+                ui.e.formula(slab, Stage::Formula, move |r| l.window(r, 0..l.len(r)));
+            let t = ctx.vm.create_table()?;
+            for (i, o) in ui.e.pull(read).into_iter().enumerate() {
+                t.raw_set(i + 1, Value::Table(ctx.obj(o)?))?;
+            }
+            Ok(MultiValue::from_iter([Value::Table(t)]))
+        }
+        "field" => {
+            // a read of one field at build time, for a handle (an object or a collection) a nested block is made from:
+            // a proxy is otherwise read only inside a formula. It is not reactive: a change of the field is a new build.
+            let Some(Value::String(name)) = args.get(1) else {
+                return Err(err("`ui.field` needs an object and a field's name"));
+            };
+            let name = name.to_str()?.to_string();
+            let o = obj_arg(ctx, &args, "field")?;
+            let ty = ctx
+                .types
+                .borrow()
+                .get(o.ty())
+                .ok_or_else(|| err(format!("the type `{}` is not exposed", o.ty())))?;
+            let slab = ui.slab;
+            let f = name.clone();
+            let read = ui.e.formula(slab, Stage::Formula, move |r| {
+                (ty.read)(r, o.model_ref(), &f)
+            });
+            match ui.e.pull(read) {
+                Some(d) => Ok(MultiValue::from_iter([ctx.to_lua(d)?])),
+                None => Err(err(format!("`{}` has no field `{name}`", o.ty()))),
+            }
         }
         other => Err(err(format!("there is no `ui.{other}`"))),
     }

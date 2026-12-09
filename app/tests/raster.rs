@@ -13,6 +13,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -105,11 +106,28 @@ fn gated() -> (Raster, Probe) {
 #[test]
 fn the_ui_thread_never_waits_on_the_raster() {
     let (raster, mut probe) = gated();
+    // The raster holds frame 0 and its gate stays shut, so a UI step that waited on the raster would never return.
+    // The watchdog opens the gate only to end such a wait, after a bound; it marks that it did, and a pass needs
+    // that mark absent. A state, not a clock reading: load does not change it.
+    let opened = Arc::new(AtomicBool::new(false));
+    let (done, mut watch) = UnixStream::pair().unwrap();
+    watch
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let watchdog = {
+        let (opened, mut gate) = (Arc::clone(&opened), probe.gate.try_clone().unwrap());
+        saman::spawn_thread("raster-watchdog", move || {
+            // a closed `done` reads end of file: the normal end, the loop returned
+            if watch.read(&mut [0u8; 1]).is_err() {
+                opened.store(true, Ordering::SeqCst);
+                gate.write_all(&[1]).unwrap_or_default();
+            }
+        })
+        .unwrap()
+    };
     let mut app = App::new().unwrap();
     app.add_window(W, (64, 48), 120);
-    let mut took = Vec::with_capacity(600);
     for n in 0..600u32 {
-        let t0 = stund::Instant::now();
         app.step(configure(n + 1)).unwrap();
         let f = app.commit().expect("a changed, shown window commits");
         raster.submit(f, (64, 48));
@@ -119,13 +137,20 @@ fn the_ui_thread_never_waits_on_the_raster() {
             0,
         ))
         .unwrap();
-        took.push(t0.elapsed());
     }
-    // the raster took the first frame and never finished it
+    drop(done);
+    watchdog.join().unwrap();
+    assert!(
+        !opened.load(Ordering::SeqCst),
+        "a UI step waited on the raster"
+    );
+    // the raster took the first frame and never finished it, and took no other
     assert_eq!(probe.next().0, 0);
-    took.sort();
-    let p99 = took[took.len() * 99 / 100];
-    assert!(p99 < Duration::from_millis(2), "p99 {p99:?}");
+    assert_eq!(
+        saman::lock(&probe.took).len(),
+        0,
+        "the raster took a second frame"
+    );
 }
 
 /// A frame of window W that draws PRIMS over the whole of a 64 x 32 window.

@@ -171,17 +171,44 @@ impl Lua {
         self.trust
     }
 
+    /// How many model objects, lists and states the proxies of this state name now (a slot is freed when no proxy names
+    /// it; the freeing runs when the proxies made double, after a full collection).
+    pub fn live_handles(&self) -> usize {
+        self.ctx.live_handles()
+    }
+
+    /// Frees the slots no proxy names, after a full collection (the test's way to ask what a sweep leaves).
+    pub fn sweep_handles(&self) -> villa::Result<()> {
+        self.ctx
+            .sweep()
+            .map_err(|e| lua_err("The proxies' sweep", &e))
+    }
+
+    /// The commands' titles by id: a control built with no name is named by its command's title.
+    pub fn set_command_titles(&self, titles: std::collections::HashMap<String, String>) {
+        self.ctx.set_titles(titles);
+    }
+
+    /// What went wrong in the builds of this state that could not raise it (an icon button with no name, a presentation
+    /// that failed or ran past its budget), since the last call.
+    pub fn take_problems(&self) -> Vec<String> {
+        self.ctx.take_problems()
+    }
+
+    /// F with every build of this state held to LIMIT of CPU time: a build past it is stopped and noted as a problem
+    /// ([`Lua::take_problems`]).
+    pub fn bounded<T>(&self, limit: std::time::Duration, f: impl FnOnce() -> T) -> T {
+        self.ctx.bounded(limit, f)
+    }
+
     /// Run the module at PATH: its documents and presentations are registered. A module loaded again is a reload: every
     /// instance is rebuilt, its states kept by name. A load error keeps the old definitions, and is kept beside the
     /// source ([`Lua::errors`]).
     pub fn load(&mut self, e: &mut Engine, docs: &mut Documents, path: &Path) -> villa::Result<()> {
-        match self.run(path) {
-            Ok(regs) => {
-                self.errors.retain(|(p, _)| p != path);
-                self.apply(e, docs, path, regs);
-                Ok(())
-            }
-            Err(msg) => {
+        match eitri::read_string(path, MODULE_MAX) {
+            Ok(src) => self.load_source(e, docs, path, &src),
+            Err(err) => {
+                let msg = err.to_string();
                 self.errors.retain(|(p, _)| p != path);
                 self.errors.push((path.to_path_buf(), msg.clone()));
                 Err(villa::Error::invalid(format!(
@@ -192,9 +219,35 @@ impl Lua {
         }
     }
 
-    /// Run the module at PATH: what it registers, or why it failed (nothing it asked for is applied then).
-    fn run(&mut self, path: &Path) -> Result<Vec<Reg>, String> {
-        let src = eitri::read_string(path, MODULE_MAX).map_err(|e| e.to_string())?;
+    /// Run the module NAME whose source is SRC (a module a program ships inside itself: its name is no file, and
+    /// [`Lua::watch`] leaves it alone). The rules of [`Lua::load`] hold: a module loaded again is a reload, and a load
+    /// error keeps the old definitions and is kept beside NAME.
+    pub fn load_source(
+        &mut self,
+        e: &mut Engine,
+        docs: &mut Documents,
+        name: &Path,
+        src: &str,
+    ) -> villa::Result<()> {
+        match self.run(name, src) {
+            Ok(regs) => {
+                self.errors.retain(|(p, _)| p != name);
+                self.apply(e, docs, name, regs);
+                Ok(())
+            }
+            Err(msg) => {
+                self.errors.retain(|(p, _)| p != name);
+                self.errors.push((name.to_path_buf(), msg.clone()));
+                Err(villa::Error::invalid(format!(
+                    "The module {} did not load: {msg}",
+                    name.display()
+                )))
+            }
+        }
+    }
+
+    /// Run the module at PATH from SRC: what it registers, or why it failed (nothing it asked for is applied then).
+    fn run(&mut self, path: &Path, src: &str) -> Result<Vec<Reg>, String> {
         self.pending.borrow_mut().clear();
         let ran = self
             .ctx
@@ -299,6 +352,11 @@ impl Lua {
 
     /// Watch the loaded modules' files (notify, no polling).
     pub fn watch(&mut self) -> villa::Result<Watch> {
+        self.watch_dirs(&[])
+    }
+
+    /// Watch the loaded modules' files and the folders DIRS (a file made there later is reported too).
+    pub fn watch_dirs(&mut self, dirs: &[PathBuf]) -> villa::Result<Watch> {
         let (wake, kick) = UnixStream::pair().map_err(|e| {
             villa::Error::io("The modules' watch could not be made.").with_source(e)
         })?;
@@ -320,10 +378,18 @@ impl Lua {
             kick.write_all(&[1]).unwrap_or_default();
         })
         .map_err(|e| villa::Error::io("The modules' watch could not be made.").with_source(e))?;
-        for p in self.modules.keys() {
+        // a module a program ships inside itself has no file to watch
+        for p in self.modules.keys().filter(|p| p.is_file()) {
             w.watch(p, notify::RecursiveMode::NonRecursive)
                 .map_err(|e| {
                     villa::Error::io(format!("{} could not be watched.", p.display()))
+                        .with_source(e)
+                })?;
+        }
+        for d in dirs {
+            w.watch(d, notify::RecursiveMode::NonRecursive)
+                .map_err(|e| {
+                    villa::Error::io(format!("{} could not be watched.", d.display()))
                         .with_source(e)
                 })?;
         }

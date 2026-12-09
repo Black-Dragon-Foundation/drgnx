@@ -80,6 +80,12 @@ impl Layers {
         out
     }
 
+    /// Window WINDOW's layers drew nothing before: the next commits carry every item as damage (a frame the compositor
+    /// never showed is drawn again whole).
+    pub fn forget(&mut self, window: u64) {
+        self.drawn.retain(|(w, _), _| *w != window);
+    }
+
     /// Layer ID's commit for PRIMS: with its scene when anything changed. A FLOATING layer with nothing drawn before
     /// covered nothing: its damage is only what it draws now.
     fn commit(

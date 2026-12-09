@@ -165,6 +165,11 @@ impl Documents {
         Ok(commits)
     }
 
+    /// Window WINDOW's next frame is drawn whole: what its layers drew last is forgotten (a frame that was never shown).
+    pub fn repaint(&mut self, window: u64) {
+        self.lay.layers.forget(window);
+    }
+
     /// Forget what the layout kept of blocks that are gone.
     fn prune(&mut self) {
         let tree = &self.tree;

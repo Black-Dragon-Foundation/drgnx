@@ -136,6 +136,27 @@ impl Emit<'_> {
         };
         let (t, s) = (self.theme, self.scale);
         let name = n.key;
+        // a block's own surface and ring (a chip, a tab, a search box)
+        let radius = n.mods.round.map_or(0.0, |r| t.metric(r).to_px_f32(s));
+        // a card draws its own surface (the `fill` option replaces the level's colour)
+        let own = !matches!(n.kind, Kind::Card(_));
+        if let Some(fill) = n.mods.fill.filter(|_| own) {
+            self.push(Prim::Quad {
+                id: name.item(3),
+                rect: r,
+                radius,
+                fill: t.colour(fill).to_argb(),
+            });
+        }
+        if let Some(ring) = n.mods.ring.filter(|_| own) {
+            self.push(Prim::Ring {
+                id: name.item(4),
+                rect: r,
+                radius,
+                width: hairline(s),
+                argb: t.colour(ring).to_argb(),
+            });
+        }
         match &n.kind {
             Kind::Card(level) => {
                 let (radius, shadow, blur, fall, ring) = match level {
@@ -171,7 +192,7 @@ impl Emit<'_> {
                     id: name.item(1),
                     rect: r,
                     radius,
-                    fill: t.colour(level.surface()).to_argb(),
+                    fill: t.colour(n.mods.fill.unwrap_or(level.surface())).to_argb(),
                 });
                 if raised {
                     self.push(Prim::Ring {
@@ -182,21 +203,39 @@ impl Emit<'_> {
                         argb: premultiplied(t.colour(ring)),
                     });
                 }
+                // a card's own `ring` (a focus ring) lies over its surface
+                if let Some(own_ring) = n.mods.ring {
+                    self.push(Prim::Ring {
+                        id: name.item(4),
+                        rect: r,
+                        radius,
+                        width: hairline(s) * 2,
+                        argb: t.colour(own_ring).to_argb(),
+                    });
+                }
             }
             Kind::Text { heading, .. } => {
-                let style = text_style(n.mods.style, *heading);
+                let (role, colour) = text_style(n.mods.style, *heading);
+                let style = (role, n.mods.colour.unwrap_or(colour));
                 self.text(name.item(0), style, text, r, clip, 0)?;
             }
-            Kind::Icon(_) => self.icon(name.item(0), text, r, Token::Subtle),
+            Kind::Icon(_) => self.icon(
+                name.item(0),
+                text,
+                r,
+                n.mods.colour.unwrap_or(Token::Subtle),
+            ),
             Kind::Button { icon, .. } => {
-                self.push(Prim::Quad {
-                    id: name.item(0),
-                    rect: r,
-                    radius: t.metric(Token::RBtn).to_px_f32(s),
-                    fill: t.colour(Token::Raised).to_argb(),
-                });
+                if !n.mods.flat {
+                    self.push(Prim::Quad {
+                        id: name.item(0),
+                        rect: r,
+                        radius: t.metric(Token::RBtn).to_px_f32(s),
+                        fill: t.colour(Token::Raised).to_argb(),
+                    });
+                }
                 match icon {
-                    Some(i) => self.icon(name.item(1), i.0, r, Token::Fg),
+                    Some(i) => self.icon(name.item(1), i.0, r, n.mods.colour.unwrap_or(Token::Fg)),
                     None => {
                         let pad = Lp(PAD).to_px(s).0;
                         self.text(name.item(1), (TextRole::Ui, Token::Fg), text, r, clip, pad)?;

@@ -108,6 +108,39 @@ impl BlockRef<'_> {
         let g = g.to_string();
         self.mods(|m| m.group = Some(g))
     }
+    /// A track's room around its blocks.
+    pub fn pad(&mut self, p: crate::block::Pad) -> &mut Self {
+        self.mods(|m| m.pad = Some(p))
+    }
+    /// A row centres its blocks on its cross axis.
+    pub fn centre(&mut self) -> &mut Self {
+        self.mods(|m| m.centre = true)
+    }
+    /// The block's surface: a colour token.
+    pub fn fill(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.fill = Some(colour))
+    }
+    /// The block's ring: a colour token (one hairline).
+    pub fn ring(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.ring = Some(colour))
+    }
+    /// The corner radius of the block's surface and ring: a metric token.
+    pub fn round(&mut self, radius: mot::Token) -> &mut Self {
+        self.mods(|m| m.round = Some(radius))
+    }
+    /// The colour of a text or an icon.
+    pub fn colour(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.colour = Some(colour))
+    }
+    /// A button with no surface of its own.
+    pub fn flat(&mut self) -> &mut Self {
+        self.mods(|m| m.flat = true)
+    }
+    /// A click on the block, or on what it holds, runs CMD on ARG (as a button does).
+    pub fn press(&mut self, cmd: &str, arg: Option<AnyObj>) -> &mut Self {
+        let cmd = bod::CommandId::from(cmd);
+        self.mods(|m| m.press = Some((cmd, arg)))
+    }
 }
 
 fn hash_of<K: Hash>(k: &K) -> u64 {
@@ -231,9 +264,20 @@ impl<'a> Ui<'a> {
 
     /// An icon that runs CMD; LABEL is its name (a tooltip and an assistive technology read it).
     pub fn icon_button(&mut self, icon: Icon, label: &str, cmd: &str) -> BlockRef<'_> {
+        self.icon_button_any(icon, label, cmd, None)
+    }
+
+    /// An icon that runs CMD on ARG, whose type is known by name only (Luau's).
+    pub(crate) fn icon_button_any(
+        &mut self,
+        icon: Icon,
+        label: &str,
+        cmd: &str,
+        arg: Option<AnyObj>,
+    ) -> BlockRef<'_> {
         self.add(Kind::Button {
             cmd: bod::CommandId::from(cmd),
-            arg: None,
+            arg,
             label: label.to_string(),
             icon: Some(icon),
         })

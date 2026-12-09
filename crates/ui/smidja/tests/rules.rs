@@ -11,7 +11,7 @@ const SEEDS: u64 = 120;
 const STEPS: usize = 250;
 
 /// The starting states: layout A at 1920×1080, plus a TTY window at 80×24 and at 120×40.
-fn starts() -> Vec<Workbench> {
+fn starts() -> Vec<Draft> {
     let d = decls();
     let mut v = vec![start(&d)];
     for (cols, lines) in [(80, 24), (120, 40)] {

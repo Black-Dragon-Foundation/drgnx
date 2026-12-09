@@ -2,7 +2,7 @@
 //!
 //! Kinds, places and their homes are data the hub and Lisp declare; the crate names none of them.
 
-use crate::model::{Ref, Version, Workbench};
+use crate::model::{Draft, Ref, Version};
 
 /// One declaration. Declaring the same thing again changes nothing; a changed one replaces the old in its place.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +36,18 @@ pub enum Decl {
     },
     /// A layout preset (§8.2): Next Layout cycles them in declaration order.
     Preset(crate::preset::Preset),
+    /// A tab of the side panel (the right region), in declaration order; the first one is the window's first tab.
+    Panel(PanelDecl),
+}
+
+/// A tab of the side panel. `inspector`: it shows the window's selection (at most one panel is the inspector). `urgent`:
+/// a count of attention items of this panel's name asks the user to look (the strip's "needs you" dot).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PanelDecl {
+    pub name: String,
+    pub icon: String,
+    pub inspector: bool,
+    pub urgent: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,9 +79,28 @@ pub struct KindTable {
     pub selections: Vec<(String, Option<String>)>,
     pub bottom: Vec<String>,
     pub presets: Vec<crate::preset::Preset>,
+    pub panels: Vec<PanelDecl>,
 }
 
 impl KindTable {
+    /// The declared panel NAME.
+    pub fn panel(&self, name: &str) -> Option<&PanelDecl> {
+        self.panels.iter().find(|p| p.name == name)
+    }
+
+    /// The panel that shows the selection, when one is declared.
+    pub fn inspector(&self) -> Option<&PanelDecl> {
+        self.panels.iter().find(|p| p.inspector)
+    }
+
+    /// The panel a window starts on: the first declared one (none: the empty name).
+    pub fn first_panel(&self) -> String {
+        self.panels
+            .first()
+            .map(|p| p.name.clone())
+            .unwrap_or_default()
+    }
+
     pub fn page(&self, kind: &str) -> Option<&PageKind> {
         self.pages.iter().find(|p| p.kind == kind)
     }
@@ -190,13 +221,14 @@ impl Default for Defaults {
     }
 }
 
-impl Workbench {
+impl Draft {
     /// Declare a kind, place or selection kind. Returns the version, bumped only when the table changed.
     pub fn declare(&mut self, d: Decl) -> Version {
         let changed = match d {
             Decl::TabKind { kind } => push_new(&mut self.kinds.tab_kinds, kind),
             Decl::BottomKind { kind } => push_new(&mut self.kinds.bottom, kind),
             Decl::Preset(p) => upsert(&mut self.kinds.presets, p, |a, b| a.name == b.name),
+            Decl::Panel(p) => upsert(&mut self.kinds.panels, p, |a, b| a.name == b.name),
             Decl::SelectionKind { kind, detail } => {
                 upsert(&mut self.kinds.selections, (kind, detail), |a, b| {
                     a.0 == b.0
@@ -252,9 +284,13 @@ impl Workbench {
         if changed {
             // a window made before any place was declared starts on the default place now
             let dp = self.kinds.default_place();
+            let first = self.kinds.first_panel();
             for w in &mut self.windows {
                 if w.left.place.is_none() {
                     w.left.place = dp.clone();
+                }
+                if w.right.tab.is_empty() {
+                    w.right.tab = first.clone();
                 }
             }
             self.bump()

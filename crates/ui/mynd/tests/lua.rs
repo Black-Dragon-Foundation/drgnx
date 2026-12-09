@@ -311,6 +311,58 @@ ui.doc("doc", function(ui) ui.label("old") end)
     assert_eq!(text(&docs, &mut e, j), "old");
 }
 
+/// A module a program ships inside itself loads by its name, with no file: its document opens, and a reload of the
+/// name changes it.
+#[test]
+fn a_module_loads_from_a_named_source() {
+    let (_sb, mut e) = engine();
+    let mut docs = Documents::new();
+    let mut l = lua(&mut e, &mut docs);
+    let name = std::path::Path::new("chrome/part.luau");
+    let src = |word: &str| {
+        format!(
+            "local ui = require \"drgnx.ui\"\nui.doc(\"part\", function(ui) ui.label(\"{word}\") end)"
+        )
+    };
+    l.load_source(&mut e, &mut docs, name, &src("one"))
+        .expect("load");
+    let i = docs
+        .open(&mut e, "part", Args::new(), at(400.0, 100.0))
+        .expect("open");
+    assert_eq!(text(&docs, &mut e, i), "one");
+    l.load_source(&mut e, &mut docs, name, &src("two"))
+        .expect("reload");
+    assert_eq!(text(&docs, &mut e, i), "two", "the reload did not rebuild");
+    assert!(l.errors().is_empty(), "{:?}", l.errors());
+}
+
+/// A named source that does not load keeps the old one and the error is kept beside its name.
+#[test]
+fn a_broken_named_source_keeps_the_old_one() {
+    let (_sb, mut e) = engine();
+    let mut docs = Documents::new();
+    let mut l = lua(&mut e, &mut docs);
+    let name = std::path::Path::new("chrome/part.luau");
+    l.load_source(
+        &mut e,
+        &mut docs,
+        name,
+        "local ui = require \"drgnx.ui\"\nui.doc(\"part\", function(ui) ui.label(\"good\") end)",
+    )
+    .expect("load");
+    let i = docs
+        .open(&mut e, "part", Args::new(), at(400.0, 100.0))
+        .expect("open");
+    let broken = l.load_source(&mut e, &mut docs, name, "ui.doc(");
+    assert!(broken.is_err(), "a broken source loaded");
+    assert_eq!(text(&docs, &mut e, i), "good");
+    assert!(
+        l.errors().iter().any(|(at, _)| at == name),
+        "the error is not beside its name: {:?}",
+        l.errors()
+    );
+}
+
 #[test]
 fn a_luau_overlay_wins_while_loaded_and_unloading_restores_rust() {
     let (sb, mut e) = engine();
@@ -475,6 +527,106 @@ end)
     assert_eq!(
         dir, "touched",
         "the button did not run its command on its object"
+    );
+}
+
+/// A formula that touches 600 objects one after the other leaves no slot behind for the ones no proxy names: the
+/// slots stay flat as the proxies come and go (a sweep after a full collection), and a sweep asked for leaves the one
+/// list the document holds.
+#[test]
+fn touched_objects_do_not_pile_up_in_the_state() {
+    let (sb, mut e) = engine();
+    let mut docs = Documents::new();
+    let mut l = lua(&mut e, &mut docs);
+    let p = module(
+        &sb,
+        "touch.luau",
+        r#"
+local ui = require "drgnx.ui"
+ui.doc("touch", function(ui, all)
+  ui.text(function()
+    local n = 0
+    for i = 1, #all do n = n + #all[i].name end
+    return tostring(n)
+  end)
+end)
+"#,
+    );
+    l.load(&mut e, &mut docs, &p).expect("load");
+    // 600 touches: more than two sweeps' worth, and few enough to run inside the formula's 8 ms of Luau
+    let (all, _) = files(&mut e, 600);
+    let i = docs
+        .open(
+            &mut e,
+            "touch",
+            Args::new().with_list(all),
+            at(400.0, 100.0),
+        )
+        .expect("open");
+    let want: usize = (0..600).map(|n| format!("file-{n}.rs").len()).sum();
+    assert_eq!(text(&docs, &mut e, i), want.to_string());
+    assert!(
+        l.live_handles() < 400,
+        "{} slots after 600 touches",
+        l.live_handles()
+    );
+    l.sweep_handles().expect("the sweep");
+    assert!(
+        l.live_handles() <= 4,
+        "{} slots after a sweep: the objects' proxies are gone",
+        l.live_handles()
+    );
+}
+
+/// A view of 20 rows over a list of 10,000 items reads 20 rows: the formula's sources are a few cells, not thousands,
+/// and a change to an item no row shows runs nothing again.
+#[test]
+fn a_view_of_20_rows_reads_20_rows() {
+    let (sb, mut e) = engine();
+    let mut docs = Documents::new();
+    let mut l = lua(&mut e, &mut docs);
+    let p = module(
+        &sb,
+        "page.luau",
+        r#"
+local ui = require "drgnx.ui"
+ui.doc("page", function(ui, all)
+  ui.text(function()
+    local out = {}
+    for i = 1, 20 do out[#out + 1] = all[i].name end
+    return table.concat(out, ",")
+  end)
+end)
+"#,
+    );
+    l.load(&mut e, &mut docs, &p).expect("load");
+    let (all, items) = files(&mut e, 10_000);
+    let before = e.stats();
+    let i = docs
+        .open(&mut e, "page", Args::new().with_list(all), at(400.0, 100.0))
+        .expect("open");
+    let want: Vec<String> = (0..20).map(|n| format!("file-{n}.rs")).collect();
+    assert_eq!(text(&docs, &mut e, i), want.join(","));
+    let after = e.stats();
+    assert!(
+        after.edges - before.edges <= 60,
+        "{} sources for 20 rows",
+        after.edges - before.edges
+    );
+    assert!(
+        after.item_visits - before.item_visits <= 100,
+        "{} items visited for 20 rows",
+        after.item_visits - before.item_visits
+    );
+    let runs = e.stats().runs;
+    e.write(Origin::Model, |w| {
+        items[5_000].update(w, |v| v.name = "far.rs".into())
+    });
+    assert_eq!(text(&docs, &mut e, i), want.join(","));
+    assert_eq!(
+        e.stats().runs,
+        runs,
+        "a change to a row nobody shows ran the view"
     );
 }
 

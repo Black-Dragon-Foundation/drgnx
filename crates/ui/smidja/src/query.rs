@@ -2,8 +2,8 @@
 //! the door, the roles tree [D8], and the whole state as a snapshot.
 
 use crate::model::{
-    Focus, Group, GroupId, OverlayKind, Ref, Refusal, Region, RightTab, Selection, SideFold, Tab,
-    TabId, WinId, Workbench, refuse,
+    Draft, Focus, Group, GroupId, OverlayKind, Ref, Refusal, Region, Selection, SideFold, Tab,
+    TabId, WinId, refuse,
 };
 
 /// A flat token: lists are bracketed by `Open` and `Close`.
@@ -28,7 +28,7 @@ pub struct Role {
 
 /// The whole model as data (tests and persistence round trips).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Snapshot(Box<Workbench>);
+pub struct Snapshot(Box<Draft>);
 
 fn sym(s: &str) -> QueryItem {
     QueryItem::Sym(s.to_string())
@@ -51,7 +51,7 @@ fn focus_tokens(f: &Focus, out: &mut Vec<QueryItem>) {
     }
 }
 
-impl Workbench {
+impl Draft {
     pub fn tab(&self, t: TabId) -> Option<&Tab> {
         self.tabs.get(&t)
     }
@@ -160,13 +160,13 @@ impl Workbench {
         }
         if win.right.visible {
             v.push(role(0, "region", "Right", "region:right".into(), false));
-            for t in RightTab::ALL {
+            for t in &self.kinds.panels {
                 v.push(role(
                     1,
                     "button",
-                    t.name(),
-                    format!("right:{}", t.name()),
-                    win.right.tab == t,
+                    &t.name,
+                    format!("right:{}", t.name),
+                    win.right.tab == t.name,
                 ));
             }
         }
@@ -190,7 +190,7 @@ impl Workbench {
     }
 
     /// Read a path as tokens: `active-tab`, `selection`, `focus`, `fold`, `tabs`, `groups`, `attention`, `roles`,
-    /// `detail`, `places`, `sections` (the left's; [`Workbench::sections`] for a region).
+    /// `detail`, `places`, `sections` (the left's; [`Draft::sections`] for a region).
     pub fn query(&self, w: WinId, path: &str) -> Result<Vec<QueryItem>, Refusal> {
         let Some(win) = self.window(w) else {
             return refuse("no such OS window");
@@ -210,7 +210,7 @@ impl Workbench {
                     .map_or(sym("nil"), |t| QueryItem::Int(t.0 as i64)),
             ),
             "selection" => sel(win.selection.as_ref(), &mut out),
-            "detail" => sel(self.detail(w), &mut out),
+            "inspected" => sel(self.inspected(w), &mut out),
             "focus" => focus_tokens(&win.focus, &mut out),
             "fold" => {
                 let f = |x: SideFold| {
