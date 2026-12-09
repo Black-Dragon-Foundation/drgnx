@@ -933,15 +933,16 @@ fn reanchors_moved_hit() {
         .unwrap();
         let before = still.hits[0].clone();
         assert!(!before.reanchored);
-        let moved = |p: &str| {
-            texts.get(p).map(|t| {
+        let now = texts.clone();
+        let moved = hrafn::now_with(move |_, p| {
+            now.get(p).map(|t| {
                 if p == "core/drgnx-hub.el" {
                     format!(";; one\n;; two\n;; three\n{t}")
                 } else {
                     t.to_string()
                 }
             })
-        };
+        });
         let after = search(
             &store,
             &q("drgnx-hub-call", Scope::All),
