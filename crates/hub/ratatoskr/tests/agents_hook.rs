@@ -660,6 +660,7 @@ fn the_hook_command_asks_the_running_hub() {
         logged.contains("\"session\":\"s-hook\"") && logged.contains("deny-def"),
         "{logged}"
     );
+    hub.end(b);
 }).unwrap();
 }
 
@@ -723,6 +724,7 @@ fn the_hook_command_guards_a_repositorys_worktree() {
             why.contains("mcp__drgnx-code__symbols name=\"alpha\"") && why.contains("worktree=\""),
             "{why}"
         );
+        hub.end(b);
     })
     .unwrap();
 }
@@ -1364,7 +1366,7 @@ fn hub_with(b: &saman::Blocking, settings: &str) -> (support::Root, PathBuf, sup
 #[test]
 fn the_local_builds_setting_reaches_the_build_rule() {
     saman::entry(|b| {
-    let (root, proj, _hub) = hub_with(b, "agents.local-builds = \"deny\"\n");
+    let (root, proj, hub) = hub_with(b, "agents.local-builds = \"deny\"\n");
     let build = json!({"tool_name": "Bash", "tool_input": {"command": "cargo build"}, "cwd": proj, "session_id": "s-lb"});
     let (code, out) = hook_call(b, &root, &proj, "pre-bash", &build);
     assert_eq!(code, 0);
@@ -1373,6 +1375,7 @@ fn the_local_builds_setting_reaches_the_build_rule() {
             && out.contains("the project's check command"),
         "{out}"
     );
+    hub.end(b);
 }).unwrap();
 }
 
@@ -1380,12 +1383,13 @@ fn the_local_builds_setting_reaches_the_build_rule() {
 #[test]
 fn the_check_command_setting_reaches_the_refusal() {
     saman::entry(|b| {
-    let (root, proj, _hub) = hub_with(b,
+    let (root, proj, hub) = hub_with(b,
         "agents.local-builds = \"deny\"\nagents.check-command = \"tooling/check.sh WT tag=T STAGES\"\n",
     );
     let build = json!({"tool_name": "Bash", "tool_input": {"command": "cargo build"}, "cwd": proj, "session_id": "s-cc"});
     let (_, out) = hook_call(b, &root, &proj, "pre-bash", &build);
     assert!(out.contains("tooling/check.sh WT tag=T STAGES"), "{out}");
+    hub.end(b);
 }).unwrap();
 }
 
@@ -1394,7 +1398,7 @@ fn the_check_command_setting_reaches_the_refusal() {
 #[test]
 fn the_stop_decisions_setting_reaches_the_stop() {
     saman::entry(|b| {
-    let (root, proj, _hub) = hub_with(b, "agents.hook-stop-decisions = [\"main\"]\n");
+    let (root, proj, hub) = hub_with(b, "agents.hook-stop-decisions = [\"main\"]\n");
     let transcript = root.dir.path().join("t/transcript.jsonl");
     eitri::fs::write(b,
         &transcript,
@@ -1416,6 +1420,7 @@ fn the_stop_decisions_setting_reaches_the_stop() {
     );
     let logged = eitri::fs::read_to_string(b, log::path(&root.dir.path().join("s/drgnx"))).unwrap();
     assert!(logged.contains("stop-asked"), "{logged}");
+    hub.end(b);
 }).unwrap();
 }
 
@@ -1426,7 +1431,7 @@ fn the_hook_search_setting_changes_the_search_verdict() {
     saman::entry(|b| {
     // a definition grep inside a served repository, under a hub with SETTINGS: what the hook prints, and its log
     let def_grep = |settings: &str| -> (String, String) {
-        let (root, proj, _hub) = hub_with(b, settings);
+        let (root, proj, hub) = hub_with(b, settings);
         let repo = proj.join("app");
         std::fs::create_dir_all(&repo).unwrap();
         eitri::fs::write(b, repo.join("x.rs"), "fn alpha() {}\n").unwrap();
@@ -1455,6 +1460,7 @@ fn the_hook_search_setting_changes_the_search_verdict() {
         assert_eq!(code, 0);
         let logged =
             eitri::fs::read_to_string(b, log::path(&root.dir.path().join("s/drgnx"))).unwrap();
+        hub.end(b);
         (out, logged)
     };
     let (out, _) = def_grep("");
@@ -1474,7 +1480,7 @@ fn the_hook_search_setting_changes_the_search_verdict() {
 #[test]
 fn the_other_events_run_through_the_binary_and_a_real_hub() {
     saman::entry(|b| {
-    let (root, proj, _hub) = hub_with(b, "");
+    let (root, proj, hub) = hub_with(b, "");
     let looping = "until [ -f x ]; do sleep 5; done";
     let bash = json!({"tool_name": "Bash", "tool_input": {"command": looping}, "cwd": proj, "session_id": "s-ev"});
     let (code, out) = hook_call(b, &root, &proj, "pre-bash", &bash);
@@ -1526,5 +1532,6 @@ fn the_other_events_run_through_the_binary_and_a_real_hub() {
         assert!(logged.contains(want), "{want} in {logged}");
     }
     assert!(!logged.contains("allow-error"), "{logged}");
+    hub.end(b);
 }).unwrap();
 }

@@ -50,6 +50,7 @@ fn a_hub_that_ends_writes_what_it_held_first() {
             "the update notice before the end: {rest:?}\n{}",
             hub.stderr_text(b)
         );
+        hub.end(b);
     })
     .unwrap();
 }

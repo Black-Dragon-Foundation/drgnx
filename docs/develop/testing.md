@@ -28,7 +28,8 @@ has one:
   `StallCheck`.
 - **Spawned hubs.** `crates/hub/ratatoskr/tests/support` and `crates/hub/conformance` give each hub root a stall file
   (`DRGNX_RATATOSKR_STALL_FILE`). The hub's detector (`eykt::stall`) writes there. A line with `stalled:` fails the test
-  when its hub ends (`support::Hub` drop) or the scenario ends (conformance). The line names the top 8 frames of each
+  when its hub ends (`support::Hub::end(b)`, which every test that starts a hub calls; a hub dropped without it is
+  killed and fails the test, since a drop does no blocking work) or the scenario ends (conformance). The line names the top 8 frames of each
   thread held past the threshold (`frames of THREAD: a <- b <- c`, Linux): the watchdog sends the held thread a signal
   (`SIGPROF`), and the handler keeps the return addresses. This runs only when the stall file is set, never in the
   user's hub. A thread in disk sleep takes the signal when its call returns and shows the frames that called it. The

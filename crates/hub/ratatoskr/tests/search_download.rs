@@ -676,6 +676,7 @@ fn no_download_on_an_idle_path() {
             !root.dir.path().join("h/xk/drgnx/engines").exists(),
             "no engine folder"
         );
+        hub.end(b);
     })
     .unwrap();
 }
@@ -775,6 +776,7 @@ fn an_install_end_reopens_the_open_projects() {
         id += 1;
         c.send(json!({"id": id, "method": "__test_projects_ended"}));
         assert_eq!(c.answer(id).0["result"]["ended"], 1, "one project ended");
+        hub.end(b);
     })
     .unwrap();
 }
@@ -842,6 +844,7 @@ fn an_import_while_a_download_runs_is_refused_and_a_second_download_joins() {
                 .exists(),
             "nothing imported beside the download"
         );
+        hub.end(b);
     })
     .unwrap();
 }

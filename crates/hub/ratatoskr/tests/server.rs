@@ -76,6 +76,8 @@ fn two_hubs_one_lock_second_exits_3() {
         // the first one still serves, its socket untouched
         assert!(ping(&socket));
         assert!(first.exited().is_none());
+        first.end(b);
+        second.end(b);
     })
     .unwrap();
 }
@@ -145,6 +147,8 @@ fn launchd_never_loops_on_exit_3() {
             second.stderr_text(b)
         );
         assert!(ping(&socket));
+        first.end(b);
+        second.end(b);
     })
     .unwrap();
 }
@@ -197,6 +201,7 @@ fn the_stop_command_ends_a_hub_and_signals_nothing_for_a_stale_lock() {
             "{out:?}"
         );
         assert_eq!(hub.wait_exit().code(), Some(0));
+        hub.end(b);
     })
     .unwrap();
 }
@@ -238,6 +243,7 @@ fn cap_is_64_hex_0600_and_gone_after_stop() {
             let log = eitri::fs::read_to_string(b, e.unwrap().path()).unwrap();
             assert!(!log.contains(&text), "the cap is in the log");
         }
+        hub.end(b);
     })
     .unwrap();
 }
@@ -272,6 +278,7 @@ fn the_lock_file_holds_pid_and_start_time() {
                 .unwrap();
             assert_eq!(fields[1], field_22);
         }
+        hub.end(b);
     })
     .unwrap();
 }
@@ -339,6 +346,7 @@ fn a_stopped_reader_is_dropped_after_16_mib_while_another_keeps_reading() {
                 log.contains("queued over 16 MiB").then_some(())
             },
         );
+        hub.end(b);
     })
     .unwrap();
 }
@@ -411,6 +419,7 @@ fn test_clock_emits_on_advance_only() {
             before.iter().any(is_update),
             "no update at 50 ms: {before:?}"
         );
+        hub.end(b);
     })
     .unwrap();
 }
@@ -465,6 +474,7 @@ fn every_snapshot_the_hub_builds_passes_the_registry_check() {
             let m = runstav::registry::find("agents/get").unwrap();
             assert!((m.check_result)(&got).is_ok(), "{got}");
         }
+        hub.end(b);
     })
     .unwrap();
 }
@@ -506,6 +516,7 @@ fn the_lines_a_client_sent_before_it_left_are_served() {
                 || (refusals(&socket) >= i).then_some(()),
             );
         }
+        hub.end(b);
     })
     .unwrap();
 }
@@ -636,6 +647,7 @@ fn a_hub_whose_store_is_slow_at_its_end_closes_its_connections_then_writes_its_q
             logs(&root)
         );
         assert!(!logs(&root).contains("abandoned"), "nothing was abandoned");
+        hub.end(b);
     })
     .unwrap();
 }
@@ -693,6 +705,7 @@ fn a_second_sigterm_during_the_store_wait_abandons_it() {
             None,
             "the write queued behind the held job was abandoned: {log}"
         );
+        hub.end(b);
     })
     .unwrap();
 }
@@ -774,6 +787,7 @@ fn every_owner_the_hub_starts_ends_with_the_hub() {
                 "the thread {thread} still runs after the tree: {line}"
             );
         }
+        hub.end(b);
     })
     .unwrap();
 }
@@ -874,6 +888,7 @@ fn stop_answers_when_the_hub_stopped_serving_and_its_store_finishes_under_the_lo
             Some("written"),
             "the write queued behind the held job: {logs}"
         );
+        hub.end(b);
     })
     .unwrap();
 }
@@ -907,6 +922,7 @@ fn stop_signals_a_hub_that_ignores_shutdown() {
         );
         assert_eq!(hub.wait_exit().code(), Some(0), "{}", hub.stderr_text(b));
         assert!(!ping(&socket), "nothing serves");
+        hub.end(b);
     })
     .unwrap();
 }
@@ -957,6 +973,7 @@ fn a_stopping_hub_that_is_killed_leaves_ensure_nothing_to_wait_for() {
         assert!(ping(&socket), "a hub serves again");
         let out = cli(b, &root, &["stop", "--timeout", &budget]);
         assert_eq!(out.status.code(), Some(0), "{out:?}");
+        hub.end(b);
     })
     .unwrap();
 }

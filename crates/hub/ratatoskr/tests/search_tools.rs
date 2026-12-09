@@ -167,7 +167,7 @@ fn why_names_layer_and_rule() {
             "ignore = [\"src/user.rs\"]\n",
         )
         .unwrap();
-        let (_hub, mut c) = ready(b, &root);
+        let (hub, mut c) = ready(b, &root);
         user_rules(
             &mut c,
             1,
@@ -219,6 +219,7 @@ fn why_names_layer_and_rule() {
             json!({"root": proj, "path": "../x"}),
         );
         assert_eq!(a["error"]["path"], "path", "{a}");
+        hub.end(b);
     })
     .unwrap();
 }
@@ -230,7 +231,7 @@ fn user_rules_are_per_project() {
         let root = Root::new(b);
         let (proj, _wt) = project(b, &root, "proj");
         let (other, _owt) = project(b, &root, "other");
-        let (_hub, mut c) = ready(b, &root);
+        let (hub, mut c) = ready(b, &root);
         user_rules(&mut c, 1, "proj", json!({"ignore": ["core/hub.el"]}));
         let mine = why(&mut c, 2, &proj, "core/hub.el");
         assert_eq!(
@@ -243,6 +244,7 @@ fn user_rules_are_per_project() {
         // and a rule the editor takes back is gone at the next question
         user_rules(&mut c, 4, "proj", json!({}));
         assert_eq!(why(&mut c, 5, &proj, "core/hub.el")["verdict"], "index");
+        hub.end(b);
     })
     .unwrap();
 }
@@ -254,7 +256,7 @@ fn symbols_and_outline_answer_from_the_index() {
     saman::entry(|b| {
         let root = Root::new(b);
         let (proj, _wt) = project(b, &root, "proj");
-        let (_hub, mut c) = ready(b, &root);
+        let (hub, mut c) = ready(b, &root);
         let a = call(
             &mut c,
             1,
@@ -324,6 +326,7 @@ fn symbols_and_outline_answer_from_the_index() {
             ]
         );
         assert_eq!(a["result"]["lang"], "rust");
+        hub.end(b);
     })
     .unwrap();
 }
@@ -335,7 +338,7 @@ fn map_and_usages_answer_from_the_index() {
     saman::entry(|b| {
         let root = Root::new(b);
         let (proj, _wt) = project(b, &root, "proj");
-        let (_hub, mut c) = ready(b, &root);
+        let (hub, mut c) = ready(b, &root);
         let a = call(
             &mut c,
             1,
@@ -390,6 +393,7 @@ fn map_and_usages_answer_from_the_index() {
             ],
             "{a}"
         );
+        hub.end(b);
     })
     .unwrap();
 }
@@ -400,7 +404,7 @@ fn bad_arguments_are_refused() {
     saman::entry(|b| {
         let root = Root::new(b);
         let (proj, _wt) = project(b, &root, "proj");
-        let (_hub, mut c) = ready(b, &root);
+        let (hub, mut c) = ready(b, &root);
         for (id, method, params, field) in [
             (
                 1,
@@ -502,6 +506,7 @@ fn bad_arguments_are_refused() {
             let a = call(&mut c, id, method, params);
             assert_eq!(a["error"]["path"], field, "{id}: {a}");
         }
+        hub.end(b);
     })
     .unwrap();
 }
@@ -512,7 +517,7 @@ fn a_worktree_root_answers_from_its_view() {
     saman::entry(|b2| {
         let root = Root::new(b2);
         let (_proj, wt) = project(b2, &root, "proj");
-        let (_hub, mut c) = ready(b2, &root);
+        let (hub, mut c) = ready(b2, &root);
         let mut id = 10;
         let a = skuld::wait_until(
             "the worktree's view is seeded",
@@ -570,6 +575,7 @@ fn a_worktree_root_answers_from_its_view() {
         assert!(!usages(&u).contains(&"src/branch.rs".to_string()), "{u}");
         let m = call(&mut c, 6, "search/map", json!({"root": wt}));
         assert!(m["result"]["fresh"]["view"]["worktree"].is_string(), "{m}");
+        hub.end(b2);
     })
     .unwrap();
 }
@@ -582,7 +588,7 @@ fn symbols_takes_a_list_of_names() {
         let root = Root::new(b);
         settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
         let (proj, _wt) = project(b, &root, "proj");
-        let (_hub, mut c) = ready(b, &root);
+        let (hub, mut c) = ready(b, &root);
         let a = call(
             &mut c,
             1,
@@ -676,6 +682,7 @@ fn symbols_takes_a_list_of_names() {
             "{text}"
         );
         client.cancel().await.unwrap();
+        hub.end(b);
     })).unwrap()
 }
 
@@ -686,7 +693,7 @@ fn a_names_list_and_a_name_are_refused_together() {
     saman::entry(|b| {
         let root = Root::new(b);
         let (proj, _wt) = project(b, &root, "proj");
-        let (_hub, mut c) = ready(b, &root);
+        let (hub, mut c) = ready(b, &root);
         let many: Vec<String> = (0..21).map(|i| format!("n{i}")).collect();
         for (id, method, params, field) in [
             (
@@ -734,6 +741,7 @@ fn a_names_list_and_a_name_are_refused_together() {
             assert_eq!(e.path, "names", "{}", tool.name());
             assert!(tool.check(&json!({"names": ["a", "b"]})).is_ok());
         }
+        hub.end(b);
     })
     .unwrap();
 }
@@ -765,7 +773,7 @@ fn the_session_socket_serves_symbols_and_outline() {
     let root = Root::new(b);
     settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
     let (proj, _wt) = project(b, &root, "proj");
-    let (_hub, mut c) = ready(b, &root);
+    let (hub, mut c) = ready(b, &root);
     let a = call(
         &mut c,
         1,
@@ -886,6 +894,7 @@ fn the_session_socket_serves_symbols_and_outline() {
         assert!(refused, "{tool} {bad}");
     }
     client.cancel().await.unwrap();
+    hub.end(b);
 })).unwrap()
 }
 
@@ -897,7 +906,7 @@ fn the_wave_b_tools_answer_through_the_hub() {
         let root = Root::new(b);
         settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
         let (proj, _wt) = project(b, &root, "proj");
-        let (_hub, mut c) = ready(b, &root);
+        let (hub, mut c) = ready(b, &root);
         let a = call(
             &mut c,
             1,
@@ -948,6 +957,7 @@ fn the_wave_b_tools_answer_through_the_hub() {
         assert!(!err && t.contains("src/widget.rs:"), "{t}");
         assert!(!t.contains("src/user.rs") && !t.contains("tests/"), "{t}");
         client.cancel().await.unwrap();
+        hub.end(b);
     })).unwrap()
 }
 
@@ -959,7 +969,7 @@ fn a_git_scope_narrows_a_worktree_query() {
     saman::entry(|b| {
     let root = Root::new(b);
     let (_proj, wt) = project(b, &root, "proj");
-    let (_hub, mut c) = ready(b, &root);
+    let (hub, mut c) = ready(b, &root);
     let mut id = 10;
     let paths = |a: &Value| -> Vec<String> {
         // an empty exact group is left out of the answer
@@ -1040,6 +1050,7 @@ fn a_git_scope_narrows_a_worktree_query() {
         json!({"root": wt, "text": "x", "git_base": "main"}),
     );
     assert_eq!(stray["error"]["path"], "git_base", "{stray}");
+    hub.end(b);
 }).unwrap();
 }
 
@@ -1050,7 +1061,7 @@ fn stdio_serves_the_same_tools() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let root = Root::new(b);
             let (proj, _wt) = project(b, &root, "proj");
-            let (_hub, _c) = ready(b, &root);
+            let (hub, _c) = ready(b, &root);
             let mut child = ratatoskr::proc::Command::new(env!("CARGO_BIN_EXE_ratatoskr"))
                 .args(["search", "mcp"])
                 .arg(&proj)
@@ -1086,6 +1097,7 @@ fn stdio_serves_the_same_tools() {
             client.cancel().await.unwrap();
             annall::done(child.kill(), "search_tools");
             annall::done(child.wait(), "search_tools");
+            hub.end(b);
         })
     })
     .unwrap()

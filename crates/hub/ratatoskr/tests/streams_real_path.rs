@@ -148,6 +148,7 @@ fn a_real_hub_takes_an_editor_journal_and_publishes_the_change() {
                 .await;
             assert!(events.is_ok(), "streams/events: {events:?}");
             assert_eq!(events.unwrap().events.len(), 2, "the create and the insert");
+            hub.end(b);
         })
     })
     .unwrap()

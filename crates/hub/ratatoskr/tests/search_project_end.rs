@@ -138,13 +138,14 @@ fn a_delete_ends_the_open_project_once() {
     saman::entry(|b| {
         let root = crate::support::Root::new(b);
         let proj = repo(b, &root.dir.path().join("h"));
-        let (_hub, mut c) = hub_with_open_project(b, &root, &proj);
+        let (hub, mut c) = hub_with_open_project(b, &root, &proj);
         assert_eq!(ended(&mut c, 2), 0, "nothing ended yet");
         c.send(serde_json::json!({"id": 3, "method": "search/delete",
         "params": {"root": proj, "confirm": true}}));
         let a = c.answer(3).0;
         assert!(a.get("error").is_none(), "{a}");
         assert_eq!(ended(&mut c, 4), 1, "the delete ended the project");
+        hub.end(b);
     })
     .unwrap();
 }
@@ -170,7 +171,7 @@ fn another_base_ends_the_old_project_once() {
                 next.to_str().unwrap(),
             ],
         );
-        let (_hub, mut c) = hub_with_open_project(b, &root, &proj);
+        let (hub, mut c) = hub_with_open_project(b, &root, &proj);
         assert_eq!(ended(&mut c, 2), 0, "nothing ended yet");
         c.send(serde_json::json!({"id": 3, "method": "config/settings",
         "params": {"project": "p",
@@ -197,6 +198,7 @@ fn another_base_ends_the_old_project_once() {
             1,
             "the base change ended the old project; the settings answer: {set}"
         );
+        hub.end(b);
     })
     .unwrap();
 }

@@ -219,7 +219,7 @@ fn mcp_search_answers_with_lag_line() {
             let root = Root::new(b);
             settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
             let proj = project(b, &root, "proj");
-            let (_hub, mut c) = ready(b, &root, 1);
+            let (hub, mut c) = ready(b, &root, 1);
             let (_sid, sock) = session(&mut c, 1, &proj);
             let search_sock = sock.with_file_name("search.sock");
             assert!(search_sock.exists(), "{}", search_sock.display());
@@ -264,6 +264,7 @@ fn mcp_search_answers_with_lag_line() {
             assert!(!last.contains("results are current"), "{last}");
             assert!(text.contains("; exact\n"), "the view line: {text}");
             client.cancel().await.unwrap();
+            hub.end(b);
         })
     })
     .unwrap()
@@ -285,7 +286,7 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
             ";;; secret.el\n\n(defun other-only-function (x)\n  \"Only the other project has this.\"\n  x)\n",
         )],
     );
-    let (_hub, mut c) = ready(b, &root, 1);
+    let (hub, mut c) = ready(b, &root, 1);
     let (_sid, sock) = session(&mut c, 1, &mine);
     let client = mcp!(&sock.with_file_name("search.sock"));
     let tools = client.list_all_tools().await.unwrap();
@@ -339,6 +340,7 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
         text_of(&refused)
     );
     client.cancel().await.unwrap();
+    hub.end(b);
 })).unwrap()
 }
 
@@ -376,6 +378,8 @@ fn session_gets_the_search_server_and_keeps_it_over_a_restart() {
                 .unwrap();
             assert!(text_of(&r).starts_with("core/json.el:"), "{}", text_of(&r));
             client.cancel().await.unwrap();
+            second.end(b);
+            hub.end(b);
         })
     })
     .unwrap()
@@ -389,10 +393,11 @@ fn agents_mcp_without_search_leaves_it_out() {
         saman::Executor::new(2).unwrap().block_on(async move {
             let root = Root::new(b);
             let proj = project(b, &root, "proj");
-            let (_hub, mut c) = ready(b, &root, 1);
+            let (hub, mut c) = ready(b, &root, 1);
             let (_sid, sock) = session(&mut c, 1, &proj);
             assert!(sock.exists(), "the coordination tools are there");
             assert!(!sock.with_file_name("search.sock").exists());
+            hub.end(b);
         })
     })
     .unwrap()
@@ -405,7 +410,7 @@ fn typing_method_holds_tier2() {
     saman::entry(|b| {
         let root = Root::new(b);
         let proj = project(b, &root, "proj");
-        let (_hub, mut c) = ready(b, &root, 1);
+        let (hub, mut c) = ready(b, &root, 1);
         c.import_builtin(800);
         let started = call(&mut c, 1, "search/index", json!({"root": proj}));
         assert_eq!(started["result"]["started"], true, "{started}");
@@ -436,6 +441,7 @@ fn typing_method_holds_tier2() {
         if s["tier2"] == "typing" {
             assert!(s["lag"]["chunks_behind"].as_u64().unwrap() > 0, "{s}");
         }
+        hub.end(b);
     })
     .unwrap();
 }
@@ -456,7 +462,7 @@ fn a_full_stand_in_disk_holds_tier2_at_the_disk_floor() {
         )
         .unwrap();
         let proj = project(b, &root, "proj");
-        let (_hub, mut c) = ready(b, &root, 1);
+        let (hub, mut c) = ready(b, &root, 1);
         c.import_builtin(800);
         let started = call(&mut c, 1, "search/index", json!({"root": proj}));
         assert_eq!(started["result"]["started"], true, "{started}");
@@ -470,6 +476,7 @@ fn a_full_stand_in_disk_holds_tier2_at_the_disk_floor() {
                 (s["result"]["tier2"] == "disk-floor").then_some(())
             },
         );
+        hub.end(b);
     })
     .unwrap();
 }
@@ -489,7 +496,7 @@ fn a_query_names_the_edits_it_could_not_embed_in_time() {
         .unwrap();
         settings(b, &root, "[search]\nfresh-ms = 1");
         let proj = project(b, &root, "proj");
-        let (_hub, mut c) = ready(b, &root, 1);
+        let (hub, mut c) = ready(b, &root, 1);
         c.import_builtin(800);
         let started = call(&mut c, 1, "search/index", json!({"root": proj}));
         assert_eq!(started["result"]["started"], true, "{started}");
@@ -530,6 +537,7 @@ fn a_query_names_the_edits_it_could_not_embed_in_time() {
             },
         );
         assert!(a["result"]["model"].is_string(), "{a}");
+        hub.end(b);
     })
     .unwrap();
 }
@@ -542,7 +550,7 @@ fn tier2_is_idle_when_the_default_server_does_not_answer() {
     saman::entry(|b| {
         let root = Root::new(b);
         let proj = project(b, &root, "proj");
-        let (_hub, mut c) = ready(b, &root, 1);
+        let (hub, mut c) = ready(b, &root, 1);
         c.import_builtin(800);
         let started = call(&mut c, 1, "search/index", json!({"root": proj}));
         assert_eq!(started["result"]["started"], true, "{started}");
@@ -560,6 +568,7 @@ fn tier2_is_idle_when_the_default_server_does_not_answer() {
             },
         );
         assert_eq!(s["tier2"], "idle", "{s}");
+        hub.end(b);
     })
     .unwrap();
 }
@@ -601,7 +610,7 @@ fn engine_not_started_without_consent() {
         let root = Root::new(b);
         let ran = plant_engine(b, &root);
         let proj = project(b, &root, "proj");
-        let (_hub, mut c) = ready(b, &root, 1);
+        let (hub, mut c) = ready(b, &root, 1);
         c.import_builtin(800);
         let started = call(&mut c, 1, "search/index", json!({"root": proj}));
         assert_eq!(started["result"]["started"], true, "{started}");
@@ -637,6 +646,7 @@ fn engine_not_started_without_consent() {
             "the engine never ran: {:?}",
             eitri::fs::read_to_string(b, &ran)
         );
+        hub.end(b);
     })
     .unwrap();
 }
@@ -646,7 +656,7 @@ fn engine_not_started_without_consent() {
 fn server_methods_are_gone() {
     saman::entry(|b| {
         let root = Root::new(b);
-        let (_hub, mut c) = ready(b, &root, 1);
+        let (hub, mut c) = ready(b, &root, 1);
         for (id, m) in [
             (1, "search/server-plan"),
             (2, "search/server-start"),
@@ -655,6 +665,7 @@ fn server_methods_are_gone() {
             let a = call(&mut c, id, m, json!({"kind": "tei"}));
             assert_eq!(a["error"]["code"], "no-method", "{m}: {a}");
         }
+        hub.end(b);
     })
     .unwrap();
 }
@@ -666,7 +677,7 @@ fn end_to_end_builtin_top5() {
     saman::entry(|b| {
         let root = Root::new(b);
         let proj = project(b, &root, "proj");
-        let (_hub, mut c) = ready(b, &root, 1);
+        let (hub, mut c) = ready(b, &root, 1);
         c.import_builtin(800);
         assert_eq!(
             call(&mut c, 1, "search/index", json!({"root": proj}))["result"]["started"],
@@ -720,6 +731,7 @@ fn end_to_end_builtin_top5() {
                 .collect();
             assert!(paths.contains(&want), "{q}: {want} not in {paths:?}");
         }
+        hub.end(b);
     })
     .unwrap();
 }
@@ -784,7 +796,7 @@ fn query_in_a_worktree_answers_from_its_view() {
     saman::entry(|b2| {
         let root = Root::new(b2);
         let (proj, wt) = project_with_tree(b2, &root);
-        let (_hub, mut c) = ready(b2, &root, 1);
+        let (hub, mut c) = ready(b2, &root, 1);
         let first = query(&mut c, 1, &wt, json!({}));
         assert!(first["result"]["view"]["worktree"].is_string(), "{first}");
         let a = seeded_answer(&mut c, &wt);
@@ -808,6 +820,7 @@ fn query_in_a_worktree_answers_from_its_view() {
                 "{id}: {b}"
             );
         }
+        hub.end(b2);
     })
     .unwrap();
 }
@@ -819,7 +832,7 @@ fn status_lists_the_trees() {
     saman::entry(|b| {
         let root = Root::new(b);
         let (proj, wt) = project_with_tree(b, &root);
-        let (_hub, mut c) = ready(b, &root, 1);
+        let (hub, mut c) = ready(b, &root, 1);
         seeded_answer(&mut c, &wt);
         let s = call(&mut c, 2, "search/status", json!({"root": proj}));
         let trees = s["result"]["trees"]
@@ -839,6 +852,7 @@ fn status_lists_the_trees() {
         for k in ["used", "unwatched"] {
             assert!(w[k].is_u64(), "{k}: {s}");
         }
+        hub.end(b);
     })
     .unwrap();
 }
@@ -864,7 +878,7 @@ fn an_mcp_query_with_a_worktree_answers_from_its_view() {
             settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
             let (proj, wt) = project_with_tree(b, &root);
             std::fs::remove_file(wt.join("core/hub.el")).unwrap();
-            let (_hub, mut c) = ready(b, &root, 1);
+            let (hub, mut c) = ready(b, &root, 1);
             seeded_answer(&mut c, &wt);
             let (_sid, sock) = session(&mut c, 1, &proj);
             let client = mcp!(&sock.with_file_name("search.sock"));
@@ -913,6 +927,7 @@ fn an_mcp_query_with_a_worktree_answers_from_its_view() {
             assert!(!failed, "{text}");
             assert!(text.contains("worktree: 2 files differ"), "{text}");
             client.cancel().await.unwrap();
+            hub.end(b);
         })
     })
     .unwrap()
@@ -937,7 +952,7 @@ fn an_mcp_worktree_outside_the_repository_is_refused() {
         );
         let plain = root.dir.path().join("h/plain");
         std::fs::create_dir_all(&plain).unwrap();
-        let (_hub, mut c) = ready(b, &root, 1);
+        let (hub, mut c) = ready(b, &root, 1);
         let (_sid, sock) = session(&mut c, 1, &proj);
         let client = mcp!(&sock.with_file_name("search.sock"));
         let dotdot = format!("{}/../proj-wt", proj.display());
@@ -967,6 +982,7 @@ fn an_mcp_worktree_outside_the_repository_is_refused() {
         );
         assert!(failed && text.contains("git worktree list"), "{text}");
         client.cancel().await.unwrap();
+        hub.end(b);
     })).unwrap()
 }
 
@@ -979,7 +995,7 @@ fn an_mcp_query_without_a_worktree_answers_as_before() {
             let root = Root::new(b);
             settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
             let (proj, wt) = project_with_tree(b, &root);
-            let (_hub, mut c) = ready(b, &root, 1);
+            let (hub, mut c) = ready(b, &root, 1);
             seeded_answer(&mut c, &wt);
             let (_sid, sock) = session(&mut c, 1, &proj);
             let client = mcp!(&sock.with_file_name("search.sock"));
@@ -995,6 +1011,7 @@ fn an_mcp_query_without_a_worktree_answers_as_before() {
             assert!(!failed, "{text}");
             assert!(text.starts_with("core/hub.el:"), "{text}");
             client.cancel().await.unwrap();
+            hub.end(b);
         })
     })
     .unwrap()
@@ -1017,7 +1034,7 @@ fn a_path_query_answers_that_file_first() {
             .map(|(p, t)| (p.as_str(), t.as_str()))
             .collect();
         repo(b, &dir, &refs);
-        let (_hub, mut c) = ready(b, &root, 1);
+        let (hub, mut c) = ready(b, &root, 1);
         let a = call(
             &mut c,
             1,
@@ -1029,6 +1046,7 @@ fn a_path_query_answers_that_file_first() {
             Some("docs/index.md"),
             "{a}"
         );
+        hub.end(b);
     })
     .unwrap();
 }
@@ -1040,7 +1058,7 @@ fn an_answer_over_a_pending_tree_diff_is_incomplete() {
     saman::entry(|b2| {
         let root = Root::new(b2);
         let (_proj, wt) = project_with_tree(b2, &root);
-        let (_hub, mut c) = ready(b2, &root, 1);
+        let (hub, mut c) = ready(b2, &root, 1);
         let first = query(&mut c, 1, &wt, json!({"mode": "text"}));
         assert_eq!(first["result"]["view"]["state"], "seeding", "{first}");
         assert_eq!(first["result"]["complete"], false, "{first}");
@@ -1056,6 +1074,7 @@ fn an_answer_over_a_pending_tree_diff_is_incomplete() {
             b["result"]["epoch"].as_u64() >= first["result"]["epoch"].as_u64(),
             "{b}"
         );
+        hub.end(b2);
     })
     .unwrap();
 }
@@ -1079,7 +1098,7 @@ fn usages_page_by_an_epoch_cursor() {
             .map(|(p, t)| (p.as_str(), t.as_str()))
             .collect();
         repo(b, &dir, &refs);
-        let (_hub, mut c) = ready(b, &root, 1);
+        let (hub, mut c) = ready(b, &root, 1);
         let page = |c: &mut Client, id: u64, cursor: Option<&str>| {
             let mut p = json!({"root": dir, "name": "drgnx-hub-call", "k": 1});
             if let Some(cur) = cursor {
@@ -1120,6 +1139,7 @@ fn usages_page_by_an_epoch_cursor() {
         let old = page(&mut c, id + 1, Some(&cur));
         assert_eq!(old["error"]["code"], "invalid-params", "{old}");
         assert_eq!(old["error"]["path"], "cursor", "{old}");
+        hub.end(b);
     })
     .unwrap();
 }
@@ -1155,7 +1175,7 @@ fn an_ignored_file_on_the_deny_list_never_answers() {
             )
             .await
             .unwrap();
-            let (_hub, mut c) = ready(b, &root, 1);
+            let (hub, mut c) = ready(b, &root, 1);
             let a = call(
                 &mut c,
                 1,
@@ -1183,6 +1203,7 @@ fn an_ignored_file_on_the_deny_list_never_answers() {
                 "{text}"
             );
             client.cancel().await.unwrap();
+            hub.end(b);
         })
     })
     .unwrap()
@@ -1197,7 +1218,7 @@ fn the_mcp_search_tool_takes_a_mode() {
             let root = Root::new(b);
             settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
             let proj = project(b, &root, "proj");
-            let (_hub, mut c) = ready(b, &root, 1);
+            let (hub, mut c) = ready(b, &root, 1);
             let (_sid, sock) = session(&mut c, 1, &proj);
             let client = mcp!(&sock.with_file_name("search.sock"));
             let (failed, text) = tool!(
@@ -1216,6 +1237,7 @@ fn the_mcp_search_tool_takes_a_mode() {
                 "{text}"
             );
             client.cancel().await.unwrap();
+            hub.end(b);
         })
     })
     .unwrap()
