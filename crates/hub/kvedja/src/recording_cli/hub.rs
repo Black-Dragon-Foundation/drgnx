@@ -240,7 +240,7 @@ pub(super) fn stop(env: &Env, name: &str) -> i32 {
         Ok(f) => f.iter().map(ToString::to_string).collect(),
         Err(e) => return fail("stop", e),
     };
-    let ended = stund::rfc3339(crate::clock::wall_secs() as u64);
+    let ended = stund::rfc3339(eykt::clock::wall_secs() as u64);
     if let Err(e) = finish_manifest(&run, stopped == 0, status, &ended, &lint) {
         return fail("stop", e);
     }

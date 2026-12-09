@@ -31,12 +31,12 @@ use runstav::methods::search as w;
 use runstav::paths::Env;
 use serde_json::json;
 
-use crate::cli::ENSURE_TIMEOUT;
 use crate::client::Client;
-use crate::search::mcp::{
+use crate::mcp::{
     Backend, SearchCtx, render, render_commits, render_map, render_outline, render_symbols,
     render_usages,
 };
+use crate::supervise::ENSURE_TIMEOUT;
 
 /// How long one call to the hub may take: a first query builds the index.
 const CALL: Duration = Duration::from_secs(120);
@@ -121,8 +121,8 @@ pub enum SearchCommand {
         root: Option<PathBuf>,
         keep_all: bool,
     },
-    /// `eval gen|run|compare` (`crate::eval_cli`): needs no hub.
-    Eval(crate::eval_cli::EvalCommand),
+    /// `eval gen|run|compare` (`muninn::eval_cli`): needs no hub.
+    Eval(muninn::eval_cli::EvalCommand),
     /// Every root's index (`search/list`).
     List {
         json: bool,
@@ -224,7 +224,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SearchCo
         }
     };
     if name == "eval" {
-        return crate::eval_cli::parse(p.raw_args().map_err(e)?.collect()).map(SearchCommand::Eval);
+        return muninn::eval_cli::parse(p.raw_args().map_err(e)?.collect())
+            .map(SearchCommand::Eval);
     }
     if name == "commits" {
         return parse_commits(p);
@@ -615,7 +616,7 @@ impl Backend for ClientBackend {
     ) -> mimir::BoxFuture<'a, Result<w::QueryAnswer, String>> {
         Box::pin(async move {
             let env = self.env.clone();
-            crate::clock::blocking(move || {
+            eykt::clock::blocking(move || {
                 let v = Client::user(&env, Duration::from_secs(5))
                     .and_then(|mut c| c.call("search/query", json!(p), CALL))
                     .map_err(|e| e.message().to_owned())?;
@@ -632,11 +633,11 @@ impl Backend for ClientBackend {
         params: serde_json::Value,
     ) -> mimir::BoxFuture<'a, Result<serde_json::Value, String>> {
         Box::pin(async move {
-            if !crate::search::mcp::mcp_may_call(method) {
-                return Err(crate::search::mcp::not_for_mcp(method));
+            if !crate::mcp::mcp_may_call(method) {
+                return Err(crate::mcp::not_for_mcp(method));
             }
             let env = self.env.clone();
-            crate::clock::blocking(move || {
+            eykt::clock::blocking(move || {
                 Client::user(&env, Duration::from_secs(5))
                     .and_then(|mut c| c.call(method, params, CALL))
             })
@@ -662,7 +663,7 @@ fn serve_mcp(env: &Env, root: PathBuf) -> i32 {
     });
     let end = rt.block_on(mimir::serve(
         ctx,
-        crate::search::mcp::tools(),
+        crate::mcp::tools(),
         mimir::ServerInfo::default(),
         tokio::io::stdin(),
         tokio::io::stdout(),
@@ -713,13 +714,13 @@ pub fn render_export(a: &w::ExportAnswer) -> String {
     )
 }
 
-pub use crate::search::mcp::{render_roots, render_status};
+pub use crate::mcp::{render_roots, render_status};
 
 /// `search/import`'s text answer: what was kept, and of which model.
 pub fn render_import(a: &w::ImportAnswer) -> String {
     format!(
         "{} (model {}, fingerprint {})\n",
-        crate::search::packs::summary(
+        muninn::search::packs::summary(
             a.keys_in_pack,
             a.kept,
             a.already_had,
@@ -832,7 +833,7 @@ pub fn run(env: &Env, cmd: SearchCommand) -> i32 {
         }
     };
     if let SearchCommand::Eval(e) = cmd {
-        return crate::eval_cli::run(env, e);
+        return muninn::eval_cli::run(env, e);
     }
     let hub = crate::supervise::ensure_quiet(env, ENSURE_TIMEOUT);
     if hub != 0 {
@@ -1386,11 +1387,11 @@ mod tests {
         );
     }
 
-    /// Task 23b. No MCP tool pauses, resumes, stops or deletes, and neither backend calls those methods for one: an
-    /// agent gets the index's list and status only.
+    /// Task 23b. No MCP tool pauses, resumes, stops or deletes, and the client backend does not call those methods
+    /// for one: an agent gets the index's list and status only. (The hub's own backend: `ratatoskr::search::mcp`.)
     #[test]
     fn mcp_has_no_pause_stop_or_delete() {
-        use crate::search::mcp::{Backend, HubBackend, mcp_may_call, tools};
+        use crate::mcp::{Backend, mcp_may_call, tools};
         let all = tools();
         let names: Vec<&str> = all.iter().map(|t| t.name()).collect();
         for verb in ["pause", "resume", "stop", "delete"] {
@@ -1409,20 +1410,16 @@ mod tests {
         let client = ClientBackend {
             env: Env::new(&[(stig::HOME_VAR, "/nonexistent")], 1),
         };
-        let hub = HubBackend(std::sync::Weak::new());
         for method in [
             "search/pause",
             "search/resume",
             "search/stop",
             "search/delete",
         ] {
-            for (who, got) in [
-                ("client", rt.block_on(client.call(method, json!({})))),
-                ("hub", rt.block_on(hub.call(method, json!({})))),
-            ] {
-                let e = got.expect_err(method);
-                assert!(e.contains("not for an MCP tool"), "{who} {method}: {e}");
-            }
+            let e = rt
+                .block_on(client.call(method, json!({})))
+                .expect_err(method);
+            assert!(e.contains("not for an MCP tool"), "{method}: {e}");
         }
     }
 

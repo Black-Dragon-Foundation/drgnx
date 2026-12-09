@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use runstav::paths::Env;
 
-use crate::records::disk::{Listing, RecordingsSource};
+use stjorn::records::disk::{Listing, RecordingsSource};
 
 mod export;
 mod hub;
@@ -307,7 +307,7 @@ pub fn run_dir(name: &str, env: &Env) -> PathBuf {
     if dated(name) {
         return recordings_dir(env).join(name);
     }
-    let today = stund::rfc3339(crate::clock::wall_secs() as u64);
+    let today = stund::rfc3339(eykt::clock::wall_secs() as u64);
     recordings_dir(env).join(format!("{}-{name}", &today[..10]))
 }
 
@@ -407,7 +407,7 @@ fn list(root: &std::path::Path, sizes: bool, json: bool) -> i32 {
         Box::new(|| None),
         pins_file(),
     );
-    match source.list(crate::clock::wall_secs() as u64) {
+    match source.list(eykt::clock::wall_secs() as u64) {
         Ok(rows) => {
             if json {
                 let v: Vec<serde_json::Value> = rows
@@ -435,7 +435,7 @@ fn list(root: &std::path::Path, sizes: bool, json: bool) -> i32 {
 }
 
 fn pin(name: &str, on: bool) -> i32 {
-    match crate::records::disk::set_pin(&pins_file(), name, on) {
+    match stjorn::records::disk::set_pin(&pins_file(), name, on) {
         Ok(()) => 0,
         Err(e) => {
             annall::err_line(&format!("ratatoskr recording pin: {e}"));

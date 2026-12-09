@@ -18,8 +18,8 @@ use std::time::Duration;
 use runstav::paths::{Env, data_dir};
 use serde_json::{Value, json};
 
-use crate::cli::ENSURE_TIMEOUT;
 use crate::client::Client;
+use crate::supervise::ENSURE_TIMEOUT;
 
 /// How long one call to the hub may take.
 const CALL: Duration = Duration::from_secs(30);
@@ -122,7 +122,7 @@ pub fn run(env: &Env, cmd: PluginsCommand) -> i32 {
     let root = data_dir(env).join("plugins");
     match cmd {
         PluginsCommand::Install { path, replace } => {
-            match crate::plugins::install(&root, &path, replace) {
+            match stjorn::plugins::install(&root, &path, replace) {
                 Ok(i) => {
                     annall::out_line(&format!(
                         "installed {} {}\nhash {}\napprove it in drgnx (Extensions or Settings → Plugins)",
@@ -137,7 +137,7 @@ pub fn run(env: &Env, cmd: PluginsCommand) -> i32 {
                 }
             }
         }
-        PluginsCommand::Remove { name } => match crate::plugins::remove(&root, &name) {
+        PluginsCommand::Remove { name } => match stjorn::plugins::remove(&root, &name) {
             Ok(()) => {
                 annall::out_line(&format!("removed {name}"));
                 tell_hub(env);

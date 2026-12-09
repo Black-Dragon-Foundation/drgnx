@@ -305,7 +305,7 @@ pub fn bash_report(
 
 /// The output of `git -C DIR ARGS`, when it ran and succeeded.
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = crate::proc::Command::new("git")
+    let out = stofn::proc::Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(args)

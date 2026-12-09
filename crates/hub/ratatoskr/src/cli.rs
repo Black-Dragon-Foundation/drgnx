@@ -83,11 +83,7 @@ pub const USAGE: &str = "usage: ratatoskr serve [--foreground] [--parent-pid PID
     \x20          [--pause-before-spawn FIFO] [--landlock-omit PATH]... [--landlock-abi-cap N] [--settings-guards]\n\
     \x20          [--browser-probe ARG]... -- CMD...   (test builds only)";
 
-/// How long `ensure` waits for the hub to answer `ping`.
-pub const ENSURE_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// How long `stop` waits for the lock to be released.
-pub const STOP_TIMEOUT: Duration = Duration::from_secs(15);
+pub use kvedja::supervise::{ENSURE_TIMEOUT, STOP_TIMEOUT};
 
 #[derive(Debug, PartialEq)]
 pub enum Command {

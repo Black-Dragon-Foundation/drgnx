@@ -161,9 +161,9 @@ pub fn parse(cwd: &Path, args: impl Iterator<Item = std::ffi::OsString>) -> vill
 }
 
 /// `version --manifest DIR`: write DIR/manifest.json from this binary's numbers and the files under `DIR/bin` and
-/// `DIR/bundle`. Exit 0, or 1 with the reason.
-pub fn run_manifest(dir: &Path) -> i32 {
-    match manifest::Manifest::compute(dir).and_then(|m| m.write(dir)) {
+/// `DIR/bundle`. BUILD_ID is the binary's. Exit 0, or 1 with the reason.
+pub fn run_manifest(dir: &Path, build_id: &str) -> i32 {
+    match manifest::Manifest::compute(dir, build_id).and_then(|m| m.write(dir)) {
         Ok(()) => 0,
         Err(e) => {
             annall::err_line(&format!("ratatoskr version --manifest: {e}"));

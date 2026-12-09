@@ -39,8 +39,8 @@ use std::time::Duration;
 use runstav::paths::Env;
 use serde_json::{Value, json};
 
-use crate::cli::ENSURE_TIMEOUT;
 use crate::client::Client;
+use crate::supervise::ENSURE_TIMEOUT;
 
 const CALL: Duration = Duration::from_secs(30);
 

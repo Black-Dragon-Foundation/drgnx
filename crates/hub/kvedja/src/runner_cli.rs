@@ -34,8 +34,8 @@ use std::time::Duration;
 use runstav::paths::Env;
 use serde_json::{Value, json};
 
-use crate::cli::ENSURE_TIMEOUT;
 use crate::client::Client;
+use crate::supervise::ENSURE_TIMEOUT;
 
 /// How long one quick call to the hub may take.
 const CALL: Duration = Duration::from_secs(60);
@@ -107,7 +107,7 @@ pub enum RunnerCommand {
 /// What `cloud setup gcp` prints: the role to save, the command that creates it, and the binding for a project of
 /// drgnx's own and for one shared with other VMs (with the condition). MEMBER is who drgnx acts as.
 pub fn setup_gcp_text(hub: &str, project: &str, member: Option<&str>) -> String {
-    use crate::runners::cloud::gcp;
+    use leidangr::runners::cloud::gcp;
     let member = member.unwrap_or("user:YOUR-ACCOUNT");
     let own = gcp::setup_commands(project, member, false);
     let shared = gcp::setup_commands(project, member, true);
@@ -715,7 +715,7 @@ fn wrap(text: &str, indent: usize) -> Vec<String> {
 /// name, trust, profile and accept; then its size, jobs, disk and last check; a runner that is out of rotation says why
 /// on a line of its own.
 pub fn format_list(list: &Value) -> String {
-    format_list_at(list, crate::clock::wall_secs() as u64)
+    format_list_at(list, eykt::clock::wall_secs() as u64)
 }
 
 /// The line of a runner's LINK (`runners/list`'s `link`): its round trip, its clock's skew (signed, in seconds, with how
@@ -1121,7 +1121,7 @@ fn top(env: &Env, name: Option<String>, every_ms: u64) -> i32 {
     let draw_every = Duration::from_millis(every_ms.max(100));
     let mut latest = Latest::new();
     let mut seen: std::collections::BTreeMap<(String, String), u64> = Default::default();
-    let mut drawn = crate::clock::real_now();
+    let mut drawn = eykt::clock::real_now();
     loop {
         match c.event(draw_every) {
             Ok(Some((event, data))) if event == "runners-telemetry" => {
@@ -1147,8 +1147,8 @@ fn top(env: &Env, name: Option<String>, every_ms: u64) -> i32 {
             Ok(_) => {}
             Err(e) => return fail(e),
         }
-        if crate::clock::real_now().saturating_duration_since(drawn) >= draw_every {
-            drawn = crate::clock::real_now();
+        if eykt::clock::real_now().saturating_duration_since(drawn) >= draw_every {
+            drawn = eykt::clock::real_now();
             // a row nothing has said for a while is gone (the job ended)
             let newest = seen.values().copied().max().unwrap_or(0);
             let keep = (every_ms * 5).max(3000);
@@ -1178,7 +1178,7 @@ pub fn run(env: &Env, cmd: RunnerCommand) -> i32 {
             step_ms,
             json,
         } => {
-            let to = (crate::clock::wall_secs() * 1000.0) as u64;
+            let to = (eykt::clock::wall_secs() * 1000.0) as u64;
             let params = json!({
                 "runner": name, "level": level, "ids": ids,
                 "from": to.saturating_sub(since_ms), "to": to + 1, "step_ms": step_ms,
@@ -1216,7 +1216,7 @@ pub fn run(env: &Env, cmd: RunnerCommand) -> i32 {
             sizes,
         } => {
             annall::out_line(
-                &(crate::runners::cloud::aws::policy_for(&hub, &regions, &sizes)).to_string(),
+                &(leidangr::runners::cloud::aws::policy_for(&hub, &regions, &sizes)).to_string(),
             );
             return 0;
         }
@@ -1911,7 +1911,7 @@ desk · 412.0 GB free of 1000.0 GB · ours 88.2 GB
             "{out}"
         );
         assert!(
-            out.contains(&crate::runners::cloud::gcp::condition("p1")),
+            out.contains(&leidangr::runners::cloud::gcp::condition("p1")),
             "{out}"
         );
     }

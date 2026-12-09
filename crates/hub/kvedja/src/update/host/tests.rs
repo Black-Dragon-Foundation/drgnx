@@ -2,7 +2,7 @@ use super::*;
 
 /// Run the shell SCRIPT in DIR, panicking on failure.
 fn sh(dir: &Path, script: &str) {
-    let out = crate::proc::Command::new("/bin/sh")
+    let out = stofn::proc::Command::new("/bin/sh")
         .arg("-c")
         .arg(script)
         .current_dir(dir)

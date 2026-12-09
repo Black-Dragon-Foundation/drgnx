@@ -35,6 +35,12 @@ use std::process::Stdio;
 use std::time::Duration;
 use stofn::peer;
 
+/// How long `ensure` waits for the hub to answer `ping`.
+pub const ENSURE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long `stop` waits for the lock to be released.
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// The names a supervisor passes on, each only when set (review I11): the directories (a long path would resolve
 /// differently under systemd or launchd than in the editor without `TMPDIR` and `HOME`), drgnx's own (`DRGNX_DIR`: the
 /// checkout, which the sandbox closes to agents), and the names the hub's agents use.

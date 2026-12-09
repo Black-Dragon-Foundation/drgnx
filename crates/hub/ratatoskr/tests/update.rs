@@ -147,9 +147,8 @@ fn build(dir: &Path, commit: &str) -> PathBuf {
         format!("sleipnir of {commit}"),
     )
     .unwrap();
-    let mut m = Manifest::compute(&b).unwrap();
+    let mut m = Manifest::compute(&b, &format!("b-{commit}")).unwrap();
     m.commit = commit.into();
-    m.build_id = format!("b-{commit}");
     m.write(&b).unwrap();
     b
 }
@@ -691,9 +690,8 @@ fn build_with_editor(dir: &Path, commit: &str, code: i32, says: &str) -> PathBuf
     .unwrap();
     std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     copy_tree(&shipped_icons(), &b.join("share/icons/hicolor"));
-    let mut m = Manifest::compute(&b).unwrap();
+    let mut m = Manifest::compute(&b, &format!("b-{commit}")).unwrap();
     m.commit = commit.into();
-    m.build_id = format!("b-{commit}");
     m.write(&b).unwrap();
     b
 }

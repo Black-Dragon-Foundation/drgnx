@@ -7,9 +7,29 @@
 //! tools and their `Backend` trait; the hub's own backend stays in `ratatoskr`). The commands themselves (`cli`, the
 //! `*_cli` files, `update`) follow in later steps of the plan.
 
+pub mod agents_cli;
+pub mod agents_kit;
+pub mod agents_run;
 pub mod client;
 pub mod control;
+pub mod door_cli;
+pub mod embed_serve;
+pub mod graph_cli;
 pub mod idle;
+pub mod job_cli;
+pub mod jobs_log;
 pub mod lock;
+pub mod machines_cli;
 pub mod mcp;
+pub mod outside_cli;
+pub mod packs_cli;
+pub mod plugins_cli;
+pub mod recording_cli;
+pub mod runner_cli;
+pub mod search_cli;
+pub mod settings_cli;
+pub mod setups_cli;
+pub mod stacks_cli;
 pub mod supervise;
+pub mod update;
+pub mod version;

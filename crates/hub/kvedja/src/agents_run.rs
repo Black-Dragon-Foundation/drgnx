@@ -344,7 +344,7 @@ fn play_turn(
     if let Err(e) = wire.call("agents/send", json!({"id": id, "text": text}), CALL) {
         return failed(r, format!("the hub refused the message: {e}"));
     }
-    let begun = crate::clock::real_now();
+    let begun = eykt::clock::real_now();
     let deadline = begun + Duration::from_secs(limits.turn_s);
     let cancel_at = turn.cancel_after_s.map(|s| begun + Duration::from_secs(s));
     let mut answered: Vec<String> = Vec::new();
@@ -389,7 +389,7 @@ fn play_turn(
         }
         if let Some(at) = cancel_at
             && !cancelled
-            && crate::clock::real_now() >= at
+            && eykt::clock::real_now() >= at
         {
             if let Err(e) = wire.call("agents/stop", json!({ "id": id }), CALL) {
                 return failed(r, format!("the stop was refused: {e}"));
@@ -407,15 +407,15 @@ fn play_turn(
         quiet = over;
         if over {
             // the full wake, whatever events come in it
-            let until = crate::clock::real_now() + WAKE;
-            while crate::clock::real_now() < until {
+            let until = eykt::clock::real_now() + WAKE;
+            while eykt::clock::real_now() < until {
                 if let Err(e) = wire.event(WAKE) {
                     return failed(r, format!("the hub's events stopped: {e}"));
                 }
             }
             continue;
         }
-        if crate::clock::real_now() >= deadline {
+        if eykt::clock::real_now() >= deadline {
             return failed(r, format!("the turn did not end in {} s", limits.turn_s));
         }
         if let Err(e) = wire.event(WAKE) {
@@ -432,8 +432,8 @@ fn play_turn(
         }
     }
     if let Some(s) = turn.wait_after_s {
-        let until = crate::clock::real_now() + Duration::from_secs(s);
-        while crate::clock::real_now() < until {
+        let until = eykt::clock::real_now() + Duration::from_secs(s);
+        while eykt::clock::real_now() < until {
             if wire.event(WAKE).is_err() {
                 break;
             }

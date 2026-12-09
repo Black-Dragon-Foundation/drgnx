@@ -29,12 +29,8 @@ use std::time::Duration;
 /// How long one part may take to answer.
 pub const PART_WAIT: Duration = Duration::from_secs(2);
 
-/// The signal that asks for a dump.
-pub const SIGNAL: libc::c_int = libc::SIGUSR2;
-
-/// The prefix and suffix of a dump's file name.
-pub const PREFIX: &str = "stacks-";
-pub const SUFFIX: &str = ".txt";
+/// The signal that asks for a dump, and the prefix and suffix of a dump's file name: `kvedja`'s, which asks for it.
+pub use kvedja::stacks_cli::{PREFIX, SIGNAL, SUFFIX};
 
 // ---- the accept loop's counters: written by the accept loop alone, read by the dump ----
 

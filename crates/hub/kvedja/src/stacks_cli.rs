@@ -1,15 +1,21 @@
-//! `ratatoskr debug stacks`: asks the running hub for a dump of its own state ([`crate::stacks`]) and says where the file
+//! `ratatoskr debug stacks`: asks the running hub for a dump of its own state (`ratatoskr::stacks`) and says where the file
 //! is. It never uses the hub's socket: a hub that stopped answering has a full accept queue, and that is the case this
 //! command is for. It finds the hub by the lock (`hub-HASH.sock.lock` names the pid and its start time), checks that the
 //! process still has that start time, and sends `SIGUSR2`; the hub's dump thread writes `stacks-<unix ms>.txt` into the hub's
 //! log folder, and this command waits for the file to appear.
 
 use crate::lock::{self, Holder};
-use crate::stacks::{PREFIX, SIGNAL, SUFFIX};
 use runstav::paths::{self, Env};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// The signal that asks for a dump.
+pub const SIGNAL: libc::c_int = libc::SIGUSR2;
+
+/// The prefix and suffix of a dump's file name.
+pub const PREFIX: &str = "stacks-";
+pub const SUFFIX: &str = ".txt";
 
 /// How long the command waits for the dump's file.
 pub const WAIT: Duration = Duration::from_secs(15);
@@ -101,7 +107,7 @@ pub fn run(env: &Env) -> i32 {
         && let Some(file) = a["path"].as_str()
     {
         let file = PathBuf::from(file);
-        let waited = crate::clock::real_now();
+        let waited = eykt::clock::real_now();
         while !file.exists() {
             if waited.elapsed() >= WAIT {
                 annall::err_line(&format!(
@@ -152,7 +158,7 @@ pub fn run(env: &Env) -> i32 {
         return 1;
     }
     // nothing announces a file from a hub that cannot answer on its socket: a stated schedule, up to WAIT
-    let waited = crate::clock::real_now();
+    let waited = eykt::clock::real_now();
     loop {
         let now = dumps_in(&log_dir);
         if let Some(new) = now.difference(&before).max() {

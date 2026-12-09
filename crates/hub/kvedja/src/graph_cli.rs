@@ -17,8 +17,8 @@ use std::time::Duration;
 use runstav::paths::Env;
 use serde_json::{Value, json};
 
-use crate::cli::ENSURE_TIMEOUT;
 use crate::client::Client;
+use crate::supervise::ENSURE_TIMEOUT;
 
 /// The kinds `import-records --only` takes (`runstav`'s `RecordKind`).
 const RECORD_KINDS: [&str; 7] = [
@@ -1190,7 +1190,7 @@ pub fn run(env: &Env, cmd: GraphCommand) -> i32 {
             return 1;
         }
     };
-    let now = crate::clock::wall_secs();
+    let now = eykt::clock::wall_secs();
     if matches!(cmd.sub, Sub::Forget { .. }) {
         return forget_run(env, &cmd);
     }

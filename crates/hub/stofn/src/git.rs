@@ -134,7 +134,7 @@ pub fn run(
             .map(|r| Box::new(r) as Box<dyn Read + Send>),
     )?;
     // a thread of its own waits for git: real time, whatever clock the hub runs on
-    let end = deadline.map(|d| crate::clock::real_now() + d);
+    let end = deadline.map(|d| stund::real::Instant::now() + d);
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
@@ -146,7 +146,7 @@ pub fn run(
             annall::done(child.wait(), "run");
             return Err(villa::Error::cancelled(STOPPED));
         }
-        if end.is_some_and(|e| crate::clock::real_now() >= e) {
+        if end.is_some_and(|e| stund::real::Instant::now() >= e) {
             stop(pid);
             annall::done(child.wait(), "run");
             let secs = deadline.unwrap_or_default().as_secs();

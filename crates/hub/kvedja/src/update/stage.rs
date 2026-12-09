@@ -110,9 +110,8 @@ pub fn adopt_flat(
     }
     made(&new.join("bin"))?;
     let copied = copy_flat(layout, &bin, &new).and_then(|()| {
-        let mut m = Manifest::compute(&new)?;
+        let mut m = Manifest::compute(&new, &build_id)?;
         m.commit = commit;
-        m.build_id = build_id;
         if let Some(p) = said.get("runner_proto").and_then(Value::as_u64) {
             m.runner_proto = u32::try_from(p).unwrap_or(m.runner_proto);
         }

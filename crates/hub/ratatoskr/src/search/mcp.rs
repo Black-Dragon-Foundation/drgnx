@@ -101,3 +101,25 @@ impl Backend for HubBackend {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Task 23b. The hub's backend, like the client's (`kvedja::search_cli`), calls no method that pauses, resumes,
+    /// stops or deletes an index for an MCP tool.
+    #[test]
+    fn the_hub_backend_refuses_pause_stop_and_delete() {
+        let rt = saman::Executor::new(1).unwrap();
+        let hub = HubBackend(Weak::new());
+        for method in [
+            "search/pause",
+            "search/resume",
+            "search/stop",
+            "search/delete",
+        ] {
+            let e = rt.block_on(hub.call(method, json!({}))).expect_err(method);
+            assert!(e.contains("not for an MCP tool"), "{method}: {e}");
+        }
+    }
+}

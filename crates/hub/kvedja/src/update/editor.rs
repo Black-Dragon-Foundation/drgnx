@@ -33,7 +33,7 @@ pub fn check(layout: &Layout) -> villa::Result<()> {
     if !bin.is_file() {
         return Ok(());
     }
-    let out = crate::proc::Command::new(&bin)
+    let out = stofn::proc::Command::new(&bin)
         .args(["--self-check"])
         .deadline(SELF_CHECK)
         .output()

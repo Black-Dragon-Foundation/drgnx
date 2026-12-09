@@ -13,8 +13,8 @@ use runstav::methods::jobs::{JobStatusResult, JobSummary, MergeGate};
 use runstav::paths::Env;
 use serde_json::{Value, json};
 
-use crate::cli::ENSURE_TIMEOUT;
 use crate::client::Client;
+use crate::supervise::ENSURE_TIMEOUT;
 
 /// How long one call to the hub may take.
 const CALL: Duration = Duration::from_secs(30);

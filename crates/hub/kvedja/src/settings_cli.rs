@@ -13,8 +13,8 @@ use std::time::Duration;
 use runstav::paths::Env;
 use serde_json::{Value, json};
 
-use crate::cli::ENSURE_TIMEOUT;
 use crate::client::Client;
+use crate::supervise::ENSURE_TIMEOUT;
 
 /// How long one call to the hub may take (a project's first call runs git once).
 const CALL: Duration = Duration::from_secs(30);

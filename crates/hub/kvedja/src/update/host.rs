@@ -42,7 +42,7 @@ impl RealHost<'_> {
         args: &[&str],
         deadline: Duration,
     ) -> villa::Result<draugr::Output> {
-        crate::proc::Command::new(bin)
+        stofn::proc::Command::new(bin)
             .args(args)
             .deadline(deadline)
             .output()
@@ -168,7 +168,7 @@ impl Host for RealHost<'_> {
     }
 
     fn stop(&self) -> villa::Result<()> {
-        match crate::supervise::stop(self.env, crate::cli::STOP_TIMEOUT) {
+        match crate::supervise::stop(self.env, crate::supervise::STOP_TIMEOUT) {
             0 => Ok(()),
             n => Err(villa::Error::invalid(format!("stop exited {n}"))),
         }
@@ -309,12 +309,12 @@ pub fn hub_from(status: Option<HubStatus>, lock_free: bool) -> Option<HubNow> {
 /// that holds exactly the commit says the same thing about it.
 pub fn clean_worktree_at(cwd: &Path, commit: &str) -> Option<PathBuf> {
     let git = |args: &[&str]| {
-        crate::git_actions::run::git(
+        stofn::git::git(
             cwd,
-            crate::git_actions::run::As::Reader,
+            stofn::git::As::Reader,
             args,
             None,
-            Some(crate::git_actions::run::LOCAL),
+            Some(stofn::git::LOCAL),
             None,
         )
         .ok()

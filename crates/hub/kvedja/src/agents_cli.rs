@@ -926,7 +926,7 @@ pub(crate) fn run_setup(
 /// The repositories inside PROJECT the hub serves, each with its server; none, with a note, when the hub does not
 /// answer.
 fn code_roots(env: &Env, project: &Path) -> Vec<Served> {
-    let roots = match crate::supervise::ensure_quiet(env, crate::cli::ENSURE_TIMEOUT) {
+    let roots = match crate::supervise::ensure_quiet(env, crate::supervise::ENSURE_TIMEOUT) {
         0 => Client::user(env, Duration::from_secs(5)).and_then(|mut c| roots_of(&mut c)),
         _ => Err(villa::Error::unavailable("the hub did not start")),
     };

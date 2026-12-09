@@ -72,8 +72,8 @@ fn files_under(dir: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> villa::Result<
 
 impl Manifest {
     /// The manifest of the build in DIR (`bin/`, `bundle/`), from this binary's own numbers: it describes the build it
-    /// is part of, so it is the binary of DIR that runs this.
-    pub fn compute(dir: &Path) -> villa::Result<Manifest> {
+    /// is part of, so it is the binary of DIR that runs this. BUILD_ID is the binary's (`ratatoskr::version::BUILD_ID`).
+    pub fn compute(dir: &Path, build_id: &str) -> villa::Result<Manifest> {
         let mut files = Vec::new();
         for part in HASHED {
             files_under(dir, Path::new(part), &mut files)?;
@@ -89,7 +89,7 @@ impl Manifest {
             .collect();
         Ok(Manifest {
             commit: crate::version::COMMIT.to_string(),
-            build_id: crate::version::BUILD_ID.to_string(),
+            build_id: build_id.to_string(),
             hub_proto: crate::version::PROTO,
             runner_proto: sleipnir::proto::PROTO_VERSION,
             records: crate::version::RECORDS,
