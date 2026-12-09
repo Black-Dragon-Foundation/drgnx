@@ -544,7 +544,7 @@ fn an_edit_that_rustfmt_refuses_is_reverted_and_reported() {
 #[test]
 fn one_check_sees_every_crate_that_fails() {
     let dir = copy_case("keep_going");
-    let diags = saman::entry(|b| super::check(b, dir.path(), &[], &[]))
+    let (diags, _) = saman::entry(|b| super::check(b, dir.path(), &[], &[]))
         .unwrap()
         .unwrap();
     let files: std::collections::BTreeSet<PathBuf> = diags
@@ -560,6 +560,65 @@ fn one_check_sees_every_crate_that_fails() {
             .collect(),
         "{diags:?}"
     );
+}
+
+/// [`Rename`], and a type error (`E0308`) is its own too, left for a hand fix: a crate with one fails, and the run goes
+/// on.
+struct RenameLeaveTypes;
+
+impl Rule for RenameLeaveTypes {
+    fn name(&self) -> &'static str {
+        "rename"
+    }
+
+    fn lints(&self) -> &[&'static str] {
+        &["clippy::disallowed_names", "E0308"]
+    }
+
+    fn clippy_fix(&self) -> bool {
+        false
+    }
+
+    fn edits(
+        &self,
+        d: &Diag,
+        all: &[Diag],
+        file: &syn::File,
+        text: &str,
+        tree: &super::Tree<'_>,
+    ) -> Outcome {
+        if d.code == "E0308" {
+            return Outcome::Report("a type error: by hand".into());
+        }
+        Rename.edits(d, all, file, text, tree)
+    }
+}
+
+/// B needs A and A fails: rustc never compiles B, so B's site is never seen. The run is incomplete, not "no site left":
+/// the report names both packages, and the command fails.
+#[test]
+fn a_package_that_rustc_never_checked_makes_the_run_incomplete() {
+    let dir = copy_case("dep_failed");
+    let before = read(&dir.path().join("fixb/src/lib.rs"));
+    let report = run(&[&RenameLeaveTypes], dir.path(), &[]).unwrap();
+    assert_eq!(read(&dir.path().join("fixb/src/lib.rs")), before);
+    assert_eq!(
+        report.not_checked,
+        vec![
+            ("fixa".to_string(), super::FAILED.to_string()),
+            ("fixb".to_string(), super::SKIPPED.to_string())
+        ],
+        "{report:?}"
+    );
+    assert!(report.ended.starts_with(super::INCOMPLETE), "{report:?}");
+    assert!(report.text().contains("not checked fixb"), "{report:?}");
+    // the packages not checked fail the command alone, with no error left
+    let unchecked_only = super::Report {
+        errors: vec![],
+        ..report.clone()
+    };
+    assert!(unchecked_only.fails(false), "{report:?}");
+    assert!(!unchecked_only.fails(true), "a dry run never fails");
 }
 
 #[test]

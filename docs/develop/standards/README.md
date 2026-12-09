@@ -64,6 +64,10 @@ the edits that do not overlap and checks the tree again.
   `cargo clippy --fix` before the first round. `cargo fmt` runs on the changed packages at the end.
 - **Every crate in one check.** The check runs with `--keep-going`: a crate that fails does not stop the others, so one
   round sees the sites of every crate whose dependencies build.
+- **Unchecked crates make the run incomplete.** rustc never compiles a crate that needs a crate that fails, so its sites
+  are never seen. The report lists every package that the last check did not check (it fails, or a package it needs
+  fails) in `not_checked`; then `ended` says "incomplete" and the command exits 1, never "no site left". Fix the
+  failing crate and run the fixer again.
 - **Every edit formats.** Before the check, the tree's rustfmt reads each file the round edits. A group whose edits
   leave code that rustfmt refuses (a blank at a line's end that it cannot lay out again) is reverted and reported, so
   that `cargo fmt` at the end never fails. A file that rustfmt refused before the round is not judged.

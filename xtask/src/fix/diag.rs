@@ -1,7 +1,7 @@
 //! Cargo's JSON messages (`--message-format=json`) read into [`Diag`]s: the compiler's and clippy's own words about one
 //! span, which a rule turns into an edit.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -42,6 +42,40 @@ impl Diag {
 struct Line {
     reason: String,
     message: Option<Msg>,
+    /// The package the message is of (cargo's package id).
+    #[serde(default)]
+    package_id: Option<String>,
+}
+
+/// What one check compiled, by cargo's package id: the packages that rustc checked a target of (a
+/// `compiler-artifact`, fresh or not), and those with an error.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Units {
+    pub built: BTreeSet<String>,
+    pub failed: BTreeSet<String>,
+}
+
+/// The [`Units`] in OUT (cargo's stdout). A line that is not JSON is skipped.
+pub fn units(out: &str) -> Units {
+    let mut u = Units::default();
+    for line in out.lines() {
+        let Ok(l) = serde_json::from_str::<Line>(line) else {
+            continue;
+        };
+        let Some(id) = l.package_id else {
+            continue;
+        };
+        match l.reason.as_str() {
+            "compiler-artifact" => {
+                u.built.insert(id);
+            }
+            "compiler-message" if l.message.as_ref().is_some_and(|m| m.level == "error") => {
+                u.failed.insert(id);
+            }
+            _ => {}
+        }
+    }
+    u
 }
 
 #[derive(Deserialize)]

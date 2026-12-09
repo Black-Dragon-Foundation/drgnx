@@ -17,11 +17,14 @@
 //!    is reverted; when no group makes it (it is there with every group left out), the edits stay and it is reported;
 //! 5. rounds go on while a round applies at least one new edit: they end when a check has no site left that a rule
 //!    edits, or at the first round whose edits were all reverted, or at the safety cap [`SAFETY_ROUNDS`]; the report
-//!    says which ([`Report::ended`]). Then `cargo fmt` runs on the changed packages.
+//!    says which ([`Report::ended`]). Then `cargo fmt` runs on the changed packages;
+//! 6. a package that the last check did not check (it fails, or rustc never compiled it because a package it needs
+//!    fails) had no site seen: the report lists it ([`Report::not_checked`]) and the run is "incomplete", never "no
+//!    site left".
 //!
-//! The report is `target/fix-report.json` under the root, and text on stdout: each follow-on with its verdict, and every
-//! error the last check still has. The command exits 1 when such an error is left (never with `--dry-run`, which makes
-//! one round and changes nothing), else 0.
+//! The report is `target/fix-report.json` under the root, and text on stdout: each follow-on with its verdict, every
+//! error the last check still has, and every package it did not check. The command exits 1 when such an error or such
+//! a package is left (never with `--dry-run`, which makes one round and changes nothing), else 0.
 
 mod diag;
 mod edit;
@@ -52,6 +55,13 @@ const NO_PROGRESS: &str = "a round applied no new edit";
 const SAFETY_CAP: &str = "the safety cap of 30 rounds";
 /// Why the rounds ended: `--dry-run` makes one round.
 const DRY_RUN: &str = "a dry run makes one round";
+/// What the run is when the last check left a package unchecked: its sites were never seen, so "no site left" would be
+/// false ([`Report::not_checked`]).
+const INCOMPLETE: &str = "incomplete: rustc did not check every package";
+/// Why a package is not checked: it has an error.
+const FAILED: &str = "it does not compile";
+/// Why a package is not checked: rustc never compiled it (a package it needs failed).
+const SKIPPED: &str = "not compiled: a package it needs failed";
 
 /// What a rule makes of one diagnostic.
 pub enum Outcome {
@@ -105,9 +115,14 @@ pub struct Report {
     pub errors: Vec<(PathBuf, usize, String)>,
     /// The rounds made.
     pub rounds: u8,
-    /// What ended the rounds: no site left, a round with no new edit, the safety cap, or a dry run.
+    /// What ended the rounds: no site left, a round with no new edit, the safety cap, or a dry run; "incomplete" when
+    /// the last check left a package unchecked.
     #[serde(default)]
     pub ended: String,
+    /// Each package of the run that the last check did not check, and why: it failed, or rustc skipped it because a
+    /// package it needs failed. Its sites were never seen. Not empty: the run is incomplete and the command fails.
+    #[serde(default)]
+    pub not_checked: Vec<(String, String)>,
 }
 
 /// The verdict of a follow-on that the last check no longer has.
@@ -150,8 +165,34 @@ impl Report {
                 file.display()
             ));
         }
+        for (package, why) in &self.not_checked {
+            out.push_str(&format!("  not checked {package}: {why}\n"));
+        }
         out
     }
+
+    /// Whether the command fails on this report: an error is left, or a package was not checked. A dry run never
+    /// fails.
+    pub fn fails(&self, dry_run: bool) -> bool {
+        !dry_run && (!self.errors.is_empty() || !self.not_checked.is_empty())
+    }
+}
+
+/// The packages of PKGS in the run (those named in ONLY, or all) that the check of UNITS did not check, with why.
+fn not_checked(pkgs: &[Package], only: &[String], units: &diag::Units) -> Vec<(String, String)> {
+    pkgs.iter()
+        .filter(|p| only.is_empty() || only.contains(&p.name))
+        .filter_map(|p| {
+            let why = if units.failed.contains(&p.id) {
+                FAILED
+            } else if !units.built.contains(&p.id) {
+                SKIPPED
+            } else {
+                return None;
+            };
+            Some((p.name.clone(), why.to_string()))
+        })
+        .collect()
 }
 
 /// The errors of DIAGS that no rule handles (WANTED says which ones a rule does), split into follow-ons and the rest. A
@@ -206,6 +247,8 @@ impl Group {
 /// A package of the workspace.
 struct Package {
     name: String,
+    /// Cargo's package id, as its messages name the package.
+    id: String,
     dir: PathBuf,
     /// Its Rust edition, as rustfmt reads its files.
     edition: String,
@@ -224,6 +267,7 @@ fn workspace_packages(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<Pac
     #[derive(Deserialize)]
     struct P {
         name: String,
+        id: String,
         manifest_path: PathBuf,
         edition: String,
     }
@@ -245,6 +289,7 @@ fn workspace_packages(b: &saman::Blocking, root: &Path) -> villa::Result<Vec<Pac
             Some(Package {
                 dir: p.manifest_path.parent()?.to_path_buf(),
                 name: p.name,
+                id: p.id,
                 edition: p.edition,
             })
         })
@@ -282,14 +327,15 @@ fn lint_flags(rules: &[&dyn Rule]) -> Vec<String> {
     flags
 }
 
-/// The diagnostics of one clippy run over the tree. `--keep-going`: a crate that fails does not stop the others, so
-/// one check sees every crate whose dependencies build (else each round saw only the first crates that failed).
+/// The diagnostics of one clippy run over the tree, and what it compiled. `--keep-going`: a crate that fails does not
+/// stop the others, so one check sees every crate whose dependencies build (else each round saw only the first crates
+/// that failed); a crate that needs a failed one is still never compiled, and the units say so.
 fn check(
     b: &saman::Blocking,
     root: &Path,
     packages: &[String],
     flags: &[String],
-) -> villa::Result<Vec<Diag>> {
+) -> villa::Result<(Vec<Diag>, diag::Units)> {
     let out = cargo()
         .args(["clippy", "--message-format=json", "--keep-going"])
         .args(scope(root, packages))
@@ -298,12 +344,13 @@ fn check(
         .current_dir(root)
         .output(b)
         .map_err(|e| villa::Error::unavailable("cargo did not start").with_source(e))?;
-    let diags = diag::parse(&String::from_utf8_lossy(&out.stdout), root);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let diags = diag::parse(&stdout, root);
     if !out.status.success() && !diags.iter().any(Diag::is_error) {
         return Err(villa::Error::internal("cargo clippy failed")
             .with_detail(String::from_utf8_lossy(&out.stderr).into_owned()));
     }
-    Ok(diags)
+    Ok((diags, diag::units(&stdout)))
 }
 
 /// `cargo clippy --fix` for the lints of the rules that ask for it.
@@ -574,7 +621,7 @@ fn search(
             .map(|i| &groups[i])
             .collect();
         write_groups(s.b, s.before, &trial)?;
-        let diags = check(s.b, s.root, s.packages, s.flags)?;
+        let (diags, _) = check(s.b, s.root, s.packages, s.flags)?;
         Ok(diags
             .iter()
             .any(|d| d.is_error() && d.file == target.0 && d.message == target.1))
@@ -684,7 +731,7 @@ pub fn run_with(
     if !dry_run {
         clippy_fix(b, rules, root, packages)?;
     }
-    let mut diags = check(b, root, packages, &flags)?;
+    let (mut diags, mut units) = check(b, root, packages, &flags)?;
     let mut seen: BTreeMap<(PathBuf, String), usize> = BTreeMap::new();
     let (follow, broken) = unwanted(&diags, &wanted);
     note_follow_ons(&mut seen, &follow);
@@ -789,7 +836,7 @@ pub fn run_with(
         }
         loop {
             let placed = write_groups(b, &before, &kept.iter().collect::<Vec<_>>())?;
-            diags = check(b, root, packages, &flags)?;
+            (diags, units) = check(b, root, packages, &flags)?;
             // a follow-on waits for its file's rule errors; once they are fixed, an error still there is the round's
             let (follow, broken) = unwanted(&diags, &wanted);
             note_follow_ons(&mut seen, &follow);
@@ -834,7 +881,7 @@ pub fn run_with(
                         .push((g.rule.into(), relative(root, &g.file), g.line));
                 }
                 write_groups(b, &before, &kept.iter().collect::<Vec<_>>())?;
-                diags = check(b, root, packages, &flags)?;
+                (diags, units) = check(b, root, packages, &flags)?;
                 break;
             }
             let mut next = Vec::new();
@@ -879,6 +926,11 @@ pub fn run_with(
             (relative(root, &file), line, message, verdict.to_string())
         })
         .collect();
+    // a package the last check did not check had no site seen: the run is not done, whatever ended the rounds
+    report.not_checked = not_checked(&pkgs, packages, &units);
+    if !report.not_checked.is_empty() && !dry_run {
+        report.ended = format!("{INCOMPLETE} (the rounds ended: {})", report.ended);
+    }
     report.left.extend(inactive_sites(b, rules, root, &files)?);
     format_changed(b, root, &pkgs, &changed)?;
     write_report(b, root, &report)?;
@@ -1014,9 +1066,9 @@ pub fn cli(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     let refs: Vec<&dyn Rule> = boxed.iter().map(|r| &**r).collect();
     let report = run_with(b, &refs, &root, &pkgs, dry_run)?;
     annall::out_line(report.text().trim_end());
-    if report.errors.is_empty() || dry_run {
-        Ok(ExitCode::SUCCESS)
-    } else {
+    if report.fails(dry_run) {
         Ok(ExitCode::from(1))
+    } else {
+        Ok(ExitCode::SUCCESS)
     }
 }
