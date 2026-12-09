@@ -313,6 +313,8 @@ mod tests {
         let mut asked = 0;
         let done = until_settled(&fault, || {
             asked += 1;
+            // a wait that never reads the fault fails here, and does not run on
+            assert!(asked <= 4, "the wait went on past the recorded fault");
             if asked == 3 {
                 record(&fault, "Destroyed: the device was destroyed".into());
             }
